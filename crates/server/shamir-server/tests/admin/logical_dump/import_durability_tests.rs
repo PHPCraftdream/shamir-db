@@ -320,10 +320,15 @@ fn import_load_flushes_on_bytes_not_only_records() {
 /// the name alone leaves 114,688 B for binary data.
 const NAME_BYTES: usize = 400 * 1024;
 
-/// String body bytes per custom-fixture row (1,180,000 B). String payload is
-/// excluded from projection's key/binary budget; key+body is 1,589,600 B, so
-/// the encoded record is about 1.6 MB, 14+ MiB under the 16 MiB frame limit.
-const BODY_BYTES: usize = 1_180_000;
+/// String body bytes per custom-fixture row (600,000 B). The key and body
+/// total 1,009,600 B; even allowing a conservative 1 KiB for the canonical
+/// record envelope plus its 16-byte sort key, the row is at most 1,010,640 B,
+/// leaving 37,936 B below the sorter's 1 MiB row cap. It is over 15 MiB under
+/// the 16 MiB frame limit. Projection excludes the string body, so the key
+/// charges 409,600 B and leaves 114,688 B for binary data. The streaming
+/// per-row canonical MessagePack working estimate is 3×(409,600 + 600,000) B
+/// plus <1 KiB of node/envelope overhead (<3.04 MiB, below 64 MiB).
+const BODY_BYTES: usize = 600_000;
 
 /// Ops per Batch (mirrors fixture.rs `STREAM_BATCH_OPS` ≤ the 50-query cap).
 const CUSTOM_BATCH_OPS: usize = 25;
@@ -334,12 +339,14 @@ const BOUNDARY_DEADLINE: Duration = Duration::from_secs(240);
 /// Build a custom fixture (does NOT touch fixture.rs): db `app`, repo
 /// `bulk` (fjall_raw), table `fields` (enable_indexes = false), then
 /// `rows` inserts where row i carries ONE distinct 409,600-byte UTF-8 field
-/// name and a 1,180,000-byte string body (1,589,600 B combined), in batches
+/// name and a 600,000-byte string body (1,009,600 B combined), in batches
 /// of [`CUSTOM_BATCH_OPS`] ops. Projection counts the map-key bytes but
 /// excludes string payload bytes; this record charges only 409,600 B of the
-/// 512 KiB key/binary budget, leaving 114,688 B for binary data. Its encoded
-/// record is about 1.6 MB, well below the 16 MiB frame limit, so this fixture
-/// remains exportable.
+/// 512 KiB key/binary budget, leaving 114,688 B for binary data. With a
+/// conservative 1 KiB canonical envelope plus the 16-byte sort key, its
+/// serialized row is at most 1,010,640 B: 37,936 B below the 1 MiB sort-row
+/// cap and over 15 MiB below the 16 MiB frame limit. The streaming per-row
+/// canonical MessagePack working estimate is under 3.04 MiB.
 async fn build_field_fixture(root: &Path, rows: usize) {
     let owner = create_owner_user(root).await;
     let home = ShamirDb::init(SystemStoreConfig::Fjall(system_store_path(root)))
@@ -617,21 +624,24 @@ fn make_simulation_entry(
 /// With 400 KiB names, the encoded 20-name delta is 8,192,480 B and the
 /// 21st raises it to 8,602,104 B (>8 MiB), so persistence triggers at row 21
 /// before admission. The complete-entry simulator calls the WAL encoder for
-/// every candidate: the first 20 puts plus their delta fit; row 21 is admitted
-/// after persistence clears that delta. Rows 22–26 plus their pending name
-/// tuples still fit, while row 27 exceeds 32 MiB and splits the transaction;
-/// `simulation.positions` is asserted as [27, 30] and compared with the
-/// observed attempt-local boundary submissions. Projection counts
-/// map-key bytes and binary bytes, not string payload; the 409,600-byte key
-/// leaves 114,688 B under 512 KiB for binary data. The ~1.6 MB encoded record
-/// is below the 16 MiB frame limit.
+/// every candidate: row 21 is admitted after persistence clears that delta.
+/// Rows 22–41 add 20 names after row 21's persistence; row 42's 21st name
+/// triggers persistence again. With the delta reset, rows 43–50 contribute eight 409,624-byte tuples; the 50 puts plus those
+/// tuples fit under 32 MiB, but row 51's put and ninth tuple push the encoded
+/// entry over the cap. Thus the encoder-measured positions are [51, 60].
+/// Projection counts map-key bytes and binary bytes, not string payload; the
+/// 409,600-byte key leaves 114,688 B under 512 KiB for binary data. The
+/// conservative 1,010,640 B serialized-row bound is 37,936 B below the 1 MiB
+/// sorter row cap and over 15 MiB below the 16 MiB frame limit. Per-row
+/// canonical MessagePack working bytes (3×(key + string) plus node/envelope
+/// overhead) remain under 3.04 MiB, below the 64 MiB working limit.
 #[test]
 fn import_load_splits_large_interner_delta() {
     let rt = runtime();
     let _enter = rt.enter();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    rt.block_on(timeout(BUILD_BUDGET, build_field_fixture(&root, 30)))
+    rt.block_on(timeout(BUILD_BUDGET, build_field_fixture(&root, 60)))
         .unwrap();
     let artifact = root.join("dump.mpack");
     fixture::export_on(&rt, &root, &fixture::export_args("app", &artifact, false));
@@ -657,17 +667,17 @@ fn import_load_splits_large_interner_delta() {
     let records = field_import_rows(&artifact);
     let simulation = expected_commit_positions(&records);
     assert_eq!(simulation.trigger_position, Some(21));
-    assert_eq!(simulation.positions, vec![27, 30]);
+    assert_eq!(simulation.positions, vec![51, 60]);
     assert_eq!(imported.tx_commits, 2);
     // The exact encoder-simulated positions must equal submissions observed
-    // at the attempt-local commit boundary: row 27, then the row-30 tail.
+    // at the attempt-local commit boundary: row 51, then the row-60 tail.
     assert_eq!(*positions.lock().unwrap(), simulation.positions);
     assert!(imported.peak_staged_bytes <= RECORD_TX_MAX_BYTES);
     let published = read_published_records(&rt, &target, &[("bulk", "fields")]);
     let artifact_side = read_artifact_records(&artifact);
     assert_eq!(
         published, artifact_side,
-        "all 30 exportable custom-fixture rows published byte-identical"
+        "all 60 exportable custom-fixture rows published byte-identical"
     );
 }
 
