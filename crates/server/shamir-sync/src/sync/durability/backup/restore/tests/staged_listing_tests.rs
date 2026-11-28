@@ -742,7 +742,10 @@ fn managed_snapshot_lease_blocks_retention_until_the_refusal_releases_it() {
 /// Catches staging inside the live root, which makes pre-swap refusals write into the target.
 #[test]
 fn staging_location_rejects_root_paths_but_allows_normal_targets() {
-    assert!(!has_external_staging_location(Path::new("C:/")));
+    // A drive root is a root only on Windows; elsewhere `C:/` is an ordinary relative path.
+    if cfg!(windows) {
+        assert!(!has_external_staging_location(Path::new("C:/")));
+    }
     assert!(!has_external_staging_location(Path::new("/")));
     let normal_target = std::env::temp_dir().join("restore-target");
     assert!(has_external_staging_location(&normal_target));
