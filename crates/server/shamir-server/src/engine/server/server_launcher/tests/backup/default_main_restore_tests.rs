@@ -178,12 +178,22 @@ fn assert_public_route_refusal(
             let wal = "Shamir_Db_Default_Main.Redb.shamirwal";
             manifest["consistency"]["per_repo"]["default/main"]["store_dir"] =
                 Value::String(store.into());
-            manifest["wal"]["dirs"]
+            let entry = manifest["wal"]["dirs"]
                 .as_array_mut()
                 .expect("WAL dirs")
                 .iter_mut()
                 .find(|entry| entry["repo"] == "default/main")
-                .expect("matching WAL route")["dir"] = Value::String(wal.into());
+                .expect("matching WAL route");
+            entry["dir"] = Value::String(wal.into());
+            // The segment paths name the WAL directory too: the verifier compares
+            // them with the directory spelling (`NonCanonicalWalName`).
+            for segment in entry["segments"].as_array_mut().expect("WAL segments") {
+                for key in ["file", "sidecar"] {
+                    if let Some(path) = segment[key].as_str() {
+                        segment[key] = Value::String(path.replacen(WAL, wal, 1));
+                    }
+                }
+            }
             rewrite_file_prefixes(&mut manifest, STORE, store);
             rewrite_file_prefixes(&mut manifest, WAL, wal);
             rename_through_temp(&snapshot_copy.join(STORE), &snapshot_copy.join(store));

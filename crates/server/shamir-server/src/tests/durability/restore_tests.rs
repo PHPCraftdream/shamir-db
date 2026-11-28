@@ -39,6 +39,10 @@ fn make_snapshot(root: &Path) -> std::path::PathBuf {
     report.dest_dir
 }
 
+fn same_canonical_path(a: &Path, b: &Path) -> bool {
+    fs::canonicalize(a).ok() == fs::canonicalize(b).ok()
+}
+
 fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut entries = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -48,7 +52,8 @@ fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
             let path = entry.path();
             if entry.file_type().expect("file type").is_dir() {
                 pending.push(path);
-            } else {
+            } else if entry.file_name() != "lock" {
+                // server_meta/lock is an OS lock marker, not data; Windows holds it open.
                 entries.push((
                     path.strip_prefix(root).unwrap().to_path_buf(),
                     fs::read(path).expect("read tree file"),
@@ -73,7 +78,9 @@ fn production_restore_probe_refuses_real_server_meta_lock_then_allows_restore() 
     let before_restore_meta_tree = tree_bytes(&data_dir.join("server_meta"));
 
     let error = restore(&snapshot, &data_dir, false).expect_err("held lock must refuse restore");
-    assert!(matches!(error, RestoreError::ServerRunning(ref path) if path == &data_dir));
+    assert!(
+        matches!(error, RestoreError::ServerRunning(ref path) if same_canonical_path(path, &data_dir))
+    );
     assert_eq!(
         fs::read(data_dir.join("original.txt")).unwrap(),
         b"original"
@@ -232,7 +239,7 @@ fn swap_failure_with_successful_rollback_gets_new_message_and_leaves_data_dir_in
             temp_dir,
             ..
         } => {
-            assert_eq!(dd, &data_dir);
+            assert!(same_canonical_path(dd, &data_dir));
             assert!(
                 temp_dir.exists(),
                 "temp_dir must survive on disk for inspection/retry: {}",

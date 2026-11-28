@@ -728,7 +728,7 @@ fn legacy_probe_refusal_after_staged_listing_cleans_staging() {
     .expect_err("a refusing probe must refuse the restore");
 
     assert!(
-        matches!(err, RestoreError::ServerRunning(ref p) if p == &data_dir),
+        matches!(err, RestoreError::ServerRunning(ref p) if canonicalize_target(p).ok() == canonicalize_target(&data_dir).ok()),
         "the probe's own error must propagate, got: {err:?}"
     );
     let siblings = dir_names(root.path());
