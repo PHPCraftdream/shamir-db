@@ -181,7 +181,7 @@ pub(crate) async fn drain_server(
     // the worker is still awaited here and the lock is released only if every
     // settlement point — the outer timeout included — proved its work ended
     // and the report is clean.
-    owner.drain(&mut report, inner).await;
+    crate::server::drain_shutdown_owner(owner, &mut report, inner).await;
     report
 }
 

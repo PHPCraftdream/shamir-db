@@ -139,7 +139,7 @@ impl ListenerEnv<'_> {
 pub(super) async fn spawn_listeners(
     env: &ListenerEnv<'_>,
     shutdown_token: &CancellationToken,
-) -> Result<SpawnedListeners, BootError> {
+) -> Result<SpawnedListeners, (BootError, bool, bool)> {
     let config = env.config;
     // 9. TLS material — load or generate before binding any TCP+TLS
     //    listener so we can fail fast on missing PEMs.
@@ -160,7 +160,8 @@ pub(super) async fn spawn_listeners(
         &config.tls.cert_path,
         &config.tls.key_path,
         subject_alts_from_addrs(&parsed_addrs),
-    )?;
+    )
+    .map_err(|error| (BootError::Tls(error), true, true))?;
     if generated {
         tracing::warn!(
             cert_path = ?config.tls.cert_path,
@@ -399,52 +400,74 @@ pub(super) async fn spawn_listeners(
     }
     .await;
 
-    if let Err(error) = result {
-        env.handler_concrete.cancel_refusal_audit().close();
-        shutdown_token.cancel();
-        let listener_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        for mut task in listener_tasks.drain(..) {
-            let abort = task.abort_handle();
-            match tokio::time::timeout_at(listener_deadline, &mut task).await {
-                Ok(Ok(_)) => {}
-                Ok(Err(join_error)) => {
-                    tracing::error!(%join_error, "listener task failed during boot rollback");
-                }
-                Err(_) => {
-                    tracing::error!("HTTP listener drain exceeded during boot rollback; aborting");
-                    abort.abort();
-                    if tokio::time::timeout(Duration::from_secs(2), &mut task)
-                        .await
-                        .is_err()
-                    {
-                        tracing::error!("listener task did not stop after boot rollback abort");
-                    }
-                }
-            }
+    match result {
+        Err(error) => {
+            let (connections_settled, listeners_settled) =
+                drain_listener_producers(listener_tasks, env.conn_tasks, http_gates).await;
+            Err((error, connections_settled, listeners_settled))
         }
-        if tokio::time::timeout(Duration::from_secs(10), env.conn_tasks.wait_idle())
-            .await
-            .is_err()
-        {
-            env.conn_tasks.abort_all();
-            if tokio::time::timeout(Duration::from_secs(2), env.conn_tasks.wait_idle())
-                .await
-                .is_err()
-            {
-                tracing::error!("connection tasks did not quiesce after boot rollback abort");
-            }
-        }
-        for gate in http_gates.drain(..) {
-            gate.shutdown().await;
-        }
-        return Err(error);
+        Ok(()) => Ok(SpawnedListeners {
+            conn_limiter,
+            bound_addrs,
+            bound_ipc_paths,
+            listener_tasks,
+            http_gates,
+        }),
     }
+}
 
-    Ok(SpawnedListeners {
-        conn_limiter,
-        bound_addrs,
-        bound_ipc_paths,
-        listener_tasks,
-        http_gates,
-    })
+/// Stop listener and accepted-connection producers during either launch rollback.
+pub(super) async fn drain_listener_producers(
+    listener_tasks: Vec<JoinHandle<HttpListenerOutcome>>,
+    conn_tasks: &ConnTasks,
+    http_gates: Vec<Arc<RestGate>>,
+) -> (bool, bool) {
+    let listeners_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut listeners_settled = true;
+    for mut task in listener_tasks {
+        let abort = task.abort_handle();
+        match tokio::time::timeout_at(listeners_deadline, &mut task).await {
+            Ok(Ok(outcome)) => {
+                listeners_settled &=
+                    outcome.login_workers_settled && outcome.audit_consumer_settled;
+            }
+            Ok(Err(join_error)) => {
+                tracing::error!(%join_error, "listener task failed during launch rollback");
+                listeners_settled = false;
+            }
+            Err(_) => {
+                tracing::error!("HTTP listener drain exceeded during launch rollback; aborting");
+                abort.abort();
+                let abort_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                if !matches!(
+                    tokio::time::timeout_at(abort_deadline, &mut task).await,
+                    Ok(Ok(_))
+                ) {
+                    tracing::error!("listener task did not stop after launch rollback abort");
+                    listeners_settled = false;
+                }
+            }
+        }
+    }
+    let connections_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let connections_settled =
+        if tokio::time::timeout_at(connections_deadline, conn_tasks.wait_idle())
+            .await
+            .is_ok()
+        {
+            true
+        } else {
+            conn_tasks.abort_all();
+            let abort_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            tokio::time::timeout_at(abort_deadline, conn_tasks.wait_idle())
+                .await
+                .is_ok()
+        };
+    if !connections_settled {
+        tracing::error!("connection tasks did not quiesce after launch rollback abort");
+    }
+    for gate in http_gates {
+        gate.shutdown().await;
+    }
+    (connections_settled, listeners_settled)
 }

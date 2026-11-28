@@ -32,6 +32,7 @@ use crate::scheduler::Scheduler;
 use crate::server::server_handle::{
     report_store_release_outcome, DataDirLock, MetaSnapshotTask, Settlement,
 };
+use crate::server::server_handle::{ProducerSettlement, ProducerStatus};
 use crate::server::server_launcher::audit_teardown::{teardown_audit, AuditTeardown};
 use crate::server::store_release_barrier::{release_stores_until, ReleaseOutcome};
 use crate::server_meta::ServerMetaStore;
@@ -61,8 +62,6 @@ pub(super) struct RollbackDrops {
 }
 
 impl Drop for RollbackDrops {
-    // The struct exists ONLY to release these references; the Drop impl
-    // touches each field so the dead-code lint cannot flag them as unread.
     fn drop(&mut self) {
         let _ = (
             &self.handler,
@@ -97,21 +96,17 @@ pub(super) struct RollbackSettlement<'a> {
     pub(super) owned_tracker: Arc<MutationTasks>,
     pub(super) drops: RollbackDrops,
     pub(super) lock: DataDirLock,
+    pub(super) connections_settled: bool,
+    pub(super) listeners_settled: bool,
+    pub(super) reaper_started: bool,
+    pub(super) schedule_started: bool,
     pub(super) cleanup: &'a mut ShutdownReport,
 }
 
-/// The ONE settlement for a failed launch: run every teardown point, prove
-/// (or fail to prove) that the stores this boot opened released their
-/// directory locks, release-or-leak the instance lock accordingly, log the
-/// cleanup, and leave the caller to return the ORIGINAL boot error.
-///
-/// Note: an already-running login SCRAM derivation (detached blocking job)
-/// and the manual backup thread are known limits — see the operations guide
-/// (a background-work registry is planned, task #2055).
+/// The ONE settlement for a failed launch.
 pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
     r.cancel_refusal_audit.close();
     let mut settlement = Settlement::Settled;
-    // The shared audit teardown (the same one the graceful path uses).
     teardown_audit(
         AuditTeardown {
             cancel_refusal_audit: r.cancel_refusal_audit,
@@ -123,9 +118,6 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
         r.cleanup,
     )
     .await;
-    // Bounded drain of the detached workers the failed boot owns. The
-    // tracker is dropped BEFORE the barrier so nothing of it survives into
-    // the store-release proof.
     let owned_tracker = std::mem::take(&mut r.owned_tracker);
     owned_tracker.close();
     if tokio::time::timeout(ROLLBACK_WORKER_DRAIN, owned_tracker.wait())
@@ -136,6 +128,20 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
         settlement = settlement.worst(Settlement::Unsettled(
             ShutdownWaitStage::MutationWorkersJoin,
         ));
+    }
+    if !r.connections_settled {
+        r.cleanup.record_expired_owner_wait(
+            ShutdownWaitStage::TeardownQuiescence,
+            ROLLBACK_WORKER_DRAIN,
+        );
+        settlement = settlement.worst(Settlement::Unsettled(ShutdownWaitStage::TeardownQuiescence));
+    }
+    if !r.listeners_settled {
+        r.cleanup.record_expired_owner_wait(
+            ShutdownWaitStage::TeardownQuiescence,
+            ROLLBACK_WORKER_DRAIN,
+        );
+        settlement = settlement.worst(Settlement::Unsettled(ShutdownWaitStage::TeardownQuiescence));
     }
     if let Some(export) = r.drops.online_export.as_ref() {
         if !tokio::time::timeout(ROLLBACK_WORKER_DRAIN, export.wait_idle())
@@ -148,12 +154,36 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
         }
     }
     settlement = settlement
-        .worst(join_meta_snapshot_settled(r.stage, r.meta_snapshot_task.take()).await)
-        .worst(stop_release_sources_settled(r.stage, &mut r.reaper, r.registry, r.cleanup).await);
+        .worst(join_meta_snapshot_settled(r.stage, r.meta_snapshot_task.take(), r.cleanup).await)
+        .worst(
+            stop_release_sources_settled(
+                r.stage,
+                &mut r.reaper,
+                r.registry,
+                ProducerSettlement::rollback(
+                    if r.connections_settled {
+                        ProducerStatus::Settled
+                    } else {
+                        ProducerStatus::Unsettled(ShutdownWaitStage::TeardownQuiescence)
+                    },
+                    if r.listeners_settled {
+                        ProducerStatus::Settled
+                    } else {
+                        ProducerStatus::Unsettled(ShutdownWaitStage::TeardownQuiescence)
+                    },
+                    r.reaper_started,
+                    if r.schedule_started {
+                        ProducerStatus::Pending
+                    } else {
+                        ProducerStatus::NotStarted
+                    },
+                ),
+                r.cleanup,
+            )
+            .await,
+        );
     drop(owned_tracker);
-    join_cursor_reaper(r.cursor_reaper.take()).await;
-    // Take ownership of the remaining pieces so the store holders can be
-    // dropped BEFORE the barrier, and the lock decided on afterwards.
+    settlement = settlement.worst(join_cursor_reaper(r.cursor_reaper.take(), r.cleanup).await);
     let RollbackSettlement {
         stage,
         data_dir,
@@ -162,8 +192,6 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
         cleanup,
         ..
     } = r;
-    // Let go of every store this boot opened, THEN prove the release with the
-    // SAME barrier the graceful shutdown uses.
     drop(drops);
     let deadline = tokio::time::Instant::now() + STORE_RELEASE_TIMEOUT;
     let outcome = release_stores_until(&data_dir, deadline).await;
@@ -179,9 +207,6 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
         STORE_RELEASE_TIMEOUT,
         cleanup,
     ));
-    // PROOF required: release only when every point settled AND the cleanup
-    // report is clean; otherwise the guard's Drop leaks the lock file on
-    // purpose (the OS holds it until the process exits).
     if settlement == Settlement::Settled && cleanup.is_clean() {
         lock.release_clean();
     }

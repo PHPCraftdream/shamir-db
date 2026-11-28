@@ -9,16 +9,65 @@ use shamir_sync::durability::tx::ReleaseTails;
 use tokio::task::JoinHandle;
 use tokio_util::sync::DropGuard;
 
-use super::release_source_stop::{stop_release_sources_and_drain_tails, ReleaseStopBounds};
-use super::{EXPORT_DRAIN_TIMEOUT, RELEASE_TAIL_DRAIN};
+use super::core::{EXPORT_DRAIN_TIMEOUT, RELEASE_TAIL_DRAIN};
+use super::release_source_stop::{ProducerSettlement, ProducerStatus, ReleaseStopBounds};
 use crate::boot::config::diagnostics::logical::export_online::ExportDrainHandle;
 use crate::db_handler::MutationTasks;
 
-/// Shutdown budget for joining/draining a live connection task: the same cap
-///  uses for its connection-drain stage.
-pub(super) const CONN_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) async fn drain_listener_tasks(
+    tasks: &mut Vec<JoinHandle<HttpListenerOutcome>>,
+    cutoff: Option<tokio::time::Instant>,
+    budget: Duration,
+    report: &mut ShutdownReport,
+) -> ProducerStatus {
+    let deadline = cutoff.unwrap_or_else(|| tokio::time::Instant::now() + budget);
+    let abort_deadline = deadline + CONN_ABORT_TIMEOUT;
+    let mut status = ProducerStatus::Settled;
+    let mut index = 0;
+    while index < tasks.len() {
+        let abort = tasks[index].abort_handle();
+        match tokio::time::timeout_at(deadline, &mut tasks[index]).await {
+            Ok(Ok(outcome)) => {
+                if let Settlement::Unsettled(stage) = http_listener_settlement(&outcome, report) {
+                    status = ProducerStatus::Unsettled(stage);
+                }
+                tasks.remove(index);
+            }
+            Ok(Err(error)) => {
+                report.add_error(format!("listener task failed: {error}"));
+                status = ProducerStatus::Unsettled(ShutdownWaitStage::TeardownQuiescence);
+                tasks.remove(index);
+            }
+            Err(_) => {
+                report.add_error(format!("HTTP listener drain exceeded {budget:?}; aborted"));
+                abort.abort();
+                match tokio::time::timeout_at(abort_deadline, &mut tasks[index]).await {
+                    Ok(Ok(_)) => {
+                        status = ProducerStatus::Unsettled(ShutdownWaitStage::TeardownQuiescence);
+                        tasks.remove(index);
+                    }
+                    Ok(Err(error)) => {
+                        report.add_error(format!("listener task failed after abort: {error}"));
+                        status = ProducerStatus::Unsettled(ShutdownWaitStage::TeardownQuiescence);
+                        tasks.remove(index);
+                    }
+                    Err(_) => {
+                        report.add_error("listener task remained live after abort bound");
+                        status = ProducerStatus::Unsettled(ShutdownWaitStage::TeardownQuiescence);
+                        index += 1;
+                    }
+                }
+            }
+        }
+    }
+    status
+}
 
-/// Shared budget for repository shutdown quiescing and checkpointing.
+/// Shutdown budget for joining/draining a live connection task: the same cap
+/// as its connection-drain stage.
+pub(super) const CONN_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const CONN_ABORT_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub(super) const REPO_FLUSH_BUDGET: Duration = Duration::from_secs(15);
 
 /// Generous bound for the post-deadline join of the scheduled backup worker
@@ -341,6 +390,12 @@ pub(crate) struct ShutdownOwner {
     /// registered while tail admission is still open).
     pub(super) tx_reaper: Option<crate::tx_registry::ReaperTask>,
     pub(super) tx_registry: Option<Arc<crate::tx_registry::TxRegistry>>,
+    pub(super) listener_tasks: Vec<JoinHandle<HttpListenerOutcome>>,
+    pub(super) conn_tasks: crate::connection::ConnTasks,
+    pub(super) connections_status: ProducerStatus,
+    pub(super) listeners_status: ProducerStatus,
+    pub(super) reaper_status: ProducerStatus,
+    pub(super) schedule_status: ProducerStatus,
     /// Same discard discipline as the rest of the owner, wrapped in
     /// [`DataDirLock`]: the lock is released only by an explicit, completed,
     /// clean drain ([`DataDirLock::release_clean`]); any other end of this
@@ -370,19 +425,21 @@ impl ShutdownOwner {
         report: &mut ShutdownReport,
     ) -> Settlement {
         let Some((_, task)) = self.schedule_task.as_mut() else {
-            return Settlement::Settled;
+            return self
+                .schedule_status
+                .settlement(ShutdownWaitStage::ScheduledBackupJoin);
         };
-        // Awaited THROUGH `&mut`: while the wait is pending the handle and its
-        // drop guard stay in the owner, so the deadline dropping this future
-        // mid-wait leaves them for `drain` instead of detaching the worker.
         match bound {
             Some((deadline, budget)) => match tokio::time::timeout_at(deadline, task).await {
                 Ok(joined) => {
                     self.schedule_task = None;
                     if let Err(error) = joined {
                         report.add_error(format!("backup schedule task failed: {error}"));
+                        self.schedule_status =
+                            ProducerStatus::Unsettled(ShutdownWaitStage::ScheduledBackupJoin);
                         return Settlement::Unsettled(ShutdownWaitStage::ScheduledBackupJoin);
                     }
+                    self.schedule_status = ProducerStatus::Settled;
                     Settlement::Settled
                 }
                 Err(_) => {
@@ -390,6 +447,7 @@ impl ShutdownOwner {
                         "backup schedule join exceeded shutdown budget {budget:?}; the run \
                              is NOT interrupted and its completion is awaited no further here"
                     ));
+                    self.schedule_status = ProducerStatus::Pending;
                     Settlement::Unsettled(ShutdownWaitStage::ScheduledBackupJoin)
                 }
             },
@@ -398,8 +456,11 @@ impl ShutdownOwner {
                 self.schedule_task = None;
                 if let Err(error) = joined {
                     report.add_error(format!("backup schedule task failed: {error}"));
+                    self.schedule_status =
+                        ProducerStatus::Unsettled(ShutdownWaitStage::ScheduledBackupJoin);
                     return Settlement::Unsettled(ShutdownWaitStage::ScheduledBackupJoin);
                 }
+                self.schedule_status = ProducerStatus::Settled;
                 Settlement::Settled
             }
         }
@@ -419,9 +480,55 @@ impl ShutdownOwner {
     /// process can open the directory over the still-running stage. The
     /// report stays unclean, so the process exit code is the abnormal 70 as
     /// before.
-    pub(crate) async fn drain(mut self, report: &mut ShutdownReport, outer: Settlement) {
+    pub(in crate::engine::server) async fn drain_from_runtime(
+        self,
+        report: &mut ShutdownReport,
+        outer: Settlement,
+    ) {
+        self.drain(report, outer).await;
+    }
+
+    pub(super) async fn drain(mut self, report: &mut ShutdownReport, outer: Settlement) {
         let mut settlement = outer;
         let budget = drain_backup_join_budget();
+        if self.listeners_status == ProducerStatus::Pending {
+            self.listeners_status =
+                drain_listener_tasks(&mut self.listener_tasks, None, CONN_DRAIN_TIMEOUT, report)
+                    .await;
+        }
+        if self.connections_status == ProducerStatus::Pending
+            || matches!(self.connections_status, ProducerStatus::Unsettled(_))
+        {
+            let connections_deadline = tokio::time::Instant::now() + CONN_DRAIN_TIMEOUT;
+            self.connections_status =
+                if tokio::time::timeout_at(connections_deadline, self.conn_tasks.wait_idle())
+                    .await
+                    .is_ok()
+                {
+                    ProducerStatus::Settled
+                } else {
+                    self.conn_tasks.abort_all();
+                    let abort_deadline = tokio::time::Instant::now() + CONN_ABORT_TIMEOUT;
+                    if tokio::time::timeout_at(abort_deadline, self.conn_tasks.wait_idle())
+                        .await
+                        .is_ok()
+                    {
+                        ProducerStatus::Settled
+                    } else {
+                        report.add_error("connection tasks did not quiesce in the owner drain");
+                        ProducerStatus::Unsettled(ShutdownWaitStage::TeardownQuiescence)
+                    }
+                };
+        }
+        if matches!(self.connections_status, ProducerStatus::Unsettled(_)) {
+            settlement =
+                settlement.worst(Settlement::Unsettled(ShutdownWaitStage::TeardownQuiescence));
+        }
+        if matches!(self.listeners_status, ProducerStatus::Unsettled(_)) {
+            settlement =
+                settlement.worst(Settlement::Unsettled(ShutdownWaitStage::TeardownQuiescence));
+        }
+
         let (deadline, _) = stage_bound(None, budget, Duration::ZERO);
         if let Settlement::Unsettled(stage @ ShutdownWaitStage::ScheduledBackupJoin) =
             self.join_schedule(Some((deadline, budget)), report).await
@@ -471,7 +578,7 @@ impl ShutdownOwner {
                 stage_bound(None, CONN_DRAIN_TIMEOUT, Duration::ZERO);
             let (tail_deadline, tail_budget) =
                 stage_bound(None, RELEASE_TAIL_DRAIN, Duration::ZERO);
-            let release_stop = stop_release_sources_and_drain_tails(
+            let release_stop = super::release_source_stop::stop_release_sources_and_drain_tails(
                 &mut self.tx_reaper,
                 self.tx_registry.as_ref(),
                 self.tx_release_tails.as_ref(),
@@ -481,9 +588,20 @@ impl ShutdownOwner {
                     tail_budget,
                 },
                 "the post-deadline owner drain",
+                ProducerSettlement::owner_drain(
+                    self.connections_status,
+                    self.listeners_status,
+                    self.reaper_status,
+                    self.schedule_status,
+                ),
                 report,
             )
             .await;
+            self.reaper_status = if release_stop == Settlement::Settled {
+                ProducerStatus::Settled
+            } else {
+                ProducerStatus::Unsettled(ShutdownWaitStage::ReleaseTailDrain)
+            };
             if let Settlement::Unsettled(stage) = release_stop {
                 record_expired_owner_wait(stage, RELEASE_TAIL_DRAIN, report);
             }

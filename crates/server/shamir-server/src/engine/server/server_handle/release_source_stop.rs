@@ -19,6 +19,90 @@ use shamir_sync::durability::tx::ReleaseTails;
 
 use super::shutdown_owner::Settlement;
 
+/// Typed status for each producer that can register or execute release tails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine::server) enum ProducerStatus {
+    NotStarted,
+    Pending,
+    Settled,
+    Unsettled(ShutdownWaitStage),
+}
+
+impl ProducerStatus {
+    pub(super) fn is_proven(self) -> bool {
+        matches!(self, Self::NotStarted | Self::Settled)
+    }
+
+    pub(super) fn settlement(self, pending_stage: ShutdownWaitStage) -> Settlement {
+        match self {
+            Self::NotStarted | Self::Settled => Settlement::Settled,
+            Self::Pending => Settlement::Unsettled(pending_stage),
+            Self::Unsettled(stage) => Settlement::Unsettled(stage),
+        }
+    }
+}
+
+/// Producer proof required before clearing the registry or closing tail admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine::server) struct ProducerSettlement {
+    pub(super) connections: ProducerStatus,
+    pub(super) listeners: ProducerStatus,
+    pub(super) reaper: ProducerStatus,
+    pub(super) schedule: ProducerStatus,
+}
+
+impl ProducerSettlement {
+    pub(in crate::engine::server) fn new(
+        connections: ProducerStatus,
+        listeners: ProducerStatus,
+        reaper: ProducerStatus,
+        schedule: ProducerStatus,
+    ) -> Self {
+        Self {
+            connections,
+            listeners,
+            reaper,
+            schedule,
+        }
+    }
+
+    pub(super) fn graceful(
+        connections: ProducerStatus,
+        listeners: ProducerStatus,
+        reaper: ProducerStatus,
+        schedule: ProducerStatus,
+    ) -> Self {
+        Self::new(connections, listeners, reaper, schedule)
+    }
+
+    pub(super) fn owner_drain(
+        connections: ProducerStatus,
+        listeners: ProducerStatus,
+        reaper: ProducerStatus,
+        schedule: ProducerStatus,
+    ) -> Self {
+        Self::new(connections, listeners, reaper, schedule)
+    }
+
+    pub(in crate::engine::server) fn rollback(
+        connections: ProducerStatus,
+        listeners: ProducerStatus,
+        reaper_started: bool,
+        schedule: ProducerStatus,
+    ) -> Self {
+        Self::new(
+            connections,
+            listeners,
+            if reaper_started {
+                ProducerStatus::Pending
+            } else {
+                ProducerStatus::NotStarted
+            },
+            schedule,
+        )
+    }
+}
+
 #[cfg(test)]
 use super::shutdown_probes::fire_release_sources_stopped_probe;
 
@@ -61,10 +145,7 @@ pub(in crate::engine::server) async fn join_tx_reaper(
         Some((deadline, budget)) => {
             match tokio::time::timeout_at(deadline, &mut task.handle).await {
                 Ok(joined) => {
-                    // On a direct (non-abort) join, a cancelled result can only
-                    // follow our own earlier abort (a re-entry after an unsettled
-                    // post-abort wait) — the expected end of that abort.
-                    settled = reaper_join_settlement(joined, true, report);
+                    settled = reaper_join_settlement(joined, false, report);
                 }
                 Err(_) => {
                     report.add_error(format!(
@@ -79,8 +160,6 @@ pub(in crate::engine::server) async fn join_tx_reaper(
                     task.handle.abort();
                     let post_abort = tokio::time::Instant::now() + REAPER_POST_ABORT_JOIN;
                     settled = match tokio::time::timeout_at(post_abort, &mut task.handle).await {
-                        // A cancelled join right after OUR abort is the
-                        // expected end of the abort — proof the task ended.
                         Ok(joined) => reaper_join_settlement(joined, true, report),
                         Err(_) => {
                             report.add_error(format!(
@@ -92,9 +171,6 @@ pub(in crate::engine::server) async fn join_tx_reaper(
                         }
                     };
                     if matches!(settled, Settlement::Unsettled(_)) {
-                        // Not proven finished: leave the handle in place so a
-                        // repeated call stays a safe no-op (a FINISHED handle
-                        // is joined directly on re-entry).
                         return settled;
                     }
                 }
@@ -131,23 +207,43 @@ pub(in crate::engine::server) struct ReleaseStopBounds {
 /// Called from the normal shutdown (before the repository flush) and from
 /// BOTH launch-rollback arms (listener bind failure; observability port
 /// failure — in the second one connections may already have opened
-/// transactions). Returns [`Settlement::Settled`] when the reaper AND the
-/// tail drain both PROVED settled. When the reaper did not settle, the
-/// registry is NOT cleared and the tail admission is NOT closed (a producer
-/// may still register releases) — the caller keeps the lock and no log line
-/// claims the sources were drained. The caller records the typed stage from
-/// the returned [`Settlement::Unsettled`].
+/// transactions). Returns [`Settlement::Settled`] when every producer has
+/// been proven settled or was never started, and the tail drain also proved
+/// settled. An unproven producer prevents registry removal and tail closure.
 pub(in crate::engine::server) async fn stop_release_sources_and_drain_tails(
     reaper: &mut Option<ReaperTask>,
     registry: Option<&Arc<TxRegistry>>,
     tails: Option<&Arc<ReleaseTails>>,
     bounds: ReleaseStopBounds,
     context: &str,
+    producers: ProducerSettlement,
     report: &mut ShutdownReport,
 ) -> Settlement {
-    let settled = join_tx_reaper(reaper, bounds.reaper, report).await;
-    if settled != Settlement::Settled {
-        return settled;
+    let producer_settlement = [
+        (producers.connections, ShutdownWaitStage::TeardownQuiescence),
+        (producers.listeners, ShutdownWaitStage::TeardownQuiescence),
+        (producers.schedule, ShutdownWaitStage::ScheduledBackupJoin),
+    ]
+    .into_iter()
+    .find(|(status, _)| !status.is_proven())
+    .map(|(status, pending_stage)| status.settlement(pending_stage));
+    if let Some(unsettled) = producer_settlement {
+        return unsettled;
+    }
+    let reaper_settlement = match (reaper.is_some(), producers.reaper) {
+        (true, ProducerStatus::Pending) => join_tx_reaper(reaper, bounds.reaper, report).await,
+        (true, ProducerStatus::Settled | ProducerStatus::NotStarted) => {
+            Settlement::Unsettled(ShutdownWaitStage::ReleaseTailDrain)
+        }
+        (true, ProducerStatus::Unsettled(stage)) => Settlement::Unsettled(stage),
+        (false, ProducerStatus::NotStarted | ProducerStatus::Settled) => Settlement::Settled,
+        (false, ProducerStatus::Pending) => {
+            Settlement::Unsettled(ShutdownWaitStage::ReleaseTailDrain)
+        }
+        (false, ProducerStatus::Unsettled(stage)) => Settlement::Unsettled(stage),
+    };
+    if reaper_settlement != Settlement::Settled {
+        return reaper_settlement;
     }
     if let Some(registry) = registry {
         // Dropping the returned `Arc`s is what triggers each RAII release
@@ -161,17 +257,16 @@ pub(in crate::engine::server) async fn stop_release_sources_and_drain_tails(
     // before the repository flush.
     #[cfg(test)]
     fire_release_sources_stopped_probe();
-    settled.worst(
-        super::release_tail_drain::drain_release_tails(
-            tails.map(|tails| tails.as_ref()),
-            true,
-            bounds.tail_deadline,
-            bounds.tail_budget,
-            context,
-            report,
-        )
-        .await,
+    let tail_settlement = super::release_tail_drain::drain_release_tails(
+        tails.map(|tails| tails.as_ref()),
+        true,
+        bounds.tail_deadline,
+        bounds.tail_budget,
+        context,
+        report,
     )
+    .await;
+    reaper_settlement.worst(tail_settlement)
 }
 
 /// A reaper task that panicked, or was cancelled WITHOUT our abort, is NOT

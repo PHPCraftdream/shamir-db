@@ -22,6 +22,7 @@ pub use boot_error::BootError;
 pub use bootstrap_mode::{BootstrapMode, Cli, Subcmd};
 #[cfg(test)]
 pub(crate) use server_handle::drain_connections;
+pub(crate) use server_handle::drain_shutdown_owner;
 #[cfg(test)]
 pub(crate) use server_handle::fire_pre_observability_registry_probe;
 #[cfg(test)]

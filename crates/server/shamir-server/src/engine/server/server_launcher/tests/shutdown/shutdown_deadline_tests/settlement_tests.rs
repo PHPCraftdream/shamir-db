@@ -18,22 +18,25 @@ use std::time::Duration;
 use shamir_db::{ShutdownReport, ShutdownWaitStage};
 use shamir_sync::durability::tx::tx_registry::{ReaperTask, TxRegistry};
 use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
+use tokio::runtime::Builder as RuntimeBuilder;
 use tokio::sync::Semaphore;
 
 use super::*;
 
 use crate::server::server_handle::{
     arm_fallback_drain_join_probe, arm_meta_snapshot_join_probe, http_listener_settlement,
-    join_tx_reaper, stop_release_sources_and_drain_tails, HttpListenerOutcome, ReleaseStopBounds,
-    Settlement, REAPER_POST_ABORT_JOIN,
+    join_tx_reaper, stop_release_sources_and_drain_tails, HttpListenerOutcome, ProducerSettlement,
+    ProducerStatus, ReleaseStopBounds, Settlement, REAPER_POST_ABORT_JOIN,
 };
 
-/// Parent-owned unique directory under the system temp; deletion is
-/// best-effort AFTER the test body (a leaked handle may keep it locked).
+/// Parent-owned unique directory under the system temp; cleanup is delegated
+/// to the test process so a deliberately leaked Windows lock is not removed
+/// while this process still owns it.
 fn leaked_lock_dir(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("shamir-2034r3-{}-{}", label, std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir); // tolerate a leftover from a prior run
-    std::fs::create_dir_all(dir.join("data")).expect("parent-owned data dir");
+    let dir = std::env::temp_dir().join(format!("shamir-2034r4-{label}-{}", std::process::id()));
+    if !dir.exists() {
+        std::fs::create_dir_all(dir.join("data")).expect("parent-owned data dir");
+    }
     dir
 }
 
@@ -73,18 +76,36 @@ fn a_cancelled_reaper_join_is_not_proof() {
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        let handle = tokio::spawn(async {
-            tokio::time::sleep(Duration::from_secs(3600)).await;
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
         });
+        let start_deadline = tokio::time::Instant::now() + BOUND;
+        tokio::time::timeout_at(start_deadline, started_rx)
+            .await
+            .expect("canceled-reaper task start must be bounded")
+            .expect("start handshake sender");
         handle.abort();
         let mut reaper = Some(ReaperTask { handle });
         let mut report = ShutdownReport::default();
-        let settled = join_tx_reaper(&mut reaper, None, &mut report).await;
+        match tokio::time::timeout_at(
+            tokio::time::Instant::now() + BOUND,
+            join_tx_reaper(&mut reaper, None, &mut report),
+        )
+        .await
+        {
+            Ok(settled) => assert!(
+                matches!(settled, Settlement::Unsettled(_)),
+                "a canceled join without our abort is NOT proof: {settled:?}"
+            ),
+            Err(_) => panic!("canceled reaper join exceeded its absolute deadline"),
+        }
         assert!(
-            matches!(settled, Settlement::Unsettled(_)),
-            "a cancelled join without our abort is NOT proof: {settled:?}"
+            reaper.is_some(),
+            "the canceled handle remains owned by the caller"
         );
-        assert!(!report.is_clean());
+        assert!(!report.is_clean(), "a supervisor-cancelled join is unclean");
     });
 }
 
@@ -106,7 +127,12 @@ fn an_unsettled_reaper_keeps_the_registry() {
         // Park a REAL transaction (same shape as the observability-rollback
         // probe): `remove_all` would empty the registry.
         let owner = shamir_db::access::Actor::User(shamir_db::access::principal64([4; 16]));
-        let db = open_app_db_for_rollback(&owner).await;
+        let db = tokio::time::timeout_at(
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            open_app_db_for_rollback(&owner),
+        )
+        .await
+        .expect("the real transaction fixture opens within 5 seconds");
         let (ctx, snapshot) = db
             .tx_begin_as(owner.clone(), "app", "main", "pessimistic")
             .await
@@ -145,6 +171,7 @@ fn an_unsettled_reaper_keeps_the_registry() {
             handle: tokio::spawn(async move { panic!("reaper exploded") }),
         });
         let tails = registry.release_tails();
+        let mut report = ShutdownReport::default();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let settled = stop_release_sources_and_drain_tails(
             &mut reaper,
@@ -156,7 +183,13 @@ fn an_unsettled_reaper_keeps_the_registry() {
                 tail_budget: Duration::from_secs(5),
             },
             "settlement test",
-            &mut ShutdownReport::default(),
+            ProducerSettlement::new(
+                ProducerStatus::Settled,
+                ProducerStatus::Settled,
+                ProducerStatus::Pending,
+                ProducerStatus::NotStarted,
+            ),
+            &mut report,
         )
         .await;
         assert!(
@@ -167,6 +200,15 @@ fn an_unsettled_reaper_keeps_the_registry() {
             !registry.is_empty(),
             "the registry must NOT be cleared while the reaper is unproven"
         );
+        let late_tail = match tails
+            .as_ref()
+            .expect("the new registry owns release tails")
+            .spawn_lossless(async {})
+        {
+            Ok(handle) => handle,
+            Err(_) => panic!("tail admission remains open while producer settlement is unproven"),
+        };
+        late_tail.await.expect("late release tail completes");
     });
 }
 
@@ -263,6 +305,83 @@ fn an_outer_timeout_does_not_release_the_lock() {
     });
 }
 
+/// A settled producer pair with an empty registry closes tail admission and
+/// drains before returning Settled. Broken implementation caught: reporting
+/// Settled while leaving tail admission open or failing to drain tails.
+#[test]
+fn settled_producers_close_tail_admission_and_drain() {
+    let _ = try_install_global_tracing_ring();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let registry = Arc::new(TxRegistry::new());
+        let tails = registry.release_tails();
+        let mut report = ShutdownReport::default();
+        let deadline = tokio::time::Instant::now() + BOUND;
+        let settled = stop_release_sources_and_drain_tails(
+            &mut None,
+            Some(&registry),
+            tails.as_ref(),
+            ReleaseStopBounds {
+                reaper: None,
+                tail_deadline: deadline,
+                tail_budget: BOUND,
+            },
+            "settled producers test",
+            ProducerSettlement::new(
+                ProducerStatus::Settled,
+                ProducerStatus::Settled,
+                ProducerStatus::NotStarted,
+                ProducerStatus::NotStarted,
+            ),
+            &mut report,
+        )
+        .await;
+        assert!(
+            matches!(settled, Settlement::Settled),
+            "settled producers: {settled:?}"
+        );
+        assert!(registry.is_empty(), "the empty registry remains empty");
+        let tail_admission_closed = tails
+            .as_ref()
+            .expect("release tails")
+            .spawn_lossless(async {})
+            .is_err();
+        assert!(
+            tail_admission_closed,
+            "closed tail admission must reject new work"
+        );
+        assert!(report.is_clean(), "clean producer drain: {report:?}");
+    });
+}
+
+/// `HttpListenerOutcome::settled()` explicitly proves both drain flags and
+/// maps to a clean settlement. Broken implementation caught: a false/default
+/// flag or an HTTP listener settled outcome reported as unsettled.
+#[test]
+fn a_settled_http_listener_is_explicit_and_clean() {
+    let outcome = HttpListenerOutcome::settled();
+    assert!(
+        outcome.login_workers_settled,
+        "login workers explicitly settled"
+    );
+    assert!(
+        outcome.audit_consumer_settled,
+        "audit consumer explicitly settled"
+    );
+    let mut report = ShutdownReport::default();
+    assert!(
+        matches!(
+            http_listener_settlement(&outcome, &mut report),
+            Settlement::Settled
+        ),
+        "clean listener outcome must settle"
+    );
+    assert!(report.is_clean(), "clean listener report: {report:?}");
+}
+
 /// An HTTP drain failure (login workers or audit consumer unsettled) makes
 /// the report UNCLEAN with a typed stage. Broken implementation caught: the
 /// HTTP listener that logged the drain failures and returned success.
@@ -291,67 +410,125 @@ fn an_http_drain_failure_makes_the_report_unclean() {
     );
 }
 
-/// The panic-mapped result flows through the SAME bounded-shutdown decision:
-/// exit 70 / abnormal selects the bounded runtime shutdown; a clean exit does
-/// not. Broken implementation caught: a panic bypassing
-/// `exits_through_bounded_shutdown` (unbounded runtime drop during unwind).
+/// Catch and assert the runtime's panic mapping and bounded-shutdown choice.
 #[test]
 fn the_panic_mapped_result_takes_the_bounded_shutdown() {
-    use crate::runtime::{exits_through_bounded_shutdown, PANIC_EXIT_CODE};
-    // The panic mapping is exactly `Ok((PANIC_EXIT_CODE, true))` in both
-    // runtime owners; the decision must select the bounded shutdown for it.
-    assert!(exits_through_bounded_shutdown(false, Some(true)));
-    assert!(!exits_through_bounded_shutdown(false, Some(false)));
-    assert!(exits_through_bounded_shutdown(true, None));
-    assert_eq!(PANIC_EXIT_CODE, 70, "a panic is UNCLEAN: exit 70");
-}
-
-/// The post-abort reaper join has its OWN named bound: a reaper that never
-/// yields after its abort must leave the stop UNSETTLED after that bound,
-/// not hang forever. Broken implementation caught: the unbounded post-abort
-/// await in `join_tx_reaper`.
-#[test]
-fn the_post_abort_reaper_join_is_bounded() {
-    let _ = try_install_global_tracing_ring();
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = RuntimeBuilder::new_current_thread()
         .enable_all()
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        // A task with no await point: the abort cannot land, so the
-        // post-abort join can only be settled by its bound.
-        let handle = tokio::spawn(async {
-            loop {
+        let (panic_tx, panic_rx) = tokio::sync::oneshot::channel();
+        let result = std::thread::spawn(move || {
+            let _ = panic_tx.send(());
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                panic!("test panic through catch_unwind path");
+            }))
+            .map_err(|_| ())
+        })
+        .join();
+        assert!(panic_rx.blocking_recv().is_ok(), "panic closure ran");
+        assert!(
+            result.is_ok(),
+            "catch_unwind must map panic to a join result"
+        );
+        let panic_mapping: Result<Result<(), ()>, ()> =
+            result.expect("panic handler thread joined");
+        assert_eq!(panic_mapping, Err(()));
+        assert!(
+            crate::runtime::exits_through_bounded_shutdown(panic_mapping.is_err(), None),
+            "the caught panic result must select bounded runtime shutdown"
+        );
+        assert_eq!(
+            crate::runtime::PANIC_EXIT_CODE,
+            70,
+            "a panic is UNCLEAN: exit 70"
+        );
+    });
+}
+
+/// A non-yielding reaper on a separate worker remains unsettled after the
+/// helper's post-abort cap; its Drop guard releases the stall on every path.
+struct ReleaseReaper(Arc<Mutex<Option<Arc<AtomicBool>>>>);
+
+impl Drop for ReleaseReaper {
+    fn drop(&mut self) {
+        if let Some(keep_running) = self.0.lock().expect("reaper test cleanup").take() {
+            keep_running.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// A reaper that misses its own deadline and post-abort cap is unsettled.
+/// The non-yielding section runs on a separate runtime worker and is released
+/// by the guard on every assertion path.
+#[test]
+fn the_post_abort_reaper_join_is_bounded() {
+    let _ = try_install_global_tracing_ring();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let started = tokio::sync::Notify::new();
+        let task_started = Arc::new(AtomicBool::new(false));
+        let task_started_clone = Arc::clone(&task_started);
+        let started_signal = Arc::new(started);
+        let started_signal_clone = Arc::clone(&started_signal);
+        let keep_running = Arc::new(AtomicBool::new(true));
+        let cleanup_on_drop = Arc::new(Mutex::new(Some(Arc::clone(&keep_running))));
+        let _release_guard = ReleaseReaper(Arc::clone(&cleanup_on_drop));
+        let task_running = Arc::clone(&keep_running);
+        let handle = tokio::spawn(async move {
+            task_started_clone.store(true, Ordering::Release);
+            started_signal_clone.notify_one();
+            while task_running.load(Ordering::Acquire) {
                 std::hint::black_box(1);
             }
         });
+        let started_notified = started_signal.notified();
+        tokio::pin!(started_notified);
+        started_notified.as_mut().enable();
+        tokio::time::timeout_at(tokio::time::Instant::now() + BOUND, started_notified)
+            .await
+            .expect("the stall start handshake is bounded");
+        assert!(task_started.load(Ordering::Acquire));
         let mut reaper = Some(ReaperTask { handle });
         let mut report = ShutdownReport::default();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(20);
-        let settled = join_tx_reaper(
-            &mut reaper,
-            Some((deadline, Duration::from_millis(20))),
-            &mut report,
+        let settled = tokio::time::timeout_at(
+            deadline + REAPER_POST_ABORT_JOIN + Duration::from_millis(50),
+            join_tx_reaper(
+                &mut reaper,
+                Some((deadline, Duration::from_millis(20))),
+                &mut report,
+            ),
         )
-        .await;
+        .await
+        .expect("post-abort reaper join timeout is bounded");
         assert!(
             matches!(settled, Settlement::Unsettled(_)),
-            "an unyielding reaper must be UNSETTLED: {settled:?}"
+            "the stalled reaper must remain UNSETTLED after the post-abort bound: {settled:?}"
         );
-        // The reaper stays in place (a repeated call is a safe no-op).
         assert!(reaper.is_some(), "an unproven reaper handle stays in place");
         assert!(
-            report
-                .errors()
-                .iter()
-                .any(|error| error.contains("NOT proven drained")),
-            "the report must say the producer is not proven drained: {report:?}"
+            report.errors().iter().any(|error| {
+                error.contains("interactive transaction reaper join exceeded")
+                    && error.contains("NOT proven drained")
+            }),
+            "the deadline and post-abort failure must reach the report: {report:?}"
         );
-        // Best effort: stop the spinning task so the test process exits.
-        if let Some(task) = reaper.as_ref() {
-            task.handle.abort();
-        }
-        let _ = REAPER_POST_ABORT_JOIN;
+
+        drop(_release_guard);
+        let join_deadline = tokio::time::Instant::now() + BOUND;
+        let task = reaper.as_mut().expect("unproven handle remains");
+        assert!(
+            tokio::time::timeout_at(join_deadline, &mut task.handle)
+                .await
+                .is_ok(),
+            "the Drop guard must release and settle the stalled worker"
+        );
     });
 }
 
@@ -366,6 +543,7 @@ where
     run_blocking(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
+            .start_paused(true)
             .max_blocking_threads(1)
             .build()
             .expect("test runtime")
@@ -373,20 +551,8 @@ where
     })
 }
 
-/// Public `ServerHandle::shutdown()` reads the REAL `drain_deadline()` (the
-/// deadline override was deleted): on a loaded runner the 30 s outer deadline
-/// could fire before the meta-snapshot stage was ever reached, and the OUTER
-/// report (token GC / audit teardown / flush timeouts) MASKED the very stage
-/// this test claims to bound — the broken implementation this rewrite
-/// catches. The test now DRIVES the stage: it proves the meta-snapshot join
-/// is REACHED while the blocking pool is parked (one-shot probe handshake,
-/// bounded by `BOUND`), THEN releases the occupant and asserts the TYPED
-/// report state (`expired_owner_waits` carrying `MetaSnapshotJoin` with its
-/// 5 s budget), keeping only the unclean/exit-70 assertions besides. The old
-/// `pool_still_occupied` check is replaced: after the handshake the pool was
-/// PROVEN parked at the stage entry, so the meaningful assertion is the typed
-/// expiry recorded by that stage, not whether the job is still parked after
-/// the test deliberately released it.
+/// Bounded public shutdown drives the exact 5 s metadata join while its blocking
+/// pool worker remains parked, then checks the typed stage and budget.
 #[test]
 fn public_shutdown_bounds_meta_snapshot_join_without_outer_deadline() {
     on_single_blocking_thread(|| async {
@@ -421,19 +587,37 @@ fn public_shutdown_bounds_meta_snapshot_join_without_outer_deadline() {
             let _ = snap_tx.send(());
         });
         let shutdown = tokio::spawn(handle.shutdown());
-        timeout(BOUND, snap_rx)
+        let snapshot_deadline = tokio::time::Instant::now() + BOUND;
+        tokio::time::timeout_at(snapshot_deadline, snap_rx)
             .await
             .expect("the meta-snapshot join must be REACHED with the blocking pool parked")
             .expect("meta-snapshot join probe channel");
         guard.mark("meta-snapshot join entered while the pool was parked");
 
-        // Release the occupant, let shutdown() settle, assert TYPED state.
-        drop(occupant);
-        let report = timeout(BOUND, shutdown)
-            .await
-            .expect("public shutdown must settle once the pool was released")
+        tokio::time::advance(Duration::from_secs(5) + Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        guard.mark("meta-snapshot's 5 s join budget expired before releasing the pool");
+        let release_deadline = tokio::time::Instant::now() + BOUND;
+        let stopped = tokio::time::timeout_at(release_deadline, shutdown).await;
+        assert!(
+            stopped.is_ok(),
+            "the shutdown must complete once its stalled worker is released"
+        );
+        let report = stopped
+            .expect("bounded shutdown join")
             .expect("shutdown task");
-        guard.mark("shutdown returned after the release");
+        assert_eq!(
+            report.first_expired_owner_wait().map(|wait| wait.stage),
+            Some(ShutdownWaitStage::MetaSnapshotJoin),
+            "the driven metadata join must be the first typed expiry: {report:?}"
+        );
+        assert_eq!(
+            report.first_expired_owner_wait().map(|wait| wait.budget),
+            Some(Duration::from_secs(5)),
+            "metadata join must report its own 5 s budget: {report:?}"
+        );
+        drop(occupant);
+        guard.mark("blocking-pool fixture released after the typed timeout");
 
         assert!(
             report

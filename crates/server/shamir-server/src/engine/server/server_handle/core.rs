@@ -16,12 +16,15 @@ use super::shutdown_probes::{
     fire_release_zero_budget_probe, fire_repo_flush_probe, fire_scheduled_join_probe,
 };
 
-use super::release_source_stop::{stop_release_sources_and_drain_tails, ReleaseStopBounds};
-use super::shutdown_owner::{
-    early_stage_bound, http_listener_settlement, record_expired_owner_wait, stage_bound,
-    DataDirLock, HttpListenerOutcome, Settlement, ShutdownOwner, CONN_DRAIN_TIMEOUT,
-    REPO_FLUSH_BUDGET,
+use super::release_source_stop::{
+    stop_release_sources_and_drain_tails, ProducerSettlement, ProducerStatus, ReleaseStopBounds,
 };
+use super::shutdown_owner::{
+    drain_listener_tasks, early_stage_bound, record_expired_owner_wait, stage_bound, DataDirLock,
+    ShutdownOwner, CONN_DRAIN_TIMEOUT, REPO_FLUSH_BUDGET,
+};
+use super::{HttpListenerOutcome, Settlement};
+
 use crate::audit_appender::FjallAuditAppender;
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
 use crate::db_handler::CancelRefusalAudit;
@@ -352,6 +355,8 @@ impl ServerHandle {
     /// `shutdown`) are unaffected: they still join the worker and
     /// drop the lock themselves.
     pub(crate) fn take_shutdown_owner(&mut self) -> ShutdownOwner {
+        let schedule_started = self.backup_schedule_task.is_some();
+        let reaper_started = self.interactive_tx_reaper.is_some();
         ShutdownOwner {
             schedule_task: self.backup_schedule_task.take(),
             owned_mutation_tasks: self.owned_mutation_tasks.clone(),
@@ -363,6 +368,20 @@ impl ServerHandle {
             tx_release_tails: self.tx_release_tails.clone(),
             tx_reaper: self.interactive_tx_reaper.take(),
             tx_registry: Some(Arc::clone(&self.tx_registry)),
+            listener_tasks: std::mem::take(&mut self.listener_tasks),
+            conn_tasks: self.conn_tasks.clone(),
+            connections_status: ProducerStatus::Pending,
+            listeners_status: ProducerStatus::Pending,
+            schedule_status: if schedule_started {
+                ProducerStatus::Pending
+            } else {
+                ProducerStatus::NotStarted
+            },
+            reaper_status: if reaper_started {
+                ProducerStatus::Pending
+            } else {
+                ProducerStatus::NotStarted
+            },
             data_dir_lock: self.data_dir_lock.take(),
         }
     }
@@ -403,62 +422,43 @@ impl ServerHandle {
                 .checked_sub(LATE_RESERVE)
                 .unwrap_or_else(tokio::time::Instant::now)
         });
-        let (listener_deadline, listener_budget) =
-            early_stage_bound(early_cutoff, CONN_DRAIN_TIMEOUT);
-        // One fixed early cutoff shared by each bounded wait.
+        let (_, listener_budget) = early_stage_bound(early_cutoff, CONN_DRAIN_TIMEOUT);
         let mut quiesced = true;
-        let mut settlement = Settlement::Settled;
-        for mut task in self.listener_tasks {
-            let abort = task.abort_handle();
-            match tokio::time::timeout_at(listener_deadline, &mut task).await {
-                Ok(joined) => {
-                    let outcome = match joined {
-                        Ok(outcome) => outcome,
-                        Err(error) => {
-                            report.add_error(format!("listener task failed: {error}"));
-                            quiesced = false;
-                            HttpListenerOutcome::settled()
-                        }
-                    };
-                    settlement = settlement.worst(http_listener_settlement(&outcome, report));
-                }
-                Err(_) => {
-                    abort.abort();
-                    let joined = tokio::time::timeout_at(
-                        early_cutoff
-                            .unwrap_or_else(|| tokio::time::Instant::now() + CONN_ABORT_TIMEOUT),
-                        &mut task,
-                    )
-                    .await
-                    .is_ok();
-                    report.add_error(format!(
-                        "HTTP listener drain exceeded {listener_budget:?}; aborted"
-                    ));
-                    quiesced &= joined;
-                }
-            }
-        }
-        // One drain budget for listeners and accepted connections together, so
-        // the stage stays inside the runtime shutdown deadline.
+        owner.listeners_status = drain_listener_tasks(
+            &mut owner.listener_tasks,
+            early_cutoff,
+            listener_budget,
+            report,
+        )
+        .await;
+        let listeners_settled = owner.listeners_status == ProducerStatus::Settled;
         let cutoff =
             early_cutoff.unwrap_or_else(|| tokio::time::Instant::now() + CONN_DRAIN_TIMEOUT);
         let remaining = cutoff.saturating_duration_since(tokio::time::Instant::now());
-        let abort_remaining = cutoff
-            .saturating_duration_since(tokio::time::Instant::now())
-            .min(CONN_ABORT_TIMEOUT);
-        let drain = drain_connections(&self.conn_tasks, remaining, abort_remaining, report);
-        match tokio::time::timeout_at(cutoff, drain).await {
-            Ok(drained) => quiesced &= drained,
+        let abort_remaining = remaining.min(CONN_ABORT_TIMEOUT);
+        let drain = drain_connections(&owner.conn_tasks, remaining, abort_remaining, report);
+        let connections_settled = match tokio::time::timeout_at(cutoff, drain).await {
+            Ok(settled) => settled && owner.conn_tasks.live() == 0,
             Err(_) => {
-                // The drain future was dropped before it could signal the
-                // forced abort: signal it here (idempotent).
-                self.conn_tasks.abort_all();
+                owner.conn_tasks.abort_all();
                 report.add_error(
                     "connection drain and abort exceeded shared early shutdown cutoff".to_string(),
                 );
-                quiesced = false;
+                false
             }
-        }
+        };
+        owner.connections_status = if connections_settled {
+            ProducerStatus::Settled
+        } else {
+            ProducerStatus::Unsettled(ShutdownWaitStage::TeardownQuiescence)
+        };
+        quiesced &= connections_settled && listeners_settled;
+        let mut settlement = if quiesced {
+            Settlement::Settled
+        } else {
+            Settlement::Unsettled(ShutdownWaitStage::TeardownQuiescence)
+        };
+
         // Gates stop after transport and connection tasks drain, so the final
         // audit flush includes their notices.
         for gate in &self.http_gates {
@@ -569,27 +569,33 @@ impl ServerHandle {
         // — and it borrows the owner, so a deadline can abandon this teardown
         // without abandoning the worker (`ShutdownOwner::drain` then awaits it
         // after the deadline).
-        if deadline_at.is_some() {
+        let schedule_started = owner.schedule_status != ProducerStatus::NotStarted;
+        let schedule_settlement = if deadline_at.is_some() {
             let (schedule_deadline, schedule_budget) =
                 early_stage_bound(early_cutoff, REPO_FLUSH_BUDGET);
             #[cfg(test)]
             fire_scheduled_join_probe();
-            if owner
+            owner
                 .join_schedule(Some((schedule_deadline, schedule_budget)), report)
                 .await
-                != Settlement::Settled
-            {
-                // The run is NOT interrupted: keep the owner intact for the
-                // post-deadline join and do not flush ahead of it.
-                quiesced = false;
-            }
         } else {
-            // Keep the probe at the actual unbounded join too: backup-schedule
-            // tests call ServerHandle::shutdown(), which has no outer deadline.
             #[cfg(test)]
             fire_scheduled_join_probe();
-            owner.join_schedule(None, report).await;
+            owner.join_schedule(None, report).await
+        };
+        if schedule_settlement != Settlement::Settled {
+            quiesced = false;
         }
+        owner.schedule_status = match schedule_settlement {
+            Settlement::Settled if !schedule_started => ProducerStatus::NotStarted,
+            Settlement::Settled => ProducerStatus::Settled,
+            Settlement::Unsettled(ShutdownWaitStage::ScheduledBackupJoin)
+                if owner.schedule_task.is_some() =>
+            {
+                ProducerStatus::Pending
+            }
+            Settlement::Unsettled(stage) => ProducerStatus::Unsettled(stage),
+        };
         tracing::debug!(stage = "mutation_worker_join", "shutdown stage");
         if let Some(tracker) = &self.owned_mutation_tasks {
             tracker.close();
@@ -653,16 +659,26 @@ impl ServerHandle {
             // entry before the outer timeout.
             let (tail_deadline, tail_budget) =
                 stage_bound(deadline_at, RELEASE_TAIL_DRAIN, Duration::from_millis(250));
+            let (release_reaper_deadline, release_reaper_budget) = match reaper_bound {
+                Some((deadline, budget)) => (deadline, budget),
+                None => stage_bound(None, CONN_DRAIN_TIMEOUT, Duration::ZERO),
+            };
             let release_stop = stop_release_sources_and_drain_tails(
                 &mut owner.tx_reaper,
                 Some(&self.tx_registry),
                 self.tx_release_tails.as_ref(),
                 ReleaseStopBounds {
-                    reaper: reaper_bound,
+                    reaper: Some((release_reaper_deadline, release_reaper_budget)),
                     tail_deadline,
                     tail_budget,
                 },
                 "before the repository flush",
+                ProducerSettlement::graceful(
+                    owner.connections_status,
+                    owner.listeners_status,
+                    owner.reaper_status,
+                    owner.schedule_status,
+                ),
                 report,
             )
             .await;
@@ -762,23 +778,28 @@ impl ServerHandle {
             };
             let (bound_at, bound) =
                 stage_bound(deadline_at, META_SNAPSHOT_JOIN_TIMEOUT, reserve_after);
-            if tokio::time::timeout_at(bound_at, snap.handle)
-                .await
-                .is_err()
-            {
-                tracing::warn!(
-                    ?bound,
-                    "shutdown: the meta snapshot task did not stop in time",
-                );
-                report.add_error(format!(
-                    "{ERR_META_SNAPSHOT_UNSETTLED} {bound:?}: the periodic metadata snapshot \
-                     task has not dropped its `server_meta` store handle, so the `server_meta` \
-                     store may still be locked and an immediate reboot on the same data \
-                     directory can fail"
-                ));
-                record_expired_owner_wait(ShutdownWaitStage::MetaSnapshotJoin, bound, report);
-                settlement =
-                    settlement.worst(Settlement::Unsettled(ShutdownWaitStage::MetaSnapshotJoin));
+            match tokio::time::timeout_at(bound_at, snap.handle).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    report.add_error(format!("meta snapshot task join failed: {error}"));
+                    settlement = settlement
+                        .worst(Settlement::Unsettled(ShutdownWaitStage::MetaSnapshotJoin));
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        ?bound,
+                        "shutdown: the meta snapshot task did not stop in time",
+                    );
+                    report.add_error(format!(
+                        "{ERR_META_SNAPSHOT_UNSETTLED} {bound:?}: the periodic metadata snapshot \
+                         task has not dropped its `server_meta` store handle, so the `server_meta` \
+                         store may still be locked and an immediate reboot on the same data \
+                         directory can fail"
+                    ));
+                    record_expired_owner_wait(ShutdownWaitStage::MetaSnapshotJoin, bound, report);
+                    settlement = settlement
+                        .worst(Settlement::Unsettled(ShutdownWaitStage::MetaSnapshotJoin));
+                }
             }
         }
         // 7. (moved to stage 3c) the interactive-tx reaper is a release-tail

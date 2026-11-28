@@ -39,6 +39,59 @@ use crate::server::server_launcher::audit_teardown::inject_teardown_error;
 use crate::server::{BootstrapMode, ServerLauncher};
 
 #[test]
+fn rollback_meta_snapshot_join_is_clean_when_task_completes() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let task = spawn_meta_snapshot_task(
+            Arc::new(InMemoryLockoutStore::new()),
+            Arc::new(InMemoryRateLimiter::new(0)),
+            CancellationToken::new(),
+        );
+        let mut cleanup = ShutdownReport::default();
+        assert_eq!(
+            join_meta_snapshot_settled("test-meta-clean", Some(task), &mut cleanup).await,
+            crate::server::server_handle::Settlement::Settled,
+            "clean metadata task must settle"
+        );
+        assert!(cleanup.is_clean(), "clean metadata join: {cleanup:?}");
+    });
+}
+
+/// A panicked metadata task is a failed join, not proof of settlement.
+/// Mutant: treating every completed JoinHandle as clean.
+#[test]
+fn rollback_meta_snapshot_join_preserves_join_error() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let task = spawn_meta_snapshot_task(
+            Arc::new(InMemoryLockoutStore::new()),
+            Arc::new(InMemoryRateLimiter::new(0)),
+            CancellationToken::new(),
+        );
+        task.handle.abort();
+        let mut cleanup = ShutdownReport::default();
+        assert_eq!(
+            join_meta_snapshot_settled("test-meta-panic", Some(task), &mut cleanup).await,
+            crate::server::server_handle::Settlement::Unsettled(
+                shamir_db::ShutdownWaitStage::MetaSnapshotJoin
+            ),
+            "panicked metadata task must be unsettled"
+        );
+        assert!(
+            !cleanup.is_clean(),
+            "join error must reach cleanup: {cleanup:?}"
+        );
+    });
+}
+
+/// The timeout case is exercised by `rollback_meta_snapshot_join_is_bounded_with_a_saturated_blocking_pool`.
+#[test]
 fn launch_rollback_cleanup_logs_errors_and_repository_failures() {
     let _ = try_install_global_tracing_ring();
 
@@ -95,6 +148,17 @@ impl LockoutSnapshotSink for SaveSignal {
     }
 }
 
+/// Releases the blocking-pool fixture even if an assertion unwinds.
+struct ReleaseBlockingJob(Option<std::sync::mpsc::Sender<()>>);
+
+impl Drop for ReleaseBlockingJob {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            let _ = release.send(());
+        }
+    }
+}
+
 /// Polls a future exactly once without waiting for it.
 async fn poll_once<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
     std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *future).poll(cx))).await
@@ -127,16 +191,18 @@ fn rollback_meta_snapshot_join_is_bounded_with_a_saturated_blocking_pool() {
     runtime.block_on(async {
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_on_drop = ReleaseBlockingJob(Some(release_tx));
         let occupant_done = Arc::new(AtomicBool::new(false));
         let job_done = Arc::clone(&occupant_done);
-        // Detached on purpose: the sender's drop releases the job.
+        // Detached on purpose: the guard releases it after the timeout assertions.
         drop(tokio::task::spawn_blocking(move || {
             let _ = started_tx.send(());
             let _ = release_rx.recv();
             job_done.store(true, Ordering::SeqCst);
         }));
+        let occupant_deadline = tokio::time::Instant::now() + ROLLBACK_BOUND;
         started_rx
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(occupant_deadline.saturating_duration_since(tokio::time::Instant::now()))
             .expect("the occupying job must start on the only blocking thread");
 
         let shutdown = CancellationToken::new();
@@ -156,9 +222,11 @@ fn rollback_meta_snapshot_join_is_bounded_with_a_saturated_blocking_pool() {
             tokio::task::yield_now().await;
         }
 
+        let mut cleanup = ShutdownReport::default();
         let mut join = Box::pin(join_meta_snapshot_settled(
             "test-rollback-meta-join",
             Some(task),
+            &mut cleanup,
         ));
         assert!(
             poll_once(&mut join).await.is_pending(),
@@ -170,24 +238,28 @@ fn rollback_meta_snapshot_join_is_bounded_with_a_saturated_blocking_pool() {
             "the join must still be waiting just before its 5 s bound"
         );
         tokio::time::advance(Duration::from_millis(20)).await;
-        let returned = poll_once(&mut join).await;
-        let still_occupied = !occupant_done.load(Ordering::SeqCst);
-        drop(release_tx);
-        assert!(
-            returned.is_ready(),
-            "the join must return once its bound passed, with the pool saturated"
+        assert_eq!(
+            poll_once(&mut join).await,
+            Poll::Ready(crate::server::server_handle::Settlement::Unsettled(
+                shamir_db::ShutdownWaitStage::MetaSnapshotJoin,
+            )),
+            "the 5 s timeout must settle as a typed metadata-join failure"
+        );
+        drop(join);
+        assert_eq!(
+            cleanup.first_expired_owner_wait().map(|wait| wait.stage),
+            Some(shamir_db::ShutdownWaitStage::MetaSnapshotJoin),
+            "the first typed expiry must be the driven meta-snapshot stage: {cleanup:?}"
+        );
+        assert_eq!(
+            cleanup.first_expired_owner_wait().map(|wait| wait.budget),
+            Some(Duration::from_secs(5)),
+            "the expired meta-snapshot join must report its 5 s budget: {cleanup:?}"
         );
         assert!(
-            still_occupied,
-            "the join must return while the pool is still occupied"
+            !occupant_done.load(Ordering::SeqCst),
+            "the single blocking worker is still occupied at the 5 s expiry"
         );
-        // The occupant is released: the final snapshot job queued behind it must
-        // now run and save. A task that never submitted the job (or submitted
-        // something else) leaves this wait to its bound.
-        saved_rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("the final snapshot job must have been queued behind the occupant");
-
         let records = shared_ring().snapshot();
         assert!(
             records.iter().any(|record| record.level == "ERROR"
@@ -198,6 +270,11 @@ fn rollback_meta_snapshot_join_is_bounded_with_a_saturated_blocking_pool() {
                     .contains("error=\"meta snapshot task did not stop within 5s")),
             "the expired join must be logged at ERROR: {records:?}"
         );
+
+        drop(release_on_drop);
+        saved_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the queued final snapshot must run after releasing the worker");
     });
 }
 
@@ -263,6 +340,18 @@ fn rollback_boot_config(data_dir: PathBuf, port: u16) -> Config {
 /// that discards teardown's entries or logs a different report object fails
 /// the log assertion. The teardown's own failure-to-entry mapping is pinned by
 /// the audit-teardown tests; this test pins the report-object identity, the
+/// logging path, the stage name, the boot error and the lock-retaining retry.
+///
+/// This injected-error case covers preservation of the original BootError and
+/// the lock-retaining retry. It does not establish that a meta snapshot owns
+/// the lock: the injected teardown error is a possible holder/reason only.
+/// A clean rollback/relaunch is covered separately.
+/// reproducible through the bind failure alone, so the real report is given
+/// one typed error through the cfg(test) seam INSIDE `teardown_audit` itself,
+/// added to the teardown's own report before it returns — so a rollback arm
+/// that discards teardown's entries or logs a different report object fails
+/// the log assertion. The teardown's own failure-to-entry mapping is pinned by
+/// the audit-teardown tests; this test pins the report-object identity, the
 /// logging path, the stage name, the boot error and the store release.
 ///
 /// Mutants killed: the rollback logging a FABRICATED report instead of the
@@ -270,7 +359,64 @@ fn rollback_boot_config(data_dir: PathBuf, port: u16) -> Config {
 /// the rollback leaking the stores (the relaunch then cannot take the
 /// data_dir's fjall locks and fails).
 #[test]
-fn a_real_failed_launch_after_the_stores_open_reports_real_cleanup() {
+fn a_clean_failed_launch_after_the_stores_open_releases_lock_for_retry() {
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the port blocker");
+    let port = blocker.local_addr().expect("blocker address").port();
+    let temp = tempfile::tempdir().expect("test root");
+    let data_dir = temp.path().join("data");
+    create_private_dir(&data_dir).expect("private data directory");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let deadline = std::time::Instant::now() + ROLLBACK_BOUND;
+
+    let launch = runtime
+        .block_on(async {
+            tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                ServerLauncher {
+                    config: rollback_boot_config(data_dir.clone(), port),
+                    bootstrap: BootstrapMode::Skip,
+                    node_mode: NodeMode::ReadWrite,
+                }
+                .launch(),
+            )
+            .await
+        })
+        .expect("failed launch bounded");
+    let error = match launch {
+        Ok(_) => panic!("the held port must fail the launch after the stores opened"),
+        Err(error) => error,
+    };
+    let original_message = error.to_string();
+    assert!(
+        original_message.contains("listener bind")
+            && original_message.contains("HTTP bind")
+            && original_message.contains(&port.to_string()),
+        "the original listener-bind boot error must be preserved: {original_message}"
+    );
+
+    drop(blocker);
+    runtime
+        .block_on(async {
+            tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                ServerLauncher {
+                    config: rollback_boot_config(data_dir.clone(), 0),
+                    bootstrap: BootstrapMode::Skip,
+                    node_mode: NodeMode::ReadWrite,
+                }
+                .launch(),
+            )
+            .await
+        })
+        .expect("same-process relaunch bounded")
+        .expect("clean rollback releases lock and stores");
+}
+
+#[test]
+fn a_real_failed_launch_after_the_stores_open_reports_real_cleanup_and_retry_is_already_running() {
     let _ = try_install_global_tracing_ring();
     let blocker = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the port blocker");
     let port = blocker.local_addr().expect("blocker address").port();
@@ -308,10 +454,12 @@ fn a_real_failed_launch_after_the_stores_open_reports_real_cleanup() {
         Ok(_handle) => panic!("the held port must fail the launch after the stores opened"),
         Err(error) => error,
     };
+    let original_message = error.to_string();
     assert!(
-        matches!(&error, crate::server::BootError::Bind(message)
-            if message.contains(&port.to_string())),
-        "the launch must fail on the listener bind with the held port: {error}"
+        original_message.contains("listener bind")
+            && original_message.contains("HTTP bind")
+            && original_message.contains(&port.to_string()),
+        "the original listener-bind boot error must be preserved: {original_message}"
     );
 
     let records = shared_ring().snapshot();
@@ -326,37 +474,28 @@ fn a_real_failed_launch_after_the_stores_open_reports_real_cleanup() {
          \"listener bind\": {records:?}"
     );
 
-    // The stores opened before the failure and must be RELEASED by the
-    // rollback: a relaunch on the same data_dir takes the fjall locks again.
-    let relaunch_data_dir = data_dir.clone();
-    let handle = runtime
+    // Injected cleanup failure keeps the lock despite releasing the fjall stores.
+    // A same-process relaunch must fail specifically on the data-directory lock.
+    let retry_error = match runtime
         .block_on(async {
             tokio::time::timeout_at(
                 tokio::time::Instant::from_std(deadline),
-                Box::pin(
-                    ServerLauncher {
-                        config: rollback_boot_config(relaunch_data_dir, 0),
-                        bootstrap: BootstrapMode::Skip,
-                        node_mode: NodeMode::ReadWrite,
-                    }
-                    .launch(),
-                ),
+                ServerLauncher {
+                    config: rollback_boot_config(data_dir.clone(), 0),
+                    bootstrap: BootstrapMode::Skip,
+                    node_mode: NodeMode::ReadWrite,
+                }
+                .launch(),
             )
             .await
         })
-        .expect("relaunch bounded")
-        .expect("the relaunch must take the stores back: the rollback released them");
-    let clean = runtime
-        .block_on(async {
-            tokio::time::timeout_at(
-                tokio::time::Instant::from_std(deadline),
-                crate::runtime::drain_server(handle, std::time::Duration::from_secs(30)),
-            )
-            .await
-        })
-        .expect("relaunch shutdown bounded");
+        .expect("rollback retry bounded")
+    {
+        Ok(_) => panic!("unclean rollback must retain its instance lock"),
+        Err(error) => error,
+    };
     assert!(
-        clean.is_clean(),
-        "the relaunch shutdown must be clean: {clean:?}"
+        matches!(&retry_error, crate::server::BootError::AlreadyRunning(path) if path == &data_dir),
+        "the failed retry must be AlreadyRunning for this data directory: {retry_error}"
     );
 }

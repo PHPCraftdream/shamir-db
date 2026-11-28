@@ -13,8 +13,9 @@ use shamir_db::{ShutdownReport, ShutdownWaitStage};
 use shamir_sync::durability::tx::tx_registry::ReaperTask;
 use shamir_sync::durability::tx::tx_registry::TxRegistry;
 
-use crate::server::server_handle::release_source_stop::stop_release_sources_and_drain_tails;
-use crate::server::server_handle::release_source_stop::ReleaseStopBounds;
+use crate::server::server_handle::release_source_stop::{
+    stop_release_sources_and_drain_tails, ProducerSettlement, ReleaseStopBounds,
+};
 use crate::server::server_handle::{MetaSnapshotTask, Settlement};
 
 /// Upper bound for joining the meta-snapshot task in a rollback. The task still
@@ -48,6 +49,7 @@ pub(super) async fn stop_release_sources_settled(
     stage: &'static str,
     reaper: &mut Option<ReaperTask>,
     registry: &Arc<TxRegistry>,
+    producers: ProducerSettlement,
     cleanup: &mut ShutdownReport,
 ) -> Settlement {
     let tails = registry.release_tails();
@@ -62,6 +64,7 @@ pub(super) async fn stop_release_sources_settled(
             tail_budget: ROLLBACK_RELEASE_DRAIN,
         },
         stage,
+        producers,
         cleanup,
     )
     .await;
@@ -74,33 +77,63 @@ pub(super) async fn stop_release_sources_settled(
 pub(super) async fn join_meta_snapshot_settled(
     stage: &'static str,
     task: Option<MetaSnapshotTask>,
+    cleanup: &mut ShutdownReport,
 ) -> Settlement {
     let Some(task) = task else {
         return Settlement::Settled;
     };
-    if tokio::time::timeout(META_SNAPSHOT_JOIN_TIMEOUT, task.handle)
-        .await
-        .is_err()
-    {
-        tracing::error!(
-            stage,
-            error = "meta snapshot task did not stop within 5s: it may still hold the \
-                     server_meta store lock, so an immediate retry on the same data \
-                     directory can fail",
-            "launch rollback cleanup error"
-        );
-        return Settlement::Unsettled(ShutdownWaitStage::MetaSnapshotJoin);
+    match tokio::time::timeout(META_SNAPSHOT_JOIN_TIMEOUT, task.handle).await {
+        Ok(Ok(())) => Settlement::Settled,
+        Ok(Err(error)) => {
+            tracing::error!(stage, %error, "launch rollback meta snapshot task join failed");
+            cleanup.add_error(format!(
+                "launch rollback meta snapshot task join failed: {error}"
+            ));
+            Settlement::Unsettled(ShutdownWaitStage::MetaSnapshotJoin)
+        }
+        Err(_) => {
+            tracing::error!(
+                stage,
+                error = "meta snapshot task did not stop within 5s",
+                "launch rollback cleanup error"
+            );
+            cleanup.record_expired_owner_wait(
+                ShutdownWaitStage::MetaSnapshotJoin,
+                META_SNAPSHOT_JOIN_TIMEOUT,
+            );
+            Settlement::Unsettled(ShutdownWaitStage::MetaSnapshotJoin)
+        }
     }
-    Settlement::Settled
 }
 
 /// Join the cursor-reaper task of a failed launch. Both rollback arms do the
 /// same unbounded await (the reaper is cooperative and its shutdown token is
 /// already cancelled); kept here so the launcher's rollback arms stay one
 /// line each.
-pub(super) async fn join_cursor_reaper(reaper: Option<crate::cursor_registry::CursorReaperTask>) {
-    if let Some(reaper) = reaper {
-        let _ = reaper.handle.await;
+pub(super) async fn join_cursor_reaper(
+    reaper: Option<crate::cursor_registry::CursorReaperTask>,
+    cleanup: &mut ShutdownReport,
+) -> Settlement {
+    let Some(reaper) = reaper else {
+        return Settlement::Settled;
+    };
+    match tokio::time::timeout(ROLLBACK_WORKER_DRAIN, reaper.handle).await {
+        Ok(Ok(())) => Settlement::Settled,
+        Ok(Err(error)) => {
+            tracing::error!(%error, "launch rollback cursor reaper join failed");
+            cleanup.add_error(format!(
+                "launch rollback cursor reaper join failed: {error}"
+            ));
+            Settlement::Unsettled(ShutdownWaitStage::TeardownQuiescence)
+        }
+        Err(_) => {
+            tracing::error!("launch rollback cursor reaper join exceeded its bound");
+            cleanup.record_expired_owner_wait(
+                ShutdownWaitStage::TeardownQuiescence,
+                ROLLBACK_WORKER_DRAIN,
+            );
+            Settlement::Unsettled(ShutdownWaitStage::TeardownQuiescence)
+        }
     }
 }
 

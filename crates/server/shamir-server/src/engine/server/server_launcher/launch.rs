@@ -47,7 +47,7 @@ use super::helpers::{boot_now_ns, default_node_id, REPL_RECONCILE_INTERVAL};
 /// Bound for draining the detached mutation workers and the online-export
 /// service in a launch rollback arm (the boot error still wins afterwards).
 use super::http::BootGuard;
-use super::listeners::{spawn_listeners, ListenerEnv, SpawnedListeners};
+use super::listeners::{drain_listener_producers, spawn_listeners, ListenerEnv, SpawnedListeners};
 use super::load_metrics::bind_load_source;
 
 #[path = "support/rollback_cleanup.rs"]
@@ -643,19 +643,16 @@ impl ServerLauncher {
         .await
         {
             Ok(listeners) => listeners,
-            Err(error) => {
-                // The instance lock lives in the leak-on-drop guard: only a
-                // PROVEN settlement releases it, any expiry or non-clean
-                // store-release probe leaks it, and `error` is returned
-                // unchanged either way.
+            Err((error, connections_settled, listeners_settled)) => {
                 let mut cleanup = shamir_db::ShutdownReport::default();
-                shutdown_token.cancel();
                 settle_rollback(rollback_settlement::RollbackSettlement {
                     stage: "listener bind",
                     data_dir: config.data_dir.clone(),
                     cancel_refusal_audit: &cancel_refusal_audit,
                     scheduler,
                     reaper: interactive_tx_reaper.take(),
+                    reaper_started: true,
+                    schedule_started: false,
                     registry: &tx_registry_for_rollback,
                     meta_snapshot_task: meta_snapshot_task.take(),
                     cursor_reaper,
@@ -678,6 +675,8 @@ impl ServerLauncher {
                         rate_limit,
                     },
                     lock: data_dir_lock,
+                    connections_settled,
+                    listeners_settled,
                     cleanup: &mut cleanup,
                 })
                 .await;
@@ -772,50 +771,18 @@ impl ServerLauncher {
             Err(error) => {
                 cancel_refusal_audit.close();
                 shutdown_token.cancel();
-                let listener_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                for mut task in listener_tasks {
-                    let abort = task.abort_handle();
-                    match tokio::time::timeout_at(listener_deadline, &mut task).await {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(join_error)) => {
-                            tracing::error!(%join_error, "listener task failed during launch rollback");
-                        }
-                        Err(_) => {
-                            tracing::error!(
-                                "HTTP listener drain exceeded during launch rollback; aborting"
-                            );
-                            abort.abort();
-                            if tokio::time::timeout(Duration::from_secs(2), &mut task)
-                                .await
-                                .is_err()
-                            {
-                                tracing::error!(
-                                    "listener task did not stop after launch rollback abort"
-                                );
-                            }
-                        }
-                    }
-                }
-                if tokio::time::timeout(Duration::from_secs(10), conn_tasks.wait_idle())
-                    .await
-                    .is_err()
-                {
-                    conn_tasks.abort_all();
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(2), conn_tasks.wait_idle()).await;
-                }
-                for gate in http_gates {
-                    gate.shutdown().await;
-                }
+                let (connections_settled, listeners_settled) =
+                    drain_listener_producers(listener_tasks, &conn_tasks, http_gates).await;
                 token_service.shutdown_gc().await;
                 let mut cleanup = shamir_db::ShutdownReport::default();
-                shutdown_token.cancel();
                 settle_rollback(rollback_settlement::RollbackSettlement {
                     stage: "observability bind",
                     data_dir: config.data_dir.clone(),
                     cancel_refusal_audit: &cancel_refusal_audit,
                     scheduler,
                     reaper: interactive_tx_reaper.take(),
+                    reaper_started: true,
+                    schedule_started: false,
                     registry: &tx_registry_for_rollback,
                     meta_snapshot_task: meta_snapshot_task.take(),
                     cursor_reaper,
@@ -838,6 +805,8 @@ impl ServerLauncher {
                         rate_limit,
                     },
                     lock: data_dir_lock,
+                    connections_settled,
+                    listeners_settled,
                     cleanup: &mut cleanup,
                 })
                 .await;
