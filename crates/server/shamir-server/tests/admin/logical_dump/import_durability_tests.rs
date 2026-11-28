@@ -314,11 +314,16 @@ fn import_load_flushes_on_bytes_not_only_records() {
 // commits, and the commit-boundary cancellation seam.
 // ---------------------------------------------------------------------------
 
-/// Distinct interner name bytes per custom-fixture row (`bulk/fields`).
-const NAME_BYTES: usize = 1024 * 1024;
+/// Distinct interner name bytes per custom-fixture row (`bulk/fields`): each
+/// ASCII map key is exactly 409,600 bytes. Projection charges map keys and
+/// binary payloads against the 512 KiB scoped budget, but not string payload;
+/// the name alone leaves 114,688 B for binary data.
+const NAME_BYTES: usize = 400 * 1024;
 
-/// String body bytes per custom-fixture row.
-const BODY_BYTES: usize = 512 * 1024;
+/// String body bytes per custom-fixture row (1,180,000 B). String payload is
+/// excluded from projection's key/binary budget; key+body is 1,589,600 B, so
+/// the encoded record is about 1.6 MB, 14+ MiB under the 16 MiB frame limit.
+const BODY_BYTES: usize = 1_180_000;
 
 /// Ops per Batch (mirrors fixture.rs `STREAM_BATCH_OPS` ≤ the 50-query cap).
 const CUSTOM_BATCH_OPS: usize = 25;
@@ -328,8 +333,13 @@ const BOUNDARY_DEADLINE: Duration = Duration::from_secs(240);
 
 /// Build a custom fixture (does NOT touch fixture.rs): db `app`, repo
 /// `bulk` (fjall_raw), table `fields` (enable_indexes = false), then
-/// `rows` inserts where row i carries ONE distinct ~1 MiB field name and
-/// a ~512 KiB string value, in batches of [`CUSTOM_BATCH_OPS`] ops.
+/// `rows` inserts where row i carries ONE distinct 409,600-byte UTF-8 field
+/// name and a 1,180,000-byte string body (1,589,600 B combined), in batches
+/// of [`CUSTOM_BATCH_OPS`] ops. Projection counts the map-key bytes but
+/// excludes string payload bytes; this record charges only 409,600 B of the
+/// 512 KiB key/binary budget, leaving 114,688 B for binary data. Its encoded
+/// record is about 1.6 MB, well below the 16 MiB frame limit, so this fixture
+/// remains exportable.
 async fn build_field_fixture(root: &Path, rows: usize) {
     let owner = create_owner_user(root).await;
     let home = ShamirDb::init(SystemStoreConfig::Fjall(system_store_path(root)))
@@ -362,9 +372,9 @@ async fn build_field_fixture(root: &Path, rows: usize) {
     for start in (0..rows).step_by(CUSTOM_BATCH_OPS) {
         let mut batch = Batch::new();
         for i in start..(start + CUSTOM_BATCH_OPS).min(rows) {
-            // Distinct name, exactly NAME_BYTES chars per row.
+            // Distinct ASCII name, exactly NAME_BYTES UTF-8 bytes per row.
             let name = format!("f{i:020}_{}", "n".repeat(NAME_BYTES - 22));
-            assert_eq!(name.chars().count(), NAME_BYTES);
+            assert_eq!(name.len(), NAME_BYTES);
             let mut row = new_map();
             row.insert(name, QueryValue::Str(body.clone()));
             batch.op(
@@ -433,13 +443,20 @@ fn field_import_rows(artifact: &Path) -> Vec<RecordItem> {
 /// row before checking the delta trigger, measure actual encoded `InnerValue`
 /// bodies, and size each candidate complete WAL entry with the WAL encoder.
 /// The returned positions are the incoming row positions at each commit (the
-/// final entry is the tail commit).
-fn expected_commit_positions(records: &[RecordItem]) -> Vec<u64> {
+/// final entry is the tail commit); `trigger_position` records the first row
+/// whose accumulated delta crosses the encoded 8 MiB persistence threshold.
+struct CommitSimulation {
+    positions: Vec<u64>,
+    trigger_position: Option<u64>,
+}
+
+fn expected_commit_positions(records: &[RecordItem]) -> CommitSimulation {
     let interner = Interner::new();
     let persisted_high_water = std::cell::Cell::new(0_u64);
     let mut delta = BTreeMap::<u64, String>::new();
     let mut puts = Vec::<WalOpV2>::new();
     let mut positions = Vec::new();
+    let mut trigger_position = None;
     let mut last_id = 0_u64;
     for (index, record) in records.iter().enumerate() {
         let value = into_query_value(record.value.clone()).unwrap();
@@ -468,13 +485,16 @@ fn expected_commit_positions(records: &[RecordItem]) -> Vec<u64> {
         let trigger_persisted =
             encoded_delta_len(&record.repository, &record.table, &candidate_delta)
                 > RECORD_TX_MAX_BYTES / 4;
+        let position = index as u64 + 1;
+        if trigger_persisted && trigger_position.is_none() {
+            trigger_position = Some(position);
+        }
         let (admission_delta, row_delta) = if trigger_persisted {
             persisted_high_water.set(interner.max_published_id());
             (BTreeMap::new(), BTreeMap::new())
         } else {
             (candidate_delta.clone(), candidate_names)
         };
-        let position = index as u64 + 1;
         let mut candidate_puts = puts.clone();
         candidate_puts.push(put.clone());
         if !puts.is_empty()
@@ -502,7 +522,10 @@ fn expected_commit_positions(records: &[RecordItem]) -> Vec<u64> {
     if !puts.is_empty() {
         positions.push(last_id);
     }
-    positions
+    CommitSimulation {
+        positions,
+        trigger_position,
+    }
 }
 
 fn exact_single_record_bound(record: &RecordItem) -> u64 {
@@ -591,17 +614,24 @@ fn make_simulation_entry(
     }
 }
 
-/// The 60-row distinct-name fixture crosses the 8 MiB interner-delta trigger
-/// after interning the row whose exact accumulated delta exceeds the threshold,
-/// before admission. The split row is simulated from the artifact values and
-/// exact complete-entry encoder lengths.
+/// With 400 KiB names, the encoded 20-name delta is 8,192,480 B and the
+/// 21st raises it to 8,602,104 B (>8 MiB), so persistence triggers at row 21
+/// before admission. The complete-entry simulator calls the WAL encoder for
+/// every candidate: the first 20 puts plus their delta fit; row 21 is admitted
+/// after persistence clears that delta. Rows 22–26 plus their pending name
+/// tuples still fit, while row 27 exceeds 32 MiB and splits the transaction;
+/// `simulation.positions` is asserted as [27, 30] and compared with the
+/// observed attempt-local boundary submissions. Projection counts
+/// map-key bytes and binary bytes, not string payload; the 409,600-byte key
+/// leaves 114,688 B under 512 KiB for binary data. The ~1.6 MB encoded record
+/// is below the 16 MiB frame limit.
 #[test]
 fn import_load_splits_large_interner_delta() {
     let rt = runtime();
     let _enter = rt.enter();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    rt.block_on(timeout(BUILD_BUDGET, build_field_fixture(&root, 60)))
+    rt.block_on(timeout(BUILD_BUDGET, build_field_fixture(&root, 30)))
         .unwrap();
     let artifact = root.join("dump.mpack");
     fixture::export_on(&rt, &root, &fixture::export_args("app", &artifact, false));
@@ -624,25 +654,29 @@ fn import_load_splits_large_interner_delta() {
         .block_on(timeout(IMPORT_BUDGET, async { handle.await.unwrap() }))
         .unwrap()
         .unwrap();
-    let expected = expected_commit_positions(&field_import_rows(&artifact));
-    let exact_split = expected.first().copied().expect("midstream commit missing");
+    let records = field_import_rows(&artifact);
+    let simulation = expected_commit_positions(&records);
+    assert_eq!(simulation.trigger_position, Some(21));
+    assert_eq!(simulation.positions, vec![27, 30]);
     assert_eq!(imported.tx_commits, 2);
-    assert_eq!(expected.len(), 2);
-    // The first expected position comes from the encoded-length simulator
-    // and is checked against observed submissions.
-    assert_eq!(*positions.lock().unwrap(), expected);
-    assert!(exact_split < 60, "one commit must split the stream mid-row");
+    // The exact encoder-simulated positions must equal submissions observed
+    // at the attempt-local commit boundary: row 27, then the row-30 tail.
+    assert_eq!(*positions.lock().unwrap(), simulation.positions);
     assert!(imported.peak_staged_bytes <= RECORD_TX_MAX_BYTES);
     let published = read_published_records(&rt, &target, &[("bulk", "fields")]);
     let artifact_side = read_artifact_records(&artifact);
     assert_eq!(
         published, artifact_side,
-        "all 60 huge-name rows published byte-identical"
+        "all 30 exportable custom-fixture rows published byte-identical"
     );
 }
 
 /// Refusal through the real import pipeline: the tiny attempt-local cap is
-/// applied only after the interner trigger/persist path has run.
+/// applied only after the interner trigger/persist path has run. The ordinary
+/// `build_and_export(..., 1, 0)` streaming fixture has short map keys, an
+/// 8,192-byte string, and a 256-byte binary value (plus key bytes), all well
+/// below projection.rs's 512 KiB key/binary expansion budget; it does not use
+/// the custom fixture's giant names or bodies.
 #[test]
 fn import_refuses_a_row_with_exact_typed_bound_before_any_submission() {
     let rt = runtime();
