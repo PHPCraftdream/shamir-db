@@ -408,9 +408,9 @@ async fn drop_before_the_pipeline_releases() {
     guard.mark("cleanup owned release");
 }
 
-/// A pessimistic TxExecute writer waits on the held key, then performs a real write after rollback.
-/// The MVCC lock implementation waits (it does not return a conflict), so this scenario bounds
-/// the wait and asserts the second writer's actual successful batch after release.
+/// Catches rollback failing to release the exclusive MVCC lock: the writer remains waiting or its
+/// `n=-1` write never lands. The old `yield_now/is_finished` probe was insufficient; wait for the
+/// second tx's LockState::Lock activity to prove it is parked on the held key before rollback.
 #[tokio::test]
 async fn pessimistic_writer_proceeds_after_owner_rollback() {
     let guard =
@@ -431,11 +431,22 @@ async fn pessimistic_writer_proceeds_after_owner_rollback() {
         )
         .await;
         let pending = spawn_waiter(&Arc::new(handler.clone()), session(2, 2, true), 1);
-        tokio::task::yield_now().await;
-        assert!(
-            !pending.is_finished(),
-            "second writer must be waiting for A's exclusive lock"
-        );
+        tokio::time::timeout(TIMEOUT, async {
+            loop {
+                let mut waiting = false;
+                handler.activity_requests.for_each(|entry| {
+                    if entry.cancel.waiting() == shamir_tx::WaitState::Lock {
+                        waiting = true;
+                    }
+                });
+                if waiting {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("second writer never registered while waiting for the lock");
         assert!(matches!(
             wire(
                 &handler,
@@ -449,6 +460,23 @@ async fn pessimistic_writer_proceeds_after_owner_rollback() {
             DbResponse::TxRolledBack { .. }
         ));
         expect_waiter_proceeds(pending).await;
+        let rows = wire(
+            &handler,
+            &session(9, 9, true),
+            execute({
+                let mut batch = Batch::new();
+                batch.query("read", shamir_query_builder::Query::from(TABLE));
+                batch.build()
+            }),
+        )
+        .await;
+        let DbResponse::Batch { response } = rows else {
+            panic!("read after second writer: {rows:?}")
+        };
+        assert_eq!(
+            response.results["read"].records[0].get_value_i64("n"),
+            Some(-1)
+        );
         wait_for_lock_release(&mvcc, baseline).await;
     })
     .await
@@ -470,17 +498,19 @@ async fn successful_commit_never_calls_the_releaser() {
     guard.mark("successful commit avoided cleanup releaser");
 }
 
-/// Begin parks the repository the context really opened on: a rename+recreate
-/// during the begin seam no longer fails BEGIN (the facade returns the opened
-/// instance, no second lookup by name); the later TxExecute binding check is
-/// what refuses the swapped repository. Kills a BEGIN that still answers
-/// server_busy from a post-open name lookup.
+/// The pre-fix handler cached the old gate before the facade call; the facade opened the old
+/// repository before this moved pause, then rename+recreate made the post-name lookup see the
+/// replacement. Its old pre/post ptr_eq therefore returned server_busy instead of TxOpened.
+/// The facade's returned RepoInstance must be parked: binding the replacement after open would
+/// fail the gate identity assertions below.
 #[tokio::test]
 async fn begin_binds_the_repository_it_opened_on() {
     let guard = FlakeGuard::with_watchdog("begin_binds_the_repository_it_opened_on", TIMEOUT);
     tokio::time::timeout(TIMEOUT, async {
         let (db, handler, owner_actor) = fixture().await;
         let owner = session(1, 1, true);
+        let original_repo = db.get_db(DB).unwrap().get_repo(REPO).unwrap();
+        let original_gate = original_repo.tx_gate().await.unwrap();
         let reached = Arc::new(tokio::sync::Barrier::new(2));
         let resume = Arc::new(tokio::sync::Barrier::new(2));
         let task_handler = handler.clone();
@@ -503,24 +533,54 @@ async fn begin_binds_the_repository_it_opened_on() {
         .await
         .unwrap();
         resume.wait().await;
-        let first_handle = match task.await.unwrap() {
-            DbResponse::TxOpened { tx_handle, .. } => tx_handle,
-            response => panic!("begin across the swap must park the opened instance: {response:?}"),
+        let DbResponse::TxOpened { tx_handle, .. } = task.await.unwrap() else {
+            panic!("begin across the swap must park the opened instance")
         };
-        assert!(!handler.tx_registry().is_empty());
+        let parked = handler
+            .tx_registry()
+            .get_owned(tx_handle, &owner.session_id)
+            .unwrap();
+        let bound_gate = parked.bound_repo().unwrap().tx_gate().await.unwrap();
+        let replacement_gate = db
+            .get_db(DB)
+            .unwrap()
+            .get_repo(REPO)
+            .unwrap()
+            .tx_gate()
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&original_gate, &bound_gate));
+        assert!(!Arc::ptr_eq(&replacement_gate, &bound_gate));
+        let mut by_name = Batch::new();
+        by_name.query("read", shamir_query_builder::Query::with_repo(REPO, TABLE));
         assert!(matches!(
             wire(
                 &handler,
                 &owner,
-                DbRequest::TxRollback {
+                DbRequest::TxExecute {
+                    query_version: CURRENT_QUERY_LANG_VERSION,
                     db: DB.into(),
-                    tx_handle: first_handle,
+                    tx_handle,
+                    batch: by_name.build(),
                 },
             )
             .await,
-            DbResponse::TxRolledBack { .. }
+            DbResponse::Error { code, .. } if code == "tx_wrong_repo"
         ));
-        assert!(handler.tx_registry().is_empty());
+        assert!(matches!(
+            wire(
+                &handler,
+                &owner,
+                DbRequest::TxExecute {
+                    query_version: CURRENT_QUERY_LANG_VERSION,
+                    db: DB.into(),
+                    tx_handle,
+                    batch: Batch::new().build(),
+                },
+            )
+            .await,
+            DbResponse::Error { code, .. } if code == "tx_not_found"
+        ));
 
         let tx_handle = match wire(&handler, &owner, begin_request()).await {
             DbResponse::TxOpened { tx_handle, .. } => tx_handle,

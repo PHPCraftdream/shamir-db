@@ -134,14 +134,13 @@ impl ShamirDbHandler {
                 message: err.to_string(),
             };
         }
-        #[cfg(test)]
-        self.begin_pause.pause().await;
-        // `ShamirDb::tx_begin_as` still speaks the wire-string vocabulary;
         // `IsolationLevel::as_str` is exactly that vocabulary (v4 enum).
         let begin = self
             .db
             .tx_begin_as(actor, db_name, repo_name, iso.as_str())
             .await;
+        #[cfg(test)]
+        self.begin_pause.pause().await;
         let (tx, guard, repo) = match begin {
             Ok(pair) => pair,
             Err(e) => {
@@ -439,35 +438,21 @@ impl ShamirDbHandler {
                 message: format!("handle pinned to db '{}', got '{}'", it.db(), db_name),
             };
         }
-        for r in shamir_query_types::batch::distinct_repos(&batch.queries) {
-            if r != it.repo() {
-                return DbResponse::Error {
-                    code: "tx_wrong_repo".into(),
-                    message: format!(
-                        "TxExecute targets repo '{}' but the handle is pinned to '{}'",
-                        r,
-                        it.repo()
-                    ),
-                };
-            }
-        }
-
-        if let Some(bound_repo) = it.bound_repo() {
-            if let Some(reason) = super::tx_binding::tx_execute_binding_refusal(
-                &self.db,
-                db_name,
-                it.repo(),
-                bound_repo,
-            )
-            .await
-            {
-                self.tx_registry.remove_owned(tx_handle, &it);
-                drop(it);
-                return DbResponse::Error {
-                    code: "tx_wrong_repo".into(),
-                    message: reason,
-                };
-            }
+        if let Some(reason) = super::tx_binding::tx_execute_binding_refusal(
+            &self.db,
+            db_name,
+            it.repo(),
+            shamir_query_types::batch::distinct_repos(&batch.queries),
+            it.bound_repo(),
+        )
+        .await
+        {
+            self.tx_registry.remove_owned(tx_handle, &it);
+            drop(it);
+            return DbResponse::Error {
+                code: "tx_wrong_repo".into(),
+                message: reason,
+            };
         }
 
         let slot = if maintenance.is_some() {

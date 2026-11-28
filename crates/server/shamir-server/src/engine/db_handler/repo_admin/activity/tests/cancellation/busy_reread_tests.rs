@@ -100,64 +100,89 @@ async fn wire_cancel(handler: &ShamirDbHandler, caller: &Session, id: u64) -> Db
     rmp_serde::from_slice(&result).unwrap()
 }
 
-/// remove_identity is tested directly because the cancel path obtains its expected Arc
-/// atomically from peek; this directly probes the registry's substitution guard.
-/// Removing Arc::ptr_eq in remove_identity makes this test fail because cancel removes the
-/// parked transaction and its subsequent executable read returns tx_not_found.
+/// The post-authorization pause substitutes the open entry while the original context lock is held,
+/// forcing the handler's busy-path Arc comparison. Without that comparison, Open(_) answers
+/// NotCancellable instead of AlreadyFinished; removing remove_identity's own check affects the
+/// separate non-busy path and is not what this regression probes.
 #[tokio::test]
-async fn remove_identity_refuses_a_substituted_transaction_arc() {
+async fn busy_reread_of_substituted_open_transaction_answers_finished() {
     let diag = FlakeGuard::with_watchdog(
-        "remove_identity_refuses_a_substituted_transaction_arc",
+        "busy_reread_of_substituted_open_transaction_answers_finished",
         TIMEOUT,
     );
     tokio::time::timeout(TIMEOUT, async {
-        let (db, handler, owner_actor) = fixture().await;
+        let (db, base, owner_actor) = fixture().await;
         let owner = session(1, 1, false);
-        let id = parked(&handler, &db, &owner_actor, &owner).await;
-        let parked = handler
-            .tx_registry()
-            .get_owned(id, &owner.session_id)
-            .unwrap();
-        let (other_ctx, other_snapshot, _) = db
+        let caller = session(2, 2, true);
+        let id = parked(&base, &db, &owner_actor, &owner).await;
+        let original = base.tx_registry().get_owned(id, &owner.session_id).unwrap();
+        let ctx_guard = original.ctx().lock().await;
+        let reached = Arc::new(tokio::sync::Barrier::new(2));
+        let resume = Arc::new(tokio::sync::Barrier::new(2));
+        let handler = base.clone().with_cancel_authorized_pause(
+            CancelPauseTarget::Transaction,
+            id,
+            Arc::clone(&reached),
+            Arc::clone(&resume),
+        );
+        let task_handler = handler.clone();
+        let task = tokio::spawn(async move { wire_cancel(&task_handler, &caller, id).await });
+        reached.wait().await;
+        assert!(matches!(
+            base.tx_registry().remove_identity(id, &original),
+            TxParkedState::Open(removed) if Arc::ptr_eq(&removed, &original)
+        ));
+        let (substitute_ctx, substitute_snapshot, _) = db
             .tx_begin_as(owner_actor, "app", "main", "snapshot")
             .await
             .unwrap();
-        let other = Arc::new(InteractiveTx::new(
-            other_ctx,
-            other_snapshot,
+        let replacement = InteractiveTx::new(
+            substitute_ctx,
+            substitute_snapshot,
             owner.session_id,
             owner.user_id,
             "app".into(),
             "main".into(),
             Duration::from_secs(3_600),
-            handler.tx_abort_release("app", "main"),
-        ));
-        assert!(!Arc::ptr_eq(&parked, &other));
+            base.tx_abort_release("app", "main"),
+        );
+        base.tx_registry()
+            .register_activity(
+                id,
+                replacement,
+                owner.activity_handle(),
+                Arc::from(owner.username.as_str()),
+            )
+            .expect("same handle is available after replacing the original entry");
+        let substitute = base.tx_registry().get_owned(id, &owner.session_id).unwrap();
+        assert!(!Arc::ptr_eq(&original, &substitute));
+        resume.wait().await;
         assert!(matches!(
-            handler.tx_registry().remove_identity(id, &other),
-            TxParkedState::Gone
+            task.await.unwrap(),
+            DbResponse::CancelOutcome {
+                outcome: CancelOutcome::AlreadyFinished
+            }
         ));
+        assert!(Arc::ptr_eq(
+            &substitute,
+            &base.tx_registry().get_owned(id, &owner.session_id).unwrap()
+        ));
+        drop(ctx_guard);
         assert!(matches!(
-            handler.tx_registry().peek(id),
-            TxParkedState::Open(_)
-        ));
-        let response = handler
-            .tx_execute(
+            base.tx_execute(
                 &owner,
                 CURRENT_QUERY_LANG_VERSION,
                 "app",
                 id,
                 Batch::new().build(),
             )
-            .await;
-        assert!(
-            matches!(response, DbResponse::TxBatch { .. }),
-            "parked transaction was changed: {response:?}"
-        );
+            .await,
+            DbResponse::TxBatch { .. }
+        ));
     })
     .await
-    .expect("identity scenario timed out");
-    diag.mark("substituted identity refused");
+    .expect("busy substituted identity scenario timed out");
+    diag.mark("busy substituted identity answered already_finished");
 }
 
 /// guard forces cancel's try_lock to fail and enter the busy re-read; a DIFFERENT

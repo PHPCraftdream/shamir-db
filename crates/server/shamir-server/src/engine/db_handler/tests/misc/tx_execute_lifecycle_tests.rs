@@ -145,7 +145,168 @@ where
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
-/// A dropped repository name refuses a bound TxExecute and consumes the handle.
+fn read_from_repo(repo: &str) -> BatchRequest {
+    let mut batch = Batch::new();
+    batch.query("read", Query::with_repo(repo, "items").build());
+    batch.build()
+}
+
+/// Catches explicit distinct_repos refusal leaving its handle parked: before this fix
+/// that branch returned tx_wrong_repo but a subsequent TxExecute on the same handle succeeded.
+#[test]
+fn tx_execute_explicit_wrong_existing_repo_consumes_handle() {
+    on_big_stack(|| async {
+        let (handler, session, initial) = fixture(Duration::from_secs(300)).await;
+        handler.tx_rollback(&session, "app", initial).await;
+        handler
+            .db()
+            .add_repo_as(
+                "app",
+                RepoConfig::new("other", BoxRepoFactory::in_memory())
+                    .add_table(TableConfig::new("items")),
+                Actor::User(principal64(session.user_id)),
+            )
+            .await
+            .unwrap();
+        let handle = match handler
+            .tx_begin(&session, CURRENT_QUERY_LANG_VERSION, "app", "main", None)
+            .await
+        {
+            DbResponse::TxOpened { tx_handle, .. } => tx_handle,
+            other => panic!("begin failed: {other:?}"),
+        };
+        match execute(&handler, &session, handle, read_from_repo("other")).await {
+            DbResponse::Error { code, message } => {
+                assert_eq!(code, "tx_wrong_repo");
+                assert!(message.contains("targets repo 'other'"));
+            }
+            other => panic!("expected explicit repository refusal, got {other:?}"),
+        }
+        assert!(matches!(
+            handler.tx_registry.get_owned(handle, &session.session_id),
+            Err(TxRegistryError::TxNotFound)
+        ));
+        assert!(matches!(
+            execute(&handler, &session, handle, read("items")).await,
+            DbResponse::Error { code, .. } if code == "tx_not_found"
+        ));
+    });
+}
+
+/// Catches the same parked-handle leak when the explicit target does not resolve: the old
+/// distinct_repos branch still returned tx_wrong_repo, then its handle executed successfully.
+#[test]
+fn tx_execute_explicit_wrong_missing_repo_consumes_handle() {
+    on_big_stack(|| async {
+        let (handler, session, initial) = fixture(Duration::from_secs(300)).await;
+        handler.tx_rollback(&session, "app", initial).await;
+        let handle = match handler
+            .tx_begin(&session, CURRENT_QUERY_LANG_VERSION, "app", "main", None)
+            .await
+        {
+            DbResponse::TxOpened { tx_handle, .. } => tx_handle,
+            other => panic!("begin failed: {other:?}"),
+        };
+        match execute(&handler, &session, handle, read_from_repo("missing_repo")).await {
+            DbResponse::Error { code, message } => {
+                assert_eq!(code, "tx_wrong_repo");
+                assert!(message.contains("targets repo 'missing_repo'"));
+            }
+            other => panic!("expected explicit repository refusal, got {other:?}"),
+        }
+        assert!(matches!(
+            handler.tx_registry.get_owned(handle, &session.session_id),
+            Err(TxRegistryError::TxNotFound)
+        ));
+        assert!(matches!(
+            execute(&handler, &session, handle, read("items")).await,
+            DbResponse::Error { code, .. } if code == "tx_not_found"
+        ));
+    });
+}
+
+/// The old explicit wrong-repo branch left the refused handle parked; removing or rolling back
+/// a different registry entry would make the separate handle's bound-repo TxExecute fail.
+#[test]
+fn tx_execute_wrong_repo_refusal_preserves_unrelated_transaction() {
+    on_big_stack(|| async {
+        let (handler, session, first) = fixture(Duration::from_secs(300)).await;
+        handler.tx_rollback(&session, "app", first).await;
+        let refused = match handler
+            .tx_begin(&session, CURRENT_QUERY_LANG_VERSION, "app", "main", None)
+            .await
+        {
+            DbResponse::TxOpened { tx_handle, .. } => tx_handle,
+            other => panic!("first begin failed: {other:?}"),
+        };
+        handler.tx_rollback(&session, "app", refused).await;
+        let mut other_session = Session::new(
+            session.user_id,
+            "alice".into(),
+            SessionPermissions::new(false, false, vec!["read_write".into()]),
+            TransportKind::Tcp,
+            BindingMode::TlsExporter,
+            [0; 32],
+            0,
+        );
+        other_session.session_id = [0xCD; 32];
+        handler
+            .db()
+            .add_repo_as(
+                "app",
+                RepoConfig::new("other", BoxRepoFactory::in_memory())
+                    .add_table(TableConfig::new("items")),
+                Actor::User(principal64(session.user_id)),
+            )
+            .await
+            .unwrap();
+        let refused = match handler
+            .tx_begin(&session, CURRENT_QUERY_LANG_VERSION, "app", "main", None)
+            .await
+        {
+            DbResponse::TxOpened { tx_handle, .. } => tx_handle,
+            other => panic!("refused begin failed: {other:?}"),
+        };
+        let separate = match handler
+            .tx_begin(
+                &other_session,
+                CURRENT_QUERY_LANG_VERSION,
+                "app",
+                "main",
+                None,
+            )
+            .await
+        {
+            DbResponse::TxOpened { tx_handle, .. } => tx_handle,
+            other => panic!("separate begin failed: {other:?}"),
+        };
+        match execute(&handler, &session, refused, read_from_repo("other")).await {
+            DbResponse::Error { code, .. } => assert_eq!(code, "tx_wrong_repo"),
+            other => panic!("expected wrong-repo refusal, got {other:?}"),
+        }
+        assert!(matches!(
+            handler.tx_registry.get_owned(refused, &session.session_id),
+            Err(TxRegistryError::TxNotFound)
+        ));
+        assert!(matches!(
+            execute(&handler, &session, refused, read("items")).await,
+            DbResponse::Error { code, .. } if code == "tx_not_found"
+        ));
+        assert!(matches!(
+            handler.tx_rollback(&session, "app", refused).await,
+            DbResponse::Error { code, .. } if code == "tx_not_found"
+        ));
+        assert!(matches!(
+            execute(&handler, &other_session, separate, read("items")).await,
+            DbResponse::TxBatch { .. }
+        ));
+        assert!(matches!(
+            handler.tx_rollback(&other_session, "app", separate).await,
+            DbResponse::TxRolledBack { .. }
+        ));
+    });
+}
+
 /// Reverting to the name-only check would let this execution reach the detached store.
 #[test]
 fn tx_execute_refuses_when_bound_repository_name_no_longer_resolves() {
