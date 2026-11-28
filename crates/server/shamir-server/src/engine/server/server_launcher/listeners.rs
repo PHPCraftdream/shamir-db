@@ -402,6 +402,9 @@ pub(super) async fn spawn_listeners(
 
     match result {
         Err(error) => {
+            // The accept loops stop only on this token: without the cancel the
+            // drain below waits out its whole bound for every spawned listener.
+            shutdown_token.cancel();
             let (connections_settled, listeners_settled) =
                 drain_listener_producers(listener_tasks, env.conn_tasks, http_gates).await;
             Err((error, connections_settled, listeners_settled))

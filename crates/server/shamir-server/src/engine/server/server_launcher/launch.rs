@@ -644,6 +644,9 @@ impl ServerLauncher {
         {
             Ok(listeners) => listeners,
             Err((error, connections_settled, listeners_settled)) => {
+                // Every task of this boot (the reapers, the metadata snapshot
+                // task) stops on the root token: the settlement joins them.
+                shutdown_token.cancel();
                 let mut cleanup = shamir_db::ShutdownReport::default();
                 settle_rollback(rollback_settlement::RollbackSettlement {
                     stage: "listener bind",

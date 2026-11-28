@@ -45,11 +45,15 @@ fn rollback_meta_snapshot_join_is_clean_when_task_completes() {
         .build()
         .expect("test runtime");
     runtime.block_on(async {
+        // The task runs until its token is cancelled (the rollback cancels the
+        // root token first); an uncancelled task would only time out the join.
+        let shutdown = CancellationToken::new();
         let task = spawn_meta_snapshot_task(
             Arc::new(InMemoryLockoutStore::new()),
             Arc::new(InMemoryRateLimiter::new(0)),
-            CancellationToken::new(),
+            shutdown.clone(),
         );
+        shutdown.cancel();
         let mut cleanup = ShutdownReport::default();
         assert_eq!(
             join_meta_snapshot_settled("test-meta-clean", Some(task), &mut cleanup).await,
@@ -345,14 +349,6 @@ fn rollback_boot_config(data_dir: PathBuf, port: u16) -> Config {
 /// This injected-error case covers preservation of the original BootError and
 /// the lock-retaining retry. It does not establish that a meta snapshot owns
 /// the lock: the injected teardown error is a possible holder/reason only.
-/// A clean rollback/relaunch is covered separately.
-/// reproducible through the bind failure alone, so the real report is given
-/// one typed error through the cfg(test) seam INSIDE `teardown_audit` itself,
-/// added to the teardown's own report before it returns — so a rollback arm
-/// that discards teardown's entries or logs a different report object fails
-/// the log assertion. The teardown's own failure-to-entry mapping is pinned by
-/// the audit-teardown tests; this test pins the report-object identity, the
-/// logging path, the stage name, the boot error and the store release.
 ///
 /// Mutants killed: the rollback logging a FABRICATED report instead of the
 /// real one; the cleanup log dropped entirely; the boot error swallowed; and

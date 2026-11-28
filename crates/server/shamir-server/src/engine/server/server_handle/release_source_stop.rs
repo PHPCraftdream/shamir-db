@@ -129,9 +129,12 @@ pub(in crate::engine::server) const REAPER_POST_ABORT_JOIN: Duration = Duration:
 /// The timeout is recorded BEFORE the post-abort wait (an outer deadline
 /// dropping the caller's future mid-wait must not lose it); a reaper task
 /// that panicked or was cancelled is likewise NOT proof. The handle is
-/// forgotten only when it provably finished; on any unsettled outcome it
-/// stays in place so a repeated call stays a safe no-op (a finished handle
-/// is joined directly, polling a finished `JoinHandle` again is harmless).
+/// forgotten as soon as its join COMPLETED, settled or not (a completed
+/// `JoinHandle` must never be polled again: tokio panics); the unsettled
+/// verdict is the returned [`Settlement`] and the caller's producer status.
+/// It stays in place only when the join did not complete (an outer deadline
+/// dropped this call, or the post-abort join expired), so a repeated call
+/// awaits it again.
 pub(in crate::engine::server) async fn join_tx_reaper(
     reaper: &mut Option<ReaperTask>,
     bound: Option<(tokio::time::Instant, Duration)>,

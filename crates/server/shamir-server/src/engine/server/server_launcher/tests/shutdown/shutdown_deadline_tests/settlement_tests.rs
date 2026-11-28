@@ -101,9 +101,12 @@ fn a_cancelled_reaper_join_is_not_proof() {
             ),
             Err(_) => panic!("canceled reaper join exceeded its absolute deadline"),
         }
+        // The join COMPLETED (with a cancelled error): a completed `JoinHandle`
+        // must never be polled again (tokio panics), so the handle is consumed
+        // and the Unsettled verdict above is what carries the outcome.
         assert!(
-            reaper.is_some(),
-            "the canceled handle remains owned by the caller"
+            reaper.is_none(),
+            "a completed (cancelled) join consumes the handle"
         );
         assert!(!report.is_clean(), "a supervisor-cancelled join is unclean");
     });
@@ -427,7 +430,8 @@ fn the_panic_mapped_result_takes_the_bounded_shutdown() {
             .map_err(|_| ())
         })
         .join();
-        assert!(panic_rx.blocking_recv().is_ok(), "panic closure ran");
+        // `blocking_recv` panics inside a runtime; the sender already fired.
+        assert!(panic_rx.await.is_ok(), "panic closure ran");
         assert!(
             result.is_ok(),
             "catch_unwind must map panic to a join result"
@@ -512,12 +516,20 @@ fn the_post_abort_reaper_join_is_bounded() {
             "the stalled reaper must remain UNSETTLED after the post-abort bound: {settled:?}"
         );
         assert!(reaper.is_some(), "an unproven reaper handle stays in place");
+        // Two separate report entries: the deadline expiry and the post-abort expiry.
         assert!(
-            report.errors().iter().any(|error| {
-                error.contains("interactive transaction reaper join exceeded")
-                    && error.contains("NOT proven drained")
-            }),
-            "the deadline and post-abort failure must reach the report: {report:?}"
+            report
+                .errors()
+                .iter()
+                .any(|error| error.contains("interactive transaction reaper join exceeded")),
+            "the deadline failure must reach the report: {report:?}"
+        );
+        assert!(
+            report
+                .errors()
+                .iter()
+                .any(|error| error.contains("NOT proven drained")),
+            "the post-abort failure must reach the report: {report:?}"
         );
 
         drop(_release_guard);
