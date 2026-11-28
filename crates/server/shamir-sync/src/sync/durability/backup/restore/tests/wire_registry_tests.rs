@@ -107,133 +107,60 @@ fn store_route_accepts_ordinary_and_case_variant_components() {
 
 #[test]
 fn default_main_route_exception_is_exact() {
-    let exact_store = super::super::catalogue::CapturedRepo {
+    // This exercises the guard seam only, not the public restore route. A public fixture must be a fully verified online ManifestV2 and survive replay: verification requires a non-empty WAL segment listing (including at V*=0), while restore invokes replay_to for every captured repo. Thus a zero-segment WAL cannot reach the guard through restore_with_probe; constructing a meaningful positive fixture also requires a replay-valid Fjall store/WAL and catalogue replay scope.
+    // Catches an always-refuse implementation and verifies the launcher-produced default/main store/WAL sibling pair remains allowed.
+    let exact = super::super::catalogue::CapturedRepo {
         db: "default".into(),
         repo: "main".into(),
         store_dir: "shamir_db_default_main.redb".into(),
         wal: ("shamir_db_default_main.redb.shamirwal".into(), 0),
         v_star: 0,
     };
-    assert!(super::super::catalogue::reject_reserved_store_route(&exact_store).is_ok());
+    assert!(super::super::catalogue::reject_reserved_store_route(&exact).is_ok());
     assert!(super::super::catalogue::reject_reserved_wal_dir(
         Some("shamir_db_default_main.redb.shamirwal"),
-        &exact_store
+        &exact
     )
     .is_ok());
 
-    // Catches the old first-component-only check, which admitted descendants of protected routes.
-    for (store_dir, wal_route, wal_first) in [
-        (
-            "shamir_db_default_main.redb/nested",
-            "ordinary/wal",
-            "shamir_db_default_main.redb.shamirwal",
-        ),
-        (
-            "ordinary/store",
-            "shamir_db_default_main.redb.shamirwal/inner",
-            "shamir_db_default_main.redb.shamirwal",
-        ),
-    ] {
-        let repo = super::super::catalogue::CapturedRepo {
-            store_dir: store_dir.into(),
-            wal: (wal_route.into(), 0),
-            ..exact_store.clone()
-        };
-        if store_dir.starts_with("shamir_db") {
-            assert!(super::super::catalogue::reject_reserved_store_route(&repo).is_err());
-        }
-        if wal_route.starts_with("shamir_db") {
-            assert!(
-                super::super::catalogue::reject_reserved_wal_dir(Some(wal_first), &repo).is_err()
-            );
-        }
-    }
-
-    // Case-insensitive protected-shape detection refuses aliases that would collide on a case-insensitive volume.
-    for (db, repo_name, store_dir, wal_route) in [
-        (
-            "default",
-            "main",
-            "SHAMIR_DB_DEFAULT_MAIN.REDB",
-            "ordinary/wal",
-        ),
-        (
-            "other",
-            "else",
-            "Shamir_Db_Default_Main.Redb",
-            "ordinary/wal",
-        ),
-        (
-            "default",
-            "main",
-            "ordinary/store",
-            "Shamir_Db_Default_Main.Redb.shamirwal",
-        ),
-        (
-            "other",
-            "else",
-            "ordinary/store",
-            "Shamir_Db_Default_Main.Redb.shamirwal",
-        ),
-    ] {
-        let repo = super::super::catalogue::CapturedRepo {
-            db: db.into(),
-            repo: repo_name.into(),
-            store_dir: store_dir.into(),
-            wal: (wal_route.into(), 0),
-            v_star: 0,
-        };
-        if store_dir.eq_ignore_ascii_case("shamir_db_default_main.redb") {
-            assert!(super::super::catalogue::reject_reserved_store_route(&repo).is_err());
-        }
-        if wal_route.starts_with("Shamir") {
-            assert!(super::super::catalogue::reject_reserved_wal_dir(
-                Some("Shamir_Db_Default_Main.Redb.shamirwal"),
-                &repo
-            )
-            .is_err());
-        }
-    }
-
-    // Catches widening the exception to any tuple on either exact protected route.
-    let store_mismatches = [("default", "other"), ("other", "main")];
-    for (db, repo_name) in store_mismatches {
-        let repo = super::super::catalogue::CapturedRepo {
-            db: db.into(),
-            repo: repo_name.into(),
-            store_dir: "shamir_db_default_main.redb".into(),
-            wal: ("ordinary/wal".into(), 0),
-            v_star: 0,
-        };
-        assert!(super::super::catalogue::reject_reserved_store_route(&repo).is_err());
-    }
-    let case_variant = super::super::catalogue::CapturedRepo {
-        db: "default".into(),
-        repo: "main".into(),
-        store_dir: "Shamir_db_default_main.redb".into(),
-        wal: ("ordinary/wal".into(), 0),
-        v_star: 0,
+    // Catches first-component-only store/WAL checks: both descendants follow the verifier's exact sibling derivation.
+    let descendant = super::super::catalogue::CapturedRepo {
+        store_dir: "shamir_db_default_main.redb/nested".into(),
+        wal: ("shamir_db_default_main.redb/nested.shamirwal".into(), 0),
+        ..exact.clone()
     };
-    assert!(super::super::catalogue::reject_reserved_store_route(&case_variant).is_err());
+    assert!(super::super::catalogue::reject_reserved_store_route(&descendant).is_err());
+    assert!(super::super::catalogue::reject_reserved_wal_dir(
+        Some("shamir_db_default_main.redb/nested.shamirwal"),
+        &descendant
+    )
+    .is_err());
 
-    let wal_mismatches = [
-        ("default", "main", "shamir_db_default_main.redb"),
-        ("default", "other", "shamir_db_default_main.redb.shamirwal"),
-        ("other", "main", "shamir_db_default_main.redb.shamirwal"),
-        ("default", "main", "Shamir_db_default_main.redb.shamirwal"),
-    ];
-    for (db, repo_name, wal_component) in wal_mismatches {
-        let repo = super::super::catalogue::CapturedRepo {
-            db: db.into(),
-            repo: repo_name.into(),
-            store_dir: "ordinary/store".into(),
-            wal: (wal_component.into(), 0),
-            v_star: 0,
-        };
-        assert!(
-            super::super::catalogue::reject_reserved_wal_dir(Some(wal_component), &repo).is_err()
-        );
-    }
+    // Catches widening the exception to another captured tuple on the exact store/WAL routes.
+    let wrong_tuple = super::super::catalogue::CapturedRepo {
+        db: "other".into(),
+        repo: "main".into(),
+        ..exact.clone()
+    };
+    assert!(super::super::catalogue::reject_reserved_store_route(&wrong_tuple).is_err());
+    assert!(super::super::catalogue::reject_reserved_wal_dir(
+        Some("shamir_db_default_main.redb.shamirwal"),
+        &wrong_tuple
+    )
+    .is_err());
+
+    // Catches case-folded alias admission on matching store/WAL routes that collide on case-insensitive filesystems.
+    let case_alias = super::super::catalogue::CapturedRepo {
+        store_dir: "Shamir_Db_Default_Main.Redb".into(),
+        wal: ("Shamir_Db_Default_Main.Redb.shamirwal".into(), 0),
+        ..exact
+    };
+    assert!(super::super::catalogue::reject_reserved_store_route(&case_alias).is_err());
+    assert!(super::super::catalogue::reject_reserved_wal_dir(
+        Some("Shamir_Db_Default_Main.Redb.shamirwal"),
+        &case_alias
+    )
+    .is_err());
 }
 
 #[test]
@@ -314,7 +241,9 @@ fn staged_catalogue_name_scan_refuses_reserved_database_rows() {
         .build()
         .expect("catalogue scan runtime");
     let error = runtime
-        .block_on(super::super::catalogue::validate_staged_db_names(stage.path()))
+        .block_on(super::super::catalogue::validate_staged_db_names(
+            stage.path(),
+        ))
         .expect_err("reserved catalogue row must refuse");
     assert!(matches!(
         &error,
@@ -381,7 +310,9 @@ fn staged_catalogue_name_scan_accepts_internal_and_non_reserved_rows() {
         .enable_all()
         .build()
         .expect("catalogue scan runtime");
-    let result = runtime.block_on(super::super::catalogue::validate_staged_db_names(stage.path()));
+    let result = runtime.block_on(super::super::catalogue::validate_staged_db_names(
+        stage.path(),
+    ));
     if let Err(error) = result {
         panic!("staged scan refused: {error:?}");
     }

@@ -236,7 +236,9 @@ fn reserved_database_names_apply_only_documented_normalization() {
         assert!(!is_reserved_db_name(&name), "{name:?} should be accepted");
     }
     // Catches over-reserving the exclusive u64::MAX range boundary.
-    assert!(!is_reserved_db_name(&format!("seed-{hash}-attempt-18446744073709551615")));
+    assert!(!is_reserved_db_name(&format!(
+        "seed-{hash}-attempt-18446744073709551615"
+    )));
     // Catches failure to reserve canonical generated attempts, including attempt zero from the generator's 0..u64::MAX range.
     assert!(is_reserved_db_name(&format!("seed-{hash}-attempt-0")));
     assert!(is_reserved_db_name(&format!("seed-{hash}-attempt-1")));

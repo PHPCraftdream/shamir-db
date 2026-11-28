@@ -32,8 +32,10 @@ use tempfile::TempDir;
 use crate::sync::durability::backup::offline::{verify_manifest, Manifest, ManifestFileEntry};
 use crate::sync::durability::backup::online::copy_engine::hash_file;
 use crate::sync::durability::backup::online::manifest::BACKUP_META_FILE_NAME;
-use crate::sync::durability::backup::restore::staged_listing::{canonicalize_target, has_external_staging_location};
-use crate::sync::durability::backup::restore::{restore_impl, RestoreError};
+use crate::sync::durability::backup::restore::staged_listing::{
+    canonicalize_target, has_external_staging_location,
+};
+use crate::sync::durability::backup::restore::{restore_impl, restore_with_probe, RestoreError};
 use crate::sync::durability::backup::snapshot_lease;
 
 /// The listed file lives under `payload/`, NOT under `users/`: the restore
@@ -147,7 +149,10 @@ fn staging_guard_uses_canonical_target_not_lexical_parent() {
     let x = root.path().join("x");
     fs::create_dir(&x).expect("create path component before ..");
     let spelled = x.join("..");
-    assert_eq!(canonicalize_target(&spelled).expect("canonicalize alias"), root.path().canonicalize().expect("canonical root"));
+    assert_eq!(
+        canonicalize_target(&spelled).expect("canonicalize alias"),
+        root.path().canonicalize().expect("canonical root")
+    );
     assert!(has_external_staging_location(&spelled));
 
     // Catches accepting a filesystem-root target, whose canonical form has no external parent.
@@ -157,7 +162,7 @@ fn staging_guard_uses_canonical_target_not_lexical_parent() {
 
 #[test]
 fn aliased_target_refusal_never_stages_inside_its_canonical_target() {
-    // Catches staging under the lexical `<temp>/x/..` spelling before a reserved staged catalogue refuses publication.
+    // Catches alias-path staging inside the target before the reserved staged catalogue refuses publication; exercises the public `restore_with_probe` boundary.
     let root = TempDir::new().expect("temp root");
     let x = root.path().join("x");
     fs::create_dir(&x).expect("create path component before ..");
@@ -177,7 +182,10 @@ fn aliased_target_refusal_never_stages_inside_its_canonical_target() {
         .await
         .expect("initialize source catalogue");
         let mut record = shamir_types::types::common::new_map();
-        record.insert("name".to_string(), shamir_types::types::value::QueryValue::Str("users".into()));
+        record.insert(
+            "name".to_string(),
+            shamir_types::types::value::QueryValue::Str("users".into()),
+        );
         store
             .save_database(
                 "users",
@@ -197,7 +205,7 @@ fn aliased_target_refusal_never_stages_inside_its_canonical_target() {
 
     let target_spelling = x.join("..");
     let resolved_target = canonicalize_target(&target_spelling).expect("resolve target");
-    let error = restore_impl(&snapshot, &target_spelling, true, |_| Ok(()), || {})
+    let error = restore_with_probe(&snapshot, &target_spelling, false, |_| Ok(()))
         .expect_err("reserved catalogue row must refuse restore");
     assert!(matches!(error, RestoreError::Catalogue(_)));
     assert!(

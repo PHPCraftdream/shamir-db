@@ -24,6 +24,7 @@ use shamir_test_diag::FlakeGuard;
 use crate::backup::backup;
 use crate::restore::{restore, RestoreError};
 use crate::server_meta::ServerMetaStore;
+use crate::sync::durability::backup::restore::restore_with_probe;
 
 /// Build a well-formed `backup::backup` snapshot (with a valid manifest) at
 /// a fresh temp dir, containing one small file — enough for `restore()`'s
@@ -48,7 +49,10 @@ fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
             if entry.file_type().expect("file type").is_dir() {
                 pending.push(path);
             } else {
-                entries.push((path.strip_prefix(root).unwrap().to_path_buf(), fs::read(path).expect("read tree file")));
+                entries.push((
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    fs::read(path).expect("read tree file"),
+                ));
             }
         }
     }
@@ -56,7 +60,7 @@ fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     entries
 }
 
-/// Catches a production probe that opens server_meta: it could refuse through a different path and persist last_started_at; the read-only probe must refuse on a real lock and pass after release.
+/// Catches a production probe that opens server_meta: the held-lock refusal alone could follow a different path, but the successful restore moves the target aside only after the probe returns Ok. Comparing that moved-aside tree with the pre-probe snapshot catches a writer on the production success path (for example, persisting last_started_at).
 #[test]
 fn production_restore_probe_refuses_real_server_meta_lock_then_allows_restore() {
     let root = TempDir::new().unwrap();
@@ -85,9 +89,11 @@ fn production_restore_probe_refuses_real_server_meta_lock_then_allows_restore() 
         }));
 
     drop(held_meta);
-    let report = restore(&snapshot, &data_dir, false)
-        .expect("restore proceeds once the lock is released");
-    let backup = report.pre_restore_backup.expect("existing target is preserved");
+    let report =
+        restore(&snapshot, &data_dir, false).expect("restore proceeds once the lock is released");
+    let backup = report
+        .pre_restore_backup
+        .expect("existing target is preserved");
     assert_eq!(
         before_restore_meta_tree,
         tree_bytes(&backup.join("server_meta")),

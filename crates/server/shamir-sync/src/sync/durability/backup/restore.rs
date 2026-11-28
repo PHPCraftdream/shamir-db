@@ -298,7 +298,8 @@ where
     F: FnOnce(&Path) -> Result<(), RestoreError>,
     B: FnOnce(),
 {
-    let canonical_target = staged_listing::canonicalize_target(data_dir).map_err(RestoreError::Io)?;
+    let canonical_target =
+        staged_listing::canonicalize_target(data_dir).map_err(RestoreError::Io)?;
     let data_dir = canonical_target.as_path();
     if !staged_listing::has_external_staging_location(data_dir) {
         return Err(RestoreError::DataDirHasNoStagingLocation(

@@ -22,10 +22,11 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use crate::sync::durability::backup::offline::{
-    verify_manifest, Manifest, ManifestFileEntry, SNAPSHOT_LEASE_FILE_NAME,
+    verify_manifest, BackupError, Manifest, ManifestFileEntry, SNAPSHOT_LEASE_FILE_NAME,
 };
 use crate::sync::durability::backup::online::copy_engine::hash_file;
 use crate::sync::durability::backup::online::manifest as manifest_v2;
@@ -350,22 +351,24 @@ fn tagged_export_in_read_only_parent_restores() {
     );
 }
 
-fn recursive_listing(root: &Path) -> Vec<(String, bool, u64)> {
-    fn walk(root: &Path, current: &Path, out: &mut Vec<(String, bool, u64)>) {
+fn recursive_listing(root: &Path) -> Vec<(String, &'static str, u64, String)> {
+    fn walk(root: &Path, current: &Path, out: &mut Vec<(String, &'static str, u64, String)>) {
         for entry in fs::read_dir(current).expect("list directory") {
             let entry = entry.expect("directory entry");
             let path = entry.path();
             let metadata = fs::symlink_metadata(&path).expect("entry metadata");
-            out.push((
-                path.strip_prefix(root)
-                    .expect("relative path")
-                    .to_string_lossy()
-                    .into_owned(),
-                metadata.is_dir(),
-                metadata.len(),
-            ));
+            let relative = path
+                .strip_prefix(root)
+                .expect("relative path")
+                .to_string_lossy()
+                .replace('\\', "/");
             if metadata.is_dir() {
+                out.push((relative, "directory", 0, String::new()));
                 walk(root, &path, out);
+            } else {
+                let bytes = fs::read(&path).expect("read regular file");
+                let digest = hex::encode(Sha256::digest(&bytes));
+                out.push((relative, "file", metadata.len(), digest));
             }
         }
     }
@@ -375,9 +378,91 @@ fn recursive_listing(root: &Path) -> Vec<(String, bool, u64)> {
     listing
 }
 
+fn install_catalogue_row(snapshot: &Path, key: &str, name: Option<&str>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("fixture runtime");
+    let store = runtime
+        .block_on(shamir_db::shamir_db::system_store::SystemStore::init(
+            shamir_db::shamir_db::system_store::SystemStoreConfig::Fjall(
+                snapshot.join("shamir_db_meta.redb"),
+            ),
+        ))
+        .expect("initialize fixture catalogue");
+    let mut record = shamir_types::types::common::new_map();
+    if let Some(name) = name {
+        record.insert(
+            "name".to_string(),
+            shamir_types::types::value::QueryValue::Str(name.to_string()),
+        );
+    }
+    runtime
+        .block_on(store.save_database(
+            key,
+            &shamir_types::types::value::QueryValue::Map(record),
+            &shamir_db::access::ResourceMeta::default(),
+        ))
+        .expect("persist fixture catalogue row");
+    drop(store);
+    drop(runtime);
+}
+
+#[test]
+fn public_restore_refuses_wrong_type_snapshot_catalogue_before_inventory() {
+    // The fixed-name snapshot-side check must refuse before inventory; v2_verify specifically checks this path because
+    // inventory treats the regular file as an ordinary listed file. Keep it listed with its actual hash. Without
+    // require_snapshot_catalogue_directory, verification could accept it and the copy pass could copy it before a
+    // later staged-side refusal, rather than reporting the deliberate typed snapshot-side refusal below.
+    for version in [1, 2] {
+        let export = if version == 1 {
+            build_v1_tagged_export()
+        } else {
+            build_v2_offline_export()
+        };
+        let snapshot = export.path().join(TIMESTAMPED_NAME);
+        fs::write(snapshot.join("shamir_db_meta.redb"), b"not a directory")
+            .expect("write wrong-type catalogue file");
+        refresh_manifest(&snapshot, version);
+        let manifest: Manifest = serde_json::from_slice(
+            &fs::read(snapshot.join("manifest.json")).expect("read refreshed manifest"),
+        )
+        .expect("decode refreshed manifest");
+        assert!(
+            manifest
+                .files
+                .iter()
+                .any(|entry| entry.path == "shamir_db_meta.redb"),
+            "wrong-type file must remain listed in the manifest"
+        );
+
+        let target_parent = TempDir::new().expect("wrong-type target parent");
+        let target = target_parent.path().join("live");
+        fs::create_dir_all(&target).expect("create live target");
+        fs::write(target.join("live.bin"), b"preserve me").expect("write live marker");
+        let before = recursive_listing(&target);
+        let error = restore_with_probe(&snapshot, &target, false, |_| Ok(()))
+            .expect_err("wrong-type snapshot catalogue must refuse during verification");
+        assert!(
+            matches!(
+                &error,
+                RestoreError::ManifestVerification(
+                    BackupError::ManifestInvalid(message)
+                ) if message == "shamir_db_meta.redb exists but is not a directory"
+            ),
+            "v{version} must report the exact snapshot-side catalogue type refusal: {error:?}"
+        );
+        assert_eq!(
+            recursive_listing(&target),
+            before,
+            "v{version} wrong-type refusal changed target"
+        );
+    }
+}
+
 #[test]
 fn public_restore_catalogue_presence_matrix_v1_and_v2_offline() {
-    // Catches publishing corrupt, wrong-type, or unapproved catalogues and preserves the live target on refusal.
+    // Catches corrupt catalogue fingerprints and malformed rows before publication.
     for version in [1, 2] {
         let export = if version == 1 {
             build_v1_tagged_export()
@@ -395,45 +480,74 @@ fn public_restore_catalogue_presence_matrix_v1_and_v2_offline() {
             .unwrap_or_else(|error| panic!("valid catalogue must publish for v{version}: {error}"));
         assert!(target.join("shamir_db_meta.redb").is_dir());
 
-        for wrong_type in [false, true] {
+        for (key, name, label) in [
+            ("users", Some("users"), "reserved database name"),
+            ("nameless_key", None, "database row missing name"),
+        ] {
+            // Catches dropping typed validation for legacy reserved or malformed catalogue rows.
             let export = if version == 1 {
                 build_v1_tagged_export()
             } else {
                 build_v2_offline_export()
             };
             let snapshot = export.path().join(TIMESTAMPED_NAME);
-            if wrong_type {
-                fs::write(snapshot.join("shamir_db_meta.redb"), b"not a directory")
-                    .expect("write wrong-type catalogue");
-            } else {
-                fs::create_dir(snapshot.join("shamir_db_meta.redb"))
-                    .expect("create invalid catalogue directory");
-                fs::write(
-                    snapshot.join("shamir_db_meta.redb/junk"),
-                    b"not a Fjall fingerprint",
-                )
-                .expect("write invalid fingerprint");
-                refresh_manifest(&snapshot, version);
-            }
-            let target_parent = TempDir::new().expect("refusal target parent");
+            install_catalogue_row(&snapshot, key, name);
+            refresh_manifest(&snapshot, version);
+            verify_manifest(&snapshot).expect("catalogue fixture has a valid manifest");
+            let target_parent = TempDir::new().expect("validation target parent");
             let target = target_parent.path().join("live");
-            fs::create_dir_all(&target).expect("create live target");
+            fs::create_dir_all(&target).expect("create validation target");
             fs::write(target.join("live.bin"), b"preserve me").expect("write live marker");
             let before = recursive_listing(&target);
             let error = restore_with_probe(&snapshot, &target, false, |_| Ok(()))
-                .expect_err("invalid catalogue must refuse");
-            assert!(matches!(
-                error,
-                RestoreError::Catalogue(_)
-                    | RestoreError::Consistency { .. }
-                    | RestoreError::ManifestVerification(_)
-            ));
+                .expect_err("invalid catalogue row must refuse");
+            assert!(
+                matches!(
+                    &error,
+                    RestoreError::Catalogue(shamir_db::DbError::Validation(_))
+                ),
+                "v{version} {label} must be a typed catalogue validation refusal: {error:?}"
+            );
             assert_eq!(
                 recursive_listing(&target),
                 before,
-                "v{version} refusal changed target"
+                "v{version} {label} changed target"
             );
         }
+
+        let export = if version == 1 {
+            build_v1_tagged_export()
+        } else {
+            build_v2_offline_export()
+        };
+        let snapshot = export.path().join(TIMESTAMPED_NAME);
+        fs::create_dir(snapshot.join("shamir_db_meta.redb"))
+            .expect("create invalid catalogue directory");
+        fs::write(
+            snapshot.join("shamir_db_meta.redb/junk"),
+            b"not a Fjall fingerprint",
+        )
+        .expect("write invalid fingerprint");
+        refresh_manifest(&snapshot, version);
+        let target_parent = TempDir::new().expect("refusal target parent");
+        let target = target_parent.path().join("live");
+        fs::create_dir_all(&target).expect("create live target");
+        fs::write(target.join("live.bin"), b"preserve me").expect("write live marker");
+        let before = recursive_listing(&target);
+        let error = restore_with_probe(&snapshot, &target, false, |_| Ok(()))
+            .expect_err("invalid catalogue must refuse");
+        assert!(
+            matches!(
+                &error,
+                RestoreError::Catalogue(shamir_db::DbError::Validation(_))
+            ),
+            "v{version} invalid fingerprint must be typed validation refusal: {error:?}"
+        );
+        assert_eq!(
+            recursive_listing(&target),
+            before,
+            "v{version} invalid fingerprint refusal changed target"
+        );
     }
 }
 
