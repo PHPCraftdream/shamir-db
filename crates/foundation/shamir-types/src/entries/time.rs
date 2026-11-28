@@ -15,8 +15,13 @@ pub fn local_minute_of_day() -> u32 {
     minute_of_day(jiff::Zoned::now())
 }
 
-pub(super) fn minute_of_day(now: jiff::Zoned) -> u32 {
+fn minute_of_day(now: jiff::Zoned) -> u32 {
     u32::from(now.hour() as u8) * 60 + u32::from(now.minute() as u8)
+}
+
+#[cfg(test)]
+pub(super) fn minute_of_day_in(instant: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> u32 {
+    minute_of_day(instant.to_zoned(zone.clone()))
 }
 
 /// Wall-clock milliseconds since the UNIX epoch; `0` if the clock is set

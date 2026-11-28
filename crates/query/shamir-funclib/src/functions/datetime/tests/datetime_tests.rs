@@ -1,9 +1,7 @@
 //! Per-function `/datetime` tests with literal UTC golden vectors.
-
 use crate::datetime;
 use crate::registry::{v_bool, v_int, v_str, ScalarRegistry};
 use shamir_types::types::value::QueryValue;
-
 fn reg() -> ScalarRegistry {
     let mut r = ScalarRegistry::new();
     datetime::register(&mut r);
@@ -13,7 +11,6 @@ const WED_MS: i64 = 1_622_647_845_000;
 fn ts(ms: i64) -> QueryValue {
     QueryValue::Int(ms)
 }
-
 #[test]
 fn now_is_nondeterministic_metadata() {
     let r = reg();
@@ -42,20 +39,9 @@ fn age_is_nondeterministic_and_nonnegative() {
             .code,
         "type_mismatch"
     );
-    let future = shamir_types::time::unix_millis() as i64 + 60_000;
-    let before = shamir_types::time::unix_millis() as i64;
-    let result = r.call("age", &[ts(future)]).unwrap();
-    let after = shamir_types::time::unix_millis() as i64;
-    let a = (before - future) / 1000;
-    let b = (after - future) / 1000;
-    let (lo, hi) = (a.min(b), a.max(b));
-    match result {
-        QueryValue::Int(n) => {
-            assert!((lo..=hi).contains(&n));
-            assert!(n < 0)
-        }
-        other => panic!("expected Int, got {other:?}"),
-    }
+    assert_eq!(super::super::core::age_seconds(0, 1_400).unwrap(), -1);
+    assert_eq!(super::super::core::age_seconds(0, 1_600).unwrap(), -1);
+    assert_eq!(super::super::core::age_seconds(0, 1_500).unwrap(), -1);
 }
 #[test]
 fn epoch_conversions() {
@@ -234,7 +220,6 @@ fn baseline_constant_is_derived_from_civil_date() {
         days * 86_400_000 + 15 * 3_600_000 + 30 * 60_000 + 45 * 1_000
     );
 }
-
 #[test]
 fn format_with_pattern() {
     let r = reg();
@@ -249,7 +234,6 @@ fn format_with_pattern() {
         v_str("2021-06-02 15:30:45".into())
     );
 }
-
 #[test]
 fn malformed_pattern_and_input_cases() {
     let r = reg();
@@ -304,7 +288,6 @@ fn malformed_pattern_and_input_cases() {
         v_int(WED_MS)
     );
 }
-
 #[test]
 fn parse_date_only_pattern() {
     let r = reg();
@@ -326,7 +309,6 @@ fn parse_date_only_pattern() {
         "parse"
     );
 }
-
 #[test]
 fn parse_datetime_pattern() {
     let r = reg();
@@ -342,7 +324,6 @@ fn parse_datetime_pattern() {
         v_int(1_710_498_600_000)
     );
 }
-
 #[test]
 fn format_parse_roundtrip() {
     let r = reg();
@@ -356,7 +337,6 @@ fn format_parse_roundtrip() {
         v_int(WED_MS)
     );
 }
-
 #[test]
 fn parse_malformed_pattern_returns_err_not_panic() {
     let r = reg();
@@ -369,7 +349,6 @@ fn parse_malformed_pattern_returns_err_not_panic() {
         );
     }
 }
-
 #[test]
 fn civil_year_edges_are_enforced() {
     // days_from_civil(2021, 6, 2) = 18780; weekday is Wednesday.
@@ -486,8 +465,13 @@ fn civil_year_edges_are_enforced() {
         ("9999-12-31", "%Y-%m-%d", Some(253_402_214_400_000)),
         ("10000-01-01", "%Y-%m-%d", None),
         ("-9999-01-01", "%Y-%m-%d", Some(-377_705_116_800_000)),
-        ("-10000-01-01", "%Y-%m-%d", None),
-        ("-10000-12-31", "%Y-%m-%d", None),
+        (
+            "-9999-01-01 00:00:00",
+            "%Y-%m-%d %H:%M:%S",
+            Some(-377_705_116_800_000),
+        ),
+        ("-10000-01-01 00:00:00", "%Y-%m-%d %H:%M:%S", None),
+        ("-10000-12-31 23:59:59.999", "%Y-%m-%d %H:%M:%S%.3f", None),
         (
             "9999-12-31 23:59:59.999",
             "%Y-%m-%d %H:%M:%S%.3f",
@@ -525,19 +509,102 @@ fn civil_year_edges_are_enforced() {
             code
         )
     }
-    for (ms, delta, n) in [
+    for (ms, delta, name, expected) in [
+        (
+            253_370_764_800_000,
+            1,
+            "add_secs",
+            Some(253_370_764_801_000),
+        ),
+        (
+            253_402_300_798_999,
+            1,
+            "add_secs",
+            Some(253_402_300_799_999),
+        ),
+        (
+            -377_705_116_800_000,
+            1,
+            "add_secs",
+            Some(-377_705_116_799_000),
+        ),
+        (
+            -377_705_116_800_001,
+            1,
+            "add_secs",
+            Some(-377_705_116_800_000),
+        ),
+        (
+            253_370_764_800_000,
+            364,
+            "add_days",
+            Some(253_402_214_400_000),
+        ),
+        (
+            253_402_300_799_999,
+            -364,
+            "add_days",
+            Some(253_370_851_199_999),
+        ),
+        (
+            -377_673_580_800_001,
+            1,
+            "add_days",
+            Some(-377_673_494_400_001),
+        ),
+        (
+            -377_673_494_400_001,
+            -365,
+            "add_days",
+            Some(-377_705_030_400_001),
+        ),
+        (
+            -377_618_716_800_001,
+            364,
+            "add_days",
+            Some(-377_587_267_200_001),
+        ),
+        (
+            -377_705_030_400_001,
+            -364,
+            "add_days",
+            Some(-377_673_580_800_001),
+        ),
+    ] {
+        let got = r.call(name, &[ts(ms), ts(delta)]);
+        match (got, expected) {
+            (Ok(value), Some(expected)) => assert_eq!(value, v_int(expected), "{name} {ms}"),
+            (Err(error), None) => assert_eq!(error.code, "out_of_range"),
+            (actual, expected) => panic!("{name} {ms}: {actual:?} {expected:?}"),
+        }
+    }
+    for (ms, delta, name) in [
         (253_402_300_799_999, 1, "add_secs"),
         (-377_705_116_800_000, -1, "add_secs"),
         (253_402_300_799_999, 1, "add_days"),
         (-377_705_116_800_000, -1, "add_days"),
     ] {
         assert_eq!(
-            r.call(n, &[ts(ms), ts(delta)]).unwrap_err().code,
+            r.call(name, &[ts(ms), ts(delta)]).unwrap_err().code,
             "out_of_range"
-        )
+        );
+    }
+    for (name, args) in [
+        ("add_secs", vec![ts(WED_MS), ts(i64::MAX)]),
+        ("add_days", vec![ts(WED_MS), ts(i64::MAX)]),
+        ("add_secs", vec![v_str("x".into()), ts(1)]),
+        ("add_days", vec![ts(WED_MS), v_str("x".into())]),
+    ] {
+        assert_eq!(
+            r.call(name, &args).unwrap_err().code,
+            if matches!(args[0], QueryValue::Str(_)) || matches!(args[1], QueryValue::Str(_)) {
+                "type_mismatch"
+            } else {
+                "out_of_range"
+            }
+        );
     }
 }
-
 #[test]
 fn trailing_alternate_offset_inputs_are_golden() {
     let r = reg();
@@ -708,14 +775,21 @@ fn rfc3339_fraction_and_offset_goldens() {
         ("2021-06-02T15:30:45.123456+02:30", 1_622_638_845_123),
         ("2021-06-02T15:30:45.123456789+02:30", 1_622_638_845_123),
         ("2021-06-02T15:30:45.1234567890+02:30", 1_622_638_845_123),
-        ("2021-06-02T15:30:45.1−05:00", 1_622_663_445_100),
-        ("2021-06-02T15:30:45.12−05:00", 1_622_663_445_120),
-        ("2021-06-02T15:30:45.123−05:00", 1_622_663_445_123),
-        ("2021-06-02T15:30:45.123456−05:00", 1_622_663_445_123),
-        ("2021-06-02T15:30:45.123456789−05:00", 1_622_663_445_123),
-        ("2021-06-02T15:30:45.1234567890−05:00", 1_622_663_445_123),
+        ("2021-06-02T15:30:45.1-05:00", 1_622_665_845_100),
+        ("2021-06-02T15:30:45.12-05:00", 1_622_665_845_120),
+        ("2021-06-02T15:30:45.123-05:00", 1_622_665_845_123),
+        ("2021-06-02T15:30:45.123456-05:00", 1_622_665_845_123),
+        ("2021-06-02T15:30:45.123456789-05:00", 1_622_665_845_123),
+        ("2021-06-02T15:30:45.1234567890-05:00", 1_622_665_845_123),
+        ("2021-06-02T15:30:45.1−05:00", 1_622_665_845_100),
+        ("2021-06-02T15:30:45.12−05:00", 1_622_665_845_120),
+        ("2021-06-02T15:30:45.123−05:00", 1_622_665_845_123),
+        ("2021-06-02T15:30:45.123456−05:00", 1_622_665_845_123),
+        ("2021-06-02T15:30:45.123456789−05:00", 1_622_665_845_123),
+        ("2021-06-02T15:30:45.1234567890−05:00", 1_622_665_845_123),
         ("2021-06-02T15:30:45-07:00", 1_622_673_045_000),
-        ("2021-06-02T15:30:45−05:00", 1_622_663_445_000),
+        ("2021-06-02T15:30:45−05:00", 1_622_665_845_000),
+        ("2021-06-02T15:30:45-05:00", 1_622_665_845_000),
         ("2021-06-02t15:30:45z", 1_622_647_845_000),
         ("2016-12-31T23:59:60Z", 1_483_228_800_000),
         ("1969-12-31T23:59:59.9Z", -100),
@@ -745,6 +819,48 @@ fn rfc3339_fraction_and_offset_goldens() {
             e,
             "{s}"
         );
+    }
+}
+#[test]
+fn fraction_parse_width_is_ignored_by_jiff() {
+    let r = reg();
+    // Locked jiff consumes 1-9 fractional digits regardless of directive width.
+    for (pattern, input, expected) in [
+        ("%3f", ".12", 120),
+        ("%3f", ".123", 123),
+        ("%3f", ".1234", 123),
+        ("%6f", ".12345", 123),
+        ("%6f", ".123456", 123),
+        ("%6f", ".1234567", 123),
+        ("%9f", ".12345678", 123),
+        ("%9f", ".123456789", 123),
+        ("%9f", ".1234567890", 123),
+    ] {
+        let full = format!("2021-06-02 15:30:45{input}");
+        assert_eq!(
+            r.call(
+                "parse",
+                &[v_str(full), v_str(format!("%Y-%m-%d %H:%M:%S{pattern}"))]
+            )
+            .unwrap(),
+            v_int(WED_MS + expected)
+        );
+    }
+    for pattern in ["%3f", "%6f", "%9f"] {
+        for input in ["2021-06-02 15:30:45.", "2021-06-02 15:30:45.1234567890"] {
+            assert_eq!(
+                r.call(
+                    "parse",
+                    &[
+                        v_str(input.into()),
+                        v_str(format!("%Y-%m-%d %H:%M:%S{pattern}"))
+                    ]
+                )
+                .unwrap_err()
+                .code,
+                "parse"
+            );
+        }
     }
 }
 #[test]
@@ -836,7 +952,8 @@ fn strftime_golden_table() {
         )
     }
     for p in [
-        "%1d", "%2Y", "%03f", "%_3f", "%-3f", "%#3f", "%3d", "%9Y", "%_9f", "%#9f", "%-9f",
+        "%E4Y", "%Od", "%Q", "%J", "%", "%E", "%O", "%12d", "%_F", "%1d", "%2Y", "%03f", "%_3f",
+        "%-3f", "%#3f", "%3d", "%9Y", "%_9f", "%#9f", "%-9f",
     ] {
         assert_eq!(
             r.call("format", &[ts(WED_MS), v_str(p.into())])
@@ -845,6 +962,23 @@ fn strftime_golden_table() {
             "parse",
             "{p}"
         )
+    }
+    for p in ["%^B", "%#c"] {
+        let formatted = if p == "%^B" {
+            "JUNE"
+        } else {
+            "Wed Jun  2 15:30:45 2021"
+        };
+        assert_eq!(
+            r.call("format", &[ts(WED_MS), v_str(p.into())]).unwrap(),
+            v_str(formatted.into())
+        );
+        assert_eq!(
+            r.call("parse", &[v_str(formatted.into()), v_str(p.into())])
+                .unwrap_err()
+                .code,
+            "parse"
+        );
     }
 }
 #[test]

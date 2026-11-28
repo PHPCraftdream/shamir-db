@@ -456,6 +456,13 @@ fn compatible_format(pattern: &str, ms: i64) -> Result<String, ScalarError> {
     Ok(out)
 }
 
+pub(super) fn age_seconds(now_ms: i64, then_ms: i64) -> Result<i64, ScalarError> {
+    let diff = now_ms
+        .checked_sub(then_ms)
+        .ok_or_else(|| ScalarError::builtin("out_of_range"))?;
+    Ok(diff / 1000)
+}
+
 fn parse_rfc3339_millis(input: &str) -> Result<i64, ScalarError> {
     fn parse_error() -> ScalarError {
         ScalarError::builtin("parse")
@@ -601,11 +608,8 @@ pub fn register(reg: &mut ScalarRegistry) {
         FnEntry {
             f: std::sync::Arc::new(|a: &[_]| {
                 let then = arg_i64(a, 0)?;
-                let diff = Timestamp::now()
-                    .as_millisecond()
-                    .checked_sub(then)
-                    .ok_or_else(|| ScalarError::builtin("out_of_range"))?;
-                Ok(v_int(diff / 1000))
+                let now_ms = Timestamp::now().as_millisecond();
+                Ok(v_int(age_seconds(now_ms, then)?))
             }),
             min_args: 1,
             max_args: Some(1),
