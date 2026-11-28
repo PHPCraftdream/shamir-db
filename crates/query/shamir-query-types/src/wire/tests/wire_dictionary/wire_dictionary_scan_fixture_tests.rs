@@ -20,9 +20,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::wire_dictionary_scan_source::{collect_items, ScanEntry};
 use super::wire_dictionary_scan_tests::verify_decode_helpers;
 use super::wire_dictionary_scan_tests::{
-    check_all_types, check_completeness, check_one_type, check_snapshot_sanity, reachable,
-    reachable_syn, Corpus, SnapField, SnapHelper, Snapshot, SnapshotType, FIXED_ROOTS, PRIMITIVES,
+    check_completeness, check_one_type, check_snapshot_sanity, reachable, Corpus, SnapField,
+    SnapHelper, Snapshot, SnapshotType, FIXED_ROOTS, PRIMITIVES,
 };
+use super::wire_dictionary_scan_typegraph::reachable_syn;
 
 #[test]
 fn fixture_missing_decode_helper_name_fails_real_verifier() {
