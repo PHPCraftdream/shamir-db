@@ -109,7 +109,9 @@ fn path_edges(
     let head = last.ident.unraw().to_string();
     let qualified = path.segments.len() > 1;
     if qualified {
-        if let Some(paths) = definitions.get(&head) {
+        // Only an AMBIGUOUS name needs the exact pin; a unique definition resolves by name (re-exports such as
+        // `crate::auth::token_admin::X` name a module that is not the defining file's own path).
+        if let Some(paths) = definitions.get(&head).filter(|paths| paths.len() > 1) {
             let display = super::wire_dictionary_scan_typegraph::path_to_string(&None, path);
             let candidates: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
             let Some(pinned_path) = pinned_paths.get(&head) else {
@@ -257,7 +259,7 @@ pub(super) fn snapshot_pinned_path<'a>(
             };
             relative
         } else {
-            def.as_path()
+            def.strip_prefix("src").unwrap_or(def.as_path())
         };
         let comparable = Path::new("src").join(relative);
         comparable.to_string_lossy().replace('\\', "/") == snapshot_path
