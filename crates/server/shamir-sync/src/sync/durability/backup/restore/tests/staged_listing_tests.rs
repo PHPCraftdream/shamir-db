@@ -151,7 +151,7 @@ fn staging_guard_uses_canonical_target_not_lexical_parent() {
     let spelled = x.join("..");
     assert_eq!(
         canonicalize_target(&spelled).expect("canonicalize alias"),
-        root.path().canonicalize().expect("canonical root")
+        canonicalize_target(root.path()).expect("canonical root")
     );
     assert!(has_external_staging_location(&spelled));
 
@@ -646,8 +646,10 @@ fn legacy_probe_runs_only_after_the_staged_presence_check_succeeds() {
         false,
         |probe_target| {
             probe_ran.set(true);
+            // The probe receives the canonical form of the original data_dir (symlinked temp roots, verbatim prefixes).
             assert_eq!(
-                probe_target, data_dir,
+                probe_target,
+                canonicalize_target(&data_dir).expect("canonical data_dir"),
                 "the probe receives the original data_dir"
             );
             // The staged copy exists while the probe runs and already

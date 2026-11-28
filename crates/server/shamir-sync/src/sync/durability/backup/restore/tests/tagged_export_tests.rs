@@ -544,8 +544,8 @@ fn public_restore_catalogue_presence_matrix_v1_and_v2_offline() {
             build_v2_offline_export()
         };
         let snapshot = export.path().join(TIMESTAMPED_NAME);
-        // Start with a genuine Fjall fingerprint, then corrupt only its bounded version header.
-        // Junk-only directories fail the earlier consistency guard and do not exercise fingerprint validation.
+        // Keyspaces present, only the four-byte version header corrupted: the fingerprint check itself refuses
+        // with the typed consistency error. Reserved or nameless ROWS are the catalogue validation refusals (cases above).
         install_allowed_catalogue(&snapshot);
         let version_marker = snapshot.join("shamir_db_meta.redb/version");
         assert!(snapshot.join("shamir_db_meta.redb/keyspaces").is_dir());
@@ -567,9 +567,9 @@ fn public_restore_catalogue_presence_matrix_v1_and_v2_offline() {
         assert!(
             matches!(
                 &error,
-                RestoreError::Catalogue(shamir_db::DbError::Validation(_))
+                RestoreError::Consistency { reason, .. } if reason.contains("not a genuine Fjall store")
             ),
-            "v{version} invalid fingerprint must be typed catalogue validation refusal: {error:?}"
+            "v{version} corrupted fingerprint header must be the typed consistency refusal of the fingerprint gate: {error:?}"
         );
         assert_eq!(
             recursive_listing(&target),
