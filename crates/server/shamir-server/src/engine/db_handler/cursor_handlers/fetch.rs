@@ -95,15 +95,50 @@ impl ShamirDbHandler {
         &self,
         id: u64,
         cursor: &std::sync::Arc<crate::cursor_registry::Cursor>,
-    ) {
+    ) -> bool {
+        self.remove_cursor_terminal(id, cursor, None).await
+    }
+
+    pub(in crate::engine::db_handler) async fn remove_cursor_activity_identity(
+        &self,
+        id: u64,
+        cursor: &std::sync::Arc<crate::cursor_registry::Cursor>,
+        activity: &std::sync::Arc<crate::cursor_registry::CursorActivity>,
+    ) -> bool {
+        self.remove_cursor_terminal(id, cursor, Some(activity))
+            .await
+    }
+
+    async fn remove_cursor_terminal(
+        &self,
+        id: u64,
+        cursor: &std::sync::Arc<crate::cursor_registry::Cursor>,
+        activity: Option<&std::sync::Arc<crate::cursor_registry::CursorActivity>>,
+    ) -> bool {
+        let arbitration = cursor.terminal_arbitration().lock().await;
         if !cursor.begin_terminal_close() {
-            // Another terminal transition won and owns the cleanup; CancelCursor stays idempotent.
-            return;
+            return false;
         }
-        let _state = cursor.state().lock().await;
-        #[cfg(test)]
-        self.cursor_registry.pause_before_remove(id).await;
-        self.cursor_registry.remove_identity(id, cursor);
+        // Release publication arbitration before waiting on state: a fetch
+        // may hold state while waiting to observe this terminal claim.
+        drop(arbitration);
+        let cursor = std::sync::Arc::clone(cursor);
+        let registry = std::sync::Arc::clone(&self.cursor_registry);
+        let activity = activity.cloned();
+        // This owned cleanup task is deliberately detached on request cancellation;
+        // dropping the request's JoinHandle must not strand a claimed cursor.
+        let cleanup = tokio::spawn(async move {
+            let _state = cursor.state().lock().await;
+            #[cfg(test)]
+            registry.pause_before_remove(id).await;
+            #[cfg(test)]
+            cursor.note_terminal_cleanup_attempt();
+            match activity {
+                Some(activity) => registry.remove_activity_identity(id, &activity).is_some(),
+                None => registry.remove_identity(id, &cursor).is_some(),
+            }
+        });
+        cleanup.await.unwrap_or(false)
     }
 
     async fn remove_cursor_identity_locked(
@@ -111,11 +146,14 @@ impl ShamirDbHandler {
         id: u64,
         cursor: &std::sync::Arc<crate::cursor_registry::Cursor>,
     ) -> bool {
-        #[cfg(test)]
-        self.cursor_registry.pause_before_remove(id).await;
+        let _arbitration = cursor.terminal_arbitration().lock().await;
         if !cursor.begin_terminal_close() {
             return false;
         }
+        #[cfg(test)]
+        self.cursor_registry.pause_before_remove(id).await;
+        #[cfg(test)]
+        cursor.note_terminal_cleanup_attempt();
         self.cursor_registry.remove_identity(id, cursor).is_some()
     }
 
@@ -164,43 +202,35 @@ impl ShamirDbHandler {
         cursor_id: CursorId,
         page_size: Option<u32>,
     ) -> DbResponse {
-        let response = self.fetch_next_inner(session, cursor_id, page_size).await;
-        let (db, repo, table) = match self
-            .cursor_registry
-            .get_owned(cursor_id.0, &session.session_id)
-        {
-            Ok(cursor) => (
-                cursor.db().to_owned(),
-                cursor.repo().to_owned(),
-                cursor
-                    .activity()
-                    .map(|meta| meta.table.clone())
-                    .unwrap_or_default(),
-            ),
-            Err(_) => (
-                "unknown".to_owned(),
-                "unknown".to_owned(),
-                "unknown".to_owned(),
-            ),
-        };
+        let mut scope = (
+            "unknown".to_owned(),
+            "unknown".to_owned(),
+            "unknown".to_owned(),
+        );
+        let response = self
+            .fetch_next_inner(session, cursor_id, page_size, &mut scope)
+            .await;
         if let (Some(audit), DbResponse::Error { code, .. }) = (&self.audit, &response) {
             drop(enqueue_refused_read_audit(
                 &self.cancel_refusal_audit,
                 audit,
                 session,
                 "fetch_next",
-                (&db, &repo, &table),
+                (&scope.0, &scope.1, &scope.2),
                 code,
             ));
         }
         response
     }
 
+    /// Refusal scope is captured from the original registry lookup, before any
+    /// authorization/table decision can close and remove this cursor.
     async fn fetch_next_inner(
         &self,
         session: &Session,
         cursor_id: CursorId,
         page_size: Option<u32>,
+        scope: &mut (String, String, String),
     ) -> DbResponse {
         let max_page_size = self.cursor_limits.max_cursor_page_size;
         if let Some(requested) = page_size {
@@ -232,6 +262,16 @@ impl ShamirDbHandler {
             Ok(pair) => pair,
             Err(e) => return cursor_registry_error_response(cursor_id, e),
         };
+        // Retain scope from the successful original lookup; a later refusal
+        // may remove the cursor before the wrapper emits its audit event.
+        *scope = (
+            cursor.db().to_owned(),
+            cursor.repo().to_owned(),
+            cursor
+                .activity()
+                .map(|meta| meta.table.clone())
+                .unwrap_or_default(),
+        );
 
         // CR-B3: resolve the effective page size now that the cursor is
         // known — `None` falls back to the stored `CreateCursor`-time
@@ -390,7 +430,7 @@ impl ShamirDbHandler {
             }
         };
 
-        // Test-only pause after acquisition, before the identity re-check.
+        // Test-only pause after identity/table acquisition, before the registry re-check.
         #[cfg(test)]
         self.fetch_identity_pause().await;
         let repo = match resolve_repo(&self.db, cursor.db(), cursor.repo()) {
@@ -724,51 +764,57 @@ impl ShamirDbHandler {
                 return error_response(&e);
             }
         };
-        // The ONLY early return after the stash below is the lost
-        // terminal-removal race, which discards the stash; this budget
-        // rejection runs BEFORE the stash. Safe to stash now: that lost
-        // race is the only way `response` is replaced from here on.
-        if let Some(bytes) = bytes {
-            stash_serialized_response(bytes);
+
+        // The test-only seam parks the fetch after page construction and budget
+        // enforcement, immediately before terminal arbitration.
+        #[cfg(test)]
+        self.fetch_before_publish_pause().await;
+        let _arbitration = cursor.terminal_arbitration().lock().await;
+        if cursor.is_terminal() {
+            drop(_arbitration);
+            drop(state);
+            return error_response(&BatchError::CursorNotFound { cursor_id });
+        }
+        if !has_more {
+            // A final-page fetch is itself a terminal transition. Claim under
+            // the same gate as explicit close, then remove before publishing.
+            // The state mutex remains held while waiting for publication
+            // arbitration; explicit closes claim before taking that mutex.
+            let won = cursor.begin_terminal_close();
+            if !won {
+                drop(_arbitration);
+                drop(state);
+                return error_response(&BatchError::CursorNotFound { cursor_id });
+            }
+            #[cfg(test)]
+            cursor.note_terminal_cleanup_attempt();
+            let removed = self
+                .cursor_registry
+                .remove_identity(cursor_id.0, &cursor)
+                .is_some();
+            if !removed {
+                drop(_arbitration);
+                drop(state);
+                return error_response(&BatchError::CursorNotFound { cursor_id });
+            }
         }
 
+        // Commit the bookmark only after terminal arbitration wins. The bytes
+        // remain local until this point, so losing pages cannot leak a stash.
         state.seek_key = new_seek_key;
         state.tie_skip = new_tie_skip;
         state.offset = new_offset;
         state.exhausted = !has_more;
         state.after_id = new_after_id;
-        // CR-D1 (#782): commit the permanent keyset->offset mode switch
-        // only now that the page has cleared the budget gate — see the
-        // dispatch match above for the exactly-once correctness argument.
-        // F-53b Step 4 (#880): the SAME flag/ordering also carries the
-        // IndexSeek -> Offset fallback (see the new dispatch arm above) —
-        // no second flag, no different commit-ordering rule.
         if force_offset_mode {
             state.mode = PaginationMode::Offset;
         }
-        if !has_more {
-            // Hold the state lock through the terminal flag and registry removal.
-            if !self
-                .remove_cursor_identity_locked(cursor_id.0, &cursor)
-                .await
-            {
-                drop(state);
-                // The page bytes were stashed for the wire path above; a lost
-                // terminal race must not send them.
-                drop(crate::byte_budget::take_stashed_serialized_response());
-                return error_response(&BatchError::CursorNotFound { cursor_id });
-            }
+        if let Some(bytes) = bytes {
+            stash_serialized_response(bytes);
         }
         drop(state);
+        drop(_arbitration);
         cursor.bump_activity();
-
-        // The SAME value already serialized above — not rebuilt, so it can
-        // never accidentally diverge from what was stashed.
-        // NON-final pages have no removal gate by design (accepted linearization):
-        // a fetch that already holds its registry lease linearizes BEFORE a
-        // concurrent close/cleanup, and its page is data consistent with the
-        // pinned pre-close snapshot; the identity predicates protect id REUSE,
-        // not in-flight reads, and CancelCursor is idempotent `CursorClosed`.
         response
     }
 

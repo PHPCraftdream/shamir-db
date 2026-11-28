@@ -94,6 +94,7 @@ pub(in crate::engine::db_handler) struct BeginPause {
     create_cursor_identity: CreateCursorIdentityPause,
     fetch_identity: FetchIdentityPause,
     fetch_before_state_lock: FetchIdentityPause,
+    fetch_before_publish: FetchIdentityPause,
 }
 
 impl BeginPause {
@@ -190,6 +191,24 @@ impl ShamirDbHandler {
     #[cfg(test)]
     pub(in crate::engine::db_handler) async fn fetch_before_state_lock_pause(&self) {
         self.begin_pause.fetch_before_state_lock.pause().await;
+    }
+
+    #[cfg(test)]
+    pub(in crate::engine::db_handler) fn with_fetch_before_publish_pause(
+        self,
+        reached: Arc<tokio::sync::Barrier>,
+        resume: Arc<tokio::sync::Barrier>,
+    ) -> Self {
+        self.begin_pause
+            .fetch_before_publish
+            .install(reached, resume);
+        self
+    }
+
+    /// Pause FetchNext once after serialization and before terminal arbitration.
+    #[cfg(test)]
+    pub(in crate::engine::db_handler) async fn fetch_before_publish_pause(&self) {
+        self.begin_pause.fetch_before_publish.pause().await;
     }
 
     /// Reads the raw-native-path decode counter (test-only reader).

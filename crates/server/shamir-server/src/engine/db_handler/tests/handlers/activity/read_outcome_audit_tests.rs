@@ -309,9 +309,9 @@ async fn send_captured(
         .await
 }
 
-// durable audit + slow-query record for the typed point read.
-
-/// Discriminates a successful point read's unchanged `ok` observability event from any Security refusal event.
+/// Successful point reads retain exactly their original names-only `ok` observability event.
+/// The distinct cursor-creation control below verifies that a successful read leaves
+/// both the pending queue and appended Security-audit log empty.
 #[tokio::test]
 async fn get_record_emits_one_names_only_audit_record() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
@@ -331,6 +331,7 @@ async fn get_record_emits_one_names_only_audit_record() {
         handler.cancel_refusal_audit().drain().await,
         "audit queue did not drain"
     );
+    assert_eq!(handler.cancel_refusal_audit().global_held_for_test(), 0);
     let entries = captured_entries(&captured);
     assert_eq!(
         entries.len(),
@@ -340,7 +341,8 @@ async fn get_record_emits_one_names_only_audit_record() {
     let entry = &entries[0];
     assert_eq!(entry.event, "get_record");
     assert_eq!(entry.result, "ok");
-    assert!(!entries.iter().any(|entry| entry.result == "security"));
+    assert_eq!(handler.cancel_refusal_audit().global_held_for_test(), 0);
+    assert_eq!(handler.cancel_refusal_audit().dropped_count(), 0);
     assert_eq!(entry.user, session.username);
     assert_eq!(&entry.session_id_prefix[..], &session.session_id[..8]);
 
@@ -456,7 +458,8 @@ async fn get_record_refusal_emits_one_security_audit_record() {
     assert_eq!(table_names, ["absent", "items"]);
 }
 
-/// Discriminates successful cursor creation (no Security event) from refusal auditing.
+/// Successful cursor creation emits no audit record; the point-read success event above
+/// is a separate behavior and is not part of this negative control.
 #[tokio::test]
 async fn successful_cursor_creation_emits_no_security_refusal_event() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
@@ -466,13 +469,24 @@ async fn successful_cursor_creation_emits_no_security_refusal_event() {
         send(&handler, &alice_session(), cursor_create_req()).await,
         DbResponse::CursorPage { .. }
     ));
+    assert_eq!(
+        handler.cancel_refusal_audit().global_held_for_test(),
+        0,
+        "successful cursor creation admits no refusal-audit job before drain"
+    );
+    assert!(
+        captured_entries(&captured).is_empty(),
+        "successful cursor creation appends no refusal-audit event before drain"
+    );
     assert!(
         handler.cancel_refusal_audit().drain().await,
-        "queue drain bounded"
+        "all queues drain"
     );
-    assert!(captured_entries(&captured)
-        .iter()
-        .all(|entry| entry.result != "security"));
+    assert_eq!(handler.cancel_refusal_audit().global_held_for_test(), 0);
+    assert!(
+        captured_entries(&captured).is_empty(),
+        "successful cursor creation leaves the appended audit log empty after drain"
+    );
 }
 
 /// Discriminates creation refusal auditing by query-version refusal and checks exact event scope/result.
@@ -525,28 +539,124 @@ async fn fetch_next_registry_refusal_emits_security_event() {
     assert_eq!(object["repo"], "unknown");
     assert_eq!(object["table"], "unknown");
     assert_eq!(object["outcome"], "cursor_not_found");
+    assert!(object.get("repeated").is_none());
 }
 
-/// Discriminates read refusal auditing from the unrelated cursor-cancel path.
+/// Discriminates a registered known-table refusal from a second lookup after removal.
 #[tokio::test]
-async fn cursor_cancel_emits_no_refused_read_event() {
+async fn refused_fetch_after_table_acl_revocation_audits_original_scope() {
+    let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
+    let owner = Actor::User(principal64([0xAB; 16]));
+    for path in [
+        ResourcePath::database("app"),
+        ResourcePath::store("app", "main"),
+        ResourcePath::table("app", "main", "items"),
+    ] {
+        tokio::time::timeout(
+            CALL_TIMEOUT,
+            handler.db().set_resource_meta(
+                &path,
+                &ResourceMeta {
+                    owner: owner.clone(),
+                    group: None,
+                    mode: 0o777,
+                },
+            ),
+        )
+        .await
+        .expect("open ACL within bound")
+        .expect("open ACL");
+    }
+    // A one-row page over two rows guarantees that creation registers a live cursor.
+    insert_row_and_get_storage_id(&handler, "k002").await;
+    let (captured, writer) = audit_writer();
+    let handler = handler.with_audit_writer(writer);
+    let session = bob_session();
+    let cursor_id = match send(
+        &handler,
+        &session,
+        create_cursor("app", Query::with_repo("main", "items").build(), 1),
+    )
+    .await
+    {
+        DbResponse::CursorPage {
+            cursor_id,
+            has_more: true,
+            ..
+        } => cursor_id,
+        other => panic!("expected non-final page and live cursor for bob: {other:?}"),
+    };
+    let closed = ResourceMeta {
+        owner: Actor::User(principal64([0xAB; 16])),
+        group: None,
+        mode: 0o700,
+    };
+    tokio::time::timeout(
+        CALL_TIMEOUT,
+        handler
+            .db()
+            .set_resource_meta(&ResourcePath::table("app", "main", "items"), &closed),
+    )
+    .await
+    .expect("revoke table Read within bound")
+    .expect("revoke table Read");
+    assert!(matches!(
+        send(&handler, &session, fetch_next(cursor_id, None)).await,
+        DbResponse::Error { ref code, .. } if code == "unknown_table"
+    ));
+    assert_eq!(
+        handler.cursor_registry().len(),
+        0,
+        "refused read closes cursor"
+    );
+    assert!(
+        handler.cancel_refusal_audit().drain().await,
+        "audit queue drains"
+    );
+    assert_refused_event(&captured_entries(&captured), "fetch_next", "unknown_table");
+}
+
+/// Discriminates refused-read audit from an ordinary refused DDL operation.
+#[tokio::test]
+async fn non_read_refusal_emits_no_refused_read_event() {
     let handler = build_handler(QueryLimitsCap::UNLIMITED).await;
     let (captured, writer) = audit_writer();
     let handler = handler.with_audit_writer(writer);
+    let mut batch = Batch::new();
+    batch.op(
+        "denied_drop",
+        shamir_query_builder::ddl::drop_repo("main")
+            .hmac("denied-drop")
+            .build()
+            .expect("build refused non-read operation"),
+    );
     let response = send(
         &handler,
-        &alice_session(),
-        DbRequest::CancelCursor {
-            cursor_id: shamir_query_types::wire::CursorId(77),
+        &bob_session(),
+        DbRequest::Execute {
+            query_version: crate::version::CURRENT_QUERY_LANG_VERSION,
+            db: "app".into(),
+            batch: batch.build(),
         },
     )
     .await;
-    assert!(matches!(response, DbResponse::CursorClosed { .. }));
+    assert!(
+        matches!(response, DbResponse::Error { ref code, .. } if code == "access_denied"),
+        "the ordinary user's destructive non-read operation is actually refused"
+    );
+    assert_eq!(
+        handler.cancel_refusal_audit().global_held_for_test(),
+        0,
+        "refused non-read operation creates no read-audit admission before drain"
+    );
     assert!(
         handler.cancel_refusal_audit().drain().await,
         "queue drain bounded"
     );
-    assert!(captured_entries(&captured).is_empty());
+    assert!(
+        captured_entries(&captured).is_empty(),
+        "non-read refusal emits no audit log event"
+    );
 }
 
 /// threshold 0 stays silent and a crossed threshold emits one record for
