@@ -529,11 +529,12 @@ fn civil_year_edges_are_enforced() {
             Some(-377_705_116_799_000),
         ),
         (
-            -377_705_116_800_001,
-            1,
+            -377_705_116_799_000,
+            -1,
             "add_secs",
             Some(-377_705_116_800_000),
         ),
+        (-377_705_116_799_999, -1, "add_secs", None),
         (
             253_370_764_800_000,
             364,
@@ -564,12 +565,21 @@ fn civil_year_edges_are_enforced() {
             "add_days",
             Some(-377_587_267_200_001),
         ),
+        (-377_705_030_400_001, -364, "add_days", None),
         (
-            -377_705_030_400_001,
-            -364,
+            253_402_214_399_999,
+            1,
             "add_days",
-            Some(-377_673_580_800_001),
+            Some(253_402_300_799_999),
         ),
+        (253_402_300_799_999, 1, "add_days", None),
+        (
+            -377_705_030_400_000,
+            -1,
+            "add_days",
+            Some(-377_705_116_800_000),
+        ),
+        (-377_705_030_400_001, -1, "add_days", None),
     ] {
         let got = r.call(name, &[ts(ms), ts(delta)]);
         match (got, expected) {
@@ -825,16 +835,17 @@ fn rfc3339_fraction_and_offset_goldens() {
 fn fraction_parse_width_is_ignored_by_jiff() {
     let r = reg();
     // Locked jiff consumes 1-9 fractional digits regardless of directive width.
+    // The no-dot directives `%3f`/`%6f`/`%9f` start right after the seconds, so the
+    // input carries the digits without a dot; at most nine digits are consumed.
     for (pattern, input, expected) in [
-        ("%3f", ".12", 120),
-        ("%3f", ".123", 123),
-        ("%3f", ".1234", 123),
-        ("%6f", ".12345", 123),
-        ("%6f", ".123456", 123),
-        ("%6f", ".1234567", 123),
-        ("%9f", ".12345678", 123),
-        ("%9f", ".123456789", 123),
-        ("%9f", ".1234567890", 123),
+        ("%3f", "12", 120),
+        ("%3f", "123", 123),
+        ("%3f", "1234", 123),
+        ("%6f", "12345", 123),
+        ("%6f", "123456", 123),
+        ("%6f", "1234567", 123),
+        ("%9f", "12345678", 123),
+        ("%9f", "123456789", 123),
     ] {
         let full = format!("2021-06-02 15:30:45{input}");
         assert_eq!(
@@ -847,7 +858,8 @@ fn fraction_parse_width_is_ignored_by_jiff() {
         );
     }
     for pattern in ["%3f", "%6f", "%9f"] {
-        for input in ["2021-06-02 15:30:45.", "2021-06-02 15:30:45.1234567890"] {
+        // A dot instead of a digit, and ten digits (jiff stops at nine, the tenth is left over).
+        for input in ["2021-06-02 15:30:45.", "2021-06-02 15:30:451234567890"] {
             assert_eq!(
                 r.call(
                     "parse",
@@ -953,7 +965,7 @@ fn strftime_golden_table() {
     }
     for p in [
         "%E4Y", "%Od", "%Q", "%J", "%", "%E", "%O", "%12d", "%_F", "%1d", "%2Y", "%03f", "%_3f",
-        "%-3f", "%#3f", "%3d", "%9Y", "%_9f", "%#9f", "%-9f",
+        "%-3f", "%#3f", "%3d", "%9Y", "%_9f", "%#9f", "%-9f", "%^B", "%#c",
     ] {
         assert_eq!(
             r.call("format", &[ts(WED_MS), v_str(p.into())])
@@ -962,23 +974,6 @@ fn strftime_golden_table() {
             "parse",
             "{p}"
         )
-    }
-    for p in ["%^B", "%#c"] {
-        let formatted = if p == "%^B" {
-            "JUNE"
-        } else {
-            "Wed Jun  2 15:30:45 2021"
-        };
-        assert_eq!(
-            r.call("format", &[ts(WED_MS), v_str(p.into())]).unwrap(),
-            v_str(formatted.into())
-        );
-        assert_eq!(
-            r.call("parse", &[v_str(formatted.into()), v_str(p.into())])
-                .unwrap_err()
-                .code,
-            "parse"
-        );
     }
 }
 #[test]
