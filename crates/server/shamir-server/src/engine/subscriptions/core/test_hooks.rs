@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::Notify;
@@ -12,6 +13,9 @@ pub(crate) struct ActivationHook {
     pub(crate) failing_entered: Notify,
     pub(crate) failing_release: Notify,
     pub(crate) waiting_on_request_gate: Notify,
+    pub(crate) request_gate_waiters: AtomicUsize,
+    pub(crate) bridge_paused: AtomicUsize,
+    pub(crate) bridge_release: tokio::sync::Semaphore,
     pub(crate) request_activation_entered: Notify,
     pub(crate) request_activation_release: Notify,
 }
@@ -24,6 +28,9 @@ impl ActivationHook {
             failing_entered: Notify::new(),
             failing_release: Notify::new(),
             waiting_on_request_gate: Notify::new(),
+            request_gate_waiters: AtomicUsize::new(0),
+            bridge_paused: AtomicUsize::new(0),
+            bridge_release: tokio::sync::Semaphore::new(0),
             request_activation_entered: Notify::new(),
             request_activation_release: Notify::new(),
         }
@@ -50,7 +57,12 @@ pub(crate) fn current_activation_hook() -> Option<Arc<ActivationHook>> {
 
 pub(crate) async fn pause_activation_gate(hook: Option<Arc<ActivationHook>>) {
     if let Some(hook) = hook {
+        hook.bridge_paused.fetch_add(1, Ordering::AcqRel);
         hook.entered.notify_one();
-        hook.release.notified().await;
+        hook.bridge_release
+            .acquire()
+            .await
+            .expect("bridge release semaphore closed")
+            .forget();
     }
 }

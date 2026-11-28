@@ -113,6 +113,8 @@ impl RequestActivationGate {
             }
             #[cfg(test)]
             if let Some(hook) = &self.activation_hook {
+                hook.request_gate_waiters
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 hook.waiting_on_request_gate.notify_one();
             }
             if state.changed().await.is_err() {

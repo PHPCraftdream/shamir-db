@@ -30,6 +30,7 @@ struct ActivationHookRelease(Arc<ActivationHook>);
 impl Drop for ActivationHookRelease {
     fn drop(&mut self) {
         self.0.release.notify_one();
+        self.0.bridge_release.add_permits(2);
         self.0.failing_release.notify_one();
         self.0.request_activation_release.notify_one();
     }
@@ -376,11 +377,15 @@ async fn bridge_self_exit_releases_registry_slot() {
     );
 }
 
-async fn activation_revalidates_source(cap: Option<usize>) {
-    struct RecordingPush(std::sync::Mutex<Vec<Vec<u8>>>);
+async fn activation_revalidates_source(cap: Option<usize>, nested_vanish: bool) {
+    struct RecordingPush {
+        frames: std::sync::Mutex<Vec<Vec<u8>>>,
+        pushed: tokio::sync::Notify,
+    }
     impl PushSink for RecordingPush {
         fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
-            self.0.lock().expect("push mutex").push(frame);
+            self.frames.lock().expect("push mutex").push(frame);
+            self.pushed.notify_one();
             Ok(())
         }
     }
@@ -397,7 +402,10 @@ async fn activation_revalidates_source(cap: Option<usize>) {
     .expect("add repo");
     let registry =
         Arc::new(cap.map_or_else(SubscriptionRegistry::new, SubscriptionRegistry::with_cap));
-    let sink = Arc::new(RecordingPush(std::sync::Mutex::new(Vec::new())));
+    let sink = Arc::new(RecordingPush {
+        frames: std::sync::Mutex::new(Vec::new()),
+        pushed: tokio::sync::Notify::new(),
+    });
     let conn = ConnectionServices {
         conn_id: 3,
         push: Some(sink.clone()),
@@ -420,10 +428,19 @@ async fn activation_revalidates_source(cap: Option<usize>) {
             .with_initial()
             .build(),
     );
-    batch.subscribe(
-        "z_vanish",
-        shamir_query_builder::batch::subscribe::Subscribe::table("vanish").build(),
-    );
+    if nested_vanish {
+        let mut inner = shamir_query_builder::batch::Batch::new();
+        inner.subscribe(
+            "z_vanish",
+            shamir_query_builder::batch::subscribe::Subscribe::table("vanish").build(),
+        );
+        batch.sub_batch_no_bind("nested", inner.build());
+    } else {
+        batch.subscribe(
+            "z_vanish",
+            shamir_query_builder::batch::subscribe::Subscribe::table("vanish").build(),
+        );
+    }
     let request = DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "test_db".into(),
@@ -445,11 +462,43 @@ async fn activation_revalidates_source(cap: Option<usize>) {
     })
     .await
     .expect("activation pause deadline");
+    let reserved_count = cap.unwrap_or(if nested_vanish { 1 } else { 2 });
     assert_eq!(
         registry.count(),
-        cap.unwrap_or(2),
+        reserved_count,
         "expected reserved aliases before revalidation"
     );
+    while hook
+        .bridge_paused
+        .load(std::sync::atomic::Ordering::Acquire)
+        < reserved_count
+    {
+        tokio::time::timeout_at(deadline, hook.entered.notified())
+            .await
+            .expect("bridge pause deadline");
+    }
+    hook.bridge_release.add_permits(reserved_count);
+    let mut gate_waiting = Box::pin(hook.waiting_on_request_gate.notified());
+    gate_waiting.as_mut().enable();
+    loop {
+        if hook
+            .request_gate_waiters
+            .load(std::sync::atomic::Ordering::Acquire)
+            >= reserved_count
+        {
+            break;
+        }
+        tokio::time::timeout_at(deadline, async {
+            tokio::select! {
+                _ = &mut gate_waiting => {},
+                _ = sink.pushed.notified() => panic!("push escaped before request revalidation"),
+            }
+        })
+        .await
+        .expect("bridge request-gate wait deadline");
+        gate_waiting = Box::pin(hook.waiting_on_request_gate.notified());
+        gate_waiting.as_mut().enable();
+    }
     db.get_db("test_db")
         .expect("test db")
         .drop_table("main", "vanish")
@@ -467,7 +516,7 @@ async fn activation_revalidates_source(cap: Option<usize>) {
             if code == "unknown_table" && message == "table is unavailable"
     ));
     assert!(
-        sink.0.lock().expect("push mutex").is_empty(),
+        sink.frames.lock().expect("push mutex").is_empty(),
         "no subscription pushes escape"
     );
     tokio::time::timeout_at(deadline, async {
@@ -481,10 +530,15 @@ async fn activation_revalidates_source(cap: Option<usize>) {
 
 #[tokio::test]
 async fn activation_revalidates_reserved_source_via_request_handler() {
-    activation_revalidates_source(None).await;
+    activation_revalidates_source(None, false).await;
 }
 
 #[tokio::test]
 async fn activation_revalidates_cap_skipped_source_via_request_handler() {
-    activation_revalidates_source(Some(1)).await;
+    activation_revalidates_source(Some(1), false).await;
+}
+
+#[tokio::test]
+async fn activation_revalidates_nested_source_via_request_handler() {
+    activation_revalidates_source(None, true).await;
 }

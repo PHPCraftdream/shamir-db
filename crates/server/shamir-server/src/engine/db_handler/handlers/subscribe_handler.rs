@@ -4,7 +4,7 @@ use std::time::Duration;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::ShamirDb;
-use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
+use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, BatchTreeVisitor};
 use shamir_types::types::value::QueryValue;
 
 use crate::subscriptions::{bridge, SubscriptionRegistry};
@@ -85,12 +85,16 @@ pub(crate) async fn activate_subscriptions(
     let request_activation_gate = Arc::new(bridge::RequestActivationGate::new());
     let mut activation_gate_guard =
         RequestActivationGateReleaseGuard::new(Arc::clone(&request_activation_gate));
-    let mut ready_waiters = Vec::new();
     let mut all_sources = Vec::new();
+    for visit in BatchTreeVisitor::new(&batch.queries) {
+        if let BatchOp::Subscribe(op) = &visit.entry.op {
+            all_sources.extend(op.subscribe.iter().cloned());
+        }
+    }
+    let mut ready_waiters = Vec::new();
     for (alias, entry) in &batch.queries {
         match &entry.op {
             BatchOp::Subscribe(op) => {
-                all_sources.extend(op.subscribe.iter());
                 // Per-connection subscription cap (finding 2b-i). Reserve a
                 // slot BEFORE spawning the bridge; if the connection is
                 // already at its cap, reject this Subscribe (surface the
