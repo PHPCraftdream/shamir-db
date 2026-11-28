@@ -682,6 +682,12 @@ impl ServerHandle {
                 report,
             )
             .await;
+            // The owner drain repeats this stop with the reaper status it holds:
+            // a stop that already proved the reaper settled must say so there.
+            owner.reaper_status = match release_stop {
+                Settlement::Settled => ProducerStatus::Settled,
+                Settlement::Unsettled(stage) => ProducerStatus::Unsettled(stage),
+            };
             if let Settlement::Unsettled(stage) = release_stop {
                 record_expired_owner_wait(stage, tail_budget, report);
             }
