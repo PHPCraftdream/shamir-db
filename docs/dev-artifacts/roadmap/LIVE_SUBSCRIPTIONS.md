@@ -572,7 +572,7 @@ client's framing layer.
 
 ### Subscribe-time authorization decision
 
-Subscribe preflight checks every source for availability and actor `Read` access before executing the batch or reserving IDs. Activation rechecks access and attaches every alias before a shared request gate opens. If any alias fails activation, the request is refused as a whole: no pushes are delivered and all IDs reserved by that request are removed. This settles subscribe-time authorization and activation only; ongoing ACL revocation after activation is not decided here.
+Subscribe preflight checks every source for availability and actor `Read` access before executing the batch or reserving IDs. During activation, the handler rechecks source availability and actor `Read` access for EVERY `Subscribe` source, including sources already refused per alias because the subscription cap was reached, before any gate opens. If any recheck fails, the entire request returns one fixed `unknown_table` error; all subscription IDs already reserved by that request are removed, and zero pushes are delivered from every alias. Cap exhaustion alone retains the existing per-alias error and partial-grant behavior; it does not produce a whole-request `unknown_table`. This settles subscribe-time authorization and activation only; periodic ACL checks after activation are not decided here.
 
 
 1.  **Filter granularity.** MVP ships repo-wide subscriptions. Per-table

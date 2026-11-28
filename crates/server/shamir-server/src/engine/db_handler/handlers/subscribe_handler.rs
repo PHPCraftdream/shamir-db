@@ -2,12 +2,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_connect::server::conn_services::ConnectionServices;
-use shamir_db::access::Actor;
+use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
 use shamir_types::types::value::QueryValue;
 
 use crate::subscriptions::{bridge, SubscriptionRegistry};
+
+#[cfg(test)]
+use crate::subscriptions::core::test_hooks as activation_test_hooks;
 
 /// Upper bound on how long a `Subscribe` ack waits for the bridge task to attach its changefeed
 /// receivers. Normal attach takes milliseconds; the bound only protects the request from a
@@ -83,9 +86,11 @@ pub(crate) async fn activate_subscriptions(
     let mut activation_gate_guard =
         RequestActivationGateReleaseGuard::new(Arc::clone(&request_activation_gate));
     let mut ready_waiters = Vec::new();
+    let mut all_sources = Vec::new();
     for (alias, entry) in &batch.queries {
         match &entry.op {
             BatchOp::Subscribe(op) => {
+                all_sources.extend(op.subscribe.iter());
                 // Per-connection subscription cap (finding 2b-i). Reserve a
                 // slot BEFORE spawning the bridge; if the connection is
                 // already at its cap, reject this Subscribe (surface the
@@ -177,11 +182,43 @@ pub(crate) async fn activate_subscriptions(
         };
         if failed {
             activation_failed = true;
-            // Remove every reservation/grant from this batch, not merely the failed alias.
-            for reserved_id in &activation_ids {
-                registry.remove(*reserved_id);
-            }
             break;
+        }
+    }
+    #[cfg(test)]
+    activation_test_hooks::pause_request_activation(
+        activation_test_hooks::current_activation_hook(),
+    )
+    .await;
+
+    for source in all_sources {
+        let member = db
+            .get_db(db_name)
+            .is_some_and(|repo_db| repo_db.has_table(&source.table.repo, &source.table.table));
+        let path = ResourcePath::Table {
+            db: db_name.to_string(),
+            store: source.table.repo.clone(),
+            table: source.table.table.clone(),
+        };
+        if !member
+            || db
+                .authorize_access(&actor, &path, Action::Read)
+                .await
+                .is_err()
+        {
+            tracing::warn!(
+                repo = %source.table.repo,
+                table = %source.table.table,
+                "subscription activation failed: source is no longer readable",
+            );
+            activation_failed = true;
+        }
+    }
+    if activation_failed {
+        // Remove every reservation/grant from this batch, including bridges which
+        // were ready before a different (possibly cap-skipped) source failed.
+        for reserved_id in &activation_ids {
+            registry.remove(*reserved_id);
         }
     }
     request_activation_gate.release(!activation_failed);

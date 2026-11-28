@@ -33,6 +33,7 @@ pub(super) struct Budget<'a> {
 struct ProbeCancel {
     token: CancelFlag,
     polled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ignore_probe_result: bool,
 }
 
 impl<'a> Budget<'a> {
@@ -54,6 +55,21 @@ impl<'a> Budget<'a> {
     /// cancellation token observed by pass checkpoints.
     #[cfg(test)]
     pub(super) fn with_probe_arming(cancel: &'a CancelFlag, bytes_left: u64) -> Self {
+        Self::with_probe_result(cancel, bytes_left, false)
+    }
+
+    /// Test-only contrapositive: fire the verifier probe but ignore its result.
+    #[cfg(test)]
+    pub(super) fn with_probe_result_ignored(cancel: &'a CancelFlag, bytes_left: u64) -> Self {
+        Self::with_probe_result(cancel, bytes_left, true)
+    }
+
+    #[cfg(test)]
+    fn with_probe_result(
+        cancel: &'a CancelFlag,
+        bytes_left: u64,
+        ignore_probe_result: bool,
+    ) -> Self {
         let polled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         Self {
             cancel,
@@ -62,6 +78,7 @@ impl<'a> Budget<'a> {
             probe_cancel: Some(ProbeCancel {
                 token: CancelFlag::default(),
                 polled,
+                ignore_probe_result,
             }),
         }
     }
@@ -97,7 +114,7 @@ impl<'a> Budget<'a> {
                 .polled
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             probe.token.cancel();
-            return probe.token.is_cancelled();
+            return !probe.ignore_probe_result && probe.token.is_cancelled();
         }
         self.cancel.is_cancelled()
     }

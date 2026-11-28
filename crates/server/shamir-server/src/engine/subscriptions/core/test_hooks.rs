@@ -12,6 +12,8 @@ pub(crate) struct ActivationHook {
     pub(crate) failing_entered: Notify,
     pub(crate) failing_release: Notify,
     pub(crate) waiting_on_request_gate: Notify,
+    pub(crate) request_activation_entered: Notify,
+    pub(crate) request_activation_release: Notify,
 }
 
 impl ActivationHook {
@@ -22,7 +24,16 @@ impl ActivationHook {
             failing_entered: Notify::new(),
             failing_release: Notify::new(),
             waiting_on_request_gate: Notify::new(),
+            request_activation_entered: Notify::new(),
+            request_activation_release: Notify::new(),
         }
+    }
+}
+
+pub(crate) async fn pause_request_activation(hook: Option<Arc<ActivationHook>>) {
+    if let Some(hook) = hook {
+        hook.request_activation_entered.notify_one();
+        hook.request_activation_release.notified().await;
     }
 }
 

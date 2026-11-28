@@ -710,13 +710,15 @@ fn only_the_cancel_marker_classifies_as_cancelled() {
 }
 
 /// Oracle: a probe-local token is cancelled only when the verifier polls the
-/// hash hook; pass checkpoints observe the separate uncancelled token. Mutants:
-/// if the classifier ignores `HashCancelled`, the result is not `Cancelled`;
-/// if the result comes from an early checkpoint, the original checkpoint token
-/// is still uncancelled, so no early `Cancelled` is returned; if the verifier
-/// polls the probe but ignores its result, the probe counter increments but
-/// no `HashCancelled` reaches the classifier and pruning reaches fresh-copy
-/// tagging, which the untagged-sidecar assertion catches.
+/// hash hook; pass checkpoints observe the separate uncancelled token. The
+/// primary refusal test requires `HashCancelled` to classify as Cancelled: a
+/// classifier that ignores `HashCancelled` yields non-Cancelled and fails its
+/// assertion, while an early checkpoint cannot produce Cancelled because its
+/// checkpoint token stays uncancelled. If the probe is polled but its result is
+/// ignored, execution reaches fresh-copy tagging and the primary test's
+/// untagged assertion fails. The paired
+/// `a_fired_but_ignored_probe_does_not_refuse` negative control intentionally
+/// proves that an ignored-probe result yields Ok and tags the fresh copy.
 #[test]
 fn a_cancellation_armed_inside_the_hash_classifies_as_cancelled() {
     let (_temp, root) = private_root();
@@ -755,5 +757,37 @@ fn a_cancellation_armed_inside_the_hash_classifies_as_cancelled() {
     assert!(
         sidecar(&fresh).get("scheduled_retention").is_none(),
         "classifier refusal during fresh verification precedes tagging"
+    );
+}
+
+/// Contrapositive control: the probe fires, but its returned cancellation
+/// result is ignored, so verification proceeds and tags the fresh copy.
+#[test]
+fn a_fired_but_ignored_probe_does_not_refuse() {
+    let (_temp, root) = private_root();
+    let _older = copy_with_payload(&root, "20200101_000001", 1, Some(OWNER), b"");
+    let fresh = copy_with_payload(&root, "20200101_000002", 2, None, &[0u8; 64 << 10]);
+    let cancel = CancelFlag::default();
+    let mut budget = Budget::with_probe_result_ignored(&cancel, u64::MAX);
+    let mut outcome = RetentionOutcome::default();
+    let result = prune_inner(
+        &root,
+        &fresh,
+        OWNER,
+        &BackupRetentionConfig { keep_last: 1 },
+        &BTreeSet::new(),
+        &mut budget,
+        &mut outcome,
+    );
+
+    assert!(matches!(result, Ok(())));
+    assert!(budget.probe_polled() > 0, "verifier must poll its probe");
+    assert!(
+        budget.probe_cancelled(),
+        "probe must fire despite ignored result"
+    );
+    assert_eq!(
+        sidecar(&fresh).get("scheduled_retention"),
+        Some(&owner_tag(OWNER))
     );
 }

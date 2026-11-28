@@ -3,20 +3,11 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::subscriptions::core::test_hooks::{ActivationHook, ACTIVATION_HOOK};
-use tokio::sync::Notify;
-
-struct ActivationHookRelease(Arc<ActivationHook>);
-
-impl Drop for ActivationHookRelease {
-    fn drop(&mut self) {
-        self.0.release.notify_one();
-        self.0.failing_release.notify_one();
-    }
-}
-
 use shamir_collections::TMap;
+use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::{ConnectionServices, PushRejected, PushSink};
+use shamir_connect::server::dispatch::RequestHandler;
+use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::access::Actor;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
@@ -28,9 +19,21 @@ use shamir_query_types::batch::{
 };
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource};
+use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::TableRef;
 
+use crate::subscriptions::core::test_hooks::{ActivationHook, ACTIVATION_HOOK};
 use crate::subscriptions::SubscriptionRegistry;
+
+struct ActivationHookRelease(Arc<ActivationHook>);
+
+impl Drop for ActivationHookRelease {
+    fn drop(&mut self) {
+        self.0.release.notify_one();
+        self.0.failing_release.notify_one();
+        self.0.request_activation_release.notify_one();
+    }
+}
 
 struct NoopPush;
 
@@ -373,152 +376,99 @@ async fn bridge_self_exit_releases_registry_slot() {
     );
 }
 
-#[tokio::test]
-async fn failed_alias_keeps_healthy_initial_pushes_closed() {
-    struct RecordingPush(std::sync::Mutex<Vec<Vec<u8>>>, Notify);
+async fn activation_revalidates_source(cap: Option<usize>) {
+    struct RecordingPush(std::sync::Mutex<Vec<Vec<u8>>>);
     impl PushSink for RecordingPush {
         fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
-            self.0.lock().unwrap().push(frame);
-            self.1.notify_one();
+            self.0.lock().expect("push mutex").push(frame);
             Ok(())
         }
     }
 
-    let db = Arc::new(ShamirDb::init_memory().await.unwrap());
-    db.create_db("test_db").await.unwrap();
+    let db = Arc::new(ShamirDb::init_memory().await.expect("init db"));
+    db.create_db("test_db").await.expect("create db");
     db.add_repo(
         "test_db",
-        RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users")),
+        RepoConfig::new("main", BoxRepoFactory::in_memory())
+            .add_table(TableConfig::new("users"))
+            .add_table(TableConfig::new("vanish")),
     )
     .await
-    .unwrap();
-    let registry = Arc::new(SubscriptionRegistry::new());
-    let sink = Arc::new(RecordingPush(
-        std::sync::Mutex::new(Vec::new()),
-        Notify::new(),
-    ));
+    .expect("add repo");
+    let registry =
+        Arc::new(cap.map_or_else(SubscriptionRegistry::new, SubscriptionRegistry::with_cap));
+    let sink = Arc::new(RecordingPush(std::sync::Mutex::new(Vec::new())));
     let conn = ConnectionServices {
         conn_id: 3,
         push: Some(sink.clone()),
         extensions: Some(registry.clone() as Arc<dyn std::any::Any + Send + Sync>),
     };
-    let source = |table: &str| SubscriptionSource {
-        table: TableRef {
-            repo: "main".into(),
-            table: table.into(),
-        },
-        filter: None,
-        events: Default::default(),
+    let session = Session::new(
+        [3; 16],
+        "admin".into(),
+        SessionPermissions::new(true, false, vec![]),
+        TransportKind::Tcp,
+        BindingMode::TlsExporter,
+        [0; 32],
+        0,
+    );
+    let handler = crate::db_handler::ShamirDbHandler::new(Arc::clone(&db));
+    let mut batch = shamir_query_builder::batch::Batch::new();
+    batch.subscribe(
+        "a_healthy",
+        shamir_query_builder::batch::subscribe::Subscribe::table("users")
+            .with_initial()
+            .build(),
+    );
+    batch.subscribe(
+        "z_vanish",
+        shamir_query_builder::batch::subscribe::Subscribe::table("vanish").build(),
+    );
+    let request = DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "test_db".into(),
+        batch: batch.build(),
     };
-    let mut queries: TMap<String, QueryEntry> = Default::default();
-    for (alias, table, initial) in [("a_healthy", "users", true), ("z_fails", "absent", false)] {
-        queries.insert(
-            alias.into(),
-            QueryEntry {
-                op: BatchOp::Subscribe(SubscribeOp {
-                    subscribe: vec![source(table)],
-                    deliver: DeliverMode::Records,
-                    initial,
-                    from_version: None,
-                }),
-                return_result: true,
-                after: Vec::new(),
-                when: None,
-                abort_on_skip: false,
-            },
-        );
-    }
-    let batch = BatchRequest {
-        id: QueryValue::Int(1),
-        name: None,
-        transactional: false,
-        isolation: None,
-        visibility_wait: None,
-        durability: None,
-        index_visibility: None,
-        queries,
-        return_all: true,
-        return_only: None,
-        limits: BatchLimits::default(),
-        interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
-    };
-    let mut response = BatchResponse {
-        id: QueryValue::Int(1),
-        results: Default::default(),
-        execution_plan: vec![],
-        edge_provenance: Default::default(),
-        execution_time_us: 0,
-        transaction: None,
-        interner_delta: Default::default(),
-    };
-    for alias in ["a_healthy", "z_fails"] {
-        let mut value = new_map();
-        value.insert("subscription_grant".into(), QueryValue::Bool(true));
-        response.results.insert(
-            alias.into(),
-            QueryResult::with_value(QueryValue::Map(value)),
-        );
-    }
-
+    let encoded = rmp_serde::to_vec_named(&request).expect("encode request");
     let hook = Arc::new(ActivationHook::new());
     let _release_hook = ActivationHookRelease(Arc::clone(&hook));
-    let activation = ACTIVATION_HOOK.scope(
-        hook.clone(),
-        crate::db_handler::subscribe_handler::activate_subscriptions(
-            &conn,
-            &db,
-            "test_db",
-            &batch,
-            &mut response,
-            Actor::System,
-        ),
-    );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut entered = Box::pin(hook.entered.notified());
-    let mut failing = Box::pin(hook.failing_entered.notified());
-    let mut gate_waiting = Box::pin(hook.waiting_on_request_gate.notified());
-    let mut pushed = Box::pin(sink.1.notified());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut entered = Box::pin(hook.request_activation_entered.notified());
     entered.as_mut().enable();
-    failing.as_mut().enable();
-    gate_waiting.as_mut().enable();
-    pushed.as_mut().enable();
-    let mut activation = Box::pin(activation);
+    let handle = ACTIVATION_HOOK.scope(hook.clone(), handler.handle(&session, &encoded, &conn));
+    let mut handle = Box::pin(handle);
     tokio::time::timeout_at(deadline, async {
         tokio::select! {
             _ = &mut entered => {},
-            _ = &mut activation => panic!("activation ended before healthy bridge was ready"),
-        }
-        tokio::select! {
-            _ = &mut failing => {},
-            _ = &mut activation => panic!("activation ended before failing alias reached its pause"),
-        }
-    }).await.expect("bridge readiness deadline");
-    hook.release.notify_one();
-    let activation_done = tokio::time::timeout_at(deadline, async {
-        tokio::select! {
-            _ = &mut gate_waiting => false,
-            _ = &mut pushed => true,
+            result = &mut handle => panic!("request completed before activation pause: {result:?}"),
         }
     })
     .await
-    .expect("gate-or-push deadline");
-    hook.failing_release.notify_one();
-    if activation_done {
-        hook.release.notify_one();
-        let _ = tokio::time::timeout_at(deadline, &mut activation)
-            .await
-            .expect("activation failure deadline");
-        panic!("healthy initial Ready escaped before failed alias activation");
-    }
-    let failed = tokio::time::timeout_at(deadline, &mut activation)
+    .expect("activation pause deadline");
+    assert_eq!(
+        registry.count(),
+        cap.unwrap_or(2),
+        "expected reserved aliases before revalidation"
+    );
+    db.get_db("test_db")
+        .expect("test db")
+        .drop_table("main", "vanish")
         .await
-        .expect("activation failure deadline");
-    hook.release.notify_one();
-    assert!(failed, "missing-table alias must fail activation");
-    let refusal = failed.then(crate::db_handler::operator_state::table_unavailable_response);
+        .expect("drop source after preflight");
+    hook.request_activation_release.notify_one();
+    let bytes = tokio::time::timeout_at(deadline, handle)
+        .await
+        .expect("request completion deadline")
+        .expect("handle request");
+    let response: DbResponse = rmp_serde::from_slice(&bytes).expect("decode response");
+    assert!(matches!(
+        response,
+        DbResponse::Error { ref code, ref message }
+            if code == "unknown_table" && message == "table is unavailable"
+    ));
     assert!(
-        matches!(refusal, Some(shamir_query_types::wire::DbResponse::Error { ref code, ref message }) if code == "unknown_table" && message == "table is unavailable")
+        sink.0.lock().expect("push mutex").is_empty(),
+        "no subscription pushes escape"
     );
     tokio::time::timeout_at(deadline, async {
         while registry.count() != 0 {
@@ -526,9 +476,15 @@ async fn failed_alias_keeps_healthy_initial_pushes_closed() {
         }
     })
     .await
-    .expect("bridge slot drop deadline");
-    assert!(
-        sink.0.lock().unwrap().is_empty(),
-        "healthy initial Ready must not escape failed request activation"
-    );
+    .expect("registry cleanup deadline");
+}
+
+#[tokio::test]
+async fn activation_revalidates_reserved_source_via_request_handler() {
+    activation_revalidates_source(None).await;
+}
+
+#[tokio::test]
+async fn activation_revalidates_cap_skipped_source_via_request_handler() {
+    activation_revalidates_source(Some(1)).await;
 }
