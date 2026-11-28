@@ -45,6 +45,7 @@ use crate::db_handler::NodeMode;
 use crate::server::server_handle::{
     arm_fallback_drain_join_probe, arm_pre_observability_registry_probe,
     arm_release_sources_stopped_probe, arm_repo_flush_probe, arm_scheduled_join_probe,
+    last_rollback_summary,
 };
 use crate::server::server_launcher::audit_teardown::arm_teardown_probe;
 use crate::server::{release_stores, BootstrapMode, ReleaseOutcome, ServerLauncher};
@@ -584,7 +585,8 @@ fn listener_bind_rollback_keeps_the_boot_error_and_releases_the_lock() {
     let lock = crate::maintenance_lock::acquire_server(&data_dir);
     assert!(
         lock.is_ok(),
-        "the launch rollback must release the data-directory lock"
+        "the launch rollback must release the data-directory lock: {}",
+        last_rollback_summary()
     );
 }
 
@@ -637,7 +639,8 @@ fn observability_bind_rollback_keeps_the_boot_error_and_releases_the_lock() {
     let lock = crate::maintenance_lock::acquire_server(&data_dir);
     assert!(
         lock.is_ok(),
-        "the launch rollback must release the data-directory lock"
+        "the launch rollback must release the data-directory lock: {}",
+        last_rollback_summary()
     );
 }
 

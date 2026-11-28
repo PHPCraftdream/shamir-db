@@ -29,6 +29,8 @@ use crate::boot::config::diagnostics::backup_online::OnlineBackupRegistry;
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
 use crate::db_handler::{CancelRefusalAudit, MutationTasks, ShamirDbHandler};
 use crate::scheduler::Scheduler;
+#[cfg(test)]
+use crate::server::server_handle::record_rollback_summary;
 use crate::server::server_handle::{
     report_store_release_outcome, DataDirLock, MetaSnapshotTask, Settlement,
 };
@@ -184,6 +186,11 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
         );
     drop(owned_tracker);
     settlement = settlement.worst(join_cursor_reaper(r.cursor_reaper.take(), r.cleanup).await);
+    #[cfg(test)]
+    let before_barrier = format!(
+        "settlement_before_store_barrier={settlement:?} connections_settled={} listeners_settled={}",
+        r.connections_settled, r.listeners_settled
+    );
     let RollbackSettlement {
         stage,
         data_dir,
@@ -202,10 +209,16 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
             "launch rollback: the store-release barrier did not prove release"
         );
     }
+    #[cfg(test)]
+    let barrier = format!("{outcome:?}");
     settlement = settlement.worst(report_store_release_outcome(
         outcome,
         STORE_RELEASE_TIMEOUT,
         cleanup,
+    ));
+    #[cfg(test)]
+    record_rollback_summary(format!(
+        "stage={stage}: {before_barrier}; store_release={barrier}; final_settlement={settlement:?}; cleanup={cleanup:?}"
     ));
     if settlement == Settlement::Settled && cleanup.is_clean() {
         lock.release_clean();

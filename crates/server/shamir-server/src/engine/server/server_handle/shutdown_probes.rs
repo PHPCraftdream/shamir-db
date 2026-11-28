@@ -349,3 +349,22 @@ pub(in crate::engine::server) fn fire_meta_snapshot_join_probe() {
         probe();
     }
 }
+
+/// Test-only: the settlement summary of the LAST launch rollback, so a failing
+/// lock-release assertion names the stage that kept the data-directory lock.
+#[cfg(test)]
+static LAST_ROLLBACK_SUMMARY: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn record_rollback_summary(summary: String) {
+    *LAST_ROLLBACK_SUMMARY.lock().expect("rollback summary") = Some(summary);
+}
+
+#[cfg(test)]
+pub(crate) fn last_rollback_summary() -> String {
+    LAST_ROLLBACK_SUMMARY
+        .lock()
+        .expect("rollback summary")
+        .clone()
+        .unwrap_or_else(|| "no rollback summary was recorded".to_owned())
+}

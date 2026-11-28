@@ -35,6 +35,7 @@ use crate::config::{
 };
 use crate::db_handler::NodeMode;
 use crate::server::meta_sinks::spawn_meta_snapshot_task;
+use crate::server::server_handle::last_rollback_summary;
 use crate::server::server_launcher::audit_teardown::inject_teardown_error;
 use crate::server::{BootstrapMode, ServerLauncher};
 
@@ -408,7 +409,12 @@ fn a_clean_failed_launch_after_the_stores_open_releases_lock_for_retry() {
             .await
         })
         .expect("same-process relaunch bounded")
-        .expect("clean rollback releases lock and stores");
+        .unwrap_or_else(|error| {
+            panic!(
+                "clean rollback releases lock and stores: {error:?}; rollback summary: {}",
+                last_rollback_summary()
+            )
+        });
 }
 
 #[test]
