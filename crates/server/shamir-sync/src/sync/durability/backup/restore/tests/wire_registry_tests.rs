@@ -14,7 +14,7 @@ use crate::sync::durability::backup::restore::RestoreError;
 use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
 
-const REAL_DATA_ROOT_ENTRIES: [&str; 20] = [
+const REAL_DATA_ROOT_ENTRIES: [&str; 22] = [
     "__system__",
     "shamir_db_meta.redb",
     "users",
@@ -25,6 +25,8 @@ const REAL_DATA_ROOT_ENTRIES: [&str; 20] = [
     "audit_checkpoint",
     "api_tokens",
     "audit.log",
+    "manifest.json",
+    "backup.meta.json",
     "shamir_db_default_main.redb",
     "bootstrap_token.txt",
     "format.stamp",
@@ -66,6 +68,25 @@ fn pinned_real_data_root_entries_are_refused_and_match_production() {
             "{name}"
         );
     }
+    // Catches prefix/substring matching that would reserve valid near-miss filenames.
+    let near_misses = ["manifest.jsonx", "xbackup.meta.json"];
+    for name in near_misses {
+        let repo = super::super::catalogue::CapturedRepo {
+            db: "ordinary_db".into(),
+            repo: "repo".into(),
+            store_dir: format!("{name}/repo"),
+            wal: (format!("wal-{name}/wal"), 0),
+            v_star: 0,
+        };
+        assert!(
+            super::super::catalogue::reject_reserved_store_route(&repo).is_ok(),
+            "{name}"
+        );
+        assert!(
+            super::super::catalogue::reject_reserved_wal_dir(Some(name), &repo).is_ok(),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -98,10 +119,11 @@ fn store_route_accepts_ordinary_and_case_variant_components() {
     };
     assert!(super::super::catalogue::reject_reserved_store_route(&repo).is_ok());
     let case_variant = super::super::catalogue::CapturedRepo {
-        store_dir: "Users/repo".into(),
+        store_dir: "Manifest.JSON/repo".into(),
         ..repo
     };
-    // Catches an always-refuse helper and verifies exact, case-sensitive route matching.
+    // Shared classification reserves this case variant, while restore routes deliberately match exact spellings.
+    assert!(shamir_db::is_reserved_db_name("Manifest.JSON"));
     assert!(super::super::catalogue::reject_reserved_store_route(&case_variant).is_ok());
 }
 

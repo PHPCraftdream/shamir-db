@@ -33,7 +33,7 @@ use crate::sync::durability::backup::offline::{verify_manifest, Manifest, Manife
 use crate::sync::durability::backup::online::copy_engine::hash_file;
 use crate::sync::durability::backup::online::manifest::BACKUP_META_FILE_NAME;
 use crate::sync::durability::backup::restore::staged_listing::{
-    canonicalize_target, has_external_staging_location,
+    canonicalize_target, has_external_staging_location, plain_path_text,
 };
 use crate::sync::durability::backup::restore::{restore_impl, restore_with_probe, RestoreError};
 use crate::sync::durability::backup::snapshot_lease;
@@ -161,8 +161,23 @@ fn staging_guard_uses_canonical_target_not_lexical_parent() {
 }
 
 #[test]
+fn plain_path_text_maps_verbatim_prefixes_as_text() {
+    // Catches stripping only `\\?\` from a verbatim UNC path: that produced the RELATIVE path `UNC\srv\share\data` for restore I/O.
+    let cases = [
+        (r"\\?\C:\data\x", r"C:\data\x"),
+        (r"\\?\UNC\srv\share\data", r"\\srv\share\data"),
+        (r"\\srv\share\data", r"\\srv\share\data"),
+        (r"C:\data\x", r"C:\data\x"),
+        (r"data\x", r"data\x"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(plain_path_text(input), expected, "input {input}");
+    }
+}
+
+#[test]
 fn aliased_target_refusal_never_stages_inside_its_canonical_target() {
-    // Catches alias-path staging inside the target before the reserved staged catalogue refuses publication; exercises the public `restore_with_probe` boundary.
+    // Catches alias-path staging inside the target before the reserved staged catalogue refuses publication; the public callback observes the live stage before cleanup.
     let root = TempDir::new().expect("temp root");
     let x = root.path().join("x");
     fs::create_dir(&x).expect("create path component before ..");
@@ -205,8 +220,40 @@ fn aliased_target_refusal_never_stages_inside_its_canonical_target() {
 
     let target_spelling = x.join("..");
     let resolved_target = canonicalize_target(&target_spelling).expect("resolve target");
-    let error = restore_with_probe(&snapshot, &target_spelling, false, |_| Ok(()))
-        .expect_err("reserved catalogue row must refuse restore");
+    let observed = std::cell::RefCell::new(Vec::new());
+    let error = restore_with_probe(&snapshot, &target_spelling, false, |canonical_data_dir| {
+        let entries = fs::read_dir(
+            canonical_data_dir
+                .parent()
+                .expect("canonical target parent"),
+        )
+        .expect("list live staging parent");
+        let stages: Vec<PathBuf> = entries
+            .map(|entry| entry.expect("stage entry").path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().contains(".restore_tmp_"))
+            })
+            .collect();
+        assert_eq!(
+            stages.len(),
+            1,
+            "callback runs while exactly one stage exists"
+        );
+        assert_eq!(stages[0].parent(), canonical_data_dir.parent());
+        assert!(
+            !stages[0].starts_with(canonical_data_dir),
+            "stage must not be inside canonical target"
+        );
+        observed.replace(stages);
+        Ok(())
+    })
+    .expect_err("reserved catalogue row must refuse restore");
+    assert_eq!(
+        observed.borrow().len(),
+        1,
+        "offline restore must invoke callback after staging"
+    );
     assert!(matches!(error, RestoreError::Catalogue(_)));
     assert!(
         fs::read_dir(&resolved_target)

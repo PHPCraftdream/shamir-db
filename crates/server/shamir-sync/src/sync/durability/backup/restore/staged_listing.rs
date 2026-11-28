@@ -65,12 +65,19 @@ pub(super) fn canonicalize_target(path: &Path) -> std::io::Result<PathBuf> {
         resolved.push(component);
     }
     #[cfg(windows)]
-    let resolved = {
-        let text = resolved.to_string_lossy();
-        let stripped = text.strip_prefix("\\\\?\\").unwrap_or(&text);
-        PathBuf::from(stripped)
-    };
+    let resolved = PathBuf::from(plain_path_text(&resolved.to_string_lossy()));
     Ok(resolved)
+}
+
+/// Plain spelling of a verbatim Windows path, as text only: `\\?\UNC\srv\share\x`
+/// becomes the absolute UNC path `\\srv\share\x`, every other verbatim prefix
+/// (`\\?\C:\x`) just loses `\\?\`, anything else is returned unchanged.
+#[cfg(any(windows, test))]
+pub(super) fn plain_path_text(text: &str) -> String {
+    if let Some(unc) = text.strip_prefix("\\\\?\\UNC\\") {
+        return format!("\\\\{unc}");
+    }
+    text.strip_prefix("\\\\?\\").unwrap_or(text).to_string()
 }
 
 /// Verify that every manifest-listed file exists as a regular file under the

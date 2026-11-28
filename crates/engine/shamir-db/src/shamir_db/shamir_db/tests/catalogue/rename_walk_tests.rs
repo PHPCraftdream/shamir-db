@@ -179,6 +179,8 @@ fn reserved_database_names_apply_only_documented_normalization() {
         "audit_checkpoint",
         "api_tokens",
         "audit.log",
+        "manifest.json",
+        "backup.meta.json",
         "shamir_db_default_main.redb",
         "bootstrap_token.txt",
         "format.stamp",
@@ -188,6 +190,8 @@ fn reserved_database_names_apply_only_documented_normalization() {
         "format.stamp.tmp",
         "shamir_db_meta.redb.shamirwal",
         "shamir_db_default_main.redb.shamirwal",
+        "data.import.lock",
+        "DATA.IMPORT.LOCK",
     ] {
         assert!(is_reserved_db_name(name), "{name:?} should be reserved");
     }
@@ -202,7 +206,14 @@ fn reserved_database_names_apply_only_documented_normalization() {
         "user",
         "",
         "users .x",
+        ".import.lock",
+        "data.import.lockx",
     ] {
+        assert!(!is_reserved_db_name(name), "{name:?} should be accepted");
+    }
+    // Catches fixed-name case folding on backup controls, while ensuring matching is not broad prefix/suffix matching.
+    assert!(is_reserved_db_name("Manifest.JSON"));
+    for name in ["manifest.jsonx", "xbackup.meta.json"] {
         assert!(!is_reserved_db_name(name), "{name:?} should be accepted");
     }
     // Catches broad prefix, case-insensitive, length, character-class, and suffix matching in the generated-shape rules.

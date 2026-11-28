@@ -522,12 +522,40 @@ fn public_restore_catalogue_presence_matrix_v1_and_v2_offline() {
         };
         let snapshot = export.path().join(TIMESTAMPED_NAME);
         fs::create_dir(snapshot.join("shamir_db_meta.redb"))
-            .expect("create invalid catalogue directory");
+            .expect("create non-genuine catalogue directory");
         fs::write(
             snapshot.join("shamir_db_meta.redb/junk"),
             b"not a Fjall fingerprint",
         )
-        .expect("write invalid fingerprint");
+        .expect("write non-genuine catalogue content");
+        refresh_manifest(&snapshot, version);
+        let target_parent = TempDir::new().expect("non-genuine target parent");
+        let target = target_parent.path().join("live");
+        let error = restore_with_probe(&snapshot, &target, false, |_| Ok(()))
+            .expect_err("non-genuine catalogue must refuse");
+        assert!(
+            matches!(&error, RestoreError::Consistency { .. }),
+            "v{version} non-genuine store must be typed consistency refusal: {error:?}"
+        );
+
+        let export = if version == 1 {
+            build_v1_tagged_export()
+        } else {
+            build_v2_offline_export()
+        };
+        let snapshot = export.path().join(TIMESTAMPED_NAME);
+        // Start with a genuine Fjall fingerprint, then corrupt only its bounded version header.
+        // Junk-only directories fail the earlier consistency guard and do not exercise fingerprint validation.
+        install_allowed_catalogue(&snapshot);
+        let version_marker = snapshot.join("shamir_db_meta.redb/version");
+        assert!(snapshot.join("shamir_db_meta.redb/keyspaces").is_dir());
+        let mut marker = fs::read(&version_marker).expect("read genuine Fjall version marker");
+        assert!(
+            marker.len() >= 4,
+            "Fjall version marker contains four-byte header"
+        );
+        marker[..4].copy_from_slice(b"BAD!");
+        fs::write(&version_marker, marker).expect("corrupt only Fjall version header");
         refresh_manifest(&snapshot, version);
         let target_parent = TempDir::new().expect("refusal target parent");
         let target = target_parent.path().join("live");
@@ -541,7 +569,7 @@ fn public_restore_catalogue_presence_matrix_v1_and_v2_offline() {
                 &error,
                 RestoreError::Catalogue(shamir_db::DbError::Validation(_))
             ),
-            "v{version} invalid fingerprint must be typed validation refusal: {error:?}"
+            "v{version} invalid fingerprint must be typed catalogue validation refusal: {error:?}"
         );
         assert_eq!(
             recursive_listing(&target),

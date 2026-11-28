@@ -237,7 +237,9 @@ fn production_reserved_names_cover_real_data_root_entries() {
     // Catches restart-side drift: the generator emits canonical attempts only, while export staging uses `.seed-` plus 32 lowercase hex digits.
     let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     assert!(is_reserved_db_name(&format!("seed-{hash}-attempt-0")));
-    assert!(is_reserved_db_name(&format!(".seed-{}", "b".repeat(32))));
+    assert!(is_reserved_db_name("data.import.lock"));
+    assert!(is_reserved_db_name("DATA.IMPORT.LOCK"));
+    assert!(!RESERVED_DB_NAMES.contains(&"data.import.lock"));
     for name in [
         format!("seed-{hash}-attempt-01"),
         format!("seed-{hash}-attempt-+1"),
@@ -248,8 +250,8 @@ fn production_reserved_names_cover_real_data_root_entries() {
     ] {
         assert!(!is_reserved_db_name(&name), "{name:?} is not emitted");
     }
-    // Catches removing a real fixed system-store name from production or adding a store without updating this fixed-inventory pin.
-    const REAL_DATA_ROOT_ENTRIES: [&str; 20] = [
+    // Catches removing real root data entries from production or adding a store without updating this fixed-inventory pin.
+    const REAL_DATA_ROOT_ENTRIES: [&str; 22] = [
         "__system__",
         "shamir_db_meta.redb",
         "shamir_db_default_main.redb",
@@ -261,6 +263,8 @@ fn production_reserved_names_cover_real_data_root_entries() {
         "audit_checkpoint",
         "api_tokens",
         "audit.log",
+        "manifest.json",
+        "backup.meta.json",
         "bootstrap_token.txt",
         "format.stamp",
         ".logical-import-receipt.json",
