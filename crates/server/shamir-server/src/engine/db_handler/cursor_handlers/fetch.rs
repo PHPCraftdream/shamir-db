@@ -769,6 +769,12 @@ impl ShamirDbHandler {
         // enforcement, immediately before terminal arbitration.
         #[cfg(test)]
         self.fetch_before_publish_pause().await;
+        // Final-page tests can pause here while explicit close or replacement
+        // claims/removes the cursor; no terminal claim has been made yet.
+        #[cfg(test)]
+        if !has_more {
+            self.cursor_registry.pause_before_remove(cursor_id.0).await;
+        }
         let _arbitration = cursor.terminal_arbitration().lock().await;
         if cursor.is_terminal() {
             drop(_arbitration);

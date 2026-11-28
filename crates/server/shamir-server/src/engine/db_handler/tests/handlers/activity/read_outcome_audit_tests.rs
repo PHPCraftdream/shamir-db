@@ -623,12 +623,9 @@ async fn non_read_refusal_emits_no_refused_read_event() {
     let (captured, writer) = audit_writer();
     let handler = handler.with_audit_writer(writer);
     let mut batch = Batch::new();
-    batch.op(
-        "denied_drop",
-        shamir_query_builder::ddl::drop_repo("main")
-            .hmac("denied-drop")
-            .build()
-            .expect("build refused non-read operation"),
+    batch.insert(
+        "denied_insert",
+        insert("items").row(doc! { "id" => "denied-audit", "v" => 2_i64 }),
     );
     let response = send(
         &handler,
@@ -641,8 +638,8 @@ async fn non_read_refusal_emits_no_refused_read_event() {
     )
     .await;
     assert!(
-        matches!(response, DbResponse::Error { ref code, .. } if code == "access_denied"),
-        "the ordinary user's destructive non-read operation is actually refused"
+        matches!(&response, DbResponse::Error { code, .. } if code == "access_denied"),
+        "the ordinary user's table-Write denial is an actual refusal: {response:?}"
     );
     assert_eq!(
         handler.cancel_refusal_audit().global_held_for_test(),
@@ -655,7 +652,7 @@ async fn non_read_refusal_emits_no_refused_read_event() {
     );
     assert!(
         captured_entries(&captured).is_empty(),
-        "non-read refusal emits no audit log event"
+        "non-read refusal emits no audit log event: {response:?}"
     );
 }
 

@@ -49,7 +49,8 @@ pub(super) struct RefusedReadCoalescer {
 impl RefusedReadCoalescer {
     /// Admission closure runs synchronously under only this principal's try-lock. State is
     /// committed only after the bounded queue returns Some; queue rejection/encoding errors
-    /// preserve both the current window and its carried repeat count.
+    /// preserve both the current window and its carried repeat count. `Err` means contention
+    /// only (nothing recorded yet); a rejected enqueue is `Ok(None)`, already counted by `enqueue`.
     pub(super) fn coalesce_and_enqueue<T>(
         &self,
         principal: &str,
@@ -131,8 +132,10 @@ impl RefusedReadCoalescer {
             }
         }
         let repeated = existing.and_then(|window| (window.repeats != 0).then_some(window.repeats));
+        // `enqueue` records its own drop when it returns `None`; reporting
+        // `Err` here would make the caller count the same refusal twice.
         let Some(job) = enqueue(repeated) else {
-            return Err(());
+            return Ok(None);
         };
         state.tick = state.tick.wrapping_add(1);
         let tick = state.tick;
