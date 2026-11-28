@@ -1,4 +1,19 @@
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use crate::subscriptions::core::test_hooks::{ActivationHook, ACTIVATION_HOOK};
+use tokio::sync::Notify;
+
+struct ActivationHookRelease(Arc<ActivationHook>);
+
+impl Drop for ActivationHookRelease {
+    fn drop(&mut self) {
+        self.0.release.notify_one();
+        self.0.failing_release.notify_one();
+    }
+}
 
 use shamir_collections::TMap;
 use shamir_connect::server::conn_services::{ConnectionServices, PushRejected, PushSink};
@@ -355,5 +370,165 @@ async fn bridge_self_exit_releases_registry_slot() {
     assert!(
         released,
         "self-exiting bridge task must release its registry slot (count back to 0)"
+    );
+}
+
+#[tokio::test]
+async fn failed_alias_keeps_healthy_initial_pushes_closed() {
+    struct RecordingPush(std::sync::Mutex<Vec<Vec<u8>>>, Notify);
+    impl PushSink for RecordingPush {
+        fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
+            self.0.lock().unwrap().push(frame);
+            self.1.notify_one();
+            Ok(())
+        }
+    }
+
+    let db = Arc::new(ShamirDb::init_memory().await.unwrap());
+    db.create_db("test_db").await.unwrap();
+    db.add_repo(
+        "test_db",
+        RepoConfig::new("main", BoxRepoFactory::in_memory()).add_table(TableConfig::new("users")),
+    )
+    .await
+    .unwrap();
+    let registry = Arc::new(SubscriptionRegistry::new());
+    let sink = Arc::new(RecordingPush(
+        std::sync::Mutex::new(Vec::new()),
+        Notify::new(),
+    ));
+    let conn = ConnectionServices {
+        conn_id: 3,
+        push: Some(sink.clone()),
+        extensions: Some(registry.clone() as Arc<dyn std::any::Any + Send + Sync>),
+    };
+    let source = |table: &str| SubscriptionSource {
+        table: TableRef {
+            repo: "main".into(),
+            table: table.into(),
+        },
+        filter: None,
+        events: Default::default(),
+    };
+    let mut queries: TMap<String, QueryEntry> = Default::default();
+    for (alias, table, initial) in [("a_healthy", "users", true), ("z_fails", "absent", false)] {
+        queries.insert(
+            alias.into(),
+            QueryEntry {
+                op: BatchOp::Subscribe(SubscribeOp {
+                    subscribe: vec![source(table)],
+                    deliver: DeliverMode::Records,
+                    initial,
+                    from_version: None,
+                }),
+                return_result: true,
+                after: Vec::new(),
+                when: None,
+                abort_on_skip: false,
+            },
+        );
+    }
+    let batch = BatchRequest {
+        id: QueryValue::Int(1),
+        name: None,
+        transactional: false,
+        isolation: None,
+        visibility_wait: None,
+        durability: None,
+        index_visibility: None,
+        queries,
+        return_all: true,
+        return_only: None,
+        limits: BatchLimits::default(),
+        interner_epochs: Default::default(),
+        result_encoding: ResultEncoding::default(),
+    };
+    let mut response = BatchResponse {
+        id: QueryValue::Int(1),
+        results: Default::default(),
+        execution_plan: vec![],
+        edge_provenance: Default::default(),
+        execution_time_us: 0,
+        transaction: None,
+        interner_delta: Default::default(),
+    };
+    for alias in ["a_healthy", "z_fails"] {
+        let mut value = new_map();
+        value.insert("subscription_grant".into(), QueryValue::Bool(true));
+        response.results.insert(
+            alias.into(),
+            QueryResult::with_value(QueryValue::Map(value)),
+        );
+    }
+
+    let hook = Arc::new(ActivationHook::new());
+    let _release_hook = ActivationHookRelease(Arc::clone(&hook));
+    let activation = ACTIVATION_HOOK.scope(
+        hook.clone(),
+        crate::db_handler::subscribe_handler::activate_subscriptions(
+            &conn,
+            &db,
+            "test_db",
+            &batch,
+            &mut response,
+            Actor::System,
+        ),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut entered = Box::pin(hook.entered.notified());
+    let mut failing = Box::pin(hook.failing_entered.notified());
+    let mut gate_waiting = Box::pin(hook.waiting_on_request_gate.notified());
+    let mut pushed = Box::pin(sink.1.notified());
+    entered.as_mut().enable();
+    failing.as_mut().enable();
+    gate_waiting.as_mut().enable();
+    pushed.as_mut().enable();
+    let mut activation = Box::pin(activation);
+    tokio::time::timeout_at(deadline, async {
+        tokio::select! {
+            _ = &mut entered => {},
+            _ = &mut activation => panic!("activation ended before healthy bridge was ready"),
+        }
+        tokio::select! {
+            _ = &mut failing => {},
+            _ = &mut activation => panic!("activation ended before failing alias reached its pause"),
+        }
+    }).await.expect("bridge readiness deadline");
+    hook.release.notify_one();
+    let activation_done = tokio::time::timeout_at(deadline, async {
+        tokio::select! {
+            _ = &mut gate_waiting => false,
+            _ = &mut pushed => true,
+        }
+    })
+    .await
+    .expect("gate-or-push deadline");
+    hook.failing_release.notify_one();
+    if activation_done {
+        hook.release.notify_one();
+        let _ = tokio::time::timeout_at(deadline, &mut activation)
+            .await
+            .expect("activation failure deadline");
+        panic!("healthy initial Ready escaped before failed alias activation");
+    }
+    let failed = tokio::time::timeout_at(deadline, &mut activation)
+        .await
+        .expect("activation failure deadline");
+    hook.release.notify_one();
+    assert!(failed, "missing-table alias must fail activation");
+    let refusal = failed.then(crate::db_handler::operator_state::table_unavailable_response);
+    assert!(
+        matches!(refusal, Some(shamir_query_types::wire::DbResponse::Error { ref code, ref message }) if code == "unknown_table" && message == "table is unavailable")
+    );
+    tokio::time::timeout_at(deadline, async {
+        while registry.count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("bridge slot drop deadline");
+    assert!(
+        sink.0.lock().unwrap().is_empty(),
+        "healthy initial Ready must not escape failed request activation"
     );
 }

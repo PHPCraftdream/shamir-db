@@ -709,16 +709,14 @@ fn only_the_cancel_marker_classifies_as_cancelled() {
     ));
 }
 
-/// Oracle: the cancellation token is armed ONLY when the verifier's per-chunk
-/// hash loop consults it (`Budget::cancelled`), so the observed `Cancelled`
-/// can only be produced by `classify_verifier_error` mapping the verifier's
-/// typed `HashCancelled` error. Broken implementations caught: (1) a result
-/// that comes from an early cancellation checkpoint instead of the classifier
-/// — every checkpoint sees an uncancelled token here, so a pass that lost the
-/// verifier's probe wiring (or answers `Cancelled` from the
-/// pre-verification checkpoint) never produces the refusal below;
-/// (2) a classifier that ignores the cancelled state — `HashCancelled` then
-/// maps to `Incomplete`/`Unverifiable` and the first assertion fails.
+/// Oracle: a probe-local token is cancelled only when the verifier polls the
+/// hash hook; pass checkpoints observe the separate uncancelled token. Mutants:
+/// if the classifier ignores `HashCancelled`, the result is not `Cancelled`;
+/// if the result comes from an early checkpoint, the original checkpoint token
+/// is still uncancelled, so no early `Cancelled` is returned; if the verifier
+/// polls the probe but ignores its result, the probe counter increments but
+/// no `HashCancelled` reaches the classifier and pruning reaches fresh-copy
+/// tagging, which the untagged-sidecar assertion catches.
 #[test]
 fn a_cancellation_armed_inside_the_hash_classifies_as_cancelled() {
     let (_temp, root) = private_root();
@@ -736,11 +734,16 @@ fn a_cancellation_armed_inside_the_hash_classifies_as_cancelled() {
         &mut budget,
         &mut outcome,
     );
+    assert!(matches!(refusal, Err(Refusal::Cancelled)));
     assert!(
-        matches!(refusal, Err(Refusal::Cancelled)),
-        "a cancellation armed inside the hash loop must surface as the \
-         classifier's Cancelled, not an early checkpoint's"
+        budget.probe_polled() > 0,
+        "verifier must poll its cancellation probe"
     );
+    assert!(
+        budget.probe_cancelled(),
+        "verifier cancellation probe must fire"
+    );
+
     assert!(outcome.adopted.is_empty());
     assert_eq!(
         (outcome.deleted, outcome.failed, outcome.untouched),
@@ -751,6 +754,6 @@ fn a_cancellation_armed_inside_the_hash_classifies_as_cancelled() {
     assert!(fresh.exists());
     assert!(
         sidecar(&fresh).get("scheduled_retention").is_none(),
-        "the classifier refusal precedes fresh-copy tagging"
+        "classifier refusal during fresh verification precedes tagging"
     );
 }

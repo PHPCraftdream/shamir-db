@@ -14,6 +14,29 @@ use crate::subscriptions::{bridge, SubscriptionRegistry};
 /// stuck bridge (the subscription then stays active and the ack goes out as before).
 const ACTIVATION_WAIT: Duration = Duration::from_secs(5);
 
+struct RequestActivationGateReleaseGuard {
+    gate: Arc<bridge::RequestActivationGate>,
+    armed: bool,
+}
+
+impl RequestActivationGateReleaseGuard {
+    fn new(gate: Arc<bridge::RequestActivationGate>) -> Self {
+        Self { gate, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RequestActivationGateReleaseGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.gate.release(false);
+        }
+    }
+}
+
 /// Activates/deactivates subscriptions after a successful batch execute.
 /// Called from handler.rs alongside persist_table_lifecycle. Returns true if
 /// any bridge failed the activation barrier; the request handler then replaces
@@ -56,6 +79,9 @@ pub(crate) async fn activate_subscriptions(
         return false;
     };
 
+    let request_activation_gate = Arc::new(bridge::RequestActivationGate::new());
+    let mut activation_gate_guard =
+        RequestActivationGateReleaseGuard::new(Arc::clone(&request_activation_gate));
     let mut ready_waiters = Vec::new();
     for (alias, entry) in &batch.queries {
         match &entry.op {
@@ -95,18 +121,21 @@ pub(crate) async fn activate_subscriptions(
                 // `handler::execute`. Reactive `Batch`/`Call` deliveries run
                 // under the SUBSCRIBING actor's identity, so they must be
                 // bounded by these same limits rather than `BatchLimits::default()`.
-                let handle = tokio::spawn(bridge::bridge_task(
-                    sub_id,
-                    Arc::clone(db),
-                    db_name.to_string(),
-                    op.subscribe.clone(),
-                    op.deliver.clone(),
-                    actor.clone(),
-                    Arc::clone(push),
-                    op.from_version,
-                    op.initial,
-                    batch.limits.clone(),
-                    Arc::clone(&registry),
+                let handle = tokio::spawn(bridge::bridge_task_gated(
+                    bridge::BridgeTask {
+                        sub_id,
+                        db: Arc::clone(db),
+                        db_name: db_name.to_string(),
+                        sources: op.subscribe.clone(),
+                        deliver: op.deliver.clone(),
+                        actor: actor.clone(),
+                        push: Arc::clone(push),
+                        from_version: op.from_version,
+                        initial: op.initial,
+                        query_limits: batch.limits.clone(),
+                        registry: Arc::clone(&registry),
+                    },
+                    Arc::clone(&request_activation_gate),
                 ));
                 registry.attach_handle(sub_id, handle);
                 if let Some(qr) = response.results.get_mut(alias) {
@@ -155,5 +184,7 @@ pub(crate) async fn activate_subscriptions(
             break;
         }
     }
+    request_activation_gate.release(!activation_failed);
+    activation_gate_guard.disarm();
     activation_failed
 }
