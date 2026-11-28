@@ -109,12 +109,12 @@ fn path_edges(
     let head = last.ident.unraw().to_string();
     let qualified = path.segments.len() > 1;
     if qualified {
-        if let Some(paths) = definitions.get(&head).filter(|paths| paths.len() > 1) {
+        if let Some(paths) = definitions.get(&head) {
             let display = super::wire_dictionary_scan_typegraph::path_to_string(&None, path);
             let candidates: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
             let Some(pinned_path) = pinned_paths.get(&head) else {
                 return Err(format!(
-                    "qualified type path `{display}` has ambiguous base name `{head}`; candidate definitions: {candidates:?}; no unique exact snapshot path pin"
+                    "qualified type path `{display}` has no unique exact snapshot path pin for `{head}`; candidate definitions: {candidates:?}"
                 ));
             };
             let qualified_modules = qualified_module_path(path);
@@ -318,13 +318,9 @@ pub(super) fn reachable_syn(c: &Corpus, roots: &[&str]) -> Result<BTreeSet<Strin
         .filter(|(_, target)| target.starts_with("#generic-alias#:"))
         .map(|(k, _)| k.clone())
         .collect();
-    let definitions: std::collections::BTreeMap<String, Vec<PathBuf>> = c
+    let definitions: std::collections::BTreeMap<String, Vec<PathBuf>> = c.defining.clone();
+    let pinned_paths: std::collections::BTreeMap<String, PathBuf> = c
         .defining
-        .iter()
-        .filter(|(_, paths)| paths.len() > 1)
-        .map(|(name, paths)| (name.clone(), paths.clone()))
-        .collect();
-    let pinned_paths: std::collections::BTreeMap<String, PathBuf> = definitions
         .iter()
         .filter_map(|(name, paths)| {
             c.snapshot
@@ -339,6 +335,19 @@ pub(super) fn reachable_syn(c: &Corpus, roots: &[&str]) -> Result<BTreeSet<Strin
     while let Some(name) = worklist.pop() {
         if !visited.insert(name.clone()) {
             continue;
+        }
+        // `requires` edges are validated and followed even for terminal QueryValue.
+        if let Some(t) = c.snapshot.types.get(&name) {
+            for r in &t.requires {
+                if !c.snapshot.types.contains_key(r) {
+                    return Err(format!(
+                        "snapshot type {name} requires `{r}` but no snapshot entry of that name exists — the requires edge is dangling"
+                    ));
+                }
+                if !visited.contains(r) {
+                    worklist.push(r.clone());
+                }
+            }
         }
         if name == "QueryValue" {
             continue;
@@ -421,20 +430,6 @@ pub(super) fn reachable_syn(c: &Corpus, roots: &[&str]) -> Result<BTreeSet<Strin
                         format!("in {name} ({label}): cannot parse `{target}`: {e}")
                     })?;
                     push_edges_ty(label, &ty).map(|edges| worklist.extend(edges))?;
-                }
-            }
-        }
-        // `requires` edges: adapter-level decode dependencies declared by
-        // the snapshot entry (Cancel*Wire mirrors behind BatchOp,
-        // serde_bytes::ByteArray<16> behind serde(with) hooks). Each name
-        // was validated at parse stage to resolve to a snapshot entry; the
-        // edge makes the required entry VISITED, so deleting a required
-        // entry that is reachable ONLY through this edge fails the
-        // visited-or-reason rule of CHECK 2.
-        if let Some(t) = c.snapshot.types.get(&name) {
-            for r in &t.requires {
-                if !visited.contains(r) {
-                    worklist.push(r.clone());
                 }
             }
         }

@@ -3180,9 +3180,9 @@
    "crate": "shamir-query-types",
    "path": "src/durability/durability_override.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct (skip_serializing_if and with = are index-safe); also shared with persisted server config",
+   "reason": "derived Serialize DTO; derived Deserialize delegates wal_retention_max_bytes decoding to the hand-written nonzero_u64_wire helper (decimal string or u64; zero rejected); also shared with persisted server config",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -3411,8 +3411,7 @@
        "type": "ReadQuery",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Insert",
@@ -3425,8 +3424,7 @@
        "type": "InsertOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Update",
@@ -3439,8 +3437,7 @@
        "type": "UpdateOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Set",
@@ -3453,8 +3450,7 @@
        "type": "SetOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Delete",
@@ -3467,8 +3463,7 @@
        "type": "DeleteOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateDb",
@@ -3481,8 +3476,7 @@
        "type": "CreateDbOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropDb",
@@ -3495,8 +3489,7 @@
        "type": "DropDbOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateRepo",
@@ -3509,8 +3502,7 @@
        "type": "CreateRepoOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropRepo",
@@ -3523,8 +3515,7 @@
        "type": "DropRepoOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RenameRepo",
@@ -3537,8 +3528,7 @@
        "type": "RenameRepoOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "AlterRepo",
@@ -3551,8 +3541,7 @@
        "type": "AlterRepoOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RenameDb",
@@ -3565,8 +3554,7 @@
        "type": "RenameDbOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateTable",
@@ -3579,8 +3567,7 @@
        "type": "CreateTableOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropTable",
@@ -3593,8 +3580,7 @@
        "type": "DropTableOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RenameTable",
@@ -3607,8 +3593,7 @@
        "type": "RenameTableOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateIndex",
@@ -3621,8 +3606,7 @@
        "type": "CreateIndexOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropIndex",
@@ -3635,8 +3619,7 @@
        "type": "DropIndexOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RenameIndex",
@@ -3649,8 +3632,7 @@
        "type": "RenameIndexOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "SetBufferConfig",
@@ -3663,8 +3645,7 @@
        "type": "SetBufferConfigOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "GetBufferConfig",
@@ -3677,8 +3658,7 @@
        "type": "GetBufferConfigOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "AlterBufferConfig",
@@ -3691,8 +3671,7 @@
        "type": "AlterBufferConfigOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "List",
@@ -3705,8 +3684,7 @@
        "type": "ListOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "StartMigration",
@@ -3719,8 +3697,7 @@
        "type": "StartMigrationOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CommitMigration",
@@ -3733,8 +3710,7 @@
        "type": "CommitMigrationOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RollbackMigration",
@@ -3747,8 +3723,7 @@
        "type": "RollbackMigrationOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "MigrationStatus",
@@ -3761,8 +3736,7 @@
        "type": "MigrationStatusOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateUser",
@@ -3775,8 +3749,7 @@
        "type": "CreateUserOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropUser",
@@ -3789,8 +3762,7 @@
        "type": "DropUserOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "GrantRole",
@@ -3803,8 +3775,7 @@
        "type": "GrantRoleOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RevokeRole",
@@ -3817,8 +3788,7 @@
        "type": "RevokeRoleOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Chmod",
@@ -3831,8 +3801,7 @@
        "type": "ChmodOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Chown",
@@ -3845,8 +3814,7 @@
        "type": "ChownOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Chgrp",
@@ -3859,8 +3827,7 @@
        "type": "ChgrpOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateGroup",
@@ -3873,8 +3840,7 @@
        "type": "CreateGroupOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropGroup",
@@ -3887,8 +3853,7 @@
        "type": "DropGroupOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RenameGroup",
@@ -3901,8 +3866,7 @@
        "type": "RenameGroupOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "AddGroupMember",
@@ -3915,8 +3879,7 @@
        "type": "AddGroupMemberOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RemoveGroupMember",
@@ -3929,8 +3892,7 @@
        "type": "RemoveGroupMemberOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "AccessTree",
@@ -3943,8 +3905,7 @@
        "type": "AccessTreeOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateFunction",
@@ -3957,8 +3918,7 @@
        "type": "CreateFunctionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropFunction",
@@ -3971,8 +3931,7 @@
        "type": "DropFunctionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RenameFunction",
@@ -3985,8 +3944,7 @@
        "type": "RenameFunctionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DescribeFunction",
@@ -3999,8 +3957,7 @@
        "type": "DescribeFunctionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ExportFunction",
@@ -4013,8 +3970,7 @@
        "type": "ExportFunctionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CheckFunction",
@@ -4027,8 +3983,7 @@
        "type": "CheckFunctionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "AlterFunction",
@@ -4041,8 +3996,7 @@
        "type": "AlterFunctionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateValidator",
@@ -4055,8 +4009,7 @@
        "type": "CreateValidatorOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropValidator",
@@ -4069,8 +4022,7 @@
        "type": "DropValidatorOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RenameValidator",
@@ -4083,8 +4035,7 @@
        "type": "RenameValidatorOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "BindValidator",
@@ -4097,8 +4048,7 @@
        "type": "BindValidatorOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "UnbindValidator",
@@ -4111,8 +4061,7 @@
        "type": "UnbindValidatorOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ListValidators",
@@ -4125,8 +4074,7 @@
        "type": "ListValidatorsOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "SetTableSchema",
@@ -4139,8 +4087,7 @@
        "type": "SetTableSchemaOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "AddSchemaRule",
@@ -4153,8 +4100,7 @@
        "type": "AddSchemaRuleOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RemoveSchemaRule",
@@ -4167,8 +4113,7 @@
        "type": "RemoveSchemaRuleOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "GetTableSchema",
@@ -4181,8 +4126,7 @@
        "type": "GetTableSchemaOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DescribeTable",
@@ -4195,8 +4139,7 @@
        "type": "DescribeTableOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DescribeRepo",
@@ -4209,8 +4152,7 @@
        "type": "DescribeRepoOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateFunctionFolder",
@@ -4223,8 +4165,7 @@
        "type": "CreateFunctionFolderOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "RenameFunctionFolder",
@@ -4237,8 +4178,7 @@
        "type": "RenameFunctionFolderOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "InternerDump",
@@ -4251,8 +4191,7 @@
        "type": "InternerDumpOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "InternerTouch",
@@ -4265,8 +4204,7 @@
        "type": "InternerTouchOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "PurgeHistory",
@@ -4279,8 +4217,7 @@
        "type": "PurgeHistoryOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "SetRetention",
@@ -4293,8 +4230,7 @@
        "type": "SetRetentionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ChangesSince",
@@ -4307,8 +4243,7 @@
        "type": "ChangesSinceOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Call",
@@ -4321,8 +4256,7 @@
        "type": "CallOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Batch",
@@ -4335,8 +4269,7 @@
        "type": "SubBatchOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ForEach",
@@ -4349,8 +4282,7 @@
        "type": "ForEachOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Subscribe",
@@ -4363,8 +4295,7 @@
        "type": "SubscribeOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "Unsubscribe",
@@ -4377,8 +4308,7 @@
        "type": "UnsubscribeOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateReplicationProfile",
@@ -4391,8 +4321,7 @@
        "type": "CreateReplicationProfileOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropReplicationProfile",
@@ -4405,8 +4334,7 @@
        "type": "DropReplicationProfileOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreatePublication",
@@ -4419,8 +4347,7 @@
        "type": "CreatePublicationOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropPublication",
@@ -4433,8 +4360,7 @@
        "type": "DropPublicationOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CreateSubscription",
@@ -4447,8 +4373,7 @@
        "type": "CreateSubscriptionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "DropSubscription",
@@ -4461,8 +4386,7 @@
        "type": "DropSubscriptionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "AlterSubscription",
@@ -4475,8 +4399,7 @@
        "type": "AlterSubscriptionOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ListPublications",
@@ -4489,8 +4412,7 @@
        "type": "ListPublicationsOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ListSubscriptions",
@@ -4503,8 +4425,7 @@
        "type": "ListSubscriptionsOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ReplicationStatus",
@@ -4517,8 +4438,7 @@
        "type": "ReplicationStatusOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ApplicationSchema",
@@ -4533,7 +4453,7 @@
       }
      ],
      "note": "serialize emits {application_schema: true, operation, payload}",
-     "wire_note": "single-key map; payload map carries no op-name key"
+     "wire_note": "special serializer emits the marker plus the inner operation and payload keys"
     },
     {
      "name": "StartBackup",
@@ -4546,8 +4466,7 @@
        "type": "StartBackupOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "BackupStatus",
@@ -4560,8 +4479,7 @@
        "type": "BackupStatusOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CancelBackup",
@@ -4574,8 +4492,7 @@
        "type": "CancelBackupOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ListActivity",
@@ -4588,8 +4505,7 @@
        "type": "ListActivityReq",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "StartExport",
@@ -4602,8 +4518,7 @@
        "type": "StartExportOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ExportStatus",
@@ -4616,8 +4531,7 @@
        "type": "ExportStatusOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CancelExport",
@@ -4630,8 +4544,7 @@
        "type": "CancelExportOp",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "CancelRequest",
@@ -4646,7 +4559,7 @@
       }
      ],
      "note": "wire map is {cancel_request: RequestExecId} via CancelRequestWire",
-     "wire_note": "single-key map; payload map carries no op-name key"
+     "wire_note": "special serializer emits exactly one cancel_request key and its typed value"
     },
     {
      "name": "CancelTx",
@@ -4661,7 +4574,7 @@
       }
      ],
      "note": "wire map is {cancel_tx: u64} via CancelTxWire",
-     "wire_note": "single-key map; payload map carries no op-name key"
+     "wire_note": "special serializer emits exactly one cancel_tx key and its u64 value"
     },
     {
      "name": "CancelCursorAdmin",
@@ -4676,7 +4589,7 @@
       }
      ],
      "note": "wire map is {cancel_cursor_admin: CursorId} via CancelCursorAdminWire",
-     "wire_note": "single-key map; payload map carries no op-name key"
+     "wire_note": "special serializer emits exactly one cancel_cursor_admin key and its CursorId value"
     },
     {
      "name": "ListShapeStats",
@@ -4689,8 +4602,7 @@
        "type": "ListShapeStatsReq",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     },
     {
      "name": "ResetShapeStats",
@@ -4703,8 +4615,7 @@
        "type": "ResetShapeStatsReq",
        "serde": []
       }
-     ],
-     "wire_note": "single-key map; payload map carries no op-name key"
+     ]
     }
    ],
    "ops": [
@@ -8941,9 +8852,9 @@
    "crate": "shamir-query-types",
    "path": "src/read/filter/filter_enum.rs",
    "kind": "enum",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "internally tagged enum (tag = \"op\")",
+   "reason": "derived Serialize DTO; derived Deserialize delegates FieldPath decoding to the hand-written de_field_path helper (string or sequence); internally tagged (tag = \"op\")",
    "serde": [
     {
      "name": "tag",
@@ -16920,8 +16831,7 @@
      "type": "RequestExecId",
      "serde": []
     }
-   ],
-   "unreachable_reason": "decode-only helper: consumed by BatchOp's hand-written Deserialize (batch_op.rs:649-656), never typed into a reachable field; traversal from DbRequest/DbResponse does not visit it"
+   ]
   },
   "CancelTxWire": {
    "crate": "shamir-query-types",
@@ -16942,8 +16852,7 @@
      "type": "u64",
      "serde": []
     }
-   ],
-   "unreachable_reason": "decode-only helper: consumed by BatchOp's hand-written Deserialize (batch_op.rs:649-656), never typed into a reachable field"
+   ]
   },
   "CancelCursorAdminWire": {
    "crate": "shamir-query-types",
@@ -16964,8 +16873,7 @@
      "type": "CursorId",
      "serde": []
     }
-   ],
-   "unreachable_reason": "decode-only helper: consumed by BatchOp's hand-written Deserialize (batch_op.rs:649-656), never typed into a reachable field"
+   ]
   },
   "serde_bytes::ByteArray<16>": {
    "crate": "serde_bytes",
@@ -16987,7 +16895,6 @@
      "serde": []
     }
    ],
-   "unreachable_reason": "adapter-level decode target: reached only through DbMessage::GetRecord's serde(with) hook, not typed as a named field type",
    "note": "adapter over serde_bytes::ByteArray<16>"
   }
  }

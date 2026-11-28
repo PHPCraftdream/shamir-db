@@ -16,17 +16,12 @@
 //!   external entries, must be visited or carry `unreachable_reason`;
 //!   reachable crate types missing from the snapshot fail regardless of
 //!   impl kind. The snapshot roots list cannot shrink this traversal.
-//! - CHECK 3 (hand-written impls): positional comparison is skipped because
-//!   manual serde order is not reflected by declarations. Scan-visible
-//!   types must exist; function-local helpers may be marked unreachable.
-//!   CHECK 2 still applies. Round-trip decode tests in
-//!   `wire_dictionary_decode_tests.rs` and WIRE-DICT-2 adapter tests guard
-//!   against silent field-order drift in manual impls.
+//! - CHECK 3 (hand-written impls): skips positional comparison, requires
+//!   scan-visible types to exist, and still applies CHECK 2. Decode tests
+//!   and WIRE-DICT-2 adapter tests cover manual-impl field-order drift.
 //!
-//! External entries (ByteBuf, TMap, TSet, RecordId, SecretString,
-//! QueryValue, Actor) are listed but their internal shape is not machine-
-//! verified by this crate's scanner. They still must be reached or explain
-//! their exclusion with `unreachable_reason`.
+//! External entries are listed but their internal shape is not machine-
+//! verified. They must be reached or explain their exclusion.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -143,7 +138,7 @@ pub(super) struct SnapVariant {
 
 /// The canonical attribute PAIR set shape shared by the scanner's
 /// `SerdeFlags::canonical()` and the snapshot's structured serde objects.
-pub(super) type SnapPairs = BTreeSet<(String, Option<String>)>;
+type SnapPairs = BTreeSet<(String, Option<String>)>;
 
 /// The snapshot side of the CHECK 1 attribute compare: the structured
 /// objects are ALREADY normalized — map each to its (name, value) pair.
@@ -297,6 +292,12 @@ fn validate_snapshot_model(snapshot: &Snapshot) -> Result<(), String> {
                     v.name
                 ));
             }
+        }
+        // A requires edge contradicts the owner's unreachable claim.
+        if !t.requires.is_empty() && !t.unreachable_reason.is_empty() {
+            return Err(format!(
+                "snapshot type {name} has `requires` entries and a non-empty `unreachable_reason`"
+            ));
         }
         // Every required entry name must resolve to a snapshot entry:
         // `requires` is a hard edge of the CHECK 2 graph, so a dangling name
@@ -626,17 +627,26 @@ pub(super) fn check_snapshot_sanity(c: &Corpus) -> Result<(), String> {
 pub(super) fn check_completeness(c: &Corpus) -> Result<(), String> {
     let reached =
         reachable_syn(c, FIXED_ROOTS).map_err(|e| format!("completeness traversal failed: {e}"))?;
-    // VISITED-OR-UNREACHABLE: EVERY snapshot entry — IN-CRATE AND EXTERNAL
-    // — must either be in the reached set (through member edges, serde
-    // from/try_from/into conversion targets, or `requires` edges) OR carry
-    // a non-empty `unreachable_reason`. An entry that is neither (unreachable
-    // AND unjustified) is a snapshot entry the completeness machinery can
-    // never account for — fail naming it. Externals are NOT exempt: they are
-    // reached as external edges (ByteBuf, TMap, RecordId, ...) or named as
-    // required entries, or they document why they are only listed. Note: an
-    // entry that is BOTH reached AND carries a reason is not a violation of
-    // this rule — the disagreement is reported to the orchestrator for a
-    // JSON fix.
+    // A reason is stale when the entry is reached or explicitly required.
+    let explicitly_required: BTreeSet<&str> = c
+        .snapshot
+        .types
+        .values()
+        .flat_map(|owner| owner.requires.iter().map(String::as_str))
+        .collect();
+    let mut stale_reasons = Vec::new();
+    for (name, snap) in &c.snapshot.types {
+        if !snap.unreachable_reason.is_empty()
+            && (reached.contains(name) || explicitly_required.contains(name.as_str()))
+        {
+            stale_reasons.push(name.as_str());
+        }
+    }
+    if !stale_reasons.is_empty() {
+        return Err(format!(
+            "snapshot types {stale_reasons:?} are reachable or explicitly required but still carry a non-empty `unreachable_reason`"
+        ));
+    }
     for (name, snap) in &c.snapshot.types {
         if !reached.contains(name) && snap.unreachable_reason.is_empty() {
             return Err(format!(
@@ -680,10 +690,9 @@ fn name_matches(source: &str, snapshot: &str, flags: &SerdeFlags) -> bool {
 /// CHECK 1 driver — order pin for every in-crate snapshot type: derived
 /// shape comparisons plus missing-scan mismatches for hand-written types,
 /// reporting ALL mismatches in ONE failure. Function-local helpers carrying
-/// `unreachable_reason` are not expected in the scan; external entries are
-/// explicitly skipped. The driver collects into one `Vec<String>` across
+/// `unreachable_reason` are not expected in the scan. The driver collects
 /// all snapshot entries and asserts empty with the full list.
-pub(super) fn check_all_types(c: &Corpus) -> Vec<String> {
+fn check_all_types(c: &Corpus) -> Vec<String> {
     let mut mism = Vec::new();
     for (name, snap) in &c.snapshot.types {
         if snap.crate_name != "shamir-query-types" {
@@ -797,11 +806,8 @@ fn check_fields(
 ) {
     let snapshot_len = snap_fields.len();
     if snapshot_len > src_fields.len() {
-        // NOT tolerated: the snapshot expects members the source no longer
-        // declares at those positions. Either the source was TRUNCATED, or a
-        // member was REMOVED / moved — every one of those changes the wire
-        // and requires a protocol version change. The ONLY tolerated shape
-        // is pure APPEND (source longer at the tail), checked below.
+        // The snapshot expects more members: source removal/truncation is a
+        // wire change; only source-side trailing appends are allowed.
         fail(
             mism,
             type_name,
@@ -815,9 +821,9 @@ fn check_fields(
                 src_fields.len()
             ),
         );
-        return; // positional indexing would panic beyond this point
     }
-    for (i, snap_field) in snap_fields.iter().enumerate() {
+    for i in 0..snap_fields.len().min(src_fields.len()) {
+        let snap_field = &snap_fields[i];
         let src = &src_fields[i];
         let position = &format!("{position} field #{i}");
         if !name_matches(&src.name, &snap_field.name, &src.flags) {
@@ -871,8 +877,7 @@ fn check_fields(
 fn check_variants(type_name: &str, snap: &SnapshotType, rec: &ScanEntry, mism: &mut Vec<String>) {
     let snapshot_len = snap.variants.len();
     if snapshot_len > rec.variants.len() {
-        // Same length rule as `check_fields`: snapshot longer than source is
-        // a truncation/removal — protocol version change required.
+        // Snapshot-longer is a source removal/truncation, not an append.
         fail(
             mism,
             type_name,
@@ -886,9 +891,9 @@ fn check_variants(type_name: &str, snap: &SnapshotType, rec: &ScanEntry, mism: &
                 rec.variants.len()
             ),
         );
-        return;
     }
-    for (i, snap_variant) in snap.variants.iter().enumerate() {
+    for i in 0..snap.variants.len().min(rec.variants.len()) {
+        let snap_variant = &snap.variants[i];
         let src = &rec.variants[i];
         let position = &format!("variant #{i}");
         if !name_matches(&src.name, &snap_variant.name, &src.flags) {

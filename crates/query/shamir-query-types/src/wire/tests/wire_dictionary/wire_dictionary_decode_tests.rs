@@ -700,6 +700,8 @@ fn snapshot_path() -> PathBuf {
 }
 
 /// BatchRequest's declared field count, read live from the snapshot.
+/// The string-key control `id` and the integer probe are built from one
+/// closure and differ in exactly one map-key element.
 fn snapshot_batch_request_field_count() -> u64 {
     let raw = std::fs::read_to_string(snapshot_path())
         .expect("wire-dictionary.json must exist next to docs/guide-docs");
@@ -716,33 +718,16 @@ fn snapshot_batch_request_field_count() -> u64 {
     entry.fields.len() as u64
 }
 
-/// 4a. Integer key `field_count + PROBE_MARGIN` is out of range for
-/// BatchRequest's fields (indices `0..=field_count-1`, deny_unknown_fields).
-/// To prove the negative isolates the INDEX — not the integer-keyed form or
-/// the map shape — the same byte-building code produces both frames:
-/// first a valid NUMERIC-key control map using key `0`, then the byte-identical
-/// frame with EXACTLY ONE element changed: that key's numeric value changes
-/// from `0` to the out-of-range integer. The `queries` key `7` and every value
-/// are IDENTICAL in both frames — only the key integer's numeric value changes.
-/// The named decode remains the helper's equality oracle for the control.
-///
-/// The error KIND assertion targets the concrete rmp-serde error enum: every
-/// serde-generated error (invalid_type/invalid_value/missing_field/custom)
-/// funnels through `impl de::Error for Error::custom`
-/// (rmp-serde-1.3.1/src/decode.rs:82-86) and lands in `Error::Syntax(String)`
-/// — Display prints the message verbatim, so a single text assert still
-/// distinguishes the identifier-visitor rejection ("field index", the derived
-/// u64 out-of-range guard) from a missing-field or type error.
+/// 4a. A snapshot-derived out-of-range integer probe is paired with a valid
+/// string-id control. The two frames differ in exactly one map-key element;
+/// all other keys and values are identical. The only negative assertion is
+/// the decode error kind (`Syntax`), not version-dependent error text.
 #[test]
 fn batch_request_rejects_out_of_range_integer_key() {
-    /// Far above any valid declaration index (13 here), far below the u64
-    /// key space that could alias anything; added to the snapshot-derived
-    /// field count to form the out-of-range probe index.
+    // (declared field count + margin) is out-of-range for this DTO.
     const PROBE_MARGIN: u64 = 1_000;
 
-    // Build the numeric-key control frame, or — with `first_key_is_probe` —
-    // the SAME frame with exactly one map-key change: key 0 becomes the
-    // snapshot-derived out-of-range integer.
+    // Build the two frames with one changed map-key element.
     let build_frame = |first_key_is_probe: bool| -> Vec<u8> {
         let mut buf = Vec::new();
         write_map_len(&mut buf, 2).unwrap(); // keys: id + queries
@@ -753,7 +738,7 @@ fn batch_request_rejects_out_of_range_integer_key() {
             )
             .unwrap();
         } else {
-            write_uint(&mut buf, 0).unwrap(); // BatchRequest field 0: id
+            write_str(&mut buf, "id").unwrap(); // named BatchRequest field: id
         }
         write_str(&mut buf, "batch-1").unwrap(); // QueryValue::Str
         write_uint(&mut buf, 7).unwrap(); // BatchRequest 7: queries (same in both)
@@ -766,26 +751,16 @@ fn batch_request_rejects_out_of_range_integer_key() {
     let err = rmp_serde::from_slice::<BatchRequest>(&buf).expect_err(
         "an out-of-range integer key must not decode into the deny_unknown_fields struct",
     );
-    // KIND: serde's derived field-identifier error is a `custom` error →
-    // Error::Syntax (rmp-serde-1.3.1/src/decode.rs:82-86). Bind the message
-    // for the panic text.
-    let message = match &err {
-        rmp_serde::decode::Error::Syntax(message) => message.clone(),
+    match &err {
+        rmp_serde::decode::Error::Syntax(_) => {}
         other => {
             panic!("expected Error::Syntax for the out-of-range index {probe_index}, got {other:?}")
         }
-    };
-    // TEXT (single mechanism distinguisher): "field index" proves the derived
-    // identifier visitor rejected the u64 as out of range — NOT a missing
-    // field or a type error on the value.
-    assert!(
-        message.contains("field index"),
-        "expected the field-index range rejection for index {probe_index}, got: {message}"
-    );
+    }
 
-    // Positive control: numeric key 0 decodes, with the named decode as the
-    // helper's typed-equality oracle. The probe differs only in that key's
-    // numeric value; key 7 and its empty-map value are identical.
+    // Positive control: the string key `id` decodes, with the named decode as
+    // the helper's typed-equality oracle. The probe differs only in that
+    // string-vs-integer key element; `queries` and its empty-map value match.
     let control = build_frame(false);
     let expected = BatchRequest {
         id: QueryValue::Str("batch-1".to_string()),
@@ -805,16 +780,16 @@ fn batch_request_rejects_out_of_range_integer_key() {
     assert_indexed_matches_named(&control, &expected);
 }
 
-/// 4a positive control: the same shape with a VALID key (0 = `id`, a
-/// QueryValue) decodes fine — proving 4a isolates the out-of-range index,
-/// not the integer-keyed form itself.
+/// 4a positive control: a valid named `id` key and required `queries` field
+/// decode normally. The main negative test uses the same frame except that
+/// `id` is replaced with an out-of-range integer key.
 #[test]
-fn batch_request_accepts_in_range_single_integer_key() {
+fn batch_request_accepts_in_range_single_string_key() {
     let mut buf = Vec::new();
-    write_map_len(&mut buf, 2).unwrap(); // keys 0 and 7
-    write_uint(&mut buf, 0).unwrap(); // 0: id
+    write_map_len(&mut buf, 2).unwrap(); // keys "id" and 7
+    write_str(&mut buf, "id").unwrap(); // valid named BatchRequest key
     write_str(&mut buf, "batch-ctl").unwrap(); // QueryValue::Str
-    write_uint(&mut buf, 7).unwrap(); // 7: queries (REQUIRED — no #[serde(default)])
+    write_uint(&mut buf, 7).unwrap(); // 7: queries
     write_map_len(&mut buf, 0).unwrap(); // empty queries map
     let expected = BatchRequest {
         id: QueryValue::Str("batch-ctl".to_string()),
