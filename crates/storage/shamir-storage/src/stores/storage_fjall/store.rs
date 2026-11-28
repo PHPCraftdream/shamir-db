@@ -260,9 +260,10 @@ impl Store for FjallStore {
     }
 
     /// Forward range scan using fjall's `keyspace.range(...)` — seeks
-    /// directly to the lower bound in the LSM tree. Each BATCH call costs
+    /// directly to the lower bound in the LSM tree. The advancing cursor is a
+    /// lower bound (`Bound::Excluded`), not an upper bound. Each BATCH call costs
     /// O(log N + K); the cursor re-opens `range` with a `Bound::Excluded`
-    /// upper cursor per batch, so a whole K-key stream costs O(B·(log N + K))
+    /// lower cursor per batch, so a whole K-key stream costs O(B log N + K)
     /// over B batches (K keys total). Replaces the default `iter_stream` +
     /// filter impl, which was O(total keyspace) per call. Mirrors
     /// `iter_range_stream_reverse`, walking upward: the cursor

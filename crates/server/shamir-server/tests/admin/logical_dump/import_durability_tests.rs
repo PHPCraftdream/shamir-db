@@ -19,17 +19,22 @@ use shamir_connect::common::crypto::StoredKey;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::server::user_record::UserRecord;
 use shamir_db::access::{principal64, Actor};
+use shamir_db::codecs::interned::common::intern_string_key;
+use shamir_db::codecs::interned::query_value_to_inner_with;
+use shamir_db::core::interner::Interner;
 use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write;
 use shamir_server::logical_import;
-use shamir_server::logical_import::COMMIT_BOUNDARY;
+use shamir_server::logical_import::CommitBoundary;
 use shamir_server_security::user_directory::FjallUserDirectory;
-use shamir_sync::replication_seed::{DumpReader, PortableItem};
+use shamir_sync::replication_seed::{into_query_value, DumpReader, PortableItem, RecordItem};
 use shamir_types::types::common::new_map;
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
+use shamir_wal::{WalEntryV2, WalEventHeader, WalOpV2};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -39,8 +44,7 @@ use crate::logical_dump::fixture::{
     build_streaming_fixture_scaled, export_args, export_on, import_args, runtime, system_store_path,
 };
 
-/// Staged-bytes tx cap from `stage_load.rs` (`RECORD_TX_MAX_BYTES`, private
-/// there, so hard-coded here with this comment tying the two together).
+/// Canonical complete-entry cap retained for production imports.
 const RECORD_TX_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Fixture build budget (mirrors the budget test's generous bound).
@@ -238,12 +242,11 @@ fn import_load_commits_in_batches_not_per_record() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let (_artifact, imported) = export_and_import(&root, &rt, SMALL_RECORDS, LARGE_RECORDS);
-    // With the round-3 delta term in the admission rule this split is
-    // UNCHANGED: the delta is four interned field names ("id", "seed",
-    // "pad", "tag" — each ≤ 4 chars ⇒ delta_bytes ≈ 4×(32+4) = 144 B,
-    // reset by the row-500 interner persist), so
-    // staged(≈10 MiB) + delta ≪ usable = 32 MiB − 256; the count cap
-    // still governs every admission: 512/512/178 = 3 commits.
+    // Full-entry encoder admission includes currently interned names such as
+    // `id`, `seed`, `pad`, `tag`, and `blob`; the interner persists every
+    // 500 rows and resets the pending delta. The fixture remains far below
+    // the 32 MiB full-entry cap, so the 512-row count cap governs:
+    // 512/512/178 = 3 commits.
     assert_eq!(
         imported.tx_commits, 3,
         "1202 rows at ≤512/tx and ≪32 MiB must split 512+512+178 = 3 commits"
@@ -415,44 +418,183 @@ fn build_and_export(
     artifact
 }
 
-/// The round-3 P0 regression: a huge per-row interner delta must be counted
-/// at admission and persisted early, so no commit ever carries a staged +
-/// delta entry bound over the 32 MiB tx cap / 64 MiB WAL frame.
-///
-/// Shape: 60 rows, each ONE distinct 1 MiB name + a 512 KiB string body
-/// (`bulk/fields`, no indexes). Exact arithmetic with the real constants
-/// (`usable = 32 MiB − 256 = 33 554 176`; `D = delta bytes per new name =
-/// 32 + 1 048 576 = 1 048 608`; per-row staged `s = 524 288 + e + 16` with
-/// `e` the small interned-encoding envelope, `0 ≤ e < 29 652` proven below;
-/// row bound `rb = 128 + 16 + s`; the delta-persist trigger fires when the
-/// pending delta exceeds 8 MiB = 8 388 608, i.e. at 8 pending names since
-/// `8 × D = 8 388 864 > 8 388 608`):
-///
-/// ```text
-/// row k  staged(before)      delta(admission)  next = staged+delta+rb  decision
-/// 1      0                   1D                1.57 MB                 Stage
-/// 2..8   (k−1)s              kD                ≤ 12.6 MB               Stage
-/// 9      8s                  0 (trigger persist: 8D > 8 MiB)           Stage
-/// 10..16 (k−1)s              (k−9)D            ≤ 16.8 MB               Stage
-/// 17,25,33,41,49: trigger persists (delta reaches 8D each block); delta 0
-/// 18..47 (k−1)s              (k−p)D ≤ 7D       ≤ 32.5 MB               Stage
-///        (worst case row 48: 48s + 7D = 32 506 848 + 48e < usable)
-/// 50..53 (k−1)s              (k−49)D           ≤ 31.98 MB              Stage
-///        (row 53: 53s + 4D = 31 982 464 + 53e < usable by ≥ 1.57 MB)
-/// 54     53s ≈ 27.78 MB      5D                33 555 520 + 54e        CommitFirst
-///        (usable exceeded by 1 344 + 54e > 0 for ANY e ≥ 0 — exact)
-/// ```
-///
-/// Commit #1 fires at row 54 with 53 staged rows + delta 5D ≈ 33.0 MB
-/// entry bound < 64 MiB frame. Rows 54..60 then stage (row 57's block hits
-/// another trigger persist; every next ≤ 6.8 MB); the tail commits them.
-/// ⇒ EXACTLY 2 commits. The old meter (staged-only, delta invisible) never
-/// crosses 32 MiB staged (60s ≈ 31.46 MB < 32 MiB) ⇒ ONE commit carrying
-/// ~31.5 MB staged + ~60 × 1 MiB ≈ 63 MB interner delta ≈ 94 MB > the
-/// 64 MiB frame ⇒ "WAL outcome indeterminate" — this test fails it.
-///
-/// Catches (a) a meter that ignores `delta_bytes` at admission and (b) a
-/// meter that never persists the interner mid-stream.
+fn field_import_rows(artifact: &Path) -> Vec<RecordItem> {
+    let mut rows = Vec::new();
+    let mut reader = DumpReader::new(std::fs::File::open(artifact).unwrap()).unwrap();
+    while let Some(item) = reader.next_item().unwrap() {
+        if let PortableItem::Record(record) = item {
+            rows.push(record);
+        }
+    }
+    rows
+}
+
+/// Simulate the production admission order from artifact values: intern each
+/// row before checking the delta trigger, measure actual encoded `InnerValue`
+/// bodies, and size each candidate complete WAL entry with the WAL encoder.
+/// The returned positions are the incoming row positions at each commit (the
+/// final entry is the tail commit).
+fn expected_commit_positions(records: &[RecordItem]) -> Vec<u64> {
+    let interner = Interner::new();
+    let persisted_high_water = std::cell::Cell::new(0_u64);
+    let mut delta = BTreeMap::<u64, String>::new();
+    let mut puts = Vec::<WalOpV2>::new();
+    let mut positions = Vec::new();
+    let mut last_id = 0_u64;
+    for (index, record) in records.iter().enumerate() {
+        let value = into_query_value(record.value.clone()).unwrap();
+        let row_names = std::cell::RefCell::new(BTreeMap::<u64, String>::new());
+        let inner = query_value_to_inner_with(&value, &|name| {
+            let id = intern_string_key(&interner, name)?;
+            if id.id() > persisted_high_water.get() {
+                row_names
+                    .borrow_mut()
+                    .entry(id.id())
+                    .or_insert_with(|| name.to_owned());
+            }
+            Ok(id)
+        })
+        .unwrap();
+        let body = inner.to_bytes().unwrap();
+        let raw_key: [u8; 16] = record.raw_key.clone().try_into().unwrap();
+        let put = WalOpV2::Put {
+            table_id_interned: 0,
+            rid: RecordId(raw_key),
+            body,
+        };
+        let candidate_names = row_names.into_inner();
+        let mut candidate_delta = delta.clone();
+        candidate_delta.extend(candidate_names.iter().map(|(id, name)| (*id, name.clone())));
+        let trigger_persisted =
+            encoded_delta_len(&record.repository, &record.table, &candidate_delta)
+                > RECORD_TX_MAX_BYTES / 4;
+        let (admission_delta, row_delta) = if trigger_persisted {
+            persisted_high_water.set(interner.max_published_id());
+            (BTreeMap::new(), BTreeMap::new())
+        } else {
+            (candidate_delta.clone(), candidate_names)
+        };
+        let position = index as u64 + 1;
+        let mut candidate_puts = puts.clone();
+        candidate_puts.push(put.clone());
+        if !puts.is_empty()
+            && (puts.len() >= 512
+                || complete_entry_len(
+                    &record.repository,
+                    &record.table,
+                    &candidate_puts,
+                    &admission_delta,
+                ) > RECORD_TX_MAX_BYTES)
+        {
+            positions.push(position);
+            puts = vec![put];
+            delta = if trigger_persisted {
+                BTreeMap::new()
+            } else {
+                row_delta
+            };
+        } else {
+            puts = candidate_puts;
+            delta = admission_delta;
+        }
+        last_id = position;
+    }
+    if !puts.is_empty() {
+        positions.push(last_id);
+    }
+    positions
+}
+
+fn exact_single_record_bound(record: &RecordItem) -> u64 {
+    let interner = Interner::new();
+    let value = into_query_value(record.value.clone()).unwrap();
+    let inner =
+        query_value_to_inner_with(&value, &|name| intern_string_key(&interner, name)).unwrap();
+    let raw_key: [u8; 16] = record.raw_key.clone().try_into().unwrap();
+    let put = WalOpV2::Put {
+        table_id_interned: 0,
+        rid: RecordId(raw_key),
+        body: inner.to_bytes().unwrap(),
+    };
+    let counter_delta = WalOpV2::CounterDelta {
+        table_id_interned: 0,
+        delta: 1,
+    };
+    complete_entry_len(
+        &record.repository,
+        &record.table,
+        &[put, counter_delta],
+        &BTreeMap::new(),
+    )
+}
+
+fn encoded_delta_len(repo: &str, table: &str, delta: &BTreeMap<u64, String>) -> u64 {
+    let with_delta = make_simulation_entry(repo, table, vec![], delta)
+        .encoded_len()
+        .unwrap();
+    let without_delta = make_simulation_entry(repo, table, vec![], &BTreeMap::new())
+        .encoded_len()
+        .unwrap();
+    (with_delta - without_delta) as u64
+}
+
+fn complete_entry_len(
+    repo: &str,
+    table: &str,
+    puts: &[WalOpV2],
+    delta: &BTreeMap<u64, String>,
+) -> u64 {
+    make_simulation_entry(repo, table, puts.to_vec(), delta)
+        .encoded_len()
+        .unwrap() as u64
+}
+
+fn make_simulation_entry(
+    repo: &str,
+    table: &str,
+    mut puts: Vec<WalOpV2>,
+    delta: &BTreeMap<u64, String>,
+) -> WalEntryV2 {
+    if !puts.iter().any(|op| {
+        matches!(
+            op,
+            WalOpV2::CounterDelta {
+                table_id_interned: 0,
+                ..
+            }
+        )
+    }) {
+        let counter_delta = puts.len() as i64;
+        puts.push(WalOpV2::CounterDelta {
+            table_id_interned: 0,
+            delta: counter_delta,
+        });
+    }
+    WalEntryV2 {
+        txn_id: 0,
+        repo_id_interned: 0,
+        started_at_ns: 0,
+        commit_version: 0,
+        ops: puts,
+        interner_delta: delta
+            .iter()
+            .map(|(id, name)| (0, name.clone(), *id))
+            .collect(),
+        event: Some(WalEventHeader {
+            repo: repo.to_owned(),
+            actor: Actor::System,
+            tx_id: 0,
+            timestamp_ns: 0,
+            table_names: vec![(0, table.to_owned())],
+            extra_changes: vec![],
+        }),
+    }
+}
+
+/// The 60-row distinct-name fixture crosses the 8 MiB interner-delta trigger
+/// after interning the row whose exact accumulated delta exceeds the threshold,
+/// before admission. The split row is simulated from the artifact values and
+/// exact complete-entry encoder lengths.
 #[test]
 fn import_load_splits_large_interner_delta() {
     let rt = runtime();
@@ -461,29 +603,36 @@ fn import_load_splits_large_interner_delta() {
     let root = dir.path().to_path_buf();
     rt.block_on(timeout(BUILD_BUDGET, build_field_fixture(&root, 60)))
         .unwrap();
-    // The builder engine is local to `build_field_fixture` and is dropped
-    // on return, before the export reopens the directories.
     let artifact = root.join("dump.mpack");
     fixture::export_on(&rt, &root, &fixture::export_args("app", &artifact, false));
     let target = root.join("target");
+    let boundary = CommitBoundary::armed();
+    let reached = boundary.at_boundary.clone();
+    let resume = boundary.resume.clone();
+    let positions = boundary.submission_positions.clone();
+    let handle = rt.spawn(logical_import::import_with_boundary(
+        fixture::import_args(&artifact, &target),
+        CancellationToken::new(),
+        boundary,
+    ));
+    for _ in 0..2 {
+        rt.block_on(timeout(BOUNDARY_DEADLINE, reached.notified()))
+            .unwrap();
+        resume.notify_one();
+    }
     let imported = rt
-        .block_on(timeout(
-            IMPORT_BUDGET,
-            logical_import::import(
-                fixture::import_args(&artifact, &target),
-                CancellationToken::new(),
-            ),
-        ))
+        .block_on(timeout(IMPORT_BUDGET, async { handle.await.unwrap() }))
         .unwrap()
         .unwrap();
-    assert_eq!(
-        imported.tx_commits, 2,
-        "60 × (1 MiB name + 512 KiB body) rows must split 53 + 7 = 2 commits"
-    );
-    assert!(
-        imported.peak_staged_bytes <= RECORD_TX_MAX_BYTES,
-        "peak staged bytes must respect the 32 MiB tx cap"
-    );
+    let expected = expected_commit_positions(&field_import_rows(&artifact));
+    let exact_split = expected.first().copied().expect("midstream commit missing");
+    assert_eq!(imported.tx_commits, 2);
+    assert_eq!(expected.len(), 2);
+    // The first expected position comes from the encoded-length simulator
+    // and is checked against observed submissions.
+    assert_eq!(*positions.lock().unwrap(), expected);
+    assert!(exact_split < 60, "one commit must split the stream mid-row");
+    assert!(imported.peak_staged_bytes <= RECORD_TX_MAX_BYTES);
     let published = read_published_records(&rt, &target, &[("bulk", "fields")]);
     let artifact_side = read_artifact_records(&artifact);
     assert_eq!(
@@ -492,11 +641,50 @@ fn import_load_splits_large_interner_delta() {
     );
 }
 
-/// The load must commit exactly once at the count cap: 512 ~8 KiB rows
-/// (`build_streaming_fixture_scaled(root, 512, 0)`) stage
-/// 512 × (8 192 + e + 16) ≈ 4.4 MB ≪ usable (the delta term is 4 interned
-/// names ≈ 144 B, reset at the row-500 interner persist), so every
-/// admission stages by bytes and only the tail commit fires: 1 commit.
+/// Refusal through the real import pipeline: the tiny attempt-local cap is
+/// applied only after the interner trigger/persist path has run.
+#[test]
+fn import_refuses_a_row_with_exact_typed_bound_before_any_submission() {
+    let rt = runtime();
+    let _enter = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let artifact = build_and_export(&root, &rt, 1, 0);
+    let record = field_import_rows(&artifact).remove(0);
+    let expected_bound = exact_single_record_bound(&record);
+    let target = root.join("target");
+    let boundary = CommitBoundary::armed_with_test_cap(1);
+    let submissions = boundary.submissions.clone();
+    let outcome = rt
+        .block_on(timeout(
+            IMPORT_BUDGET,
+            logical_import::import_with_boundary(
+                fixture::import_args(&artifact, &target),
+                CancellationToken::new(),
+                boundary,
+            ),
+        ))
+        .unwrap();
+    match outcome {
+        Err(logical_import::LogicalImportError::RecordTooLarge {
+            position,
+            bound_bytes,
+            cap_bytes,
+        }) => {
+            assert_eq!(position, 1);
+            assert_eq!(bound_bytes, expected_bound);
+            assert_eq!(cap_bytes, 1);
+        }
+        other => panic!("expected exact RecordTooLarge refusal, got {other:?}"),
+    }
+    assert_eq!(submissions.load(Ordering::SeqCst), 0);
+    assert!(!target.join("shamir_db_meta.redb").exists());
+}
+
+/// The load must commit exactly once at the count cap: 512 rows from
+/// `build_streaming_fixture_scaled(root, 512, 0)`. The complete-entry charges
+/// are encoder-measured and remain below 32 MiB; the delta resets at row 500,
+/// so the count cap governs and only the tail commit fires: 1 commit.
 ///
 /// Catches a meter that commits early (e.g. per-record or on the delta
 /// term): any extra commit breaks the exact bound.
@@ -509,14 +697,13 @@ fn import_load_commits_once_at_the_count_cap() {
     let (_artifact, imported) = export_and_import(&root, &rt, 512, 0);
     assert_eq!(
         imported.tx_commits, 1,
-        "512 rows ≈ 4.4 MB ≪ 32 MiB ⇒ no mid-stream commit, tail only"
+        "512 rows ⇒ no mid-stream commit, tail only"
     );
 }
 
 /// One row past the count cap must produce exactly one mid-stream commit
 /// plus the tail: 513 rows — row 513's admission sees pending = 512 ≥
-/// `RECORDS_PER_TX` ⇒ CommitFirst (bytes still ≈ 4.4 MB ≪ usable), the
-/// 513th row stages into the fresh batch, the tail commits it ⇒ 2.
+/// `RECORDS_PER_TX`, then stages in the fresh batch and tail-commits: 2.
 ///
 /// Catches a meter that drops the count cap or mis-accounts the tail.
 #[test]
@@ -530,25 +717,6 @@ fn import_load_commits_twice_past_the_count_cap() {
         imported.tx_commits, 2,
         "513 rows ⇒ CommitFirst at row 513 (pending == 512) + tail = 2 commits"
     );
-}
-
-/// RAII reset for the commit-boundary seam: disarms and clears the commit
-/// counter even when the test panics.
-struct BoundaryGuard;
-
-impl BoundaryGuard {
-    fn arm() -> Self {
-        COMMIT_BOUNDARY.commits.store(0, Ordering::SeqCst);
-        COMMIT_BOUNDARY.armed.store(true, Ordering::SeqCst);
-        BoundaryGuard
-    }
-}
-
-impl Drop for BoundaryGuard {
-    fn drop(&mut self) {
-        COMMIT_BOUNDARY.armed.store(false, Ordering::SeqCst);
-        COMMIT_BOUNDARY.commits.store(0, Ordering::SeqCst);
-    }
 }
 
 /// Cancellation at an armed commit boundary must issue NO commit: the load
@@ -569,27 +737,20 @@ fn import_cancelled_before_a_mid_stream_commit_issues_no_commit() {
     let artifact = build_and_export(&root, &rt, SMALL_RECORDS, LARGE_RECORDS);
     let target = root.join("target");
     let token = CancellationToken::new();
-    let _guard = BoundaryGuard::arm();
-    // Spawned directly on `rt` (the whole test holds `rt.enter()`, so the
-    // runtime context is installed) — the current-thread runtime drives the
-    // spawned import while the test awaits the handshake below.
-    let handle = rt.spawn(logical_import::import(
+    let boundary = CommitBoundary::armed();
+    let reached = boundary.at_boundary.clone();
+    let resume = boundary.resume.clone();
+    let submissions = boundary.submissions.clone();
+    let handle = rt.spawn(logical_import::import_with_boundary(
         fixture::import_args(&artifact, &target),
         token.clone(),
+        boundary,
     ));
-    // First armed boundary = the row-513 mid-stream commit.
-    rt.block_on(timeout(
-        BOUNDARY_DEADLINE,
-        COMMIT_BOUNDARY.at_boundary.notified(),
-    ))
-    .unwrap();
-    assert_eq!(
-        COMMIT_BOUNDARY.commits.load(Ordering::SeqCst),
-        0,
-        "the boundary precedes the commit: nothing committed yet"
-    );
+    rt.block_on(timeout(BOUNDARY_DEADLINE, reached.notified()))
+        .unwrap();
+    assert_eq!(submissions.load(Ordering::SeqCst), 0);
     token.cancel();
-    COMMIT_BOUNDARY.resume.notify_one();
+    resume.notify_one();
     let outcome = rt
         .block_on(timeout(BOUNDARY_DEADLINE, async { handle.await.unwrap() }))
         .unwrap();
@@ -597,20 +758,15 @@ fn import_cancelled_before_a_mid_stream_commit_issues_no_commit() {
         matches!(outcome, Err(logical_import::LogicalImportError::Cancelled)),
         "cancelled import must return Cancelled, got {outcome:?}"
     );
-    assert_eq!(
-        COMMIT_BOUNDARY.commits.load(Ordering::SeqCst),
-        0,
-        "no commit may be issued after cancellation"
-    );
+    assert_eq!(submissions.load(Ordering::SeqCst), 0);
     assert!(
         !target.join("shamir_db_meta.redb").exists(),
         "the target must never be published by a cancelled import"
     );
 }
 
-/// Same handshake at the TAIL commit: the (300, 0) fixture never crosses
-/// the 512 count cap (300 × ~8.4 KB ≈ 2.5 MB ≪ usable) so its ONLY commit
-/// is the tail — cancellation there must also issue no commit.
+/// Same handshake at the TAIL commit: the (300, 0) fixture is below the
+/// 512-record count cap; cancellation there must issue no commit.
 #[test]
 fn import_cancelled_before_the_tail_commit_issues_no_commit() {
     let rt = runtime();
@@ -620,26 +776,20 @@ fn import_cancelled_before_the_tail_commit_issues_no_commit() {
     let artifact = build_and_export(&root, &rt, 300, 0);
     let target = root.join("target");
     let token = CancellationToken::new();
-    let _guard = BoundaryGuard::arm();
-    // Spawned directly on `rt` (the whole test holds `rt.enter()`, so the
-    // runtime context is installed) — the current-thread runtime drives the
-    // spawned import while the test awaits the handshake below.
-    let handle = rt.spawn(logical_import::import(
+    let boundary = CommitBoundary::armed();
+    let reached = boundary.at_boundary.clone();
+    let resume = boundary.resume.clone();
+    let submissions = boundary.submissions.clone();
+    let handle = rt.spawn(logical_import::import_with_boundary(
         fixture::import_args(&artifact, &target),
         token.clone(),
+        boundary,
     ));
-    rt.block_on(timeout(
-        BOUNDARY_DEADLINE,
-        COMMIT_BOUNDARY.at_boundary.notified(),
-    ))
-    .unwrap();
-    assert_eq!(
-        COMMIT_BOUNDARY.commits.load(Ordering::SeqCst),
-        0,
-        "the only commit (the tail) has not fired yet"
-    );
+    rt.block_on(timeout(BOUNDARY_DEADLINE, reached.notified()))
+        .unwrap();
+    assert_eq!(submissions.load(Ordering::SeqCst), 0);
     token.cancel();
-    COMMIT_BOUNDARY.resume.notify_one();
+    resume.notify_one();
     let outcome = rt
         .block_on(timeout(BOUNDARY_DEADLINE, async { handle.await.unwrap() }))
         .unwrap();
@@ -647,11 +797,7 @@ fn import_cancelled_before_the_tail_commit_issues_no_commit() {
         matches!(outcome, Err(logical_import::LogicalImportError::Cancelled)),
         "cancelled import must return Cancelled, got {outcome:?}"
     );
-    assert_eq!(
-        COMMIT_BOUNDARY.commits.load(Ordering::SeqCst),
-        0,
-        "no tail commit may be issued after cancellation"
-    );
+    assert_eq!(submissions.load(Ordering::SeqCst), 0);
     assert!(
         !target.join("shamir_db_meta.redb").exists(),
         "the target must never be published by a cancelled import"

@@ -153,7 +153,9 @@ impl FjallRepo {
             worker: std::sync::OnceLock::new(),
             spawn_worker: None,
         };
-        store_handle.persist_memtables_for_test();
+        task::spawn_blocking(move || store_handle.persist_memtables_for_test())
+            .await
+            .map_err(|e| DbError::Internal(e.to_string()))?;
         Ok(())
     }
 }

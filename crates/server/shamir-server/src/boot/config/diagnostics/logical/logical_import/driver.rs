@@ -25,11 +25,9 @@ use super::stage::lock::ImportLock;
 use super::stage::receipt::{Receipt, RECEIPT_NAME};
 use crate::engine::server::wait_stores_released;
 
-/// doc(hidden) re-export of the load stage's commit-boundary seam so the
-/// integration tests (`tests/admin/logical_dump`) can reach it through the
-/// crate root. NEW item — no existing visibility was widened.
+/// Attempt-local boundary, re-exported only for deterministic integration tests.
 #[doc(hidden)]
-pub use super::load::stage_load::COMMIT_BOUNDARY;
+pub use super::load::stage_load::CommitBoundary;
 
 /// Same bound as the server's shutdown barrier
 /// (`engine::server::server_handle::STORE_RELEASE_TIMEOUT`, private there, so
@@ -64,6 +62,23 @@ pub async fn import(
     args: LogicalImportArgs,
     cancel: CancellationToken,
 ) -> Result<ImportReport, LogicalImportError> {
+    import_inner(args, cancel, None).await
+}
+
+#[doc(hidden)]
+pub async fn import_with_boundary(
+    args: LogicalImportArgs,
+    cancel: CancellationToken,
+    boundary: CommitBoundary,
+) -> Result<ImportReport, LogicalImportError> {
+    import_inner(args, cancel, Some(boundary)).await
+}
+
+async fn import_inner(
+    args: LogicalImportArgs,
+    cancel: CancellationToken,
+    boundary: Option<CommitBoundary>,
+) -> Result<ImportReport, LogicalImportError> {
     // Exclusive ownership BEFORE the target is inspected.
     let lock = ImportLock::acquire(&args.target)?;
     progress("lock acquired");
@@ -75,7 +90,17 @@ pub async fn import(
     let preflight_started = Instant::now();
     let preflight_result = Preflight::run(&args.input, &args, &cancel);
     let preflight_outcome = outcome_of(preflight_result.as_ref().err());
-    let preflight = preflight_result?;
+    let preflight = match preflight_result {
+        Ok(preflight) => preflight,
+        Err(error) => {
+            phase(
+                "preflight",
+                preflight_started,
+                &format!("outcome={preflight_outcome}"),
+            );
+            return Err(error);
+        }
+    };
     phase(
         "preflight",
         preflight_started,
@@ -88,7 +113,7 @@ pub async fn import(
         preflight.tables.len()
     ));
     let stage = ImportStage::prepare(&args.target)?;
-    let outcome = import_into_stage(&stage, &args, &preflight, &cancel).await;
+    let outcome = import_into_stage(&stage, &args, &preflight, &cancel, boundary).await;
     match outcome {
         Ok(report) => {
             let publish_started = Instant::now();
@@ -149,8 +174,10 @@ async fn import_into_stage(
     args: &LogicalImportArgs,
     preflight: &Preflight,
     cancel: &CancellationToken,
+    boundary: Option<super::load::stage_load::CommitBoundary>,
 ) -> Result<ImportReport, LogicalImportError> {
-    let loaded = stage_load::run(stage.path(), &args.input, preflight, args, cancel).await?;
+    let loaded =
+        stage_load::run(stage.path(), &args.input, preflight, args, cancel, boundary).await?;
     let db_name = loaded.db_name.clone();
     progress(&format!("loaded into stage as database '{db_name}'"));
     // Durability invariant (design §4.2): every repository's buffers — all
@@ -334,7 +361,17 @@ async fn retry_existing(
     let preflight_started = Instant::now();
     let preflight_result = Preflight::run(&args.input, args, cancel);
     let preflight_outcome = outcome_of(preflight_result.as_ref().err());
-    let preflight = preflight_result?;
+    let preflight = match preflight_result {
+        Ok(preflight) => preflight,
+        Err(error) => {
+            phase(
+                "preflight",
+                preflight_started,
+                &format!("stage=retry outcome={preflight_outcome}"),
+            );
+            return Err(error);
+        }
+    };
     phase(
         "preflight",
         preflight_started,

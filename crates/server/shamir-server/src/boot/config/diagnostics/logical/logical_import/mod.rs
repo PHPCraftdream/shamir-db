@@ -10,9 +10,7 @@ mod reader;
 mod stage;
 
 pub use args::LogicalImportArgs;
-pub use driver::{import, ImportReport};
-// One-line addition required by the round-3 test seam: the doc(hidden)
-// commit-boundary handshake must be re-exported here — a `pub use` inside
-// the private `driver` module is unreachable from outside the crate.
-pub use driver::COMMIT_BOUNDARY;
+/// Attempt-local, doc(hidden) commit boundary exposed solely to integration tests.
+pub use driver::CommitBoundary;
+pub use driver::{import, import_with_boundary, ImportReport};
 pub use error::LogicalImportError;
