@@ -152,8 +152,9 @@ fn default_main_route_exception_is_exact() {
         ..exact.clone()
     };
     assert!(super::super::catalogue::reject_reserved_store_route(&descendant).is_err());
+    // Catches bypassing the first-component WAL check for a descendant route.
     assert!(super::super::catalogue::reject_reserved_wal_dir(
-        Some("shamir_db_default_main.redb/nested.shamirwal"),
+        Some("shamir_db_default_main.redb"),
         &descendant
     )
     .is_err());
