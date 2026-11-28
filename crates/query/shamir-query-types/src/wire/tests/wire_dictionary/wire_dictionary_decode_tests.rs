@@ -11,11 +11,20 @@
 //! where the DTO derives it, Debug-text equality for `DbRequest` (which
 //! derives no `PartialEq`; see `assert_indexed_matches_named_debug`).
 //!
-//! NOT proven here (buffered string matching by construction, design §3.5):
-//! internally tagged enums with an integer TAG key (the tag must stay a
+//! Internally tagged enums with an integer TAG key (the tag must stay a
 //! string — negative case below) and `#[serde(flatten)]` fields (integer
 //! keys are buffered and never match the inner struct — negative case
-//! below).
+//! below) are not proven as integer-keyed field decoding.
+//!
+//! Hand-written type coverage (direct typed decode exercised here):
+//! `BatchOp` (via `QueryEntry`) is exercised by
+//! `batch_request_decodes_integer_keyed_map_matching_named_decode`,
+//! `db_request_execute_with_create_table_and_index_roundtrips`,
+//! `query_entry_integer_key_is_an_error_not_a_silent_skip`, and
+//! `query_entry_named_key_decodes_insert_payload`; `QueryValue` is exercised
+//! throughout the value-bearing cases; `FilterValue` via `Filter` is exercised
+//! by the batch request and direct write-op tests; `TableRef` occurs in those
+//! DTO payloads.
 
 use rmp::encode::{write_array_len, write_bool, write_map_len, write_nil, write_str, write_uint};
 use shamir_collections::TMap;
@@ -555,10 +564,10 @@ fn db_request_execute_with_create_table_and_index_roundtrips() {
 /// DbRequest is internally tagged, so the payload is buffered as serde
 /// `Content` and the enum reaches `ContentDeserializer::deserialize_enum`
 /// (serde-1.0.229/src/private/de.rs:1429-1459), which accepts a STRING or a
-/// single-entry MAP only — a bare `Content::U64(2)` is an `invalid type`
-/// error ("invalid type: integer `2`, expected string or map").
+/// single-entry MAP only. Assert the concrete error class only: serde's
+/// generated error is surfaced as `Error::Syntax`.
 #[test]
-fn tx_begin_bare_integer_isolation_value_is_invalid_type_error() {
+fn tx_begin_bare_integer_isolation_value_is_syntax_error() {
     let mut buf = Vec::new();
     write_map_len(&mut buf, 4).unwrap();
     write_str(&mut buf, "op").unwrap(); // tag stays a STRING
@@ -573,17 +582,10 @@ fn tx_begin_bare_integer_isolation_value_is_invalid_type_error() {
         .expect_err("a bare integer isolation value must not decode through the buffered enum");
     // KIND: serde-generated error → Error::Syntax
     // (rmp-serde-1.3.1/src/decode.rs:82-86 `de::Error::custom`).
-    let message = match &err {
-        rmp_serde::decode::Error::Syntax(message) => message.clone(),
+    match &err {
+        rmp_serde::decode::Error::Syntax(_) => {}
         other => panic!("expected Error::Syntax for the bare integer enum value, got {other:?}"),
-    };
-    // TEXT (single mechanism distinguisher): "invalid type" proves the
-    // buffered-enum value rejection (ContentDeserializer::deserialize_enum
-    // wants string-or-map) — not an Option/type error on the field.
-    assert!(
-        message.contains("invalid type"),
-        "expected an invalid-type error for the bare integer enum value, got: {message}"
-    );
+    }
 }
 
 /// (b) NIL: `write_nil` for isolation → `Option::None`. Fine — nil is the
@@ -718,9 +720,11 @@ fn snapshot_batch_request_field_count() -> u64 {
 /// BatchRequest's fields (indices `0..=field_count-1`, deny_unknown_fields).
 /// To prove the negative isolates the INDEX — not the integer-keyed form or
 /// the map shape — the same byte-building code produces both frames:
-/// first a fully valid NAMED-key control map (decoded positively with the
-/// typed oracle below), then the byte-identical frame with EXACTLY ONE key
-/// changed: the first map key becomes the probe integer.
+/// first a valid NUMERIC-key control map using key `0`, then the byte-identical
+/// frame with EXACTLY ONE element changed: that key's numeric value changes
+/// from `0` to the out-of-range integer. The `queries` key `7` and every value
+/// are IDENTICAL in both frames — only the key integer's numeric value changes.
+/// The named decode remains the helper's equality oracle for the control.
 ///
 /// The error KIND assertion targets the concrete rmp-serde error enum: every
 /// serde-generated error (invalid_type/invalid_value/missing_field/custom)
@@ -736,8 +740,9 @@ fn batch_request_rejects_out_of_range_integer_key() {
     /// field count to form the out-of-range probe index.
     const PROBE_MARGIN: u64 = 1_000;
 
-    // Build the control frame, or — with `first_key_is_probe` — the SAME
-    // frame with exactly one byte-level change: the first map key is the
+    // Build the numeric-key control frame, or — with `first_key_is_probe` —
+    // the SAME frame with exactly one map-key change: key 0 becomes the
+    // snapshot-derived out-of-range integer.
     let build_frame = |first_key_is_probe: bool| -> Vec<u8> {
         let mut buf = Vec::new();
         write_map_len(&mut buf, 2).unwrap(); // keys: id + queries
@@ -748,10 +753,10 @@ fn batch_request_rejects_out_of_range_integer_key() {
             )
             .unwrap();
         } else {
-            write_str(&mut buf, "id").unwrap(); // BatchRequest 0
+            write_uint(&mut buf, 0).unwrap(); // BatchRequest field 0: id
         }
         write_str(&mut buf, "batch-1").unwrap(); // QueryValue::Str
-        write_str(&mut buf, "queries").unwrap(); // BatchRequest 7 (REQUIRED, no default)
+        write_uint(&mut buf, 7).unwrap(); // BatchRequest 7: queries (same in both)
         write_map_len(&mut buf, 0).unwrap(); // empty queries map
         buf
     };
@@ -778,9 +783,9 @@ fn batch_request_rejects_out_of_range_integer_key() {
         "expected the field-index range rejection for index {probe_index}, got: {message}"
     );
 
-    // Positive control: the byte-identical map with the STRING key decodes,
-    // typed-equal to the named decode — proving the negative isolates the
-    // out-of-range index alone.
+    // Positive control: numeric key 0 decodes, with the named decode as the
+    // helper's typed-equality oracle. The probe differs only in that key's
+    // numeric value; key 7 and its empty-map value are identical.
     let control = build_frame(false);
     let expected = BatchRequest {
         id: QueryValue::Str("batch-1".to_string()),

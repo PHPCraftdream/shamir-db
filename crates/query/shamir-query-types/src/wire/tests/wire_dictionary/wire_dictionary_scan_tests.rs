@@ -1,45 +1,32 @@
-//! Wire-dictionary pinning test (WIRE-DICT-1, design
-//! `docs/dev-artifacts/design/wire-keyword-dictionary.md` §3.2).
+//! Wire-dictionary pinning test (WIRE-DICT-1; design §3.2).
 //!
-//! The protocol dictionary IS the declaration order of every wire struct
-//! field and enum variant. This test rebuilds that table straight from the
-//! crate source with a `syn` scanner and compares it against the committed
-//! snapshot `docs/guide-docs/client-server-protocol-spec/wire-dictionary.json`:
+//! The protocol dictionary is the declaration order of every wire struct
+//! field and enum variant. A `syn` scan rebuilds the table from crate source
+//! and compares it with the committed snapshot:
 //!
-//! - CHECK 1 (order pin): every derived snapshot type for this crate must
-//!   still exist with the same struct/enum kind (classified by SYNTAX:
-//!   named-field struct / newtype / tuple / unit), the same field/variant
-//!   names, the same EFFECTIVE WIRE NAMES (rename / rename_all applied), the
-//!   same member types as written in source, and the same full set of
-//!   wire-shape-affecting serde attributes at the same positions. Anything
-//!   else (reorder, rename, retag, adapter swap) fails with "protocol version
-//!   change required". Length rules: a snapshot LONGER than the source is a
-//!   truncation/removal and fails ("removal — protocol version change
-//!   required"); the ONLY tolerated difference is a source with MORE
-//!   trailing members (pure APPEND, the append-only rule).
-//! - CHECK 2 (completeness): real reachability, computed in the SOURCE.
-//!   Starting from the FIXED roots ["DbRequest", "DbResponse"] (never the
-//!   snapshot's own roots list — a corrupted list cannot shrink the
-//!   traversal) the scan map is closed over member types via
-//!   `type_graph_edges` (every generic argument, tuple element, array/slice
-//!   element at any depth resolves; crate type aliases expand) and every
-//!   reached crate-defined type must be a snapshot key or a documented
-//!   exclusion. A reachable type missing from the snapshot fails REGARDLESS
-//!   of impl kind — derived OR hand_written — so deleting a snapshot entry
-//!   for a still-reachable type always fails here.
-//! - CHECK 3 (hand-written impls): snapshot entries with `impl ==
-//!   "hand_written"` are skipped by CHECK 1's positional comparison — their
-//!   fields come from a manual serde impl, not from a derive, so the
-//!   declaration order says nothing about the wire. Such types must still
-//!   EXIST in the scan and CHECK 2 still applies. NOTE: a hand-written impl
-//!   can drift silently in field order because nothing here observes it —
-//!   the per-type indexed/named round-trip decode tests in
-//!   `wire_dictionary_decode_tests.rs` (and WIRE-DICT-2's adapter tests)
-//!   are its guard.
+//! - CHECK 1 (order pin): every derived snapshot type must retain its kind,
+//!   member names/order, effective wire names, source member types, and
+//!   wire-shape serde attributes. Reorders, renames, retags, and adapter
+//!   swaps require a protocol version change. Only trailing source members
+//!   are tolerated; a shorter source is a removal, including middle
+//!   truncation. All mismatches are reported together.
+//! - CHECK 2 (completeness): starting from fixed roots [`DbRequest`,
+//!   `DbResponse`], traversal follows member types, snapshot `requires`
+//!   edges, and serde conversion targets. Every snapshot entry, including
+//!   external entries, must be visited or carry `unreachable_reason`;
+//!   reachable crate types missing from the snapshot fail regardless of
+//!   impl kind. The snapshot roots list cannot shrink this traversal.
+//! - CHECK 3 (hand-written impls): positional comparison is skipped because
+//!   manual serde order is not reflected by declarations. Scan-visible
+//!   types must exist; function-local helpers may be marked unreachable.
+//!   CHECK 2 still applies. Round-trip decode tests in
+//!   `wire_dictionary_decode_tests.rs` and WIRE-DICT-2 adapter tests guard
+//!   against silent field-order drift in manual impls.
 //!
-//! External-crate snapshot entries (ByteBuf, TMap, TSet, RecordId,
-//! SecretString, QueryValue, Actor) are LISTED but their internal shape is
-//! NOT machine-verified: the scanner sees only this crate's source.
+//! External entries (ByteBuf, TMap, TSet, RecordId, SecretString,
+//! QueryValue, Actor) are listed but their internal shape is not machine-
+//! verified by this crate's scanner. They still must be reached or explain
+//! their exclusion with `unreachable_reason`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -47,11 +34,14 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use serde::Deserialize;
+use syn::visit::Visit;
 
 use super::wire_dictionary_scan_source::{
     collect_items, collect_rs_files, Member, ScanEntry, SerdeFlags,
 };
-use super::wire_dictionary_scan_typegraph::{reachable_syn, EXCLUDED_TYPE_NAMES};
+use super::wire_dictionary_scan_typegraph::{
+    reachable_syn, scan_definition_at, snapshot_pinned_path, EXCLUDED_TYPE_NAMES,
+};
 
 // ---------------------------------------------------------------------------
 // Typed snapshot model (schema_version 1)
@@ -86,12 +76,44 @@ pub(super) struct SnapshotType {
     /// this reason — never neither.
     #[serde(default)]
     pub(super) unreachable_reason: String,
+    /// Hand-written DECODE helpers this entry OWNS: functions-local structs
+    /// / enums the scanner cannot see as top-level items. Each is VERIFIED
+    /// against the named file by a `syn::visit` walk that descends into fn
+    /// bodies; a missing definition fails the scan.
     #[serde(default)]
-    pub(super) serde: Vec<String>,
+    pub(super) decode_helpers: Vec<SnapHelper>,
+    /// REQUIRED snapshot entries this entry's decode depends on at the
+    /// adapter level (e.g. the Cancel*Wire mirrors behind BatchOp,
+    /// serde_bytes::ByteArray<16> behind the serde(with) hooks). Each name
+    /// must resolve to a snapshot entry; the traversal follows the edge, so
+    /// deleting a required entry fails CHECK 2 as an unreachable entry.
+    #[serde(default)]
+    pub(super) requires: Vec<String>,
+    /// Structured serde attribute objects: `{"name", "value"}` with `value`
+    /// present only for value-carrying attrs and directional attrs already
+    /// split (`rename_serialize`, `rename_deserialize`, ...).
+    #[serde(default)]
+    pub(super) serde: Vec<SnapAttr>,
     #[serde(default)]
     pub(super) fields: Vec<SnapField>,
     #[serde(default)]
     pub(super) variants: Vec<SnapVariant>,
+}
+
+/// One structured serde attribute from the snapshot (`{"name","value"}`).
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+pub(super) struct SnapAttr {
+    pub(super) name: String,
+    /// Present ONLY for value-carrying attributes; flags carry none.
+    #[serde(default)]
+    pub(super) value: Option<String>,
+}
+
+/// One hand-written decode helper owned by a snapshot entry.
+#[derive(Deserialize, Debug, Clone)]
+pub(super) struct SnapHelper {
+    pub(super) name: String,
+    pub(super) file: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -103,19 +125,35 @@ pub(super) struct SnapField {
     #[serde(rename = "type", default)]
     pub(super) ty: String,
     #[serde(default)]
-    pub(super) serde: Vec<String>,
+    pub(super) serde: Vec<SnapAttr>,
 }
 
 #[derive(Deserialize, Debug)]
 pub(super) struct SnapVariant {
     pub(super) name: String,
+    pub(super) shape: String,
+    /// effective wire name pinned by the scanner's rename/rename_all rules
     #[serde(default)]
     pub(super) wire: String,
-    pub(super) shape: String,
     #[serde(default)]
-    pub(super) serde: Vec<String>,
+    pub(super) serde: Vec<SnapAttr>,
     #[serde(default)]
     pub(super) fields: Vec<SnapField>,
+}
+
+/// The canonical attribute PAIR set shape shared by the scanner's
+/// `SerdeFlags::canonical()` and the snapshot's structured serde objects.
+pub(super) type SnapPairs = BTreeSet<(String, Option<String>)>;
+
+/// The snapshot side of the CHECK 1 attribute compare: the structured
+/// objects are ALREADY normalized — map each to its (name, value) pair.
+/// No string splitting, no quote trimming: the JSON worker emits values
+/// straight from syn tokenization.
+fn snap_pairs(serde: &[SnapAttr]) -> SnapPairs {
+    serde
+        .iter()
+        .map(|a| (a.name.clone(), a.value.clone()))
+        .collect()
 }
 
 /// Fixed completeness roots (CHECK 2): the traversal ALWAYS starts here,
@@ -124,101 +162,9 @@ pub(super) struct SnapVariant {
 /// the snapshot's own roots list is exactly this set.
 pub(super) const FIXED_ROOTS: &[&str] = &["DbRequest", "DbResponse"];
 
-/// Attribute keys the scanner pins (value form `key = "value"`). Order
-/// matters: LONGEST / more specific prefixes first, so
-/// `rename_serialize` / `rename_deserialize` / `rename_all_fields` /
-/// `rename_all` are never mangled by the plain `rename` prefix.
-const PINNED_VALUE_ATTRS_IN_ORDER: &[&str] = &[
-    "rename_serialize",
-    "rename_deserialize",
-    "rename_all_serialize",
-    "rename_all_deserialize",
-    "rename_all_fields_serialize",
-    "rename_all_fields_deserialize",
-    "rename_all_fields",
-    "rename_all",
-    "rename",
-    "alias",
-    "default",
-    "tag",
-    "content",
-    "from",
-    "try_from",
-    "into",
-    "remote",
-    "skip_serializing_if",
-    "with",
-    "serialize_with",
-    "deserialize_with",
-    // cfg-gated member predicate pin (scanner: `flags.cfg`)
-    "cfg",
-];
-
-const PINNED_FLAG_ATTRS: &[&str] = &[
-    "flatten",
-    "skip_serializing",
-    "skip_deserializing",
-    "deny_unknown_fields",
-    "untagged",
-    "transparent",
-    "skip",
-    "other",
-    // bare `default` (no `= path`) is a flag-style entry in the snapshot
-    "default",
-];
-
-/// Normalize one snapshot `serde` array entry into its canonical form(s).
-/// Returns an EMPTY vec for attributes the scanner does not pin (prose
-/// notes, `bound`, `crate`, ...). The directional serde form
-/// `rename(serialize = "a", deserialize = "b")` normalizes to the two
-/// canonical entries `rename_serialize = "a"` and
-/// `rename_deserialize = "b"`, mirroring the scanner's flags exactly.
-fn normalize_snap_attr(raw: &str) -> Vec<String> {
-    let s = raw.trim();
-    if s.starts_with("rename(") && s.ends_with(')') {
-        let inner = &s["rename(".len()..s.len() - 1];
-        let mut out = Vec::new();
-        for part in inner.split(',') {
-            let part = part.trim();
-            let Some((k, v)) = part.split_once('=') else {
-                return Vec::new(); // malformed: normalize away, CHECK 1 fails loudly
-            };
-            let value = v.trim().trim_matches('"');
-            match k.trim() {
-                "serialize" => out.push(format!("rename_serialize = \"{value}\"")),
-                "deserialize" => out.push(format!("rename_deserialize = \"{value}\"")),
-                _ => return Vec::new(),
-            }
-        }
-        if out.is_empty() {
-            return Vec::new();
-        }
-        return out;
-    }
-    for key in PINNED_VALUE_ATTRS_IN_ORDER {
-        if let Some(rest) = s.strip_prefix(key) {
-            let rest = rest.trim_start();
-            if let Some(v) = rest.strip_prefix('=') {
-                let value = v.trim().trim_matches('"');
-                return vec![format!("{key} = \"{value}\"")];
-            }
-        }
-    }
-    for key in PINNED_FLAG_ATTRS {
-        if s == *key {
-            return vec![key.to_string()];
-        }
-    }
-    Vec::new()
-}
-
-fn normalized_snap_set(serde: &[String]) -> BTreeSet<String> {
-    serde.iter().flat_map(|s| normalize_snap_attr(s)).collect()
-}
-
-fn sets_diff(expected: &BTreeSet<String>, actual: &BTreeSet<String>) -> String {
-    let missing: Vec<&String> = expected.difference(actual).collect();
-    let extra: Vec<&String> = actual.difference(expected).collect();
+fn sets_diff(expected: &SnapPairs, actual: &SnapPairs) -> String {
+    let missing: Vec<&(String, Option<String>)> = expected.difference(actual).collect();
+    let extra: Vec<&(String, Option<String>)> = actual.difference(expected).collect();
     let mut out = String::new();
     if !missing.is_empty() {
         out.push_str(&format!(" snapshot missing {missing:?};"));
@@ -238,10 +184,11 @@ pub(super) struct Corpus {
     /// crate type alias name → target type string (`Item::Type`)
     pub(super) aliases: BTreeMap<String, String>,
     pub(super) snapshot: Snapshot,
-    /// type name → defining files. A name defined by MORE THAN ONE distinct
-    /// file is AMBIGUOUS (`self.ambiguous`); any resolution to it fails
-    /// unless the snapshot entry pins the qualifying path.
-    pub(super) defining: BTreeMap<String, BTreeSet<PathBuf>>,
+    /// type name → defining files, ONE ENTRY PER DEFINITION: a name with a
+    /// list longer than one is AMBIGUOUS (even if both definitions sit in
+    /// the SAME file); any resolution to it fails unless the snapshot entry
+    /// pins the qualifying path.
+    pub(super) defining: BTreeMap<String, Vec<PathBuf>>,
 }
 
 fn snapshot_path() -> PathBuf {
@@ -270,7 +217,7 @@ pub(super) fn corpus() -> &'static Corpus {
         );
         let mut scan = BTreeMap::new();
         let mut aliases = BTreeMap::new();
-        let mut defining: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+        let mut defining: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
         // serde attribute parse errors are COLLECTED during the walk and
         // must be empty — each message already names its file and item.
         let mut errs = Vec::new();
@@ -306,6 +253,8 @@ pub(super) fn corpus() -> &'static Corpus {
             .unwrap_or_else(|e| panic!("cannot parse snapshot {}: {e}", path.display()));
         validate_snapshot_model(&snapshot)
             .unwrap_or_else(|e| panic!("snapshot model violation: {e}"));
+        verify_decode_helpers(&snapshot)
+            .unwrap_or_else(|e| panic!("decode-helper verification failed: {e}"));
         Corpus {
             scan,
             aliases,
@@ -337,8 +286,111 @@ fn validate_snapshot_model(snapshot: &Snapshot) -> Result<(), String> {
                 t.crate_name
             ));
         }
+        // FAIL CLOSED: a variant-level serde `default` is not a serde
+        // attribute at all — rejected in ANY entry, including hand_written
+        // and external ones (the scanner rejects it in source symmetrically).
+        for v in &t.variants {
+            if v.serde.iter().any(|a| a.name == "default") {
+                return Err(format!(
+                    "snapshot type {name} variant `{}` carries a serde `default` attribute — \
+                     not a real serde attribute; remove it from the JSON",
+                    v.name
+                ));
+            }
+        }
+        // Every required entry name must resolve to a snapshot entry:
+        // `requires` is a hard edge of the CHECK 2 graph, so a dangling name
+        // is a corrupt dictionary.
+        for r in &t.requires {
+            if !snapshot.types.contains_key(r) {
+                return Err(format!(
+                    "snapshot type {name} requires `{r}` but no snapshot entry of that name \
+                     exists — the requires edge is dangling"
+                ));
+            }
+        }
+        // Each decode helper needs a file to verify against.
+        for h in &t.decode_helpers {
+            if h.name.is_empty() || h.file.is_empty() {
+                return Err(format!(
+                    "snapshot type {name} carries a decode_helper with an empty name or file"
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+/// VERIFY each hand-written decode helper named by a snapshot entry: parse
+/// the named file and walk the WHOLE syntax tree with `syn::visit` — the
+/// visitor descends into fn bodies and inline modules — confirming a struct
+/// or enum with EXACTLY that name is defined there. A missing definition
+/// fails, naming owner + helper + file. (This is what pins the
+/// function-local helpers the top-level scan cannot see: `Fields` inside
+/// `TransactionInfo::deserialize`, `StringOrSeq` inside `de_field_path`,
+/// `nonzero_u64_wire::Wire` inside the durability hook.)
+pub(super) fn verify_decode_helpers(snapshot: &Snapshot) -> Result<(), String> {
+    for (owner, t) in &snapshot.types {
+        for h in &t.decode_helpers {
+            let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(3)
+                .expect("crate sits three levels below the repo root")
+                .to_path_buf();
+            let file = repo_root.join(&h.file);
+            let text = fs::read_to_string(&file).map_err(|e| {
+                format!(
+                    "decode helper `{}` of snapshot type {owner}: cannot read its owner file \
+                     {}: {e}",
+                    h.name,
+                    file.display()
+                )
+            })?;
+            let ast = syn::parse_file(&text).map_err(|e| {
+                format!(
+                    "decode helper `{}` of snapshot type {owner}: cannot parse {}: {e}",
+                    h.name,
+                    file.display()
+                )
+            })?;
+            let mut finder = HelperFinder {
+                name: &h.name,
+                found: false,
+            };
+            finder.visit_file(&ast);
+            if !finder.found {
+                return Err(format!(
+                    "decode helper `{}` is NOT defined (as a struct or enum with exactly that \
+                     name) in {} — owner snapshot type {owner} claims it",
+                    h.name,
+                    file.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `syn::visit::Visit` walker that finds a struct/enum definition ANYWHERE
+/// in a file — top level, inside fn bodies (ItemFn blocks are visited), or
+/// inside inline modules.
+struct HelperFinder<'a> {
+    name: &'a str,
+    found: bool,
+}
+impl<'a> Visit<'_> for HelperFinder<'a> {
+    fn visit_item_struct(&mut self, i: &syn::ItemStruct) {
+        if i.ident == self.name {
+            self.found = true;
+        }
+        syn::visit::visit_item_struct(self, i);
+    }
+    fn visit_item_enum(&mut self, i: &syn::ItemEnum) {
+        if i.ident == self.name {
+            self.found = true;
+        }
+        syn::visit::visit_item_enum(self, i);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -504,20 +556,39 @@ pub(super) fn check_snapshot_sanity(c: &Corpus) -> Result<(), String> {
             c.snapshot.schema_version
         ));
     }
-    if c.snapshot.roots.is_empty() {
-        return Err(
-            "snapshot roots list is empty — wire-dictionary.json is corrupted — \
-             protocol version change required"
-                .to_string(),
-        );
+    if c.snapshot.roots.len() != 2 {
+        return Err(format!(
+            "snapshot roots list must hold exactly {} fixed roots, got {} entries {:?} — \
+             wire-dictionary.json is corrupted — protocol version change required",
+            FIXED_ROOTS.len(),
+            c.snapshot.roots.len(),
+            c.snapshot.roots
+        ));
     }
     let root_set: BTreeSet<&str> = c.snapshot.roots.iter().map(|s| s.as_str()).collect();
+    if root_set.len() != c.snapshot.roots.len() {
+        return Err(format!(
+            "snapshot roots list contains duplicates {:?} — wire-dictionary.json is corrupted \
+             — protocol version change required",
+            c.snapshot.roots
+        ));
+    }
     let required: BTreeSet<&str> = FIXED_ROOTS.iter().copied().collect();
     if root_set != required {
         return Err(format!(
             "snapshot roots must be exactly {required:?}, got {root_set:?} — \
              wire-dictionary.json is corrupted — protocol version change required"
         ));
+    }
+    // Every fixed root name must have a scanned definition (or be a crate alias):
+    // a seeded root name without a definition cannot start a traversal.
+    for r in &c.snapshot.roots {
+        if !c.scan.contains_key(r) && !c.aliases.contains_key(r) {
+            return Err(format!(
+                "snapshot root `{r}` has no definition in the scanned crate — the traversal \
+                 cannot start from it — protocol version change required"
+            ));
+        }
     }
     // Truncation guard. NOTE: we deliberately do NOT assert
     // `snapshot.types.len() >= scan.len()`: the scanner sees EVERY type
@@ -526,13 +597,11 @@ pub(super) fn check_snapshot_sanity(c: &Corpus) -> Result<(), String> {
     // inequality would false-positive. The real truncation guard is the
     // reverse direction, enforced by CHECK 1 + CHECK 3: every snapshot
     // type must still exist in the scan, so deleting a snapshot entry
-    // (or shrinking the snapshot) always fails. EXEMPTION: an in-crate
-    // entry with a non-empty `unreachable_reason` is skipped here — such
-    // entries are types the scan CANNOT see at all (syn::parse_file yields
-    // top-level items only: function-local structs like `Fields` defined
-    // inside a deserialize fn body, helper enums like `StringOrSeq` inside
-    // a serde(with) hook, `nonzero_u64_wire::Wire`), so "not in the scan"
-    // is expected for them and the reason documents why instead.
+    // (or shrinking the snapshot) always fails. EXEMPTION: an entry with a
+    // non-empty `unreachable_reason` is skipped here — function-local
+    // decode helpers are no longer top-level entries (they are owned and
+    // VERIFIED via `decode_helpers`), so what legitimately remains are
+    // entries the scan cannot see at all, each documenting why.
     for (name, snap) in &c.snapshot.types {
         if snap.crate_name != "shamir-query-types" {
             continue;
@@ -561,19 +630,18 @@ pub(super) fn check_snapshot_sanity(c: &Corpus) -> Result<(), String> {
 pub(super) fn check_completeness(c: &Corpus) -> Result<(), String> {
     let reached =
         reachable_syn(c, FIXED_ROOTS).map_err(|e| format!("completeness traversal failed: {e}"))?;
-    // VISITED-OR-UNREACHABLE: every IN-CRATE snapshot entry must either be
-    // in the reached set OR carry a non-empty `unreachable_reason`. An
-    // entry that is neither (unreachable AND unjustified) is a snapshot
-    // entry the completeness machinery can never account for — fail naming
-    // it. EXTERNAL entries (crate != "shamir-query-types") are exempt:
-    // their snapshot notes already say LISTED-not-verified and the scanner
-    // cannot see other crates' source at all. Note: an entry that is BOTH
-    // reached AND carries a reason is not a violation of this rule — the
-    // disagreement is reported to the orchestrator for a JSON fix.
+    // VISITED-OR-UNREACHABLE: EVERY snapshot entry — IN-CRATE AND EXTERNAL
+    // — must either be in the reached set (through member edges, serde
+    // from/try_from/into conversion targets, or `requires` edges) OR carry
+    // a non-empty `unreachable_reason`. An entry that is neither (unreachable
+    // AND unjustified) is a snapshot entry the completeness machinery can
+    // never account for — fail naming it. Externals are NOT exempt: they are
+    // reached as external edges (ByteBuf, TMap, RecordId, ...) or named as
+    // required entries, or they document why they are only listed. Note: an
+    // entry that is BOTH reached AND carries a reason is not a violation of
+    // this rule — the disagreement is reported to the orchestrator for a
+    // JSON fix.
     for (name, snap) in &c.snapshot.types {
-        if snap.crate_name != "shamir-query-types" {
-            continue; // external: listed but not machine-verified
-        }
         if !reached.contains(name) && snap.unreachable_reason.is_empty() {
             return Err(format!(
                 "snapshot type {name} is NOT reachable from the fixed roots {FIXED_ROOTS:?} \
@@ -613,6 +681,73 @@ fn name_matches(source: &str, snapshot: &str, flags: &SerdeFlags) -> bool {
     source == snapshot || flags.has_rename(snapshot)
 }
 
+/// CHECK 1 driver — order pin for every in-crate snapshot type: derived
+/// shape comparisons plus missing-scan mismatches for hand-written types,
+/// reporting ALL mismatches in ONE failure. Function-local helpers carrying
+/// `unreachable_reason` are not expected in the scan; external entries are
+/// explicitly skipped. The driver collects into one `Vec<String>` across
+/// all snapshot entries and asserts empty with the full list.
+pub(super) fn check_all_types(c: &Corpus) -> Vec<String> {
+    let mut mism = Vec::new();
+    for (name, snap) in &c.snapshot.types {
+        if snap.crate_name != "shamir-query-types" {
+            continue; // deliberately skipped: external type shape is not machine-verified by this crate scan
+        }
+        if snap.impl_kind == "hand_written" {
+            if snap.unreachable_reason.is_empty() && !c.scan.contains_key(name) {
+                mism.push(format!(
+                    "hand-written wire type {name} is in the snapshot but has no scan entry — \
+                     protocol version change required"
+                ));
+            }
+            continue; // handwritten wire shape has no positional derived-shape comparison
+        }
+        if !snap.unreachable_reason.is_empty() {
+            continue; // function-local/decode-only definitions are verified separately
+        }
+        let mut selected_entry = None;
+        if snap.unreachable_reason.is_empty()
+            && c.defining.get(name).is_some_and(|paths| paths.len() > 1)
+        {
+            let paths = c.defining.get(name).expect("ambiguity was checked");
+            let Some(path) = snapshot_pinned_path(snap, paths) else {
+                mism.push(format!(
+                    "ambiguous wire type {name} has no unique exact snapshot path pin — \
+                     protocol version change required"
+                ));
+                continue;
+            };
+            match scan_definition_at(path, name) {
+                Ok((Some(rec), _)) => selected_entry = Some(rec),
+                Ok((None, _)) => {
+                    mism.push(format!(
+                        "snapshot path pin for ambiguous wire type {name} selects {}, but no scan entry was found there — \
+                         protocol version change required",
+                        path.display()
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    mism.push(format!("cannot rescan pinned wire type {name}: {e}"));
+                    continue;
+                }
+            }
+        }
+        let rec = match selected_entry.as_ref().or_else(|| c.scan.get(name)) {
+            Some(rec) => rec,
+            None => {
+                mism.push(format!(
+                    "wire type {name} is in the snapshot but no longer defined in the crate — \
+                     protocol version change required"
+                ));
+                continue;
+            }
+        };
+        check_one_type(name, snap, rec, &mut mism);
+    }
+    mism
+}
+
 fn fail(mism: &mut Vec<String>, type_name: &str, position: &str, expected: &str, actual: &str) {
     mism.push(format!(
         "wire type {type_name} at {position}: expected {expected}, actual {actual} — \
@@ -639,7 +774,7 @@ pub(super) fn check_one_type(
     }
     // container-level serde attributes: normalized set equality
     let expected = rec.container.canonical();
-    let actual = normalized_snap_set(&snap.serde);
+    let actual = snap_pairs(&snap.serde);
     if expected != actual {
         fail(
             mism,
@@ -723,7 +858,7 @@ fn check_fields(
         }
         // full wire-shape attribute set: normalized set equality
         let expected = src.flags.canonical();
-        let actual = normalized_snap_set(&snap_field.serde);
+        let actual = snap_pairs(&snap_field.serde);
         if expected != actual {
             fail(
                 mism,
@@ -791,7 +926,7 @@ fn check_variants(type_name: &str, snap: &SnapshotType, rec: &ScanEntry, mism: &
             );
         }
         let expected = src.flags.canonical();
-        let actual = normalized_snap_set(&snap_variant.serde);
+        let actual = snap_pairs(&snap_variant.serde);
         if expected != actual {
             fail(
                 mism,
@@ -812,14 +947,15 @@ fn check_variants(type_name: &str, snap: &SnapshotType, rec: &ScanEntry, mism: &
     }
 }
 
-/// CHECK 3 — hand-written impls: existence only for the positional check
-/// (their wire shape comes from the manual impl), plus CHECK 2 above.
+/// CHECK 3 — hand-written impls: existence only for scan-visible entries;
+/// function-local helpers with `unreachable_reason` are not expected in the
+/// top-level scan. Their wire shape comes from the manual impl, plus CHECK 2.
 fn check_hand_written_exist(c: &Corpus) -> Result<(), String> {
     for (name, snap) in &c.snapshot.types {
         if snap.crate_name != "shamir-query-types" || snap.impl_kind != "hand_written" {
             continue;
         }
-        if !c.scan.contains_key(name) {
+        if snap.unreachable_reason.is_empty() && !c.scan.contains_key(name) {
             return Err(format!(
                 "hand-written wire type {name} (verdict `{}`, reason `{}`) is in the snapshot \
                  but no longer defined in the crate — protocol version change required",
@@ -837,29 +973,15 @@ fn check_hand_written_exist(c: &Corpus) -> Result<(), String> {
 #[test]
 fn snapshot_order_pins_declaration_order_of_every_derived_wire_type() {
     let c = corpus();
+    // Run the aggregate driver before the independent CHECK 0/3 existence
+    // guards so missing scan entries are reported as mismatch lines here.
+    let mism = check_all_types(c);
+    assert!(
+        mism.is_empty(),
+        "wire-dictionary mismatches:\n{}",
+        mism.join("\n")
+    );
     check_snapshot_sanity(c).unwrap_or_else(|e| panic!("{e}"));
-    for (name, snap) in &c.snapshot.types {
-        if snap.crate_name != "shamir-query-types" {
-            continue;
-        }
-        if snap.impl_kind == "hand_written" {
-            continue; // CHECK 3 covers existence; positional comparison skipped
-        }
-        let rec = c.scan.get(name).unwrap_or_else(|| {
-            panic!(
-                "wire type {name} is in the snapshot but no longer defined in the crate — \
-                 protocol version change required"
-            )
-        });
-        // ALL mismatches are reported in one failure, not just the first
-        let mut mism = Vec::new();
-        check_one_type(name, snap, rec, &mut mism);
-        assert!(
-            mism.is_empty(),
-            "wire-dictionary mismatches for {name}:\n{}",
-            mism.join("\n")
-        );
-    }
 }
 
 #[test]

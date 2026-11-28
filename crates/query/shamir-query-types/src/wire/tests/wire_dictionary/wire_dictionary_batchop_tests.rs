@@ -1,7 +1,7 @@
 //! Structured BatchOp pinning test (WIRE-DICT-1, CHECK on the snapshot's
 //! `ops` array). BatchOp is hand-written serde (`impl = "hand_written"`),
 //! so CHECK 1 skips its variants — but the snapshot carries a SEPARATE
-//! `ops` array (`{"variant","operation","keys","payload"}` per entry) that
+//! `ops` array (`{"variant","keys","payload"}` per entry) that
 //! documents the discriminator-key dispatch table implemented by
 //! `define_op_kinds!` in `src/ops/batch/ops/op_kind.rs`. This file pins
 //! that array against BOTH ground truths:
@@ -15,12 +15,6 @@
 //!    positional, because the macro's arm order is a match-arm order, not
 //!    the enum declaration order the array pins).
 //!
-//! NOTE on `operation`: the array's `operation` string (the activity label,
-//! e.g. `"read"` / `"admin:create_db"`) is defined in batch_op.rs's
-//! hand-written serializer, NOT in `define_op_kinds!` — the macro carries
-//! only (variant, discriminator key). It is therefore only sanity-checked
-//! here (non-empty), not macro-verified; the decode-side tests cover the
-//! actual dispatch behaviour.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,7 +41,7 @@ struct SnapshotTypes {
 
 #[derive(Deserialize, Debug)]
 struct BatchOpJson {
-    /// `{"variant", "operation", "keys", "payload"}` entries, in BatchOp's
+    /// `{"variant", "keys", "payload"}` entries, in BatchOp's
     /// declaration order.
     ops: Vec<BatchOpEntry>,
 }
@@ -55,7 +49,6 @@ struct BatchOpJson {
 #[derive(Deserialize, Debug, Clone)]
 struct BatchOpEntry {
     variant: String,
-    operation: String,
     keys: Vec<String>,
     payload: String,
 }
@@ -200,12 +193,6 @@ fn compare_batch_op_ops(
                  `{scan_payload}`), actual (variant `{}`, payload `{}`) — \
                  protocol version change required",
                 entry.variant, entry.payload
-            ));
-        }
-        if entry.operation.is_empty() {
-            return Err(format!(
-                "wire type BatchOp ops entry #{i} (`{scan_variant}`): `operation` label is \
-                 empty — protocol version change required"
             ));
         }
     }

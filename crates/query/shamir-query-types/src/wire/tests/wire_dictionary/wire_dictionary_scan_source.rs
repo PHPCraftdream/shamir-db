@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::wire_dictionary_scan_typegraph::ty_to_string;
 use syn::ext::IdentExt;
 use syn::Item;
 // ---------------------------------------------------------------------------
@@ -26,7 +27,7 @@ use syn::Item;
 /// (the Rust-native `#[default]` derive attr is a different thing entirely
 /// and is never read by this scanner).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum SerdePos {
+enum SerdePos {
     /// struct/enum container
     Container,
     /// struct field, variant payload field, or unnamed field
@@ -38,7 +39,7 @@ pub(super) enum SerdePos {
 /// Serde keys that CANNOT affect the wire, deliberately consumed and
 /// ignored (each with its one-line reason). ANY OTHER serde key that is
 /// neither pinned by `SerdeFlags` nor listed here FAILS the scan.
-pub(super) const HARMLESS_SERDE_KEYS: &[&str] = &[
+const HARMLESS_SERDE_KEYS: &[&str] = &[
     // `bound = "..."` / `bounds(..)`: adds trait bounds on generated impls;
     // pure compile-time, no wire effect.
     "bound",
@@ -51,7 +52,10 @@ pub(super) const HARMLESS_SERDE_KEYS: &[&str] = &[
 ];
 
 /// Serde keys the scanner PINS (they change wire names or wire shape).
-pub(super) const PINNED_SERDE_KEYS: &[&str] = &[
+/// `remote` is deliberately ABSENT: it introduces a mirrored foreign type
+/// into the wire surface, which the dictionary model cannot verify — any
+/// use fails the scan (FAIL CLOSED).
+const PINNED_SERDE_KEYS: &[&str] = &[
     "default",
     "flatten",
     "skip_serializing",
@@ -74,7 +78,6 @@ pub(super) const PINNED_SERDE_KEYS: &[&str] = &[
     "from",
     "try_from",
     "into",
-    "remote",
 ];
 
 /// Shape-changing serde attributes the dictionary model cannot represent.
@@ -112,7 +115,6 @@ pub(super) struct SerdeFlags {
     pub(super) from: Option<String>,
     pub(super) try_from: Option<String>,
     pub(super) into: Option<String>,
-    pub(super) remote: Option<String>,
     /// container `rename_all_fields = "..."` (enum variant FIELD names)
     pub(super) rename_all_fields: Option<String>,
     /// `#[serde(skip)]` = skip_serializing + skip_deserializing; recorded as
@@ -135,16 +137,11 @@ pub(super) struct SerdeFlags {
     pub(super) rename_all_fields_serialize: Option<String>,
     /// directional `rename_all_fields(deserialize = "...")`
     pub(super) rename_all_fields_deserialize: Option<String>,
-    /// The literal cfg predicate text when this member is cfg-gated AND
-    /// carries serde (or a cfg_attr expanding to serde). Pinned by the
-    /// snapshot as `cfg = "<predicate>"`; a gated member without that pin
-    /// fails the comparison.
-    pub(super) cfg: Option<String>,
 }
 impl SerdeFlags {
     /// The rule governing DESERIALIZE wire names: the directional
     /// deserialize value wins, else the plain rule.
-    pub(super) fn rule_deserialize(&self) -> Option<&str> {
+    fn rule_deserialize(&self) -> Option<&str> {
         self.rename_all_deserialize
             .as_deref()
             .or(self.rename_all.as_deref())
@@ -156,25 +153,26 @@ impl SerdeFlags {
 
     /// The effective DESERIALIZE wire name: plain/directional rename,
     /// preferring the deserialize value of a directional rename.
-    pub(super) fn rename(&self) -> Option<&str> {
+    fn rename(&self) -> Option<&str> {
         self.renames
             .first()
             .or_else(|| self.renames_deserialize.first())
             .map(|s| s.as_str())
     }
 
-    /// The canonical attribute strings this scanner pins, as a set. This is
-    /// the single source of truth for what CHECK 1 compares.
-    pub(super) fn canonical(&self) -> BTreeSet<String> {
-        let mut set = BTreeSet::new();
-        if let Some(pred) = &self.cfg {
-            set.insert(format!("cfg = \"{pred}\""));
-        }
+    /// The canonical attribute PAIRS this scanner pins, as a set of
+    /// `(name, value)` pairs — EXACTLY the shape of the snapshot JSON's
+    /// structured `serde` objects (`{"name","value"}`; flag attrs carry no
+    /// value), so CHECK 1 compares the two sets directly with no string
+    /// re-parsing on either side. This is the single source of truth for
+    /// what CHECK 1 compares.
+    pub(super) fn canonical(&self) -> BTreeSet<(String, Option<String>)> {
+        let mut set: BTreeSet<(String, Option<String>)> = BTreeSet::new();
         if let Some(d) = &self.default {
             if d.is_empty() {
-                set.insert("default".to_string());
+                set.insert(("default".to_string(), None));
             } else {
-                set.insert(format!("default = \"{d}\""));
+                set.insert(("default".to_string(), Some(d.clone())));
             }
         }
         for (present, name) in [
@@ -186,7 +184,7 @@ impl SerdeFlags {
             (self.transparent, "transparent"),
         ] {
             if present {
-                set.insert(name.to_string());
+                set.insert((name.to_string(), None));
             }
         }
         for (value, key) in [
@@ -207,32 +205,31 @@ impl SerdeFlags {
             (&self.from, "from"),
             (&self.try_from, "try_from"),
             (&self.into, "into"),
-            (&self.remote, "remote"),
             (&self.skip_serializing_if, "skip_serializing_if"),
             (&self.with, "with"),
             (&self.serialize_with, "serialize_with"),
             (&self.deserialize_with, "deserialize_with"),
         ] {
             if let Some(v) = value {
-                set.insert(format!("{key} = \"{v}\""));
+                set.insert((key.to_string(), Some(v.clone())));
             }
         }
         for r in &self.renames {
-            set.insert(format!("rename = \"{r}\""));
+            set.insert(("rename".to_string(), Some(r.clone())));
         }
         for a in &self.aliases {
-            set.insert(format!("alias = \"{a}\""));
+            set.insert(("alias".to_string(), Some(a.clone())));
         }
         for (present, name) in [(self.skip, "skip"), (self.other, "other")] {
             if present {
-                set.insert(name.to_string());
+                set.insert((name.to_string(), None));
             }
         }
         for r in &self.renames_serialize {
-            set.insert(format!("rename_serialize = \"{r}\""));
+            set.insert(("rename_serialize".to_string(), Some(r.clone())));
         }
         for r in &self.renames_deserialize {
-            set.insert(format!("rename_deserialize = \"{r}\""));
+            set.insert(("rename_deserialize".to_string(), Some(r.clone())));
         }
         set
     }
@@ -247,15 +244,32 @@ impl SerdeFlags {
     /// identifier attrs, and unclassified keys) must fail the scan. Values
     /// of directional forms are parsed with syn nested metas — quoted
     /// commas inside a name are never split by string cutting.
-    pub(super) fn from_attrs(
+    fn from_attrs(
         attrs: &[syn::Attribute],
         pos: SerdePos,
         errs: &mut Vec<String>,
+        file: &Path,
+        shape: &str,
     ) -> SerdeFlags {
-        let mut flags = SerdeFlags {
-            cfg: cfg_gate(attrs, errs),
-            ..SerdeFlags::default()
-        };
+        // FAIL CLOSED on build-config-dependent wire shapes: ANY
+        // `#[cfg(...)]` / `#[cfg_attr(...)]` on a wire FIELD or VARIANT
+        // fails the scan (members of a wire type are always wire; there is
+        // no non-wire member). Item-level cfg handling is shared by
+        // `cfg_scan_check` in `collect_items` and is equally strict.
+        if matches!(pos, SerdePos::Field | SerdePos::Variant) {
+            for attr in attrs {
+                let p = attr.path();
+                if p.is_ident("cfg") || p.is_ident("cfg_attr") {
+                    errs.push(format!(
+                        "{}: cfg/cfg_attr attribute on {shape} — a member whose presence depends on \
+                         build config cannot be pinned by the dictionary",
+                        file.display()
+                    ));
+                }
+            }
+        }
+        let mut flags = SerdeFlags::default();
+        let mut helper_targets = Vec::new();
         for attr in attrs {
             if !attr.path().is_ident("serde") {
                 continue;
@@ -367,15 +381,21 @@ impl SerdeFlags {
                         Ok(())
                     }
                     "with" => {
-                        flags.with = Some(value_lit()?);
+                        let value = value_lit()?;
+                        helper_targets.push(value.clone());
+                        flags.with = Some(value);
                         Ok(())
                     }
                     "serialize_with" => {
-                        flags.serialize_with = Some(value_lit()?);
+                        let value = value_lit()?;
+                        helper_targets.push(value.clone());
+                        flags.serialize_with = Some(value);
                         Ok(())
                     }
                     "deserialize_with" => {
-                        flags.deserialize_with = Some(value_lit()?);
+                        let value = value_lit()?;
+                        helper_targets.push(value.clone());
+                        flags.deserialize_with = Some(value);
                         Ok(())
                     }
                     "skip" => {
@@ -423,17 +443,24 @@ impl SerdeFlags {
                         "`{k}` is a shape-changing serde attribute not supported by the \
                          dictionary model"
                     ))),
-                    // pinned, recorded (conversion targets / mirror path)
-                    "from" | "try_from" | "into" | "remote" => {
+                    // pinned, recorded (conversion targets)
+                    "from" | "try_from" | "into" => {
                         let v = value_lit()?;
                         match name.as_str() {
                             "from" => flags.from = Some(v),
                             "try_from" => flags.try_from = Some(v),
-                            "into" => flags.into = Some(v),
-                            _ => flags.remote = Some(v),
+                            _ => flags.into = Some(v),
                         }
                         Ok(())
                     }
+                    // FAIL CLOSED: `remote` mirrors a FOREIGN type into this
+                    // crate's wire surface; the scanner cannot see the other
+                    // crate's source, so the shape is unverifiable. Zero uses
+                    // today — any appearance fails the scan.
+                    "remote" => Err(meta.error(
+                        "serde `remote` is not modelable by the wire dictionary — the mirrored \
+                         type lives in another crate and cannot be scanned",
+                    )),
                     k if HARMLESS_SERDE_KEYS.contains(&k) => {
                         // pinned-irrelevant: consume an attached value, if any
                         if meta.input.peek(syn::Token![=]) {
@@ -454,69 +481,63 @@ impl SerdeFlags {
                 errs.push(e.to_string());
             }
         }
+        let helper_targets_base = errs.len();
+        // FAIL CLOSED on helper targets: every value of every `with` /
+        // `serialize_with` / `deserialize_with` occurrence must be registered.
+        // Preserve all occurrences so a repeated key cannot hide an earlier
+        // unregistered target behind the normalized last value.
+        for v in helper_targets {
+            if !REGISTERED_HELPER_TARGETS.contains(&v.as_str()) {
+                errs.push(format!(
+                    "unregistered serde helper target `{v}` — not on the classified helper \
+                     table; wire shape unverifiable"
+                ));
+            }
+        }
+        if errs.len() > helper_targets_base {
+            let added = errs.split_off(helper_targets_base);
+            for error in added {
+                errs.push(format!("{}: {shape}: {error}", file.display()));
+            }
+        }
         flags
     }
 }
 
-/// cfg / cfg_attr gating (ITEM 3): a member that is cfg-gated AND carries
-/// serde — or carries a cfg_attr expanding to a serde callee — must have
-/// its predicate PINNED by the snapshot (`cfg = "<predicate>"`); a gated
-/// member without that pin fails the comparison. cfg_attr with a non-serde
-/// callee and no serde attr on the member is harmless.
-pub(super) fn cfg_gate(attrs: &[syn::Attribute], errs: &mut Vec<String>) -> Option<String> {
-    let has_serde = attrs.iter().any(|a| a.path().is_ident("serde"));
-    let mut gated = None;
-    for attr in attrs {
-        let path = attr.path();
-        if path.is_ident("cfg") {
-            // `#[cfg(PRED)]` with a serde attr on the same member: the
-            // member's presence depends on build config, so the snapshot
-            // must pin the predicate text.
-            if has_serde {
-                gated = Some(
-                    attr.meta
-                        .require_list()
-                        .map(|l| l.tokens.to_string())
-                        .unwrap_or_else(|e| {
-                            errs.push(format!("malformed cfg attribute: {e}"));
-                            String::new()
-                        }),
-                );
-            }
-        } else if path.is_ident("cfg_attr") {
-            // `#[cfg_attr(PRED, serde(...))]`: gated if a callee is `serde`;
-            // non-serde callees are harmless. Predicate = tokens up to the
-            // first top-level comma (token-text matching only — cfg
-            // predicates are plain paths/feature names).
-            if let Ok(list) = attr.meta.require_list() {
-                let text = list.tokens.to_string();
-                let serde_callee = text
-                    .split_once(',')
-                    .map(|(_, rest)| {
-                        rest.split(',').any(|callee| {
-                            callee
-                                .trim()
-                                .trim_start_matches('(')
-                                .trim_end_matches(')')
-                                .split_whitespace()
-                                .next()
-                                .map(|p| {
-                                    p.rsplit("::").next().unwrap_or(p) == "serde"
-                                        && !p.contains('!')
-                                })
-                                .unwrap_or(false)
-                        })
-                    })
-                    .unwrap_or(false);
-                if serde_callee {
-                    let pred = text.split_once(',').map(|(p, _)| p.trim().to_string());
-                    gated = pred;
-                }
-            }
-        }
-    }
-    gated
-}
+/// REGISTERED serde helper targets, classified from a full grep of the
+/// crate (grep `with = |serialize_with = |deserialize_with = ` under src,
+/// excluding the wire tests). EVERY use of these three keys must name one
+/// of these values — anything else fails the scan. Default paths
+/// (`default = "..."`) are NOT with-targets and are intentionally absent.
+const REGISTERED_HELPER_TARGETS: &[&str] = &[
+    // --- external-crate adapters (serde_bytes) ---
+    "serde_bytes", // with: fixed/byte buffers (db_message.rs, change_password_secrets.rs, repl.rs)
+    "serde_bytes::serialize", // serialize_with: FilterValue::Binary Vec<u8>
+    // --- in-crate with-module helpers ---
+    "record_id_wire",                        // wire/db_message.rs module
+    "id_as_base58_string",                   // read/core/query_result.rs module
+    "opt_record_id_base58",                  // read/clause/limit.rs module
+    "bytes_as_bin",                          // admin/types/changes_since_response
+    "opt_bytes_as_bin",                      // admin/types/changes_since_response
+    "nonzero_u64_wire",                      // durability/durability_override.rs module
+    "crate::wire::record_id_string",         // wire module helper
+    "crate::wire::record_id_string::option", // Option<RecordId> variant
+    // --- in-crate deserialize_with function adapters ---
+    "super::u64_wire::deserialize", // admin/types/changes_since_response::u64_wire
+    "super::u64_wire::deserialize_option",
+    "de_field_path", // read/filter/filter_enum.rs (decode helper: StringOrSeq)
+    "deserialize_tx_isolation", // wire/db_message.rs
+    "deserialize_isolation", // ops/batch/req/batch_request.rs
+    "deserialize_durability", // ops/batch/req/batch_request.rs
+    "deserialize_index_visibility", // ops/batch/req/batch_request.rs
+    "capped_string_map", // ops/batch/req/options/decode_caps.rs
+    "capped_string_vec_opt", // ops/batch/req/options/decode_caps.rs
+    "deserialize_aggregate_input", // read/core/select.rs
+    "deserialize_double_option", // admin/types/db/buffer_config.rs
+    "deserialize_fts_tokenizer", // admin/types/ddl/index_ops.rs
+    "deserialize_vector_metric", // admin/types/ddl/index_ops.rs
+    "deserialize_vector_quantization", // admin/types/ddl/index_ops.rs
+];
 
 /// One struct field (or one unnamed field, name = its index as string).
 #[derive(Debug, Clone)]
@@ -555,24 +576,6 @@ pub(super) struct ScanEntry {
     pub(super) variants: Vec<VariantRec>,
 }
 
-impl ScanEntry {
-    /// Member type strings with a FIELD LABEL ("field name" or
-    /// "Variant::field"), used as the reachability-graph edges so a
-    /// malformed/unsupported type string can be reported naming the field.
-    pub(super) fn member_types(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for f in &self.fields {
-            out.push((format!("field {}", f.name), f.ty.clone()));
-        }
-        for v in &self.variants {
-            for f in &v.fields {
-                out.push((format!("variant {}::{}", v.name, f.name), f.ty.clone()));
-            }
-        }
-        out
-    }
-}
-
 /// serde's `RenameRule`, implemented EXACTLY as serde_derive-1.0.229
 /// `src/internals/case.rs:56-108` does it. FIELD and VARIANT application
 /// differ (fields keep `_` separators for Lower/Snake, variants split on
@@ -596,7 +599,7 @@ const RENAME_RULES: &[&str] = &[
 /// Validate a `rename_all` value against serde's exact rule table; an
 /// unknown value is a scan ERROR (serde_derive rejects it at compile time,
 /// so it can never legitimately reach the wire).
-pub(super) fn check_rename_rule(rule: Option<&str>, errs: &mut Vec<String>) {
+fn check_rename_rule(rule: Option<&str>, errs: &mut Vec<String>) {
     if let Some(r) = rule {
         if !RENAME_RULES.contains(&r) {
             errs.push(format!(
@@ -607,7 +610,7 @@ pub(super) fn check_rename_rule(rule: Option<&str>, errs: &mut Vec<String>) {
 }
 
 /// case.rs `RenameRule::apply_to_field`.
-pub(super) fn apply_to_field(field: &str, rule: &str) -> String {
+fn apply_to_field(field: &str, rule: &str) -> String {
     match rule {
         // None | LowerCase | SnakeCase → unchanged
         "lowercase" | "snake_case" => field.to_string(),
@@ -644,7 +647,7 @@ pub(super) fn apply_to_field(field: &str, rule: &str) -> String {
 }
 
 /// case.rs `RenameRule::apply_to_variant`.
-pub(super) fn apply_to_variant(variant: &str, rule: &str) -> String {
+fn apply_to_variant(variant: &str, rule: &str) -> String {
     match rule {
         // None | PascalCase → unchanged
         "PascalCase" => variant.to_string(),
@@ -678,7 +681,7 @@ pub(super) fn apply_to_variant(variant: &str, rule: &str) -> String {
 
 /// Wire name for a FIELD: `rename` (or the deserialize value of a
 /// directional rename) wins, else the FIELD rename rule.
-pub(super) fn field_wire(name: &str, rename: Option<&str>, rule: Option<&str>) -> String {
+fn field_wire(name: &str, rename: Option<&str>, rule: Option<&str>) -> String {
     match rename {
         Some(r) => r.to_string(),
         None => match rule {
@@ -689,7 +692,7 @@ pub(super) fn field_wire(name: &str, rename: Option<&str>, rule: Option<&str>) -
 }
 
 /// Wire name for a VARIANT: same precedence, VARIANT rename rule.
-pub(super) fn variant_wire(name: &str, rename: Option<&str>, rule: Option<&str>) -> String {
+fn variant_wire(name: &str, rename: Option<&str>, rule: Option<&str>) -> String {
     match rename {
         Some(r) => r.to_string(),
         None => match rule {
@@ -699,10 +702,13 @@ pub(super) fn variant_wire(name: &str, rename: Option<&str>, rule: Option<&str>)
     }
 }
 
-pub(super) fn fields_to_members(
+fn fields_to_members(
     fields: &syn::Fields,
     rename_all: Option<&str>,
     errs: &mut Vec<String>,
+    file: &Path,
+    owner: &str,
+    variant: Option<&str>,
 ) -> Vec<Member> {
     check_rename_rule(rename_all, errs);
     match fields {
@@ -712,7 +718,11 @@ pub(super) fn fields_to_members(
             .map(|f| {
                 // unraw: `r#where` / `r#type` travel as `where` / `type`
                 let name = f.ident.as_ref().unwrap().unraw().to_string();
-                let flags = SerdeFlags::from_attrs(&f.attrs, SerdePos::Field, errs);
+                let shape = match variant {
+                    Some(variant) => format!("wire field {owner}::{variant}.{name}"),
+                    None => format!("wire field {owner}.{name}"),
+                };
+                let flags = SerdeFlags::from_attrs(&f.attrs, SerdePos::Field, errs, file, &shape);
                 let wire = field_wire(&name, flags.rename(), rename_all);
                 Member {
                     name,
@@ -727,7 +737,11 @@ pub(super) fn fields_to_members(
             .iter()
             .enumerate()
             .map(|(i, f)| {
-                let flags = SerdeFlags::from_attrs(&f.attrs, SerdePos::Field, errs);
+                let shape = match variant {
+                    Some(variant) => format!("wire field {owner}::{variant}.#{i}"),
+                    None => format!("wire field {owner}.#{i}"),
+                };
+                let flags = SerdeFlags::from_attrs(&f.attrs, SerdePos::Field, errs, file, &shape);
                 Member {
                     name: i.to_string(),
                     wire: i.to_string(),
@@ -743,7 +757,7 @@ pub(super) fn fields_to_members(
 /// Structural kind, shared by structs and enum variants: named fields →
 /// "struct", exactly one unnamed field → "newtype", several unnamed →
 /// "tuple", unit → "unit".
-pub(super) fn shape_of_fields(fields: &syn::Fields) -> &'static str {
+fn shape_of_fields(fields: &syn::Fields) -> &'static str {
     match fields {
         syn::Fields::Unit => "unit",
         syn::Fields::Unnamed(u) if u.unnamed.len() == 1 => "newtype",
@@ -756,9 +770,10 @@ pub(super) fn collect_items(
     items: &[Item],
     out: &mut BTreeMap<String, ScanEntry>,
     aliases: &mut BTreeMap<String, String>,
-    // Defining file per type name, for ambiguity detection (the same base
-    // name defined by two different files/paths makes that name AMBIGUOUS).
-    defining: &mut BTreeMap<String, BTreeSet<PathBuf>>,
+    // Defining LOCATION per type name — one entry PER definition, so the
+    // same name defined twice (even twice in the SAME file) yields a list
+    // longer than one and is detected as AMBIGUOUS.
+    defining: &mut BTreeMap<String, Vec<PathBuf>>,
     file: &Path,
     errs: &mut Vec<String>,
 ) {
@@ -770,24 +785,59 @@ pub(super) fn collect_items(
             errs.push(format!("{}: {item}: {e}", file.display()));
         }
     }
+    /// FAIL CLOSED on cfg-gated ITEMS: any `#[cfg(...)]` / `#[cfg_attr(...)]`
+    /// on a scanned struct or enum fails the scan. Whether a type is serde-
+    /// free cannot prove it is unreachable from the wire graph.
+    fn cfg_scan_check(attrs: &[syn::Attribute], shape: &str, file: &Path, errs: &mut Vec<String>) {
+        for attr in attrs {
+            let path = attr.path();
+            if path.is_ident("cfg") || path.is_ident("cfg_attr") {
+                errs.push(format!(
+                    "{}: cfg/cfg_attr attribute on {shape} — a type whose presence depends \
+                     on build config cannot be pinned by the dictionary",
+                    file.display()
+                ));
+            }
+        }
+    }
     for item in items {
         match item {
             Item::Struct(s) => {
                 let name = s.ident.unraw().to_string();
+                cfg_scan_check(&s.attrs, &format!("wire struct {name}"), file, errs);
                 let base = errs.len();
-                let container = SerdeFlags::from_attrs(&s.attrs, SerdePos::Container, errs);
+                let container = SerdeFlags::from_attrs(
+                    &s.attrs,
+                    SerdePos::Container,
+                    errs,
+                    file,
+                    &format!("wire type {name}"),
+                );
+                if errs.len() > base {
+                    let raw: Vec<String> = errs.drain(base..).collect();
+                    for e in raw {
+                        errs.push(format!("{}: wire type {name}: {e}", file.display()));
+                    }
+                }
                 // serde_derive ast.rs:96-99 — struct fields take the
                 // container's rename_all rule (deserialize direction wins);
                 // rename_all_fields is enum-only in serde (REJECTED on
                 // structs).
                 check_rename_rule(container.rule_deserialize(), errs);
-                let members = fields_to_members(&s.fields, container.rule_deserialize(), errs);
+                let members = fields_to_members(
+                    &s.fields,
+                    container.rule_deserialize(),
+                    errs,
+                    file,
+                    &name,
+                    None,
+                );
                 contextualize(errs, base, file, &format!("struct {name}"));
                 let kind = shape_of_fields(&s.fields);
                 defining
                     .entry(name.clone())
                     .or_default()
-                    .insert(file.to_path_buf());
+                    .push(file.to_path_buf());
                 out.entry(name).or_insert(ScanEntry {
                     kind,
                     container,
@@ -797,8 +847,15 @@ pub(super) fn collect_items(
             }
             Item::Enum(e) => {
                 let name = e.ident.unraw().to_string();
+                cfg_scan_check(&e.attrs, &format!("wire enum {name}"), file, errs);
                 let base = errs.len();
-                let container = SerdeFlags::from_attrs(&e.attrs, SerdePos::Container, errs);
+                let container = SerdeFlags::from_attrs(
+                    &e.attrs,
+                    SerdePos::Container,
+                    errs,
+                    file,
+                    &format!("wire type {name}"),
+                );
                 check_rename_rule(container.rule_deserialize(), errs);
                 // VARIANT names use the container rename_all (deserialize
                 // direction wins)
@@ -807,7 +864,14 @@ pub(super) fn collect_items(
                     .variants
                     .iter()
                     .map(|v| {
-                        let flags = SerdeFlags::from_attrs(&v.attrs, SerdePos::Variant, errs);
+                        let vname = v.ident.unraw().to_string();
+                        let flags = SerdeFlags::from_attrs(
+                            &v.attrs,
+                            SerdePos::Variant,
+                            errs,
+                            file,
+                            &format!("wire variant {name}::{vname}"),
+                        );
                         check_rename_rule(flags.rule_deserialize(), errs);
                         // serde_derive ast.rs:92-96 — a variant's FIELD
                         // names use the VARIANT-level rename_all (deserialize
@@ -824,7 +888,14 @@ pub(super) fn collect_items(
                             name: vname.clone(),
                             wire: variant_wire(&vname, flags.rename(), rule),
                             shape: shape_of_fields(&v.fields),
-                            fields: fields_to_members(&v.fields, field_rule, errs),
+                            fields: fields_to_members(
+                                &v.fields,
+                                field_rule,
+                                errs,
+                                file,
+                                &name,
+                                Some(&vname),
+                            ),
                             flags,
                         }
                     })
@@ -833,7 +904,7 @@ pub(super) fn collect_items(
                 defining
                     .entry(name.clone())
                     .or_default()
-                    .insert(file.to_path_buf());
+                    .push(file.to_path_buf());
                 out.entry(name).or_insert(ScanEntry {
                     kind: "enum",
                     container,
@@ -844,9 +915,15 @@ pub(super) fn collect_items(
             // Crate type aliases: recorded so the completeness closure can
             // expand them (e.g. `pub type FieldPath = Vec<String>`).
             Item::Type(t) => {
-                aliases
-                    .entry(t.ident.unraw().to_string())
-                    .or_insert_with(|| ty_to_string(&t.ty));
+                let name = t.ident.unraw().to_string();
+                let target = ty_to_string(&t.ty);
+                let target = if t.generics.params.is_empty() {
+                    target
+                } else {
+                    format!("#generic-alias#:{target}")
+                };
+                aliases.entry(name.clone()).or_insert(target);
+                defining.entry(name).or_default().push(file.to_path_buf());
             }
             // Inline modules: recurse so no type definition is missed.
             Item::Mod(m) => {
@@ -856,113 +933,6 @@ pub(super) fn collect_items(
             }
             _ => {}
         }
-    }
-}
-
-/// Manual `syn::Type` formatter (syn types do not implement Display and
-/// `quote` is not a dev-dependency). Paths are kept as written; only
-/// insignificant whitespace is normalized. Unknown variants yield a marker
-/// string — never a panic.
-pub(super) fn ty_to_string(ty: &syn::Type) -> String {
-    match ty {
-        syn::Type::Array(a) => format!("[{}; {}]", ty_to_string(&a.elem), expr_to_string(&a.len)),
-        syn::Type::Slice(s) => format!("[{}]", ty_to_string(&s.elem)),
-        syn::Type::Reference(r) => {
-            let lifetime = r
-                .lifetime
-                .as_ref()
-                .map(|l| l.ident.to_string() + " ")
-                .unwrap_or_default();
-            let mutable = if r.mutability.is_some() { "mut " } else { "" };
-            format!("&{lifetime}{mutable}{}", ty_to_string(&r.elem))
-        }
-        syn::Type::Ptr(p) => {
-            let kind = if p.const_token.is_some() {
-                "const "
-            } else {
-                "mut "
-            };
-            format!("*{kind}{}", ty_to_string(&p.elem))
-        }
-        syn::Type::Never(_) => "!".to_string(),
-        syn::Type::Tuple(t) => {
-            let elems: Vec<String> = t.elems.iter().map(ty_to_string).collect();
-            if elems.len() == 1 {
-                format!("({},)", elems[0])
-            } else {
-                format!("({})", elems.join(", "))
-            }
-        }
-        syn::Type::Paren(p) => format!("({})", ty_to_string(&p.elem)),
-        syn::Type::Group(g) => ty_to_string(&g.elem),
-        syn::Type::Path(p) => path_to_string(&p.qself, &p.path),
-        syn::Type::TraitObject(t) => {
-            let bounds: Vec<String> = t.bounds.iter().map(bound_to_string).collect();
-            bounds.join(" + ")
-        }
-        syn::Type::BareFn(_)
-        | syn::Type::ImplTrait(_)
-        | syn::Type::Macro(_)
-        | syn::Type::Infer(_) => "#unsupported-type#".to_string(),
-        _ => "#unsupported-type#".to_string(),
-    }
-}
-
-pub(super) fn bound_to_string(b: &syn::TypeParamBound) -> String {
-    match b {
-        syn::TypeParamBound::Trait(t) => path_to_string(&None, &t.path),
-        syn::TypeParamBound::Lifetime(l) => l.to_string(),
-        _ => "#unsupported-bound#".to_string(),
-    }
-}
-
-pub(super) fn path_to_string(qself: &Option<syn::QSelf>, path: &syn::Path) -> String {
-    if qself.is_some() {
-        return "#unsupported-qself#".to_string();
-    }
-    let mut out = if path.leading_colon.is_some() {
-        "::".to_string()
-    } else {
-        String::new()
-    };
-    for (i, seg) in path.segments.iter().enumerate() {
-        if i > 0 {
-            out.push_str("::");
-        }
-        out.push_str(&seg.ident.to_string());
-        match &seg.arguments {
-            syn::PathArguments::None => {}
-            syn::PathArguments::AngleBracketed(a) => {
-                let args: Vec<String> = a
-                    .args
-                    .iter()
-                    .map(|arg| match arg {
-                        syn::GenericArgument::Type(t) => ty_to_string(t),
-                        syn::GenericArgument::Lifetime(l) => l.to_string(),
-                        syn::GenericArgument::Const(c) => expr_to_string(c),
-                        _ => "#unsupported-generic-arg#".to_string(),
-                    })
-                    .collect();
-                out.push_str(&format!("<{}>", args.join(", ")));
-            }
-            syn::PathArguments::Parenthesized(_) => {
-                out.push_str("#unsupported-parenthesized-args#");
-            }
-        }
-    }
-    out
-}
-
-pub(super) fn expr_to_string(expr: &syn::Expr) -> String {
-    match expr {
-        syn::Expr::Lit(l) => match &l.lit {
-            syn::Lit::Int(i) => i.to_string(),
-            syn::Lit::Str(s) => s.value(),
-            syn::Lit::Bool(b) => b.value.to_string(),
-            _ => "#unsupported-lit#".to_string(),
-        },
-        syn::Expr::Path(p) => path_to_string(&p.qself, &p.path),
-        _ => "#unsupported-expr#".to_string(),
     }
 }
 

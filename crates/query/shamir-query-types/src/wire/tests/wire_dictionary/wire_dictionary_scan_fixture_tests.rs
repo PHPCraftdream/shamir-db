@@ -4,55 +4,109 @@
 //! truncation/append rule (CHECK 1) and the completeness machinery (CHECK
 //! 2) non-vacuous against an ACTUAL scan of a minimal source fixture
 //! through the REAL `collect_items` + REAL checks, plus unit tests for
-//! `type_graph_edges` and the hand-built-graph traversal tests.
+//! `type_graph_edges` and the hand-built-graph traversal.
+//!
+//! TRUNCATION SEMANTICS (design, pinned here): a source SHORTER than the
+//! snapshot is a REMOVAL and fails ("protocol version change required");
+//! the ONLY tolerated length difference is a source with MORE trailing
+//! members (pure APPEND, asserted to PASS); a member missing from the
+//! MIDDLE fails; a REORDER fails.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::wire_dictionary_scan_source::{collect_items, ScanEntry};
+use super::wire_dictionary_scan_tests::verify_decode_helpers;
 use super::wire_dictionary_scan_tests::{
-    check_completeness, check_one_type, check_snapshot_sanity, reachable, Corpus, SnapField,
-    Snapshot, SnapshotType, FIXED_ROOTS, PRIMITIVES,
+    check_all_types, check_completeness, check_one_type, check_snapshot_sanity, reachable,
+    reachable_syn, Corpus, SnapField, SnapHelper, Snapshot, SnapshotType, FIXED_ROOTS, PRIMITIVES,
 };
 
+#[test]
+fn fixture_missing_decode_helper_name_fails_real_verifier() {
+    let mut owner = fixture_snap_type("struct", vec![]);
+    owner.decode_helpers.push(SnapHelper {
+        name: "MissingFixtureHelper".to_string(),
+        file: "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/wire_dictionary_scan_fixture_tests.rs".to_string(),
+    });
+    let snapshot = Snapshot {
+        schema_version: 1,
+        roots: fixture_roots(),
+        types: BTreeMap::from([("FixtureOwner".to_string(), owner)]),
+    };
+    let err = verify_decode_helpers(&snapshot)
+        .expect_err("a decode helper missing from its named file must fail verification");
+    assert!(
+        err.contains("FixtureOwner")
+            && err.contains("MissingFixtureHelper")
+            && err.contains("wire_dictionary_scan_fixture_tests.rs"),
+        "failure must name owner, helper, and fixture path, got: {err}"
+    );
+}
 type FixtureScan = (
     BTreeMap<String, ScanEntry>,
     BTreeMap<String, String>,
-    BTreeMap<String, BTreeSet<std::path::PathBuf>>,
+    BTreeMap<String, Vec<std::path::PathBuf>>,
 );
 
+/// Two INDEPENDENT leaf edges: DbRequest → A → B (via `Vec<B>` generic AND
+/// `(B, u32)` tuple) and DbResponse → C. Each leaf is reachable ONLY
+/// through its own edge, so the fail cases below isolate exactly one edge.
 const FIXTURE_SRC: &str = "mod m { \
     pub struct DbRequest { a: A } \
-    pub struct DbResponse { } \
+    pub struct DbResponse { c: C } \
     pub struct A { b: Vec<B>, pair: (B, u32) } \
     pub struct B { x: u32 } \
+    pub struct C { y: u32 } \
 }";
 
-/// The SAME graph with the MIDDLE field `b` removed from A (source shortened
+/// The SAME graph with the MIDDLE field `b` removed from A (source shorter
 /// by one member at position 0, `pair` shifted to #0).
 const FIXTURE_SRC_MIDDLE_REMOVED: &str = "mod m { \
     pub struct DbRequest { a: A } \
-    pub struct DbResponse { } \
+    pub struct DbResponse { c: C } \
     pub struct A { pair: (B, u32) } \
     pub struct B { x: u32 } \
+    pub struct C { y: u32 } \
 }";
 
-fn fixture_scan() -> FixtureScan {
-    let file = syn::parse_file(FIXTURE_SRC).expect("fixture parses");
+/// The fixture graph WITHOUT DbRequest — used to prove the root-definition
+/// sanity rule (a seeded root name with no scanned definition fails).
+const FIXTURE_SRC_NO_ROOT: &str = "mod m { \
+    pub struct DbResponse { c: C } \
+    pub struct A { b: B } \
+    pub struct B { x: u32 } \
+    pub struct C { y: u32 } \
+}";
+
+fn scan_of(src: &str) -> FixtureScan {
+    scan_sources(&[(PathBuf::from("fixture.rs"), src)])
+}
+
+fn scan_sources(sources: &[(PathBuf, &str)]) -> FixtureScan {
     let mut scan = BTreeMap::new();
     let mut aliases = BTreeMap::new();
-    let mut defining: BTreeMap<String, BTreeSet<std::path::PathBuf>> = BTreeMap::new();
+    let mut defining: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     let mut errs = Vec::new();
-    collect_items(
-        &file.items,
-        &mut scan,
-        &mut aliases,
-        &mut defining,
-        Path::new("fixture.rs"),
-        &mut errs,
-    );
+    for (path, src) in sources {
+        let file = syn::parse_file(src).expect("fixture parses");
+        collect_items(
+            &file.items,
+            &mut scan,
+            &mut aliases,
+            &mut defining,
+            path,
+            &mut errs,
+        );
+    }
     assert!(errs.is_empty(), "fixture scan errors: {errs:?}");
     (scan, aliases, defining)
+}
+
+fn fixture_scan() -> FixtureScan {
+    scan_of(FIXTURE_SRC)
 }
 
 fn fixture_snap_type(kind: &str, fields: Vec<SnapField>) -> SnapshotType {
@@ -64,6 +118,8 @@ fn fixture_snap_type(kind: &str, fields: Vec<SnapField>) -> SnapshotType {
         verdict: "named".to_string(),
         reason: String::new(),
         unreachable_reason: String::new(),
+        decode_helpers: Vec::new(),
+        requires: Vec::new(),
         serde: Vec::new(),
         fields,
         variants: Vec::new(),
@@ -87,20 +143,7 @@ fn fixture_roots() -> Vec<String> {
 /// that pins the given field list, then the REAL `check_one_type`
 /// collector. Returns all collected mismatch strings (empty = passes).
 fn check_fixture_a_src(src: &str, snap_fields: Vec<SnapField>) -> Vec<String> {
-    let file = syn::parse_file(src).expect("fixture parses");
-    let mut scan = BTreeMap::new();
-    let mut aliases = BTreeMap::new();
-    let mut defining = BTreeMap::new();
-    let mut errs = Vec::new();
-    collect_items(
-        &file.items,
-        &mut scan,
-        &mut aliases,
-        &mut defining,
-        Path::new("fixture.rs"),
-        &mut errs,
-    );
-    assert!(errs.is_empty(), "fixture scan errors: {errs:?}");
+    let (scan, _aliases, _defining) = scan_of(src);
     let rec = scan.get("A").expect("fixture defines A");
     let snap = fixture_snap_type("struct", snap_fields);
     let mut mism = Vec::new();
@@ -112,30 +155,18 @@ fn check_fixture_a(snap_fields: Vec<SnapField>) -> Vec<String> {
     check_fixture_a_src(FIXTURE_SRC, snap_fields)
 }
 
-/// (i) B missing from the snapshot types while still reachable — via the
-/// `Vec<B>` field AND the `(B, u32)` tuple field — must FAIL completeness.
-#[test]
-fn fixture_missing_reachable_type_fails_completeness() {
+/// A fixture Corpus with the given leaf REMOVED from the snapshot (all
+/// other fixture types present) — the input for the per-edge fail cases.
+fn fixture_corpus_without_leaf(leaf: &str) -> Corpus {
     let (scan, aliases, defining) = fixture_scan();
     let mut types = BTreeMap::new();
-    types.insert("DbRequest".to_string(), fixture_snap_type("struct", vec![]));
-    types.insert(
-        "DbResponse".to_string(),
-        fixture_snap_type("struct", vec![]),
-    );
-    // A is present but B is NOT — B is still reachable through Vec<B> and
-    // (B, u32), so the check must fail naming B.
-    types.insert(
-        "A".to_string(),
-        fixture_snap_type(
-            "struct",
-            vec![
-                fixture_snap_field("b", "Vec<B>"),
-                fixture_snap_field("pair", "(B, u32)"),
-            ],
-        ),
-    );
-    let c = Corpus {
+    for name in ["DbRequest", "DbResponse", "A", "B", "C"] {
+        if name == leaf {
+            continue;
+        }
+        types.insert(name.to_string(), fixture_snap_type("struct", vec![]));
+    }
+    Corpus {
         scan,
         aliases,
         defining,
@@ -144,36 +175,55 @@ fn fixture_missing_reachable_type_fails_completeness() {
             roots: fixture_roots(),
             types,
         },
-    };
+    }
+}
+
+/// EDGE ISOLATION (i): the B leaf removed from the snapshot while still
+/// reachable through A's `Vec<B>` + `(B, u32)` edges must FAIL completeness
+/// naming B — and ONLY B: C's own edge is intact, so C stays
+/// reachable-and-passing (the failure names no C entry).
+#[test]
+fn fixture_missing_leaf_b_fails_completeness_isolated() {
+    let c = fixture_corpus_without_leaf("B");
     check_snapshot_sanity(&c).unwrap_or_else(|e| panic!("sanity should pass: {e}"));
     let err = check_completeness(&c).expect_err("missing reachable B must fail completeness");
     assert!(
         err.contains("B") && err.contains("missing"),
         "failure must name the missing type B, got: {err}"
     );
+    assert!(
+        !err.contains("wire type C"),
+        "C's edge is intact — the failure must not implicate C, got: {err}"
+    );
 }
 
-/// (ii) with B present, the same REAL checks PASS.
+/// EDGE ISOLATION (ii): the C leaf removed (reachable ONLY through
+/// DbResponse's `c: C` edge) must FAIL completeness naming C and ONLY C —
+/// B's edge is untouched.
 #[test]
-fn fixture_complete_graph_passes_real_checks() {
+fn fixture_missing_leaf_c_fails_completeness_isolated() {
+    let c = fixture_corpus_without_leaf("C");
+    check_snapshot_sanity(&c).unwrap_or_else(|e| panic!("sanity should pass: {e}"));
+    let err = check_completeness(&c).expect_err("missing reachable C must fail completeness");
+    assert!(
+        err.contains("wire type C"),
+        "failure must name the missing type C, got: {err}"
+    );
+    assert!(
+        !err.contains("wire type B"),
+        "B's edge is intact — the failure must not implicate B, got: {err}"
+    );
+}
+
+/// EDGE ISOLATION (pass case): with BOTH leaves present the REAL checks
+/// pass — each fail case above is the same corpus minus exactly one leaf.
+#[test]
+fn fixture_complete_graph_with_both_leaves_passes_real_checks() {
     let (scan, aliases, defining) = fixture_scan();
     let mut types = BTreeMap::new();
-    types.insert("DbRequest".to_string(), fixture_snap_type("struct", vec![]));
-    types.insert(
-        "DbResponse".to_string(),
-        fixture_snap_type("struct", vec![]),
-    );
-    types.insert(
-        "A".to_string(),
-        fixture_snap_type(
-            "struct",
-            vec![
-                fixture_snap_field("b", "Vec<B>"),
-                fixture_snap_field("pair", "(B, u32)"),
-            ],
-        ),
-    );
-    types.insert("B".to_string(), fixture_snap_type("struct", vec![]));
+    for name in ["DbRequest", "DbResponse", "A", "B", "C"] {
+        types.insert(name.to_string(), fixture_snap_type("struct", vec![]));
+    }
     let c = Corpus {
         scan,
         aliases,
@@ -188,8 +238,9 @@ fn fixture_complete_graph_passes_real_checks() {
     check_completeness(&c).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// (iv) an empty-roots snapshot must FAIL sanity (completeness would still
-/// run from the FIXED roots — it is never driven by the snapshot's list).
+/// ROOT SANITY (i): an empty-roots snapshot must FAIL sanity (completeness
+/// would still run from the FIXED roots — it is never driven by the
+/// snapshot's list).
 #[test]
 fn fixture_empty_roots_fail_sanity() {
     let (scan, aliases, defining) = fixture_scan();
@@ -208,6 +259,35 @@ fn fixture_empty_roots_fail_sanity() {
     assert!(err.contains("roots"), "failure must name roots, got: {err}");
 }
 
+/// ROOT SANITY (ii): a seeded root name WITHOUT a scanned definition fails
+/// sanity — a root the traversal cannot start from.
+#[test]
+fn fixture_root_without_definition_fails_sanity() {
+    // The scan defines DbResponse but NOT DbRequest; roots must still be
+    // exactly the fixed set to reach this rule, so the set passes and the
+    // missing definition is what fires.
+    let (scan, aliases, defining) = scan_of(FIXTURE_SRC_NO_ROOT);
+    let mut types = BTreeMap::new();
+    for name in ["DbResponse", "A", "B", "C"] {
+        types.insert(name.to_string(), fixture_snap_type("struct", vec![]));
+    }
+    let c = Corpus {
+        scan,
+        aliases,
+        defining,
+        snapshot: Snapshot {
+            schema_version: 1,
+            roots: fixture_roots(),
+            types,
+        },
+    };
+    let err = check_snapshot_sanity(&c).expect_err("undefined root must fail sanity");
+    assert!(
+        err.contains("DbRequest") && err.contains("no definition"),
+        "failure must name the undefined root, got: {err}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // CHECK 1 length-rule fixtures: pure APPEND tolerated; removal / truncation
 // / reorder all fail. All through the REAL `collect_items` scan + REAL
@@ -215,11 +295,11 @@ fn fixture_empty_roots_fail_sanity() {
 // ---------------------------------------------------------------------------
 
 /// APPEND: the source (b, pair) may carry MORE trailing members than the
-/// snapshot pins — the only tolerated length difference.
+/// snapshot pins — the ONLY tolerated length difference, BY DESIGN.
 #[test]
 fn fixture_appended_trailing_field_passes() {
     // Snapshot pins only the first source field; `pair` is a trailing
-    // source APPEND.
+    // source APPEND (a snapshot shorter than the source at the TAIL).
     let mism = check_fixture_a(vec![fixture_snap_field("b", "Vec<B>")]);
     assert!(
         mism.is_empty(),
@@ -227,23 +307,25 @@ fn fixture_appended_trailing_field_passes() {
     );
 }
 
-/// REMOVAL: the snapshot expects a member the source no longer declares —
-/// a source SHORTER than the snapshot must fail with the removal message
-/// ("protocol version change required"), never be tolerated at the tail.
+/// REMOVAL: the source is SHORTER than the snapshot — the snapshot expects
+/// a member the source no longer declares at that position. That is a
+/// REMOVAL and must fail ("protocol version change required"); a snapshot
+/// shorter than the source at the tail is the APPEND case above and is
+/// tolerated BY DESIGN.
 #[test]
 fn fixture_source_shortened_fails() {
-    // Snapshot expects (b, pair); the source has both — instead SHORTEN the
-    // snapshot side of the comparison by pinning a third field the source
-    // does not have, i.e. the snapshot is longer than the source list.
-    let mut fields = vec![
+    // Snapshot pins (b, pair, extra): longer than the source's (b, pair) —
+    // i.e. the source is shorter than the snapshot by one member, which is
+    // a removal, never a tolerated tail difference.
+    let fields = vec![
         fixture_snap_field("b", "Vec<B>"),
         fixture_snap_field("pair", "(B, u32)"),
+        fixture_snap_field("extra", "u64"), // source has no #2
     ];
-    fields.push(fixture_snap_field("extra", "u64")); // source has no #2
     let mism = check_fixture_a(fields);
     assert!(
         !mism.is_empty(),
-        "a snapshot longer than the source (removal) must fail"
+        "a source shorter than the snapshot (removal) must fail"
     );
     assert!(
         mism.iter()
@@ -295,6 +377,78 @@ fn fixture_reorder_fails() {
     assert!(
         mism.iter().any(|m| m.contains("field #0")) && mism.iter().any(|m| m.contains("field #1")),
         "reorder failure must name BOTH swapped positions, got: {mism:?}"
+    );
+}
+
+/// Scan fixture source through the real collector and return every error.
+fn fixture_scan_errors(src: &str) -> Vec<String> {
+    let file = syn::parse_file(src).expect("fixture parses");
+    let mut scan = BTreeMap::new();
+    let mut aliases = BTreeMap::new();
+    let mut defining = BTreeMap::new();
+    let mut errs = Vec::new();
+    collect_items(
+        &file.items,
+        &mut scan,
+        &mut aliases,
+        &mut defining,
+        Path::new("fixture.rs"),
+        &mut errs,
+    );
+    errs
+}
+
+/// FAIL CLOSED (cfg(test)): a serde-free struct is not known to be
+/// unreachable from the wire graph, so item-level cfg(test) must fail too.
+#[test]
+fn fixture_cfg_test_on_struct_fails_scan() {
+    let errs = fixture_scan_errors("mod m { #[cfg(test)] pub struct DbRequest { a: u32 } }");
+    assert!(
+        errs.iter().any(|e| {
+            e.contains("fixture.rs") && e.contains("cfg") && e.contains("struct DbRequest")
+        }),
+        "failure must name the source path and struct shape, got: {errs:?}"
+    );
+}
+
+/// FAIL CLOSED (cfg): cfg and cfg_attr on fields must both be reported by
+/// the real collector with their source path and field shape.
+#[test]
+fn fixture_cfg_and_cfg_attr_on_fields_fail_scan() {
+    for (attr, cfg_kind) in [
+        ("#[cfg(test)]", "cfg"),
+        ("#[cfg_attr(test, serde(default))]", "cfg_attr"),
+    ] {
+        let src = format!("mod m {{ pub struct DbRequest {{ {attr} a: u32 }} }}");
+        let errs = fixture_scan_errors(&src);
+        assert!(
+            errs.iter().any(|e| {
+                e.contains("fixture.rs") && e.contains(cfg_kind) && e.contains("DbRequest.a")
+            }),
+            "failure must name source path and field shape for {attr}, got: {errs:?}"
+        );
+    }
+}
+
+/// FAIL CLOSED (cfg): a wire type gated by a non-`cfg(test)` predicate
+/// fails the REAL scan (`collect_items`), with the file and the shape in
+/// the error.
+#[test]
+fn fixture_cfg_gated_wire_type_fails_scan() {
+    let src = "mod m { \
+        #[cfg(feature = \"magic\")] \
+        pub struct DbRequest { a: u32 } \
+    }";
+    let errs = fixture_scan_errors(src);
+    assert!(
+        !errs.is_empty(),
+        "a cfg-gated wire type must fail the scan, got errors {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("cfg")
+            && e.contains("fixture.rs")
+            && e.contains("struct DbRequest")),
+        "failure must name the file and cfg shape, got: {errs:?}"
     );
 }
 
@@ -374,24 +528,145 @@ fn completeness_traversal_on_a_fully_covered_graph_yields_only_defined_names() {
     );
 }
 
-/// The reachable name set from the fixture scan must contain B through BOTH
-/// edge kinds (generic + tuple) — guards the fixture against silently
-/// losing an edge kind.
+/// Exact qualified-path disambiguation fixture. Two source files under a
+/// temporary crate `src` directory deliberately share `Target`; the snapshot
+/// pins `alpha.fixture`, but `beta.fixture` is scanned first. The reachable
+/// field names the alpha module explicitly, exposing traversal of the wrong
+/// first scan entry.
 #[test]
-fn fixture_reachability_covers_both_edge_kinds() {
-    let (scan, aliases, _defining) = fixture_scan();
-    let mut defs: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    for (name, entry) in &scan {
-        defs.insert(name.clone(), entry.member_types());
+fn fixture_qualified_ambiguous_path_selects_exact_pinned_definition() {
+    struct FixtureDir(PathBuf);
+    impl Drop for FixtureDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
-    for (alias, target) in &aliases {
-        defs.insert(alias.clone(), vec![("alias".to_string(), target.clone())]);
+
+    let crate_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
+    let dir_name = format!(
+        "wire_dictionary_fixture_{}_{}",
+        std::process::id(),
+        NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
+    );
+    let fixture_dir = crate_src.join(&dir_name);
+    fs::create_dir(&fixture_dir).expect("create temporary fixture source directory");
+    let _cleanup = FixtureDir(fixture_dir.clone());
+
+    let root_src = format!(
+        "pub struct DbRequest {{ target: crate::{dir_name}::alpha::Target }} pub struct DbResponse {{}}"
+    );
+    let alpha_src = "pub struct Target { selected: PinnedChild } pub struct PinnedChild {}";
+    let beta_src = "pub struct Target { unselected: WrongChild } pub struct WrongChild {}";
+    let root_path = fixture_dir.join("root.fixture");
+    let alpha_path = fixture_dir.join("alpha.fixture");
+    let beta_path = fixture_dir.join("beta.fixture");
+    fs::write(&root_path, &root_src).expect("write root fixture source");
+    fs::write(&alpha_path, alpha_src).expect("write alpha fixture source");
+    fs::write(&beta_path, beta_src).expect("write beta fixture source");
+
+    let sources = [
+        (beta_path, beta_src),
+        (alpha_path, alpha_src),
+        (root_path, root_src.as_str()),
+    ];
+    let (scan, aliases, defining) = scan_sources(&sources);
+    assert_eq!(defining["Target"].len(), 2);
+
+    let make_corpus = |pin: &str| {
+        let mut types = BTreeMap::new();
+        for name in [
+            "DbRequest",
+            "DbResponse",
+            "Target",
+            "PinnedChild",
+            "WrongChild",
+        ] {
+            let mut snap = fixture_snap_type("struct", vec![]);
+            if name == "Target" {
+                snap.path = Some(pin.to_string());
+            }
+            types.insert(name.to_string(), snap);
+        }
+        Corpus {
+            scan: scan.clone(),
+            aliases: aliases.clone(),
+            defining: defining.clone(),
+            snapshot: Snapshot {
+                schema_version: 1,
+                roots: fixture_roots(),
+                types,
+            },
+        }
+    };
+
+    let path_prefix = format!("src/{dir_name}/");
+    let pinned = make_corpus(&format!("{path_prefix}alpha.fixture"));
+    let reached = reachable_syn(&pinned, &["DbRequest", "DbResponse"])
+        .expect("the exact qualified path and matching snapshot pin must resolve");
+    assert!(
+        reached.contains("PinnedChild"),
+        "pinned definition was not traversed: {reached:?}"
+    );
+    assert!(
+        !reached.contains("WrongChild"),
+        "unselected definition was traversed: {reached:?}"
+    );
+
+    let wrong_pin = make_corpus(&format!("{path_prefix}beta.fixture"));
+    let err = reachable_syn(&wrong_pin, &["DbRequest", "DbResponse"])
+        .expect_err("a qualified path resolving elsewhere than the pin must fail");
+    assert!(
+        err.contains(&format!("crate::{dir_name}::alpha::Target")) && err.contains("beta.fixture"),
+        "wrong-pin error must name path and selected candidate: {err}"
+    );
+
+    let no_pin = make_corpus(&format!("{path_prefix}elsewhere.fixture"));
+    let err = reachable_syn(&no_pin, &["DbRequest", "DbResponse"])
+        .expect_err("an ambiguous qualified path without an exact pin must fail");
+    assert!(
+        err.contains(&format!("crate::{dir_name}::alpha::Target"))
+            && err.contains("alpha.fixture")
+            && err.contains("beta.fixture"),
+        "no-pin error must name path and candidates: {err}"
+    );
+}
+
+/// FINAL fixture test — the REAL checker, not a hand-built graph: the full
+/// fixture snapshot pins A's member types (`Vec<B>` generic AND `(B, u32)`
+/// tuple, plus `c: C` on DbResponse) and passes `check_completeness`,
+/// proving both edge kinds resolve through the production traversal.
+#[test]
+fn fixture_real_checker_covers_generic_and_tuple_edges() {
+    let (scan, aliases, defining) = fixture_scan();
+    let mut types = BTreeMap::new();
+    for name in ["DbRequest", "DbResponse", "A", "B", "C"] {
+        types.insert(name.to_string(), fixture_snap_type("struct", vec![]));
     }
-    let reached = reachable(FIXED_ROOTS, &defs).expect("no malformed fixture types");
-    for expected in ["DbRequest", "DbResponse", "A", "B", "u32"] {
-        assert!(
-            reached.contains(expected),
-            "fixture reachability must cover `{expected}`, got {reached:?}"
-        );
-    }
+    types.insert(
+        "A".to_string(),
+        fixture_snap_type(
+            "struct",
+            vec![
+                fixture_snap_field("b", "Vec<B>"),
+                fixture_snap_field("pair", "(B, u32)"),
+            ],
+        ),
+    );
+    types.insert(
+        "DbResponse".to_string(),
+        fixture_snap_type("struct", vec![fixture_snap_field("c", "C")]),
+    );
+    let c = Corpus {
+        scan,
+        aliases,
+        defining,
+        snapshot: Snapshot {
+            schema_version: 1,
+            roots: fixture_roots(),
+            types,
+        },
+    };
+    check_snapshot_sanity(&c).unwrap_or_else(|e| panic!("{e}"));
+    check_completeness(&c).unwrap_or_else(|e| panic!("{e}"));
 }

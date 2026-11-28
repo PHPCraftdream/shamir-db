@@ -13,8 +13,14 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"op\")",
    "serde": [
-    "tag = \"op\"",
-    "rename_all = \"snake_case\""
+    {
+     "name": "tag",
+     "value": "op"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -34,7 +40,10 @@
        "wire": "query_version",
        "type": "u32",
        "serde": [
-        "default = \"default_query_version\""
+        {
+         "name": "default",
+         "value": "default_query_version"
+        }
        ]
       },
       {
@@ -74,7 +83,10 @@
        "wire": "query_version",
        "type": "u32",
        "serde": [
-        "default = \"default_query_version\""
+        {
+         "name": "default",
+         "value": "default_query_version"
+        }
        ]
       },
       {
@@ -114,7 +126,9 @@
        "wire": "roles",
        "type": "Vec<String>",
        "serde": [
-        "default"
+        {
+         "name": "default"
+        }
        ]
       },
       {
@@ -136,7 +150,10 @@
        "wire": "query_version",
        "type": "u32",
        "serde": [
-        "default = \"default_query_version\""
+        {
+         "name": "default",
+         "value": "default_query_version"
+        }
        ]
       },
       {
@@ -156,9 +173,17 @@
        "wire": "isolation",
        "type": "Option<IsolationLevel>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\"",
-        "deserialize_with = \"deserialize_tx_isolation\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        },
+        {
+         "name": "deserialize_with",
+         "value": "deserialize_tx_isolation"
+        }
        ]
       }
      ]
@@ -174,7 +199,10 @@
        "wire": "query_version",
        "type": "u32",
        "serde": [
-        "default = \"default_query_version\""
+        {
+         "name": "default",
+         "value": "default_query_version"
+        }
        ]
       },
       {
@@ -208,7 +236,10 @@
        "wire": "query_version",
        "type": "u32",
        "serde": [
-        "default = \"default_query_version\""
+        {
+         "name": "default",
+         "value": "default_query_version"
+        }
        ]
       },
       {
@@ -216,8 +247,13 @@
        "wire": "visibility_wait",
        "type": "Option<VisibilityWait>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -279,7 +315,10 @@
        "wire": "client_nonce_cp",
        "type": "Vec<u8>",
        "serde": [
-        "with = \"serde_bytes\""
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
        ]
       }
      ]
@@ -367,7 +406,9 @@
        "wire": "ttl_secs",
        "type": "Option<u64>",
        "serde": [
-        "default"
+        {
+         "name": "default"
+        }
        ]
       },
       {
@@ -473,7 +514,10 @@
        "wire": "query_version",
        "type": "u32",
        "serde": [
-        "default = \"default_query_version\""
+        {
+         "name": "default",
+         "value": "default_query_version"
+        }
        ]
       },
       {
@@ -513,7 +557,9 @@
        "wire": "page_size",
        "type": "Option<u32>",
        "serde": [
-        "default"
+        {
+         "name": "default"
+        }
        ]
       }
      ]
@@ -599,13 +645,19 @@
        "wire": "key",
        "type": "RecordId",
        "serde": [
-        "with = \"record_id_wire\""
+        {
+         "name": "with",
+         "value": "record_id_wire"
+        }
        ]
       }
      ]
     }
    ],
-   "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)"
+   "note": "round-2 audit: unit-variant enum VALUES reached through a buffered context (flatten/internally-tagged payloads) stay string-named - serde's ContentDeserializer::deserialize_enum accepts a string or a single-entry map, not a bare integer (serde-1.0.229 src/private/de.rs:1429-1459)",
+   "requires": [
+    "serde_bytes::ByteArray<16>"
+   ]
   },
   "DbResponse": {
    "crate": "shamir-query-types",
@@ -615,8 +667,14 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"kind\")",
    "serde": [
-    "tag = \"kind\"",
-    "rename_all = \"snake_case\""
+    {
+     "name": "tag",
+     "value": "kind"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -714,7 +772,10 @@
        "wire": "user_id",
        "type": "Vec<u8>",
        "serde": [
-        "with = \"serde_bytes\""
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
        ]
       }
      ]
@@ -954,7 +1015,10 @@
        "wire": "server_nonce_cp",
        "type": "Vec<u8>",
        "serde": [
-        "with = \"serde_bytes\""
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
        ]
       },
       {
@@ -962,7 +1026,10 @@
        "wire": "salt",
        "type": "Vec<u8>",
        "serde": [
-        "with = \"serde_bytes\""
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
        ]
       },
       {
@@ -1104,7 +1171,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -1153,7 +1223,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -1178,7 +1251,10 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "fields": [
     {
@@ -1221,7 +1297,10 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "fields": [
     {
@@ -1300,7 +1379,10 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "fields": [
     {
@@ -1343,7 +1425,10 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "fields": [
     {
@@ -1410,7 +1495,10 @@
      "wire": "client_proof_old",
      "type": "Vec<u8>",
      "serde": [
-      "with = \"serde_bytes\""
+      {
+       "name": "with",
+       "value": "serde_bytes"
+      }
      ]
     },
     {
@@ -1418,7 +1506,10 @@
      "wire": "new_salt",
      "type": "Vec<u8>",
      "serde": [
-      "with = \"serde_bytes\""
+      {
+       "name": "with",
+       "value": "serde_bytes"
+      }
      ]
     },
     {
@@ -1426,7 +1517,10 @@
      "wire": "new_stored_key",
      "type": "Vec<u8>",
      "serde": [
-      "with = \"serde_bytes\""
+      {
+       "name": "with",
+       "value": "serde_bytes"
+      }
      ]
     },
     {
@@ -1434,7 +1528,10 @@
      "wire": "new_server_key",
      "type": "Vec<u8>",
      "serde": [
-      "with = \"serde_bytes\""
+      {
+       "name": "with",
+       "value": "serde_bytes"
+      }
      ]
     }
    ]
@@ -1447,7 +1544,9 @@
    "verdict": "indexed",
    "reason": "transparent newtype over u64; wire is a bare integer, no keys",
    "serde": [
-    "transparent"
+    {
+     "name": "transparent"
+    }
    ],
    "fields": [
     {
@@ -1466,8 +1565,14 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"repl_op\")",
    "serde": [
-    "tag = \"repl_op\"",
-    "rename_all = \"snake_case\""
+    {
+     "name": "tag",
+     "value": "repl_op"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -1493,8 +1598,13 @@
        "wire": "capabilities",
        "type": "Option<Vec<String>>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -1534,8 +1644,13 @@
        "wire": "wait_ms",
        "type": "Option<u32>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -1543,8 +1658,13 @@
        "wire": "capabilities",
        "type": "Option<Vec<String>>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -1589,8 +1709,13 @@
      "wire": "repo_lineage_id",
      "type": "Option<[u8; 16]>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -1598,8 +1723,13 @@
      "wire": "history_epoch",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -1607,8 +1737,13 @@
      "wire": "gap_first",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -1616,8 +1751,13 @@
      "wire": "gap_through",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -1625,8 +1765,13 @@
      "wire": "schema_digest",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -1634,8 +1779,13 @@
      "wire": "settled_version",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -1643,7 +1793,9 @@
      "wire": "publications",
      "type": "Vec<crate::admin::CreatePublicationOp>",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     }
    ]
@@ -1656,8 +1808,14 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"repl_kind\")",
    "serde": [
-    "tag = \"repl_kind\"",
-    "rename_all = \"snake_case\""
+    {
+     "name": "tag",
+     "value": "repl_kind"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -1697,7 +1855,10 @@
        "wire": "events",
        "type": "Vec<u8>",
        "serde": [
-        "with = \"serde_bytes\""
+        {
+         "name": "with",
+         "value": "serde_bytes"
+        }
        ]
       },
       {
@@ -1705,8 +1866,13 @@
        "wire": "gap_at",
        "type": "Option<u64>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -1720,8 +1886,13 @@
        "wire": "repo_lineage_id",
        "type": "Option<[u8; 16]>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -1729,8 +1900,13 @@
        "wire": "history_epoch",
        "type": "Option<u64>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -1738,8 +1914,13 @@
        "wire": "gap_first",
        "type": "Option<u64>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -1747,8 +1928,13 @@
        "wire": "gap_through",
        "type": "Option<u64>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -1756,8 +1942,13 @@
        "wire": "schema_digest",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -1810,8 +2001,13 @@
      "wire": "continuation",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -1824,8 +2020,14 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"kind\")",
    "serde": [
-    "tag = \"kind\"",
-    "rename_all = \"snake_case\""
+    {
+     "name": "tag",
+     "value": "kind"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -1895,8 +2097,13 @@
        "wire": "session_handle",
        "type": "Option<u64>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -2023,7 +2230,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -2078,7 +2288,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -2109,7 +2322,9 @@
    "verdict": "indexed",
    "reason": "transparent newtype over u64",
    "serde": [
-    "transparent"
+    {
+     "name": "transparent"
+    }
    ],
    "fields": [
     {
@@ -2128,7 +2343,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -2170,9 +2388,8 @@
      "name": "list_activity",
      "wire": "list_activity",
      "type": "bool",
-     "serde": [
-      "presence-only discriminator, value ignored on deserialize"
-     ]
+     "serde": [],
+     "note": "presence-only discriminator, value ignored on deserialize"
     },
     {
      "name": "scope",
@@ -2190,17 +2407,15 @@
      "name": "limit",
      "wire": "limit",
      "type": "Option<u32>",
-     "serde": [
-      "skipped when None (hand-written serialize)"
-     ]
+     "serde": [],
+     "note": "skipped when None (hand-written serialize)"
     },
     {
      "name": "continuation",
      "wire": "continuation",
      "type": "Option<String>",
-     "serde": [
-      "skipped when None (hand-written serialize)"
-     ]
+     "serde": [],
+     "note": "skipped when None (hand-written serialize)"
     }
    ]
   },
@@ -2212,7 +2427,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -2238,7 +2456,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -2386,9 +2607,8 @@
      "name": "list_shape_stats",
      "wire": "list_shape_stats",
      "type": "bool",
-     "serde": [
-      "presence-only discriminator, value ignored on deserialize"
-     ]
+     "serde": [],
+     "note": "presence-only discriminator, value ignored on deserialize"
     },
     {
      "name": "repo",
@@ -2400,9 +2620,8 @@
      "name": "limit",
      "wire": "limit",
      "type": "Option<u32>",
-     "serde": [
-      "skipped when None (hand-written serialize)"
-     ]
+     "serde": [],
+     "note": "skipped when None (hand-written serialize)"
     }
    ]
   },
@@ -2419,9 +2638,8 @@
      "name": "reset_shape_stats",
      "wire": "reset_shape_stats",
      "type": "bool",
-     "serde": [
-      "presence-only discriminator, value ignored on deserialize"
-     ]
+     "serde": [],
+     "note": "presence-only discriminator, value ignored on deserialize"
     },
     {
      "name": "repo",
@@ -2439,8 +2657,12 @@
    "verdict": "named",
    "reason": "untagged enum",
    "serde": [
-    "untagged",
-    "deny_unknown_fields"
+    {
+     "name": "untagged"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -2537,8 +2759,12 @@
    "verdict": "named",
    "reason": "untagged enum",
    "serde": [
-    "untagged",
-    "deny_unknown_fields"
+    {
+     "name": "untagged"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -2579,7 +2805,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2599,8 +2827,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -2613,7 +2846,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2633,8 +2868,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -2647,7 +2887,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2667,8 +2909,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -2681,7 +2928,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2695,8 +2944,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -2709,7 +2963,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2723,8 +2979,13 @@
      "wire": "if_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -2732,8 +2993,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -2746,7 +3012,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2766,8 +3034,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -2780,7 +3053,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2800,8 +3075,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -2814,7 +3094,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2834,8 +3116,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -2848,7 +3135,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2862,8 +3151,13 @@
      "wire": "depth",
      "type": "Option<u32>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -2871,8 +3165,13 @@
      "wire": "db",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -2885,7 +3184,9 @@
    "verdict": "indexed",
    "reason": "plain struct (skip_serializing_if and with = are index-safe); also shared with persisted server config",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -2893,8 +3194,13 @@
      "wire": "wal_commit",
      "type": "Option<WalCommitTier>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -2902,9 +3208,17 @@
      "wire": "wal_retention_max_bytes",
      "type": "Option<NonZeroU64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "with = \"nonzero_u64_wire\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "with",
+       "value": "nonzero_u64_wire"
+      }
      ]
     },
     {
@@ -2912,8 +3226,13 @@
      "wire": "on_wal_retention_exceeded",
      "type": "Option<RetentionOverflow>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -2921,9 +3240,20 @@
      "wire": "replication_serve",
      "type": "Option<ReplicationServe>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
+    }
+   ],
+   "decode_helpers": [
+    {
+     "name": "Wire",
+     "file": "src/durability/durability_override.rs"
     }
    ]
   },
@@ -2935,7 +3265,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -2961,7 +3294,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -2987,7 +3323,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -3018,9 +3357,8 @@
      "name": "repo",
      "wire": "repo",
      "type": "String",
-     "serde": [
-      "omitted on serialize when \"main\""
-     ]
+     "serde": [],
+     "note": "omitted on serialize when \"main\""
     },
     {
      "name": "table",
@@ -4372,7 +4710,6 @@
    "ops": [
     {
      "variant": "Read",
-     "operation": "read",
      "keys": [
       "from"
      ],
@@ -4380,7 +4717,6 @@
     },
     {
      "variant": "Insert",
-     "operation": "write",
      "keys": [
       "insert_into"
      ],
@@ -4388,7 +4724,6 @@
     },
     {
      "variant": "Update",
-     "operation": "write",
      "keys": [
       "update"
      ],
@@ -4396,7 +4731,6 @@
     },
     {
      "variant": "Set",
-     "operation": "write",
      "keys": [
       "set"
      ],
@@ -4404,7 +4738,6 @@
     },
     {
      "variant": "Delete",
-     "operation": "write",
      "keys": [
       "delete_from"
      ],
@@ -4412,7 +4745,6 @@
     },
     {
      "variant": "CreateDb",
-     "operation": "admin:create_db",
      "keys": [
       "create_db"
      ],
@@ -4420,7 +4752,6 @@
     },
     {
      "variant": "DropDb",
-     "operation": "admin:drop_db",
      "keys": [
       "drop_db"
      ],
@@ -4428,7 +4759,6 @@
     },
     {
      "variant": "CreateRepo",
-     "operation": "admin:create_repo",
      "keys": [
       "create_repo"
      ],
@@ -4436,7 +4766,6 @@
     },
     {
      "variant": "DropRepo",
-     "operation": "admin:drop_repo",
      "keys": [
       "drop_repo"
      ],
@@ -4444,7 +4773,6 @@
     },
     {
      "variant": "RenameRepo",
-     "operation": "admin:rename_repo",
      "keys": [
       "rename_repo"
      ],
@@ -4452,7 +4780,6 @@
     },
     {
      "variant": "AlterRepo",
-     "operation": "admin:alter_repo",
      "keys": [
       "alter_repo"
      ],
@@ -4460,7 +4787,6 @@
     },
     {
      "variant": "RenameDb",
-     "operation": "admin:rename_db",
      "keys": [
       "rename_db"
      ],
@@ -4468,7 +4794,6 @@
     },
     {
      "variant": "CreateTable",
-     "operation": "admin:create_table",
      "keys": [
       "create_table"
      ],
@@ -4476,7 +4801,6 @@
     },
     {
      "variant": "DropTable",
-     "operation": "admin:drop_table",
      "keys": [
       "drop_table"
      ],
@@ -4484,7 +4808,6 @@
     },
     {
      "variant": "RenameTable",
-     "operation": "admin:rename_table",
      "keys": [
       "rename_table"
      ],
@@ -4492,7 +4815,6 @@
     },
     {
      "variant": "CreateIndex",
-     "operation": "admin:create_index",
      "keys": [
       "create_index"
      ],
@@ -4500,7 +4822,6 @@
     },
     {
      "variant": "DropIndex",
-     "operation": "admin:drop_index",
      "keys": [
       "drop_index"
      ],
@@ -4508,7 +4829,6 @@
     },
     {
      "variant": "RenameIndex",
-     "operation": "admin:rename_index",
      "keys": [
       "rename_index"
      ],
@@ -4516,7 +4836,6 @@
     },
     {
      "variant": "SetBufferConfig",
-     "operation": "admin:set_buffer_config",
      "keys": [
       "set_buffer_config"
      ],
@@ -4524,7 +4843,6 @@
     },
     {
      "variant": "GetBufferConfig",
-     "operation": "admin:get_buffer_config",
      "keys": [
       "get_buffer_config"
      ],
@@ -4532,7 +4850,6 @@
     },
     {
      "variant": "AlterBufferConfig",
-     "operation": "admin:alter_buffer_config",
      "keys": [
       "alter_buffer_config"
      ],
@@ -4540,7 +4857,6 @@
     },
     {
      "variant": "List",
-     "operation": "admin:list",
      "keys": [
       "list"
      ],
@@ -4548,7 +4864,6 @@
     },
     {
      "variant": "StartMigration",
-     "operation": "admin:start_migration",
      "keys": [
       "start_migration"
      ],
@@ -4556,7 +4871,6 @@
     },
     {
      "variant": "CommitMigration",
-     "operation": "admin:commit_migration",
      "keys": [
       "commit_migration"
      ],
@@ -4564,7 +4878,6 @@
     },
     {
      "variant": "RollbackMigration",
-     "operation": "admin:rollback_migration",
      "keys": [
       "rollback_migration"
      ],
@@ -4572,7 +4885,6 @@
     },
     {
      "variant": "MigrationStatus",
-     "operation": "admin:migration_status",
      "keys": [
       "migration_status"
      ],
@@ -4580,7 +4892,6 @@
     },
     {
      "variant": "CreateUser",
-     "operation": "admin:create_user",
      "keys": [
       "create_user"
      ],
@@ -4588,7 +4899,6 @@
     },
     {
      "variant": "DropUser",
-     "operation": "admin:drop_user",
      "keys": [
       "drop_user"
      ],
@@ -4596,7 +4906,6 @@
     },
     {
      "variant": "GrantRole",
-     "operation": "admin:grant_role",
      "keys": [
       "grant_role"
      ],
@@ -4604,7 +4913,6 @@
     },
     {
      "variant": "RevokeRole",
-     "operation": "admin:revoke_role",
      "keys": [
       "revoke_role"
      ],
@@ -4612,7 +4920,6 @@
     },
     {
      "variant": "Chmod",
-     "operation": "admin:chmod",
      "keys": [
       "chmod"
      ],
@@ -4620,7 +4927,6 @@
     },
     {
      "variant": "Chown",
-     "operation": "admin:chown",
      "keys": [
       "chown"
      ],
@@ -4628,7 +4934,6 @@
     },
     {
      "variant": "Chgrp",
-     "operation": "admin:chgrp",
      "keys": [
       "chgrp"
      ],
@@ -4636,7 +4941,6 @@
     },
     {
      "variant": "CreateGroup",
-     "operation": "admin:create_group",
      "keys": [
       "create_group"
      ],
@@ -4644,7 +4948,6 @@
     },
     {
      "variant": "DropGroup",
-     "operation": "admin:drop_group",
      "keys": [
       "drop_group"
      ],
@@ -4652,7 +4955,6 @@
     },
     {
      "variant": "RenameGroup",
-     "operation": "admin:rename_group",
      "keys": [
       "rename_group"
      ],
@@ -4660,7 +4962,6 @@
     },
     {
      "variant": "AddGroupMember",
-     "operation": "admin:add_group_member",
      "keys": [
       "add_group_member"
      ],
@@ -4668,7 +4969,6 @@
     },
     {
      "variant": "RemoveGroupMember",
-     "operation": "admin:remove_group_member",
      "keys": [
       "remove_group_member"
      ],
@@ -4676,7 +4976,6 @@
     },
     {
      "variant": "AccessTree",
-     "operation": "admin:access_tree",
      "keys": [
       "access_tree"
      ],
@@ -4684,7 +4983,6 @@
     },
     {
      "variant": "CreateFunction",
-     "operation": "admin:create_function",
      "keys": [
       "create_function"
      ],
@@ -4692,7 +4990,6 @@
     },
     {
      "variant": "DropFunction",
-     "operation": "admin:drop_function",
      "keys": [
       "drop_function"
      ],
@@ -4700,7 +4997,6 @@
     },
     {
      "variant": "RenameFunction",
-     "operation": "admin:rename_function",
      "keys": [
       "rename_function"
      ],
@@ -4708,7 +5004,6 @@
     },
     {
      "variant": "DescribeFunction",
-     "operation": "admin:describe_function",
      "keys": [
       "describe_function"
      ],
@@ -4716,7 +5011,6 @@
     },
     {
      "variant": "ExportFunction",
-     "operation": "admin:export_function",
      "keys": [
       "export_function"
      ],
@@ -4724,7 +5018,6 @@
     },
     {
      "variant": "CheckFunction",
-     "operation": "admin:check_function",
      "keys": [
       "check_function"
      ],
@@ -4732,7 +5025,6 @@
     },
     {
      "variant": "AlterFunction",
-     "operation": "admin:alter_function",
      "keys": [
       "alter_function"
      ],
@@ -4740,7 +5032,6 @@
     },
     {
      "variant": "CreateValidator",
-     "operation": "admin:create_validator",
      "keys": [
       "create_validator"
      ],
@@ -4748,7 +5039,6 @@
     },
     {
      "variant": "DropValidator",
-     "operation": "admin:drop_validator",
      "keys": [
       "drop_validator"
      ],
@@ -4756,7 +5046,6 @@
     },
     {
      "variant": "RenameValidator",
-     "operation": "admin:rename_validator",
      "keys": [
       "rename_validator"
      ],
@@ -4764,7 +5053,6 @@
     },
     {
      "variant": "BindValidator",
-     "operation": "admin:bind_validator",
      "keys": [
       "bind_validator"
      ],
@@ -4772,7 +5060,6 @@
     },
     {
      "variant": "UnbindValidator",
-     "operation": "admin:unbind_validator",
      "keys": [
       "unbind_validator"
      ],
@@ -4780,7 +5067,6 @@
     },
     {
      "variant": "ListValidators",
-     "operation": "admin:list_validators",
      "keys": [
       "list_validators"
      ],
@@ -4788,7 +5074,6 @@
     },
     {
      "variant": "SetTableSchema",
-     "operation": "admin:set_table_schema",
      "keys": [
       "set_table_schema"
      ],
@@ -4796,7 +5081,6 @@
     },
     {
      "variant": "AddSchemaRule",
-     "operation": "admin:add_schema_rule",
      "keys": [
       "add_schema_rule"
      ],
@@ -4804,7 +5088,6 @@
     },
     {
      "variant": "RemoveSchemaRule",
-     "operation": "admin:remove_schema_rule",
      "keys": [
       "remove_schema_rule"
      ],
@@ -4812,7 +5095,6 @@
     },
     {
      "variant": "GetTableSchema",
-     "operation": "admin:get_table_schema",
      "keys": [
       "get_table_schema"
      ],
@@ -4820,7 +5102,6 @@
     },
     {
      "variant": "DescribeTable",
-     "operation": "admin:describe_table",
      "keys": [
       "describe_table"
      ],
@@ -4828,7 +5109,6 @@
     },
     {
      "variant": "DescribeRepo",
-     "operation": "admin:describe_repo",
      "keys": [
       "describe_repo"
      ],
@@ -4836,7 +5116,6 @@
     },
     {
      "variant": "CreateFunctionFolder",
-     "operation": "admin:create_function_folder",
      "keys": [
       "create_function_folder"
      ],
@@ -4844,7 +5123,6 @@
     },
     {
      "variant": "RenameFunctionFolder",
-     "operation": "admin:rename_function_folder",
      "keys": [
       "rename_function_folder"
      ],
@@ -4852,7 +5130,6 @@
     },
     {
      "variant": "InternerDump",
-     "operation": "admin:interner_dump",
      "keys": [
       "interner_dump"
      ],
@@ -4860,7 +5137,6 @@
     },
     {
      "variant": "InternerTouch",
-     "operation": "admin:interner_touch",
      "keys": [
       "interner_touch"
      ],
@@ -4868,7 +5144,6 @@
     },
     {
      "variant": "PurgeHistory",
-     "operation": "admin:purge_history",
      "keys": [
       "purge_history"
      ],
@@ -4876,7 +5151,6 @@
     },
     {
      "variant": "SetRetention",
-     "operation": "admin:set_retention",
      "keys": [
       "set_retention"
      ],
@@ -4884,7 +5158,6 @@
     },
     {
      "variant": "ChangesSince",
-     "operation": "admin:changes_since",
      "keys": [
       "changes_since"
      ],
@@ -4892,7 +5165,6 @@
     },
     {
      "variant": "Call",
-     "operation": "write",
      "keys": [
       "call"
      ],
@@ -4900,7 +5172,6 @@
     },
     {
      "variant": "Batch",
-     "operation": "write",
      "keys": [
       "batch"
      ],
@@ -4908,7 +5179,6 @@
     },
     {
      "variant": "ForEach",
-     "operation": "write",
      "keys": [
       "for_each"
      ],
@@ -4916,7 +5186,6 @@
     },
     {
      "variant": "Subscribe",
-     "operation": "write",
      "keys": [
       "subscribe"
      ],
@@ -4924,7 +5193,6 @@
     },
     {
      "variant": "Unsubscribe",
-     "operation": "write",
      "keys": [
       "unsubscribe"
      ],
@@ -4932,7 +5200,6 @@
     },
     {
      "variant": "CreateReplicationProfile",
-     "operation": "admin:create_replication_profile",
      "keys": [
       "create_replication_profile"
      ],
@@ -4940,7 +5207,6 @@
     },
     {
      "variant": "DropReplicationProfile",
-     "operation": "admin:drop_replication_profile",
      "keys": [
       "drop_replication_profile"
      ],
@@ -4948,7 +5214,6 @@
     },
     {
      "variant": "CreatePublication",
-     "operation": "admin:create_publication",
      "keys": [
       "create_publication"
      ],
@@ -4956,7 +5221,6 @@
     },
     {
      "variant": "DropPublication",
-     "operation": "admin:drop_publication",
      "keys": [
       "drop_publication"
      ],
@@ -4964,7 +5228,6 @@
     },
     {
      "variant": "CreateSubscription",
-     "operation": "admin:create_subscription",
      "keys": [
       "create_subscription"
      ],
@@ -4972,7 +5235,6 @@
     },
     {
      "variant": "DropSubscription",
-     "operation": "admin:drop_subscription",
      "keys": [
       "drop_subscription"
      ],
@@ -4980,7 +5242,6 @@
     },
     {
      "variant": "AlterSubscription",
-     "operation": "admin:alter_subscription",
      "keys": [
       "alter_subscription"
      ],
@@ -4988,7 +5249,6 @@
     },
     {
      "variant": "ListPublications",
-     "operation": "admin:list_publications",
      "keys": [
       "list_publications"
      ],
@@ -4996,7 +5256,6 @@
     },
     {
      "variant": "ListSubscriptions",
-     "operation": "admin:list_subscriptions",
      "keys": [
       "list_subscriptions"
      ],
@@ -5004,7 +5263,6 @@
     },
     {
      "variant": "ReplicationStatus",
-     "operation": "admin:replication_status",
      "keys": [
       "replication_status"
      ],
@@ -5012,7 +5270,6 @@
     },
     {
      "variant": "ApplicationSchema",
-     "operation": "admin:application_schema_status",
      "keys": [
       "application_schema"
      ],
@@ -5020,7 +5277,6 @@
     },
     {
      "variant": "StartBackup",
-     "operation": "admin:start_backup",
      "keys": [
       "start_backup"
      ],
@@ -5028,7 +5284,6 @@
     },
     {
      "variant": "BackupStatus",
-     "operation": "admin:backup_status",
      "keys": [
       "backup_status"
      ],
@@ -5036,7 +5291,6 @@
     },
     {
      "variant": "CancelBackup",
-     "operation": "admin:cancel_backup",
      "keys": [
       "cancel_backup"
      ],
@@ -5044,7 +5298,6 @@
     },
     {
      "variant": "ListActivity",
-     "operation": "admin:list_activity",
      "keys": [
       "list_activity"
      ],
@@ -5052,7 +5305,6 @@
     },
     {
      "variant": "StartExport",
-     "operation": "admin:start_export",
      "keys": [
       "start_export"
      ],
@@ -5060,7 +5312,6 @@
     },
     {
      "variant": "ExportStatus",
-     "operation": "admin:export_status",
      "keys": [
       "export_status"
      ],
@@ -5068,7 +5319,6 @@
     },
     {
      "variant": "CancelExport",
-     "operation": "admin:cancel_export",
      "keys": [
       "cancel_export"
      ],
@@ -5076,7 +5326,6 @@
     },
     {
      "variant": "CancelRequest",
-     "operation": "admin:cancel_request",
      "keys": [
       "cancel_request"
      ],
@@ -5084,7 +5333,6 @@
     },
     {
      "variant": "CancelTx",
-     "operation": "admin:cancel_tx",
      "keys": [
       "cancel_tx"
      ],
@@ -5092,7 +5340,6 @@
     },
     {
      "variant": "CancelCursorAdmin",
-     "operation": "admin:cancel_cursor_admin",
      "keys": [
       "cancel_cursor_admin"
      ],
@@ -5100,7 +5347,6 @@
     },
     {
      "variant": "ListShapeStats",
-     "operation": "admin:list_shape_stats",
      "keys": [
       "list_shape_stats"
      ],
@@ -5108,12 +5354,16 @@
     },
     {
      "variant": "ResetShapeStats",
-     "operation": "admin:reset_shape_stats",
      "keys": [
       "reset_shape_stats"
      ],
      "payload": "ResetShapeStatsReq"
     }
+   ],
+   "requires": [
+    "CancelRequestWire",
+    "CancelTxWire",
+    "CancelCursorAdminWire"
    ]
   },
   "QueryEntry": {
@@ -5130,7 +5380,9 @@
      "wire": "op",
      "type": "BatchOp",
      "serde": [
-      "flatten"
+      {
+       "name": "flatten"
+      }
      ]
     },
     {
@@ -5138,7 +5390,10 @@
      "wire": "return_result",
      "type": "bool",
      "serde": [
-      "default = \"default_return\""
+      {
+       "name": "default",
+       "value": "default_return"
+      }
      ]
     },
     {
@@ -5146,8 +5401,13 @@
      "wire": "after",
      "type": "Vec<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -5155,8 +5415,13 @@
      "wire": "when",
      "type": "Option<Filter>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -5164,8 +5429,13 @@
      "wire": "abort_on_skip",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"std::ops::Not::not\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "std::ops::Not::not"
+      }
      ]
     }
    ]
@@ -5178,7 +5448,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -5198,7 +5470,10 @@
      "wire": "for_each",
      "type": "BatchRequest",
      "serde": [
-      "rename = \"for_each\""
+      {
+       "name": "rename",
+       "value": "for_each"
+      }
      ]
     }
    ]
@@ -5211,7 +5486,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -5225,8 +5502,13 @@
      "wire": "bind",
      "type": "TMap<String, FilterValue>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"TMap::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "TMap::is_empty"
+      }
      ]
     }
    ]
@@ -5239,7 +5521,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -5247,7 +5531,10 @@
      "wire": "max_queries",
      "type": "usize",
      "serde": [
-      "default = \"default_max_queries\""
+      {
+       "name": "default",
+       "value": "default_max_queries"
+      }
      ]
     },
     {
@@ -5255,7 +5542,10 @@
      "wire": "max_dependency_depth",
      "type": "usize",
      "serde": [
-      "default = \"default_max_dependency_depth\""
+      {
+       "name": "default",
+       "value": "default_max_dependency_depth"
+      }
      ]
     },
     {
@@ -5263,7 +5553,10 @@
      "wire": "max_execution_time_secs",
      "type": "u64",
      "serde": [
-      "default = \"default_max_execution_time_secs\""
+      {
+       "name": "default",
+       "value": "default_max_execution_time_secs"
+      }
      ]
     },
     {
@@ -5271,7 +5564,10 @@
      "wire": "max_result_size",
      "type": "usize",
      "serde": [
-      "default = \"default_max_result_size\""
+      {
+       "name": "default",
+       "value": "default_max_result_size"
+      }
      ]
     },
     {
@@ -5279,7 +5575,10 @@
      "wire": "max_nesting_depth",
      "type": "usize",
      "serde": [
-      "default = \"default_max_nesting_depth\""
+      {
+       "name": "default",
+       "value": "default_max_nesting_depth"
+      }
      ]
     },
     {
@@ -5287,7 +5586,10 @@
      "wire": "max_iterations",
      "type": "usize",
      "serde": [
-      "default = \"default_max_iterations\""
+      {
+       "name": "default",
+       "value": "default_max_iterations"
+      }
      ]
     },
     {
@@ -5295,7 +5597,10 @@
      "wire": "max_total_queries",
      "type": "usize",
      "serde": [
-      "default = \"default_max_total_queries\""
+      {
+       "name": "default",
+       "value": "default_max_total_queries"
+      }
      ]
     },
     {
@@ -5303,7 +5608,10 @@
      "wire": "max_total_work",
      "type": "u64",
      "serde": [
-      "default = \"default_max_total_work\""
+      {
+       "name": "default",
+       "value": "default_max_total_work"
+      }
      ]
     },
     {
@@ -5311,7 +5619,10 @@
      "wire": "max_page_size",
      "type": "u64",
      "serde": [
-      "default = \"default_max_page_size\""
+      {
+       "name": "default",
+       "value": "default_max_page_size"
+      }
      ]
     },
     {
@@ -5319,7 +5630,10 @@
      "wire": "max_offset",
      "type": "u64",
      "serde": [
-      "default = \"default_max_offset\""
+      {
+       "name": "default",
+       "value": "default_max_offset"
+      }
      ]
     }
    ]
@@ -5332,7 +5646,9 @@
    "verdict": "indexed",
    "reason": "plain struct (skip_serializing_if / deserialize_with are index-safe)",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -5346,8 +5662,13 @@
      "wire": "name",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -5355,7 +5676,9 @@
      "wire": "transactional",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -5363,9 +5686,17 @@
      "wire": "isolation",
      "type": "Option<IsolationLevel>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "deserialize_with = \"deserialize_isolation\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_isolation"
+      }
      ]
     },
     {
@@ -5373,9 +5704,17 @@
      "wire": "durability",
      "type": "Option<RequestDurability>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "deserialize_with = \"deserialize_durability\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_durability"
+      }
      ]
     },
     {
@@ -5383,9 +5722,17 @@
      "wire": "index_visibility",
      "type": "Option<IndexVisibility>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "deserialize_with = \"deserialize_index_visibility\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_index_visibility"
+      }
      ]
     },
     {
@@ -5393,8 +5740,13 @@
      "wire": "visibility_wait",
      "type": "Option<super::super::VisibilityWait>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -5402,7 +5754,10 @@
      "wire": "queries",
      "type": "TMap<String, QueryEntry>",
      "serde": [
-      "deserialize_with = \"capped_string_map\""
+      {
+       "name": "deserialize_with",
+       "value": "capped_string_map"
+      }
      ]
     },
     {
@@ -5410,7 +5765,10 @@
      "wire": "return_all",
      "type": "bool",
      "serde": [
-      "default = \"default_return_all\""
+      {
+       "name": "default",
+       "value": "default_return_all"
+      }
      ]
     },
     {
@@ -5418,9 +5776,17 @@
      "wire": "return_only",
      "type": "Option<Vec<String>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "deserialize_with = \"capped_string_vec_opt\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "capped_string_vec_opt"
+      }
      ]
     },
     {
@@ -5428,7 +5794,10 @@
      "wire": "limits",
      "type": "BatchLimits",
      "serde": [
-      "default = \"BatchLimits::default\""
+      {
+       "name": "default",
+       "value": "BatchLimits::default"
+      }
      ]
     },
     {
@@ -5436,9 +5805,17 @@
      "wire": "interner_epochs",
      "type": "TMap<String, u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"TMap::is_empty\"",
-      "deserialize_with = \"capped_string_map\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "TMap::is_empty"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "capped_string_map"
+      }
      ]
     },
     {
@@ -5446,7 +5823,9 @@
      "wire": "result_encoding",
      "type": "ResultEncoding",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     }
    ]
@@ -5471,7 +5850,9 @@
      "wire": "results",
      "type": "TMap<String, QueryResult>",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -5485,8 +5866,13 @@
      "wire": "edge_provenance",
      "type": "TMap<String, TMap<String, EdgeKind>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"TMap::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "TMap::is_empty"
+      }
      ]
     },
     {
@@ -5500,8 +5886,13 @@
      "wire": "transaction",
      "type": "Option<TransactionInfo>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -5509,8 +5900,13 @@
      "wire": "interner_delta",
      "type": "TMap<String, InternerDelta>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"TMap::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "TMap::is_empty"
+      }
      ]
     }
    ]
@@ -5523,7 +5919,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"lowercase\""
+    {
+     "name": "rename_all",
+     "value": "lowercase"
+    }
    ],
    "variants": [
     {
@@ -5567,8 +5966,13 @@
      "wire": "reason",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -5576,8 +5980,13 @@
      "wire": "abort_code",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -5585,8 +5994,13 @@
      "wire": "error",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -5594,8 +6008,13 @@
      "wire": "snapshot_version",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -5603,8 +6022,13 @@
      "wire": "commit_version",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -5612,7 +6036,10 @@
      "wire": "materialized",
      "type": "bool",
      "serde": [
-      "default = \"default_materialized\""
+      {
+       "name": "default",
+       "value": "default_materialized"
+      }
      ]
     },
     {
@@ -5620,8 +6047,17 @@
      "wire": "visibility",
      "type": "Option<VisibilityState>",
      "serde": [
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
+    }
+   ],
+   "decode_helpers": [
+    {
+     "name": "Fields",
+     "file": "src/ops/batch/req/transaction_info.rs"
     }
    ]
   },
@@ -5633,7 +6069,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -5647,7 +6086,10 @@
      "wire": "async",
      "shape": "unit",
      "serde": [
-      "rename = \"async\""
+      {
+       "name": "rename",
+       "value": "async"
+      }
      ]
     }
    ],
@@ -5661,7 +6103,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -5693,7 +6138,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -5719,7 +6167,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -5744,9 +6195,17 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"state\")",
    "serde": [
-    "tag = \"state\"",
-    "rename_all = \"snake_case\"",
-    "deny_unknown_fields"
+    {
+     "name": "tag",
+     "value": "state"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -5792,9 +6251,17 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"mode\")",
    "serde": [
-    "tag = \"mode\"",
-    "rename_all = \"snake_case\"",
-    "deny_unknown_fields"
+    {
+     "name": "tag",
+     "value": "mode"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -5828,7 +6295,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -5864,17 +6334,15 @@
      "name": "id",
      "wire": "id",
      "type": "Option<RecordId>",
-     "serde": [
-      "injected as the _id key in sorted position when Some; absent from deserialize (always None)"
-     ]
+     "serde": [],
+     "note": "injected as the _id key in sorted position when Some; absent from deserialize (always None)"
     },
     {
      "name": "fields",
      "wire": "fields",
      "type": "QueryValue",
-     "serde": [
-      "serialized as the map entries themselves (or _value for non-map values)"
-     ]
+     "serde": [],
+     "note": "serialized as the map entries themselves (or _value for non-map values)"
     }
    ]
   },
@@ -5886,7 +6354,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"lowercase\""
+    {
+     "name": "rename_all",
+     "value": "lowercase"
+    }
    ],
    "variants": [
     {
@@ -5917,7 +6388,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -5925,7 +6398,9 @@
      "wire": "return_mode",
      "type": "UpdateReturnMode",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -5933,8 +6408,13 @@
      "wire": "fields",
      "type": "Option<Vec<String>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -5947,7 +6427,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -5955,8 +6437,13 @@
      "wire": "fields",
      "type": "Option<Vec<String>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -5969,7 +6456,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -5977,8 +6466,13 @@
      "wire": "fields",
      "type": "Option<Vec<String>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -5991,7 +6485,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6011,8 +6507,13 @@
      "wire": "records_idmsgpack",
      "type": "Vec<ByteBuf>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -6020,8 +6521,13 @@
      "wire": "select",
      "type": "Option<InsertSelect>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -6034,7 +6540,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6048,9 +6556,17 @@
      "wire": "where",
      "type": "Option<Filter>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "rename = \"where\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "rename",
+       "value": "where"
+      }
      ]
     },
     {
@@ -6064,8 +6580,13 @@
      "wire": "select",
      "type": "Option<UpdateSelect>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -6073,8 +6594,13 @@
      "wire": "expected_version",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -6087,7 +6613,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6118,7 +6646,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6132,7 +6662,10 @@
      "wire": "where",
      "type": "Filter",
      "serde": [
-      "rename = \"where\""
+      {
+       "name": "rename",
+       "value": "where"
+      }
      ]
     },
     {
@@ -6140,8 +6673,13 @@
      "wire": "select",
      "type": "Option<DeleteSelect>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -6149,8 +6687,13 @@
      "wire": "expected_version",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -6193,7 +6736,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6207,8 +6752,13 @@
      "wire": "params",
      "type": "Vec<FilterValue>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -6216,7 +6766,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     }
    ]
@@ -6229,7 +6782,10 @@
    "verdict": "indexed",
    "reason": "externally tagged enum (default representation)",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -6282,7 +6838,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -6314,7 +6873,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6328,8 +6889,13 @@
      "wire": "filter",
      "type": "Option<Filter>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -6337,7 +6903,9 @@
      "wire": "events",
      "type": "EventMask",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     }
    ]
@@ -6350,7 +6918,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6364,7 +6934,9 @@
      "wire": "deliver",
      "type": "DeliverMode",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -6372,7 +6944,9 @@
      "wire": "initial",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -6380,8 +6954,13 @@
      "wire": "from_version",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -6394,7 +6973,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6413,7 +6994,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6427,7 +7010,10 @@
      "wire": "select",
      "type": "Select",
      "serde": [
-      "default = \"default_select\""
+      {
+       "name": "default",
+       "value": "default_select"
+      }
      ]
     },
     {
@@ -6435,8 +7021,13 @@
      "wire": "where",
      "type": "Option<Filter>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -6444,8 +7035,13 @@
      "wire": "group_by",
      "type": "Option<GroupBy>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -6453,8 +7049,13 @@
      "wire": "order_by",
      "type": "Option<OrderBy>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -6462,8 +7063,13 @@
      "wire": "pagination",
      "type": "Pagination",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Pagination::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Pagination::is_none"
+      }
      ]
     },
     {
@@ -6471,8 +7077,13 @@
      "wire": "count_total",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -6480,8 +7091,13 @@
      "wire": "temporal",
      "type": "Temporal",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Temporal::is_latest\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Temporal::is_latest"
+      }
      ]
     },
     {
@@ -6489,8 +7105,13 @@
      "wire": "with_version",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -6498,8 +7119,13 @@
      "wire": "explain",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -6512,7 +7138,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -6526,7 +7154,9 @@
      "wire": "distinct",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     }
    ]
@@ -6539,9 +7169,17 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"type\")",
    "serde": [
-    "tag = \"type\"",
-    "rename_all = \"snake_case\"",
-    "deny_unknown_fields"
+    {
+     "name": "tag",
+     "value": "type"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -6567,8 +7205,13 @@
        "wire": "alias",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -6596,9 +7239,17 @@
        "wire": "input",
        "type": "Option<FilterValue>",
        "serde": [
-        "default",
-        "deserialize_with = \"deserialize_aggregate_input\"",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "deserialize_with",
+         "value": "deserialize_aggregate_input"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -6606,8 +7257,13 @@
        "wire": "alias",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -6615,7 +7271,9 @@
        "wire": "distinct",
        "type": "bool",
        "serde": [
-        "default"
+        {
+         "name": "default"
+        }
        ]
       }
      ]
@@ -6631,8 +7289,13 @@
        "wire": "alias",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -6660,9 +7323,17 @@
        "wire": "input",
        "type": "Option<FilterValue>",
        "serde": [
-        "default",
-        "deserialize_with = \"deserialize_aggregate_input\"",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "deserialize_with",
+         "value": "deserialize_aggregate_input"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -6670,7 +7341,9 @@
        "wire": "args",
        "type": "Vec<FilterValue>",
        "serde": [
-        "default"
+        {
+         "name": "default"
+        }
        ]
       },
       {
@@ -6678,8 +7351,13 @@
        "wire": "alias",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -6687,7 +7365,9 @@
        "wire": "distinct",
        "type": "bool",
        "serde": [
-        "default"
+        {
+         "name": "default"
+        }
        ]
       }
      ]
@@ -6709,7 +7389,9 @@
        "wire": "args",
        "type": "Vec<FilterValue>",
        "serde": [
-        "default"
+        {
+         "name": "default"
+        }
        ]
       },
       {
@@ -6717,8 +7399,13 @@
        "wire": "alias",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -6728,7 +7415,10 @@
      "wire": "expr",
      "shape": "struct",
      "serde": [
-      "rename = \"expr\""
+      {
+       "name": "rename",
+       "value": "expr"
+      }
      ],
      "fields": [
       {
@@ -6742,8 +7432,13 @@
        "wire": "alias",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -6758,9 +7453,17 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"op\")",
    "serde": [
-    "tag = \"op\"",
-    "rename_all = \"snake_case\"",
-    "deny_unknown_fields"
+    {
+     "name": "tag",
+     "value": "op"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -6881,7 +7584,9 @@
    "verdict": "named",
    "reason": "untagged enum",
    "serde": [
-    "untagged"
+    {
+     "name": "untagged"
+    }
    ],
    "variants": [
     {
@@ -6956,7 +7661,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"lowercase\""
+    {
+     "name": "rename_all",
+     "value": "lowercase"
+    }
    ],
    "variants": [
     {
@@ -6999,7 +7707,9 @@
    "verdict": "named",
    "reason": "untagged enum",
    "serde": [
-    "untagged"
+    {
+     "name": "untagged"
+    }
    ],
    "variants": [
     {
@@ -7032,7 +7742,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -7046,8 +7758,13 @@
      "wire": "having",
      "type": "Option<Filter>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -7060,8 +7777,13 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"mode\")",
    "serde": [
-    "tag = \"mode\"",
-    "deny_unknown_fields"
+    {
+     "name": "tag",
+     "value": "mode"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -7075,8 +7797,13 @@
        "wire": "limit",
        "type": "Option<u64>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -7084,7 +7811,9 @@
        "wire": "offset",
        "type": "u64",
        "serde": [
-        "default"
+        {
+         "name": "default"
+        }
        ]
       }
      ]
@@ -7126,8 +7855,13 @@
        "wire": "limit",
        "type": "Option<u64>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -7135,9 +7869,17 @@
        "wire": "after_id",
        "type": "Option<RecordId>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\"",
-        "with = \"opt_record_id_base58\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        },
+        {
+         "name": "with",
+         "value": "opt_record_id_base58"
+        }
        ]
       }
      ]
@@ -7164,8 +7906,13 @@
      "wire": "total_count",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7173,8 +7920,13 @@
      "wire": "total_pages",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7182,8 +7934,13 @@
      "wire": "current_page",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7191,8 +7948,13 @@
      "wire": "page_size",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7217,7 +7979,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -7236,7 +8000,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -7250,7 +8016,9 @@
      "wire": "direction",
      "type": "OrderDirection",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -7258,8 +8026,13 @@
      "wire": "nulls",
      "type": "Option<NullsOrder>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -7272,7 +8045,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"lowercase\""
+    {
+     "name": "rename_all",
+     "value": "lowercase"
+    }
    ],
    "variants": [
     {
@@ -7297,7 +8073,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"lowercase\""
+    {
+     "name": "rename_all",
+     "value": "lowercase"
+    }
    ],
    "variants": [
     {
@@ -7322,7 +8101,10 @@
    "verdict": "indexed",
    "reason": "externally tagged enum (default representation)",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -7363,9 +8145,17 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"kind\")",
    "serde": [
-    "tag = \"kind\"",
-    "rename_all = \"snake_case\"",
-    "deny_unknown_fields"
+    {
+     "name": "tag",
+     "value": "kind"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -7399,8 +8189,13 @@
        "wire": "from",
        "type": "Option<At>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -7408,8 +8203,13 @@
        "wire": "to",
        "type": "Option<At>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -7417,8 +8217,13 @@
        "wire": "limit",
        "type": "Option<u64>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -7426,7 +8231,9 @@
        "wire": "order",
        "type": "OrderDirection",
        "serde": [
-        "default"
+        {
+         "name": "default"
+        }
        ]
       }
      ]
@@ -7571,8 +8378,13 @@
      "wire": "index_used",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7580,8 +8392,13 @@
      "wire": "estimated_rows",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -7641,7 +8458,10 @@
      "wire": "id",
      "type": "RecordId",
      "serde": [
-      "with = \"id_as_base58_string\""
+      {
+       "name": "with",
+       "value": "id_as_base58_string"
+      }
      ]
     }
    ]
@@ -7660,8 +8480,13 @@
      "wire": "receipt",
      "type": "Option<crate::batch::TransactionInfo>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7675,8 +8500,13 @@
      "wire": "stats",
      "type": "Option<QueryStats>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7684,8 +8514,13 @@
      "wire": "pagination",
      "type": "Option<PaginationInfo>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7693,8 +8528,13 @@
      "wire": "value",
      "type": "Option<QueryValue>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7702,8 +8542,13 @@
      "wire": "explain",
      "type": "Option<ExplainPlan>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7711,8 +8556,13 @@
      "wire": "skipped",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"std::ops::Not::not\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "std::ops::Not::not"
+      }
      ]
     },
     {
@@ -7720,8 +8570,13 @@
      "wire": "versions",
      "type": "Option<Vec<u64>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -7729,8 +8584,13 @@
      "wire": "corrupt_records",
      "type": "Vec<CorruptRecordRef>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -7738,9 +8598,17 @@
      "wire": "op_id",
      "type": "Option<RecordId>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "with = \"crate::wire::record_id_string::option\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "with",
+       "value": "crate::wire::record_id_string::option"
+      }
      ]
     },
     {
@@ -7748,8 +8616,13 @@
      "wire": "ddl_status",
      "type": "Option<DdlOpState>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -7768,7 +8641,10 @@
      "wire": "op_id",
      "type": "RecordId",
      "serde": [
-      "with = \"crate::wire::record_id_string\""
+      {
+       "name": "with",
+       "value": "crate::wire::record_id_string"
+      }
      ]
     },
     {
@@ -7793,7 +8669,10 @@
    "verdict": "indexed",
    "reason": "externally tagged enum (default representation)",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -7996,7 +8875,10 @@
    "verdict": "indexed",
    "reason": "externally tagged enum (default representation)",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -8063,8 +8945,14 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"op\")",
    "serde": [
-    "tag = \"op\"",
-    "rename_all = \"snake_case\""
+    {
+     "name": "tag",
+     "value": "op"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -8078,7 +8966,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8100,7 +8991,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8122,7 +9016,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8144,7 +9041,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8166,7 +9066,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8188,7 +9091,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8210,7 +9116,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8232,7 +9141,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8254,7 +9166,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8276,7 +9191,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       }
      ]
@@ -8292,7 +9210,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       }
      ]
@@ -8308,7 +9229,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8330,7 +9254,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8352,7 +9279,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8374,7 +9304,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8396,7 +9329,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8418,7 +9354,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8446,7 +9385,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       }
      ]
@@ -8462,7 +9404,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       }
      ]
@@ -8514,7 +9459,10 @@
      "wire": "field",
      "shape": "struct",
      "serde": [
-      "rename = \"field\""
+      {
+       "name": "rename",
+       "value": "field"
+      }
      ],
      "fields": [
       {
@@ -8522,7 +9470,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8570,7 +9521,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8584,7 +9538,10 @@
        "wire": "mode",
        "type": "String",
        "serde": [
-        "default = \"default_fts_mode\""
+        {
+         "name": "default",
+         "value": "default_fts_mode"
+        }
        ]
       },
       {
@@ -8592,8 +9549,13 @@
        "wire": "limit",
        "type": "Option<u32>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -8609,7 +9571,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8629,8 +9594,13 @@
        "wire": "ef_search",
        "type": "Option<u32>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -8638,8 +9608,13 @@
        "wire": "oversample",
        "type": "Option<f32>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -8661,7 +9636,10 @@
        "wire": "field",
        "type": "FieldPath",
        "serde": [
-        "deserialize_with = \"de_field_path\""
+        {
+         "name": "deserialize_with",
+         "value": "de_field_path"
+        }
        ]
       },
       {
@@ -8669,8 +9647,13 @@
        "wire": "expr_args",
        "type": "Option<Vec<FilterValue>>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       },
       {
@@ -8687,6 +9670,12 @@
       }
      ]
     }
+   ],
+   "decode_helpers": [
+    {
+     "name": "StringOrSeq",
+     "file": "src/read/filter/filter_enum.rs"
+    }
    ]
   },
   "ValueCompareOp": {
@@ -8697,7 +9686,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -8746,7 +9738,9 @@
    "verdict": "named",
    "reason": "hand-written Deserialize (filter_value_decoder.rs, also shared with QueryValue bridge); derived Serialize carries untagged attr; discriminator keys are $ref/$query/$fn/$expr/$cond/$param",
    "serde": [
-    "untagged"
+    {
+     "name": "untagged"
+    }
    ],
    "variants": [
     {
@@ -8808,7 +9802,10 @@
        "wire": "0",
        "type": "Vec<u8>",
        "serde": [
-        "serialize_with = \"serde_bytes::serialize\""
+        {
+         "name": "serialize_with",
+         "value": "serde_bytes::serialize"
+        }
        ]
       }
      ]
@@ -8852,7 +9849,10 @@
        "wire": "$ref",
        "type": "FieldPath",
        "serde": [
-        "rename = \"$ref\""
+        {
+         "name": "rename",
+         "value": "$ref"
+        }
        ]
       }
      ]
@@ -8868,7 +9868,10 @@
        "wire": "$query",
        "type": "String",
        "serde": [
-        "rename = \"$query\""
+        {
+         "name": "rename",
+         "value": "$query"
+        }
        ]
       },
       {
@@ -8876,8 +9879,13 @@
        "wire": "path",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -8893,7 +9901,10 @@
        "wire": "$fn",
        "type": "FnCall",
        "serde": [
-        "rename = \"$fn\""
+        {
+         "name": "rename",
+         "value": "$fn"
+        }
        ]
       }
      ]
@@ -8909,7 +9920,10 @@
        "wire": "$expr",
        "type": "FilterExpr",
        "serde": [
-        "rename = \"$expr\""
+        {
+         "name": "rename",
+         "value": "$expr"
+        }
        ]
       }
      ]
@@ -8925,7 +9939,10 @@
        "wire": "$cond",
        "type": "Box<Cond>",
        "serde": [
-        "rename = \"$cond\""
+        {
+         "name": "rename",
+         "value": "$cond"
+        }
        ]
       }
      ]
@@ -8941,7 +9958,10 @@
        "wire": "$param",
        "type": "String",
        "serde": [
-        "rename = \"$param\""
+        {
+         "name": "rename",
+         "value": "$param"
+        }
        ]
       }
      ]
@@ -8956,7 +9976,9 @@
    "verdict": "named",
    "reason": "untagged enum",
    "serde": [
-    "untagged"
+    {
+     "name": "untagged"
+    }
    ],
    "variants": [
     {
@@ -8990,8 +10012,13 @@
        "wire": "args",
        "type": "Vec<FilterValue>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Vec::is_empty\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Vec::is_empty"
+        }
        ]
       }
      ]
@@ -9029,7 +10056,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"lowercase\""
+    {
+     "name": "rename_all",
+     "value": "lowercase"
+    }
    ],
    "variants": [
     {
@@ -9168,7 +10198,10 @@
      "wire": "if",
      "type": "Box<Filter>",
      "serde": [
-      "rename = \"if\""
+      {
+       "name": "rename",
+       "value": "if"
+      }
      ]
     },
     {
@@ -9182,7 +10215,10 @@
      "wire": "else",
      "type": "FilterValue",
      "serde": [
-      "rename = \"else\""
+      {
+       "name": "rename",
+       "value": "else"
+      }
      ]
     }
    ]
@@ -9195,7 +10231,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9209,8 +10247,13 @@
      "wire": "if_not_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -9223,7 +10266,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9237,8 +10282,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9246,8 +10296,13 @@
      "wire": "cascade",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -9255,8 +10310,13 @@
      "wire": "if_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -9269,7 +10329,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9283,8 +10345,13 @@
      "wire": "engine",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9292,8 +10359,13 @@
      "wire": "path",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9301,8 +10373,13 @@
      "wire": "tables",
      "type": "Vec<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -9310,8 +10387,13 @@
      "wire": "if_not_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -9319,8 +10401,13 @@
      "wire": "durability",
      "type": "Option<DurabilityOverride>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -9333,7 +10420,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9347,8 +10436,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9356,8 +10450,13 @@
      "wire": "cascade",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -9365,8 +10464,13 @@
      "wire": "if_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -9379,7 +10483,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9393,8 +10499,13 @@
      "wire": "durability",
      "type": "Option<DurabilityOverride>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -9407,7 +10518,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9432,7 +10545,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9457,7 +10572,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9471,7 +10588,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     }
    ]
@@ -9484,7 +10604,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9504,8 +10626,13 @@
      "wire": "ttl_ms",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9530,7 +10657,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9538,8 +10667,13 @@
      "wire": "max_bytes",
      "type": "Option<usize>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9547,8 +10681,13 @@
      "wire": "max_entries",
      "type": "Option<usize>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9556,9 +10695,17 @@
      "wire": "ttl_ms",
      "type": "Option<Option<u64>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "deserialize_with = \"deserialize_double_option\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_double_option"
+      }
      ]
     },
     {
@@ -9566,8 +10713,13 @@
      "wire": "flush_interval_ms",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9575,8 +10727,13 @@
      "wire": "flush_batch_size",
      "type": "Option<usize>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -9589,7 +10746,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9603,7 +10762,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -9622,7 +10784,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9636,7 +10800,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     }
    ]
@@ -9649,7 +10816,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9663,7 +10832,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -9682,7 +10854,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -9719,7 +10894,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9727,8 +10904,13 @@
      "wire": "max_age_secs",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9736,8 +10918,13 @@
      "wire": "max_count",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -9745,8 +10932,13 @@
      "wire": "min_count",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -9759,8 +10951,13 @@
    "verdict": "indexed",
    "reason": "externally tagged enum (default representation)",
    "serde": [
-    "rename_all = \"snake_case\"",
-    "deny_unknown_fields"
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -9801,7 +10998,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9815,7 +11014,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -9829,8 +11031,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -9843,7 +11050,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9857,7 +11066,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -9865,8 +11077,13 @@
      "wire": "limit",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -9879,7 +11096,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -9893,7 +11112,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -9907,8 +11129,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -9921,7 +11148,9 @@
    "verdict": "named",
    "reason": "untagged enum",
    "serde": [
-    "untagged"
+    {
+     "name": "untagged"
+    }
    ],
    "variants": [
     {
@@ -9962,7 +11191,10 @@
    "verdict": "named",
    "reason": "has a #[serde(flatten)] field (constraints: ConstraintsDto); also deserialized via serde(from = \"FieldRuleWire\")",
    "serde": [
-    "from = \"FieldRuleWire\""
+    {
+     "name": "from",
+     "value": "FieldRuleWire"
+    }
    ],
    "fields": [
     {
@@ -9982,7 +11214,9 @@
      "wire": "constraints",
      "type": "ConstraintsDto",
      "serde": [
-      "flatten"
+      {
+       "name": "flatten"
+      }
      ]
     },
     {
@@ -9990,8 +11224,13 @@
      "wire": "keyset_safe",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"crate::admin::types::schema_ops::is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "crate::admin::types::schema_ops::is_false"
+      }
      ]
     }
    ]
@@ -10010,8 +11249,13 @@
      "wire": "required",
      "type": "Option<bool>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10019,8 +11263,13 @@
      "wire": "nullable",
      "type": "Option<bool>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10028,8 +11277,13 @@
      "wire": "unsigned",
      "type": "Option<bool>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10037,8 +11291,13 @@
      "wire": "min",
      "type": "Option<NumDto>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10046,8 +11305,13 @@
      "wire": "max",
      "type": "Option<NumDto>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10055,8 +11319,13 @@
      "wire": "len",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10064,8 +11333,13 @@
      "wire": "max_len",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10073,8 +11347,13 @@
      "wire": "min_len",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10082,8 +11361,13 @@
      "wire": "one_of",
      "type": "Option<Vec<QueryValue>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10091,8 +11375,13 @@
      "wire": "default",
      "type": "Option<FilterValue>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10100,8 +11389,13 @@
      "wire": "array_of",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10109,8 +11403,13 @@
      "wire": "scalar",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10118,8 +11417,13 @@
      "wire": "format",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10127,8 +11431,13 @@
      "wire": "compare",
      "type": "Option<CompareDto>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10136,8 +11445,13 @@
      "wire": "foreign_key",
      "type": "Option<ForeignKeyDto>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10145,8 +11459,13 @@
      "wire": "unique",
      "type": "Option<bool>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10154,8 +11473,13 @@
      "wire": "auto_now",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"crate::admin::types::schema_ops::is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "crate::admin::types::schema_ops::is_false"
+      }
      ]
     },
     {
@@ -10163,8 +11487,13 @@
      "wire": "auto_now_add",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"crate::admin::types::schema_ops::is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "crate::admin::types::schema_ops::is_false"
+      }
      ]
     }
    ]
@@ -10177,7 +11506,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10197,8 +11528,13 @@
      "wire": "on_delete",
      "type": "FkAction",
      "serde": [
-      "default",
-      "skip_serializing_if = \"FkAction::is_no_action\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "FkAction::is_no_action"
+      }
      ]
     },
     {
@@ -10206,8 +11542,13 @@
      "wire": "on_update",
      "type": "FkAction",
      "serde": [
-      "default",
-      "skip_serializing_if = \"FkAction::is_no_action\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "FkAction::is_no_action"
+      }
      ]
     }
    ]
@@ -10220,7 +11561,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10245,7 +11588,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10259,7 +11604,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -10273,8 +11621,13 @@
      "wire": "expected_version",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -10287,7 +11640,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10301,7 +11656,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -10320,7 +11678,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10334,7 +11694,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -10353,7 +11716,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10367,7 +11732,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     }
    ]
@@ -10380,7 +11748,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10394,7 +11764,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -10402,8 +11775,13 @@
      "wire": "if_not_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -10411,8 +11789,13 @@
      "wire": "retention",
      "type": "Option<Retention>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10420,8 +11803,13 @@
      "wire": "schema",
      "type": "Option<Vec<FieldRuleDto>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -10434,7 +11822,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10448,7 +11838,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -10456,8 +11849,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10465,8 +11863,13 @@
      "wire": "if_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -10474,8 +11877,13 @@
      "wire": "cascade",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -10488,7 +11896,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10502,7 +11912,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     }
    ]
@@ -10515,7 +11928,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10535,7 +11950,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     }
    ]
@@ -10548,7 +11966,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10562,8 +11982,13 @@
      "wire": "source",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10571,8 +11996,13 @@
      "wire": "wasm",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10580,7 +12010,9 @@
      "wire": "replace",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -10588,8 +12020,13 @@
      "wire": "visibility",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10597,8 +12034,13 @@
      "wire": "security",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10606,8 +12048,13 @@
      "wire": "secret_grants",
      "type": "Vec<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -10615,8 +12062,13 @@
      "wire": "net_grants",
      "type": "Vec<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -10624,8 +12076,13 @@
      "wire": "lang",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10633,8 +12090,13 @@
      "wire": "optimize",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10642,8 +12104,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -10656,7 +12123,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10670,8 +12139,13 @@
      "wire": "if_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -10679,8 +12153,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -10693,7 +12172,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10718,7 +12199,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10737,7 +12220,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10756,7 +12241,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10764,8 +12251,13 @@
      "wire": "lang",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10773,8 +12265,13 @@
      "wire": "wasm",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10782,8 +12279,13 @@
      "wire": "source",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10791,8 +12293,13 @@
      "wire": "optimize",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -10805,7 +12312,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10824,7 +12333,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10849,7 +12360,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10868,7 +12381,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10893,7 +12408,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -10919,7 +12436,9 @@
      "wire": "unique",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -10927,7 +12446,9 @@
      "wire": "sorted",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -10935,7 +12456,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -10943,8 +12467,13 @@
      "wire": "index_type",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10952,9 +12481,17 @@
      "wire": "fts_tokenizer",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "deserialize_with = \"deserialize_fts_tokenizer\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_fts_tokenizer"
+      }
      ]
     },
     {
@@ -10962,8 +12499,13 @@
      "wire": "fts_language",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10971,8 +12513,13 @@
      "wire": "functional_op",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10980,8 +12527,13 @@
      "wire": "functional_args",
      "type": "Option<Vec<QueryValue>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10989,8 +12541,13 @@
      "wire": "vector_dim",
      "type": "Option<u32>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -10998,9 +12555,17 @@
      "wire": "vector_metric",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "deserialize_with = \"deserialize_vector_metric\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_vector_metric"
+      }
      ]
     },
     {
@@ -11008,9 +12573,17 @@
      "wire": "vector_quantization",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "deserialize_with = \"deserialize_vector_quantization\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "deserialize_vector_quantization"
+      }
      ]
     },
     {
@@ -11018,8 +12591,13 @@
      "wire": "include",
      "type": "Vec<Vec<String>>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -11027,8 +12605,13 @@
      "wire": "if_not_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -11041,7 +12624,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11061,7 +12646,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -11069,8 +12657,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -11078,8 +12671,13 @@
      "wire": "if_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -11087,9 +12685,17 @@
      "wire": "request_id",
      "type": "Option<RecordId>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "with = \"crate::wire::record_id_string::option\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "with",
+       "value": "crate::wire::record_id_string::option"
+      }
      ]
     }
    ]
@@ -11102,7 +12708,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11128,7 +12736,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -11136,8 +12747,13 @@
      "wire": "if_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -11145,9 +12761,17 @@
      "wire": "request_id",
      "type": "Option<RecordId>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\"",
-      "with = \"crate::wire::record_id_string::option\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      },
+      {
+       "name": "with",
+       "value": "crate::wire::record_id_string::option"
+      }
      ]
     }
    ]
@@ -11160,7 +12784,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11168,7 +12794,10 @@
      "wire": "interner_dump",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -11176,8 +12805,13 @@
      "wire": "since",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -11190,7 +12824,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11198,7 +12834,10 @@
      "wire": "interner_touch",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -11217,8 +12856,13 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"list\")",
    "serde": [
-    "tag = \"list\"",
-    "deny_unknown_fields"
+    {
+     "name": "tag",
+     "value": "list"
+    },
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "variants": [
     {
@@ -11226,7 +12870,10 @@
      "wire": "databases",
      "shape": "unit",
      "serde": [
-      "rename = \"databases\""
+      {
+       "name": "rename",
+       "value": "databases"
+      }
      ]
     },
     {
@@ -11234,7 +12881,10 @@
      "wire": "repos",
      "shape": "unit",
      "serde": [
-      "rename = \"repos\""
+      {
+       "name": "rename",
+       "value": "repos"
+      }
      ]
     },
     {
@@ -11242,7 +12892,10 @@
      "wire": "tables",
      "shape": "struct",
      "serde": [
-      "rename = \"tables\""
+      {
+       "name": "rename",
+       "value": "tables"
+      }
      ],
      "fields": [
       {
@@ -11250,7 +12903,10 @@
        "wire": "repo",
        "type": "String",
        "serde": [
-        "default = \"default_repo\""
+        {
+         "name": "default",
+         "value": "default_repo"
+        }
        ]
       }
      ]
@@ -11260,7 +12916,10 @@
      "wire": "indexes",
      "shape": "struct",
      "serde": [
-      "rename = \"indexes\""
+      {
+       "name": "rename",
+       "value": "indexes"
+      }
      ],
      "fields": [
       {
@@ -11274,7 +12933,10 @@
        "wire": "repo",
        "type": "String",
        "serde": [
-        "default = \"default_repo\""
+        {
+         "name": "default",
+         "value": "default_repo"
+        }
        ]
       }
      ]
@@ -11284,7 +12946,10 @@
      "wire": "users",
      "shape": "unit",
      "serde": [
-      "rename = \"users\""
+      {
+       "name": "rename",
+       "value": "users"
+      }
      ]
     },
     {
@@ -11292,7 +12957,10 @@
      "wire": "functions",
      "shape": "struct",
      "serde": [
-      "rename = \"functions\""
+      {
+       "name": "rename",
+       "value": "functions"
+      }
      ],
      "fields": [
       {
@@ -11300,8 +12968,13 @@
        "wire": "folder",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -11311,7 +12984,10 @@
      "wire": "validators",
      "shape": "unit",
      "serde": [
-      "rename = \"validators\""
+      {
+       "name": "rename",
+       "value": "validators"
+      }
      ]
     },
     {
@@ -11319,7 +12995,10 @@
      "wire": "function_folders",
      "shape": "struct",
      "serde": [
-      "rename = \"function_folders\""
+      {
+       "name": "rename",
+       "value": "function_folders"
+      }
      ],
      "fields": [
       {
@@ -11327,8 +13006,13 @@
        "wire": "parent",
        "type": "Option<String>",
        "serde": [
-        "default",
-        "skip_serializing_if = \"Option::is_none\""
+        {
+         "name": "default"
+        },
+        {
+         "name": "skip_serializing_if",
+         "value": "Option::is_none"
+        }
        ]
       }
      ]
@@ -11343,7 +13027,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11357,7 +13043,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -11377,8 +13066,13 @@
      "wire": "dst_path",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -11386,8 +13080,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -11400,7 +13099,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11414,8 +13115,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -11428,7 +13134,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11442,8 +13150,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -11456,7 +13169,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11475,7 +13190,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11483,8 +13200,13 @@
      "wire": "start_backup",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -11503,7 +13225,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11511,8 +13235,13 @@
      "wire": "backup_status",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -11525,7 +13254,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11533,8 +13264,13 @@
      "wire": "cancel_backup",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -11547,7 +13283,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11555,8 +13293,13 @@
      "wire": "start_export",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -11570,8 +13313,13 @@
      "wire": "repo",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -11579,8 +13327,13 @@
      "wire": "table",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -11588,7 +13341,9 @@
      "wire": "schema_only",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -11596,7 +13351,9 @@
      "wire": "include_artifacts",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     }
    ]
@@ -11609,7 +13366,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11617,8 +13376,13 @@
      "wire": "export_status",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -11631,7 +13395,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11639,8 +13405,13 @@
      "wire": "cancel_export",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -11653,7 +13424,10 @@
    "verdict": "named",
    "reason": "response payload of the export admin ops, decoded through the QueryValue bridge (QueryResult.value)",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -11703,7 +13477,10 @@
    "verdict": "named",
    "reason": "response payload of the export admin ops, decoded through the QueryValue bridge (QueryResult.value)",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -11747,7 +13524,9 @@
    "verdict": "named",
    "reason": "response payload of StartExport, decoded through the QueryValue bridge (QueryResult.value)",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11767,7 +13546,9 @@
    "verdict": "named",
    "reason": "response payload of ExportStatus, decoded through the QueryValue bridge (QueryResult.value)",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11805,8 +13586,13 @@
      "wire": "artifact_name",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -11814,8 +13600,13 @@
      "wire": "failure",
      "type": "Option<ExportFailure>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ],
@@ -11829,7 +13620,9 @@
    "verdict": "named",
    "reason": "response payload of CancelExport, decoded through the QueryValue bridge (QueryResult.value)",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11849,7 +13642,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11863,8 +13658,13 @@
      "wire": "source",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -11872,8 +13672,13 @@
      "wire": "wasm",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -11881,7 +13686,9 @@
      "wire": "replace",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -11889,8 +13696,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -11903,7 +13715,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11917,8 +13731,13 @@
      "wire": "if_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     },
     {
@@ -11926,8 +13745,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -11940,7 +13764,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11965,7 +13791,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -11985,7 +13813,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -12016,7 +13847,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12036,7 +13869,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     },
     {
@@ -12055,7 +13891,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12075,7 +13913,10 @@
      "wire": "repo",
      "type": "String",
      "serde": [
-      "default = \"default_repo\""
+      {
+       "name": "default",
+       "value": "default_repo"
+      }
      ]
     }
    ]
@@ -12100,8 +13941,13 @@
      "wire": "repo",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -12109,8 +13955,13 @@
      "wire": "table",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -12123,7 +13974,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -12154,7 +14008,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -12191,7 +14048,9 @@
      "wire": "direction",
      "type": "ReplDirection",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -12199,7 +14058,9 @@
      "wire": "mode",
      "type": "ReplMode",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     }
    ]
@@ -12212,7 +14073,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12237,7 +14100,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12251,8 +14116,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -12288,7 +14158,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12302,8 +14174,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -12316,7 +14193,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12348,8 +14227,13 @@
      "wire": "paused",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -12362,7 +14246,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12376,8 +14262,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -12390,7 +14281,10 @@
    "verdict": "indexed",
    "reason": "externally tagged enum (default representation)",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -12429,7 +14323,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12454,7 +14350,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12462,8 +14360,13 @@
      "wire": "list_publications",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -12476,7 +14379,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12484,8 +14389,13 @@
      "wire": "list_subscriptions",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -12498,7 +14408,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12506,8 +14418,13 @@
      "wire": "replication_status",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -12520,7 +14437,9 @@
    "verdict": "named",
    "reason": "shared with QueryValue bridge (replication_status response payload rides QueryResult.value)",
    "serde": [
-    "default"
+    {
+     "name": "default"
+    }
    ],
    "fields": [
     {
@@ -12636,7 +14555,10 @@
      "wire": "changes_since",
      "type": "u64",
      "serde": [
-      "deserialize_with = \"super::u64_wire::deserialize\""
+      {
+       "name": "deserialize_with",
+       "value": "super::u64_wire::deserialize"
+      }
      ]
     },
     {
@@ -12650,8 +14572,13 @@
      "wire": "gap_at",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "deserialize_with = \"super::u64_wire::deserialize_option\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "super::u64_wire::deserialize_option"
+      }
      ]
     },
     {
@@ -12659,9 +14586,17 @@
      "wire": "visible_through",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "deserialize_with = \"super::u64_wire::deserialize_option\"",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "deserialize_with",
+       "value": "super::u64_wire::deserialize_option"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ],
@@ -12687,7 +14622,10 @@
      "wire": "commit_version",
      "type": "u64",
      "serde": [
-      "deserialize_with = \"super::u64_wire::deserialize\""
+      {
+       "name": "deserialize_with",
+       "value": "super::u64_wire::deserialize"
+      }
      ]
     },
     {
@@ -12695,7 +14633,10 @@
      "wire": "tx_id",
      "type": "u64",
      "serde": [
-      "deserialize_with = \"super::u64_wire::deserialize\""
+      {
+       "name": "deserialize_with",
+       "value": "super::u64_wire::deserialize"
+      }
      ]
     },
     {
@@ -12709,7 +14650,10 @@
      "wire": "timestamp_ns",
      "type": "u64",
      "serde": [
-      "deserialize_with = \"super::u64_wire::deserialize\""
+      {
+       "name": "deserialize_with",
+       "value": "super::u64_wire::deserialize"
+      }
      ]
     },
     {
@@ -12741,7 +14685,10 @@
      "wire": "key",
      "type": "Vec<u8>",
      "serde": [
-      "with = \"bytes_as_bin\""
+      {
+       "name": "with",
+       "value": "bytes_as_bin"
+      }
      ]
     },
     {
@@ -12755,7 +14702,10 @@
      "wire": "value",
      "type": "Option<Vec<u8>>",
      "serde": [
-      "with = \"opt_bytes_as_bin\""
+      {
+       "name": "with",
+       "value": "opt_bytes_as_bin"
+      }
      ]
     }
    ],
@@ -12793,9 +14743,18 @@
    "verdict": "named",
    "reason": "adjacently tagged enum (tag = \"operation\", content = \"payload\")",
    "serde": [
-    "tag = \"operation\"",
-    "content = \"payload\"",
-    "rename_all = \"snake_case\""
+    {
+     "name": "tag",
+     "value": "operation"
+    },
+    {
+     "name": "content",
+     "value": "payload"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -12850,7 +14809,9 @@
    "verdict": "indexed",
    "reason": "plain struct (migration plan request shape)",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -12929,8 +14890,13 @@
      "wire": "applied_at_unix_micros",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -12938,8 +14904,13 @@
      "wire": "fence_generation",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -12947,8 +14918,13 @@
      "wire": "error",
      "type": "Option<super::SchemaMigrationErrorCode>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ],
@@ -12962,7 +14938,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -13030,7 +15009,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -13074,7 +15056,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -13135,8 +15119,13 @@
      "wire": "work_bound",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -13144,8 +15133,13 @@
      "wire": "dependent_functions",
      "type": "Vec<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -13153,8 +15147,13 @@
      "wire": "affected_database_registrations",
      "type": "Vec<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     }
    ],
@@ -13204,8 +15203,13 @@
      "wire": "total_work_bound",
      "type": "Option<u64>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -13213,8 +15217,13 @@
      "wire": "warnings",
      "type": "Vec<SchemaMigrationWarning>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -13222,8 +15231,13 @@
      "wire": "recovery_summary",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -13231,8 +15245,13 @@
      "wire": "requires_server_wide_fence",
      "type": "Option<bool>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ],
@@ -13246,7 +15265,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -13254,7 +15275,10 @@
      "wire": "database_identity",
      "type": "RecordId",
      "serde": [
-      "with = \"crate::wire::record_id_string\""
+      {
+       "name": "with",
+       "value": "crate::wire::record_id_string"
+      }
      ]
     }
    ]
@@ -13267,7 +15291,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -13275,8 +15301,13 @@
      "wire": "migration_id",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -13301,7 +15332,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -13315,8 +15348,13 @@
      "wire": "function_dependencies",
      "type": "Vec<SchemaMigrationFunctionDependencies>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -13341,7 +15379,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -13403,7 +15444,9 @@
      "wire": "operation_index",
      "type": "Option<u32>",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -13429,7 +15472,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -13502,8 +15547,13 @@
      "wire": "last_applied_id",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -13517,8 +15567,13 @@
      "wire": "last_applied_checksum",
      "type": "Option<[u8; 32]>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -13532,8 +15587,13 @@
      "wire": "in_flight",
      "type": "Option<SchemaMigrationInFlight>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -13541,8 +15601,13 @@
      "wire": "error",
      "type": "Option<super::SchemaMigrationErrorCode>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -13550,7 +15615,9 @@
      "wire": "fence_generation",
      "type": "u64",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -13558,8 +15625,13 @@
      "wire": "applied",
      "type": "Vec<SchemaMigrationAppliedEntry>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     }
    ],
@@ -13573,7 +15645,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -13610,7 +15684,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -13624,8 +15700,13 @@
      "wire": "function_dependencies",
      "type": "Vec<SchemaMigrationFunctionDependencies>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Vec::is_empty\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Vec::is_empty"
+      }
      ]
     },
     {
@@ -13645,7 +15726,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -13670,9 +15753,18 @@
    "verdict": "named",
    "reason": "adjacently tagged enum (tag = \"operation\", content = \"payload\")",
    "serde": [
-    "tag = \"operation\"",
-    "content = \"payload\"",
-    "rename_all = \"snake_case\""
+    {
+     "name": "tag",
+     "value": "operation"
+    },
+    {
+     "name": "content",
+     "value": "payload"
+    },
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -13951,7 +16043,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -13971,7 +16065,9 @@
      "wire": "roles",
      "type": "Vec<String>",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -13979,8 +16075,13 @@
      "wire": "database",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -13988,8 +16089,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -14002,7 +16108,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -14016,8 +16124,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     },
     {
@@ -14025,8 +16138,13 @@
      "wire": "if_exists",
      "type": "bool",
      "serde": [
-      "default",
-      "skip_serializing_if = \"is_false\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "is_false"
+      }
      ]
     }
    ]
@@ -14039,7 +16157,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -14059,8 +16179,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -14073,7 +16198,9 @@
    "verdict": "indexed",
    "reason": "plain struct",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -14093,8 +16220,13 @@
      "wire": "hmac",
      "type": "Option<String>",
      "serde": [
-      "default",
-      "skip_serializing_if = \"Option::is_none\""
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
      ]
     }
    ]
@@ -14107,7 +16239,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum",
    "serde": [
-    "rename_all = \"lowercase\""
+    {
+     "name": "rename_all",
+     "value": "lowercase"
+    }
    ],
    "variants": [
     {
@@ -14152,7 +16287,7 @@
      "serde": []
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified \u2014 the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "SecretString": {
    "crate": "shamir-types",
@@ -14166,19 +16301,18 @@
      "name": "inner",
      "wire": "inner",
      "type": "String",
-     "serde": [
-      "private field; (de)serialized transparently"
-     ]
+     "serde": [],
+     "note": "private field; (de)serialized transparently"
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified \u2014 the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "QueryValue": {
    "crate": "shamir-types",
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "shared with QueryValue bridge; type alias of Value<String> with a hand-written serde impl \u2014 NOT a tagged enum on the wire: it serializes raw scalars, sequences and maps. It is a TERMINAL for dictionary KEYS (self-describing shapes; user data keys stay strings), so the completeness closure deliberately stops here Per-variant \"wire\" labels repeat the variant name for reference only: NO variant-name key is emitted on the wire - the impl is self-describing (raw scalars/sequences/maps or inner payload), not an externally tagged enum.",
+   "reason": "shared with QueryValue bridge; type alias of Value<String> with a hand-written serde impl — NOT a tagged enum on the wire: it serializes raw scalars, sequences and maps. It is a TERMINAL for dictionary KEYS (self-describing shapes; user data keys stay strings), so the completeness closure deliberately stops here Per-variant \"wire\" labels repeat the variant name for reference only: NO variant-name key is emitted on the wire - the impl is self-describing (raw scalars/sequences/maps or inner payload), not an externally tagged enum.",
    "serde": [],
    "variants": [
     {
@@ -14333,7 +16467,7 @@
      "note": "serialized as map with dynamic (user-data) keys"
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified \u2014 the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "TMap": {
    "crate": "shamir-collections",
@@ -14343,7 +16477,7 @@
    "reason": "generic type alias TMap<K, V> = IndexMap<K, V, THasher>; wire instantiations: TMap<String, QueryEntry>, TMap<String, u64>, TMap<String, QueryResult>, TMap<String, TMap<String, EdgeKind>>, TMap<String, InternerDelta>, TMap<String, FilterValue>; insertion-order map with string keys",
    "serde": [],
    "fields": [],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified \u2014 the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "TSet": {
    "crate": "shamir-collections",
@@ -14351,9 +16485,10 @@
    "impl": "derived",
    "verdict": "indexed",
    "reason": "generic type alias TSet<V> = IndexSet<V, THasher>; serializes as a sequence; appears only inside QueryValue::Set",
+   "unreachable_reason": "external: reached only through QueryValue::Set, whose members the completeness closure does not follow (QueryValue is a terminal node)",
    "serde": [],
    "fields": [],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified \u2014 the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "ByteBuf": {
    "crate": "serde_bytes",
@@ -14367,9 +16502,8 @@
      "name": "bytes",
      "wire": "bytes",
      "type": "Vec<u8>",
-     "serde": [
-      "manual impl: no field keys on the wire"
-     ]
+     "serde": [],
+     "note": "manual impl: no field keys on the wire"
     }
    ],
    "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified - the scanner sees only shamir-query-types source"
@@ -14417,7 +16551,7 @@
      ]
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified \u2014 the scanner sees only shamir-query-types source",
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source",
    "unreachable_reason": "unvisited by traversal: not a field/variant payload type of any DbRequest/DbResponse-reachable type (internal access-control identity, not carried on the query wire)"
   },
   "ApiTokenMode": {
@@ -14428,7 +16562,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum (externally tagged); reachable from DbRequest::CreateApiToken.mode",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -14454,7 +16591,10 @@
    "verdict": "indexed",
    "reason": "plain unit enum (externally tagged); reachable from DbRequest::CreateApiToken.channels",
    "serde": [
-    "rename_all = \"snake_case\""
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
    ],
    "variants": [
     {
@@ -14616,7 +16756,9 @@
    "verdict": "named",
    "reason": "deserialize-only wire rule object: FieldRuleDto carries serde(from = \"FieldRuleWire\"), so the completeness closure expands the conversion target and pins FieldRuleWire plus every type it references; deny_unknown_fields on the wire object",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -14636,7 +16778,9 @@
      "wire": "keyset_safe",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -14740,7 +16884,9 @@
      "wire": "auto_now",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     },
     {
@@ -14748,11 +16894,12 @@
      "wire": "auto_now_add",
      "type": "bool",
      "serde": [
-      "default"
+      {
+       "name": "default"
+      }
      ]
     }
-   ],
-   "unreachable_reason": "unvisited: schema-migration plan payload referenced only by other unvisited schema-migration types"
+   ]
   },
   "CancelRequestWire": {
    "crate": "shamir-query-types",
@@ -14762,7 +16909,9 @@
    "verdict": "named",
    "reason": "private decode-target struct for BatchOp::CancelRequest (batch_op.rs:245-249): #[derive(Deserialize)] #[serde(deny_unknown_fields)]; single field maps 1:1 to the cancel_request discriminator key. Deserialize-only: the Serialize path for this op is a hand-written single-key map (batch_op.rs:370-374).",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -14782,7 +16931,9 @@
    "verdict": "named",
    "reason": "private decode-target struct for BatchOp::CancelTx (batch_op.rs:251-255): #[derive(Deserialize)] #[serde(deny_unknown_fields)]; single field maps 1:1 to the cancel_tx discriminator key. Deserialize-only; Serialize is a hand-written single-key map (batch_op.rs:375-379).",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -14802,7 +16953,9 @@
    "verdict": "named",
    "reason": "private decode-target struct for BatchOp::CancelCursorAdmin (batch_op.rs:257-261): #[derive(Deserialize)] #[serde(deny_unknown_fields)]; single field maps 1:1 to the cancel_cursor_admin discriminator key. Deserialize-only; Serialize is a hand-written single-key map (batch_op.rs:380-384).",
    "serde": [
-    "deny_unknown_fields"
+    {
+     "name": "deny_unknown_fields"
+    }
    ],
    "fields": [
     {
@@ -14814,78 +16967,6 @@
    ],
    "unreachable_reason": "decode-only helper: consumed by BatchOp's hand-written Deserialize (batch_op.rs:649-656), never typed into a reachable field"
   },
-  "Fields": {
-   "crate": "shamir-query-types",
-   "path": "src/ops/batch/req/transaction_info.rs",
-   "kind": "struct",
-   "impl": "derived",
-   "verdict": "named",
-   "reason": "function-local decode-target struct inside TransactionInfo's hand-written Deserialize (transaction_info.rs:183-212): fields are decoded as this derived struct, then the cross-field v3 invariant is validated before constructing TransactionInfo. AMBIGUITY RISK: the name `Fields` is generic - it is currently the only `struct Fields` in the crates (transaction_info.rs:187), but any future local struct with the same name would collide in a name-keyed registry; the path field disambiguates.",
-   "serde": [
-    "deny_unknown_fields not set; plain derived Deserialize"
-   ],
-   "fields": [
-    {
-     "name": "tx_id",
-     "wire": "tx_id",
-     "type": "u64",
-     "serde": []
-    },
-    {
-     "name": "status",
-     "wire": "status",
-     "type": "String",
-     "serde": []
-    },
-    {
-     "name": "reason",
-     "wire": "reason",
-     "type": "Option<String>",
-     "serde": []
-    },
-    {
-     "name": "abort_code",
-     "wire": "abort_code",
-     "type": "Option<String>",
-     "serde": [
-      "default"
-     ]
-    },
-    {
-     "name": "error",
-     "wire": "error",
-     "type": "Option<String>",
-     "serde": []
-    },
-    {
-     "name": "snapshot_version",
-     "wire": "snapshot_version",
-     "type": "Option<u64>",
-     "serde": []
-    },
-    {
-     "name": "commit_version",
-     "wire": "commit_version",
-     "type": "Option<u64>",
-     "serde": []
-    },
-    {
-     "name": "materialized",
-     "wire": "materialized",
-     "type": "bool",
-     "serde": [
-      "default = \"default_materialized\""
-     ]
-    },
-    {
-     "name": "visibility",
-     "wire": "visibility",
-     "type": "Option<VisibilityState>",
-     "serde": []
-    }
-   ],
-   "unreachable_reason": "function-local helper: defined inside TransactionInfo::deserialize, never named in any reachable field type"
-  },
   "serde_bytes::ByteArray<16>": {
    "crate": "serde_bytes",
    "kind": "newtype",
@@ -14893,7 +16974,10 @@
    "verdict": "indexed",
    "reason": "SCALAR-EXCEPTION-style external entry: DbMessage::GetRecord.key (db_message.rs:383-390) decodes RecordId through the private record_id_wire adapter (#[serde(with = \"record_id_wire\")]) which uses serde_bytes::ByteArray::<16>: serialize emits the 16 bytes as msgpack bin; deserialize requires EXACTLY 16 bytes (fixed-size bounded visitor, accepts borrowed bytes and owned byte_buf) and is a typed decode error otherwise. The adapter exists because RecordId's own Deserialize binds &[u8] and fails under buffering msgpack decode. Fixed-length bin has no keys, hence indexed.",
    "serde": [
-    "with = \"record_id_wire\" (adapter over serde_bytes::ByteArray<16>)"
+    {
+     "name": "with",
+     "value": "record_id_wire"
+    }
    ],
    "fields": [
     {
@@ -14903,91 +16987,8 @@
      "serde": []
     }
    ],
-   "unreachable_reason": "adapter-level decode target: reached only through DbMessage::GetRecord's serde(with) hook, not typed as a named field type"
-  },
-  "StringOrSeq": {
-   "crate": "shamir-query-types",
-   "path": "src/read/filter/filter_enum.rs",
-   "kind": "enum",
-   "impl": "derived",
-   "verdict": "named",
-   "reason": "function-local untagged helper enum inside de_field_path (filter_enum.rs:415-428): decodes a FieldPath from either a single string or an array of string segments; serialization always emits the canonical array form. IDENTIFIER-FREE scalar/sequence buffering - registered as the explicit scalar exception the design doc requires for Filter's deserialize_with hook.",
-   "serde": [
-    "untagged"
-   ],
-   "variants": [
-    {
-     "name": "One",
-     "wire": "string",
-     "shape": "newtype",
-     "serde": [],
-     "fields": [
-      {
-       "name": "0",
-       "wire": "0",
-       "type": "String",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "Many",
-     "wire": "array",
-     "shape": "newtype",
-     "serde": [],
-     "fields": [
-      {
-       "name": "0",
-       "wire": "0",
-       "type": "Vec<String>",
-       "serde": []
-      }
-     ]
-    }
-   ],
-   "unreachable_reason": "function-local helper inside the de_field_path deserialize_with hook; never named in a reachable field type"
-  },
-  "nonzero_u64_wire::Wire": {
-   "crate": "shamir-query-types",
-   "path": "src/durability/durability_override.rs",
-   "kind": "enum",
-   "impl": "derived",
-   "verdict": "named",
-   "reason": "function-local untagged helper enum inside the nonzero_u64_wire serde(with) module (durability_override.rs:13-45): decodes DurabilityOverride.wal_retention_max_bytes from either a decimal string (NonZeroU64 serialized as string so values above i64::MAX survive signed-only msgpack consumers) or a legacy u64. IDENTIFIER-FREE scalar buffering - registered as the explicit scalar exception for the durability helper.",
-   "serde": [
-    "untagged"
-   ],
-   "variants": [
-    {
-     "name": "Decimal",
-     "wire": "string",
-     "shape": "newtype",
-     "serde": [],
-     "fields": [
-      {
-       "name": "0",
-       "wire": "0",
-       "type": "String",
-       "serde": []
-      }
-     ]
-    },
-    {
-     "name": "Number",
-     "wire": "u64",
-     "shape": "newtype",
-     "serde": [],
-     "fields": [
-      {
-       "name": "0",
-       "wire": "0",
-       "type": "u64",
-       "serde": []
-      }
-     ]
-    }
-   ],
-   "unreachable_reason": "function-local helper inside the nonzero_u64_wire serde(with) hook; never named in a reachable field type"
+   "unreachable_reason": "adapter-level decode target: reached only through DbMessage::GetRecord's serde(with) hook, not typed as a named field type",
+   "note": "adapter over serde_bytes::ByteArray<16>"
   }
  }
 }
