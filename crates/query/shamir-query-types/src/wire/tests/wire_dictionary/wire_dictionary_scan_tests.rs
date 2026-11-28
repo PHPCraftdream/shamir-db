@@ -332,12 +332,8 @@ fn validate_snapshot_model(snapshot: &Snapshot) -> Result<(), String> {
 pub(super) fn verify_decode_helpers(snapshot: &Snapshot) -> Result<(), String> {
     for (owner, t) in &snapshot.types {
         for h in &t.decode_helpers {
-            let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .ancestors()
-                .nth(3)
-                .expect("crate sits three levels below the repo root")
-                .to_path_buf();
-            let file = repo_root.join(&h.file);
+            // Snapshot `file` is crate-relative, like the entry `path`.
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(&h.file);
             let text = fs::read_to_string(&file).map_err(|e| {
                 format!(
                     "decode helper `{}` of snapshot type {owner}: cannot read its owner file \

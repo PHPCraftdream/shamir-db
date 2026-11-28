@@ -30,7 +30,7 @@ fn fixture_missing_decode_helper_name_fails_real_verifier() {
     let mut owner = fixture_snap_type("struct", vec![]);
     owner.decode_helpers.push(SnapHelper {
         name: "MissingFixtureHelper".to_string(),
-        file: "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/wire_dictionary_scan_fixture_tests.rs".to_string(),
+        file: "src/wire/tests/wire_dictionary/wire_dictionary_scan_fixture_tests.rs".to_string(),
     });
     let snapshot = Snapshot {
         schema_version: 1,
