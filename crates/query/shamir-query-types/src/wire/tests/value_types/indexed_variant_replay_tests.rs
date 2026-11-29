@@ -1,0 +1,223 @@
+//! Variant capture/replay and indexed production DTO fixture tests.
+
+use crate::admin::{CreateIndexOp, CreateTableOp};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding};
+use crate::filter::{Filter, FilterValue};
+use crate::read::ReadQuery;
+use crate::wire::codec::indexed_keys::IndexedKeys;
+use crate::wire::db_message::{DbRequest, DbResponse};
+use serde::{Serialize, Serializer};
+use shamir_collections::TMap;
+use shamir_types::types::value::QueryValue;
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    let mut serializer = rmp_serde::Serializer::new(Vec::new());
+    value.serialize(IndexedKeys(&mut serializer)).unwrap();
+    serializer.into_inner()
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+fn fixture() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../test-vectors/wire-dict-spike.json"
+    ))
+    .unwrap()
+}
+
+// Declaration order fixes the variant ids the CI fixture pins: do not reorder.
+#[derive(Serialize)]
+enum VariantOracle {
+    Unit,
+    Payload(String),
+}
+#[derive(Serialize)]
+enum Shape {
+    Unit,
+    Tuple(u8, Vec<u8>),
+    Struct {
+        first: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skipped: Option<u8>,
+        nested: Vec<u8>,
+    },
+}
+#[derive(Serialize)]
+struct Inner {
+    value: u8,
+}
+#[derive(Serialize)]
+enum Nested {
+    Tuple(Inner),
+}
+
+#[test]
+fn unit_variant_matches_its_ci_fixture_bytes() {
+    let oracle = fixture();
+    assert_eq!(
+        Some(hex(&encode(&Shape::Unit)).as_str()),
+        oracle["generated_oracles"]["synthetic_unit_variant"].as_str()
+    );
+    assert_eq!(
+        Some(hex(&encode(&VariantOracle::Unit)).as_str()),
+        oracle["generated_oracles"]["unit_variant_map"].as_str()
+    );
+}
+
+#[test]
+fn newtype_variant_matches_its_ci_fixture_bytes() {
+    let oracle = fixture();
+    assert_eq!(
+        Some(hex(&encode(&VariantOracle::Payload("x".into()))).as_str()),
+        oracle["generated_oracles"]["newtype_variant_map"].as_str()
+    );
+}
+
+#[test]
+fn tuple_variant_matches_its_ci_fixture_bytes() {
+    let oracle = fixture();
+    assert_eq!(
+        Some(hex(&encode(&Shape::Tuple(5, vec![6, 7]))).as_str()),
+        oracle["generated_oracles"]["synthetic_tuple_variant"].as_str()
+    );
+}
+
+#[test]
+fn struct_variant_matches_its_ci_fixture_bytes() {
+    let oracle = fixture();
+    assert_eq!(
+        Some(
+            hex(&encode(&Shape::Struct {
+                first: "a",
+                skipped: None,
+                nested: vec![9],
+            }))
+            .as_str()
+        ),
+        oracle["generated_oracles"]["synthetic_struct_variant_skip_gap"].as_str()
+    );
+}
+
+#[test]
+fn tuple_variant_replay_recursively_indexes_nested_structs() {
+    assert_eq!(
+        encode(&Nested::Tuple(Inner { value: 9 })),
+        [0x81, 0x00, 0x91, 0x81, 0x00, 0x09]
+    );
+}
+
+struct HumanReadableProbe;
+impl Serialize for HumanReadableProbe {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let human_readable = serializer.is_human_readable();
+        serializer.serialize_bool(human_readable)
+    }
+}
+
+#[test]
+fn adapter_forwards_rmp_serde_non_human_readable_probe() {
+    assert_eq!(encode(&HumanReadableProbe), [0xc2]);
+}
+
+#[test]
+fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
+    let mut queries = TMap::default();
+    queries.insert(
+        "read".to_string(),
+        QueryEntry {
+            op: BatchOp::Read(ReadQuery {
+                r#where: Some(Filter::Eq {
+                    field: vec!["status".into()],
+                    value: FilterValue::String("active".into()),
+                }),
+                ..ReadQuery::new("events")
+            }),
+            return_result: true,
+            after: Vec::new(),
+            when: None,
+            abort_on_skip: false,
+        },
+    );
+    queries.insert(
+        "table".to_string(),
+        QueryEntry {
+            op: BatchOp::CreateTable(CreateTableOp {
+                create_table: "events".into(),
+                repo: "main".into(),
+                if_not_exists: true,
+                retention: None,
+                schema: None,
+            }),
+            return_result: true,
+            after: Vec::new(),
+            when: None,
+            abort_on_skip: false,
+        },
+    );
+    queries.insert(
+        "index".to_string(),
+        QueryEntry {
+            op: BatchOp::CreateIndex(CreateIndexOp {
+                create_index: "idx_events_status".into(),
+                table: "events".into(),
+                fields: vec![vec!["status".into()]],
+                unique: true,
+                sorted: false,
+                repo: "main".into(),
+                index_type: None,
+                fts_tokenizer: None,
+                fts_language: None,
+                functional_op: None,
+                functional_args: None,
+                vector_dim: None,
+                vector_metric: None,
+                vector_quantization: None,
+                include: Vec::new(),
+                if_not_exists: false,
+            }),
+            return_result: true,
+            after: Vec::new(),
+            when: None,
+            abort_on_skip: false,
+        },
+    );
+    let execute = DbRequest::Execute {
+        query_version: 4,
+        db: "app".into(),
+        batch: BatchRequest {
+            id: QueryValue::Null,
+            name: None,
+            transactional: false,
+            isolation: None,
+            durability: None,
+            index_visibility: None,
+            visibility_wait: None,
+            queries,
+            return_all: true,
+            return_only: None,
+            limits: BatchLimits::default(),
+            interner_epochs: TMap::default(),
+            result_encoding: ResultEncoding::Name,
+        },
+    };
+    let batch = DbResponse::Batch {
+        response: BatchResponse {
+            id: QueryValue::Null,
+            results: TMap::default(),
+            execution_plan: Vec::new(),
+            edge_provenance: TMap::default(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: TMap::default(),
+        },
+    };
+    let oracle = fixture()["production_dto_probes"].clone();
+    assert_eq!(
+        Some(hex(&encode(&execute)).as_str()),
+        oracle["db_request_execute_nested_filter_create_table_index"]["encoded_hex"].as_str()
+    );
+    assert_eq!(
+        Some(hex(&encode(&batch)).as_str()),
+        oracle["db_response_batch_minimal"]["encoded_hex"].as_str()
+    );
+}

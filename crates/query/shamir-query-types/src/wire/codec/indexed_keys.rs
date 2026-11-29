@@ -105,37 +105,53 @@ impl<M: SerializeMap> SerializeStruct for IndexedStruct<M> {
     }
 }
 /// Encodes tuple variants as a one-entry numeric map containing an array payload.
-/// `S` is the serializer used to emit the external tag and payload.
+/// Only the fields of this variant are buffered; each captured value is replayed
+/// through the wrapped serializer at `end`.
 pub struct TupleVariant<S> {
     serializer: S,
     index: u32,
-    values: Vec<Vec<u8>>,
+    values: Vec<Value>,
 }
-// Tuple-variant payloads use an intermediate MessagePack value to preserve the generic Serializer API.
+fn capture_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, String> {
+    let encoded = rmp_serde::to_vec(&IndexedValue(value)).map_err(|error| error.to_string())?;
+    rmpv::decode::read_value(&mut Cursor::new(encoded)).map_err(|error| error.to_string())
+}
+struct TuplePayload<'a>(&'a [Value]);
+impl Serialize for TuplePayload<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
+        for value in self.0 {
+            sequence.serialize_element(value)?;
+        }
+        sequence.end()
+    }
+}
+struct StructVariantPayload<'a>(&'a [(u64, Value)]);
+impl Serialize for StructVariantPayload<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in self.0 {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
 impl<S: Serializer> SerializeTupleVariant for TupleVariant<S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), S::Error> {
-        let value = rmp_serde::to_vec(&IndexedValue(value)).map_err(ser::Error::custom)?;
-        self.values.push(value);
+        self.values
+            .push(capture_value(value).map_err(ser::Error::custom)?);
         Ok(())
     }
     fn end(self) -> Result<S::Ok, S::Error> {
-        let values = self
-            .values
-            .iter()
-            .map(|bytes| {
-                rmpv::decode::read_value(&mut Cursor::new(bytes)).map_err(ser::Error::custom)
-            })
-            .collect::<Result<Vec<Value>, S::Error>>()?;
-        let payload = Value::Array(values);
         let mut map = self.serializer.serialize_map(Some(1))?;
-        map.serialize_entry(&self.index, &payload)?;
+        map.serialize_entry(&self.index, &TuplePayload(&self.values))?;
         map.end()
     }
 }
 /// Encodes struct variants as a one-entry numeric map containing indexed fields.
-/// `S` is the serializer used to emit the external tag and payload.
+/// Only the fields of this variant are buffered, then replayed through the wrapped serializer.
 pub struct IndexedStructVariant<S> {
     serializer: S,
     index: u32,
@@ -152,10 +168,8 @@ impl<S: Serializer> SerializeStructVariant for IndexedStructVariant<S> {
     ) -> Result<(), S::Error> {
         let key = self.next;
         self.next += 1;
-        let encoded = rmp_serde::to_vec(&IndexedValue(value)).map_err(ser::Error::custom)?;
-        let value = rmpv::decode::read_value(&mut Cursor::new(encoded.as_slice()))
-            .map_err(ser::Error::custom)?;
-        self.fields.push((key, value));
+        self.fields
+            .push((key, capture_value(value).map_err(ser::Error::custom)?));
         Ok(())
     }
     fn skip_field(&mut self, _: &'static str) -> Result<(), S::Error> {
@@ -163,14 +177,8 @@ impl<S: Serializer> SerializeStructVariant for IndexedStructVariant<S> {
         Ok(())
     }
     fn end(self) -> Result<S::Ok, S::Error> {
-        let payload = Value::Map(
-            self.fields
-                .into_iter()
-                .map(|(k, v)| (Value::from(k), v))
-                .collect(),
-        );
         let mut map = self.serializer.serialize_map(Some(1))?;
-        map.serialize_entry(&self.index, &payload)?;
+        map.serialize_entry(&self.index, &StructVariantPayload(&self.fields))?;
         map.end()
     }
 }

@@ -1,10 +1,10 @@
 //! Exact MessagePack oracles for the IndexedKeys serializer adapter.
 
 use crate::wire::codec::indexed_keys::IndexedKeys;
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use shamir_collections::{TFxMap, TMap};
 
-fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+fn encode_raw<T: Serialize>(value: &T) -> Vec<u8> {
     let mut serializer = rmp_serde::Serializer::new(Vec::new());
     value
         .serialize(IndexedKeys(&mut serializer))
@@ -12,40 +12,50 @@ fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     serializer.into_inner()
 }
 
-#[derive(Serialize)]
+fn encode<T: Serialize + DeserializeOwned + PartialEq>(value: &T) -> Vec<u8> {
+    let bytes = encode_raw(value);
+    let plain: T = rmp_serde::from_slice(&bytes).expect("plain fixture decode succeeds");
+    let strict: T =
+        crate::wire::codec::strict_ids::decode(&bytes).expect("StrictIds fixture decode succeeds");
+    assert!(plain == *value, "plain fixture round trip differs");
+    assert!(strict == *value, "StrictIds fixture round trip differs");
+    bytes
+}
+
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Basic {
     #[serde(rename = "renamed")]
     first: u8,
     second: Option<u8>,
 }
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Skip {
     first: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     omitted: Option<u8>,
     last: u8,
 }
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Child {
     text: String,
 }
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Parent {
     child: Child,
     optional: Option<Child>,
 }
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Tuple(u8, String);
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Newtype(Child);
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 enum Variants {
     Unit,
     Newtype(Child),
     Tuple(u8, String),
     Struct { first: u8, second: String },
 }
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct FlattenOuter {
     #[serde(flatten)]
     child: Child,
@@ -144,7 +154,7 @@ fn dynamic_string_maps_sequences_and_bytes_keep_their_original_shapes() {
     );
     assert_eq!(encode(&vec![1_u8, 2]), [0x92, 0x01, 0x02]);
     assert_eq!(
-        encode(&serde_bytes::Bytes::new(&[0x11, 0x22])),
+        encode(&serde_bytes::ByteBuf::from(vec![0x11, 0x22])),
         [0xc4, 0x02, 0x11, 0x22]
     );
 }
@@ -154,10 +164,12 @@ fn dynamic_string_maps_sequences_and_bytes_keep_their_original_shapes() {
 #[test]
 fn flatten_is_not_indexed_and_remains_an_explicitly_unsupported_wire_shape() {
     // The flattened child key is forwarded as a dynamic string-key map entry, not an outer id.
-    assert_eq!(
-        encode(&FlattenOuter {
-            child: Child { text: "f".into() }
-        }),
-        [0x81, 0xa4, b't', b'e', b'x', b't', 0xa1, b'f']
-    );
+    let encoded = encode_raw(&FlattenOuter {
+        child: Child { text: "f".into() },
+    });
+    assert_eq!(encoded, [0x81, 0xa4, b't', b'e', b'x', b't', 0xa1, b'f']);
+    let plain: FlattenOuter =
+        rmp_serde::from_slice(&encoded).expect("plain flatten decode succeeds");
+    assert_eq!(plain.child.text, "f");
+    assert!(crate::wire::codec::strict_ids::decode::<FlattenOuter>(&encoded).is_err());
 }

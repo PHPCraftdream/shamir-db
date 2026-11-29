@@ -14,9 +14,9 @@ use crate::batch::{
 use crate::durability::DurabilityOverride;
 use crate::read::QueryRecord;
 use crate::read::{QueryResult, ReadQuery};
+use crate::wire::change_password_secrets::ChangePasswordSecrets;
+use crate::wire::cursor_id::CursorId;
 use crate::wire::repl::{ReplRequest, ReplResponse};
-use crate::wire::scalars::change_password_secrets::ChangePasswordSecrets;
-use crate::wire::scalars::cursor_id::CursorId;
 use crate::wire::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView};
 use shamir_types::types::record_id::RecordId;
 
