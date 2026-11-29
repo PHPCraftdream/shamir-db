@@ -53,10 +53,10 @@ fn raw_key_that_is_not_16_bytes_is_refused() {
     assert_no_leftovers(&root, &target);
 }
 
-/// Test the actual import entry with valid artifacts differing in exactly
-/// one record key. The format writer supplies canonical section/frame
-/// encoding; surgery changes only the second key and recalculates integrity
-/// fields so the verifier reaches its same-pass ordering diagnostic.
+/// Test the actual import entry with artifacts differing in exactly one record
+/// key. The duplicate is the writer's container with the second key rewritten
+/// (the verifier refuses it at the second record, before the trailer); the
+/// control is built by the writer with a distinct second key and imports.
 #[test]
 fn duplicate_key_is_typed_refusal_before_publication_and_key_change_imports() {
     let dir = tempfile::tempdir().unwrap();
@@ -67,7 +67,14 @@ fn duplicate_key_is_typed_refusal_before_publication_and_key_change_imports() {
     ])
     .unwrap();
     let duplicate = change_record_key(&base, 1, &[0x02; 16], vec![0x01; 16]);
-    let control = change_record_key(&base, 1, &[0x02; 16], vec![0x03; 16]);
+    // Built by the format writer, not by surgery: the trailer digests of a
+    // rewritten container are not recomputed, so only the writer yields a
+    // control that passes to publication.
+    let control = handcrafted_records_bytes(&[
+        ("main", "rows", vec![0x01; 16]),
+        ("main", "rows", vec![0x03; 16]),
+    ])
+    .unwrap();
     let duplicate_path = write_bytes(&root.join("duplicate.mpack"), &duplicate);
     let control_path = write_bytes(&root.join("control.mpack"), &control);
     let target = root.join("duplicate-target");
