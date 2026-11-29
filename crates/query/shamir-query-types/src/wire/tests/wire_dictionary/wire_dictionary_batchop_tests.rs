@@ -17,11 +17,12 @@
 //!
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+use super::scan::wire_dictionary_scan_authorization::batchop_macro_path;
 use super::scan::wire_dictionary_scan_tests::batch_op_variant_payload_types;
 
 // ---------------------------------------------------------------------------
@@ -54,11 +55,7 @@ struct BatchOpEntry {
 }
 
 fn snapshot_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("crate sits three levels below the repo root")
-        .join("docs/guide-docs/client-server-protocol-spec/wire-dictionary.json")
+    super::scan::wire_dictionary_scan_authorization::snapshot_file().expect("wire snapshot path")
 }
 
 fn load_ops() -> Vec<BatchOpEntry> {
@@ -103,7 +100,7 @@ fn scan_batch_op_ops() -> Vec<(String, String)> {
 /// (the macro grammar changed — update this extractor, never guess).
 /// Returns the (variant, key) pairs in MACRO ARM order.
 fn macro_op_key_pairs() -> Vec<(String, String)> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ops/batch/ops/op_kind.rs");
+    let path = batchop_macro_path().expect("BatchOp pin identifies its operation helper");
     let text =
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
     let ast =

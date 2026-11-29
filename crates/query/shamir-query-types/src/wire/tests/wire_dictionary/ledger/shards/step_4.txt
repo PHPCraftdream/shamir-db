@@ -1,0 +1,5 @@
+BatchOp
+QueryEntry
+TransactionInfo
+ResourceRef
+TableRef

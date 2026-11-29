@@ -43,9 +43,7 @@ const HARMLESS_SERDE_KEYS: &[&str] = &[
 ];
 
 /// Serde keys the scanner PINS (they change wire names or wire shape).
-/// `remote` is deliberately ABSENT: it introduces a mirrored foreign type
-/// into the wire surface, which the dictionary model cannot verify — any
-/// use fails the scan (FAIL CLOSED).
+/// `remote` is recorded as a source-owned hook and is not silently ignored.
 const PINNED_SERDE_KEYS: &[&str] = &[
     "default",
     "flatten",
@@ -75,59 +73,61 @@ const PINNED_SERDE_KEYS: &[&str] = &[
 const SHAPE_CHANGING_KEYS: &[&str] = &["field_identifier", "variant_identifier"];
 
 #[derive(Default, Debug, Clone)]
-pub(super) struct SerdeFlags {
+pub(in super::super) struct SerdeFlags {
     /// `#[serde(default)]` = Some(""), `#[serde(default = "path")]` = Some(path)
-    pub(super) default: Option<String>,
-    pub(super) flatten: bool,
-    pub(super) skip_serializing: bool,
-    pub(super) skip_deserializing: bool,
-    pub(super) deny_unknown_fields: bool,
-    pub(super) untagged: bool,
-    pub(super) transparent: bool,
+    pub(in super::super) default: Option<String>,
+    pub(in super::super) flatten: bool,
+    pub(in super::super) skip_serializing: bool,
+    pub(in super::super) skip_deserializing: bool,
+    pub(in super::super) deny_unknown_fields: bool,
+    pub(in super::super) untagged: bool,
+    pub(in super::super) transparent: bool,
     /// container `tag = "..."`
-    pub(super) tag: Option<String>,
+    pub(in super::super) tag: Option<String>,
     /// container `content = "..."`
-    pub(super) content: Option<String>,
+    pub(in super::super) content: Option<String>,
     /// container/variant `rename_all = "..."`
-    pub(super) rename_all: Option<String>,
+    pub(in super::super) rename_all: Option<String>,
     /// `skip_serializing_if = "..."`
-    pub(super) skip_serializing_if: Option<String>,
+    pub(in super::super) skip_serializing_if: Option<String>,
     /// `with = "..."`
-    pub(super) with: Option<String>,
+    pub(in super::super) with: Option<String>,
     /// `serialize_with = "..."`
-    pub(super) serialize_with: Option<String>,
+    pub(in super::super) serialize_with: Option<String>,
     /// `deserialize_with = "..."`
-    pub(super) deserialize_with: Option<String>,
+    pub(in super::super) deserialize_with: Option<String>,
     /// every `rename = "..."` value
-    pub(super) renames: Vec<String>,
+    pub(in super::super) renames: Vec<String>,
     /// every `alias = "..."` value
-    pub(super) aliases: Vec<String>,
+    pub(in super::super) aliases: Vec<String>,
     /// `from = "T"` conversion target (serde deserializes T, converts)
-    pub(super) from: Option<String>,
-    pub(super) try_from: Option<String>,
-    pub(super) into: Option<String>,
+    pub(in super::super) from: Option<String>,
+    pub(in super::super) try_from: Option<String>,
+    pub(in super::super) into: Option<String>,
+    pub(in super::super) remote: Option<String>,
+    pub(in super::super) derive_wire_codec: bool,
     /// container `rename_all_fields = "..."` (enum variant FIELD names)
-    pub(super) rename_all_fields: Option<String>,
+    pub(in super::super) rename_all_fields: Option<String>,
     /// `#[serde(skip)]` = skip_serializing + skip_deserializing; recorded as
     /// the `skip` attribute string itself so the JSON can pin it exactly.
-    pub(super) skip: bool,
+    pub(in super::super) skip: bool,
     /// variant-level `#[serde(other)]`
-    pub(super) other: bool,
+    pub(in super::super) other: bool,
     /// `rename(serialize = "a")` values
-    pub(super) renames_serialize: Vec<String>,
+    pub(in super::super) renames_serialize: Vec<String>,
     /// `rename(deserialize = "b")` values — the DESERIALIZE value is the
     /// identifier serde's field/variant visitor matches on, so it is the
     /// effective wire name when no plain `rename` is present.
-    pub(super) renames_deserialize: Vec<String>,
+    pub(in super::super) renames_deserialize: Vec<String>,
     /// directional `rename_all(serialize = "...")` (container/variant level)
-    pub(super) rename_all_serialize: Option<String>,
+    pub(in super::super) rename_all_serialize: Option<String>,
     /// directional `rename_all(deserialize = "...")` — the effective rule
     /// for wire names when no plain `rename_all` is present.
-    pub(super) rename_all_deserialize: Option<String>,
+    pub(in super::super) rename_all_deserialize: Option<String>,
     /// directional `rename_all_fields(serialize = "...")` (container level)
-    pub(super) rename_all_fields_serialize: Option<String>,
+    pub(in super::super) rename_all_fields_serialize: Option<String>,
     /// directional `rename_all_fields(deserialize = "...")`
-    pub(super) rename_all_fields_deserialize: Option<String>,
+    pub(in super::super) rename_all_fields_deserialize: Option<String>,
 }
 impl SerdeFlags {
     /// The rule governing DESERIALIZE wire names: the directional
@@ -200,6 +200,7 @@ impl SerdeFlags {
             (&self.with, "with"),
             (&self.serialize_with, "serialize_with"),
             (&self.deserialize_with, "deserialize_with"),
+            (&self.remote, "remote"),
         ] {
             if let Some(v) = value {
                 set.insert((key.to_string(), Some(v.clone())));
@@ -249,6 +250,16 @@ impl SerdeFlags {
         }
         let mut flags = SerdeFlags::default();
         let mut helper_targets = Vec::new();
+        for attr in attrs {
+            if attr.path().is_ident("derive") {
+                let _ = attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("WireCodec") {
+                        flags.derive_wire_codec = true;
+                    }
+                    Ok(())
+                });
+            }
+        }
         for attr in attrs {
             if !attr.path().is_ident("serde") {
                 continue;
@@ -432,14 +443,10 @@ impl SerdeFlags {
                         }
                         Ok(())
                     }
-                    // FAIL CLOSED: `remote` mirrors a FOREIGN type into this
-                    // crate's wire surface; the scanner cannot see the other
-                    // crate's source, so the shape is unverifiable. Zero uses
-                    // today — any appearance fails the scan.
-                    "remote" => Err(meta.error(
-                        "serde `remote` is not modelable by the wire dictionary — the mirrored \
-                         type lives in another crate and cannot be scanned",
-                    )),
+                    "remote" => {
+                        flags.remote = Some(value_lit()?);
+                        Ok(())
+                    }
                     k if HARMLESS_SERDE_KEYS.contains(&k) => {
                         // pinned-irrelevant: consume an attached value, if any
                         if meta.input.peek(syn::Token![=]) {
@@ -486,36 +493,36 @@ impl SerdeFlags {
 
 /// One field (or unnamed-field index).
 #[derive(Debug, Clone)]
-pub(super) struct Member {
+pub(in super::super) struct Member {
     /// Rust identifier as written (`r#where` normalizes to `where`),
     /// or the index for unnamed fields.
-    pub(super) name: String,
+    pub(in super::super) name: String,
     /// EFFECTIVE WIRE NAME: `rename` if present, else the identifier under
     /// the container's `rename_all` rule.
-    pub(super) wire: String,
+    pub(in super::super) wire: String,
     /// Member type as written; STRING not syn::Type (corpus must stay Send+Sync).
-    pub(super) ty: String,
-    pub(super) flags: SerdeFlags,
+    pub(in super::super) ty: String,
+    pub(in super::super) flags: SerdeFlags,
 }
 
 /// One enum variant with its kind and payload fields.
 #[derive(Debug, Clone)]
-pub(super) struct VariantRec {
-    pub(super) name: String,
+pub(in super::super) struct VariantRec {
+    pub(in super::super) name: String,
     /// effective wire name (rename / container rename_all)
-    pub(super) wire: String,
-    pub(super) shape: &'static str, // "unit" | "newtype" | "tuple" | "struct"
-    pub(super) flags: SerdeFlags,
-    pub(super) fields: Vec<Member>,
+    pub(in super::super) wire: String,
+    pub(in super::super) shape: &'static str, // "unit" | "newtype" | "tuple" | "struct"
+    pub(in super::super) flags: SerdeFlags,
+    pub(in super::super) fields: Vec<Member>,
 }
 
 /// A scanned struct or enum, keyed by its base type name.
 #[derive(Debug, Clone)]
-pub(super) struct ScanEntry {
-    pub(super) kind: &'static str, // "struct" | "enum" | "newtype" | "tuple" | "unit"
-    pub(super) container: SerdeFlags,
-    pub(super) fields: Vec<Member>,
-    pub(super) variants: Vec<VariantRec>,
+pub(in super::super) struct ScanEntry {
+    pub(in super::super) kind: &'static str, // "struct" | "enum" | "newtype" | "tuple" | "unit"
+    pub(in super::super) container: SerdeFlags,
+    pub(in super::super) fields: Vec<Member>,
+    pub(in super::super) variants: Vec<VariantRec>,
 }
 
 /// serde RenameRule behavior, matching serde_derive-1.0.229.
@@ -968,7 +975,7 @@ fn collect_items_scoped(items: &[Item], context: &mut ScanContext<'_>) {
 }
 
 /// Collect Rust source files.
-pub(super) fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(in super::super) fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries =
         fs::read_dir(dir).map_err(|e| format!("cannot read directory {}: {e}", dir.display()))?;
     for entry in entries {

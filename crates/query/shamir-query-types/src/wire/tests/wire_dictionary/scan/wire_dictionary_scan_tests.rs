@@ -44,24 +44,24 @@ use super::wire_dictionary_scan_typegraph::{
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize, Debug)]
-pub(super) struct Snapshot {
+pub(in super::super) struct Snapshot {
     pub(super) schema_version: u32,
     pub(super) roots: Vec<String>,
-    pub(super) types: BTreeMap<String, SnapshotType>,
+    pub(in super::super) types: BTreeMap<String, SnapshotType>,
 }
 
 #[derive(Deserialize, Debug)]
-pub(super) struct SnapshotType {
+pub(in super::super) struct SnapshotType {
     #[serde(rename = "crate")]
-    pub(super) crate_name: String,
+    pub(in super::super) crate_name: String,
     /// OPTIONAL: an in-crate entry MUST carry a non-empty path and an
     /// external-crate entry MUST NOT — enforced by `validate_snapshot_model`.
     #[serde(default)]
-    pub(super) path: Option<String>,
+    pub(in super::super) path: Option<String>,
     pub(super) kind: String,
     #[serde(rename = "impl")]
-    pub(super) impl_kind: String,
-    pub(super) verdict: String,
+    pub(in super::super) impl_kind: String,
+    pub(in super::super) verdict: String,
     #[serde(default)]
     pub(super) reason: String,
     /// OPTIONAL non-empty justification for an in-crate entry the CHECK 2
@@ -89,52 +89,52 @@ pub(super) struct SnapshotType {
     /// present only for value-carrying attrs and directional attrs already
     /// split (`rename_serialize`, `rename_deserialize`, ...).
     #[serde(default)]
-    pub(super) serde: Vec<SnapAttr>,
+    pub(in super::super) serde: Vec<SnapAttr>,
     #[serde(default)]
-    pub(super) fields: Vec<SnapField>,
+    pub(in super::super) fields: Vec<SnapField>,
     #[serde(default)]
-    pub(super) variants: Vec<SnapVariant>,
+    pub(in super::super) variants: Vec<SnapVariant>,
 }
 
 /// One structured serde attribute from the snapshot (`{"name","value"}`).
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
-pub(super) struct SnapAttr {
-    pub(super) name: String,
+pub(in super::super) struct SnapAttr {
+    pub(in super::super) name: String,
     /// Present ONLY for value-carrying attributes; flags carry none.
     #[serde(default)]
-    pub(super) value: Option<String>,
+    pub(in super::super) value: Option<String>,
 }
 
 /// One hand-written decode helper owned by a snapshot entry.
 #[derive(Deserialize, Debug, Clone)]
 pub(super) struct SnapHelper {
-    pub(super) name: String,
+    pub(in super::super) name: String,
     pub(super) file: String,
 }
 
 #[derive(Deserialize, Debug)]
-pub(super) struct SnapField {
-    pub(super) name: String,
+pub(in super::super) struct SnapField {
+    pub(in super::super) name: String,
     /// effective wire name pinned by the scanner's rename/rename_all rules
     #[serde(default)]
-    pub(super) wire: String,
+    pub(in super::super) wire: String,
     #[serde(rename = "type", default)]
-    pub(super) ty: String,
+    pub(in super::super) ty: String,
     #[serde(default)]
-    pub(super) serde: Vec<SnapAttr>,
+    pub(in super::super) serde: Vec<SnapAttr>,
 }
 
 #[derive(Deserialize, Debug)]
-pub(super) struct SnapVariant {
-    pub(super) name: String,
-    pub(super) shape: String,
+pub(in super::super) struct SnapVariant {
+    pub(in super::super) name: String,
+    pub(in super::super) shape: String,
     /// effective wire name pinned by the scanner's rename/rename_all rules
     #[serde(default)]
-    pub(super) wire: String,
+    pub(in super::super) wire: String,
     #[serde(default)]
-    pub(super) serde: Vec<SnapAttr>,
+    pub(in super::super) serde: Vec<SnapAttr>,
     #[serde(default)]
-    pub(super) fields: Vec<SnapField>,
+    pub(in super::super) fields: Vec<SnapField>,
 }
 
 /// The canonical attribute PAIR set shape shared by the scanner's
@@ -176,23 +176,20 @@ fn sets_diff(expected: &SnapPairs, actual: &SnapPairs) -> String {
 // ---------------------------------------------------------------------------
 
 pub(in super::super) struct Corpus {
-    pub(super) scan: BTreeMap<String, ScanEntry>,
+    pub(in super::super) scan: BTreeMap<String, ScanEntry>,
     /// crate type alias name → target type string (`Item::Type`)
-    pub(super) aliases: BTreeMap<String, String>,
-    pub(super) snapshot: Snapshot,
+    pub(in super::super) aliases: BTreeMap<String, String>,
+    pub(in super::super) snapshot: Snapshot,
     /// type name → defining files, ONE ENTRY PER DEFINITION: a name with a
     /// list longer than one is AMBIGUOUS (even if both definitions sit in
     /// the SAME file); any resolution to it fails unless the snapshot entry
     /// pins the qualifying path.
-    pub(super) defining: BTreeMap<String, Vec<PathBuf>>,
+    pub(in super::super) defining: BTreeMap<String, Vec<PathBuf>>,
 }
 
-fn snapshot_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("crate sits three levels below the repo root")
-        .join("docs/guide-docs/client-server-protocol-spec/wire-dictionary.json")
+pub(in super::super) fn snapshot_file() -> PathBuf {
+    super::wire_dictionary_scan_authorization::snapshot_file()
+        .expect("wire snapshot path must resolve")
 }
 
 pub(in super::super) fn batch_op_variant_payload_types() -> Vec<(String, String)> {
@@ -262,7 +259,7 @@ pub(in super::super) fn corpus() -> &'static Corpus {
             scan.len(),
             src_root.display()
         );
-        let path = snapshot_path();
+        let path = snapshot_file();
         let text = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read snapshot {}: {e}", path.display()));
         let snapshot: Snapshot = serde_json::from_str(&text)

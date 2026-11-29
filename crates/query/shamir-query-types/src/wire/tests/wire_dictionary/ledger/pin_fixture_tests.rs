@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::super::super::wire_dictionary_scan_typegraph::validate_snapshot_path_pin;
+use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::validate_snapshot_path_pin;
 
 #[test]
 fn moved_definition_reports_exact_snapshot_pin_to_update() {

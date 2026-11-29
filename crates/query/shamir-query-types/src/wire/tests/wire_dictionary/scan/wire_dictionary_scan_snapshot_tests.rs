@@ -1,4 +1,4 @@
-use super::ledger::wire_dictionary_ledger::check as check_ledger;
+use super::wire_dictionary_ledger::check as check_ledger;
 use super::wire_dictionary_scan_tests::{
     check_all_types, check_completeness, check_hand_written_exist, check_snapshot_sanity, corpus,
 };

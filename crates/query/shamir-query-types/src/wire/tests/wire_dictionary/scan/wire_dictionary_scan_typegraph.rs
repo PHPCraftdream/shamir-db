@@ -243,7 +243,7 @@ fn allowed_heads(c: &Corpus) -> BTreeSet<String> {
     out
 }
 
-pub(super) fn validate_snapshot_path_pin(
+pub(in super::super) fn validate_snapshot_path_pin(
     name: &str,
     snapshot_path: Option<&str>,
     definitions: Option<&[PathBuf]>,
@@ -285,7 +285,7 @@ fn snapshot_pinned_path_from_value(snapshot_path: &str, paths: &[PathBuf]) -> bo
 
 /// disambiguation: the snapshot `path` is repo-relative, e.g.
 /// `src/ops/...`, the scanner's defining paths are absolute.)
-pub(super) fn snapshot_pinned_path<'a>(
+pub(in super::super) fn snapshot_pinned_path<'a>(
     t: &SnapshotType,
     paths: &'a [PathBuf],
 ) -> Option<&'a PathBuf> {
@@ -310,7 +310,7 @@ pub(super) fn snapshot_pinned_path<'a>(
 /// Rescan just the file selected by an exact snapshot path pin. The main
 /// corpus is intentionally keyed by name and retains only the first entry;
 /// parsing this file locally selects the pinned definition instead.
-pub(super) fn scan_definition_at(
+pub(in super::super) fn scan_definition_at(
     path: &Path,
     name: &str,
 ) -> Result<(Option<ScanEntry>, Option<String>), String> {
@@ -351,7 +351,10 @@ pub(super) fn scan_definition_at(
 ///
 /// Termination: a `visited` set guards the worklist. `QueryValue` is a
 /// TERMINAL node (hand-written self-describing impl — see its doc).
-pub(super) fn reachable_syn(c: &Corpus, roots: &[&str]) -> Result<BTreeSet<String>, String> {
+pub(in super::super) fn reachable_syn(
+    c: &Corpus,
+    roots: &[&str],
+) -> Result<BTreeSet<String>, String> {
     let allowed = allowed_heads(c);
     let generic_aliases: BTreeSet<String> = c
         .aliases

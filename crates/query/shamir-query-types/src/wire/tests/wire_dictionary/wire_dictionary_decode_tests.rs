@@ -30,7 +30,7 @@ use rmp::encode::{write_array_len, write_bool, write_map_len, write_nil, write_s
 use shamir_collections::TMap;
 use shamir_types::types::value::QueryValue;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::admin::{CreateIndexOp, CreateTableOp};
 use crate::batch::{
@@ -692,11 +692,8 @@ struct WireSnapshotType {
 }
 
 fn snapshot_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("crate sits three levels below the repo root")
-        .join("docs/guide-docs/client-server-protocol-spec/wire-dictionary.json")
+    super::scan::wire_dictionary_scan_authorization::snapshot_file()
+        .expect("wire snapshot path must resolve")
 }
 
 /// BatchRequest's declared field count, read live from the snapshot.
