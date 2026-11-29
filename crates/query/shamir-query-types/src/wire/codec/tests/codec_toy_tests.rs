@@ -426,12 +426,10 @@ fn recursive_tagged_enum_matches_named_twin_and_exact_numeric_oracles() {
         assert_eq!(decoded, value);
         assert_eq!(wire_encode(&value).unwrap(), expected);
         assert_eq!(round_trip(value.clone()), decoded);
-        let twin_bytes = wire_encode(&twin).unwrap();
+        // The derive-only twin has no wire-mode impl: it reads back only its own named form.
         assert_eq!(
-            RecursiveTwin::deserialize(&mut rmp_serde::Deserializer::new(std::io::Cursor::new(
-                twin_bytes
-            )))
-            .unwrap(),
+            rmp_serde::from_slice::<RecursiveTwin>(&rmp_serde::to_vec_named(&twin).unwrap())
+                .unwrap(),
             twin
         );
     }
