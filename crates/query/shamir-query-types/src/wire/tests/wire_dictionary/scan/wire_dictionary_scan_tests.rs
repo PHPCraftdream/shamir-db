@@ -36,7 +36,8 @@ use super::wire_dictionary_scan_source::{
     collect_items, collect_rs_files, Member, ScanEntry, SerdeFlags,
 };
 use super::wire_dictionary_scan_typegraph::{
-    reachable_syn, scan_definition_at, snapshot_pinned_path, EXCLUDED_TYPE_NAMES,
+    reachable_syn, scan_definition_at, snapshot_pinned_path_result, validate_snapshot_path_pin,
+    EXCLUDED_TYPE_NAMES,
 };
 
 // ---------------------------------------------------------------------------
@@ -259,13 +260,62 @@ pub(in super::super) fn corpus() -> &'static Corpus {
             scan.len(),
             src_root.display()
         );
-        let path = snapshot_file();
-        let text = fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read snapshot {}: {e}", path.display()));
-        let snapshot: Snapshot = serde_json::from_str(&text)
-            .unwrap_or_else(|e| panic!("cannot parse snapshot {}: {e}", path.display()));
+        let snapshot_value = super::wire_dictionary_scan_authorization::snapshot_json()
+            .unwrap_or_else(|error| panic!("wire snapshot parse failed: {error}"));
+        let snapshot_types = snapshot_value
+            .get("types")
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or_else(|| {
+                panic!(
+                    "snapshot {} has no `types` object",
+                    snapshot_file().display()
+                )
+            });
+        let types = snapshot_types
+            .iter()
+            .map(|(name, value)| {
+                let ty: SnapshotType =
+                    serde_json::from_value(value.clone()).unwrap_or_else(|error| {
+                        panic!(
+                            "cannot decode snapshot type {name} in {}: {error}",
+                            snapshot_file().display()
+                        )
+                    });
+                (name.clone(), ty)
+            })
+            .collect();
+        let roots = snapshot_value
+            .get("roots")
+            .and_then(serde_json::Value::as_array)
+            .unwrap_or_else(|| {
+                panic!(
+                    "snapshot {} has no `roots` array",
+                    snapshot_file().display()
+                )
+            })
+            .iter()
+            .map(|root| {
+                root.as_str()
+                    .unwrap_or_else(|| panic!("snapshot root is not a string"))
+                    .to_owned()
+            })
+            .collect();
+        let schema_version = snapshot_value
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_else(|| {
+                panic!(
+                    "snapshot {} has no integer schema_version",
+                    snapshot_file().display()
+                )
+            }) as u32;
+        let snapshot = Snapshot {
+            schema_version,
+            roots,
+            types,
+        };
         validate_snapshot_model(&snapshot)
-            .unwrap_or_else(|e| panic!("snapshot model violation: {e}"));
+            .unwrap_or_else(|error| panic!("snapshot model violation: {error}"));
         verify_decode_helpers(&snapshot)
             .unwrap_or_else(|e| panic!("decode-helper verification failed: {e}"));
         Corpus {
@@ -725,10 +775,10 @@ pub(super) fn check_all_types(c: &Corpus) -> Vec<String> {
         if !snap.unreachable_reason.is_empty() {
             continue; // function-local/decode-only definitions are verified separately
         }
-        if let Err(error) = super::wire_dictionary_scan_typegraph::validate_snapshot_path_pin(
+        if let Err(error) = super::wire_dictionary_scan_typegraph::snapshot_pinned_path_result(
             name,
-            snap.path.as_deref(),
-            c.defining.get(name).map(Vec::as_slice),
+            snap,
+            c.defining.get(name).map(Vec::as_slice).unwrap_or_default(),
         ) {
             mism.push(error);
             continue;
@@ -738,10 +788,10 @@ pub(super) fn check_all_types(c: &Corpus) -> Vec<String> {
             && c.defining.get(name).is_some_and(|paths| paths.len() > 1)
         {
             let paths = c.defining.get(name).expect("ambiguity was checked");
-            let Some(path) = snapshot_pinned_path(snap, paths) else {
-                mism.push(format!("ambiguous wire type {name} has no unique exact snapshot path pin — protocol version change required"));
-                continue;
-            };
+            let path = super::wire_dictionary_scan_typegraph::snapshot_pinned_path_result(
+                name, snap, paths,
+            )
+            .expect("path was validated immediately above");
             match scan_definition_at(path, name) {
                 Ok((Some(rec), _)) => selected_entry = Some(rec),
                 Ok((None, _)) => {

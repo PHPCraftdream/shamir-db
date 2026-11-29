@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
 use syn::ext::IdentExt;
 use syn::visit::Visit;
 use syn::Item;
@@ -229,44 +231,98 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-pub(in super::super) fn snapshot_file() -> Result<PathBuf, String> {
+pub(in crate::wire::tests::wire_dictionary) fn snapshot_file() -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(3)
         .ok_or_else(|| "repository root unavailable".to_string())?;
     Ok(root.join("docs/guide-docs/client-server-protocol-spec/wire-dictionary.json"))
 }
-pub(in super::super) fn pinned_path(type_name: &str) -> Result<PathBuf, String> {
+
+pub(in crate::wire::tests::wire_dictionary) fn snapshot_json(
+) -> Result<&'static serde_json::Value, String> {
+    static SNAPSHOT: OnceLock<Result<serde_json::Value, String>> = OnceLock::new();
+    match SNAPSHOT.get_or_init(|| {
+        let path = snapshot_file()?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        serde_json::from_str(&text)
+            .map_err(|error| format!("cannot parse {}: {error}", path.display()))
+    }) {
+        Ok(value) => Ok(value),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+pub(in crate::wire::tests::wire_dictionary) fn pinned_path(
+    type_name: &str,
+) -> Result<PathBuf, String> {
     let snapshot = snapshot_file()?;
-    let text = std::fs::read_to_string(&snapshot)
-        .map_err(|e| format!("cannot read {}: {e}", snapshot.display()))?;
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("cannot parse {}: {e}", snapshot.display()))?;
+    let json = snapshot_json()?;
     let pin = json
         .get("types")
-        .and_then(|v| v.get(type_name))
-        .and_then(|v| v.get("path"))
+        .and_then(|types| types.get(type_name))
+        .and_then(|ty| ty.get("path"))
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| format!("type {type_name} has no snapshot path pin"))?;
+        .ok_or_else(|| {
+            format!(
+                "type {type_name} has no snapshot path pin in {}; update the snapshot path pin",
+                snapshot.display()
+            )
+        })?;
     Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src")
         .join(pin.strip_prefix("src/").unwrap_or(pin)))
 }
-pub(in super::super) fn pinned_helper_path(
-    type_name: &str,
-    relative: &str,
-) -> Result<PathBuf, String> {
-    Ok(pinned_path(type_name)?
-        .parent()
-        .ok_or_else(|| format!("type {type_name} pin has no parent"))?
-        .join(relative))
-}
-pub(in super::super) fn batchop_macro_path() -> Result<PathBuf, String> {
-    let path = pinned_helper_path("BatchOp", "op_kind.rs")?;
-    if path.is_file() {
-        return Ok(path);
+pub(in crate::wire::tests::wire_dictionary) fn batchop_macro_path() -> Result<PathBuf, String> {
+    let pin = pinned_path("BatchOp").map_err(|error| {
+        format!("BatchOp macro resolution: {error}; update the snapshot path pin")
+    })?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    if !pin.starts_with(&root) {
+        return Err(format!(
+            "BatchOp snapshot path pin `{}` is outside source root; update the snapshot path pin",
+            pin.display()
+        ));
     }
-    Err("BatchOp path pin does not identify the op_kind.rs helper".to_string())
+    let mut files = Vec::new();
+    crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::collect_rs_files(
+        &root, &mut files,
+    )?;
+    let mut matches = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file)
+            .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+        let ast = syn::parse_file(&source)
+            .map_err(|error| format!("cannot parse {}: {error}", file.display()))?;
+        let mut finder = DefineOpKindsFinder::default();
+        finder.visit_file(&ast);
+        if finder.found {
+            matches.push(file);
+        }
+    }
+    if matches.len() != 1 {
+        return Err(format!(
+            "expected one define_op_kinds! source for BatchOp; pin {}, found {}; update the snapshot path pin",
+            pin.display(),
+            matches.len()
+        ));
+    }
+    Ok(matches.remove(0))
+}
+
+#[derive(Default)]
+struct DefineOpKindsFinder {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for DefineOpKindsFinder {
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if mac.path.is_ident("define_op_kinds") {
+            self.found = true;
+        }
+        syn::visit::visit_macro(self, mac);
+    }
 }
 fn registration_file(file: &Path) -> String {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -276,25 +332,42 @@ fn registration_file(file: &Path) -> String {
         .to_string_lossy()
         .replace('\\', "/")
 }
-pub(super) fn registered_helper_target(file: &Path, module_scope: &str, target: &str) -> bool {
+pub(in crate::wire::tests::wire_dictionary) fn registered_helper_target(
+    file: &Path,
+    module_scope: &str,
+    target: &str,
+) -> Result<bool, String> {
     let actual = registration_file(file);
-    REGISTERED_HELPER_TARGETS
-        .iter()
-        .any(|(scope, helper, owner)| {
-            if *scope != module_scope || *helper != target {
-                return false;
-            }
-            let Ok(path) = pinned_path(owner) else {
-                return false;
-            };
-            let Ok(rel) = path.strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
-            else {
-                return false;
-            };
-            actual == rel.to_string_lossy().replace('\\', "/")
-        })
+    let json = snapshot_json()?;
+    for (scope, helper, owner) in REGISTERED_HELPER_TARGETS {
+        if *helper != target {
+            continue;
+        }
+        let pin = json
+            .get("types")
+            .and_then(|types| types.get(owner))
+            .and_then(|ty| ty.get("path"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                format!(
+                    "helper owner {owner} has no snapshot path pin; update the snapshot path pin"
+                )
+            })?;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(pin.strip_prefix("src/").unwrap_or(pin));
+        let relative = path.strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+            .map_err(|error| format!("helper owner {owner} pin {} is outside source root: {error}; update the snapshot path pin", path.display()))?;
+        if file_module_path(&path).join("::") != *scope || *scope != module_scope {
+            continue;
+        }
+        if actual == relative.to_string_lossy().replace('\\', "/") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
-pub(super) fn file_module_path(file: &Path) -> Vec<String> {
+pub(in crate::wire::tests::wire_dictionary) fn file_module_path(file: &Path) -> Vec<String> {
     let n = registration_file(file);
     let mut m: Vec<String> = n
         .split('/')

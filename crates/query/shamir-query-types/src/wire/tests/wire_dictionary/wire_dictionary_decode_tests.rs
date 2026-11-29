@@ -700,19 +700,15 @@ fn snapshot_path() -> PathBuf {
 /// The numeric-key control (`0`, the `id` field) and integer probe are built
 /// from one closure and differ in exactly one map-key element.
 fn snapshot_batch_request_field_count() -> u64 {
-    let raw = std::fs::read_to_string(snapshot_path())
-        .expect("wire-dictionary.json must exist next to docs/guide-docs");
-    let snapshot: WireSnapshot = serde_json::from_str(&raw)
-        .expect("wire-dictionary.json must parse as {types: {…: {fields?, variants?}}}");
-    let entry = snapshot
-        .types
-        .get("BatchRequest")
-        .expect("snapshot must declare BatchRequest");
-    assert!(
-        entry.variants.is_empty(),
-        "BatchRequest is a struct, not an enum — snapshot says otherwise"
-    );
-    entry.fields.len() as u64
+    let snapshot = super::scan::wire_dictionary_scan_authorization::snapshot_json()
+        .expect("wire dictionary snapshot parses");
+    let fields = snapshot
+        .get("types")
+        .and_then(|types| types.get("BatchRequest"))
+        .and_then(|request| request.get("fields"))
+        .and_then(serde_json::Value::as_array)
+        .expect("snapshot must declare BatchRequest fields");
+    fields.len() as u64
 }
 
 /// 4a. A snapshot-derived out-of-range integer probe is paired with a valid

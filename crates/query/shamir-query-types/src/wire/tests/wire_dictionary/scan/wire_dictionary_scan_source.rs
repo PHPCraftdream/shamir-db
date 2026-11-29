@@ -252,12 +252,15 @@ impl SerdeFlags {
         let mut helper_targets = Vec::new();
         for attr in attrs {
             if attr.path().is_ident("derive") {
-                let _ = attr.parse_nested_meta(|meta| {
-                    if meta.path.is_ident("WireCodec") {
-                        flags.derive_wire_codec = true;
-                    }
+                if let Err(error) = attr.parse_nested_meta(|meta| {
+                    if meta.path.segments.last().is_some_and(|segment| segment.ident == "WireCodec") { flags.derive_wire_codec = true; }
                     Ok(())
-                });
+                }) { errs.push(format!("{}: {shape}: cannot parse derive attribute: {error}", file.display())); }
+            } else if attr.path().is_ident("cfg_attr") {
+                if let Err(error) = attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("derive") { meta.parse_nested_meta(|derive| { if derive.path.segments.last().is_some_and(|segment| segment.ident == "WireCodec") { flags.derive_wire_codec = true; } Ok(()) })?; }
+                    Ok(())
+                }) { errs.push(format!("{}: {shape}: cannot parse cfg_attr derive: {error}", file.display())); }
             }
         }
         for attr in attrs {
@@ -323,8 +326,16 @@ impl SerdeFlags {
                         }
                     }
                     "flatten" => {
+                        if pos == SerdePos::Container {
+                            return Err(meta.error("`flatten` is supported only on a field"));
+                        }
                         flags.flatten = true;
                         Ok(())
+                    }
+                    "skip_serializing" | "skip_deserializing"
+                        if !matches!(pos, SerdePos::Field | SerdePos::Variant) =>
+                    {
+                        Err(meta.error(format!("`{name}` is supported only on a field or variant")))
                     }
                     "skip_serializing" => {
                         flags.skip_serializing = true;
@@ -334,7 +345,11 @@ impl SerdeFlags {
                         flags.skip_deserializing = true;
                         Ok(())
                     }
-                    "deny_unknown_fields" => {
+                    "deny_unknown_fields" | "untagged" | "transparent" | "tag" | "content"
+                        if pos != SerdePos::Container =>
+                    {
+                        Err(meta.error(format!("`{name}` is supported only on a container")))
+                    }
                         flags.deny_unknown_fields = true;
                         Ok(())
                     }
@@ -389,10 +404,16 @@ impl SerdeFlags {
                         Ok(())
                     }
                     "skip" => {
+                        if !matches!(pos, SerdePos::Field | SerdePos::Variant) {
+                            return Err(meta.error("`skip` is supported only on a field or variant"));
+                        }
                         flags.skip = true;
                         Ok(())
                     }
                     "other" => {
+                        if pos != SerdePos::Variant {
+                            return Err(meta.error("`other` is supported only on an enum variant"));
+                        }
                         flags.other = true;
                         Ok(())
                     }
@@ -444,7 +465,11 @@ impl SerdeFlags {
                         Ok(())
                     }
                     "remote" => {
-                        flags.remote = Some(value_lit()?);
+                        let value = value_lit()?;
+                        if value != "Self" {
+                            return Err(meta.error("only remote = Self is supported"));
+                        }
+                        flags.remote = Some(value);
                         Ok(())
                     }
                     k if HARMLESS_SERDE_KEYS.contains(&k) => {
@@ -470,15 +495,10 @@ impl SerdeFlags {
         let helper_targets_base = errs.len();
         // Validate all helper occurrences; a repeated key cannot hide one.
         for v in helper_targets {
-            if !super::wire_dictionary_scan_authorization::registered_helper_target(
-                file,
-                module_scope,
-                &v,
-            ) {
-                errs.push(format!(
-                    "unregistered serde helper target `{v}` — not on the classified helper \
-                     table; wire shape unverifiable"
-                ));
+            match super::wire_dictionary_scan_authorization::registered_helper_target(file, module_scope, &v) {
+                Ok(true) => {}
+                Ok(false) => errs.push(format!("unregistered serde helper target `{v}` — not on the classified helper table; wire shape unverifiable")),
+                Err(error) => errs.push(error),
             }
         }
         if errs.len() > helper_targets_base {
@@ -971,6 +991,32 @@ fn collect_items_scoped(items: &[Item], context: &mut ScanContext<'_>) {
             }
             _ => {}
         }
+    }
+}
+
+/// Fixture entry point for verifying fail-closed source-attribute handling.
+pub(in crate::wire::tests::wire_dictionary) fn validate_source_fixture(
+    source: &str,
+) -> Result<(), String> {
+    let file = Path::new("<wire-dictionary-fixture.rs>");
+    let parsed = syn::parse_file(source)
+        .map_err(|error| format!("cannot parse {}: {error}", file.display()))?;
+    let mut scan = BTreeMap::new();
+    let mut aliases = BTreeMap::new();
+    let mut defining = BTreeMap::new();
+    let mut errors = Vec::new();
+    collect_items(
+        &parsed.items,
+        &mut scan,
+        &mut aliases,
+        &mut defining,
+        file,
+        &mut errors,
+    );
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
     }
 }
 
