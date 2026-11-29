@@ -253,14 +253,43 @@ impl SerdeFlags {
         for attr in attrs {
             if attr.path().is_ident("derive") {
                 if let Err(error) = attr.parse_nested_meta(|meta| {
-                    if meta.path.segments.last().is_some_and(|segment| segment.ident == "WireCodec") { flags.derive_wire_codec = true; }
+                    if meta
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|segment| segment.ident == "WireCodec")
+                    {
+                        flags.derive_wire_codec = true;
+                    }
                     Ok(())
-                }) { errs.push(format!("{}: {shape}: cannot parse derive attribute: {error}", file.display())); }
+                }) {
+                    errs.push(format!(
+                        "{}: {shape}: cannot parse derive attribute: {error}",
+                        file.display()
+                    ));
+                }
             } else if attr.path().is_ident("cfg_attr") {
                 if let Err(error) = attr.parse_nested_meta(|meta| {
-                    if meta.path.is_ident("derive") { meta.parse_nested_meta(|derive| { if derive.path.segments.last().is_some_and(|segment| segment.ident == "WireCodec") { flags.derive_wire_codec = true; } Ok(()) })?; }
+                    if meta.path.is_ident("derive") {
+                        meta.parse_nested_meta(|derive| {
+                            if derive
+                                .path
+                                .segments
+                                .last()
+                                .is_some_and(|segment| segment.ident == "WireCodec")
+                            {
+                                flags.derive_wire_codec = true;
+                            }
+                            Ok(())
+                        })?;
+                    }
                     Ok(())
-                }) { errs.push(format!("{}: {shape}: cannot parse cfg_attr derive: {error}", file.display())); }
+                }) {
+                    errs.push(format!(
+                        "{}: {shape}: cannot parse cfg_attr derive: {error}",
+                        file.display()
+                    ));
+                }
             }
         }
         for attr in attrs {
@@ -350,6 +379,7 @@ impl SerdeFlags {
                     {
                         Err(meta.error(format!("`{name}` is supported only on a container")))
                     }
+                    "deny_unknown_fields" => {
                         flags.deny_unknown_fields = true;
                         Ok(())
                     }
@@ -405,7 +435,9 @@ impl SerdeFlags {
                     }
                     "skip" => {
                         if !matches!(pos, SerdePos::Field | SerdePos::Variant) {
-                            return Err(meta.error("`skip` is supported only on a field or variant"));
+                            return Err(
+                                meta.error("`skip` is supported only on a field or variant")
+                            );
                         }
                         flags.skip = true;
                         Ok(())

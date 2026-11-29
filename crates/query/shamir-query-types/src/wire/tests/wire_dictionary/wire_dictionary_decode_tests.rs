@@ -29,8 +29,6 @@
 use rmp::encode::{write_array_len, write_bool, write_map_len, write_nil, write_str, write_uint};
 use shamir_collections::TMap;
 use shamir_types::types::value::QueryValue;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use crate::admin::{CreateIndexOp, CreateTableOp};
 use crate::batch::{
@@ -668,33 +666,6 @@ fn tx_begin_isolation_variant_index_via_map_form_decodes() {
 // ---------------------------------------------------------------------------
 // 4. Negative cases — exact error class assertions
 // ---------------------------------------------------------------------------
-
-/// Snapshot-derived BatchRequest field count. The snapshot JSON
-/// (`docs/guide-docs/client-server-protocol-spec/wire-dictionary.json`, CHECK 1
-/// of the scan test pins it against the sources) is the ground truth for the
-/// declaration count, so the out-of-range probe in 4a is computed from it
-/// instead of a hand-pinned constant (previously
-/// `const BATCH_REQUEST_FIELD_COUNT: usize = 13`).
-#[derive(serde::Deserialize)]
-struct WireSnapshot {
-    /// type name → declaration entry; only `fields`/`variants` lengths are
-    /// read here (the snapshot's `roots` key is ignored: no
-    /// `deny_unknown_fields`).
-    types: BTreeMap<String, WireSnapshotType>,
-}
-
-#[derive(serde::Deserialize)]
-struct WireSnapshotType {
-    #[serde(default)]
-    fields: Vec<serde_json::Value>,
-    #[serde(default)]
-    variants: Vec<serde_json::Value>,
-}
-
-fn snapshot_path() -> PathBuf {
-    super::scan::wire_dictionary_scan_authorization::snapshot_file()
-        .expect("wire snapshot path must resolve")
-}
 
 /// BatchRequest's declared field count, read live from the snapshot.
 /// The numeric-key control (`0`, the `id` field) and integer probe are built

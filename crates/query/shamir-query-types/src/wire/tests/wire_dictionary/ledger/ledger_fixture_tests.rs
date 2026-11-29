@@ -1,8 +1,9 @@
 use crate::wire::tests::wire_dictionary::ledger::wire_dictionary_ledger::{
     adapter_lint_test_records, adapter_lint_workspace, converted_types_from_source, is_covered,
-    report, statuses, statuses_from_shards, validate_hooks, validate_named_set,
-    validate_stale_pending, Status, EXPECTED_HOOK_COUNT,
+    report, statuses, statuses_from_shards, validate_named_set, validate_stale_pending, Status,
+    EXPECTED_HOOK_COUNT,
 };
+use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::validate_source_fixture;
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_tests::corpus;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -135,7 +136,7 @@ fn converted_and_classified_states_are_distinct() {
 
 #[test]
 fn unsupported_scanner_hooks_fail_closed() {
-    let remote = crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::validate_source_fixture(
+    let remote = validate_source_fixture(
         "#[serde(remote = \"ForeignType\")] struct RemoteFixture { value: u32 }",
     )
     .expect_err("remote foreign is rejected by the source scanner");
@@ -143,16 +144,13 @@ fn unsupported_scanner_hooks_fail_closed() {
         remote.contains("remote") && remote.contains("RemoteFixture"),
         "{remote}"
     );
-    let unknown = crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::validate_source_fixture(
-        "#[serde(unknown_wire_hook)] struct UnknownFixture { value: u32 }",
-    )
-    .expect_err("unknown serde key is rejected by the source scanner");
+    let unknown =
+        validate_source_fixture("#[serde(unknown_wire_hook)] struct UnknownFixture { value: u32 }")
+            .expect_err("unknown serde key is rejected by the source scanner");
     assert!(unknown.contains("unknown_wire_hook"), "{unknown}");
 
-    let flatten = crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::validate_source_fixture(
-        "#[serde(flatten)] struct FlattenFixture { value: u32 }",
-    )
-    .expect_err("unsupported container hook is rejected by the source scanner");
+    let flatten = validate_source_fixture("#[serde(flatten)] struct FlattenFixture { value: u32 }")
+        .expect_err("unsupported container hook is rejected by the source scanner");
     assert!(
         flatten.contains("flatten") && flatten.contains("FlattenFixture"),
         "{flatten}"

@@ -404,7 +404,6 @@ pub(in super::super) fn reachable_syn(
     }
     let pinned_paths = out
         .into_iter()
-        .map(|(name, path)| (name, path))
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut worklist: Vec<String> = roots.iter().map(|r| r.to_string()).collect();

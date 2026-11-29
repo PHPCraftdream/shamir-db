@@ -36,8 +36,7 @@ use super::wire_dictionary_scan_source::{
     collect_items, collect_rs_files, Member, ScanEntry, SerdeFlags,
 };
 use super::wire_dictionary_scan_typegraph::{
-    reachable_syn, scan_definition_at, snapshot_pinned_path_result, validate_snapshot_path_pin,
-    EXCLUDED_TYPE_NAMES,
+    reachable_syn, scan_definition_at, EXCLUDED_TYPE_NAMES,
 };
 
 // ---------------------------------------------------------------------------

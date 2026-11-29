@@ -5,9 +5,7 @@ use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_tests::corpu
 
 pub(in crate::wire::tests::wire_dictionary) const EXPECTED_HOOK_COUNT: usize = 86;
 
-pub(in crate::wire::tests::wire_dictionary) use super::status::{
-    pending_counts, validate_named_set, validate_stale_pending, Status,
-};
+pub(in crate::wire::tests::wire_dictionary) use super::status::Status;
 
 pub(in crate::wire::tests::wire_dictionary) fn validate_hooks(
     hooks: &[(&str, &str)],
@@ -89,16 +87,24 @@ pub(in crate::wire::tests::wire_dictionary) fn statuses() -> Result<BTreeMap<Str
             .to_owned();
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let names = text.split_whitespace().collect::<Vec<_>>();
+        let names = text
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<String>>();
         if names.is_empty() {
             return Err(format!("pending shard {} is empty", path.display()));
         }
         shards.push((name, names));
     }
     shards.sort_by(|left, right| left.0.cmp(&right.0));
+    let values = shards
+        .iter()
+        .map(|(_, names)| names.iter().map(String::as_str).collect::<Vec<&str>>())
+        .collect::<Vec<_>>();
     let references = shards
         .iter()
-        .map(|(name, values)| (name.as_str(), values.as_slice()))
+        .zip(values.iter())
+        .map(|((name, _), names)| (name.as_str(), names.as_slice()))
         .collect::<Vec<_>>();
     super::status::statuses_from_shards(&references, super::status::TERMINALS, &named)
 }

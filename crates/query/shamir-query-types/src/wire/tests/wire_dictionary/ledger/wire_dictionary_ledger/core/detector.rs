@@ -6,6 +6,9 @@ use syn::visit::Visit;
 
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::collect_rs_files;
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_tests::Corpus;
+use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::{
+    snapshot_path_for, validate_snapshot_path_pin,
+};
 
 #[derive(Default)]
 struct Detector {
@@ -208,18 +211,11 @@ pub(in crate::wire::tests::wire_dictionary) fn converted_types(
         let pin = snapshot.path.as_deref().ok_or_else(|| {
             format!("converted-proof owner {name} has no snapshot path pin; update the snapshot path pin")
         })?;
-        crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::validate_snapshot_path_pin(
-            name,
-            Some(pin),
-            Some(definitions),
-        )
-        .map_err(|error| format!("{error}; update the snapshot path pin"))?;
-        let selected = crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::snapshot_path_for(
-            name,
-            snapshot,
-            definitions,
-        )
-        .map_err(|error| format!("converted-proof {name}: {error}; update the snapshot path pin"))?;
+        validate_snapshot_path_pin(name, Some(pin), Some(definitions))
+            .map_err(|error| format!("{error}; update the snapshot path pin"))?;
+        let selected = snapshot_path_for(name, snapshot, definitions).map_err(|error| {
+            format!("converted-proof {name}: {error}; update the snapshot path pin")
+        })?;
         if !selected.starts_with(&source_root) {
             return Err(format!(
                 "converted-proof {name} pin `{}` is outside crate source; update the snapshot path pin",

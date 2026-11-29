@@ -6,6 +6,8 @@ use syn::ext::IdentExt;
 use syn::visit::Visit;
 use syn::Item;
 
+use super::wire_dictionary_scan_source::collect_rs_files;
+
 /// (module scope, helper target, pinned snapshot owner).
 const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ("wire::repl", "serde_bytes", "ReplRequest"),
@@ -286,9 +288,7 @@ pub(in crate::wire::tests::wire_dictionary) fn batchop_macro_path() -> Result<Pa
         ));
     }
     let mut files = Vec::new();
-    crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::collect_rs_files(
-        &root, &mut files,
-    )?;
+    collect_rs_files(&root, &mut files)?;
     let mut matches = Vec::new();
     for file in files {
         let source = std::fs::read_to_string(&file)
