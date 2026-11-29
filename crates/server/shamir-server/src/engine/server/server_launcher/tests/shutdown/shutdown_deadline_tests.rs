@@ -34,7 +34,6 @@ use shamir_private_dir::create_private_dir;
 use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
-use tokio_util::sync::CancellationToken;
 
 use crate::boot::config::diagnostics::backup_online::schedule::runner::spawn_for_test;
 use crate::boot::config::HttpListenerSettings;
