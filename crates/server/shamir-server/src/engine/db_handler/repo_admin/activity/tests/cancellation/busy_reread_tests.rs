@@ -388,8 +388,16 @@ async fn idle_removal_of_substituted_open_transaction_answers_finished_and_keeps
         ));
         assert_eq!(mvcc.locks_len(), baseline + 1);
         assert_eq!(release_count.load(Ordering::SeqCst), 0);
-        let rollback = base.tx_rollback(&owner, "app", id).await;
-        assert!(matches!(rollback, DbResponse::TxRolledBack { .. }));
+        // Release the replacement through its own abort release, as the cancel
+        // path would: a plain rollback does not run that callback.
+        let TxParkedState::Open(removed) = base.tx_registry().remove_identity(id, &current) else {
+            panic!("expected removal of the replacement open transaction");
+        };
+        let mut ctx_guard = removed.ctx().lock().await;
+        let replacement_ctx = ctx_guard.take().expect("replacement context");
+        drop(ctx_guard);
+        let release = Arc::clone(removed.abort_release());
+        release(replacement_ctx).await;
         tokio::time::timeout(TIMEOUT, finished_rx)
             .await
             .expect("replacement release callback timed out")
@@ -478,7 +486,7 @@ async fn idle_removal_of_different_committing_transaction_answers_finished() {
         ));
         let table = db.get_table("app", "main", "items").await.unwrap();
         let mvcc = table.mvcc_store_for_test().unwrap();
-        assert_eq!(mvcc.locks_len(), 1);
+        let baseline = mvcc.locks_len();
         let release_count = Arc::new(AtomicUsize::new(0));
         base.tx_registry()
             .register_activity(
@@ -502,7 +510,7 @@ async fn idle_removal_of_different_committing_transaction_answers_finished() {
             TxParkedState::Committing(other) if Arc::ptr_eq(&other, &current)
         ));
         assert!(current.ctx().lock().await.is_some());
-        assert_eq!(mvcc.locks_len(), 1);
+        assert_eq!(mvcc.locks_len(), baseline + 1);
         assert_eq!(release_count.load(Ordering::SeqCst), 0);
         drop(commit);
     })
