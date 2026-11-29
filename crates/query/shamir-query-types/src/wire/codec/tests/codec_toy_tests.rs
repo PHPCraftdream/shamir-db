@@ -56,7 +56,9 @@ fn deserialize_number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resu
 #[serde(remote = "Self", tag = "op", deny_unknown_fields)]
 enum Recursive {
     Stop,
-    Wrap(Box<Recursive>),
+    Wrap {
+        inner: Box<Recursive>,
+    },
     Pair {
         left: Box<Recursive>,
         children: Vec<Recursive>,
@@ -73,7 +75,9 @@ enum Recursive {
 #[serde(tag = "op", deny_unknown_fields)]
 enum RecursiveTwin {
     Stop,
-    Wrap(Box<RecursiveTwin>),
+    Wrap {
+        inner: Box<RecursiveTwin>,
+    },
     Pair {
         left: Box<RecursiveTwin>,
         children: Vec<RecursiveTwin>,
@@ -89,7 +93,9 @@ enum RecursiveTwin {
 fn recursive_twin(value: &Recursive) -> RecursiveTwin {
     match value {
         Recursive::Stop => RecursiveTwin::Stop,
-        Recursive::Wrap(child) => RecursiveTwin::Wrap(Box::new(recursive_twin(child))),
+        Recursive::Wrap { inner } => RecursiveTwin::Wrap {
+            inner: Box::new(recursive_twin(inner)),
+        },
         Recursive::Pair {
             left,
             children,
@@ -119,6 +125,15 @@ struct PairPayload {
     amount: u8,
 }
 
+// A newtype variant holding `Box<Self>` inside an internally tagged enum makes serde wrap the
+// serializer once per level (`TaggedSerializer<TaggedSerializer<..>>`), which never terminates at
+// compile time (E0275). The self-recursive member is therefore a struct variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrapPayload {
+    inner: Box<Recursive>,
+}
+
 impl Serialize for Recursive {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if !is_wire_mode() {
@@ -126,7 +141,13 @@ impl Serialize for Recursive {
         }
         match self {
             Self::Stop => serializer.serialize_u64(0),
-            Self::Wrap(child) => serialize_payload(serializer, 1, child),
+            Self::Wrap { inner } => serialize_payload(
+                serializer,
+                1,
+                &WrapPayload {
+                    inner: inner.clone(),
+                },
+            ),
             Self::Pair {
                 left,
                 children,
@@ -161,7 +182,11 @@ impl<'de> Deserialize<'de> for Recursive {
             ) -> Result<Recursive, A::Error> {
                 match id {
                     0 => map.next_value::<()>().map(|()| Recursive::Stop),
-                    1 => map.next_value().map(Recursive::Wrap),
+                    1 => map
+                        .next_value::<WrapPayload>()
+                        .map(|payload| Recursive::Wrap {
+                            inner: payload.inner,
+                        }),
                     2 => map.next_value::<PairPayload>().map(|p| Recursive::Pair {
                         left: p.left,
                         children: p.children,
@@ -357,32 +382,39 @@ fn recursive_tagged_enum_matches_named_twin_and_exact_numeric_oracles() {
     let examples = [
         (Recursive::Stop, vec![0x00]),
         (
-            Recursive::Wrap(Box::new(Recursive::Stop)),
-            vec![0x81, 0x01, 0x00],
+            Recursive::Wrap {
+                inner: Box::new(Recursive::Stop),
+            },
+            vec![0x81, 0x01, 0x81, 0x00, 0x00],
         ),
         (
             Recursive::Pair {
                 left: Box::new(Recursive::Stop),
-                children: vec![Recursive::Wrap(Box::new(Recursive::Stop))],
+                children: vec![Recursive::Wrap {
+                    inner: Box::new(Recursive::Stop),
+                }],
                 count: 3,
                 note: None,
                 amount: 4,
             },
             vec![
-                0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x91, 0x81, 0x01, 0x00, 0x02, 0x03, 0x04,
+                0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x91, 0x81, 0x01, 0x81, 0x00, 0x00, 0x02, 0x03,
+                0x04,
             ],
         ),
         (
             Recursive::Pair {
                 left: Box::new(Recursive::Stop),
-                children: vec![Recursive::Wrap(Box::new(Recursive::Stop))],
+                children: vec![Recursive::Wrap {
+                    inner: Box::new(Recursive::Stop),
+                }],
                 count: 3,
                 note: Some("x".into()),
                 amount: 4,
             },
             vec![
-                0x81, 0x02, 0x85, 0x00, 0x00, 0x01, 0x91, 0x81, 0x01, 0x00, 0x02, 0x03, 0x03, 0xa1,
-                b'x', 0x04, 0x04,
+                0x81, 0x02, 0x85, 0x00, 0x00, 0x01, 0x91, 0x81, 0x01, 0x81, 0x00, 0x00, 0x02, 0x03,
+                0x03, 0xa1, b'x', 0x04, 0x04,
             ],
         ),
     ];
@@ -406,7 +438,9 @@ fn recursive_tagged_enum_matches_named_twin_and_exact_numeric_oracles() {
 
     let mut deep = Recursive::Stop;
     for _ in 0..8 {
-        deep = Recursive::Wrap(Box::new(deep));
+        deep = Recursive::Wrap {
+            inner: Box::new(deep),
+        };
     }
     assert_eq!(round_trip(deep.clone()), deep);
 }
