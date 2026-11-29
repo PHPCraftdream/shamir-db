@@ -1,5 +1,5 @@
 //! SCRAM change-password secret material for
-//! [`DbRequest::ChangePasswordVerify`](super::DbRequest::ChangePasswordVerify).
+//! [`DbRequest::ChangePasswordVerify`](crate::wire::DbRequest::ChangePasswordVerify).
 //!
 //! Lives in its own module so the manual `Debug` (which redacts every byte
 //! field) can sit right next to the fields it protects, while `DbRequest`
