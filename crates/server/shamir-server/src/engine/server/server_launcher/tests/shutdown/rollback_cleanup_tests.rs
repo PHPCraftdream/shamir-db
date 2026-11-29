@@ -26,7 +26,7 @@ use shamir_connect::server::lockout::{
 use shamir_connect::server::rate_limit::InMemoryRateLimiter;
 use shamir_db::ShutdownReport;
 use shamir_private_dir::create_private_dir;
-use shamir_test_diag::{ring::shared_ring, try_install_global_tracing_ring};
+use shamir_test_diag::{ring::shared_ring, try_install_global_tracing_ring, FlakeGuard};
 use tokio_util::sync::CancellationToken;
 
 use super::rollback_cleanup::{join_meta_snapshot_settled, log_rollback_cleanup};
@@ -415,6 +415,141 @@ fn a_clean_failed_launch_after_the_stores_open_releases_lock_for_retry() {
                 last_rollback_summary()
             )
         });
+}
+
+/// A failed launch whose own rollback stages settle cleanly still cannot release
+/// the instance lock when the final barrier finds a held store root.
+/// Two independent mutants are killed. Moving the barrier inside the failing
+/// launch frame is killed by requiring the barrier's held-root vector to contain
+/// ONLY `stale_store`: the outer barrier runs after boot-owned store references
+/// have dropped. Unconditionally calling `release_clean` despite the unsettled
+/// barrier is killed by unlocking this fixture before same-directory retry,
+/// which must still return `AlreadyRunning`.
+#[test]
+fn failed_launch_keeps_instance_lock_when_final_store_barrier_is_not_released() {
+    let guard = FlakeGuard::with_watchdog(
+        "failed_launch_keeps_instance_lock_when_final_store_barrier_is_not_released",
+        Duration::from_secs(300),
+    );
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0").expect("bind port blocker");
+    let port = blocker.local_addr().expect("blocker address").port();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let expected_bind_error = runtime
+        .block_on(tokio::net::TcpListener::bind(addr))
+        .expect_err("the retained blocker owns this address");
+    let expected_error =
+        crate::server::BootError::Bind(format!("HTTP bind {addr}: {expected_bind_error}"));
+    let expected_error_text = expected_error.to_string();
+    let temp = tempfile::tempdir().expect("test root");
+    let data_dir = temp.path().join("data");
+    create_private_dir(&data_dir).expect("private data directory");
+
+    // Boot ignores an unrelated fjall-shaped root, but the final release
+    // barrier discovers it and sees the lock held by this test.
+    let stale = data_dir.join("stale_store");
+    std::fs::create_dir_all(&stale).expect("stale store dir");
+    std::fs::write(stale.join("version"), b"v").expect("version marker");
+    std::fs::write(stale.join("lock"), b"").expect("lock file");
+    let held_store_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(stale.join("lock"))
+        .expect("open stale store lock");
+    held_store_lock
+        .try_lock()
+        .expect("test holds stale store lock");
+    let _unlock_on_drop = UnlockStoreLock(held_store_lock);
+    guard.mark("stale fjall-shaped store lock held");
+
+    let deadline = std::time::Instant::now() + ROLLBACK_BOUND;
+    let launch = runtime
+        .block_on(async {
+            tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                ServerLauncher {
+                    config: rollback_boot_config(data_dir.clone(), port),
+                    bootstrap: BootstrapMode::Skip,
+                    node_mode: NodeMode::ReadWrite,
+                }
+                .launch(),
+            )
+            .await
+        })
+        .expect("failed launch bounded");
+    drop(blocker);
+    let error = match launch {
+        Ok(_) => panic!("held listener port must cause a failed launch"),
+        Err(error) => error,
+    };
+    let error_text = error.to_string();
+    assert!(
+        matches!(&error, crate::server::BootError::Bind(_)),
+        "the original BootError variant must remain Bind: {error:?}"
+    );
+    assert_eq!(
+        error_text, expected_error_text,
+        "the original listener-bind failure's text must be returned unchanged"
+    );
+    guard.mark("original listener-bind BootError returned after rollback");
+
+    let summary = last_rollback_summary();
+    assert!(
+        summary.contains("stage=listener bind")
+            && summary.contains("settlement_before_store_barrier=Settled")
+            && summary.contains(&format!("store_release=StillLocked([{:?}])", stale))
+            && summary.contains("final_settlement=Unsettled(StoreReleaseProbe)")
+            && summary.contains("cleanup=ShutdownReport")
+            && summary.contains("StoreReleaseProbe")
+            && summary.contains("stores still held after the release timeout")
+            && summary.contains("stale_store"),
+        "rollback summary must show settled stages followed by the held-store barrier: {summary}"
+    );
+    guard.mark("rollback summary records Settled stages and StillLocked barrier");
+
+    // Release the fixture lock before retry: the retry's AlreadyRunning result
+    // must come from the retained data-directory lock, not the stale store.
+    _unlock_on_drop.unlock().expect("release stale store lock");
+    let retry = runtime.block_on(async {
+        tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
+            ServerLauncher {
+                config: rollback_boot_config(data_dir.clone(), 0),
+                bootstrap: BootstrapMode::Skip,
+                node_mode: NodeMode::ReadWrite,
+            }
+            .launch(),
+        )
+        .await
+    });
+    let retry_error = match retry {
+        Ok(Err(error)) => error,
+        Ok(Ok(_)) => panic!("non-Released final barrier must retain the instance lock"),
+        Err(_) => panic!("same-directory retry must not hang"),
+    };
+    assert!(
+        matches!(&retry_error, crate::server::BootError::AlreadyRunning(path) if path == &data_dir),
+        "retry must be AlreadyRunning for the same data directory: {retry_error:?}"
+    );
+    guard.mark("same-directory retry returned AlreadyRunning");
+}
+
+/// Unlocks the fixture's file even if the test unwinds before its explicit release.
+struct UnlockStoreLock(std::fs::File);
+
+impl UnlockStoreLock {
+    fn unlock(&self) -> std::io::Result<()> {
+        self.0.unlock()
+    }
+}
+
+impl Drop for UnlockStoreLock {
+    fn drop(&mut self) {
+        let _ = self.unlock();
+    }
 }
 
 #[test]
