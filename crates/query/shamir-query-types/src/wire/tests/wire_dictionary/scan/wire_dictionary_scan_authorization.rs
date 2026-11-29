@@ -196,7 +196,7 @@ pub(super) fn check_inline_qualified_type_references(
                     continue;
                 };
                 let error = format!(
-                    "{reference_file}: qualified type path `{qualified_path}` resolves by base name `{name}` to an inline type defined in {definition_file}, module {module_scope}; inline module source identity is not modeled"
+                    "{reference_file}: qualified type path `{qualified_path}` resolves by base name `{name}` to an inline type defined in {definition_file}, inline module {module_scope}; its source identity is not modeled"
                 );
                 if !errs.contains(&error) {
                     errs.push(error);
