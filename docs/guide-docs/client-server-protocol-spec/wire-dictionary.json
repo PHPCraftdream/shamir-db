@@ -1483,7 +1483,7 @@
   },
   "ChangePasswordSecrets": {
    "crate": "shamir-query-types",
-   "path": "src/wire/change_password_secrets.rs",
+   "path": "src/wire/scalars/change_password_secrets.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1538,7 +1538,7 @@
   },
   "CursorId": {
    "crate": "shamir-query-types",
-   "path": "src/wire/cursor_id.rs",
+   "path": "src/wire/scalars/cursor_id.rs",
    "kind": "newtype",
    "impl": "derived",
    "verdict": "indexed",
