@@ -20,7 +20,7 @@ impl<'de> Deserialize<'de> for Probe {
 fn mode_is_default_off_and_restores_after_nested_calls_and_named_encoding() {
     assert!(!is_wire_mode());
     let before_named = rmp_serde::to_vec_named(&Probe).unwrap();
-    assert_eq!(rmp_serde::from_slice::<bool>(&before_named).unwrap(), false);
+    assert!(!rmp_serde::from_slice::<bool>(&before_named).unwrap());
     assert!(!is_wire_mode());
 
     struct Nested;

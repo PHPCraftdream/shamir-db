@@ -8,7 +8,7 @@ enum Source {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Data {
+pub struct Data {
     value: u8,
 }
 
