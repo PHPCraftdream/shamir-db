@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use sha2::Digest;
-use shamir_db::{is_reserved_db_name, DbError, ShamirDb, SystemStoreConfig};
+use shamir_db::{database_name_refusal_rule, DbError, ShamirDb, SystemStoreConfig};
 use shamir_server_security::user_directory::FjallUserDirectory;
 use shamir_sync::format_stamp::{inspect, StampState};
 use std::io::Read;
@@ -32,9 +32,9 @@ use crate::engine::server::wait_stores_released;
 const STORE_RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn reject_reserved_name(name: &str) -> Result<(), LogicalImportError> {
-    if is_reserved_db_name(name) {
+    if let Some(rule) = database_name_refusal_rule(name) {
         return Err(LogicalImportError::Engine(DbError::Validation(format!(
-            "database name '{name}' is reserved by the server"
+            "database name '{name}': {rule}"
         ))));
     }
     Ok(())
@@ -57,6 +57,11 @@ pub struct ImportReport {
 /// join this future (the CLI does), signalling cancellation with the token.
 /// The lock is held for the whole run and removed only after the stage
 /// discard/publish outcome is resolved (RAII drop at function exit).
+///
+/// New imports require an absent or empty target. Non-empty targets are handled
+/// only by `retry_existing`, which verifies the existing import receipt rather
+/// than merging a second database catalog. Thus there is no pre-existing
+/// destination namespace to compare with an incoming `--as-db` name.
 pub async fn import(
     args: LogicalImportArgs,
     cancel: CancellationToken,

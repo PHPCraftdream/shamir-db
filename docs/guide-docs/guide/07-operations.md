@@ -54,8 +54,7 @@ printf '%s\n' "$PW" | shamir-server --config /etc/shamir/server.ktav --bootstrap
 `bootstrap_token.txt`, `format.stamp`, `.logical-import-receipt.json`,
 `.shamir.lock`, `wire_tables.mpack`, `format.stamp.tmp`,
 `shamir_db_meta.redb.shamirwal` и `shamir_db_default_main.redb.shamirwal`.
-Сравнение платформонезависимо:
-ASCII-регистр сворачивается, завершающие ASCII-точки и пробелы удаляются.
+Сравнение платформонезависимо: ASCII-регистр сворачивается; Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, в том числе с расширением) и имена, оканчивающиеся точкой или пробелом, запрещены; точное имя `system` разрешено.
 Имя базы допускается, только если оно не зарезервировано при таком сравнении
 и проходит проверку имени для WIRE DDL; это требование относится только к WIRE DDL,
 а не к embedder или offline import.

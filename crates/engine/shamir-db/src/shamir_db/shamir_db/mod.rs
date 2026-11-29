@@ -14,9 +14,10 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use catalog::group_tables_by_repo;
-pub(in crate::shamir_db) use catalog::reserved_db_name_refusal;
+pub(crate) use catalog::{database_name_case_duplicate, database_name_duplicate_refusal};
 pub use catalog::{
-    is_reserved_db_name, ArtifactKind, ShutdownReport, KIND_FIELD, RESERVED_DB_NAMES,
+    database_name_refusal_rule, is_reserved_db_name, ArtifactKind, ShutdownReport, KIND_FIELD,
+    RESERVED_DB_NAMES,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use catalog::{

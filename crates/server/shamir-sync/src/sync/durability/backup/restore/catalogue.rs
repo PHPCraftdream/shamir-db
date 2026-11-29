@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 
 use shamir_db::engine::db_instance::replay_to::ReplayScope;
 use shamir_db::shamir_db::system_store::{load_replay_scopes, SystemStore, SystemStoreConfig};
-use shamir_db::{is_reserved_db_name, ShamirDb, RESERVED_DB_NAMES};
+use shamir_db::{database_name_refusal_rule, ShamirDb, RESERVED_DB_NAMES};
 use shamir_types::types::value::QueryValue;
 
 use super::fjall_locks::require_fjall_store;
@@ -147,6 +147,7 @@ const RESERVED_DATABASE_RECOVERY: &str = "is reserved by the server; recover by 
 pub(super) fn validate_catalogue_db_name_records(rows: &[QueryValue]) -> Result<(), RestoreError> {
     // This mirrors shamir-db's crate-private validate_catalogue_db_names on
     // the shared predicate; the predicate remains the single source of truth.
+    let mut names = std::collections::BTreeSet::new();
     for row in rows {
         let name = row
             .get("name")
@@ -159,9 +160,16 @@ pub(super) fn validate_catalogue_db_name_records(rows: &[QueryValue]) -> Result<
         if name == "__system__" {
             continue;
         }
-        if is_reserved_db_name(name) {
+        if !names.insert(name.to_ascii_lowercase()) {
             return Err(RestoreError::Catalogue(shamir_db::DbError::Validation(
-                format!("database name '{name}' {RESERVED_DATABASE_RECOVERY}"),
+                format!(
+                    "database name '{name}' duplicates another database name ignoring ASCII case"
+                ),
+            )));
+        }
+        if let Some(rule) = database_name_refusal_rule(name) {
+            return Err(RestoreError::Catalogue(shamir_db::DbError::Validation(
+                format!("database name '{name}': {rule}; {RESERVED_DATABASE_RECOVERY}"),
             )));
         }
     }

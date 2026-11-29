@@ -231,8 +231,79 @@ fn nameless_catalogue_database_row_is_typed_corruption() {
 }
 
 #[test]
+fn case_insensitive_duplicate_database_rows_are_refused() {
+    let row = |name: &str| {
+        let mut fields = shamir_types::types::common::new_map();
+        fields.insert("name".into(), QueryValue::Str(name.into()));
+        QueryValue::Map(fields)
+    };
+    let error =
+        super::super::catalogue::validate_catalogue_db_name_records(&[row("Alpha"), row("alpha")])
+            .expect_err("restore route must reject case-insensitive duplicates");
+    assert!(matches!(
+        error,
+        RestoreError::Catalogue(shamir_db::DbError::Validation(_))
+    ));
+    assert!(error.to_string().contains("ignoring ASCII case"));
+}
+
+#[test]
+fn case_insensitive_duplicate_rows_are_refused_by_staged_catalogue_scan() {
+    let row = |name: &str| {
+        let mut fields = shamir_types::types::common::new_map();
+        fields.insert("name".into(), QueryValue::Str(name.into()));
+        QueryValue::Map(fields)
+    };
+    assert!(
+        super::super::catalogue::validate_catalogue_db_name_records(&[row("Alpha"), row("alpha")])
+            .is_err()
+    );
+    let stage = TempDir::new().expect("temp dir");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("catalogue creation runtime");
+    runtime.block_on(async {
+        let store = shamir_db::shamir_db::system_store::SystemStore::init(
+            shamir_db::shamir_db::system_store::SystemStoreConfig::Fjall(
+                stage.path().join("shamir_db_meta.redb"),
+            ),
+        )
+        .await
+        .expect("initialize staged catalogue");
+        for name in ["Alpha", "alpha"] {
+            let mut record = shamir_types::types::common::new_map();
+            record.insert("name".to_string(), QueryValue::Str(name.to_string()));
+            store
+                .save_database(
+                    name,
+                    &QueryValue::Map(record),
+                    &shamir_db::access::ResourceMeta::default(),
+                )
+                .await
+                .expect("inject duplicate catalogue row");
+        }
+        drop(store);
+    });
+    drop(runtime);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("catalogue scan runtime");
+    let error = runtime
+        .block_on(super::super::catalogue::validate_staged_db_names(
+            stage.path(),
+        ))
+        .expect_err("staged restore catalogue must reject case-insensitive duplicate");
+    assert!(matches!(
+        error,
+        RestoreError::Catalogue(shamir_db::DbError::Validation(_))
+    ));
+    assert!(error.to_string().contains("ignoring ASCII case"));
+}
+
+#[test]
 fn staged_catalogue_name_scan_refuses_reserved_database_rows() {
-    // Catches removal of the pre-publication refusal while bypassing create_db's reserved-name admission guard.
     let stage = TempDir::new().expect("temp dir");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -290,8 +361,61 @@ async fn staged_catalogue_file_is_refused_as_wrong_type() {
 }
 
 #[test]
+fn staged_catalogue_name_scan_refuses_portable_invalid_rows() {
+    // Scan each invalid row alone so catalogue sort order cannot mask which
+    // portability rule rejected it.
+    for (name, rule) in [
+        ("CON.txt", "Windows device name"),
+        ("ending.", "dot or space"),
+        ("ending ", "dot or space"),
+    ] {
+        let stage = TempDir::new().expect("temp dir");
+        let creation_runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("catalogue creation runtime");
+        creation_runtime.block_on(async {
+            let store = shamir_db::shamir_db::system_store::SystemStore::init(
+                shamir_db::shamir_db::system_store::SystemStoreConfig::Fjall(
+                    stage.path().join("shamir_db_meta.redb"),
+                ),
+            )
+            .await
+            .expect("initialize staged catalogue");
+            let mut record = shamir_types::types::common::new_map();
+            record.insert("name".to_string(), QueryValue::Str(name.to_string()));
+            store
+                .save_database(
+                    name,
+                    &QueryValue::Map(record),
+                    &shamir_db::access::ResourceMeta::default(),
+                )
+                .await
+                .expect("inject portable-invalid row");
+            drop(store);
+        });
+        drop(creation_runtime);
+
+        let scan_runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("catalogue scan runtime");
+        let error = scan_runtime
+            .block_on(super::super::catalogue::validate_staged_db_names(
+                stage.path(),
+            ))
+            .expect_err("staged route rejects portable-invalid row");
+        match error {
+            RestoreError::Catalogue(shamir_db::DbError::Validation(message)) => {
+                assert!(message.contains(rule), "{name:?}: {message}");
+            }
+            other => panic!("expected typed database-name validation error, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn staged_catalogue_name_scan_accepts_internal_and_non_reserved_rows() {
-    // Catches loss of the __system__ legacy-row exception or overbroad refusal of an ordinary database.
     let stage = TempDir::new().expect("temp dir");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -305,7 +429,7 @@ fn staged_catalogue_name_scan_accepts_internal_and_non_reserved_rows() {
         )
         .await
         .expect("initialize staged catalogue");
-        for name in ["__system__", "users2"] {
+        for name in ["__system__", "users2", "system"] {
             let mut record = shamir_types::types::common::new_map();
             record.insert("name".to_string(), QueryValue::Str(name.to_string()));
             store
@@ -328,6 +452,9 @@ fn staged_catalogue_name_scan_accepts_internal_and_non_reserved_rows() {
     assert!(rows
         .iter()
         .any(|row| row.get("name").and_then(QueryValue::as_str) == Some("users2")));
+    assert!(rows
+        .iter()
+        .any(|row| row.get("name").and_then(QueryValue::as_str) == Some("system")));
     assert!(super::super::catalogue::validate_catalogue_db_name_records(&rows).is_ok());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -336,9 +463,10 @@ fn staged_catalogue_name_scan_accepts_internal_and_non_reserved_rows() {
     let result = runtime.block_on(super::super::catalogue::validate_staged_db_names(
         stage.path(),
     ));
-    if let Err(error) = result {
-        panic!("staged scan refused: {error:?}");
-    }
+    assert!(
+        result.is_ok(),
+        "internal system and system allow-list rows pass: {result:?}"
+    );
 }
 
 /// Bounded so a wedged `tokio::fs::read` cannot hang CI.

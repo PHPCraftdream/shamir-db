@@ -26,7 +26,12 @@ fn reserved_requested_seed_name_refuses_before_destination_probe() {
     let missing_artifact = dir.path().join("missing-artifact");
     let data = dir.path().join("data");
     fs::create_dir_all(&data).unwrap();
-    for name in ["users", "Users"] {
+    for (name, rule) in [
+        ("users", "reserved by the server"),
+        ("Users", "reserved by the server"),
+        ("CON.txt", "Windows device name"),
+        ("ending.", "dot or space"),
+    ] {
         let target = destination(&data, name, "main");
         // Existing and absent paths both must refuse before find_complete probes either one.
         for exists in [false, true] {
@@ -46,9 +51,7 @@ fn reserved_requested_seed_name_refuses_before_destination_probe() {
                 &error,
                 crate::replication_seed::SeedError::Database(shamir_db::DbError::Validation(_))
             ));
-            assert!(error
-                .to_string()
-                .contains(&format!("database name '{name}' is reserved by the server")));
+            assert!(error.to_string().contains(rule), "{name:?}: {error}");
             if !exists {
                 assert!(!target.exists());
             }
@@ -383,6 +386,35 @@ fn maintenance_owner_is_held_across_publication() {
     drop(rt);
     let owner = crate::maintenance_lock::acquire(&data).unwrap();
     drop(owner);
+}
+
+#[test]
+fn seed_install_refuses_ascii_case_duplicate_catalogue_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("artifact");
+    let data = dir.path().join("data");
+    let rt = runtime();
+    let hash = rt.block_on(artifact(&seed));
+    rt.block_on(async {
+        fs::create_dir_all(&data).unwrap();
+        let home = ShamirDb::init_seed(SystemStoreConfig::Fjall(data.join("shamir_db_meta.redb")))
+            .await
+            .unwrap();
+        let record: shamir_types::types::value::QueryValue = doc! { "name" => "APP" }.into();
+        home.system_store()
+            .save_database("APP", &record, &shamir_db::access::ResourceMeta::default())
+            .await
+            .unwrap();
+        drop(home);
+    });
+    let error = rt
+        .block_on(install(&data, "app", "main", &seed, &hash))
+        .expect_err("seed install must reject a case-insensitive catalogue collision");
+    assert!(matches!(
+        &error,
+        crate::replication_seed::SeedError::Database(shamir_db::DbError::Validation(_))
+    ));
+    assert!(error.to_string().contains("ignoring ASCII case"), "{error}");
 }
 
 #[test]

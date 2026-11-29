@@ -23,7 +23,9 @@ use shamir_query_types::durability::DurabilityOverride;
 
 use super::super::SYSTEM_DB_NAME;
 use super::super::{ShamirDb, ShutdownReport};
-use crate::shamir_db::shamir_db::{is_reserved_db_name, reserved_db_name_refusal};
+use crate::shamir_db::shamir_db::{
+    database_name_case_duplicate, database_name_duplicate_refusal, database_name_refusal_rule,
+};
 
 /// One shared budget for quiescing and checkpointing every repository. Sized like
 /// the server's shutdown budget: a slow fsync on a loaded runner must not turn
@@ -114,15 +116,20 @@ impl ShamirDb {
         // create/rename/drop. Lock order is db_create_lock then control.
         let _control = self.lock_replication_control().await;
 
-        if is_reserved_db_name(name) {
-            return Err(reserved_db_name_refusal(name));
+        if let Some(rule) = database_name_refusal_rule(name) {
+            return Err(DbError::Validation(format!(
+                "database name '{name}': {rule}"
+            )));
         }
-        // Idempotent duplicate: return the ORIGINAL live instance.
-        // `get_db` clones the Arc out of the DashMap (no guard held across
-        // the awaits below); the catalogue is deliberately NOT rewritten,
-        // so the original owner/durable row stay untouched.
+        // Idempotent exact duplicate: return the ORIGINAL live instance.
+        // A differently cased catalogue name is a namespace collision.
         if let Some(existing) = self.get_db(name) {
             return Ok(existing);
+        }
+        if let Some(existing) =
+            database_name_case_duplicate(&self.system_store.load_databases().await?, name)
+        {
+            return Err(database_name_duplicate_refusal(&existing));
         }
 
         let db = DbInstance::new();
@@ -302,8 +309,8 @@ impl ShamirDb {
         let Some((identity, _lifecycle)) = reservation else {
             return Err(DbError::NotFound(format!("Database '{}' not found", from)).into());
         };
-        if is_reserved_db_name(to) {
-            return Err(reserved_db_name_refusal(to).into());
+        if let Some(rule) = database_name_refusal_rule(to) {
+            return Err(DbError::Validation(format!("database name '{to}': {rule}")).into());
         }
         // Destination must be free both in-memory and in the catalogue.
         if self.has_db(to) {
@@ -312,6 +319,11 @@ impl ShamirDb {
                 from, to
             ))
             .into());
+        }
+        if let Some(existing) =
+            database_name_case_duplicate(&self.system_store.load_databases().await?, to)
+        {
+            return Err(database_name_duplicate_refusal(&existing).into());
         }
         if self.system_store.load_database(to).await?.is_some() {
             return Err(DbError::Validation(format!(

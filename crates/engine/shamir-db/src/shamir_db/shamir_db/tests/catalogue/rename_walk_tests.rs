@@ -6,7 +6,7 @@
 
 use crate::access::{Actor, ResourceMeta};
 use crate::shamir_db::shamir_db::catalog::validate_catalogue_db_names;
-use crate::shamir_db::shamir_db::is_reserved_db_name;
+use crate::shamir_db::shamir_db::{database_name_refusal_rule, is_reserved_db_name};
 use crate::shamir_db::system_store::DatabaseIdentity;
 use crate::shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
@@ -211,6 +211,25 @@ fn reserved_database_names_apply_only_documented_normalization() {
     ] {
         assert!(!is_reserved_db_name(name), "{name:?} should be accepted");
     }
+    assert!(database_name_refusal_rule("system").is_none());
+    assert!(database_name_refusal_rule("SYSTEM").is_none());
+    assert_eq!(
+        database_name_refusal_rule("system."),
+        Some("database name must not end in a dot or space")
+    );
+    assert!(is_reserved_db_name("SYSTEM "));
+    for name in [
+        "CON", "con.txt", "PRN.log", "AUX", "NUL.ext", "COM1", "com9.txt", "LPT1", "lpt9.log",
+    ] {
+        assert!(database_name_refusal_rule(name).is_some(), "{name:?}");
+    }
+    assert_eq!(database_name_refusal_rule("report"), None);
+    for name in ["trailing.", "trailing "] {
+        assert_eq!(
+            database_name_refusal_rule(name),
+            Some("database name must not end in a dot or space")
+        );
+    }
     // Catches fixed-name case folding on backup controls, while ensuring matching is not broad prefix/suffix matching.
     assert!(is_reserved_db_name("Manifest.JSON"));
     for name in ["manifest.jsonx", "xbackup.meta.json"] {
@@ -287,6 +306,11 @@ fn catalogue_validation_fails_closed_except_for_system_database() {
         assert!(matches!(error, crate::DbError::Validation(_)));
         assert!(error.to_string().contains(name));
     }
+    assert!(validate_catalogue_db_names(&[record("system")]).is_ok());
+    assert!(validate_catalogue_db_names(&[record("system.")])
+        .unwrap_err()
+        .to_string()
+        .contains("reserved"));
     assert!(validate_catalogue_db_names(&[record("__system__")]).is_ok());
     assert!(validate_catalogue_db_names(&[record("users2")]).is_ok());
     assert!(validate_catalogue_db_names(&[]).is_ok());
@@ -316,6 +340,91 @@ async fn rename_refuses_normalized_reserved_destination_spellings() {
         assert!(matches!(error, crate::DbError::Validation(_)));
         assert!(error.to_string().contains("reserved"));
     }
+}
+
+#[tokio::test]
+async fn create_accepts_exact_system_database_name() {
+    let db = ShamirDb::init_memory().await.unwrap();
+    db.create_db_as_checked("system", Actor::System)
+        .await
+        .expect("system is a database name, distinct from the internal __system__ database");
+    assert!(db.has_db("system"));
+}
+
+#[tokio::test]
+async fn create_refuses_portability_names_with_rule_specific_validation() {
+    let db = ShamirDb::init_memory().await.unwrap();
+    for (name, rule) in [
+        ("CON", "Windows device name"),
+        ("con.txt", "Windows device name"),
+        ("PRN.log", "Windows device name"),
+        ("AUX", "Windows device name"),
+        ("NUL.ext", "Windows device name"),
+        ("COM1", "Windows device name"),
+        ("COM9.txt", "Windows device name"),
+        ("LPT1", "Windows device name"),
+        ("LPT9.log", "Windows device name"),
+        ("ending.", "end in a dot"),
+        ("ending ", "end in a dot or space"),
+    ] {
+        let error = db
+            .create_db_as_checked(name, Actor::System)
+            .await
+            .err()
+            .expect("the name is refused");
+        assert!(matches!(error, crate::DbError::Validation(_)));
+        assert!(error.to_string().contains(rule), "{name:?}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn create_refuses_case_insensitive_duplicate_database_names() {
+    let db = ShamirDb::init_memory().await.unwrap();
+    db.create_db("Customer").await.unwrap();
+    let error = db
+        .create_db("customer")
+        .await
+        .err()
+        .expect("the case duplicate is refused");
+    assert!(matches!(error, crate::DbError::Validation(_)));
+    assert!(error.to_string().contains("ignoring ASCII case"));
+}
+
+#[tokio::test]
+async fn rename_accepts_only_portable_destination_names() {
+    let db = ShamirDb::init_memory().await.unwrap();
+    db.create_db("ordinary").await.unwrap();
+    db.rename_db("ordinary", "portable_name").await.unwrap();
+    assert!(db.has_db("portable_name"));
+    db.create_db("ordinary2").await.unwrap();
+    for (name, rule) in [
+        ("CON.txt", "Windows device name"),
+        ("bad.", "end in a dot"),
+        ("bad ", "end in a dot or space"),
+    ] {
+        let error = db.rename_db("ordinary2", name).await.unwrap_err();
+        assert!(matches!(error, crate::DbError::Validation(_)));
+        assert!(error.to_string().contains(rule), "{name:?}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn rename_refuses_case_insensitive_duplicate_destination() {
+    let db = ShamirDb::init_memory().await.unwrap();
+    db.create_db("Customer").await.unwrap();
+    db.create_db("ordinary").await.unwrap();
+    let error = db.rename_db("ordinary", "customer").await.unwrap_err();
+    assert!(matches!(error, crate::DbError::Validation(_)));
+    assert!(error.to_string().contains("ignoring ASCII case"));
+}
+
+#[tokio::test]
+async fn rename_refuses_case_insensitive_duplicate_source_name() {
+    let db = ShamirDb::init_memory().await.unwrap();
+    db.create_db("Customer").await.unwrap();
+    let error = db.rename_db("Customer", "customer").await.unwrap_err();
+    assert!(matches!(error, crate::DbError::Validation(_)));
+    assert!(error.to_string().contains("ignoring ASCII case"));
 }
 
 #[tokio::test]

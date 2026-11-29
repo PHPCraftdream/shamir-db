@@ -10,7 +10,7 @@ use shamir_storage::types::{RecordKey, Store};
 use shamir_types::types::value::QueryValue;
 
 use crate::access::{Actor, ResourceMeta};
-use crate::shamir_db::shamir_db::{is_reserved_db_name, reserved_db_name_refusal};
+use crate::shamir_db::shamir_db::{database_name_duplicate_refusal, database_name_refusal_rule};
 use crate::{DbError, DbResult, ShamirDb};
 
 use super::records_codec::decode_schema_records;
@@ -38,12 +38,14 @@ impl ShamirDb {
         #[cfg(not(feature = "fjall"))]
         let _ = image;
         receipt.validate()?;
-        if is_reserved_db_name(db) || is_reserved_db_name(&receipt.source_db) {
-            return Err(reserved_db_name_refusal(if is_reserved_db_name(db) {
-                db
-            } else {
-                &receipt.source_db
-            }));
+        if let Some(rule) = database_name_refusal_rule(db) {
+            return Err(DbError::Validation(format!("database name '{db}': {rule}")));
+        }
+        if let Some(rule) = database_name_refusal_rule(&receipt.source_db) {
+            return Err(DbError::Validation(format!(
+                "database name '{}': {rule}",
+                receipt.source_db
+            )));
         }
         // R1c-4 follow-up defect 2: refuse seed publication onto a database
         // with an in-doubt marker — the install persists a `databases` row
@@ -73,6 +75,13 @@ impl ShamirDb {
             }
         }
         let databases = self.system_store.load_databases().await?;
+        if let Some(existing_name) = databases
+            .iter()
+            .filter_map(|row| row["name"].as_str())
+            .find(|existing| *existing != db && existing.eq_ignore_ascii_case(db))
+        {
+            return Err(database_name_duplicate_refusal(existing_name));
+        }
         let database = databases
             .iter()
             .find(|row| row["name"].as_str() == Some(db));
