@@ -1,5 +1,5 @@
 use serde::de::{MapAccess, Visitor};
-use serde::ser::SerializeTupleVariant;
+use serde::ser::{SerializeMap, SerializeTupleVariant};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

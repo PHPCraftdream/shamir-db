@@ -30,7 +30,7 @@ macro_rules! external_enum {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 match self {
                     $( $wire::$variant $( ( $crate::external_enum!(@bind payload, $payload) ) )?
-                        => $crate::external_enum!(@serialize serializer, $id $(, payload)?), )+
+                        => $crate::external_enum!(@serialize serializer, $id, payload $(, $payload)?), )+
                 }
             }
         }
@@ -115,10 +115,10 @@ macro_rules! external_enum {
         }
     };
     (@bind $binding:ident, $payload:ty) => { $binding };
-    (@serialize $serializer:ident, $id:literal) => {
+    (@serialize $serializer:ident, $id:literal, $binding:ident) => {
         serde::Serializer::serialize_u64($serializer, $id as u64)
     };
-    (@serialize $serializer:ident, $id:literal, $binding:ident) => {{
+    (@serialize $serializer:ident, $id:literal, $binding:ident, $payload:ty) => {{
         let mut map = serde::Serializer::serialize_map($serializer, Some(1))?;
         serde::ser::SerializeMap::serialize_entry(&mut map, &($id as u64), $binding)?;
         serde::ser::SerializeMap::end(map)

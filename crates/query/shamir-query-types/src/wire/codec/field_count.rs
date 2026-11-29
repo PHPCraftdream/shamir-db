@@ -1,10 +1,10 @@
 use serde::ser::{SerializeStruct, Serializer};
 
-pub(crate) fn indexed_struct_field_count(fields: &[(&'static str, bool)]) -> usize {
+pub fn indexed_struct_field_count(fields: &[(&'static str, bool)]) -> usize {
     fields.iter().filter(|(_, included)| *included).count()
 }
 
-pub(crate) fn serialize_indexed_struct<S, F>(
+pub fn serialize_indexed_struct<S, F>(
     serializer: S,
     name: &'static str,
     fields: &[(&'static str, bool)],

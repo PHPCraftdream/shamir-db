@@ -5,7 +5,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use super::{indexed_keys::IndexedKeys, strict_ids::StrictIdsError};
 
 thread_local! {
-    static WIRE_MODE: Cell<bool> = Cell::new(false);
+    static WIRE_MODE: Cell<bool> = const { Cell::new(false) };
 }
 
 struct WireModeGuard {
