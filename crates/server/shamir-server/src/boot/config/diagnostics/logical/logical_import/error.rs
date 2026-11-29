@@ -22,9 +22,28 @@ pub enum LogicalImportError {
     /// The target data directory exists and cannot be used.
     #[error("logical-import target: {0}")]
     Target(String),
-    /// The artifact is verifiable but incoherent or unsupported.
     #[error("logical-import preflight: {0}")]
     Preflight(String),
+    /// A logical dump repeats the same raw key in one table.
+    #[error(
+        "logical-import preflight: duplicate record key in '{repository}/{table}': {key_preview} ({raw_key_len} bytes)"
+    )]
+    DuplicateRecordKey {
+        repository: String,
+        table: String,
+        key_preview: String,
+        raw_key_len: usize,
+    },
+    /// Record raw keys in one table are not strictly increasing.
+    #[error(
+        "logical-import preflight: out-of-order record key in '{repository}/{table}': {key_preview} ({raw_key_len} bytes)"
+    )]
+    OutOfOrderRecordKey {
+        repository: String,
+        table: String,
+        key_preview: String,
+        raw_key_len: usize,
+    },
     /// The staging directory could not be created, cleaned or published.
     #[error("logical-import stage: {0}")]
     Stage(String),
