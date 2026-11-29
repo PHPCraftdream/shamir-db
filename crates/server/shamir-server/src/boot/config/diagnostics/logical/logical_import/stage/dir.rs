@@ -6,6 +6,8 @@
 //! fails closed with a typed error.
 
 use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -61,12 +63,43 @@ impl ImportStage {
     /// caller through `prepare_target_name`); `fs::rename` never replaces.
     /// Transient Windows sharing errors are retried a bounded number of
     /// times (see [`RENAME_ATTEMPTS`]); the retry never replaces a target
-    /// that appeared meanwhile — that fails immediately.
+    /// that appeared meanwhile — that fails immediately. On Unix, parent
+    /// directory sync completes before publication is reported successful.
     pub(crate) async fn publish(
-        mut self,
+        self,
         target: &Path,
         cancel: &CancellationToken,
     ) -> Result<(), LogicalImportError> {
+        self.publish_with_parent_sync(target, cancel, sync_parent_directory)
+            .await
+    }
+
+    pub(crate) fn sync_existing_target(target: &Path) -> Result<(), LogicalImportError> {
+        Self::sync_existing_target_with_parent_sync(target, sync_parent_directory)
+    }
+
+    pub(super) fn sync_existing_target_with_parent_sync<F>(
+        target: &Path,
+        sync_parent: F,
+    ) -> Result<(), LogicalImportError>
+    where
+        F: FnOnce(&Path) -> std::io::Result<()>,
+    {
+        sync_parent(target).map_err(|source| LogicalImportError::PublishedButNotDurable {
+            target: target.display().to_string(),
+            source,
+        })
+    }
+
+    pub(super) async fn publish_with_parent_sync<F>(
+        mut self,
+        target: &Path,
+        cancel: &CancellationToken,
+        sync_parent: F,
+    ) -> Result<(), LogicalImportError>
+    where
+        F: FnOnce(&Path) -> std::io::Result<()>,
+    {
         let source = self.path.clone();
         let mut attempts = 0u32;
         let result = rename_with_retry(
@@ -81,7 +114,10 @@ impl ImportStage {
         match result {
             Ok(()) => {
                 self.published = true;
-                Ok(())
+                sync_parent(target).map_err(|source| LogicalImportError::PublishedButNotDurable {
+                    target: target.display().to_string(),
+                    source,
+                })
             }
             Err(e) => Err(LogicalImportError::Publish(format!(
                 "same-volume rename of {} onto {} failed after {attempts} attempt(s): {e}",
@@ -99,6 +135,23 @@ impl ImportStage {
         }
         fs::remove_dir_all(&self.path)
             .map_err(|e| stage_err(format!("cannot discard stage {}: {e}", self.path.display())))
+    }
+}
+
+fn sync_parent_directory(target: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let parent = target
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        File::open(parent)?.sync_all()
+    }
+    // Windows does not support opening directories for this durability sync.
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        Ok(())
     }
 }
 
