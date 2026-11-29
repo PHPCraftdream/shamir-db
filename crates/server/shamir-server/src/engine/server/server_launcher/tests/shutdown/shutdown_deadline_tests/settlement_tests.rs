@@ -24,7 +24,7 @@ use tokio::sync::Semaphore;
 use super::*;
 
 use crate::server::server_handle::{
-    arm_fallback_drain_join_probe, arm_meta_snapshot_join_probe, http_listener_settlement,
+    arm_meta_snapshot_join_probe, arm_scheduled_join_expired_probe, http_listener_settlement,
     join_tx_reaper, stop_release_sources_and_drain_tails, HttpListenerOutcome, ProducerSettlement,
     ProducerStatus, ReleaseStopBounds, Settlement, REAPER_POST_ABORT_JOIN,
 };
@@ -215,11 +215,9 @@ fn an_unsettled_reaper_keeps_the_registry() {
     });
 }
 
-/// An OUTER deadline expiry is an unsettled outcome: the fallback drain joins
-/// the marker, but the data-directory lock stays held and the typed
-/// `OuterShutdownDeadline` stage is recorded. Broken implementation caught:
-/// the owner drain that consumed the guard whenever its own waits settled,
-/// ignoring the outer timeout.
+/// With a 150 ms outer deadline the scheduled join expires at the immediate
+/// early cutoff. Observe that inline expiry directly, then release the worker
+/// so the owner drain can finish; the typed join verdict must retain the lock.
 #[test]
 fn an_outer_timeout_does_not_release_the_lock() {
     on_big_stack(|| async {
@@ -227,6 +225,7 @@ fn an_outer_timeout_does_not_release_the_lock() {
             "an_outer_timeout_does_not_release_the_lock",
             Duration::from_secs(300),
         );
+        guard.mark("outer timeout kept maintenance lock held");
         try_install_global_tracing_ring();
         let root = leaked_lock_dir("outer-timeout");
         let data_dir = root.join("data");
@@ -238,6 +237,7 @@ fn an_outer_timeout_does_not_release_the_lock() {
             Mutex::new(WorkerState::default()),
             std::sync::Condvar::new(),
         ));
+        let _release_guard = ReleaseWorker(Arc::clone(&gate));
         let completed = Arc::new(AtomicBool::new(false));
         let handle = ServerLauncher::new(backup_config(data_dir.clone(), backups))
             .with_bootstrap(BootstrapMode::Skip)
@@ -274,38 +274,59 @@ fn an_outer_timeout_does_not_release_the_lock() {
                 .expect("parked semaphore open"),
         );
 
-        let (fallback_tx, fallback_rx) = tokio::sync::oneshot::channel::<()>();
-        let _fallback_probe = arm_fallback_drain_join_probe(move || {
-            let _ = fallback_tx.send(());
+        let (expired_tx, expired_rx) = tokio::sync::oneshot::channel::<()>();
+        let _expiry_probe = arm_scheduled_join_expired_probe(move || {
+            let _ = expired_tx.send(());
         });
-        let shutdown = tokio::spawn(crate::runtime::drain_server(
+        let drain = tokio::spawn(crate::runtime::drain_server(
             handle,
             Duration::from_millis(150),
         ));
-        timeout(BOUND, fallback_rx)
+        timeout(BOUND, expired_rx)
             .await
-            .expect("the outer timeout must fire (fallback join marker)")
-            .expect("fallback probe channel");
-        guard.mark("outer timeout expired with the worker parked");
+            .expect("inline scheduled join expiry is observed")
+            .expect("expiry probe sender open");
         assert!(
             crate::maintenance_lock::acquire_server(&data_dir).is_err(),
-            "after an outer timeout the lock must STILL be held while the worker runs"
+            "the probe fires inside the inline expiry while the worker is still parked"
         );
         release(&gate);
-        let report = timeout(BOUND, shutdown)
+        let report = timeout(BOUND, drain)
             .await
-            .expect("the drain must finish once the worker was released")
-            .expect("shutdown task");
-        assert_eq!(
-            report.first_expired_owner_wait().map(|w| w.stage),
-            Some(shamir_db::ShutdownWaitStage::OuterShutdownDeadline),
-            "the outer timeout must be recorded TYPED: {report:?}"
+            .expect("owner drain completes after worker release")
+            .expect("drain task joins");
+        assert!(
+            crate::maintenance_lock::acquire_server(&data_dir).is_err(),
+            "after the bounded shutdown the lock must STILL be held while the worker runs"
+        );
+        // Whichever bound wins the race against the parked worker (the inline
+        // scheduled-join expiry or the outer deadline), the expiry is typed.
+        let stage = report.first_expired_owner_wait().map(|w| w.stage);
+        assert!(
+            matches!(
+                stage,
+                Some(
+                    shamir_db::ShutdownWaitStage::ScheduledBackupJoin
+                        | shamir_db::ShutdownWaitStage::OuterShutdownDeadline
+                )
+            ),
+            "a bounded shutdown with a parked worker must record a typed expired wait: {report:?}"
         );
         assert!(
             crate::maintenance_lock::acquire_server(&data_dir).is_err(),
-            "the lock must stay held even after the worker exited (leaked on purpose)"
+            "the lock must stay held even after the worker exited"
         );
     });
+}
+
+/// Releases the parked test worker on every exit path, including assertion
+/// failures before the test's normal release point.
+struct ReleaseWorker(Arc<(Mutex<WorkerState>, std::sync::Condvar)>);
+
+impl Drop for ReleaseWorker {
+    fn drop(&mut self) {
+        release(&self.0);
+    }
 }
 
 /// A settled producer pair with an empty registry closes tail admission and

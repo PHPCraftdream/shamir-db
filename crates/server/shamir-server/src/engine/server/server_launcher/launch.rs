@@ -55,7 +55,7 @@ mod rollback_cleanup;
 #[path = "support/boot/rollback_settlement.rs"]
 mod rollback_settlement;
 
-use rollback_settlement::settle_rollback;
+use rollback_settlement::{complete_rollback, settle_rollback, LaunchFailure};
 
 // `log_rollback_cleanup` is `pub(super)` inside the private `rollback_cleanup`
 // module, so only a child of THIS module can call it: the shutdown-folder test
@@ -96,7 +96,7 @@ impl ServerLauncher {
     /// "spawn the accept loops". Returns when all listeners are bound but
     /// before any connection arrives.
     pub async fn launch(self) -> Result<ServerHandle, BootError> {
-        self.launch_inner(schedule::runner::spawn).await
+        self.launch_outer(schedule::runner::spawn).await
     }
 
     #[cfg(test)]
@@ -109,7 +109,27 @@ impl ServerLauncher {
             CancellationToken,
         ) -> JoinHandle<()>,
     ) -> Result<ServerHandle, BootError> {
-        self.launch_inner(spawn_backup).await
+        self.launch_outer(spawn_backup).await
+    }
+
+    async fn launch_outer(
+        self,
+        spawn_backup: impl FnOnce(
+            ResolvedSchedule,
+            Arc<OnlineBackupRegistry>,
+            String,
+            CancellationToken,
+        ) -> JoinHandle<()>,
+    ) -> Result<ServerHandle, BootError> {
+        match self.launch_inner(spawn_backup).await {
+            Ok(handle) => Ok(handle),
+            Err(failure) => {
+                if let Some(tail) = failure.tail {
+                    complete_rollback(tail).await;
+                }
+                Err(failure.error)
+            }
+        }
     }
 
     async fn launch_inner(
@@ -120,17 +140,20 @@ impl ServerLauncher {
             String,
             CancellationToken,
         ) -> JoinHandle<()>,
-    ) -> Result<ServerHandle, BootError> {
+    ) -> Result<ServerHandle, LaunchFailure> {
         let ServerLauncher {
             config,
             bootstrap,
             node_mode,
         } = self;
-        config.validate_for_launch()?;
+        config.validate_for_launch().map_err(BootError::from)?;
         // Operator boot diagnostics: wall-clock origin of this launch, used
         // with the observed format epoch for the with_operator_boot call.
         let started_at = std::time::Instant::now();
-        let durability = config.durability.resolve_policy()?;
+        let durability = config
+            .durability
+            .resolve_policy()
+            .map_err(BootError::from)?;
         config.durability.warn_unimplemented_retention();
         // Resolved BEFORE any store opens: a fallible boot step that fails
         // here has no stores and no tasks to roll back.
@@ -169,7 +192,9 @@ impl ServerLauncher {
         // or could not prove settlement LEAKS it (the OS holds the advisory
         // lock until the process exits). The original boot error is returned
         // unchanged either way.
-        let data_dir_lock = crate::server::server_handle::DataDirLock::new(raw_data_dir_lock);
+        let mut data_dir_lock = Some(crate::server::server_handle::DataDirLock::new(
+            raw_data_dir_lock,
+        ));
 
         // 3. In-memory stores.
         //
@@ -283,7 +308,13 @@ impl ServerLauncher {
         let shamir = Arc::new(
             ShamirDb::init_with_durability(SystemStoreConfig::Fjall(meta_path), durability)
                 .await
-                .map_err(|e| BootError::ShamirDbInit(e.to_string()))?
+                .map_err(|e| {
+                    LaunchFailure::after_lock(
+                        BootError::ShamirDbInit(e.to_string()),
+                        &config.data_dir,
+                        &mut data_dir_lock,
+                    )
+                })?
                 .with_user_admin_port(port)
                 .with_principal_resolver(resolver),
         );
@@ -292,7 +323,13 @@ impl ServerLauncher {
         // default repos, handlers, listeners, or replication tasks can exist.
         crate::restore::consume_restore_marker(&config.data_dir, &shamir)
             .await
-            .map_err(|e| BootError::ShamirDbInit(format!("restore history epoch: {e}")))?;
+            .map_err(|e| {
+                LaunchFailure::after_lock(
+                    BootError::ShamirDbInit(format!("restore history epoch: {e}")),
+                    &config.data_dir,
+                    &mut data_dir_lock,
+                )
+            })?;
 
         // R2a step 3a (design D6): construct the per-server online-backup
         // registry over this process's data dir and install it as the
@@ -345,7 +382,8 @@ impl ServerLauncher {
             shutdown_token.clone(),
             node_mode,
             Arc::clone(&session_store),
-        )?;
+        )
+        .map_err(|e| LaunchFailure::after_lock(e, &config.data_dir, &mut data_dir_lock))?;
 
         // F-15: opt into the experimental online storage-migration API when
         // the operator explicitly set `security.enable_experimental_migration_api`
@@ -372,13 +410,21 @@ impl ServerLauncher {
         // Idempotent: on the first boot the database+repo are created; on
         // every subsequent boot `ShamirDb::init` already loaded them from
         // the system store, so we skip and just use them.
-        let default_db = super::helpers::ensure_default_database(&shamir).await?;
+        let default_db = super::helpers::ensure_default_database(&shamir)
+            .await
+            .map_err(|e| LaunchFailure::after_lock(e, &config.data_dir, &mut data_dir_lock))?;
         if !default_db.has_repo("main") {
             let factory = BoxRepoFactory::fjall(&default_main_path);
             shamir
                 .add_repo("default", RepoConfig::new("main", factory))
                 .await
-                .map_err(|e| BootError::ShamirDbInit(format!("add_repo default.main: {e}")))?;
+                .map_err(|e| {
+                    LaunchFailure::after_lock(
+                        BootError::ShamirDbInit(format!("add_repo default.main: {e}")),
+                        &config.data_dir,
+                        &mut data_dir_lock,
+                    )
+                })?;
             tracing::info!(path = ?default_main_path, "created durable default.main repo");
         }
 
@@ -387,7 +433,9 @@ impl ServerLauncher {
         // re-attached to the in-memory `RepoInstance`. Without this step
         // the redb file on disk still exists but the running server has no
         // table config pointing at it, so reads return "table not found".
-        let tables_registry = Arc::new(TablesRegistry::open(&config.data_dir)?);
+        let tables_registry = Arc::new(TablesRegistry::open(&config.data_dir).map_err(|e| {
+            LaunchFailure::after_lock(BootError::from(e), &config.data_dir, &mut data_dir_lock)
+        })?);
         {
             let snap = tables_registry.snapshot();
             for (db_name, repo_name, table_name) in snap.iter_entries() {
@@ -431,7 +479,13 @@ impl ServerLauncher {
         let token_key = Zeroizing::new(
             *meta
                 .token_key()
-                .map_err(|e| BootError::ServerMeta(e.to_string()))?
+                .map_err(|e| {
+                    LaunchFailure::after_lock(
+                        BootError::ServerMeta(e.to_string()),
+                        &config.data_dir,
+                        &mut data_dir_lock,
+                    )
+                })?
                 .as_bytes(),
         );
         let token_ws_cancel_registry = Arc::new(TokenWsCancelRegistry::default());
@@ -456,7 +510,13 @@ impl ServerLauncher {
                 },
             )
             .await
-            .map_err(|e| BootError::TokenService(e.to_string()))?
+            .map_err(|e| {
+                LaunchFailure::after_lock(
+                    BootError::TokenService(e.to_string()),
+                    &config.data_dir,
+                    &mut data_dir_lock,
+                )
+            })?
             .with_canceller(token_ws_cancel_registry.clone()),
         );
 
@@ -547,9 +607,13 @@ impl ServerLauncher {
         });
 
         // 6. ResumeConfig.
-        let (current_key, previous_key) = meta
-            .ticket_keys()
-            .map_err(|e| BootError::ServerMeta(e.to_string()))?;
+        let (current_key, previous_key) = meta.ticket_keys().map_err(|e| {
+            LaunchFailure::after_lock(
+                BootError::ServerMeta(e.to_string()),
+                &config.data_dir,
+                &mut data_dir_lock,
+            )
+        })?;
         let resume_config = Arc::new(ResumeConfig::new(
             current_key,
             previous_key,
@@ -558,18 +622,28 @@ impl ServerLauncher {
         ));
 
         // 7. Identity material.
-        let identity = Arc::new(
-            meta.identity_state()
-                .map_err(|e| BootError::ServerMeta(e.to_string()))?,
-        );
+        let identity = Arc::new(meta.identity_state().map_err(|e| {
+            LaunchFailure::after_lock(
+                BootError::ServerMeta(e.to_string()),
+                &config.data_dir,
+                &mut data_dir_lock,
+            )
+        })?);
         tracing::info!(pin = %hex::encode(shamir_connect::common::crypto::sha256(&identity.current_pub())), "server Ed25519 identity SHA-256 pin");
-        let identity_seed = meta
-            .current_identity_seed()
-            .map_err(|e| BootError::ServerMeta(e.to_string()))?;
-        let secrets = Arc::new(
-            meta.server_secrets()
-                .map_err(|e| BootError::ServerMeta(e.to_string()))?,
-        );
+        let identity_seed = meta.current_identity_seed().map_err(|e| {
+            LaunchFailure::after_lock(
+                BootError::ServerMeta(e.to_string()),
+                &config.data_dir,
+                &mut data_dir_lock,
+            )
+        })?;
+        let secrets = Arc::new(meta.server_secrets().map_err(|e| {
+            LaunchFailure::after_lock(
+                BootError::ServerMeta(e.to_string()),
+                &config.data_dir,
+                &mut data_dir_lock,
+            )
+        })?);
 
         // Phase B Stage 6 / FG-5b — the background reapers are spawned ONLY
         // after the fallible metadata (ticket keys, identity, secrets) has
@@ -647,8 +721,8 @@ impl ServerLauncher {
                 // Every task of this boot (the reapers, the metadata snapshot
                 // task) stops on the root token: the settlement joins them.
                 shutdown_token.cancel();
-                let mut cleanup = shamir_db::ShutdownReport::default();
-                settle_rollback(rollback_settlement::RollbackSettlement {
+                let cleanup = shamir_db::ShutdownReport::default();
+                let tail = settle_rollback(rollback_settlement::RollbackSettlement {
                     stage: "listener bind",
                     data_dir: config.data_dir.clone(),
                     cancel_refusal_audit: &cancel_refusal_audit,
@@ -677,13 +751,18 @@ impl ServerLauncher {
                         lockout,
                         rate_limit,
                     },
-                    lock: data_dir_lock,
+                    lock: data_dir_lock
+                        .take()
+                        .expect("rollback retains the data-dir lock"),
                     connections_settled,
                     listeners_settled,
-                    cleanup: &mut cleanup,
+                    cleanup,
                 })
                 .await;
-                return Err(error);
+                return Err(LaunchFailure {
+                    error,
+                    tail: Some(tail),
+                });
             }
         };
         // 11. Optional observability HTTP server. Spawned LAST so its
@@ -777,8 +856,8 @@ impl ServerLauncher {
                 let (connections_settled, listeners_settled) =
                     drain_listener_producers(listener_tasks, &conn_tasks, http_gates).await;
                 token_service.shutdown_gc().await;
-                let mut cleanup = shamir_db::ShutdownReport::default();
-                settle_rollback(rollback_settlement::RollbackSettlement {
+                let cleanup = shamir_db::ShutdownReport::default();
+                let tail = settle_rollback(rollback_settlement::RollbackSettlement {
                     stage: "observability bind",
                     data_dir: config.data_dir.clone(),
                     cancel_refusal_audit: &cancel_refusal_audit,
@@ -807,13 +886,18 @@ impl ServerLauncher {
                         lockout,
                         rate_limit,
                     },
-                    lock: data_dir_lock,
+                    lock: data_dir_lock
+                        .take()
+                        .expect("rollback retains the data-dir lock"),
                     connections_settled,
                     listeners_settled,
-                    cleanup: &mut cleanup,
+                    cleanup,
                 })
                 .await;
-                return Err(error);
+                return Err(LaunchFailure {
+                    error,
+                    tail: Some(tail),
+                });
             }
         };
         token_service.start_gc(shutdown_token.clone()).await;
@@ -884,7 +968,11 @@ impl ServerLauncher {
             data_dir: config.data_dir.clone(),
             conn_tasks: conn_tasks.clone(),
             format_stamp,
-            data_dir_lock: Some(data_dir_lock),
+            data_dir_lock: Some(
+                data_dir_lock
+                    .take()
+                    .expect("launch retains the data-dir lock"),
+            ),
             tunables: Arc::new(RuntimeTunables::new()),
             // Tests drive the real handler and scrape the actual bound metrics address.
             #[cfg(test)]

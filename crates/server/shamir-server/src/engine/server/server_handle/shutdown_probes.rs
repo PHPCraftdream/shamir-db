@@ -40,7 +40,43 @@ pub(in crate::engine::server) fn fire_scheduled_join_probe() {
     }
 }
 
-/// One-shot marker for the post-deadline fallback join in `ShutdownOwner::drain`.
+/// One-shot probe fired when the inline scheduled join expires, before teardown proceeds.
+#[cfg(test)]
+static SCHEDULED_JOIN_EXPIRED_PROBE: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) struct ScheduledJoinExpiredProbeGuard;
+
+#[cfg(test)]
+impl Drop for ScheduledJoinExpiredProbeGuard {
+    fn drop(&mut self) {
+        *SCHEDULED_JOIN_EXPIRED_PROBE
+            .lock()
+            .expect("scheduled join expired probe") = None;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn arm_scheduled_join_expired_probe(
+    probe: impl FnOnce() + Send + 'static,
+) -> ScheduledJoinExpiredProbeGuard {
+    *SCHEDULED_JOIN_EXPIRED_PROBE
+        .lock()
+        .expect("scheduled join expired probe") = Some(Box::new(probe));
+    ScheduledJoinExpiredProbeGuard
+}
+
+#[cfg(test)]
+pub(in crate::engine::server) fn fire_scheduled_join_expired_probe() {
+    let probe = SCHEDULED_JOIN_EXPIRED_PROBE
+        .lock()
+        .expect("scheduled join expired probe")
+        .take();
+    if let Some(probe) = probe {
+        probe();
+    }
+}
+
 #[cfg(test)]
 static FALLBACK_DRAIN_JOIN_PROBE: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 

@@ -29,8 +29,7 @@ use crate::boot::config::diagnostics::backup_online::OnlineBackupRegistry;
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
 use crate::db_handler::{CancelRefusalAudit, MutationTasks, ShamirDbHandler};
 use crate::scheduler::Scheduler;
-#[cfg(test)]
-use crate::server::server_handle::record_rollback_summary;
+use crate::server::boot_error::BootError;
 use crate::server::server_handle::{
     report_store_release_outcome, DataDirLock, MetaSnapshotTask, Settlement,
 };
@@ -40,6 +39,52 @@ use crate::server::store_release_barrier::{release_stores_until, ReleaseOutcome}
 use crate::server_meta::ServerMetaStore;
 use crate::user_directory::FjallUserDirectory;
 use shamir_db::ShamirDb;
+
+/// State carried across the inner-launch ownership boundary. No store or task
+/// handle may cross this boundary: all inner locals have been dropped before
+/// the outer launcher probes for store release.
+pub(super) struct RollbackTail {
+    pub(super) data_dir: std::path::PathBuf,
+    pub(super) lock: DataDirLock,
+    pub(super) cleanup: ShutdownReport,
+    pub(super) settlement: Settlement,
+    pub(super) stage: &'static str,
+}
+
+/// A failed boot that optionally owns the one rollback tail. Pre-lock failures
+/// have no tail and preserve their original direct error path; rollback arms
+/// carry the lock and cleanup state to the outer barrier.
+pub(super) struct LaunchFailure {
+    pub(super) error: BootError,
+    pub(super) tail: Option<RollbackTail>,
+}
+
+impl LaunchFailure {
+    pub(super) fn after_lock(
+        error: BootError,
+        data_dir: &std::path::Path,
+        lock: &mut Option<DataDirLock>,
+    ) -> Self {
+        Self {
+            error,
+            tail: Some(RollbackTail {
+                data_dir: data_dir.to_path_buf(),
+                lock: lock
+                    .take()
+                    .expect("post-lock failure retains the data-dir lock"),
+                cleanup: ShutdownReport::default(),
+                settlement: Settlement::Unsettled(ShutdownWaitStage::TeardownQuiescence),
+                stage: "boot setup",
+            }),
+        }
+    }
+}
+
+impl From<BootError> for LaunchFailure {
+    fn from(error: BootError) -> Self {
+        Self { error, tail: None }
+    }
+}
 
 /// Everything the rollback must let go of BEFORE the store-release barrier:
 /// each field holds (directly or transitively) a store this boot opened.
@@ -102,11 +147,11 @@ pub(super) struct RollbackSettlement<'a> {
     pub(super) listeners_settled: bool,
     pub(super) reaper_started: bool,
     pub(super) schedule_started: bool,
-    pub(super) cleanup: &'a mut ShutdownReport,
+    pub(super) cleanup: ShutdownReport,
 }
 
 /// The ONE settlement for a failed launch.
-pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
+pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) -> RollbackTail {
     r.cancel_refusal_audit.close();
     let mut settlement = Settlement::Settled;
     teardown_audit(
@@ -117,7 +162,7 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
             #[cfg(test)]
             drain_probe: None,
         },
-        r.cleanup,
+        &mut r.cleanup,
     )
     .await;
     let owned_tracker = std::mem::take(&mut r.owned_tracker);
@@ -156,7 +201,9 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
         }
     }
     settlement = settlement
-        .worst(join_meta_snapshot_settled(r.stage, r.meta_snapshot_task.take(), r.cleanup).await)
+        .worst(
+            join_meta_snapshot_settled(r.stage, r.meta_snapshot_task.take(), &mut r.cleanup).await,
+        )
         .worst(
             stop_release_sources_settled(
                 r.stage,
@@ -180,17 +227,12 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
                         ProducerStatus::NotStarted
                     },
                 ),
-                r.cleanup,
+                &mut r.cleanup,
             )
             .await,
         );
     drop(owned_tracker);
-    settlement = settlement.worst(join_cursor_reaper(r.cursor_reaper.take(), r.cleanup).await);
-    #[cfg(test)]
-    let before_barrier = format!(
-        "settlement_before_store_barrier={settlement:?} connections_settled={} listeners_settled={}",
-        r.connections_settled, r.listeners_settled
-    );
+    settlement = settlement.worst(join_cursor_reaper(r.cursor_reaper.take(), &mut r.cleanup).await);
     let RollbackSettlement {
         stage,
         data_dir,
@@ -200,6 +242,27 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
         ..
     } = r;
     drop(drops);
+    RollbackTail {
+        data_dir,
+        lock,
+        cleanup,
+        settlement,
+        stage,
+    }
+}
+
+/// Complete the rollback only after the inner boot frame — and every store
+/// reference it owned — has been dropped.
+pub(super) async fn complete_rollback(tail: RollbackTail) {
+    let RollbackTail {
+        data_dir,
+        lock,
+        mut cleanup,
+        mut settlement,
+        stage,
+    } = tail;
+    #[cfg(test)]
+    let before_barrier = settlement;
     let deadline = tokio::time::Instant::now() + STORE_RELEASE_TIMEOUT;
     let outcome = release_stores_until(&data_dir, deadline).await;
     if outcome != ReleaseOutcome::Released {
@@ -214,14 +277,15 @@ pub(super) async fn settle_rollback(mut r: RollbackSettlement<'_>) {
     settlement = settlement.worst(report_store_release_outcome(
         outcome,
         STORE_RELEASE_TIMEOUT,
-        cleanup,
+        &mut cleanup,
     ));
     #[cfg(test)]
-    record_rollback_summary(format!(
-        "stage={stage}: {before_barrier}; store_release={barrier}; final_settlement={settlement:?}; cleanup={cleanup:?}"
+    crate::server::server_handle::record_rollback_summary(format!(
+        "stage={stage}: settlement_before_store_barrier={before_barrier:?}; store_release={barrier}; \
+         final_settlement={settlement:?}; cleanup={cleanup:?}"
     ));
     if settlement == Settlement::Settled && cleanup.is_clean() {
         lock.release_clean();
     }
-    log_rollback_cleanup(stage, cleanup);
+    log_rollback_cleanup(stage, &cleanup);
 }

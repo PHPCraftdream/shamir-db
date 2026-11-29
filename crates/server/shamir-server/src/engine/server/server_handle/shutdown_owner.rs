@@ -443,6 +443,8 @@ impl ShutdownOwner {
                     Settlement::Settled
                 }
                 Err(_) => {
+                    #[cfg(test)]
+                    super::shutdown_probes::fire_scheduled_join_expired_probe();
                     report.add_error(format!(
                         "backup schedule join exceeded shutdown budget {budget:?}; the run \
                              is NOT interrupted and its completion is awaited no further here"
