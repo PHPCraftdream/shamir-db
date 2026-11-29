@@ -32,7 +32,7 @@ pub async fn install_subscription(
     if let Some(rule) = database_name_refusal_rule(db) {
         // Before the destination check, the existing target/probe could mask this requested-name refusal.
         return Err(SeedError::Database(shamir_db::DbError::Validation(
-            format!("database name '{db}': {rule}"),
+            format!("database name '{db}' {rule}"),
         )));
     }
     subscription.validate()?;
@@ -85,7 +85,7 @@ async fn install_inner(
     if let Some(rule) = database_name_refusal_rule(db) {
         // Before the destination check, the existing target/probe could mask this requested-name refusal.
         return Err(SeedError::Database(shamir_db::DbError::Validation(
-            format!("database name '{db}': {rule}"),
+            format!("database name '{db}' {rule}"),
         )));
     }
     let root = artifact.to_owned();

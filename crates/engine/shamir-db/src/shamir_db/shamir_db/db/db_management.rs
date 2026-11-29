@@ -118,7 +118,7 @@ impl ShamirDb {
 
         if let Some(rule) = database_name_refusal_rule(name) {
             return Err(DbError::Validation(format!(
-                "database name '{name}': {rule}"
+                "database name '{name}' {rule}"
             )));
         }
         // Idempotent exact duplicate: return the ORIGINAL live instance.
@@ -310,7 +310,7 @@ impl ShamirDb {
             return Err(DbError::NotFound(format!("Database '{}' not found", from)).into());
         };
         if let Some(rule) = database_name_refusal_rule(to) {
-            return Err(DbError::Validation(format!("database name '{to}': {rule}")).into());
+            return Err(DbError::Validation(format!("database name '{to}' {rule}")).into());
         }
         // Destination must be free both in-memory and in the catalogue.
         if self.has_db(to) {

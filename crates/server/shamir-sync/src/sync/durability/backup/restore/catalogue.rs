@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 
 use shamir_db::engine::db_instance::replay_to::ReplayScope;
 use shamir_db::shamir_db::system_store::{load_replay_scopes, SystemStore, SystemStoreConfig};
-use shamir_db::{database_name_refusal_rule, ShamirDb, RESERVED_DB_NAMES};
+use shamir_db::{database_name_refusal_rule, is_reserved_db_name, ShamirDb, RESERVED_DB_NAMES};
 use shamir_types::types::value::QueryValue;
 
 use super::fjall_locks::require_fjall_store;
@@ -168,8 +168,14 @@ pub(super) fn validate_catalogue_db_name_records(rows: &[QueryValue]) -> Result<
             )));
         }
         if let Some(rule) = database_name_refusal_rule(name) {
+            // The recovery route (offline export, import under another name) is for the reserved inventory only.
+            let detail = if is_reserved_db_name(name) {
+                RESERVED_DATABASE_RECOVERY
+            } else {
+                rule
+            };
             return Err(RestoreError::Catalogue(shamir_db::DbError::Validation(
-                format!("database name '{name}': {rule}; {RESERVED_DATABASE_RECOVERY}"),
+                format!("database name '{name}' {detail}"),
             )));
         }
     }

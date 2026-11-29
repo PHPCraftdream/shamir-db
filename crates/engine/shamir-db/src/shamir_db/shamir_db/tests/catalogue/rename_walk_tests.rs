@@ -215,9 +215,13 @@ fn reserved_database_names_apply_only_documented_normalization() {
     assert!(database_name_refusal_rule("SYSTEM").is_none());
     assert_eq!(
         database_name_refusal_rule("system."),
-        Some("database name must not end in a dot or space")
+        Some("must not end in a dot or space")
     );
-    assert!(is_reserved_db_name("SYSTEM "));
+    assert_eq!(
+        database_name_refusal_rule("SYSTEM "),
+        Some("must not end in a dot or space")
+    );
+    assert!(!is_reserved_db_name("SYSTEM "));
     for name in [
         "CON", "con.txt", "PRN.log", "AUX", "NUL.ext", "COM1", "com9.txt", "LPT1", "lpt9.log",
     ] {
@@ -227,7 +231,7 @@ fn reserved_database_names_apply_only_documented_normalization() {
     for name in ["trailing.", "trailing "] {
         assert_eq!(
             database_name_refusal_rule(name),
-            Some("database name must not end in a dot or space")
+            Some("must not end in a dot or space")
         );
     }
     // Catches fixed-name case folding on backup controls, while ensuring matching is not broad prefix/suffix matching.
@@ -307,10 +311,9 @@ fn catalogue_validation_fails_closed_except_for_system_database() {
         assert!(error.to_string().contains(name));
     }
     assert!(validate_catalogue_db_names(&[record("system")]).is_ok());
-    assert!(validate_catalogue_db_names(&[record("system.")])
-        .unwrap_err()
-        .to_string()
-        .contains("reserved"));
+    // Load keeps databases that the creation-time portability rules would now refuse.
+    assert!(validate_catalogue_db_names(&[record("system.")]).is_ok());
+    assert!(validate_catalogue_db_names(&[record("CON.txt")]).is_ok());
     assert!(validate_catalogue_db_names(&[record("__system__")]).is_ok());
     assert!(validate_catalogue_db_names(&[record("users2")]).is_ok());
     assert!(validate_catalogue_db_names(&[]).is_ok());

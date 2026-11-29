@@ -228,6 +228,13 @@ pub async fn export(
     if args.include_artifacts {
         bail!("--include-artifacts is unsupported: guest functions/modules are not implemented");
     }
+    // Only the reserved inventory is refused: a database on disk under a name that is merely not portable (a device name, a trailing dot) stays exportable.
+    if shamir_db::is_reserved_db_name(&args.db) {
+        return Err(anyhow::Error::from(DbError::Validation(format!(
+            "database name '{}' is reserved by the server",
+            args.db
+        ))));
+    }
     checkpoint(&cancel).await?;
     // Keep ownership through verification and publication. Opening/recovery is
     // deliberately not raced with ctrl-c: detached recovery must not lose lock.

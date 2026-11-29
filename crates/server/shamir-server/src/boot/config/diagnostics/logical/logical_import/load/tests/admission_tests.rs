@@ -54,6 +54,9 @@ fn logical_import_entry_accepts_system_and_ordinary_name_rules() {
             ),
             "{name:?} was refused at name admission: {error}"
         );
-        assert!(error.to_string().contains("does-not-exist.dump"), "{error}");
+        assert!(
+            matches!(error, LogicalImportError::Artifact(_)),
+            "{name:?}: {error}"
+        );
     }
 }

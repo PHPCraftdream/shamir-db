@@ -34,7 +34,7 @@ const STORE_RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 fn reject_reserved_name(name: &str) -> Result<(), LogicalImportError> {
     if let Some(rule) = database_name_refusal_rule(name) {
         return Err(LogicalImportError::Engine(DbError::Validation(format!(
-            "database name '{name}': {rule}"
+            "database name '{name}' {rule}"
         ))));
     }
     Ok(())

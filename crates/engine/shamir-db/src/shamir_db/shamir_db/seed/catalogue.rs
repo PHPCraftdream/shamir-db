@@ -39,11 +39,11 @@ impl ShamirDb {
         let _ = image;
         receipt.validate()?;
         if let Some(rule) = database_name_refusal_rule(db) {
-            return Err(DbError::Validation(format!("database name '{db}': {rule}")));
+            return Err(DbError::Validation(format!("database name '{db}' {rule}")));
         }
         if let Some(rule) = database_name_refusal_rule(&receipt.source_db) {
             return Err(DbError::Validation(format!(
-                "database name '{}': {rule}",
+                "database name '{}' {rule}",
                 receipt.source_db
             )));
         }
