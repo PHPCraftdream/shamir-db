@@ -1,0 +1,18 @@
+pub const STEP_7: &[&str] = &[
+    "ExportPhase",
+    "ExportFailure",
+    "ExportStartReceipt",
+    "ExportStatusReceipt",
+    "ExportCancelReceipt",
+    "SeedRepositoryStatus",
+    "ChangesSinceResponse",
+    "ChangesSinceEvent",
+    "ChangesSinceRecordChange",
+    "ChangeOpKind",
+    "SchemaMigrationApplyResult",
+    "SchemaMigrationPlannedOperation",
+    "SchemaMigrationPlanResult",
+    "SchemaMigrationInFlight",
+    "SchemaMigrationAppliedEntry",
+    "SchemaMigrationStatusResult",
+];

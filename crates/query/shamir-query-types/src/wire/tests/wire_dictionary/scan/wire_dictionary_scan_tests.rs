@@ -31,9 +31,9 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 use syn::visit::Visit;
 
+use super::wire_dictionary_scan_authorization::check_inline_qualified_type_references;
 use super::wire_dictionary_scan_source::{
-    check_inline_qualified_type_references, collect_items, collect_rs_files, Member, ScanEntry,
-    SerdeFlags,
+    collect_items, collect_rs_files, Member, ScanEntry, SerdeFlags,
 };
 use super::wire_dictionary_scan_typegraph::{
     reachable_syn, scan_definition_at, snapshot_pinned_path, EXCLUDED_TYPE_NAMES,
@@ -721,15 +721,20 @@ pub(super) fn check_all_types(c: &Corpus) -> Vec<String> {
         }
         if snap.impl_kind == "hand_written" {
             if snap.unreachable_reason.is_empty() && !c.scan.contains_key(name) {
-                mism.push(format!(
-                    "hand-written wire type {name} is in the snapshot but has no scan entry — \
-                     protocol version change required"
-                ));
+                mism.push(format!("hand-written wire type {name} is in the snapshot but has no scan entry — protocol version change required"));
             }
             continue; // handwritten wire shape has no positional derived-shape comparison
         }
         if !snap.unreachable_reason.is_empty() {
             continue; // function-local/decode-only definitions are verified separately
+        }
+        if let Err(error) = super::wire_dictionary_scan_typegraph::validate_snapshot_path_pin(
+            name,
+            snap.path.as_deref(),
+            c.defining.get(name).map(Vec::as_slice),
+        ) {
+            mism.push(error);
+            continue;
         }
         let mut selected_entry = None;
         if snap.unreachable_reason.is_empty()
@@ -737,10 +742,7 @@ pub(super) fn check_all_types(c: &Corpus) -> Vec<String> {
         {
             let paths = c.defining.get(name).expect("ambiguity was checked");
             let Some(path) = snapshot_pinned_path(snap, paths) else {
-                mism.push(format!(
-                    "ambiguous wire type {name} has no unique exact snapshot path pin — \
-                     protocol version change required"
-                ));
+                mism.push(format!("ambiguous wire type {name} has no unique exact snapshot path pin — protocol version change required"));
                 continue;
             };
             match scan_definition_at(path, name) {

@@ -174,7 +174,7 @@ pub(super) fn record_qualified_type_references(
 
 /// Compare recorded qualified references and inline definitions after a full
 /// source walk, conservatively refusing every same-name match.
-pub(super) fn check_inline_qualified_type_references(
+pub(in crate::wire::tests::wire_dictionary::scan) fn check_inline_qualified_type_references(
     defining: &BTreeMap<String, Vec<PathBuf>>,
     errs: &mut Vec<String>,
 ) {

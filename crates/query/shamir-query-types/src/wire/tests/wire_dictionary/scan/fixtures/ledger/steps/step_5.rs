@@ -1,0 +1,15 @@
+pub const STEP_5: &[&str] = &[
+    "ReplRequest",
+    "ReplResponse",
+    "ActivityRow",
+    "ListActivityReq",
+    "ListShapeStatsReq",
+    "ResetShapeStatsReq",
+    "FieldRuleDto",
+    "SchemaMigrationAdminOp",
+    "SchemaMigrationOp",
+    "FieldRuleWire",
+    "CancelRequestWire",
+    "CancelTxWire",
+    "CancelCursorAdminWire",
+];

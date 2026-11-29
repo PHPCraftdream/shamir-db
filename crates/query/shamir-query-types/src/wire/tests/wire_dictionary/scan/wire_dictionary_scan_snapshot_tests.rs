@@ -1,3 +1,4 @@
+use super::ledger::wire_dictionary_ledger::check as check_ledger;
 use super::wire_dictionary_scan_tests::{
     check_all_types, check_completeness, check_hand_written_exist, check_snapshot_sanity, corpus,
 };
@@ -21,6 +22,7 @@ fn snapshot_is_complete_no_silent_new_wire_type() {
     let c = corpus();
     check_snapshot_sanity(c).unwrap_or_else(|e| panic!("{e}"));
     check_completeness(c).unwrap_or_else(|e| panic!("{e}"));
+    check_ledger(c).unwrap_or_else(|e| panic!("wire ratchet failed: {e}"));
 }
 
 #[test]

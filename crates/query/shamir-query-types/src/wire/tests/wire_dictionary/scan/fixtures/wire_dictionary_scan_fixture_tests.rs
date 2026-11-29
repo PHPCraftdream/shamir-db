@@ -17,9 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::super::wire_dictionary_scan_source::{
-    check_inline_qualified_type_references, collect_items, ScanEntry,
-};
+use super::super::wire_dictionary_scan_authorization::check_inline_qualified_type_references;
+use super::super::wire_dictionary_scan_source::{collect_items, ScanEntry};
 use super::super::wire_dictionary_scan_tests::verify_decode_helpers;
 use super::super::wire_dictionary_scan_tests::{
     check_completeness, check_one_type, check_snapshot_sanity, reachable, Corpus, SnapField,

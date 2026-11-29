@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use syn::ext::IdentExt;
 
 use super::wire_dictionary_scan_source::{collect_items, ScanEntry};
-use super::wire_dictionary_scan_tests::{Corpus, SnapshotType, PRIMITIVES};
+pub(super) use super::wire_dictionary_scan_tests::{Corpus, SnapshotType, PRIMITIVES};
 
 /// Transparent-wrapper / container heads the completeness walk DOES NOT
 /// treat as wire names: it recurses into ALL their type arguments instead.
@@ -243,7 +243,46 @@ fn allowed_heads(c: &Corpus) -> BTreeSet<String> {
     out
 }
 
-/// Does the snapshot entry for `name` pin exactly one of `paths`? (ambiguous-name
+pub(super) fn validate_snapshot_path_pin(
+    name: &str,
+    snapshot_path: Option<&str>,
+    definitions: Option<&[PathBuf]>,
+) -> Result<(), String> {
+    let Some(pinned) = snapshot_path else {
+        return Ok(());
+    };
+    let Some(paths) = definitions else {
+        return Err(format!("wire type {name} exact path pin `{pinned}` has no definition; update the snapshot path pin for {name}"));
+    };
+    if snapshot_pinned_path_from_value(pinned, paths) {
+        return Ok(());
+    }
+    Err(format!("wire type {name} exact path pin `{pinned}` does not match definitions {paths:?}; update the snapshot path pin for {name}"))
+}
+
+fn snapshot_pinned_path_from_value(snapshot_path: &str, paths: &[PathBuf]) -> bool {
+    let normalized = snapshot_path.replace('\\', "/");
+    let crate_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let matches = paths
+        .iter()
+        .filter(|def| {
+            let relative = if def.is_absolute() {
+                def.strip_prefix(&crate_src).ok()
+            } else {
+                Some(def.strip_prefix("src").unwrap_or(def.as_path()))
+            };
+            relative.is_some_and(|relative| {
+                Path::new("src")
+                    .join(relative)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    == normalized
+            })
+        })
+        .count();
+    matches == 1
+}
+
 /// disambiguation: the snapshot `path` is repo-relative, e.g.
 /// `src/ops/...`, the scanner's defining paths are absolute.)
 pub(super) fn snapshot_pinned_path<'a>(

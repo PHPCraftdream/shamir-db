@@ -1,9 +1,7 @@
-/// Source scanner for the wire dictionary.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(super) use super::wire_dictionary_scan_authorization::check_inline_qualified_type_references;
 use super::wire_dictionary_scan_typegraph::ty_to_string;
 use syn::ext::IdentExt;
 use syn::Item;
