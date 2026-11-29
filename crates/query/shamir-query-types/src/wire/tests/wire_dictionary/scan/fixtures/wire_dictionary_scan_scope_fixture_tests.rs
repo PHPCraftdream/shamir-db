@@ -141,11 +141,10 @@ fn fixture_qualified_paths_to_inline_type_fail_closed_with_scope_context() {
         .into_iter()
         .map(|name| (name.to_string(), fixture_snap_type("struct", vec![])))
         .collect::<BTreeMap<_, _>>();
-    let target_pin = fixture_snap_type("struct", vec![]);
     types.insert("Target".to_string(), fixture_snap_type("struct", vec![]));
     types.get_mut("Target").unwrap().path = Some("src/alpha.rs".to_string());
     assert_eq!(
-        snapshot_pinned_path(&target_pin, &defining["Target"]),
+        snapshot_pinned_path(&types["Target"], &defining["Target"]),
         Some(&alpha_path),
         "fixture pins Target to alpha.rs"
     );
