@@ -1,11 +1,32 @@
 //! Focused regression tests for StrictIds streaming policy.
 
+use crate::wire::codec::indexed_keys::IndexedKeys;
 use crate::wire::codec::strict_ids::{decode as decode_strict, StrictIdsError};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct Item {
     value: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+struct InnerNumber(u16);
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+struct FullValues {
+    scalar: u32,
+    optional: Option<u8>,
+    newtype: InnerNumber,
+    unit: (),
+    bytes: serde_bytes::ByteBuf,
+}
+
+fn encode_indexed<T: Serialize>(value: &T) -> Vec<u8> {
+    let mut serializer = rmp_serde::Serializer::new(Vec::new());
+    value
+        .serialize(IndexedKeys(&mut serializer))
+        .expect("indexed serialization succeeds");
+    serializer.into_inner()
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -19,6 +40,19 @@ fn decode<T: for<'de> Deserialize<'de>>(
     bytes: &[u8],
 ) -> Result<T, StrictIdsError<rmp_serde::decode::Error>> {
     decode_strict(bytes)
+}
+
+#[test]
+fn indexed_struct_scalar_option_newtype_unit_and_bytes_round_trip_through_strict_ids() {
+    let value = FullValues {
+        scalar: 42,
+        optional: Some(7),
+        newtype: InnerNumber(513),
+        unit: (),
+        bytes: serde_bytes::ByteBuf::from(vec![0x11, 0x22]),
+    };
+    let encoded = encode_indexed(&value);
+    assert_eq!(decode::<FullValues>(&encoded).ok(), Some(value));
 }
 
 #[test]

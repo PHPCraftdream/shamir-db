@@ -95,10 +95,18 @@ fn all_variant_shapes_use_numeric_indexes_and_numeric_struct_fields() {
         encode(&Variants::Newtype(Child { text: "n".into() })),
         [0x81, 0x01, 0x81, 0x00, 0xa1, b'n']
     );
+}
+
+#[test]
+fn tuple_variant_uses_external_numeric_tag_and_array_payload() {
     assert_eq!(
         encode(&Variants::Tuple(4, "t".into())),
         [0x81, 0x02, 0x92, 0x04, 0xa1, b't']
     );
+}
+
+#[test]
+fn struct_variant_uses_external_numeric_tag_and_indexed_map_payload() {
     assert_eq!(
         encode(&Variants::Struct {
             first: 5,

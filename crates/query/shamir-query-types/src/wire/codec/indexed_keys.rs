@@ -324,4 +324,7 @@ impl<S: Serializer> Serializer for IndexedKeys<S> {
             next: 0,
         })
     }
+    fn is_human_readable(&self) -> bool {
+        self.0.is_human_readable()
+    }
 }

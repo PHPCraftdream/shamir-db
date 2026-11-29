@@ -302,11 +302,89 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for StrictVisitor<V> {
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.expecting(f)
     }
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<V::Value, E> {
+        self.0.visit_bool(value)
+    }
+    fn visit_i8<E: de::Error>(self, value: i8) -> Result<V::Value, E> {
+        self.0.visit_i8(value)
+    }
+    fn visit_i16<E: de::Error>(self, value: i16) -> Result<V::Value, E> {
+        self.0.visit_i16(value)
+    }
+    fn visit_i32<E: de::Error>(self, value: i32) -> Result<V::Value, E> {
+        self.0.visit_i32(value)
+    }
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<V::Value, E> {
+        self.0.visit_i64(value)
+    }
+    fn visit_i128<E: de::Error>(self, value: i128) -> Result<V::Value, E> {
+        self.0.visit_i128(value)
+    }
+    fn visit_u8<E: de::Error>(self, value: u8) -> Result<V::Value, E> {
+        self.0.visit_u8(value)
+    }
+    fn visit_u16<E: de::Error>(self, value: u16) -> Result<V::Value, E> {
+        self.0.visit_u16(value)
+    }
+    fn visit_u32<E: de::Error>(self, value: u32) -> Result<V::Value, E> {
+        self.0.visit_u32(value)
+    }
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<V::Value, E> {
+        self.0.visit_u64(value)
+    }
+    fn visit_u128<E: de::Error>(self, value: u128) -> Result<V::Value, E> {
+        self.0.visit_u128(value)
+    }
+    fn visit_f32<E: de::Error>(self, value: f32) -> Result<V::Value, E> {
+        self.0.visit_f32(value)
+    }
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<V::Value, E> {
+        self.0.visit_f64(value)
+    }
+    fn visit_char<E: de::Error>(self, value: char) -> Result<V::Value, E> {
+        self.0.visit_char(value)
+    }
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<V::Value, E> {
+        self.0.visit_str(value)
+    }
+    fn visit_borrowed_str<E: de::Error>(self, value: &'de str) -> Result<V::Value, E> {
+        self.0.visit_borrowed_str(value)
+    }
+    fn visit_string<E: de::Error>(self, value: String) -> Result<V::Value, E> {
+        self.0.visit_string(value)
+    }
+    fn visit_bytes<E: de::Error>(self, value: &[u8]) -> Result<V::Value, E> {
+        self.0.visit_bytes(value)
+    }
+    fn visit_borrowed_bytes<E: de::Error>(self, value: &'de [u8]) -> Result<V::Value, E> {
+        self.0.visit_borrowed_bytes(value)
+    }
+    fn visit_byte_buf<E: de::Error>(self, value: Vec<u8>) -> Result<V::Value, E> {
+        self.0.visit_byte_buf(value)
+    }
+    fn visit_none<E: de::Error>(self) -> Result<V::Value, E> {
+        self.0.visit_none()
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<V::Value, E> {
+        self.0.visit_unit()
+    }
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<V::Value, D::Error> {
+        self.0.visit_newtype_struct(StrictIds(deserializer))
+    }
     fn visit_seq<A: SeqAccess<'de>>(self, a: A) -> Result<V::Value, A::Error> {
         self.0.visit_seq(StrictSeq(a))
     }
     fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<V::Value, A::Error> {
         self.0.visit_map(StrictMap(a))
+    }
+    fn visit_enum<A: EnumAccess<'de>>(self, a: A) -> Result<V::Value, A::Error> {
+        self.0.visit_enum(StrictEnum(a))
+    }
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<V::Value, D::Error> {
+        self.0.visit_some(StrictIds(deserializer))
     }
 }
 struct StrictMap<A>(A);
