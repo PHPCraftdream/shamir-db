@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub(super) use super::wire_dictionary_scan_authorization::check_inline_qualified_type_references;
 use super::wire_dictionary_scan_typegraph::ty_to_string;
 use syn::ext::IdentExt;
 use syn::Item;
@@ -464,7 +465,11 @@ impl SerdeFlags {
         let helper_targets_base = errs.len();
         // Validate all helper occurrences; a repeated key cannot hide one.
         for v in helper_targets {
-            if !registered_helper_target(file, module_scope, &v) {
+            if !super::wire_dictionary_scan_authorization::registered_helper_target(
+                file,
+                module_scope,
+                &v,
+            ) {
                 errs.push(format!(
                     "unregistered serde helper target `{v}` — not on the classified helper \
                      table; wire shape unverifiable"
@@ -479,64 +484,6 @@ impl SerdeFlags {
         }
         flags
     }
-}
-
-/// Exact registrations use source file, module scope, and target spelling.
-#[rustfmt::skip]
-const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
-    ("wire/repl.rs", "wire::repl", "serde_bytes"),
-    ("wire/change_password_secrets.rs", "wire::change_password_secrets", "serde_bytes"),
-    ("wire/db_message.rs", "wire::db_message", "serde_bytes"),
-    ("wire/db_message.rs", "wire::db_message", "record_id_wire"),
-    ("wire/db_message.rs", "wire::db_message", "deserialize_tx_isolation"),
-    ("read/clause/limit.rs", "read::clause::limit", "opt_record_id_base58"),
-    ("read/clause/ddl.rs", "read::clause::ddl", "crate::wire::record_id_string"),
-    ("read/core/query_result.rs", "read::core::query_result", "id_as_base58_string"),
-    ("read/core/query_result.rs", "read::core::query_result", "crate::wire::record_id_string::option"),
-    ("read/core/select.rs", "read::core::select", "deserialize_aggregate_input"),
-    ("read/filter/filter_enum.rs", "read::filter::filter_enum", "de_field_path"),
-    ("read/filter/filter_value.rs", "read::filter::filter_value", "serde_bytes::serialize"),
-    ("durability/durability_override.rs", "durability::durability_override", "nonzero_u64_wire"),
-    ("admin/types/changes_since_response/response.rs", "admin::types::changes_since_response::response", "super::u64_wire::deserialize"),
-    ("admin/types/changes_since_response/response.rs", "admin::types::changes_since_response::response", "super::u64_wire::deserialize_option"),
-    ("admin/types/changes_since_response/event.rs", "admin::types::changes_since_response::event", "super::u64_wire::deserialize"),
-    ("admin/types/changes_since_response/record_change.rs", "admin::types::changes_since_response::record_change", "bytes_as_bin"),
-    ("admin/types/changes_since_response/record_change.rs", "admin::types::changes_since_response::record_change", "opt_bytes_as_bin"),
-    ("admin/types/schema_migration/protocol/request.rs", "admin::types::schema_migration::protocol::request", "crate::wire::record_id_string"),
-    ("admin/types/db/buffer_config.rs", "admin::types::db::buffer_config", "deserialize_double_option"),
-    ("admin/types/ddl/index_ops.rs", "admin::types::ddl::index_ops", "deserialize_fts_tokenizer"),
-    ("admin/types/ddl/index_ops.rs", "admin::types::ddl::index_ops", "deserialize_vector_metric"),
-    ("admin/types/ddl/index_ops.rs", "admin::types::ddl::index_ops", "deserialize_vector_quantization"),
-    ("admin/types/ddl/index_ops.rs", "admin::types::ddl::index_ops", "crate::wire::record_id_string::option"),
-    ("ops/batch/req/batch_request.rs", "ops::batch::req::batch_request", "deserialize_isolation"),
-    ("ops/batch/req/batch_request.rs", "ops::batch::req::batch_request", "deserialize_durability"),
-    ("ops/batch/req/batch_request.rs", "ops::batch::req::batch_request", "deserialize_index_visibility"),
-    ("ops/batch/req/batch_request.rs", "ops::batch::req::batch_request", "capped_string_map"),
-    ("ops/batch/req/batch_request.rs", "ops::batch::req::batch_request", "capped_string_vec_opt"),
-];
-
-fn registration_file(file: &Path) -> String {
-    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let relative = file
-        .strip_prefix(&src_root)
-        .ok()
-        .map(Path::to_path_buf)
-        .or_else(|| file.strip_prefix("src").ok().map(Path::to_path_buf));
-    relative
-        .unwrap_or_else(|| file.to_path_buf())
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
-fn registered_helper_target(file: &Path, module_scope: &str, target: &str) -> bool {
-    let file = registration_file(file);
-    REGISTERED_HELPER_TARGETS.iter().any(
-        |(registered_file, registered_scope, registered_target)| {
-            *registered_file == file
-                && *registered_scope == module_scope
-                && *registered_target == target
-        },
-    )
 }
 
 /// One field (or unnamed-field index).
@@ -778,8 +725,21 @@ pub(super) fn collect_items(
     file: &Path,
     errs: &mut Vec<String>,
 ) {
-    let mut module_path = file_module_path(file);
-    collect_items_scoped(items, out, aliases, defining, file, errs, &mut module_path);
+    let mut module_path = super::wire_dictionary_scan_authorization::file_module_path(file);
+    let file_module_depth = module_path.len();
+    let mut context = ScanContext {
+        out,
+        aliases,
+        defining,
+        file,
+        errs,
+        module_path: &mut module_path,
+        file_module_depth,
+    };
+    collect_items_scoped(items, &mut context);
+    super::wire_dictionary_scan_authorization::record_qualified_type_references(
+        items, file, defining,
+    );
 }
 
 fn contextualize(errs: &mut Vec<String>, base: usize, file: &Path, item: &str) {
@@ -802,76 +762,75 @@ fn cfg_scan_check(attrs: &[syn::Attribute], shape: &str, file: &Path, errs: &mut
     }
 }
 
-fn file_module_path(file: &Path) -> Vec<String> {
-    let normalized = registration_file(file);
-    let mut modules: Vec<String> = normalized
-        .split('/')
-        .filter(|part| *part != "src")
-        .map(str::to_owned)
-        .collect();
-    if let Some(file_name) = modules.pop() {
-        let stem = Path::new(&file_name)
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .unwrap_or("");
-        if stem != "mod" && stem != "lib" && stem != "main" {
-            modules.push(stem.to_string());
-        }
-    }
-    modules
+struct ScanContext<'a> {
+    out: &'a mut BTreeMap<String, ScanEntry>,
+    aliases: &'a mut BTreeMap<String, String>,
+    defining: &'a mut BTreeMap<String, Vec<PathBuf>>,
+    file: &'a Path,
+    errs: &'a mut Vec<String>,
+    module_path: &'a mut Vec<String>,
+    file_module_depth: usize,
 }
 
-fn collect_items_scoped(
-    items: &[Item],
-    out: &mut BTreeMap<String, ScanEntry>,
-    aliases: &mut BTreeMap<String, String>,
-    defining: &mut BTreeMap<String, Vec<PathBuf>>,
-    file: &Path,
-    errs: &mut Vec<String>,
-    module_path: &mut Vec<String>,
-) {
+fn collect_items_scoped(items: &[Item], context: &mut ScanContext<'_>) {
     for item in items {
-        let module_scope = module_path.join("::");
+        let module_scope = context.module_path.join("::");
+        let in_inline_module = context.module_path.len() > context.file_module_depth;
         match item {
             Item::Struct(s) => {
                 let name = s.ident.unraw().to_string();
-                cfg_scan_check(&s.attrs, &format!("wire struct {name}"), file, errs);
-                let base = errs.len();
+                cfg_scan_check(
+                    &s.attrs,
+                    &format!("wire struct {name}"),
+                    context.file,
+                    context.errs,
+                );
+                super::wire_dictionary_scan_authorization::record_inline_type(
+                    &name,
+                    &module_scope,
+                    in_inline_module,
+                    context.file,
+                    context.defining,
+                );
+                let base = context.errs.len();
                 let container = SerdeFlags::from_attrs(
                     &s.attrs,
                     SerdePos::Container,
-                    errs,
-                    file,
+                    context.errs,
+                    context.file,
                     &format!("wire type {name}"),
                     &module_scope,
                 );
-                if errs.len() > base {
-                    let raw: Vec<String> = errs.drain(base..).collect();
+                if context.errs.len() > base {
+                    let raw: Vec<String> = context.errs.drain(base..).collect();
                     for e in raw {
-                        errs.push(format!("{}: wire type {name}: {e}", file.display()));
+                        context
+                            .errs
+                            .push(format!("{}: wire type {name}: {e}", context.file.display()));
                     }
                 }
                 // serde_derive ast.rs:96-99 — struct fields take the
                 // container's rename_all rule (deserialize direction wins);
                 // rename_all_fields is enum-only in serde (REJECTED on
                 // structs).
-                check_rename_rule(container.rule_deserialize(), errs);
+                check_rename_rule(container.rule_deserialize(), context.errs);
                 let members = fields_to_members(
                     &s.fields,
                     container.rule_deserialize(),
-                    errs,
-                    file,
+                    context.errs,
+                    context.file,
                     &name,
                     None,
                     &module_scope,
                 );
-                contextualize(errs, base, file, &format!("struct {name}"));
+                contextualize(context.errs, base, context.file, &format!("struct {name}"));
                 let kind = shape_of_fields(&s.fields);
-                defining
+                context
+                    .defining
                     .entry(name.clone())
                     .or_default()
-                    .push(file.to_path_buf());
-                out.entry(name).or_insert(ScanEntry {
+                    .push(context.file.to_path_buf());
+                context.out.entry(name).or_insert(ScanEntry {
                     kind,
                     container,
                     fields: members,
@@ -880,17 +839,29 @@ fn collect_items_scoped(
             }
             Item::Enum(e) => {
                 let name = e.ident.unraw().to_string();
-                cfg_scan_check(&e.attrs, &format!("wire enum {name}"), file, errs);
-                let base = errs.len();
+                cfg_scan_check(
+                    &e.attrs,
+                    &format!("wire enum {name}"),
+                    context.file,
+                    context.errs,
+                );
+                super::wire_dictionary_scan_authorization::record_inline_type(
+                    &name,
+                    &module_scope,
+                    in_inline_module,
+                    context.file,
+                    context.defining,
+                );
+                let base = context.errs.len();
                 let container = SerdeFlags::from_attrs(
                     &e.attrs,
                     SerdePos::Container,
-                    errs,
-                    file,
+                    context.errs,
+                    context.file,
                     &format!("wire type {name}"),
                     &module_scope,
                 );
-                check_rename_rule(container.rule_deserialize(), errs);
+                check_rename_rule(container.rule_deserialize(), context.errs);
                 // VARIANT names use the container rename_all (deserialize
                 // direction wins)
                 let rule = container.rule_deserialize();
@@ -902,12 +873,12 @@ fn collect_items_scoped(
                         let flags = SerdeFlags::from_attrs(
                             &v.attrs,
                             SerdePos::Variant,
-                            errs,
-                            file,
+                            context.errs,
+                            context.file,
                             &format!("wire variant {name}::{vname}"),
                             &module_scope,
                         );
-                        check_rename_rule(flags.rule_deserialize(), errs);
+                        check_rename_rule(flags.rule_deserialize(), context.errs);
                         // serde_derive ast.rs:92-96 — a variant's FIELD
                         // names use the VARIANT-level rename_all (deserialize
                         // direction wins) if present, else the container's
@@ -926,8 +897,8 @@ fn collect_items_scoped(
                             fields: fields_to_members(
                                 &v.fields,
                                 field_rule,
-                                errs,
-                                file,
+                                context.errs,
+                                context.file,
                                 &name,
                                 Some(&vname),
                                 &module_scope,
@@ -936,12 +907,13 @@ fn collect_items_scoped(
                         }
                     })
                     .collect();
-                contextualize(errs, base, file, &format!("enum {name}"));
-                defining
+                contextualize(context.errs, base, context.file, &format!("enum {name}"));
+                context
+                    .defining
                     .entry(name.clone())
                     .or_default()
-                    .push(file.to_path_buf());
-                out.entry(name).or_insert(ScanEntry {
+                    .push(context.file.to_path_buf());
+                context.out.entry(name).or_insert(ScanEntry {
                     kind: "enum",
                     container,
                     fields: Vec::new(),
@@ -951,24 +923,45 @@ fn collect_items_scoped(
             // Crate aliases expand in the completeness closure.
             Item::Type(t) => {
                 let name = t.ident.unraw().to_string();
-                cfg_scan_check(&t.attrs, &format!("type alias {name}"), file, errs);
+                cfg_scan_check(
+                    &t.attrs,
+                    &format!("type alias {name}"),
+                    context.file,
+                    context.errs,
+                );
+                super::wire_dictionary_scan_authorization::record_inline_type(
+                    &name,
+                    &module_scope,
+                    in_inline_module,
+                    context.file,
+                    context.defining,
+                );
                 let target = ty_to_string(&t.ty);
                 let target = if t.generics.params.is_empty() {
                     target
                 } else {
                     format!("#generic-alias#:{target}")
                 };
-                aliases.entry(name.clone()).or_insert(target);
-                defining.entry(name).or_default().push(file.to_path_buf());
+                context.aliases.entry(name.clone()).or_insert(target);
+                context
+                    .defining
+                    .entry(name)
+                    .or_default()
+                    .push(context.file.to_path_buf());
             }
             // Inline modules: recurse so no type definition is missed.
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
                     let name = m.ident.unraw().to_string();
-                    cfg_scan_check(&m.attrs, &format!("inline module {name}"), file, errs);
-                    module_path.push(name);
-                    collect_items_scoped(inner, out, aliases, defining, file, errs, module_path);
-                    module_path.pop();
+                    cfg_scan_check(
+                        &m.attrs,
+                        &format!("inline module {name}"),
+                        context.file,
+                        context.errs,
+                    );
+                    context.module_path.push(name);
+                    collect_items_scoped(inner, context);
+                    context.module_path.pop();
                 }
             }
             _ => {}

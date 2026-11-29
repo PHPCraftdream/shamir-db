@@ -17,20 +17,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::wire_dictionary_scan_source::{collect_items, ScanEntry};
-use super::wire_dictionary_scan_tests::verify_decode_helpers;
-use super::wire_dictionary_scan_tests::{
+use super::super::wire_dictionary_scan_source::{
+    check_inline_qualified_type_references, collect_items, ScanEntry,
+};
+use super::super::wire_dictionary_scan_tests::verify_decode_helpers;
+use super::super::wire_dictionary_scan_tests::{
     check_completeness, check_one_type, check_snapshot_sanity, reachable, Corpus, SnapField,
     SnapHelper, SnapVariant, Snapshot, SnapshotType, FIXED_ROOTS, PRIMITIVES,
 };
-use super::wire_dictionary_scan_typegraph::{snapshot_pinned_path, syn_type_edges};
+use super::super::wire_dictionary_scan_typegraph::{snapshot_pinned_path, syn_type_edges};
 
 #[test]
 fn fixture_missing_decode_helper_name_fails_real_verifier() {
     let mut owner = fixture_snap_type("struct", vec![]);
     owner.decode_helpers.push(SnapHelper {
         name: "MissingFixtureHelper".to_string(),
-        file: "src/wire/tests/wire_dictionary/wire_dictionary_scan_fixture_tests.rs".to_string(),
+        file: "src/wire/tests/wire_dictionary/scan/fixtures/wire_dictionary_scan_fixture_tests.rs"
+            .to_string(),
     });
     let snapshot = Snapshot {
         schema_version: 1,
@@ -83,11 +86,17 @@ const FIXTURE_SRC_NO_ROOT: &str = "mod m { \
     pub struct C { y: u32 } \
 }";
 
-fn scan_of(src: &str) -> FixtureScan {
+pub(super) fn scan_of(src: &str) -> FixtureScan {
     scan_sources(&[(PathBuf::from("fixture.rs"), src)])
 }
 
 fn scan_sources(sources: &[(PathBuf, &str)]) -> FixtureScan {
+    let (scan, errs) = scan_sources_with_errors(sources);
+    assert!(errs.is_empty(), "fixture scan errors: {errs:?}");
+    scan
+}
+
+pub(super) fn scan_sources_with_errors(sources: &[(PathBuf, &str)]) -> (FixtureScan, Vec<String>) {
     let mut scan = BTreeMap::new();
     let mut aliases = BTreeMap::new();
     let mut defining: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
@@ -103,15 +112,15 @@ fn scan_sources(sources: &[(PathBuf, &str)]) -> FixtureScan {
             &mut errs,
         );
     }
-    assert!(errs.is_empty(), "fixture scan errors: {errs:?}");
-    (scan, aliases, defining)
+    check_inline_qualified_type_references(&defining, &mut errs);
+    ((scan, aliases, defining), errs)
 }
 
 fn fixture_scan() -> FixtureScan {
     scan_of(FIXTURE_SRC)
 }
 
-fn fixture_snap_type(kind: &str, fields: Vec<SnapField>) -> SnapshotType {
+pub(super) fn fixture_snap_type(kind: &str, fields: Vec<SnapField>) -> SnapshotType {
     SnapshotType {
         crate_name: "shamir-query-types".to_string(),
         path: Some("fixture.rs".to_string()),
@@ -147,7 +156,7 @@ fn fixture_snap_variant(name: &str, shape: &str, fields: Vec<SnapField>) -> Snap
     }
 }
 
-fn fixture_roots() -> Vec<String> {
+pub(super) fn fixture_roots() -> Vec<String> {
     FIXED_ROOTS.iter().map(|r| r.to_string()).collect()
 }
 
@@ -286,7 +295,7 @@ fn fixture_stale_unreachable_reason_on_visited_entry_fails_completeness() {
     );
 }
 
-/// Bypass snapshot-loader sanity: inject a dangling `requires` edge into an
+/// Bypass snapshot-loader sanity: inject a never-existing target into an
 /// in-memory corpus and require the real traversal/checker to name its owner
 /// and missing target.
 #[test]
@@ -517,7 +526,11 @@ fn fixture_reorder_fails() {
 }
 
 /// Scan fixture source through the real collector and return every error.
-fn fixture_scan_errors(src: &str) -> Vec<String> {
+pub(super) fn fixture_scan_errors(src: &str) -> Vec<String> {
+    fixture_scan_errors_at(Path::new("fixture.rs"), src)
+}
+
+pub(super) fn fixture_scan_errors_at(path: &Path, src: &str) -> Vec<String> {
     let file = syn::parse_file(src).expect("fixture parses");
     let mut scan = BTreeMap::new();
     let mut aliases = BTreeMap::new();
@@ -528,9 +541,10 @@ fn fixture_scan_errors(src: &str) -> Vec<String> {
         &mut scan,
         &mut aliases,
         &mut defining,
-        Path::new("fixture.rs"),
+        path,
         &mut errs,
     );
+    check_inline_qualified_type_references(&defining, &mut errs);
     errs
 }
 
@@ -564,63 +578,6 @@ fn fixture_cfg_and_cfg_attr_on_fields_fail_scan() {
             "failure must name source path and field shape for {attr}, got: {errs:?}"
         );
     }
-}
-
-#[test]
-fn fixture_cfg_on_inline_module_and_alias_fails_scan_with_context() {
-    for (shape, item) in [
-        (
-            "inline module hidden",
-            "#[cfg(feature = \"magic\")] mod hidden { pub struct Hidden {} }",
-        ),
-        (
-            "type alias Hidden",
-            "#[cfg(feature = \"magic\")] pub type Hidden = u32;",
-        ),
-        (
-            "type alias Hidden",
-            "#[cfg_attr(test, allow(dead_code))] pub type Hidden = u32;",
-        ),
-    ] {
-        let errs = fixture_scan_errors(&format!("mod outer {{ {item} }}"));
-        assert!(
-            errs.iter().any(|error| {
-                error.contains("fixture.rs") && error.contains("cfg") && error.contains(shape)
-            }),
-            "failure must name source path and {shape}, got: {errs:?}"
-        );
-    }
-}
-
-#[test]
-fn fixture_cfg_attr_serde_default_is_rejected_as_cfg_attr() {
-    let errs = fixture_scan_errors(
-        "mod m { pub struct DbRequest { #[cfg_attr(test, serde(default))] a: u32 } }",
-    );
-    assert!(
-        errs.iter().any(|error| {
-            error.contains("fixture.rs")
-                && error.contains("cfg_attr")
-                && error.contains("DbRequest.a")
-        }),
-        "cfg_attr(test, serde(default)) must fail with path and field shape: {errs:?}"
-    );
-}
-
-#[test]
-fn fixture_helper_target_in_wrong_file_and_module_is_refused() {
-    let errs = fixture_scan_errors(
-        "mod unrelated { pub struct DbRequest { #[serde(deserialize_with = \"de_field_path\")] a: u32 } }",
-    );
-    assert!(
-        errs.iter().any(|error| {
-            error.contains("fixture.rs")
-                && error.contains("DbRequest.a")
-                && error.contains("de_field_path")
-                && error.contains("unregistered")
-        }),
-        "a globally familiar helper spelling must be refused outside its exact source scope: {errs:?}"
-    );
 }
 
 #[test]

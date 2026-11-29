@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-use super::wire_dictionary_scan_tests::corpus;
+use super::scan::wire_dictionary_scan_tests::batch_op_variant_payload_types;
 
 // ---------------------------------------------------------------------------
 // The snapshot's ops array, loaded typed
@@ -81,23 +81,7 @@ fn load_ops() -> Vec<BatchOpEntry> {
 /// pairs, straight from the REAL scan corpus (the scanner's type formatter —
 /// the same strings CHECK 1 compares elsewhere).
 fn scan_batch_op_ops() -> Vec<(String, String)> {
-    let c = corpus();
-    let rec = c
-        .scan
-        .get("BatchOp")
-        .expect("BatchOp must be defined in the crate source");
-    rec.variants
-        .iter()
-        .map(|v| {
-            assert_eq!(
-                v.fields.len(),
-                1,
-                "BatchOp variants are newtype-shaped; variant {} is not",
-                v.name
-            );
-            (v.name.clone(), v.fields[0].ty.clone())
-        })
-        .collect()
+    batch_op_variant_payload_types()
 }
 
 // ---------------------------------------------------------------------------

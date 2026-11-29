@@ -32,7 +32,8 @@ use serde::Deserialize;
 use syn::visit::Visit;
 
 use super::wire_dictionary_scan_source::{
-    collect_items, collect_rs_files, Member, ScanEntry, SerdeFlags,
+    check_inline_qualified_type_references, collect_items, collect_rs_files, Member, ScanEntry,
+    SerdeFlags,
 };
 use super::wire_dictionary_scan_typegraph::{
     reachable_syn, scan_definition_at, snapshot_pinned_path, EXCLUDED_TYPE_NAMES,
@@ -174,7 +175,7 @@ fn sets_diff(expected: &SnapPairs, actual: &SnapPairs) -> String {
 // Shared corpus (parsed once, shared by the checks)
 // ---------------------------------------------------------------------------
 
-pub(super) struct Corpus {
+pub(in super::super) struct Corpus {
     pub(super) scan: BTreeMap<String, ScanEntry>,
     /// crate type alias name → target type string (`Item::Type`)
     pub(super) aliases: BTreeMap<String, String>,
@@ -194,7 +195,26 @@ fn snapshot_path() -> PathBuf {
         .join("docs/guide-docs/client-server-protocol-spec/wire-dictionary.json")
 }
 
-pub(super) fn corpus() -> &'static Corpus {
+pub(in super::super) fn batch_op_variant_payload_types() -> Vec<(String, String)> {
+    let rec = corpus()
+        .scan
+        .get("BatchOp")
+        .expect("BatchOp must be defined in the crate source");
+    rec.variants
+        .iter()
+        .map(|variant| {
+            assert_eq!(
+                variant.fields.len(),
+                1,
+                "BatchOp variants are newtype-shaped; variant {} is not",
+                variant.name
+            );
+            (variant.name.clone(), variant.fields[0].ty.clone())
+        })
+        .collect()
+}
+
+pub(in super::super) fn corpus() -> &'static Corpus {
     static CORPUS: OnceLock<Corpus> = OnceLock::new();
     CORPUS.get_or_init(|| {
         let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -230,6 +250,7 @@ pub(super) fn corpus() -> &'static Corpus {
                 &mut errs,
             );
         }
+        check_inline_qualified_type_references(&defining, &mut errs);
         assert!(
             errs.is_empty(),
             "malformed serde attributes found during scan:\n{}",
@@ -692,7 +713,7 @@ fn name_matches(source: &str, snapshot: &str, flags: &SerdeFlags) -> bool {
 /// reporting ALL mismatches in ONE failure. Function-local helpers carrying
 /// `unreachable_reason` are not expected in the scan. The driver collects
 /// all snapshot entries and asserts empty with the full list.
-fn check_all_types(c: &Corpus) -> Vec<String> {
+pub(super) fn check_all_types(c: &Corpus) -> Vec<String> {
     let mut mism = Vec::new();
     for (name, snap) in &c.snapshot.types {
         if snap.crate_name != "shamir-query-types" {
@@ -951,7 +972,7 @@ fn check_variants(type_name: &str, snap: &SnapshotType, rec: &ScanEntry, mism: &
 /// CHECK 3 — hand-written impls: existence only for scan-visible entries;
 /// function-local helpers with `unreachable_reason` are not expected in the
 /// top-level scan. Their wire shape comes from the manual impl, plus CHECK 2.
-fn check_hand_written_exist(c: &Corpus) -> Result<(), String> {
+pub(super) fn check_hand_written_exist(c: &Corpus) -> Result<(), String> {
     for (name, snap) in &c.snapshot.types {
         if snap.crate_name != "shamir-query-types" || snap.impl_kind != "hand_written" {
             continue;
@@ -970,31 +991,3 @@ fn check_hand_written_exist(c: &Corpus) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // The tests themselves
 // ---------------------------------------------------------------------------
-
-#[test]
-fn snapshot_order_pins_declaration_order_of_every_derived_wire_type() {
-    let c = corpus();
-    // Run the aggregate driver before the independent CHECK 0/3 existence
-    // guards so missing scan entries are reported as mismatch lines here.
-    let mism = check_all_types(c);
-    assert!(
-        mism.is_empty(),
-        "wire-dictionary mismatches:\n{}",
-        mism.join("\n")
-    );
-    check_snapshot_sanity(c).unwrap_or_else(|e| panic!("{e}"));
-}
-
-#[test]
-fn snapshot_is_complete_no_silent_new_wire_type() {
-    let c = corpus();
-    check_snapshot_sanity(c).unwrap_or_else(|e| panic!("{e}"));
-    check_completeness(c).unwrap_or_else(|e| panic!("{e}"));
-}
-
-#[test]
-fn snapshot_hand_written_types_still_exist_in_the_crate() {
-    let c = corpus();
-    check_snapshot_sanity(c).unwrap_or_else(|e| panic!("{e}"));
-    check_hand_written_exist(c).unwrap_or_else(|e| panic!("{e}"));
-}

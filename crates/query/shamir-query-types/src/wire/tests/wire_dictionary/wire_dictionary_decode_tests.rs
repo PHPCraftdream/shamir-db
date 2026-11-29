@@ -700,8 +700,8 @@ fn snapshot_path() -> PathBuf {
 }
 
 /// BatchRequest's declared field count, read live from the snapshot.
-/// The string-key control `id` and the integer probe are built from one
-/// closure and differ in exactly one map-key element.
+/// The numeric-key control (`0`, the `id` field) and integer probe are built
+/// from one closure and differ in exactly one map-key element.
 fn snapshot_batch_request_field_count() -> u64 {
     let raw = std::fs::read_to_string(snapshot_path())
         .expect("wire-dictionary.json must exist next to docs/guide-docs");
@@ -719,15 +719,16 @@ fn snapshot_batch_request_field_count() -> u64 {
 }
 
 /// 4a. A snapshot-derived out-of-range integer probe is paired with a valid
-/// string-id control. The two frames differ in exactly one map-key element;
-/// all other keys and values are identical. The only negative assertion is
-/// the decode error kind (`Syntax`), not version-dependent error text.
+/// numeric-key control (`0`, the `id` field). The two frames differ in exactly
+/// one numeric map-key element; all other keys and values are identical. The
+/// only negative assertion is the decode error kind (`Syntax`), not
+/// version-dependent error text.
 #[test]
-fn batch_request_rejects_out_of_range_integer_key() {
+fn batch_request_rejects_out_of_range_integer_key_numeric_to_numeric() {
     // (declared field count + margin) is out-of-range for this DTO.
     const PROBE_MARGIN: u64 = 1_000;
 
-    // Build the two frames with one changed map-key element.
+    // Build the two frames with one changed numeric map-key value: 0 vs the probe.
     let build_frame = |first_key_is_probe: bool| -> Vec<u8> {
         let mut buf = Vec::new();
         write_map_len(&mut buf, 2).unwrap(); // keys: id + queries
@@ -738,7 +739,7 @@ fn batch_request_rejects_out_of_range_integer_key() {
             )
             .unwrap();
         } else {
-            write_str(&mut buf, "id").unwrap(); // named BatchRequest field: id
+            write_uint(&mut buf, 0).unwrap(); // valid numeric BatchRequest field: 0 = id
         }
         write_str(&mut buf, "batch-1").unwrap(); // QueryValue::Str
         write_uint(&mut buf, 7).unwrap(); // BatchRequest 7: queries (same in both)
@@ -758,9 +759,8 @@ fn batch_request_rejects_out_of_range_integer_key() {
         }
     }
 
-    // Positive control: the string key `id` decodes, with the named decode as
-    // the helper's typed-equality oracle. The probe differs only in that
-    // string-vs-integer key element; `queries` and its empty-map value match.
+    // Positive numeric control: key value 0 (`id`) decodes. The probe differs
+    // only in this numeric key value; `queries` and its empty-map value match.
     let control = build_frame(false);
     let expected = BatchRequest {
         id: QueryValue::Str("batch-1".to_string()),
@@ -780,9 +780,9 @@ fn batch_request_rejects_out_of_range_integer_key() {
     assert_indexed_matches_named(&control, &expected);
 }
 
-/// 4a positive control: a valid named `id` key and required `queries` field
-/// decode normally. The main negative test uses the same frame except that
-/// `id` is replaced with an out-of-range integer key.
+/// Separate positive control for the named-key form: a valid named `id` key
+/// and required `queries` field decode normally. The paired numeric-to-numeric
+/// probe/control above tests the integer-key range boundary.
 #[test]
 fn batch_request_accepts_in_range_single_string_key() {
     let mut buf = Vec::new();
