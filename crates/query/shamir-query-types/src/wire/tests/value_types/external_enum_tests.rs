@@ -27,7 +27,6 @@ pub enum OtherSource {
     Label(Labelled),
 }
 
-// Internally tagged newtype payloads must be structs: serde cannot tag a scalar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Counter {
     n: u32,
@@ -42,15 +41,6 @@ crate::external_enum!(OtherSource => OtherWire {
     Cold = 5, Warm = 15, Hot = 25, Count = 35 (Counter), Label = 45 (Labelled)
 });
 
-fn encode_wire<T: Serialize>(wire: &T) -> Vec<u8> {
-    let mut serializer = rmp_serde::Serializer::new(Vec::new());
-    wire.serialize(crate::wire::codec::indexed_keys::IndexedKeys(
-        &mut serializer,
-    ))
-    .expect("wire encoding");
-    serializer.into_inner()
-}
-
 #[test]
 fn source_named_values_round_trip_through_wire() {
     let examples = [
@@ -64,8 +54,17 @@ fn source_named_values_round_trip_through_wire() {
         let named = rmp_serde::to_vec_named(&source).expect("named source encoding");
         let decoded_source: Source = rmp_serde::from_slice(&named).expect("named source decode");
         let wire = Wire::from(decoded_source.clone());
-        let bytes = encode_wire(&wire);
-        let decoded = Wire::decode_strict(&bytes).expect("strict wire decode");
+        let bytes = crate::wire::codec::wire_encode(&wire).expect("wire encoding");
+        if matches!(&wire, Wire::Idle) {
+            assert_eq!(bytes, [0x0a]);
+        }
+        if matches!(&wire, Wire::Text(_)) {
+            assert_eq!(
+                bytes,
+                [0x81, 0x46, 0x81, 0x00, 0xa5, b'h', b'e', b'l', b'l', b'o']
+            );
+        }
+        let decoded = crate::wire::codec::wire_decode::<Wire>(&bytes).expect("strict wire decode");
         assert_eq!(Source::from(decoded), decoded_source);
     }
 }
@@ -85,42 +84,37 @@ fn distinct_source_shape_round_trips_through_wire() {
         let decoded_source: OtherSource =
             rmp_serde::from_slice(&named).expect("named source decode");
         let wire = OtherWire::from(decoded_source.clone());
-        let bytes = encode_wire(&wire);
-        let decoded = OtherWire::decode_strict(&bytes).expect("strict wire decode");
+        let bytes = crate::wire::codec::wire_encode(&wire).expect("wire encoding");
+        if matches!(&wire, OtherWire::Hot) {
+            assert_eq!(bytes, [0x19]);
+        }
+        let decoded =
+            crate::wire::codec::wire_decode::<OtherWire>(&bytes).expect("strict wire decode");
         assert_eq!(OtherSource::from(decoded), decoded_source);
     }
-}
-
-#[test]
-fn numeric_unit_and_payload_wire_bytes_are_pinned() {
-    assert_eq!(encode_wire(&Wire::Idle), [0x0a]);
-    assert_eq!(
-        encode_wire(&Wire::Text(Payload {
-            text: "hello".to_owned()
-        })),
-        [0x81, 0x46, 0x81, 0x00, 0xa5, b'h', b'e', b'l', b'l', b'o']
-    );
-    assert_eq!(encode_wire(&OtherWire::Hot), [0x19]);
 }
 
 #[test]
 fn strict_decoder_rejects_invalid_shapes_and_tags() {
     use crate::wire::codec::strict_ids::StrictIdsError;
     let named_nested_field = [0x81, 0x46, 0x81, 0xa4, b't', b'e', b'x', b't', 0xa1, b'x'];
-    assert!(Wire::decode_strict(&named_nested_field).is_err());
+    assert!(crate::wire::codec::wire_decode::<Wire>(&named_nested_field).is_err());
     let indexed_nested_field = [0x81, 0x46, 0x81, 0x00, 0xa1, b'x'];
-    assert!(
-        matches!(Wire::decode_strict(&indexed_nested_field), Ok(Wire::Text(Payload { text })) if text == "x")
-    );
-    // `d0 0a` is the SIGNED int8 marker carrying the VALID id 10 (`Idle`): refused as a marker,
-    // not as an unknown id.
     assert!(matches!(
-        Wire::decode_strict(&[0xd0, 0x0a]),
+        crate::wire::codec::wire_decode::<Wire>(&indexed_nested_field),
+        Ok(Wire::Text(Payload { text })) if text == "x"
+    ));
+    assert!(crate::wire::codec::wire_decode::<Wire>(&[0x81, 0x46, 0xc0]).is_err());
+    assert!(matches!(
+        crate::wire::codec::wire_decode::<Wire>(&[0xd0, 0x0a]),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    assert!(matches!(Wire::decode_strict(&[0x0a]), Ok(Wire::Idle)));
     assert!(matches!(
-        Wire::decode_strict(&[0x81, 0x0a, 0xc0]),
+        crate::wire::codec::wire_decode::<Wire>(&[0x0a]),
+        Ok(Wire::Idle)
+    ));
+    assert!(matches!(
+        crate::wire::codec::wire_decode::<Wire>(&[0x81, 0x0a, 0xc0]),
         Ok(Wire::Idle)
     ));
     for invalid_shape in [
@@ -130,41 +124,33 @@ fn strict_decoder_rejects_invalid_shapes_and_tags() {
         &[0xc3][..],
     ] {
         assert!(matches!(
-            Wire::decode_strict(invalid_shape),
+            crate::wire::codec::wire_decode::<Wire>(invalid_shape),
             Err(StrictIdsError::InvalidShape)
         ));
     }
     let signed_map_key = [0x81, 0xd0, 0x46, 0x81, 0x00, 0xa1, b'x'];
     assert!(matches!(
-        Wire::decode_strict(&signed_map_key),
+        crate::wire::codec::wire_decode::<Wire>(&signed_map_key),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    let second_entry = [0x82, 0x46, 0x81, 0x00, 0xa1, b'x', 0x0a, 0xc0];
+    for multiple in [
+        &[0x82, 0x46, 0x81, 0x00, 0xa1, b'x', 0x0a, 0xc0][..],
+        &[0x82, 0x0a, 0xc0, 0x0a, 0xc0][..],
+    ] {
+        assert!(matches!(
+            crate::wire::codec::wire_decode::<Wire>(multiple),
+            Err(StrictIdsError::MultipleEntries)
+        ));
+    }
+    for unknown in [&[0x63][..], &[0x81, 0x63, 0xc0][..]] {
+        assert!(matches!(
+            crate::wire::codec::wire_decode::<Wire>(unknown),
+            Err(StrictIdsError::InvalidIdentifier)
+        ));
+    }
+    let string_identifier = [0x81, 0xa1, b'x', 0xc0];
     assert!(matches!(
-        Wire::decode_strict(&second_entry),
-        Err(StrictIdsError::MultipleEntries)
-    ));
-    let unknown_unit = [0x63];
-    assert!(matches!(
-        Wire::decode_strict(&unknown_unit),
-        Err(StrictIdsError::InvalidIdentifier)
-    ));
-    let unknown_payload = [0x81, 0x63, 0xc0];
-    assert!(matches!(
-        Wire::decode_strict(&unknown_payload),
-        Err(StrictIdsError::InvalidIdentifier)
-    ));
-}
-
-#[test]
-fn strict_decoder_rejects_non_map_and_unknown_payload_id() {
-    use crate::wire::codec::strict_ids::StrictIdsError;
-    assert!(matches!(
-        Wire::decode_strict(&[0xc0]),
-        Err(StrictIdsError::InvalidShape)
-    ));
-    assert!(matches!(
-        Wire::decode_strict(&[0x81, 0x63, 0xc0]),
+        crate::wire::codec::wire_decode::<Wire>(&string_identifier),
         Err(StrictIdsError::InvalidIdentifier)
     ));
 }
