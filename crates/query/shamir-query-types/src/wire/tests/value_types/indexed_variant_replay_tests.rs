@@ -48,7 +48,8 @@ struct Inner {
 }
 #[derive(Serialize)]
 enum Nested {
-    Tuple(Inner),
+    // Two fields: a one-field tuple variant is a newtype variant and is not captured.
+    Tuple(Inner, u8),
 }
 
 #[test]
@@ -101,8 +102,8 @@ fn struct_variant_matches_its_ci_fixture_bytes() {
 #[test]
 fn tuple_variant_replay_recursively_indexes_nested_structs() {
     assert_eq!(
-        encode(&Nested::Tuple(Inner { value: 9 })),
-        [0x81, 0x00, 0x91, 0x81, 0x00, 0x09]
+        encode(&Nested::Tuple(Inner { value: 9 }, 7)),
+        [0x81, 0x00, 0x92, 0x81, 0x00, 0x09, 0x07]
     );
 }
 
