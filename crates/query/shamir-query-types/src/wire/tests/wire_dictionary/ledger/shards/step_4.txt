@@ -1,5 +1,3 @@
-BatchOp
-QueryEntry
 TransactionInfo
 CancelRequestWire
 CancelTxWire

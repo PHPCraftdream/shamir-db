@@ -82,7 +82,7 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
     ("CommitMigration", r#"{"commit_migration":"x"}"#),
     ("RollbackMigration", r#"{"rollback_migration":"x"}"#),
     ("MigrationStatus", r#"{"migration_status":"x"}"#),
-    ("CreateUser", r#"{"create_user":"x","password":1}"#),
+    ("CreateUser", r#"{"create_user":"x","password":"x"}"#),
     ("DropUser", r#"{"drop_user":"x"}"#),
     ("GrantRole", r#"{"grant_role":"x","user":"x"}"#),
     ("RevokeRole", r#"{"revoke_role":"x","user":"x"}"#),
@@ -238,16 +238,24 @@ fn blocked_type(variant: &str) -> Option<&'static str> {
 }
 
 fn samples() -> Vec<(&'static str, crate::batch::BatchOp)> {
-    SAMPLE_JSON
-        .iter()
-        .map(|(variant, json)| {
-            let value =
-                serde_json::from_str::<crate::batch::BatchOp>(json).unwrap_or_else(|error| {
-                    panic!("sample {variant} must decode on the named path: {error}")
-                });
-            (*variant, value)
-        })
-        .collect()
+    let mut decoded = Vec::new();
+    let mut failures = Vec::new();
+    for (variant, json) in SAMPLE_JSON {
+        match serde_json::from_str::<crate::batch::BatchOp>(json) {
+            Ok(value) => decoded.push((*variant, value)),
+            Err(error) => failures.push(format!("{variant}: {error}")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "samples that must decode on the named path:
+{}",
+        failures.join(
+            "
+"
+        )
+    );
+    decoded
 }
 
 /// Exhaustive over `BatchOp`: a new variant must fail to compile here.

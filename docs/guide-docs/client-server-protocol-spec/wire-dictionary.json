@@ -5285,73 +5285,45 @@
    "crate": "shamir-query-types",
    "path": "src/ops/batch/ops/query_entry.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "has a #[serde(flatten)] field (op: BatchOp)",
+   "reason": "hand-written mode-aware serde pair (query_entry.rs): the named branch keeps the flattened op next to return_result, after, when and abort_on_skip through private mirror structs; the wire branch writes op as an ordinary field of id 0 followed by the options by declaration index",
    "serde": [],
    "fields": [
     {
      "name": "op",
      "wire": "op",
      "type": "BatchOp",
-     "serde": [
-      {
-       "name": "flatten"
-      }
-     ]
+     "serde": [],
+     "note": "flattened on the named path, ordinary id 0 field in wire mode"
     },
     {
      "name": "return_result",
      "wire": "return_result",
      "type": "bool",
-     "serde": [
-      {
-       "name": "default",
-       "value": "default_return"
-      }
-     ]
+     "serde": [],
+     "note": "always written; default true on decode"
     },
     {
      "name": "after",
      "wire": "after",
      "type": "Vec<String>",
-     "serde": [
-      {
-       "name": "default"
-      },
-      {
-       "name": "skip_serializing_if",
-       "value": "Vec::is_empty"
-      }
-     ]
+     "serde": [],
+     "note": "skipped when empty"
     },
     {
      "name": "when",
      "wire": "when",
      "type": "Option<Filter>",
-     "serde": [
-      {
-       "name": "default"
-      },
-      {
-       "name": "skip_serializing_if",
-       "value": "Option::is_none"
-      }
-     ]
+     "serde": [],
+     "note": "skipped when None; id 3 stays unused"
     },
     {
      "name": "abort_on_skip",
      "wire": "abort_on_skip",
      "type": "bool",
-     "serde": [
-      {
-       "name": "default"
-      },
-      {
-       "name": "skip_serializing_if",
-       "value": "std::ops::Not::not"
-      }
-     ]
+     "serde": [],
+     "note": "skipped when false"
     }
    ]
   },
