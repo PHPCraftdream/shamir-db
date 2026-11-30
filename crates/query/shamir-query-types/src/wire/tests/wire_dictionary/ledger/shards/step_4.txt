@@ -1,5 +1,6 @@
 BatchOp
-InsertedRecord
 QueryEntry
 TransactionInfo
-TableRef
+CancelRequestWire
+CancelTxWire
+CancelCursorAdminWire
