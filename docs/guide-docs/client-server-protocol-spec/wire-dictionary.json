@@ -8909,6 +8909,10 @@
    "reason": "derived Serialize DTO; derived Deserialize delegates FieldPath decoding to the hand-written de_field_path helper (string or sequence); internally tagged (tag = \"op\")",
    "serde": [
     {
+     "name": "remote",
+     "value": "Self"
+    },
+    {
      "name": "tag",
      "value": "op"
     },

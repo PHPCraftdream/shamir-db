@@ -1,0 +1,151 @@
+use crate::read::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall};
+use crate::wire::codec::tests::derive::typed_error_contract;
+use crate::wire::codec::{wire_decode, wire_encode};
+
+fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
+    vec![
+        (FilterValue::Null, 0, &[0x00], &[0xc0]),
+        (FilterValue::Bool(true), 1, &[0x81, 0x01, 0xc3], &[0xc3]),
+        (FilterValue::Int(7), 2, &[0x81, 0x02, 0x07], &[0x07]),
+        (
+            FilterValue::Float(1.5),
+            3,
+            &[0x81, 0x03, 0xcb, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0],
+            &[0xcb, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            FilterValue::Binary(vec![1, 2]),
+            4,
+            &[0x81, 0x04, 0xc4, 0x02, 0x01, 0x02],
+            &[0xc4, 0x02, 0x01, 0x02],
+        ),
+        (
+            FilterValue::String("x".into()),
+            5,
+            &[0x81, 0x05, 0xa1, b'x'],
+            &[0xa1, b'x'],
+        ),
+        (
+            FilterValue::Array(vec![FilterValue::Null]),
+            6,
+            &[0x81, 0x06, 0x91, 0x00],
+            &[0x91, 0xc0],
+        ),
+        (
+            FilterValue::FieldRef {
+                path: vec!["x".into()],
+            },
+            7,
+            &[0x81, 0x07, 0x81, 0x00, 0x91, 0xa1, b'x'],
+            &[0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0xa1, b'x'],
+        ),
+        (
+            FilterValue::QueryRef {
+                alias: "q".into(),
+                path: None,
+            },
+            8,
+            &[0x81, 0x08, 0x81, 0x00, 0xa1, b'q'],
+            &[0x81, 0xa6, b'$', b'q', b'u', b'e', b'r', b'y', 0xa1, b'q'],
+        ),
+        (
+            FilterValue::FnCall {
+                call: FnCall::Simple("NOW".into()),
+            },
+            9,
+            &[0x81, 0x09, 0x81, 0x00, 0x81, 0x00, 0xa3, b'N', b'O', b'W'],
+            &[0x81, 0xa3, b'$', b'f', b'n', 0xa3, b'N', b'O', b'W'],
+        ),
+        (
+            FilterValue::Expr {
+                expr: FilterExpr::new(FilterExprOp::Add, vec![FilterValue::Int(1)]),
+            },
+            10,
+            &[
+                0x81, 0x0a, 0x81, 0x00, 0x82, 0x00, 0x00, 0x01, 0x91, 0x81, 0x02, 0x01,
+            ],
+            &[
+                0x81, 0xa5, b'$', b'e', b'x', b'p', b'r', 0x82, 0xa2, b'o', b'p', 0xa3, b'a', b'd',
+                b'd', 0xa4, b'a', b'r', b'g', b's', 0x91, 0x01,
+            ],
+        ),
+        (
+            FilterValue::Cond {
+                cond: Box::new(Cond::new(
+                    Filter::IsNull {
+                        field: vec!["x".into()],
+                    },
+                    FilterValue::String("yes".into()),
+                    FilterValue::Null,
+                )),
+            },
+            11,
+            &[
+                0x81, 0x0b, 0x81, 0x00, 0x83, 0x00, 0x81, 0x09, 0x81, 0x00, 0x91, 0xa1, b'x', 0x01,
+                0x81, 0x05, 0xa3, b'y', b'e', b's', 0x02, 0x00,
+            ],
+            &[
+                0x81, 0xa5, b'$', b'c', b'o', b'n', b'd', 0x83, 0xa2, b'i', b'f', 0x82, 0xa2, b'o',
+                b'p', 0xa7, b'i', b's', b'_', b'n', b'u', b'l', b'l', 0xa5, b'f', b'i', b'e', b'l',
+                b'd', 0x91, 0xa1, b'x', 0xa4, b't', b'h', b'e', b'n', 0xa3, b'y', b'e', b's', 0xa4,
+                b'e', b'l', b's', b'e', 0xc0,
+            ],
+        ),
+        (
+            FilterValue::Param { name: "p".into() },
+            12,
+            &[0x81, 0x0c, 0x81, 0x00, 0xa1, b'p'],
+            &[0x81, 0xa6, b'$', b'p', b'a', b'r', b'a', b'm', 0xa1, b'p'],
+        ),
+    ]
+}
+
+#[test]
+fn all_filter_value_ids_round_trip_and_preserve_named_bytes() {
+    let cases = cases();
+    assert_eq!(cases.len(), 13);
+    for (value, id, numeric_golden, named_golden) in cases {
+        let numeric = wire_encode(&value).unwrap();
+        assert_eq!(numeric, numeric_golden, "FilterValue id {id}");
+        if id == 0 {
+            assert_eq!(numeric.as_slice(), &[0x00]);
+        } else {
+            assert_eq!(&numeric[..2], &[0x81, id]);
+        }
+        assert_eq!(wire_decode::<FilterValue>(numeric_golden).unwrap(), value);
+        let named = rmp_serde::to_vec_named(&value).unwrap();
+        assert_eq!(named, named_golden, "named FilterValue id {id}");
+        let named_round_trip = rmp_serde::from_slice::<FilterValue>(&named).unwrap();
+        assert_eq!(named_round_trip, value);
+        assert_eq!(rmp_serde::to_vec_named(&named_round_trip).unwrap(), named);
+    }
+    assert!(!crate::wire::codec::is_wire_mode());
+}
+
+#[test]
+fn filter_value_binary_uses_bin_marker_and_rejects_integer_array() {
+    let binary = FilterValue::Binary(vec![0x01, 0x02]);
+    const BIN: &[u8] = &[0x81, 0x04, 0xc4, 0x02, 0x01, 0x02];
+    assert_eq!(wire_encode(&binary).unwrap(), BIN);
+    assert_eq!(wire_decode::<FilterValue>(BIN).unwrap(), binary);
+    assert!(wire_decode::<FilterValue>(&[0x81, 0x04, 0x92, 0x01, 0x02]).is_err());
+    assert!(!crate::wire::codec::is_wire_mode());
+}
+
+#[test]
+fn filter_value_uses_shared_typed_error_contract() {
+    typed_error_contract::assert_cases::<FilterValue>("FilterValue");
+    assert!(!crate::wire::codec::is_wire_mode());
+}
+
+#[test]
+fn every_filter_value_marker_has_complete_numeric_bytes() {
+    for (value, id, bytes, _) in cases()
+        .into_iter()
+        .filter(|(_, id, _, _)| *id >= 7 && *id <= 12)
+    {
+        assert_eq!(wire_encode(&value).unwrap(), bytes, "marker id {id}");
+        assert_eq!(wire_decode::<FilterValue>(bytes).unwrap(), value);
+    }
+    assert!(!crate::wire::codec::is_wire_mode());
+}
