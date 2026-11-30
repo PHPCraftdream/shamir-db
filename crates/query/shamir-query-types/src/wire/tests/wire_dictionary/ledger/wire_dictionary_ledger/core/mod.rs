@@ -7,10 +7,14 @@ mod status;
 pub(in crate::wire::tests::wire_dictionary) use adapter_lint::{
     adapter_lint_test_records, adapter_lint_workspace,
 };
-pub(in crate::wire::tests::wire_dictionary) use container_coverage::{check, is_covered, report};
-pub(in crate::wire::tests::wire_dictionary) use detector::converted_types_from_source;
+pub(in crate::wire::tests::wire_dictionary) use container_coverage::{
+    check, computed_hooks, is_covered, report,
+};
+pub(in crate::wire::tests::wire_dictionary) use detector::{
+    converted_types, converted_types_from_source,
+};
 pub(in crate::wire::tests::wire_dictionary) use shard_checks::{
-    statuses, statuses_from_shards, EXPECTED_HOOK_COUNT,
+    expected_hooks, parse_hook_inventory, statuses, statuses_from_shards, validate_hook_sets,
 };
 pub(in crate::wire::tests::wire_dictionary) use status::{
     validate_named_set, validate_stale_pending, Status,

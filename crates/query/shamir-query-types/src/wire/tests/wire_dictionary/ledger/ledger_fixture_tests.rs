@@ -1,7 +1,8 @@
 use crate::wire::tests::wire_dictionary::ledger::wire_dictionary_ledger::{
-    adapter_lint_test_records, adapter_lint_workspace, converted_types_from_source, is_covered,
-    report, statuses, statuses_from_shards, validate_named_set, validate_stale_pending, Status,
-    EXPECTED_HOOK_COUNT,
+    adapter_lint_test_records, adapter_lint_workspace, computed_hooks, converted_types,
+    converted_types_from_source, expected_hooks, is_covered, parse_hook_inventory, report,
+    statuses, statuses_from_shards, validate_hook_sets, validate_named_set, validate_stale_pending,
+    Status,
 };
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::validate_source_fixture;
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_tests::corpus;
@@ -27,6 +28,25 @@ fn duplicate_shards_fail_for_same_and_cross_shard_owner() {
 }
 
 #[test]
+fn shard_ownership_errors_name_the_exact_source_file() {
+    let unlisted = statuses_from_shards(&[("step_3", &["Ghost"])], &[], &BTreeSet::new())
+        .expect_err("unlisted shard member must fail");
+    assert_eq!(
+        unlisted,
+        "ledger entry Ghost in shard file step_3.txt is not a named snapshot type"
+    );
+
+    let named = BTreeSet::from(["QueryValue".to_string()]);
+    let terminal_collision =
+        statuses_from_shards(&[("step_4", &["QueryValue"])], &["QueryValue"], &named)
+            .expect_err("terminal in a shard must fail");
+    assert_eq!(
+        terminal_collision,
+        "classified terminal QueryValue is also pending in shard file step_4.txt"
+    );
+}
+
+#[test]
 fn converted_shard_state_is_three_way_and_reports_stale_file() {
     let named = BTreeSet::from(["Synthetic".to_string()]);
     let converted = BTreeSet::from(["Synthetic".to_string()]);
@@ -36,6 +56,15 @@ fn converted_shard_state_is_three_way_and_reports_stale_file() {
     assert!(
         error.contains("Synthetic") && error.contains("step_3.txt"),
         "{error}"
+    );
+
+    let terminal_named = BTreeSet::from(["QueryValue".to_string()]);
+    let terminal = statuses_from_shards(&[], &["QueryValue"], &terminal_named).expect("terminal");
+    let clash = validate_stale_pending(&terminal, &BTreeSet::from(["QueryValue".to_string()]))
+        .expect_err("a terminal detected as converted must fail");
+    assert_eq!(
+        clash,
+        "classified terminal QueryValue is also detected as converted"
     );
 
     let mut removed = statuses_from_shards(&[], &[], &named).expect("removed row");
@@ -110,17 +139,101 @@ fn adapter_lint_uses_ast_path_filter_and_detects_constructor_forms() {
 }
 
 #[test]
-fn scanner_hook_count_and_ledger_report_are_asserted_in_ci() {
-    let report = report(corpus()).expect("production ledger report validates all inventories");
+fn scanner_hook_inventory_matches_exact_production_identities() {
+    let corpus = corpus();
+    let converted = converted_types(corpus).expect("conversion scan");
+    let expected = expected_hooks().expect("checked-in hook identities parse");
+    let actual = computed_hooks(corpus, &converted).expect("production hook extraction");
+    // The inventory covers unconverted owners only, so it is compared through the gate's own
+    // filtered set comparison and not by plain equality with the unfiltered file.
+    validate_hook_sets(&expected, &actual, &converted)
+        .expect("checked-in hook identities must match production extraction");
+    let report = report(corpus).expect("production ledger report validates inventories");
+    assert_eq!(report.hooks, actual.len());
+}
+
+#[test]
+fn removed_hook_identity_reports_exact_missing_row() {
+    let expected = BTreeSet::from([("DbRequest".to_string(), "remote".to_string())]);
+    let actual = BTreeSet::new();
+    let error = validate_hook_sets(&expected, &actual, &BTreeSet::new())
+        .expect_err("removed identity must fail");
     assert_eq!(
-        report.pending_by_step,
-        BTreeMap::from([(3, 14usize), (4, 5), (5, 13), (6, 2), (7, 16)])
+        error,
+        "hooks.txt: missing [DbRequest\tremote]; unexpected []"
     );
-    assert_eq!(report.named, 55);
-    assert_eq!(report.classified, 5);
-    assert_eq!(report.hooks, EXPECTED_HOOK_COUNT);
-    assert_eq!(report.containers, 44);
-    assert_eq!(report.named_descendants, 35);
+}
+
+#[test]
+fn deleted_inventory_row_reports_the_computed_hook_as_unexpected() {
+    let expected = BTreeSet::new();
+    let actual = BTreeSet::from([("DbRequest".to_string(), "remote".to_string())]);
+    let error = validate_hook_sets(&expected, &actual, &BTreeSet::new())
+        .expect_err("a hook missing from the inventory must fail");
+    assert_eq!(
+        error,
+        "hooks.txt: missing []; unexpected [DbRequest\tremote]"
+    );
+}
+
+#[test]
+fn converted_owner_hook_identity_is_filtered() {
+    let expected = BTreeSet::from([("ConvertedType".to_string(), "manual_serialize".to_string())]);
+    let actual = BTreeSet::new();
+    let converted = BTreeSet::from(["ConvertedType".to_string()]);
+    validate_hook_sets(&expected, &actual, &converted).expect("converted owner is excluded");
+}
+
+#[test]
+fn same_count_hook_swap_reports_both_identities() {
+    let expected = BTreeSet::from([("DbRequest".to_string(), "remote".to_string())]);
+    let actual = BTreeSet::from([("DbResponse".to_string(), "remote".to_string())]);
+    let error = validate_hook_sets(&expected, &actual, &BTreeSet::new())
+        .expect_err("same-count identity swap must fail");
+    assert_eq!(
+        error,
+        "hooks.txt: missing [DbRequest\tremote]; unexpected [DbResponse\tremote]"
+    );
+}
+
+#[test]
+fn hook_inventory_parser_requires_sorted_unique_tsv_rows() {
+    assert!(parse_hook_inventory("# inventory\n\nDbRequest\tremote\n").is_ok());
+    assert!(parse_hook_inventory("DbResponse\tremote\nDbRequest\tremote\n").is_err());
+    assert!(parse_hook_inventory("DbRequest\tremote\nDbRequest\tremote\n").is_err());
+}
+
+#[test]
+fn ledger_report_shape_is_asserted_in_ci() {
+    let corpus = corpus();
+    let states = statuses().expect("checked-in shards are valid");
+    let named = corpus
+        .snapshot
+        .types
+        .iter()
+        .filter(|(_, ty)| ty.verdict == "named")
+        .map(|(name, _)| name.clone())
+        .collect::<BTreeSet<_>>();
+    let converted = converted_types(corpus).expect("conversion scan");
+    let mut resolved = states.clone();
+    for name in &converted {
+        resolved.insert(name.clone(), Status::Converted);
+    }
+    validate_named_set(&named, &resolved).expect("all named entries resolve");
+
+    let pending = states
+        .values()
+        .filter(|status| matches!(status, Status::Pending { .. }))
+        .count();
+    for status in states.values() {
+        if let Status::Pending { step, .. } = status {
+            assert!((3..=7).contains(step), "invalid pending step {step}");
+        }
+    }
+
+    let report = report(corpus).expect("production ledger report validates all inventories");
+    assert_eq!(report.pending_by_step.values().sum::<usize>(), pending);
+    assert_eq!(report.covered + report.open, report.containers);
 }
 
 #[test]

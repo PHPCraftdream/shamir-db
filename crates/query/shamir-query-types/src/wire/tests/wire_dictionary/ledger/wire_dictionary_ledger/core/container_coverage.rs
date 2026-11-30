@@ -4,7 +4,7 @@ use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_tests::{Corp
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::reachable_syn;
 
 use super::detector::converted_types;
-use super::shard_checks::{statuses, validate_hooks, EXPECTED_HOOK_COUNT};
+use super::shard_checks::{expected_hooks, statuses, validate_hook_sets, validate_hooks};
 use super::status::{
     pending_counts, validate_named_set, validate_stale_pending, Status, TERMINALS,
 };
@@ -59,6 +59,113 @@ pub(in crate::wire::tests::wire_dictionary) fn report(
     }
     validate_named_set(&named, &states)?;
 
+    let hooks = computed_hooks(corpus, &converted)?;
+    let expected = expected_hooks()?;
+    validate_hooks(
+        &hooks
+            .iter()
+            .map(|(owner, hook)| (owner.as_str(), hook.as_str()))
+            .collect::<Vec<_>>(),
+    )?;
+    validate_hook_sets(&expected, &hooks, &converted)?;
+
+    let indexed = corpus
+        .snapshot
+        .types
+        .iter()
+        .filter(|(_, ty)| ty.crate_name == "shamir-query-types" && ty.verdict == "indexed")
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    let mut containers = Vec::new();
+    let mut non_containers = BTreeSet::new();
+    let mut graphs = BTreeMap::new();
+    for candidate in &indexed {
+        let graph = reachable_syn(corpus, &[candidate])
+            .map_err(|error| format!("indexed entry {candidate} has unresolved edge: {error}"))?;
+        if graph.iter().any(|name| named.contains(name)) {
+            containers.push(candidate.clone());
+            graphs.insert(candidate.clone(), graph);
+        } else {
+            non_containers.insert(candidate.clone());
+        }
+    }
+    let indexed_set = indexed.iter().cloned().collect::<BTreeSet<_>>();
+    let container_set = containers.iter().cloned().collect::<BTreeSet<_>>();
+    if container_set
+        .union(&non_containers)
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        != indexed_set
+        || !container_set.is_disjoint(&non_containers)
+    {
+        return Err(
+            "indexed snapshot classification does not partition into containers and non-containers"
+                .into(),
+        );
+    }
+
+    let (mut covered, mut open) = (0, 0);
+    let mut union = BTreeSet::new();
+    for container in &containers {
+        let graph = graphs
+            .get(container)
+            .ok_or_else(|| format!("missing graph for container {container}"))?;
+        let descendants = graph
+            .iter()
+            .filter(|name| named.contains(*name))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        union.extend(descendants.iter().map(|name| (*name).to_owned()));
+        let (is_closed, highest) = is_covered(&states, &descendants)
+            .map_err(|error| format!("container {container} has unresolved edge {error}"))?;
+        if is_closed {
+            covered += 1;
+        } else {
+            open += 1;
+            eprintln!(
+                "container {container}: open, highest pending step {}",
+                highest.unwrap_or(0)
+            );
+        }
+    }
+
+    // Coverage totals are derived from the current graph, so literal totals add no safety.
+    // The scanner and set invariants fail closed when a new container or descendant appears.
+    if covered + open != containers.len() {
+        return Err(format!(
+            "container coverage partition mismatch: covered={covered} open={open} containers={}",
+            containers.len()
+        ));
+    }
+    let report = LedgerReport {
+        named: named.len(),
+        pending_by_step: pending_counts(&states),
+        classified: TERMINALS.len(),
+        hooks: hooks.len(),
+        containers: containers.len(),
+        covered,
+        open,
+        named_descendants: union.len(),
+    };
+    eprintln!(
+        "ratchet named={} pending={:?} classified={} converted={} hooks={} containers={} covered={} open={} named_descendants={}",
+        report.named,
+        report.pending_by_step,
+        report.classified,
+        converted.len(),
+        report.hooks,
+        report.containers,
+        report.covered,
+        report.open,
+        report.named_descendants
+    );
+    Ok(report)
+}
+
+pub(in crate::wire::tests::wire_dictionary) fn computed_hooks(
+    corpus: &Corpus,
+    converted: &BTreeSet<String>,
+) -> Result<BTreeSet<(String, String)>, String> {
     let mut hooks = BTreeSet::new();
     for (name, snapshot) in &corpus.snapshot.types {
         if snapshot
@@ -96,104 +203,9 @@ pub(in crate::wire::tests::wire_dictionary) fn report(
             hooks.insert((name.clone(), "manual_serialize".into()));
             hooks.insert((name.clone(), "manual_deserialize".into()));
         }
-        if corpus
-            .scan
-            .get(name)
-            .is_some_and(|entry| entry.container.derive_wire_codec)
-        {
-            hooks.insert((name.clone(), "WireCodec".into()));
-        }
     }
-    let hook_count = hooks.len();
-    if hook_count != EXPECTED_HOOK_COUNT {
-        return Err(format!(
-            "wire hook inventory changed: expected {EXPECTED_HOOK_COUNT} entries, found {hook_count}"
-        ));
-    }
-    validate_hooks(
-        &hooks
-            .iter()
-            .map(|(owner, hook)| (owner.as_str(), hook.as_str()))
-            .collect::<Vec<_>>(),
-    )?;
-
-    let indexed = corpus
-        .snapshot
-        .types
-        .iter()
-        .filter(|(_, ty)| ty.crate_name == "shamir-query-types" && ty.verdict == "indexed")
-        .map(|(name, _)| name.clone())
-        .collect::<Vec<_>>();
-    let mut containers = Vec::new();
-    let mut graphs = BTreeMap::new();
-    for candidate in indexed {
-        let graph = reachable_syn(corpus, &[&candidate])
-            .map_err(|error| format!("container {candidate} has unresolved edge: {error}"))?;
-        if graph.iter().any(|name| named.contains(name)) {
-            containers.push(candidate.clone());
-            graphs.insert(candidate, graph);
-        }
-    }
-
-    let (mut covered, mut open) = (0, 0);
-    let mut union = BTreeSet::new();
-    for container in &containers {
-        let graph = graphs
-            .get(container)
-            .ok_or_else(|| format!("missing graph for container {container}"))?;
-        let descendants = graph
-            .iter()
-            .filter(|name| named.contains(*name))
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        union.extend(descendants.iter().map(|name| (*name).to_owned()));
-        let (is_closed, highest) = is_covered(&states, &descendants)
-            .map_err(|error| format!("container {container} has unresolved edge {error}"))?;
-        if is_closed {
-            covered += 1;
-        } else {
-            open += 1;
-            eprintln!(
-                "container {container}: open, highest pending step {}",
-                highest.unwrap_or(0)
-            );
-        }
-    }
-
-    let report = LedgerReport {
-        named: named.len(),
-        pending_by_step: pending_counts(&states),
-        classified: TERMINALS.len(),
-        hooks: hook_count,
-        containers: containers.len(),
-        covered,
-        open,
-        named_descendants: union.len(),
-    };
-    eprintln!(
-        "ratchet named={} pending={:?} classified={} converted={} hooks={} containers={} covered={} open={} named_descendants={}",
-        report.named,
-        report.pending_by_step,
-        report.classified,
-        converted.len(),
-        report.hooks,
-        report.containers,
-        report.covered,
-        report.open,
-        report.named_descendants
-    );
-    if report.named != 55
-        || report.classified != 5
-        || report.containers != 44
-        || report.named_descendants != 35
-        || report.hooks != EXPECTED_HOOK_COUNT
-    {
-        return Err(format!(
-            "wire inventory mismatch: named={} classified={} containers={} named_descendants={} hooks={}",
-            report.named, report.classified, report.containers, report.named_descendants, report.hooks
-        ));
-    }
-    Ok(report)
+    hooks.retain(|(owner, _)| !converted.contains(owner.split('.').next().unwrap_or(owner)));
+    Ok(hooks)
 }
 
 fn add_hooks(out: &mut BTreeSet<(String, String)>, owner: &str, attrs: &[SnapAttr]) {

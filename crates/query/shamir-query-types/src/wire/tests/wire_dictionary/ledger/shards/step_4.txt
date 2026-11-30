@@ -1,4 +1,5 @@
 BatchOp
+InsertedRecord
 QueryEntry
 TransactionInfo
 ResourceRef
