@@ -16843,7 +16843,8 @@
       }
      ]
     }
-   ]
+   ],
+   "unreachable_reason": "unvisited: decode-only helper of FieldRuleDto (its hand-written Deserialize and From conversion read the flat rule object through it); no reachable field type names it, the constraint field types stay pinned through ConstraintsDto"
   },
   "CancelRequestWire": {
    "crate": "shamir-query-types",
