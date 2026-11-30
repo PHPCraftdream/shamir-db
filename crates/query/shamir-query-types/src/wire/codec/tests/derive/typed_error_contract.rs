@@ -23,6 +23,26 @@ pub(crate) const CASES: &[(&[u8], Expected)] = &[
     (&[0x81, 0xd0, 0x00, 0xc0], Expected::InvalidIdentifier), // signed map key
 ];
 
+/// Contract subset that holds for every enum shape (named-with toys included).
+pub(crate) const IDENTIFIER_CASES: &[(&[u8], Expected)] = &[
+    (&[0x81, 0x63, 0xc0], Expected::InvalidIdentifier),
+    (&[0xd0, 0x00], Expected::InvalidIdentifier),
+    (&[0x81, 0xa1, b'x', 0xc0], Expected::InvalidIdentifier),
+    (&[0x81, 0xd0, 0x00, 0xc0], Expected::InvalidIdentifier),
+    (&[0x82, 0x00, 0xc0, 0x01, 0xc0], Expected::MultipleEntries),
+];
+
+pub(crate) fn assert_cases<T>(name: &str)
+where
+    T: serde::de::DeserializeOwned + std::fmt::Debug,
+{
+    for &(bytes, expected) in IDENTIFIER_CASES {
+        let error = crate::wire::codec::wire_decode::<T>(bytes)
+            .expect_err("identifier contract input must be rejected");
+        assert!(matches(&error, expected), "{name}: {error:?}");
+    }
+}
+
 pub(crate) fn matches<E>(
     error: &crate::wire::codec::StrictIdsError<E>,
     expected: Expected,
