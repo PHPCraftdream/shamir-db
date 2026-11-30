@@ -2760,6 +2760,10 @@
    "reason": "untagged enum",
    "serde": [
     {
+     "name": "remote",
+     "value": "Self"
+    },
+    {
      "name": "untagged"
     },
     {
@@ -7512,6 +7516,10 @@
    "reason": "untagged enum",
    "serde": [
     {
+     "name": "remote",
+     "value": "Self"
+    },
+    {
      "name": "untagged"
     }
    ],
@@ -7634,6 +7642,10 @@
    "verdict": "named",
    "reason": "untagged enum",
    "serde": [
+    {
+     "name": "remote",
+     "value": "Self"
+    },
     {
      "name": "untagged"
     }
@@ -9912,6 +9924,10 @@
    "reason": "untagged enum",
    "serde": [
     {
+     "name": "remote",
+     "value": "Self"
+    },
+    {
      "name": "untagged"
     }
    ],
@@ -11083,6 +11099,10 @@
    "verdict": "named",
    "reason": "untagged enum",
    "serde": [
+    {
+     "name": "remote",
+     "value": "Self"
+    },
     {
      "name": "untagged"
     }

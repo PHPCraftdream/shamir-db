@@ -25,8 +25,18 @@ enum SelectExprTwin {
         path: Vec<String>,
     },
     Literal {
-        value: crate::read::SelectExprValue,
+        value: SelectExprValueTwin,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SelectExprValueTwin {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
 }
 
 fn field(path: &[&str]) -> SelectExpr {
@@ -124,8 +134,85 @@ fn select_expr_supported_variants_have_exact_numeric_and_named_bytes() {
         ]
     );
 
-    // Literal is a closed boundary: its unconverted, untagged SelectExprValue payload is never
-    // used for a named/numeric oracle or round-trip.
+    let literal_cases = [
+        (
+            SelectExpr::Literal {
+                value: crate::read::SelectExprValue::Null,
+            },
+            SelectExprTwin::Literal {
+                value: SelectExprValueTwin::Null,
+            },
+            vec![0x81, 0x05, 0x81, 0x00, 0x00],
+            vec![
+                0x82, 0xa2, b'o', b'p', 0xa7, b'l', b'i', b't', b'e', b'r', b'a', b'l', 0xa5, b'v',
+                b'a', b'l', b'u', b'e', 0xc0,
+            ],
+        ),
+        (
+            SelectExpr::Literal {
+                value: crate::read::SelectExprValue::Bool(true),
+            },
+            SelectExprTwin::Literal {
+                value: SelectExprValueTwin::Bool(true),
+            },
+            vec![0x81, 0x05, 0x81, 0x00, 0x81, 0x01, 0xc3],
+            vec![
+                0x82, 0xa2, b'o', b'p', 0xa7, b'l', b'i', b't', b'e', b'r', b'a', b'l', 0xa5, b'v',
+                b'a', b'l', b'u', b'e', 0xc3,
+            ],
+        ),
+        (
+            SelectExpr::Literal {
+                value: crate::read::SelectExprValue::Int(5),
+            },
+            SelectExprTwin::Literal {
+                value: SelectExprValueTwin::Int(5),
+            },
+            vec![0x81, 0x05, 0x81, 0x00, 0x81, 0x02, 0x05],
+            vec![
+                0x82, 0xa2, b'o', b'p', 0xa7, b'l', b'i', b't', b'e', b'r', b'a', b'l', 0xa5, b'v',
+                b'a', b'l', b'u', b'e', 0x05,
+            ],
+        ),
+        // The named value bytes use an f64 representation, so untagged decoding selects Float, not Int.
+        (
+            SelectExpr::Literal {
+                value: crate::read::SelectExprValue::Float(1.5),
+            },
+            SelectExprTwin::Literal {
+                value: SelectExprValueTwin::Float(1.5),
+            },
+            vec![
+                0x81, 0x05, 0x81, 0x00, 0x81, 0x03, 0xcb, 0x3f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00,
+            ],
+            vec![
+                0x82, 0xa2, b'o', b'p', 0xa7, b'l', b'i', b't', b'e', b'r', b'a', b'l', 0xa5, b'v',
+                b'a', b'l', b'u', b'e', 0xcb, 0x3f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+        ),
+        (
+            SelectExpr::Literal {
+                value: crate::read::SelectExprValue::String("x".into()),
+            },
+            SelectExprTwin::Literal {
+                value: SelectExprValueTwin::String("x".into()),
+            },
+            vec![0x81, 0x05, 0x81, 0x00, 0x81, 0x04, 0xa1, b'x'],
+            vec![
+                0x82, 0xa2, b'o', b'p', 0xa7, b'l', b'i', b't', b'e', b'r', b'a', b'l', 0xa5, b'v',
+                b'a', b'l', b'u', b'e', 0xa1, b'x',
+            ],
+        ),
+    ];
+    for (value, twin, numeric, named_golden) in literal_cases {
+        let named = rmp_serde::to_vec_named(&value).unwrap();
+        assert_eq!(named, named_golden);
+        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
+        assert_eq!(rmp_serde::from_slice::<SelectExpr>(&named).unwrap(), value);
+        assert_eq!(wire_encode(&value).unwrap(), numeric);
+        assert_eq!(wire_decode::<SelectExpr>(&numeric).unwrap(), value);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

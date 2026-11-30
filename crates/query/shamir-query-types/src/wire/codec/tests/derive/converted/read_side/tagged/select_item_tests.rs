@@ -12,6 +12,43 @@ where
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SelectExprValueTwin {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum SelectExprTwin {
+    Add {
+        left: Box<SelectExprTwin>,
+        right: Box<SelectExprTwin>,
+    },
+    Sub {
+        left: Box<SelectExprTwin>,
+        right: Box<SelectExprTwin>,
+    },
+    Mul {
+        left: Box<SelectExprTwin>,
+        right: Box<SelectExprTwin>,
+    },
+    Div {
+        left: Box<SelectExprTwin>,
+        right: Box<SelectExprTwin>,
+    },
+    Field {
+        path: Vec<String>,
+    },
+    Literal {
+        value: SelectExprValueTwin,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum SelectItemTwin {
     All,
@@ -63,7 +100,7 @@ enum SelectItemTwin {
     },
     #[serde(rename = "expr")]
     Expression {
-        expr: SelectExpr,
+        expr: SelectExprTwin,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alias: Option<String>,
     },
@@ -104,13 +141,30 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
         ),
         (
             SelectItem::Expression {
+                expr: SelectExpr::Literal {
+                    value: crate::read::SelectExprValue::Int(5),
+                },
+                alias: None,
+            },
+            SelectItemTwin::Expression {
+                expr: SelectExprTwin::Literal {
+                    value: SelectExprValueTwin::Int(5),
+                },
+                alias: None,
+            },
+            vec![
+                0x81, 0x06, 0x81, 0x00, 0x81, 0x05, 0x81, 0x00, 0x81, 0x02, 0x05,
+            ],
+        ),
+        (
+            SelectItem::Expression {
                 expr: SelectExpr::Field {
                     path: vec!["x".to_string()],
                 },
                 alias: None,
             },
             SelectItemTwin::Expression {
-                expr: SelectExpr::Field {
+                expr: SelectExprTwin::Field {
                     path: vec!["x".to_string()],
                 },
                 alias: None,
@@ -127,7 +181,7 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
                 alias: Some("lbl".to_string()),
             },
             SelectItemTwin::Expression {
-                expr: SelectExpr::Field {
+                expr: SelectExprTwin::Field {
                     path: vec!["x".to_string()],
                 },
                 alias: Some("lbl".to_string()),
@@ -163,6 +217,21 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<SelectItem>(&golden).unwrap(), value);
     }
+
+    let expression_literal = SelectItem::Expression {
+        expr: SelectExpr::Literal {
+            value: crate::read::SelectExprValue::Int(5),
+        },
+        alias: None,
+    };
+    assert_eq!(
+        rmp_serde::to_vec_named(&expression_literal).unwrap(),
+        [
+            0x82, 0xa4, b't', b'y', b'p', b'e', 0xa4, b'e', b'x', b'p', b'r', 0xa4, b'e', b'x',
+            b'p', b'r', 0x82, 0xa2, b'o', b'p', 0xa7, b'l', b'i', b't', b'e', b'r', b'a', b'l',
+            0xa5, b'v', b'a', b'l', b'u', b'e', 0x05,
+        ]
+    );
 
     // Literal named string-key map: {"type":"field","path":["catalog","orders"]}.
     assert_eq!(
@@ -204,6 +273,6 @@ fn select_item_rejects_unknown_and_positional_field_payloads() {
 
 // Aggregate is excluded because it contains AggFunc, AggregateField and FilterValue payloads;
 // AggregateFn is excluded because it contains AggregateField and FilterValue; Function is excluded
-// because its args contain FilterValue. Expression is included with SelectExpr::Field; nested
-// SelectExpr::Literal remains untested because SelectExprValue is not converted yet. No successful
-// named/numeric byte oracle or round-trip is made through these unconverted payloads.
+// because its args contain FilterValue. Expression/Field and Expression/Literal are covered;
+// remaining closed boundaries are unchanged. No successful named/numeric oracle or round-trip is
+// made through the excluded unconverted payloads.

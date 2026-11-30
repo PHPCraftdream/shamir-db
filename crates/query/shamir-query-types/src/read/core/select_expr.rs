@@ -1,7 +1,5 @@
 //! SelectExpr — simple expressions for computed fields.
 
-use serde::{Deserialize, Serialize};
-
 use crate::filter::{FieldPath, FilterExpr, FilterExprOp, FilterValue};
 use crate::wire::codec::WireCodec;
 
@@ -85,8 +83,9 @@ fn binary_op(op: FilterExprOp, left: &SelectExpr, right: &SelectExpr) -> FilterV
 }
 
 /// Expression values
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, WireCodec)]
+#[serde(remote = "Self", untagged)]
+#[wire_codec(crate = "crate")]
 pub enum SelectExprValue {
     Null,
     Bool(bool),
