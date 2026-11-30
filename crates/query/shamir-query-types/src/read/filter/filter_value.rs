@@ -81,7 +81,7 @@ mod named {
         Bool(&'a bool),
         Int(&'a i64),
         Float(&'a f64),
-        Binary(#[serde(serialize_with = "serde_bytes::serialize")] &'a Vec<u8>),
+        Binary(&'a serde_bytes::Bytes),
         String(&'a String),
         Array(&'a Vec<FilterValue>),
         FieldRef {
@@ -121,7 +121,7 @@ mod named {
             FilterValue::Bool(value) => NamedFilterValue::Bool(value),
             FilterValue::Int(value) => NamedFilterValue::Int(value),
             FilterValue::Float(value) => NamedFilterValue::Float(value),
-            FilterValue::Binary(value) => NamedFilterValue::Binary(value),
+            FilterValue::Binary(value) => NamedFilterValue::Binary(serde_bytes::Bytes::new(value)),
             FilterValue::String(value) => NamedFilterValue::String(value),
             FilterValue::Array(value) => NamedFilterValue::Array(value),
             FilterValue::FieldRef { path } => NamedFilterValue::FieldRef { path },

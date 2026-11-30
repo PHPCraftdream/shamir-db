@@ -10,8 +10,8 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
         (
             FilterValue::Float(1.5),
             3,
-            &[0x81, 0x03, 0xcb, 0x3f, 0xf8, 0, 0, 0, 0, 0],
-            &[0xcb, 0x3f, 0xf8, 0, 0, 0, 0, 0],
+            &[0x81, 0x03, 0xcb, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0],
+            &[0xcb, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0],
         ),
         (
             FilterValue::Binary(vec![1, 2]),
