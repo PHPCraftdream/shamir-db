@@ -1,9 +1,3 @@
 SecretString
-ListActivityReq
-ListShapeStatsReq
-ResetShapeStatsReq
 FieldRuleDto
 FieldRuleWire
-CancelRequestWire
-CancelTxWire
-CancelCursorAdminWire
