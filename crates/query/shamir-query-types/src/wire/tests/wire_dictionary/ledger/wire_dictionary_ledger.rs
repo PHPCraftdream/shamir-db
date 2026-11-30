@@ -2,6 +2,7 @@ mod core;
 
 mod round11_fixture_tests;
 mod round12_fixture_tests;
+mod round13_fixture_tests;
 
 pub(in crate::wire::tests::wire_dictionary) use core::{
     adapter_lint_test_records, adapter_lint_workspace, check, computed_hooks, converted_types,
