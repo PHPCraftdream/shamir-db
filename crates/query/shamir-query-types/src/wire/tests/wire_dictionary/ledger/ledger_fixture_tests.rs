@@ -92,10 +92,13 @@ fn scanner_detects_converted_types_from_source_ast_forms() {
         );
     }
     for source in [
-        "#[derive(prefix::WireCodec)] struct Synthetic;",
-        "#[cfg_attr(feature=\"x\", derive(prefix::WireCodec))] struct Synthetic;",
-        "impl Serialize for Synthetic { fn serialize(&self){ module::is_wire_mode(); } }",
-        "const _: () = { impl Deserialize for Synthetic { fn deserialize(&self){ module::is_wire_mode(); } } };",
+        "#[derive(prefix::WireCodec)] #[serde(remote = \"Self\")] struct Synthetic;",
+        "#[cfg_attr(feature=\"x\", derive(prefix::WireCodec))] \
+         #[serde(remote = \"Self\")] struct Synthetic;",
+        "impl Serialize for Synthetic { fn serialize(&self){ module::is_wire_mode(); } } \
+         impl Deserialize for Synthetic { fn deserialize(&self){ module::is_wire_mode(); } }",
+        "const _: () = { impl Deserialize for Synthetic { fn deserialize(&self){ module::is_wire_mode(); } } }; \
+         const _: () = { impl Serialize for Synthetic { fn serialize(&self){ module::is_wire_mode(); } } };",
         "external_enum!(Synthetic => SyntheticWire { Variant = 4 });",
     ] {
         assert!(converted_types_from_source(source, "Synthetic").expect("parse"), "{source}");
@@ -105,13 +108,75 @@ fn scanner_detects_converted_types_from_source_ast_forms() {
             .is_ok_and(|converted| !converted)
     );
     assert!(converted_types_from_source(
-        "#[cfg_attr(x, derive(WireCodec))] struct Synthetic;",
+        "#[cfg_attr(x, derive(Debug))] struct Synthetic;",
         "Synthetic"
     )
-    .is_ok());
+    .is_ok_and(|converted| !converted));
     assert!(
         converted_types_from_source("#[derive(WireCodec)] struct Synthetic {", "Synthetic")
             .is_err()
+    );
+}
+
+#[test]
+fn incomplete_conversion_halves_fail_closed_with_named_errors() {
+    let fixtures = [
+        (
+            "#[derive(Debug, WireCodec)] struct Synthetic;",
+            "remote Self",
+        ),
+        (
+            "#[derive(Debug)] #[serde(remote = \"Self\")] struct Synthetic;",
+            "WireCodec",
+        ),
+        (
+            "impl Serialize for Synthetic { fn serialize(&self) { is_wire_mode(); } }",
+            "manual Deserialize",
+        ),
+        (
+            "impl Deserialize for Synthetic { fn deserialize(&self) { is_wire_mode(); } }",
+            "manual Serialize",
+        ),
+    ];
+    for (source, missing_half) in fixtures {
+        let error = converted_types_from_source(source, "Synthetic")
+            .expect_err("an incomplete conversion must fail closed");
+        assert!(error.contains("Synthetic"), "{error}");
+        assert!(error.contains(missing_half), "{error}");
+    }
+}
+
+#[test]
+fn unrelated_same_name_source_does_not_change_selected_conversion() {
+    let selected = "struct Synthetic;";
+    let unrelated_derive = r##"#[derive(WireCodec)]
+        #[serde(remote = "Self")] struct Synthetic;"##;
+    assert!(converted_types_from_source(unrelated_derive, "Synthetic")
+        .expect("the unrelated source independently matches the derive"));
+    let unrelated_macro = "external_enum!(Synthetic => SyntheticWire { Variant = 4 });";
+    assert!(converted_types_from_source(unrelated_macro, "Synthetic")
+        .expect("the unrelated source independently matches the macro"));
+
+    // Neither same-name derive nor macro in another src/wire file can match this pin.
+    let sources = [
+        ("src/wire/selected.rs", selected),
+        ("src/wire/other_derive.rs", unrelated_derive),
+        ("src/wire/other_macro.rs", unrelated_macro),
+    ];
+    let former_workspace_scan_matches = sources.iter().any(|(path, _)| {
+        converted_types_from_sources(&sources, path, "Synthetic")
+            .expect("the former scan would inspect each src/wire file")
+    });
+    assert!(
+        former_workspace_scan_matches,
+        "the prior cross-file scan must be shown to overmatch"
+    );
+
+    let detected = converted_types_from_sources(&sources, "src/wire/selected.rs", "Synthetic")
+        .expect("only selected source is considered");
+    assert!(
+        !detected,
+        "same-name derive or macro in unrelated file must not match"
     );
 }
 
