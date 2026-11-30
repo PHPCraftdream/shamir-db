@@ -1,5 +1,5 @@
 use serde::de::{MapAccess, Visitor};
-use serde::ser::SerializeMap;
+use serde::ser::{SerializeMap, SerializeTupleVariant};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -399,7 +399,7 @@ fn recursive_tagged_enum_matches_named_twin_and_exact_numeric_oracles() {
             },
             vec![
                 0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x91, 0x81, 0x01, 0x81, 0x00, 0x00, 0x02, 0x03,
-                0x04,
+                0x04, 0x04,
             ],
         ),
         (
@@ -603,5 +603,116 @@ fn nested_option_struct_matches_derived_twin_and_exact_bytes() {
         &[0x81, 0xa1, b'x', 0xc0][..],
     ] {
         assert!(wire_decode::<NestedOption>(invalid).is_err());
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+enum RecursiveCapture {
+    Leaf,
+    Branch(Box<RecursiveCapture>, u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum RecursiveCaptureTwin {
+    Leaf,
+    Branch(Box<RecursiveCaptureTwin>, u8),
+}
+
+impl Serialize for RecursiveCapture {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !is_wire_mode() {
+            return RecursiveCapture::serialize(self, serializer);
+        }
+        match self {
+            Self::Leaf => serializer.serialize_u64(0),
+            Self::Branch(child, value) => {
+                let mut variant =
+                    serializer.serialize_tuple_variant("RecursiveCapture", 1, "Branch", 2)?;
+                variant.serialize_field(child.as_ref())?;
+                variant.serialize_field(value)?;
+                variant.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RecursiveCapture {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !is_wire_mode() {
+            return RecursiveCapture::deserialize(deserializer);
+        }
+        struct CaptureVisitor;
+        impl<'de> Visitor<'de> for CaptureVisitor {
+            type Value = RecursiveCapture;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an indexed RecursiveCapture enum")
+            }
+            fn visit_u64<E: serde::de::Error>(self, id: u64) -> Result<Self::Value, E> {
+                if id == 0 {
+                    Ok(RecursiveCapture::Leaf)
+                } else {
+                    Err(E::custom("unknown RecursiveCapture variant"))
+                }
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let id = map
+                    .next_key::<Index>()?
+                    .ok_or_else(|| serde::de::Error::custom("missing variant id"))?
+                    .0;
+                let value = match id {
+                    1 => map
+                        .next_value::<(RecursiveCapture, u8)>()
+                        .map(|(child, value)| RecursiveCapture::Branch(Box::new(child), value)),
+                    _ => Err(serde::de::Error::custom("unknown RecursiveCapture variant")),
+                }?;
+                check_one_entry(&mut map)?;
+                Ok(value)
+            }
+        }
+        deserializer.deserialize_any(CaptureVisitor)
+    }
+}
+
+fn recursive_capture_twin(value: &RecursiveCapture) -> RecursiveCaptureTwin {
+    match value {
+        RecursiveCapture::Leaf => RecursiveCaptureTwin::Leaf,
+        RecursiveCapture::Branch(child, number) => {
+            RecursiveCaptureTwin::Branch(Box::new(recursive_capture_twin(child)), *number)
+        }
+    }
+}
+
+#[test]
+fn nested_variant_capture_restarts_adapter_inside_recursive_wire_call() {
+    let shallow = RecursiveCapture::Branch(Box::new(RecursiveCapture::Leaf), 7);
+    let twin = recursive_capture_twin(&shallow);
+    assert_eq!(
+        rmp_serde::to_vec_named(&shallow).unwrap(),
+        rmp_serde::to_vec_named(&twin).unwrap()
+    );
+    assert_eq!(
+        wire_encode(&shallow).unwrap(),
+        [0x81, 0x01, 0x92, 0x00, 0x07]
+    );
+    assert_eq!(
+        wire_decode::<RecursiveCapture>(&wire_encode(&shallow).unwrap()).unwrap(),
+        shallow
+    );
+    let mut deep = RecursiveCapture::Leaf;
+    for _ in 0..8 {
+        deep = RecursiveCapture::Branch(Box::new(deep), 7);
+    }
+    let bytes = wire_encode(&deep).unwrap();
+    assert_eq!(wire_decode::<RecursiveCapture>(&bytes).unwrap(), deep);
+    for bytes in [
+        &[0xc0][..],
+        &[0x82, 0x00, 0xc0, 0x00, 0xc0][..],
+        &[0x81, 0xd0, 0x01, 0x92, 0x00, 0x07][..],
+        &[0x81, 0x63, 0xc0][..],
+        &[0x81, 0xa1, b'x', 0xc0][..],
+        &[0x81, 0x01, 0x91, 0x00][..],
+    ] {
+        assert!(wire_decode::<RecursiveCapture>(bytes).is_err());
     }
 }
