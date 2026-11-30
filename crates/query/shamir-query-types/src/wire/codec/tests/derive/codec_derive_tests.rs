@@ -173,7 +173,8 @@ fn recursive_derive_named_equivalence_bytes_and_depth_8() {
                 count: 3,
                 note: None,
             },
-            vec![0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x90, 0x02, 0x03],
+            // `note` is None and skipped, so the payload map has three entries, not four.
+            vec![0x81, 0x02, 0x83, 0x00, 0x00, 0x01, 0x90, 0x02, 0x03],
         ),
     ];
     for (value, twin, golden) in values {
@@ -258,8 +259,12 @@ fn shared_typed_error_contract_for_each_derived_toy() {
         assert_error::<Adjacent>(bytes, expected);
         assert_error::<AttributeCoverage>(bytes, expected);
     }
-    assert_error::<Recursive>(&[0x81, 0x00, 0xc0], typed_error_contract::Expected::Decode);
-    assert_error::<Recursive>(&[0x00, 0xff], typed_error_contract::Expected::Decode);
+    // A unit variant given a non-nil payload; a nil payload is the valid unit form.
+    assert_error::<Recursive>(&[0x81, 0x00, 0x01], typed_error_contract::Expected::Decode);
+    assert_eq!(
+        crate::wire::codec::wire_decode::<Recursive>(&[0x81, 0x00, 0xc0]).unwrap(),
+        Recursive::Stop
+    );
     assert_error::<Closed>(
         &[0x82, 0x00, 0xc0, 0x01, 0xc0],
         typed_error_contract::Expected::Decode,

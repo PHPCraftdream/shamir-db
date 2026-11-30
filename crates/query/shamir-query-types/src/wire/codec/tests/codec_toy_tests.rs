@@ -44,7 +44,9 @@ fn serialize_payload<S: serde::Serializer, T: Serialize + ?Sized>(
 
 fn check_one_entry<'de, A: MapAccess<'de>>(map: &mut A) -> Result<(), A::Error> {
     if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-        return Err(serde::de::Error::custom("more than one enum entry"));
+        return Err(serde::de::Error::custom(
+            crate::wire::codec::external_enum::EXTERNAL_ENUM_MULTIPLE_ENTRIES,
+        ));
     }
     Ok(())
 }

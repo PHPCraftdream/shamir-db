@@ -167,8 +167,14 @@ fn flatten_is_not_indexed_and_remains_an_explicitly_unsupported_wire_shape() {
     let plain: FlattenOuter =
         rmp_serde::from_slice(&encoded).expect("plain flatten decode succeeds");
     assert_eq!(plain.child.text, "f");
-    assert!(matches!(
-        crate::wire::codec::wire_decode::<FlattenOuter>(&encoded),
-        Err(crate::wire::codec::StrictIdsError::Decode(_))
-    ));
+    // The flattened key is a string, which the strict decoder rejects as an identifier.
+    let strict = crate::wire::codec::wire_decode::<FlattenOuter>(&encoded);
+    assert!(
+        matches!(
+            strict,
+            Err(crate::wire::codec::StrictIdsError::InvalidIdentifier)
+        ),
+        "{:?}",
+        strict.as_ref().err()
+    );
 }

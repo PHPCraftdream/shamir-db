@@ -8,6 +8,12 @@ fn deserialize_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::E
 fn never_skip<T>(_: &T) -> bool {
     false
 }
+// Serde cannot serialize an internally tagged newtype variant that holds a primitive, so every
+// toy carries a struct payload, which is also what the real tagged enums carry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ToyPayload {
+    n: u8,
+}
 mod maybe_option {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     pub fn serialize<S: Serializer>(value: &Option<u8>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -26,7 +32,7 @@ macro_rules! tagged_toy {
         #[wire_codec(crate = "crate")]
         enum $name {
             Unit,
-            Newtype(u8),
+            Newtype(ToyPayload),
             Struct {
                 $(#[serde($field_attr)])*
                 field: $field_ty,
@@ -42,7 +48,7 @@ macro_rules! tagged_toy {
         #[serde($($container),*)]
         enum $twin {
             Unit,
-            Newtype(u8),
+            Newtype(ToyPayload),
             Struct {
                 $(#[serde($field_attr)])*
                 field: $field_ty,
@@ -58,7 +64,11 @@ macro_rules! tagged_toy {
         fn $test() {
             for (value, twin, expected) in [
                 ($name::Unit, $twin::Unit, &[0x00][..]),
-                ($name::Newtype(7), $twin::Newtype(7), &[0x81, 0x01, 0x07][..]),
+                (
+                    $name::Newtype(ToyPayload { n: 7 }),
+                    $twin::Newtype(ToyPayload { n: 7 }),
+                    &[0x81, 0x01, 0x81, 0x00, 0x07][..],
+                ),
                 ($name::Renamed, $twin::Renamed, &[0x03][..]),
             ] {
                 let named = rmp_serde::to_vec_named(&value).unwrap();
@@ -80,7 +90,11 @@ macro_rules! tagged_toy {
             }
             let positional_payload = [0x81, 0x02, 0x91, 0x07];
             assert!(crate::wire::codec::wire_decode::<$name>(&positional_payload).is_err());
-            let unknown_member = [0x81, 0x02, 0x82, 0x00, 0x07, 0x03, 0xc0];
+            // The unknown member is built from the field's own bytes, so it is valid for every
+            // field type: payload map of two entries, the field at id 0 and an unknown id 3.
+            let mut unknown_member = vec![0x81, 0x02, 0x82, 0x00];
+            unknown_member.extend_from_slice(&golden[4..]);
+            unknown_member.extend_from_slice(&[0x03, 0xc0]);
             let decoded = crate::wire::codec::wire_decode::<$name>(&unknown_member);
             if $deny {
                 assert!(decoded.is_err(), "{} must deny unknown payload members", stringify!($name));
@@ -304,16 +318,20 @@ tagged_toy!(
 
 #[test]
 fn omitted_option_field_keeps_its_declaration_index() {
+    // `field` (declaration index 0) is skipped because it is None, so `child` must still be
+    // written under its own declaration index 1 and not shift down to 0.
     let value = ToyReplRequest::Struct {
         field: None,
-        child: None,
+        child: Some(Box::new(ToyReplRequest::Unit)),
         children: vec![],
     };
-    // The field itself is not skipped in this test. The recursive Option and Vec fields are
-    // skipped but retain their declaration positions, so the field id remains zero.
     assert_eq!(
         crate::wire::codec::wire_encode(&value).unwrap(),
-        [0x81, 0x02, 0x81, 0x00, 0xc0]
+        [0x81, 0x02, 0x81, 0x01, 0x00]
+    );
+    assert_eq!(
+        crate::wire::codec::wire_decode::<ToyReplRequest>(&[0x81, 0x02, 0x81, 0x01, 0x00]).unwrap(),
+        value
     );
 }
 
