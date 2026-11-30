@@ -4,7 +4,6 @@ use crate::wire::codec::WireCodec;
 use serde::{Deserialize, Serialize};
 
 use super::types::db_ops::is_false;
-use crate::wire::codec::WireCodec;
 
 #[cfg(feature = "server")]
 use shamir_types::access::ResourcePath;
