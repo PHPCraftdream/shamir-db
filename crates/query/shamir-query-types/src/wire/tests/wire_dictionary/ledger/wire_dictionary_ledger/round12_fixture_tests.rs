@@ -229,6 +229,11 @@ fn plain_unit_enum_source_classification_and_evidence_rules() {
             "#[derive(Serialize, Deserialize)] enum Mood { Happy, Sad }\nfn check(v: Mood) { let _ = wire_decode::<Mood>(&[]); }",
             "must reference the type",
         ),
+        (
+            "malformed test text is rejected with a parse failure",
+            "fn broken() {",
+            "test file does not parse as Rust",
+        ),
     ] {
         record_rejection(
             &mut failures,

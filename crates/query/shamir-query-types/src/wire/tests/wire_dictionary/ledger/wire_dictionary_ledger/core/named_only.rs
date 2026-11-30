@@ -414,7 +414,7 @@ fn validate_codec_call_evidence(
 ) -> Result<(), String> {
     let ast = syn::parse_file(text).map_err(|error| {
         format!(
-            "{label} drift proof {name} at {test_path}: cannot parse test source as Rust: {error}"
+            "{label} drift proof {name} at {test_path}: test file does not parse as Rust: {error}"
         )
     })?;
     let mut checks = CodecCallEvidence {

@@ -137,7 +137,9 @@ fn plain_struct_drift_proof_requires_struct_plain_derive_and_textual_test_eviden
         "struct",
         kind,
         true,
-        Some("Synthetic wire_encode(value); wire_decode(bytes);")
+        Some(
+            "fn check(value: Synthetic) { let _ = wire_encode(&value); let _ = wire_decode::<Synthetic>(&[]); }",
+        )
     )
     .is_ok());
 
@@ -153,9 +155,9 @@ fn plain_struct_drift_proof_requires_struct_plain_derive_and_textual_test_eviden
     .contains("missing"));
 
     for text in [
-        "wire_encode(value); wire_decode(bytes);",
-        "Synthetic wire_decode(bytes);",
-        "Synthetic wire_encode(value);",
+        "fn check(v: u8) { let _ = wire_encode(&v); let _ = wire_decode::<u8>(&[]); }",
+        "fn check(value: Synthetic) { let _ = wire_decode::<Synthetic>(&[]); }",
+        "fn check(value: Synthetic) { let _ = wire_encode(&value); }",
     ] {
         assert!(validate_plain_struct_drift_proof_evidence(
             "Synthetic",
@@ -179,10 +181,23 @@ fn plain_struct_drift_proof_requires_struct_plain_derive_and_textual_test_eviden
         "enum",
         enum_kind,
         true,
-        Some("Synthetic wire_encode(value); wire_decode(bytes);")
+        Some(
+            "fn check(value: Synthetic) { let _ = wire_encode(&value); let _ = wire_decode::<Synthetic>(&[]); }",
+        )
     )
     .expect_err("enum cannot be listed as struct proof")
     .contains("snapshot kind struct"));
+
+    let parse_error = validate_plain_struct_drift_proof_evidence(
+        "Synthetic",
+        "wire/tests/synthetic.rs",
+        "struct",
+        kind,
+        true,
+        Some("fn broken() {"),
+    )
+    .expect_err("malformed test text fails closed");
+    assert!(parse_error.contains("test file does not parse as Rust"));
 }
 
 #[test]
