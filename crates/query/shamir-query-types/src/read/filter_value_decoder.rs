@@ -316,29 +316,29 @@ mod wire {
         }
     }
 
-    struct Bytes(Vec<u8>);
+    struct BinaryBytes(Vec<u8>);
 
-    impl<'de> Deserialize<'de> for Bytes {
+    impl<'de> Deserialize<'de> for BinaryBytes {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             struct BytesVisitor;
             impl<'de> Visitor<'de> for BytesVisitor {
-                type Value = Bytes;
+                type Value = BinaryBytes;
 
                 fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                     formatter.write_str("a MessagePack binary value")
                 }
 
                 fn visit_bytes<E: Error>(self, value: &[u8]) -> Result<Self::Value, E> {
-                    Ok(Bytes(value.to_vec()))
+                    Ok(BinaryBytes(value.to_vec()))
                 }
                 fn visit_borrowed_bytes<E: Error>(
                     self,
                     value: &'de [u8],
                 ) -> Result<Self::Value, E> {
-                    Ok(Bytes(value.to_vec()))
+                    Ok(BinaryBytes(value.to_vec()))
                 }
                 fn visit_byte_buf<E: Error>(self, value: Vec<u8>) -> Result<Self::Value, E> {
-                    Ok(Bytes(value))
+                    Ok(BinaryBytes(value))
                 }
             }
             deserializer.deserialize_bytes(BytesVisitor)
@@ -423,7 +423,7 @@ mod wire {
                 2 => map.next_value().map(FilterValue::Int),
                 3 => map.next_value().map(FilterValue::Float),
                 4 => map
-                    .next_value::<Bytes>()
+                    .next_value::<BinaryBytes>()
                     .map(|bytes| FilterValue::Binary(bytes.0)),
                 5 => map.next_value().map(FilterValue::String),
                 6 => map.next_value().map(FilterValue::Array),
