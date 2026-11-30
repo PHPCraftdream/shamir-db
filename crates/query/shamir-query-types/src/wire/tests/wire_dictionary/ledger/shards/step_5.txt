@@ -3,7 +3,6 @@ ListActivityReq
 ListShapeStatsReq
 ResetShapeStatsReq
 FieldRuleDto
-SchemaMigrationOp
 FieldRuleWire
 CancelRequestWire
 CancelTxWire

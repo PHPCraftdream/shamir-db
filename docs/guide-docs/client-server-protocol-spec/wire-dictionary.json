@@ -15689,6 +15689,10 @@
    "reason": "adjacently tagged enum (tag = \"operation\", content = \"payload\")",
    "serde": [
     {
+     "name": "remote",
+     "value": "Self"
+    },
+    {
      "name": "tag",
      "value": "operation"
     },

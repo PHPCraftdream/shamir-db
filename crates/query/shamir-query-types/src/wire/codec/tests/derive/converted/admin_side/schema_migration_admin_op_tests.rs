@@ -1,12 +1,14 @@
 use serde::{Deserialize, Serialize};
 use shamir_types::types::record_id::RecordId;
 
+use crate::admin::types::function_ops::DropFunctionOp;
 use crate::admin::types::schema_migration::protocol::{
     SchemaMigrationAdminOp, SchemaMigrationApplyRequest, SchemaMigrationPlanRequest,
     SchemaMigrationPredecessor, SchemaMigrationStatusRequest, SchemaMigrationSubmission,
     SchemaMigrationTarget,
 };
 use crate::admin::types::schema_migration::SchemaMigrationMetadata;
+use crate::admin::types::schema_migration::SchemaMigrationOp;
 use crate::wire::codec::tests::derive::typed_error_contract;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
@@ -62,7 +64,11 @@ fn apply_request() -> SchemaMigrationApplyRequest {
                 canonical_version: 1,
             },
             function_dependencies: vec![],
-            operations: vec![],
+            operations: vec![SchemaMigrationOp::DropFunction(Box::new(DropFunctionOp {
+                drop_function: "f".to_owned(),
+                if_exists: false,
+                hmac: None,
+            }))],
             checksum: [0; 32],
         },
     }
@@ -113,20 +119,46 @@ fn schema_migration_admin_op_named_path_and_variant_indexes() {
 
     let apply = SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(apply_request());
     let apply_twin = SchemaMigrationAdminOpTwin::ApplyApplicationSchemaMigration(apply_request());
+    const NAMED_APPLY: &[u8] = &[
+        0x82, 0xa9, b'o', b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', 0xd9, 0x22, b'a', b'p',
+        b'p', b'l', b'y', b'_', b'a', b'p', b'p', b'l', b'i', b'c', b'a', b't', b'i', b'o', b'n',
+        b'_', b's', b'c', b'h', b'e', b'm', b'a', b'_', b'm', b'i', b'g', b'r', b'a', b't', b'i',
+        b'o', b'n', 0xa7, b'p', b'a', b'y', b'l', b'o', b'a', b'd', 0x84, 0xb0, b'p', b'r', b'o',
+        b't', b'o', b'c', b'o', b'l', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n', 0x01, 0xa6,
+        b't', b'a', b'r', b'g', b'e', b't', 0x81, 0xb1, b'd', b'a', b't', b'a', b'b', b'a', b's',
+        b'e', b'_', b'i', b'd', b'e', b'n', b't', b'i', b't', b'y', 0xb0, b'1', b'1', b'1', b'1',
+        b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', 0xb4, b'e', b'x',
+        b'p', b'e', b'c', b't', b'e', b'd', b'_', b'p', b'r', b'e', b'd', b'e', b'c', b'e', b's',
+        b's', b'o', b'r', 0x82, 0xa7, b'o', b'r', b'd', b'i', b'n', b'a', b'l', 0x00, 0xa8, b'c',
+        b'h', b'e', b'c', b'k', b's', b'u', b'm', 0xdc, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb9, b'e', b'x', b'p', b'e', b'c',
+        b't', b'e', b'd', b'_', b'f', b'e', b'n', b'c', b'e', b'_', b'g', b'e', b'n', b'e', b'r',
+        b'a', b't', b'i', b'o', b'n', 0x00, 0xa9, b'm', b'i', b'g', b'r', b'a', b't', b'i', b'o',
+        b'n', 0x83, 0xa8, b'm', b'e', b't', b'a', b'd', b'a', b't', b'a', 0x84, 0xa2, b'i', b'd',
+        0xa0, 0xa7, b'o', b'r', b'd', b'i', b'n', b'a', b'l', 0x00, 0xac, b'd', b'i', b's', b'p',
+        b'l', b'a', b'y', b'_', b'n', b'a', b'm', b'e', 0xa0, 0xb1, b'c', b'a', b'n', b'o', b'n',
+        b'i', b'c', b'a', b'l', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n', 0x01, 0xaa, b'o',
+        b'p', b'e', b'r', b'a', b't', b'i', b'o', b'n', b's', 0x91, 0x82, 0xa9, b'o', b'p', b'e',
+        b'r', b'a', b't', b'i', b'o', b'n', 0xad, b'd', b'r', b'o', b'p', b'_', b'f', b'u', b'n',
+        b'c', b't', b'i', b'o', b'n', 0xa7, b'p', b'a', b'y', b'l', b'o', b'a', b'd', 0x81, 0xad,
+        b'd', b'r', b'o', b'p', b'_', b'f', b'u', b'n', b'c', b't', b'i', b'o', b'n', 0xa1, b'f',
+        0xa8, b'c', b'h', b'e', b'c', b'k', b's', b'u', b'm', 0xdc, 0x00, 0x20, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
     let named = assert_named_equal(&apply, &apply_twin);
+    assert_eq!(named, NAMED_APPLY);
     assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationAdminOp>(&named).unwrap(),
+        rmp_serde::from_slice::<SchemaMigrationAdminOp>(NAMED_APPLY).unwrap(),
         apply
     );
 
     // All three variants are checked in declaration order: status=0, plan=1, apply=2.
     assert_variant_payload(&status, 0, &status_request());
     assert_variant_payload(&plan, 1, &plan_request());
-    // ApplyApplicationSchemaMigration is deliberately not hand-oracled: its request nests the
-    // not-yet-converted SchemaMigrationSubmission/SchemaMigrationMetadata and Vec<SchemaMigrationOp>.
-    // Its empty operations vector avoids traversing SchemaMigrationOp here; the required
-    // variant-prefix/payload-equality assertion still covers it without inventing bytes across the
-    // nested DTO boundary.
+    // Apply traverses the nested Submission and its DropFunction operation; its complete named
+    // serialization is independently hand-derived above.
     assert_variant_payload(&apply, 2, &apply_request());
     for value in [&status, &plan, &apply] {
         let bytes = wire_encode(value).unwrap();
@@ -167,6 +199,24 @@ fn schema_migration_admin_op_has_manual_numeric_oracles() {
     assert_eq!(
         wire_decode::<SchemaMigrationAdminOp>(PLAN_NUMERIC).unwrap(),
         plan
+    );
+    // Apply crosses the populated Submission boundary: function_dependencies is skipped but keeps
+    // field id 1, operations is id 2, and both submission/request checksums retain array form.
+    let apply = SchemaMigrationAdminOp::ApplyApplicationSchemaMigration(apply_request());
+    const APPLY_NUMERIC: &[u8] = &[
+        0x81, 0x02, 0x85, 0x00, 0x01, 0x01, 0x81, 0x00, 0xb0, b'1', b'1', b'1', b'1', b'1', b'1',
+        b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', b'1', 0x02, 0x82, 0x01, 0x00, 0x02,
+        0xdc, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x03, 0x00, 0x04, 0x83, 0x00, 0x84, 0x00, 0xa0, 0x01, 0x00, 0x02, 0xa0, 0x03,
+        0x01, 0x02, 0x91, 0x81, 0x0a, 0x81, 0x00, 0xa1, b'f', 0x03, 0xdc, 0x00, 0x20, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    assert_eq!(wire_encode(&apply).unwrap(), APPLY_NUMERIC);
+    assert_eq!(
+        wire_decode::<SchemaMigrationAdminOp>(APPLY_NUMERIC).unwrap(),
+        apply
     );
 }
 
