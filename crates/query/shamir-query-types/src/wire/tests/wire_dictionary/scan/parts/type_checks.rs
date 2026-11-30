@@ -117,7 +117,10 @@ pub(in super::super) fn check_all_types(c: &Corpus) -> Vec<String> {
 
 /// Report only the two explicit cross-kind disagreements. Source classification
 /// controls declaration-order comparison; handwritten Serialize + Deserialize
-/// retains its external shape oracle.
+/// retains its external shape oracle. A snapshot entry that lists `decode_helpers`
+/// marks a plain derive whose `Deserialize` delegates a field to a hand-written helper
+/// (`Filter`, `DurabilityOverride`): its source is plain-derived by design, so that
+/// pair is no disagreement and its declaration order is still pinned below.
 fn check_classified_type(
     name: &str,
     snap: &SnapshotType,
@@ -125,10 +128,15 @@ fn check_classified_type(
     source_kind: SourceImplKind,
     mism: &mut Vec<String>,
 ) {
-    let classification_mismatch = matches!(
-        (source_kind, snap.impl_kind.as_str()),
-        (SourceImplKind::PlainDerived, "hand_written") | (SourceImplKind::HandWritten, "derived")
-    );
+    let derived_with_helpers = source_kind == SourceImplKind::PlainDerived
+        && snap.impl_kind == "hand_written"
+        && !snap.decode_helpers.is_empty();
+    let classification_mismatch = !derived_with_helpers
+        && matches!(
+            (source_kind, snap.impl_kind.as_str()),
+            (SourceImplKind::PlainDerived, "hand_written")
+                | (SourceImplKind::HandWritten, "derived")
+        );
     if classification_mismatch {
         mism.push(format!(
             "wire type {name}: snapshot impl={} but source impl={} — \
