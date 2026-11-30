@@ -3,7 +3,7 @@
 
 use crate::batch::{BatchOp, QueryEntry};
 use crate::read::ReadQuery;
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 
 fn plain() -> QueryEntry {
     QueryEntry {
