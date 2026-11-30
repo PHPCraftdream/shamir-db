@@ -45,7 +45,7 @@ pub(in crate::wire::tests::wire_dictionary) fn report(
         .snapshot
         .types
         .iter()
-        .filter(|(_, ty)| ty.crate_name == "shamir-query-types" && ty.verdict == "named")
+        .filter(|(_, ty)| ty.verdict == "named")
         .map(|(name, _)| name.clone())
         .collect::<BTreeSet<_>>();
 

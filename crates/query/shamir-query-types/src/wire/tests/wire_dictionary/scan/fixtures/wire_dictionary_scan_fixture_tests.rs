@@ -122,7 +122,7 @@ fn fixture_scan() -> FixtureScan {
 pub(super) fn fixture_snap_type(kind: &str, fields: Vec<SnapField>) -> SnapshotType {
     SnapshotType {
         crate_name: "shamir-query-types".to_string(),
-        path: Some("fixture.rs".to_string()),
+        path: Some("src/fixture.rs".to_string()),
         kind: kind.to_string(),
         impl_kind: "derived".to_string(),
         verdict: "named".to_string(),

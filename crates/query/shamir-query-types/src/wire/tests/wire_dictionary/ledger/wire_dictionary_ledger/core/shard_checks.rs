@@ -60,7 +60,7 @@ pub(in crate::wire::tests::wire_dictionary) fn statuses() -> Result<BTreeMap<Str
         .snapshot
         .types
         .iter()
-        .filter(|(_, ty)| ty.crate_name == "shamir-query-types" && ty.verdict == "named")
+        .filter(|(_, ty)| ty.verdict == "named")
         .map(|(name, _)| name.clone())
         .collect::<BTreeSet<_>>();
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
