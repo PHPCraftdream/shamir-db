@@ -9,50 +9,202 @@ use super::{Cond, FieldPath, FilterExpr, FnCall};
 mod decoder;
 
 /// Value types supported in filters
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FilterValue {
     Null,
     Bool(bool),
     Int(i64),
     Float(f64),
-    Binary(#[serde(serialize_with = "serde_bytes::serialize")] Vec<u8>),
+    Binary(Vec<u8>),
     String(String),
     Array(Vec<FilterValue>),
     /// Reference to another field in the same document
     FieldRef {
-        #[serde(rename = "$ref")]
         path: FieldPath,
     },
     /// Reference to another query's result in the same batch
     QueryRef {
-        #[serde(rename = "$query")]
         alias: String,
         /// Optional path into the result
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
     /// System function call ($fn)
     FnCall {
-        #[serde(rename = "$fn")]
         call: FnCall,
     },
     /// Expression ($expr)
     Expr {
-        #[serde(rename = "$expr")]
         expr: FilterExpr,
     },
     /// Conditional ($cond)
     Cond {
-        #[serde(rename = "$cond")]
         cond: Box<Cond>,
     },
     /// Parameter reference — reads a named binding from the sub-batch's
     /// injected `bind` map.
     Param {
-        #[serde(rename = "$param")]
         name: String,
     },
+}
+
+fn is_wire_mode() -> bool {
+    crate::wire::codec::is_wire_mode()
+}
+
+impl Serialize for FilterValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !is_wire_mode() {
+            return named::serialize(self, serializer);
+        }
+        wire::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for FilterValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !is_wire_mode() {
+            return decoder::deserialize_named(deserializer);
+        }
+        decoder::deserialize_wire(deserializer)
+    }
+}
+
+mod named {
+    use serde::Serialize;
+
+    use super::{Cond, FieldPath, FilterExpr, FilterValue, FnCall};
+
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum NamedFilterValue<'a> {
+        Null,
+        Bool(&'a bool),
+        Int(&'a i64),
+        Float(&'a f64),
+        Binary(#[serde(serialize_with = "serde_bytes::serialize")] &'a Vec<u8>),
+        String(&'a String),
+        Array(&'a Vec<FilterValue>),
+        FieldRef {
+            #[serde(rename = "$ref")]
+            path: &'a FieldPath,
+        },
+        QueryRef {
+            #[serde(rename = "$query")]
+            alias: &'a String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            path: Option<&'a String>,
+        },
+        FnCall {
+            #[serde(rename = "$fn")]
+            call: &'a FnCall,
+        },
+        Expr {
+            #[serde(rename = "$expr")]
+            expr: &'a FilterExpr,
+        },
+        Cond {
+            #[serde(rename = "$cond")]
+            cond: &'a Cond,
+        },
+        Param {
+            #[serde(rename = "$param")]
+            name: &'a String,
+        },
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        value: &FilterValue,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let value = match value {
+            FilterValue::Null => NamedFilterValue::Null,
+            FilterValue::Bool(value) => NamedFilterValue::Bool(value),
+            FilterValue::Int(value) => NamedFilterValue::Int(value),
+            FilterValue::Float(value) => NamedFilterValue::Float(value),
+            FilterValue::Binary(value) => NamedFilterValue::Binary(value),
+            FilterValue::String(value) => NamedFilterValue::String(value),
+            FilterValue::Array(value) => NamedFilterValue::Array(value),
+            FilterValue::FieldRef { path } => NamedFilterValue::FieldRef { path },
+            FilterValue::QueryRef { alias, path } => NamedFilterValue::QueryRef {
+                alias,
+                path: path.as_ref(),
+            },
+            FilterValue::FnCall { call } => NamedFilterValue::FnCall { call },
+            FilterValue::Expr { expr } => NamedFilterValue::Expr { expr },
+            FilterValue::Cond { cond } => NamedFilterValue::Cond { cond },
+            FilterValue::Param { name } => NamedFilterValue::Param { name },
+        };
+        value.serialize(serializer)
+    }
+}
+
+mod wire {
+    use serde::ser::SerializeMap;
+    use serde::{Serialize, Serializer};
+
+    use super::FilterValue;
+
+    #[derive(Serialize)]
+    struct SingleField<'a, T> {
+        value: &'a T,
+    }
+
+    #[derive(Serialize)]
+    struct QueryRefFields<'a> {
+        alias: &'a String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<&'a String>,
+    }
+
+    fn serialize_payload<S: Serializer, T: Serialize + ?Sized>(
+        serializer: S,
+        id: u64,
+        payload: &T,
+    ) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(&id, payload)?;
+        map.end()
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &FilterValue,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            FilterValue::Null => serializer.serialize_u64(0),
+            FilterValue::Bool(value) => serialize_payload(serializer, 1, value),
+            FilterValue::Int(value) => serialize_payload(serializer, 2, value),
+            FilterValue::Float(value) => serialize_payload(serializer, 3, value),
+            FilterValue::Binary(value) => {
+                serialize_payload(serializer, 4, &serde_bytes::Bytes::new(value))
+            }
+            FilterValue::String(value) => serialize_payload(serializer, 5, value),
+            FilterValue::Array(value) => serialize_payload(serializer, 6, value),
+            FilterValue::FieldRef { path } => {
+                serialize_payload(serializer, 7, &SingleField { value: path })
+            }
+            FilterValue::QueryRef { alias, path } => serialize_payload(
+                serializer,
+                8,
+                &QueryRefFields {
+                    alias,
+                    path: path.as_ref(),
+                },
+            ),
+            FilterValue::FnCall { call } => {
+                serialize_payload(serializer, 9, &SingleField { value: call })
+            }
+            FilterValue::Expr { expr } => {
+                serialize_payload(serializer, 10, &SingleField { value: expr })
+            }
+            FilterValue::Cond { cond } => {
+                serialize_payload(serializer, 11, &SingleField { value: cond })
+            }
+            FilterValue::Param { name } => {
+                serialize_payload(serializer, 12, &SingleField { value: name })
+            }
+        }
+    }
 }
 
 impl FilterValue {
