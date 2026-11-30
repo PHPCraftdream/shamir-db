@@ -6107,6 +6107,10 @@
    "reason": "internally tagged enum (tag = \"state\")",
    "serde": [
     {
+     "name": "remote",
+     "value": "Self"
+    },
+    {
      "name": "tag",
      "value": "state"
     },
@@ -6162,6 +6166,10 @@
    "verdict": "named",
    "reason": "internally tagged enum (tag = \"mode\")",
    "serde": [
+    {
+     "name": "remote",
+     "value": "Self"
+    },
     {
      "name": "tag",
      "value": "mode"
