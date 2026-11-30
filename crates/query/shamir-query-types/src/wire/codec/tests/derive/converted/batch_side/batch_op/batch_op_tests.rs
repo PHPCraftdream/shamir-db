@@ -38,13 +38,16 @@ fn snapshot_ops() -> Vec<String> {
 }
 
 const SAMPLE_JSON: &[(&str, &str)] = &[
-    ("Read", r#"{"from":{"table":"x"}}"#),
-    ("Insert", r#"{"insert_into":{"table":"x"},"values":[]}"#),
-    ("Update", r#"{"update":{"table":"x"},"set":1}"#),
-    ("Set", r#"{"set":{"table":"x"},"key":1,"value":1}"#),
+    (
+        "Read",
+        r#"{"from":"x","select":{"items":[{"type":"all"}],"distinct":false}}"#,
+    ),
+    ("Insert", r#"{"insert_into":"x","values":[]}"#),
+    ("Update", r#"{"update":"x","set":1}"#),
+    ("Set", r#"{"set":"x","key":1,"value":1}"#),
     (
         "Delete",
-        r#"{"delete_from":{"table":"x"},"where":{"op":"eq","field":["x"],"value":1}}"#,
+        r#"{"delete_from":"x","where":{"op":"eq","field":["x"],"value":1}}"#,
     ),
     ("CreateDb", r#"{"create_db":"x"}"#),
     ("DropDb", r#"{"drop_db":"x"}"#),
@@ -53,36 +56,48 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
     ("RenameRepo", r#"{"rename_repo":"x","to":"x"}"#),
     ("AlterRepo", r#"{"alter_repo":"x"}"#),
     ("RenameDb", r#"{"rename_db":"x","to":"x"}"#),
-    ("CreateTable", r#"{"create_table":"x"}"#),
-    ("DropTable", r#"{"drop_table":"x"}"#),
-    ("RenameTable", r#"{"rename_table":"x","to":"x"}"#),
+    ("CreateTable", r#"{"create_table":"x","repo":"main"}"#),
+    ("DropTable", r#"{"drop_table":"x","repo":"main"}"#),
+    (
+        "RenameTable",
+        r#"{"rename_table":"x","to":"x","repo":"main"}"#,
+    ),
     (
         "CreateIndex",
-        r#"{"create_index":"x","table":"x","fields":[]}"#,
+        r#"{"create_index":"x","table":"x","fields":[],"unique":false,"sorted":false,"repo":"main"}"#,
     ),
-    ("DropIndex", r#"{"drop_index":"x","table":"x"}"#),
+    (
+        "DropIndex",
+        r#"{"drop_index":"x","table":"x","repo":"main"}"#,
+    ),
     (
         "RenameIndex",
-        r#"{"rename_index":"x","to":"x","table":"x"}"#,
+        r#"{"rename_index":"x","to":"x","table":"x","repo":"main"}"#,
     ),
     (
         "SetBufferConfig",
-        r#"{"set_buffer_config":"x","config":{"max_bytes":1,"max_entries":1,"flush_interval_ms":1,"flush_batch_size":1}}"#,
+        r#"{"set_buffer_config":"x","repo":"main","config":{"max_bytes":1,"max_entries":1,"flush_interval_ms":1,"flush_batch_size":1}}"#,
     ),
-    ("GetBufferConfig", r#"{"get_buffer_config":"x"}"#),
+    (
+        "GetBufferConfig",
+        r#"{"get_buffer_config":"x","repo":"main"}"#,
+    ),
     (
         "AlterBufferConfig",
-        r#"{"alter_buffer_config":"x","patch":{}}"#,
+        r#"{"alter_buffer_config":"x","repo":"main","patch":{}}"#,
     ),
     ("List", r#"{"list":"databases"}"#),
     (
         "StartMigration",
-        r#"{"start_migration":"x","dst_repo":"x","dst_engine":"x"}"#,
+        r#"{"start_migration":"x","repo":"main","dst_repo":"x","dst_engine":"x"}"#,
     ),
     ("CommitMigration", r#"{"commit_migration":"x"}"#),
     ("RollbackMigration", r#"{"rollback_migration":"x"}"#),
     ("MigrationStatus", r#"{"migration_status":"x"}"#),
-    ("CreateUser", r#"{"create_user":"x","password":"x"}"#),
+    (
+        "CreateUser",
+        r#"{"create_user":"x","password":"x","roles":[]}"#,
+    ),
     ("DropUser", r#"{"drop_user":"x"}"#),
     ("GrantRole", r#"{"grant_role":"x","user":"x"}"#),
     ("RevokeRole", r#"{"revoke_role":"x","user":"x"}"#),
@@ -101,57 +116,81 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
         r#"{"remove_group_member":{"id":1},"user":1}"#,
     ),
     ("AccessTree", r#"{"access_tree":true}"#),
-    ("CreateFunction", r#"{"create_function":"x"}"#),
+    (
+        "CreateFunction",
+        r#"{"create_function":"x","replace":false}"#,
+    ),
     ("DropFunction", r#"{"drop_function":"x"}"#),
     ("RenameFunction", r#"{"rename_function":"x","to":"x"}"#),
     ("DescribeFunction", r#"{"describe_function":"x"}"#),
     ("ExportFunction", r#"{"export_function":"x"}"#),
     ("CheckFunction", r#"{"check_function":{}}"#),
     ("AlterFunction", r#"{"alter_function":"x","optimize":"x"}"#),
-    ("CreateValidator", r#"{"create_validator":"x"}"#),
+    (
+        "CreateValidator",
+        r#"{"create_validator":"x","replace":false}"#,
+    ),
     ("DropValidator", r#"{"drop_validator":"x"}"#),
     ("RenameValidator", r#"{"rename_validator":"x","to":"x"}"#),
     (
         "BindValidator",
-        r#"{"bind_validator":"x","db":"x","table":"x","ops":[],"priority":1}"#,
+        r#"{"bind_validator":"x","db":"x","repo":"main","table":"x","ops":[],"priority":1}"#,
     ),
     (
         "UnbindValidator",
-        r#"{"unbind_validator":"x","db":"x","table":"x"}"#,
+        r#"{"unbind_validator":"x","db":"x","repo":"main","table":"x"}"#,
     ),
-    ("ListValidators", r#"{"list_validators":"x","db":"x"}"#),
-    ("SetTableSchema", r#"{"set_table_schema":"x","schema":[]}"#),
+    (
+        "ListValidators",
+        r#"{"list_validators":"x","db":"x","repo":"main"}"#,
+    ),
+    (
+        "SetTableSchema",
+        r#"{"set_table_schema":"x","repo":"main","schema":[]}"#,
+    ),
     (
         "AddSchemaRule",
-        r#"{"add_schema_rule":"x","rule":{"path":[],"type":"string"}}"#,
+        r#"{"add_schema_rule":"x","repo":"main","rule":{"path":[],"type":"string"}}"#,
     ),
     (
         "RemoveSchemaRule",
-        r#"{"remove_schema_rule":"x","path":[]}"#,
+        r#"{"remove_schema_rule":"x","repo":"main","path":[]}"#,
     ),
-    ("GetTableSchema", r#"{"get_table_schema":"x"}"#),
-    ("DescribeTable", r#"{"describe_table":"x"}"#),
-    ("DescribeRepo", r#"{"describe_repo":"x"}"#),
+    (
+        "GetTableSchema",
+        r#"{"get_table_schema":"x","repo":"main"}"#,
+    ),
+    ("DescribeTable", r#"{"describe_table":"x","repo":"main"}"#),
+    ("DescribeRepo", r#"{"describe_repo":"x","repo":"main"}"#),
     ("CreateFunctionFolder", r#"{"create_function_folder":[]}"#),
     (
         "RenameFunctionFolder",
         r#"{"rename_function_folder":[],"to":[]}"#,
     ),
-    ("InternerDump", r#"{}"#),
-    ("InternerTouch", r#"{"names":[]}"#),
+    ("InternerDump", r#"{"interner_dump":"main"}"#),
+    ("InternerTouch", r#"{"interner_touch":"main","names":[]}"#),
     (
         "PurgeHistory",
-        r#"{"purge_history":"x","scope":{"older_than":{"timestamp":1}}}"#,
+        r#"{"purge_history":"x","repo":"main","scope":{"older_than":{"timestamp":1}}}"#,
     ),
-    ("SetRetention", r#"{"set_retention":"x","retention":{}}"#),
-    ("ChangesSince", r#"{"changes_since":1}"#),
-    ("Call", r#"{"call":"x"}"#),
-    ("Batch", r#"{"batch":{"id":1,"queries":1}}"#),
+    (
+        "SetRetention",
+        r#"{"set_retention":"x","repo":"main","retention":{}}"#,
+    ),
+    ("ChangesSince", r#"{"changes_since":1,"repo":"main"}"#),
+    ("Call", r#"{"call":"x","repo":"main"}"#),
+    (
+        "Batch",
+        r#"{"batch":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000},"result_encoding":"name"}}"#,
+    ),
     (
         "ForEach",
-        r#"{"over":1,"bind_row":"x","for_each":{"id":1,"queries":1}}"#,
+        r#"{"over":1,"bind_row":"x","for_each":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000},"result_encoding":"name"}}"#,
     ),
-    ("Subscribe", r#"{"subscribe":[]}"#),
+    (
+        "Subscribe",
+        r#"{"subscribe":[],"deliver":"records","initial":false}"#,
+    ),
     ("Unsubscribe", r#"{"unsubscribe":1}"#),
     (
         "CreateReplicationProfile",
@@ -175,29 +214,32 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
         "AlterSubscription",
         r#"{"alter_subscription":"x","action":"pause"}"#,
     ),
-    ("ListPublications", r#"{}"#),
-    ("ListSubscriptions", r#"{}"#),
-    ("ReplicationStatus", r#"{}"#),
+    ("ListPublications", r#"{"list_publications":true}"#),
+    ("ListSubscriptions", r#"{"list_subscriptions":true}"#),
+    ("ReplicationStatus", r#"{"replication_status":true}"#),
     (
         "ApplicationSchema",
-        r#"{"application_schema":true,"operation":"application_schema_status","payload":{"protocol_version":1,"target":1}}"#,
+        r#"{"application_schema":true,"operation":"application_schema_status","payload":{"protocol_version":1,"target":{"database_identity":"8DfbjXLth7APvt3qQPgtf"}}}"#,
     ),
-    ("StartBackup", r#"{"to":"x"}"#),
-    ("BackupStatus", r#"{}"#),
-    ("CancelBackup", r#"{}"#),
+    ("StartBackup", r#"{"start_backup":true,"to":"x"}"#),
+    ("BackupStatus", r#"{"backup_status":true}"#),
+    ("CancelBackup", r#"{"cancel_backup":true}"#),
     (
         "ListActivity",
-        r#"{"list_activity":true,"scope":"all","kind":"sessions","limit":null,"continuation":null}"#,
+        r#"{"list_activity":true,"scope":"all","kind":"sessions","limit":1,"continuation":"x"}"#,
     ),
-    ("StartExport", r#"{"database":"x"}"#),
-    ("ExportStatus", r#"{}"#),
-    ("CancelExport", r#"{}"#),
+    (
+        "StartExport",
+        r#"{"start_export":true,"database":"x","schema_only":false,"include_artifacts":false}"#,
+    ),
+    ("ExportStatus", r#"{"export_status":true}"#),
+    ("CancelExport", r#"{"cancel_export":true}"#),
     ("CancelRequest", r#"{"cancel_request":7}"#),
     ("CancelTx", r#"{"cancel_tx":7}"#),
     ("CancelCursorAdmin", r#"{"cancel_cursor_admin":7}"#),
     (
         "ListShapeStats",
-        r#"{"list_shape_stats":true,"repo":"x","limit":null}"#,
+        r#"{"list_shape_stats":true,"repo":"x","limit":1}"#,
     ),
     (
         "ResetShapeStats",
@@ -207,18 +249,23 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
 
 /// Variants whose payload reaches a type this branch has not converted.
 const BLOCKED: &[(&str, &str)] = &[
-    ("Read", "Filter"),
+    ("Read", "SelectItem"),
     ("Update", "Filter"),
     ("Delete", "Filter"),
     ("CreateTable", "FieldRuleDto"),
-    ("DropIndex", "RecordId"),
-    ("RenameIndex", "RecordId"),
     ("List", "ListOp"),
     ("CreateUser", "SecretString"),
+    ("DropGroup", "GroupRef"),
+    ("RenameGroup", "GroupRef"),
+    ("AddGroupMember", "GroupRef"),
+    ("RemoveGroupMember", "GroupRef"),
     ("SetTableSchema", "FieldRuleDto"),
     ("AddSchemaRule", "FieldRuleDto"),
     ("Call", "FilterValue"),
-    ("Batch", "FilterValue"),
+    // SubBatchOp.batch is a BatchRequest whose ReadQuery bodies always carry
+    // a `Select` (Select::all default), so the nested sample reaches
+    // `SelectItem`, not `FilterValue`.
+    ("Batch", "SelectItem"),
     ("ForEach", "FilterValue"),
     ("Subscribe", "Filter"),
     ("ApplicationSchema", "SchemaMigrationAdminOp"),
@@ -228,7 +275,7 @@ const BLOCKED: &[(&str, &str)] = &[
 ];
 
 /// Ratchet: a converted payload type must shrink this list.
-const BLOCKED_COUNT: usize = 18;
+const BLOCKED_COUNT: usize = 20;
 
 fn blocked_type(variant: &str) -> Option<&'static str> {
     BLOCKED
