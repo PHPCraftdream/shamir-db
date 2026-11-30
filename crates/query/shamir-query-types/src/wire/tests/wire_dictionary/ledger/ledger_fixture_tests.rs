@@ -181,6 +181,46 @@ fn unrelated_same_name_source_does_not_change_selected_conversion() {
 }
 
 #[test]
+fn conversion_proofs_are_scoped_to_the_selected_non_test_definition_file() {
+    let selected_path = "src/ops/example.rs";
+    let complete_pair = "impl Serialize for Synthetic { fn serialize(&self) { is_wire_mode(); } } \
+         impl Deserialize for Synthetic { fn deserialize(&self) { is_wire_mode(); } }";
+    assert!(converted_types_from_sources(
+        &[(selected_path, complete_pair)],
+        selected_path,
+        "Synthetic"
+    )
+    .expect("complete selected-file manual pair"));
+
+    let half_pair = "impl Serialize for Synthetic { fn serialize(&self) { is_wire_mode(); } }";
+    let error =
+        converted_types_from_sources(&[(selected_path, half_pair)], selected_path, "Synthetic")
+            .expect_err("incomplete selected-file manual pair");
+    assert!(
+        error.contains("Synthetic") && error.contains("manual Deserialize"),
+        "{error}"
+    );
+
+    let cfg_test_pair = format!("#[cfg(test)] mod tests {{ {complete_pair} }}");
+    assert!(!converted_types_from_sources(
+        &[(selected_path, &cfg_test_pair)],
+        selected_path,
+        "Synthetic"
+    )
+    .expect("test-only pair is excluded"));
+
+    let selected_without_proof = "struct Synthetic;";
+    let sources = [
+        (selected_path, selected_without_proof),
+        ("src/ops/other.rs", complete_pair),
+    ];
+    assert!(
+        !converted_types_from_sources(&sources, selected_path, "Synthetic")
+            .expect("proof in another same-name file is ignored")
+    );
+}
+
+#[test]
 fn adapter_lint_uses_ast_path_filter_and_detects_constructor_forms() {
     for (path, source) in [
         ("ops/example.rs", "fn f(){ IndexedKeys (x); }"),

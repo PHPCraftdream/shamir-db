@@ -141,13 +141,28 @@ impl Detector {
                 return;
             }
         };
-        // The derive generates both serde halves itself: a conversion is the derive together with
-        // `#[serde(remote = "Self")]`, never a plain Serialize or Deserialize derive.
-        if wire_codec && remote_self {
+        let named_with = match has_wire_codec_named_with(attrs) {
+            Ok(found) => found,
+            Err(error) => {
+                self.errors.push(error.to_string());
+                return;
+            }
+        };
+        if named_with && remote_self {
+            self.errors.push(format!(
+                "conversion source for {} has incompatible WireCodec derive options: wire_codec(named_with) and serde remote Self",
+                self.type_name
+            ));
+        } else if wire_codec && (remote_self || named_with) {
             self.converted = true;
         } else if wire_codec {
             self.errors.push(format!(
-                "conversion source for {} is missing serde remote Self half required by WireCodec",
+                "conversion source for {} is missing serde remote Self or wire_codec(named_with) half required by WireCodec",
+                self.type_name
+            ));
+        } else if named_with {
+            self.errors.push(format!(
+                "conversion source for {} is missing WireCodec derive half required by wire_codec(named_with)",
                 self.type_name
             ));
         } else if remote_self {
@@ -285,6 +300,64 @@ fn has_derive(attrs: &[syn::Attribute], wanted: &str) -> syn::Result<bool> {
     Ok(false)
 }
 
+fn has_wire_codec_named_with(attrs: &[syn::Attribute]) -> syn::Result<bool> {
+    fn in_meta(meta: &syn::Meta) -> syn::Result<bool> {
+        match meta {
+            syn::Meta::List(list) if list.path.is_ident("wire_codec") => {
+                let metas = list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )?;
+                let mut found = false;
+                for nested in &metas {
+                    if nested.path().is_ident("named_with") {
+                        match nested {
+                            syn::Meta::NameValue(value) => match &value.value {
+                                syn::Expr::Lit(expr) if matches!(&expr.lit, syn::Lit::Str(_)) => {
+                                    found = true;
+                                }
+                                _ => {
+                                    return Err(syn::Error::new_spanned(
+                                        nested,
+                                        "wire_codec named_with value must be a string",
+                                    ));
+                                }
+                            },
+                            _ => {
+                                return Err(syn::Error::new_spanned(
+                                    nested,
+                                    "wire_codec named_with value must be a string",
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(found)
+            }
+            syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+                let metas = list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )?;
+                for nested in metas.iter().skip(1) {
+                    if in_meta(nested)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    for attr in attrs {
+        if (attr.path().is_ident("wire_codec") || attr.path().is_ident("cfg_attr"))
+            && in_meta(&attr.meta)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn has_serde_remote_self(attrs: &[syn::Attribute]) -> syn::Result<bool> {
     fn in_meta(meta: &syn::Meta) -> syn::Result<bool> {
         match meta {
@@ -383,7 +456,9 @@ pub(in crate::wire::tests::wire_dictionary) fn converted_types_from_sources(
             .map_err(|error| format!("cannot parse conversion source {path}: {error}"))?;
         parsed.push((PathBuf::from(path), ast));
     }
-    detect_converted_from_parsed(&parsed, Path::new(selected_path), type_name, true)
+    let selected = Path::new(selected_path);
+    let allow_proofs = !selected.starts_with(Path::new("src/wire/tests"));
+    detect_converted_from_parsed(&parsed, selected, type_name, allow_proofs)
 }
 
 pub(in crate::wire::tests::wire_dictionary) fn converted_types_from_source(
@@ -433,8 +508,7 @@ pub(in crate::wire::tests::wire_dictionary) fn converted_types(
                 selected.display()
             ));
         }
-        let allow_proofs = selected.starts_with(source_root.join("wire"))
-            && !selected.starts_with(source_root.join("wire/tests"));
+        let allow_proofs = !selected.starts_with(source_root.join("wire/tests"));
         let detected = detect_converted_from_parsed(&parsed, &selected, name, allow_proofs)
             .map_err(|error| format!("cannot inspect conversion source for {name}: {error}"))?;
         if detected {

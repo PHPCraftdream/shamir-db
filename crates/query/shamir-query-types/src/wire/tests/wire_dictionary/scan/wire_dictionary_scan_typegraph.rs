@@ -67,6 +67,10 @@ pub(in crate::wire::tests::wire_dictionary) fn source_impl_kind_at(
 pub(in crate::wire::tests::wire_dictionary) enum SourceImplKind {
     PlainDerived,
     WireCodecDerived,
+    /// The numeric half is derived and the named half is a hand-written module: the named keys
+    /// of the snapshot are not the variant names, so the generic name comparison does not apply
+    /// and the type keeps its explicit oracle (for `BatchOp`, the pinned `ops` array).
+    WireCodecNamedWith,
     HandWritten,
     Mixed,
 }
@@ -76,6 +80,7 @@ impl SourceImplKind {
         match self {
             Self::PlainDerived => "plain-derived",
             Self::WireCodecDerived => "WireCodec-derived",
+            Self::WireCodecNamedWith => "WireCodec named_with",
             Self::HandWritten => "hand-written",
             Self::Mixed => "mixed/incomplete",
         }
@@ -93,6 +98,7 @@ struct SourceImplFinder<'a> {
     derive_serialize: bool,
     derive_deserialize: bool,
     derive_wire_codec: bool,
+    wire_codec_named_with: bool,
     remote_value: Option<String>,
     impl_serialize: bool,
     impl_deserialize: bool,
@@ -106,10 +112,10 @@ impl SourceImplFinder<'_> {
             return SourceImplKind::Mixed;
         }
         if self.derive_wire_codec {
-            return if self.remote_value.as_deref() == Some("Self") {
-                SourceImplKind::WireCodecDerived
-            } else {
-                SourceImplKind::Mixed
+            return match self.remote_value.as_deref() {
+                Some("Self") if !self.wire_codec_named_with => SourceImplKind::WireCodecDerived,
+                None if self.wire_codec_named_with => SourceImplKind::WireCodecNamedWith,
+                _ => SourceImplKind::Mixed,
             };
         }
         if self.derive_serialize && self.derive_deserialize {
@@ -139,42 +145,59 @@ impl SourceImplFinder<'_> {
         }
         self.definition_count += 1;
         for attr in attrs {
-            if attr.path().is_ident("derive") {
-                self.inspect_derive_attribute(attr);
-            } else if attr.path().is_ident("cfg_attr") {
-                if let Ok(metas) = attr.parse_args_with(
-                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-                ) {
-                    for meta in metas {
-                        if let syn::Meta::List(list) = meta {
-                            if list.path.is_ident("derive") {
-                                let parsed = list.parse_args_with(
-                                    syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
-                                );
-                                if let Ok(paths) = parsed {
-                                    self.inspect_derive_paths(&paths);
+            self.inspect_attribute_meta(&attr.meta);
+        }
+    }
+
+    fn inspect_attribute_meta(&mut self, meta: &syn::Meta) {
+        let syn::Meta::List(list) = meta else {
+            return;
+        };
+        if list.path.is_ident("derive") {
+            let parsed = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+            );
+            if let Ok(paths) = parsed {
+                self.inspect_derive_paths(&paths);
+            }
+        } else if list.path.is_ident("wire_codec") {
+            let parsed = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            );
+            if let Ok(metas) = parsed {
+                self.wire_codec_named_with |= metas.iter().any(|meta| {
+                    matches!(meta, syn::Meta::NameValue(value)
+                        if value.path.is_ident("named_with")
+                            && matches!(&value.value, syn::Expr::Lit(expr)
+                                if matches!(&expr.lit, syn::Lit::Str(_))))
+                });
+            }
+        } else if list.path.is_ident("serde") {
+            let parsed = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            );
+            if let Ok(metas) = parsed {
+                for meta in metas {
+                    if let syn::Meta::NameValue(value) = meta {
+                        if value.path.is_ident("remote") {
+                            if let syn::Expr::Lit(expr) = value.value {
+                                if let syn::Lit::Str(remote) = expr.lit {
+                                    self.remote_value = Some(remote.value());
                                 }
                             }
                         }
                     }
                 }
-            } else if attr.path().is_ident("serde") {
-                let _ = attr.parse_nested_meta(|meta| {
-                    if meta.path.is_ident("remote") {
-                        let remote: syn::LitStr = meta.value()?.parse()?;
-                        self.remote_value = Some(remote.value());
-                    }
-                    Ok(())
-                });
             }
-        }
-    }
-
-    fn inspect_derive_attribute(&mut self, attr: &syn::Attribute) {
-        if let Ok(paths) = attr.parse_args_with(
-            syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
-        ) {
-            self.inspect_derive_paths(&paths);
+        } else if list.path.is_ident("cfg_attr") {
+            let parsed = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            );
+            if let Ok(metas) = parsed {
+                for nested in metas.iter().skip(1) {
+                    self.inspect_attribute_meta(nested);
+                }
+            }
         }
     }
 
