@@ -17,6 +17,10 @@ pub(crate) const CASES: &[(&[u8], Expected)] = &[
     (&[0x81, 0xa1, b'x', 0xc0], Expected::InvalidIdentifier),
     (&[0x81, 0x01, 0xa1, b'x'], Expected::Decode), // wrong payload type
     (&[0x00, 0xff], Expected::Decode),             // trailing bytes
+    (&[0x01], Expected::InvalidShape),             // bare id of a payload variant
+    (&[0x63], Expected::InvalidIdentifier),        // bare unknown id
+    (&[0x90], Expected::InvalidShape),             // top-level array
+    (&[0x81, 0xd0, 0x00, 0xc0], Expected::InvalidIdentifier), // signed map key
 ];
 
 pub(crate) fn matches<E>(

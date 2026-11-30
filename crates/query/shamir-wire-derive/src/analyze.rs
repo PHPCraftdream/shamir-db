@@ -80,6 +80,20 @@ pub fn analyze(input: DeriveInput) -> syn::Result<Model> {
         }
         match &variant.fields {
             Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
+                // The numeric path moves the payload as is, so a field attribute would apply in
+                // the named path only.
+                if let Some(meta) = serde_metas(&fields.unnamed[0].attrs)?.first() {
+                    let key = meta
+                        .path()
+                        .get_ident()
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
+                    return Err(reject(
+                        &name,
+                        &variant.ident.to_string(),
+                        &format!("newtype payload attribute {key}"),
+                    ));
+                }
                 if directly_recursive(&fields.unnamed[0].ty, &name) {
                     return Err(reject(
                         &name,

@@ -165,4 +165,42 @@ fn rejects_variant_shapes_and_attributes_with_enum_variant_and_attribute_in_erro
         "V",
         "flatten",
     );
+    for attribute in ["skip_serializing", "skip_deserializing", "borrow"] {
+        rejects(
+            &format!(
+                r#"#[serde(remote = "Self", tag = "op")] enum Skipped {{ V {{ #[serde({attribute})] value: u8 }} }}"#
+            ),
+            "Skipped",
+            "V",
+            attribute,
+        );
+    }
+    rejects(
+        r#"#[serde(remote = "Self", tag = "op")] enum Rename { #[serde(untagged)] V(u8) }"#,
+        "Rename",
+        "V",
+        "untagged",
+    );
+}
+
+#[test]
+fn rejects_every_serde_attribute_on_a_newtype_payload_field() {
+    for attribute in [
+        r#"with = "serde_bytes""#,
+        r#"deserialize_with = "check""#,
+        r#"serialize_with = "check""#,
+        "default",
+        r#"rename = "x""#,
+    ] {
+        rejects(
+            &format!(
+                r#"#[serde(remote = "Self", tag = "op", content = "v")] enum Payload {{ Value(#[serde({attribute})] Vec<u8>) }}"#
+            ),
+            "Payload",
+            "Value",
+            "newtype payload attribute",
+        );
+    }
+    check(r#"#[serde(remote = "Self", tag = "op", content = "v")] enum Plain { Value(Vec<u8>) }"#)
+        .unwrap();
 }
