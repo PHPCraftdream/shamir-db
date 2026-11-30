@@ -1,8 +1,8 @@
 use crate::wire::tests::wire_dictionary::ledger::wire_dictionary_ledger::{
     adapter_lint_test_records, adapter_lint_workspace, computed_hooks, converted_types,
-    converted_types_from_source, expected_hooks, is_covered, parse_hook_inventory, report,
-    statuses, statuses_from_shards, validate_hook_sets, validate_named_set, validate_stale_pending,
-    Status,
+    converted_types_from_source, converted_types_from_sources, expected_hooks, is_covered,
+    parse_hook_inventory, report, statuses, statuses_from_shards, validate_hook_sets,
+    validate_named_set, validate_stale_pending, Status,
 };
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::validate_source_fixture;
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_tests::corpus;
