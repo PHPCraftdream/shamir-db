@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::types::db_ops::is_false;
+use crate::wire::codec::WireCodec;
 
 #[cfg(feature = "server")]
 use shamir_types::access::ResourcePath;
@@ -25,8 +26,9 @@ use shamir_types::access::ResourcePath;
 /// ```
 ///
 /// Each variant is a single-key object so the discriminator is unambiguous.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, WireCodec)]
+#[serde(remote = "Self", untagged, deny_unknown_fields)]
+#[wire_codec(crate = "crate")]
 pub enum ResourceRef {
     /// A database by name.
     Database { database: String },

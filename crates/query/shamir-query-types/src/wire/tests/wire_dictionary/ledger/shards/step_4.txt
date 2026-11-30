@@ -2,5 +2,4 @@ BatchOp
 InsertedRecord
 QueryEntry
 TransactionInfo
-ResourceRef
 TableRef

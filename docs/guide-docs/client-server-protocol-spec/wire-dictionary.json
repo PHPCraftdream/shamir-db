@@ -2658,6 +2658,10 @@
    "reason": "untagged enum",
    "serde": [
     {
+     "name": "remote",
+     "value": "Self"
+    },
+    {
      "name": "untagged"
     },
     {
