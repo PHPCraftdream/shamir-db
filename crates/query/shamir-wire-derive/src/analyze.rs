@@ -56,10 +56,12 @@ pub fn analyze(input: DeriveInput) -> syn::Result<Model> {
             remote_attrs.push(meta);
         }
     }
-    if is_untagged {
-        return Err(reject(&name, "<enum>", "untagged"));
+    // An untagged enum gets the same numeric form: every variant carries its declaration index,
+    // so the wire decode never retries shapes. Its named path stays serde's own untagged derive.
+    if is_untagged && has_tag {
+        return Err(reject(&name, "<enum>", "untagged together with tag"));
     }
-    if !has_tag {
+    if !has_tag && !is_untagged {
         return Err(reject(&name, "<enum>", "tag"));
     }
     if !has_remote {

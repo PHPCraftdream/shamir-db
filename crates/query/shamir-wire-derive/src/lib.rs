@@ -1,5 +1,5 @@
-//! `WireCodec` generates mode-aware Serde implementations for tagged enums, preserving their
-//! named path through serde's `remote = "Self"` derive. Direct self-recursive newtype payloads
+//! `WireCodec` generates mode-aware Serde implementations for internally tagged, adjacently tagged
+//! and untagged enums, preserving their named path through serde's `remote = "Self"` derive. Direct self-recursive newtype payloads
 //! (including `Box<Self>` and `Option<Self>`) are rejected. An indirect cycle through another type
 //! can still make serde's `TaggedSerializer` recurse without bound; CI compile-and-bytes coverage
 //! and later migration CI are responsible for catching that class.
@@ -9,7 +9,7 @@ use syn::{parse_macro_input, DeriveInput};
 
 mod analyze;
 
-/// Derive mode-aware Serde traits for an internally or adjacently tagged enum.
+/// Derive mode-aware Serde traits for an internally tagged, adjacently tagged or untagged enum.
 #[proc_macro_derive(WireCodec, attributes(serde, wire_codec))]
 pub fn derive_wire_codec(input: TokenStream) -> TokenStream {
     match analyze::analyze(parse_macro_input!(input as DeriveInput)) {

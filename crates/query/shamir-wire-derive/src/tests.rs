@@ -38,6 +38,18 @@ fn accepts_and_preserves_container_attribute_contract() {
 }
 
 #[test]
+fn accepts_an_untagged_container_and_keeps_the_attribute_for_the_named_path() {
+    let model = check(
+        r#"#[serde(remote = "Self", untagged)] enum Leaf { Unit, Number(u8), Pair { left: u8 } }"#,
+    )
+    .unwrap();
+    assert!(model
+        .remote_attrs
+        .iter()
+        .any(|meta| meta.path().is_ident("untagged")));
+}
+
+#[test]
 fn rejects_generics_and_lifetimes() {
     rejects(
         r#"#[serde(remote = "Self", tag = "op")] enum Generic<T> { V(T) }"#,
@@ -56,10 +68,16 @@ fn rejects_generics_and_lifetimes() {
 #[test]
 fn rejects_unsupported_container_forms_and_conversions() {
     rejects(
-        r#"#[serde(remote = "Self", untagged)] enum Untagged { V(u8) }"#,
-        "Untagged",
+        r#"#[serde(remote = "Self", untagged, tag = "op")] enum Both { V(u8) }"#,
+        "Both",
         "<enum>",
-        "untagged",
+        "untagged together with tag",
+    );
+    rejects(
+        r#"#[serde(remote = "Self")] enum Plain { V(u8) }"#,
+        "Plain",
+        "<enum>",
+        "tag",
     );
     rejects(
         r#"#[serde(remote = "Self", tag = "op", flatten)] enum Flatten { V }"#,
