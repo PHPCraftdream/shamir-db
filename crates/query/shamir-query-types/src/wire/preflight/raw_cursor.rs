@@ -118,7 +118,7 @@ impl<'a> RawCursor<'a> {
     fn take_uint(&mut self, width: usize) -> Result<u64, RawCursorError> {
         let bytes = self.take(width)?;
         let mut buf = [0u8; 8];
-        buf[..width].copy_from_slice(bytes);
+        buf[8 - width..].copy_from_slice(bytes);
         Ok(u64::from_be_bytes(buf))
     }
 }
