@@ -309,7 +309,7 @@ fn directly_recursive(ty: &Type, name: &syn::Ident) -> bool {
     let Some(segment) = path.path.segments.last() else {
         return false;
     };
-    if segment.ident == *name {
+    if segment.ident == *name || (path.path.segments.len() == 1 && segment.ident == "Self") {
         return true;
     }
     if !matches!(segment.ident.to_string().as_str(), "Box" | "Option") {

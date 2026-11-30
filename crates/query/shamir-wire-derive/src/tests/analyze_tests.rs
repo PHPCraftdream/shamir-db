@@ -93,7 +93,7 @@ fn rejects_unsupported_container_forms_and_conversions() {
     let error = check(r#"#[serde(tag = "op")] enum NoRemote { V }"#).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "WireCodec rejects enum `NoRemote`, variant `<enum>`, attribute/shape `remote = \"Self\""
+        "WireCodec rejects enum `NoRemote`, variant `<enum>`, attribute/shape `remote = \"Self\"`"
     );
     let error =
         check(r#"#[serde(remote = "Other", tag = "op")] enum WrongRemote { V }"#).unwrap_err();
