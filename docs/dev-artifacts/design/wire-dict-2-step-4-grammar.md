@@ -393,3 +393,75 @@ These amendments replace the conflicting statements above.
    and `step_7.txt` list every payload type that is not yet converted; round 2 of section 3 is
    the intersection of those lists with the payload types reached by `batch_op.rs:445-665`, to be
    computed from the source in the first step of that round, not guessed.
+
+## 6. Amendments after the independent review of this document (orchestrator)
+
+An independent read-only review verified the claims of section 1 and found the points below.
+Where this section conflicts with sections 2 to 5, this section wins.
+
+1. **Ledger proof.** The detector accepts an `is_wire_mode` implementation as proof of conversion
+   only in files under `src/wire/` outside `wire/tests`, and a `WireCodec` derive only in the
+   type's pinned definition file (`ledger/wire_dictionary_ledger/core/detector.rs`, around lines
+   301 to 303). A hand-written mode-aware pair in `table_ref.rs` or `transaction_info.rs` would
+   therefore stay "pending". The gate line gets one more round: a proof (a `WireCodec` derive, or an
+   `is_wire_mode` implementation) in the type's pinned definition file counts, with a fixture and
+   the half-conversion rule. Until that round is merged, no hand-written step 4 type is removed
+   from `shards/step_4.txt`.
+2. **BatchOp mechanism: extend the derive, not a hand-written 93-arm pair.** All 93 variants are
+   newtype variants; the numeric arms of the derive already produce `{id: payload}` and decode with
+   `next_value`. The blockers are the requirement of `tag` or `untagged` together with `remote` in
+   `shamir-wire-derive/src/analyze.rs` and the generated remote named path in `src/lib.rs`. The
+   derive gets a `#[wire_codec(named_with = "module_path")]` option whose named branch calls
+   `module_path::serialize` and `module_path::deserialize` (the shape of serde's `with`), with no
+   remote enum (brief 199, on the derive line). The hand-written `Serialize` and `Deserialize`
+   bodies of `BatchOp` then move unchanged into such a module. `external_enum!` is rejected: its
+   by-value mirror clones the whole operation on every encode and its ids are typed by hand.
+   The conversion oracle is table driven: ids read from the `ops` array of the snapshot (pinned to
+   declaration order), one sample per variant asserting the prefix `81 <id>`, the wire round trip
+   and unchanged named bytes, an exhaustive `match` without a wildcard so a new variant fails to
+   compile, about five variants with complete hand-derived bytes, and a ratcheted list of variants
+   whose payload types are still pending in steps 3 and 5.
+3. **Step ownership.** `BatchOp` is converted as soon as the derive option exists, with the
+   blocked-variant list of item 2; step 4 converts no type of another step. `CancelRequestWire`,
+   `CancelTxWire` and `CancelCursorAdminWire` are defined in `batch_op.rs` and used only by the
+   named dispatch of `BatchOp`: they move from `shards/step_5.txt` to `shards/step_4.txt` (the
+   orchestrator edits both shard files when the lines merge). Step 7 is not a dependency.
+4. **TransactionInfo needs no codec code.** The local struct `Fields` has the same nine fields in
+   the same order as the type; the struct name is ignored by the strict decoder and by rmp. The
+   risk is a later reorder of two fields of the same type: the round adds a drift test (every field
+   set to a distinct value, round trip, hand-derived bytes) and takes the conversion proof by the
+   route of item 1, or switches the type to `try_from = "Fields"` so that it is a plain derive.
+5. **TableRef (supersedes item 4 of section 5, an owner decision).** The numeric form is the same
+   as the named form: a bare string for the `main` repository, otherwise a two-element array; no
+   tags (a string and an array are different MessagePack types, so there is no retry by shape, and
+   tags would add bytes to every table reference). The map form `{repo, table}` reads its keys as
+   strings and would slip past the strict identifier decoder: it is rejected in wire mode by a
+   check of `is_wire_mode()` in the map visitor. Surplus array elements are already rejected by
+   rmp; the second half of open question 1 is closed.
+6. **Error typing.** Identifiers are read through `deserialize_identifier` (serde's `u64`
+   visitor accepts non-negative signed integers, which breaks the typed contract), the
+   `EXTERNAL_ENUM_*` message constants are used, a second map entry is probed (rmp reports a length
+   mismatch otherwise), and every converted type is run through the shared
+   `typed_error_contract` table. Hooks that rewrap messages turn typed errors into untyped ones:
+   the oracle goes through `wire_decode`, not through a hooked entry.
+7. **Nested duplicate-alias cap (corrects item 3 of section 5).** The named path counts entries
+   after duplicates collapsed in the intermediate map (`ops/batch/ops/batch_op.rs`, the insert near
+   line 422, then `decode_caps.rs` near line 168); raw counting is the job of the named preflight.
+   The numeric path streams every nested `BatchRequest` through `capped_string_map`, which counts
+   raw entries (`decode_caps.rs:49-56`, `sub_batch_op.rs`, `for_each_op.rs`). The nested oracle
+   stays; the string-keyed preflight cannot read numeric bodies and numeric bodies do not need it
+   (a fact for step 6).
+8. **QueryEntry.** With `flatten` the derive calls `deserialize_map`, not `deserialize_struct`,
+   which skips the strict guard against positional arrays and buffers numeric keys as content.
+   The numeric branch is a separate non-flatten helper with exactly the same `default` and
+   `skip_serializing_if` attributes. Decision: unknown numeric field ids are rejected (the named
+   path rejects stray keys through the selected payload's `deny_unknown_fields`, and no old numeric
+   client exists).
+9. **Layout.** `converted/batch_side/` has 2 entries now and the plan adds five test files: the
+   rounds use subfolders. `wire_dictionary_decode_tests.rs` has 922 lines: new test code goes into a
+   new file, not into it. `ops/batch/ops` and `ops/batch/req` are at 7 entries.
+10. **Decisions recorded.** `InsertedRecord` stays terminal: the protocol-invented `_value` key
+    stays a string on numeric replies. The production client and server call rmp directly
+    (`client/api/request.rs`, `db_handler/handler/core.rs`), so no production path reaches the
+    numeric form in step 4: the step 4 oracles call `wire_encode` and `wire_decode` at the
+    `BatchRequest` root; the production switch belongs to step 6 and to #2029.
