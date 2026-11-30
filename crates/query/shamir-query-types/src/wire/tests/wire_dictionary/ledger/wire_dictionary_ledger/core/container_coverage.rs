@@ -6,12 +6,12 @@ use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::r
 use super::detector::converted_types;
 use super::named_only::{
     validate_named_only_helper_state, validate_named_only_helpers,
-    validate_plain_struct_drift_proofs,
+    validate_plain_struct_drift_proofs, validate_plain_unit_enum_drift_proofs,
 };
 use super::shard_checks::{expected_hooks, statuses, validate_hook_sets, validate_hooks};
 use super::status::{
     pending_counts, validate_named_set, validate_stale_pending, Status, NAMED_ONLY_HELPERS,
-    PLAIN_STRUCT_DRIFT_PROOFS,
+    PLAIN_STRUCT_DRIFT_PROOFS, PLAIN_UNIT_ENUM_DRIFT_PROOFS,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,8 +71,21 @@ pub(in crate::wire::tests::wire_dictionary) fn report(
             return Err(format!("plain-struct drift proof {name} is not classified"));
         }
     }
+    for (name, _) in PLAIN_UNIT_ENUM_DRIFT_PROOFS {
+        if converted.contains(*name) {
+            return Err(format!(
+                "plain-unit-enum drift proof {name} is also detected as converted"
+            ));
+        }
+        if !matches!(states.get(*name), Some(Status::Classified)) {
+            return Err(format!(
+                "plain-unit-enum drift proof {name} is not classified"
+            ));
+        }
+    }
     validate_named_only_helpers(corpus, &states, &converted)?;
     validate_plain_struct_drift_proofs(corpus)?;
+    validate_plain_unit_enum_drift_proofs(corpus)?;
     validate_stale_pending(&states, &converted)?;
     for name in &converted {
         states.insert(name.clone(), Status::Converted);

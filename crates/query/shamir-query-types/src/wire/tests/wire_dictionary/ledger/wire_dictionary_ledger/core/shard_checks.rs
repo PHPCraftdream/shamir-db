@@ -188,6 +188,7 @@ pub(in crate::wire::tests::wire_dictionary) fn statuses() -> Result<BTreeMap<Str
         super::status::TERMINALS,
         super::status::NAMED_ONLY_HELPERS,
         super::status::PLAIN_STRUCT_DRIFT_PROOFS,
+        super::status::PLAIN_UNIT_ENUM_DRIFT_PROOFS,
         &named,
     )
 }
@@ -197,7 +198,7 @@ pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards(
     terminals: &[&str],
     named: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Status>, String> {
-    super::status::statuses_from_shards_classified(shards, terminals, &[], &[], named)
+    super::status::statuses_from_shards_classified(shards, terminals, &[], &[], &[], named)
 }
 
 pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards_classified(
@@ -205,7 +206,15 @@ pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards_classified(
     terminals: &[&str],
     helpers: &[(&str, &str)],
     proofs: &[(&str, &str)],
+    enum_proofs: &[(&str, &str)],
     named: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Status>, String> {
-    super::status::statuses_from_shards_classified(shards, terminals, helpers, proofs, named)
+    super::status::statuses_from_shards_classified(
+        shards,
+        terminals,
+        helpers,
+        proofs,
+        enum_proofs,
+        named,
+    )
 }

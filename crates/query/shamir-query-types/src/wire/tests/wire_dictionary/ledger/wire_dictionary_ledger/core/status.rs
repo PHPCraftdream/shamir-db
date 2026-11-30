@@ -16,6 +16,9 @@ pub(in crate::wire::tests::wire_dictionary) const NAMED_ONLY_HELPERS: &[(&str, &
 
 pub(in crate::wire::tests::wire_dictionary) const PLAIN_STRUCT_DRIFT_PROOFS: &[(&str, &str)] = &[];
 
+pub(in crate::wire::tests::wire_dictionary) const PLAIN_UNIT_ENUM_DRIFT_PROOFS: &[(&str, &str)] =
+    &[];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::wire::tests::wire_dictionary) enum Status {
     Pending { step: u8, shard: String },
@@ -23,11 +26,12 @@ pub(in crate::wire::tests::wire_dictionary) enum Status {
     Classified,
 }
 
-pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards_classified(
+fn statuses_from_shards_classified_inner(
     shards: &[(&str, &[&str])],
     terminals: &[&str],
     named_helpers: &[(&str, &str)],
     drift_proofs: &[(&str, &str)],
+    enum_drift_proofs: &[(&str, &str)],
     named: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Status>, String> {
     let mut states = BTreeMap::new();
@@ -98,6 +102,23 @@ pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards_classified(
             };
         }
     }
+    for (name, _) in enum_drift_proofs {
+        if !named.contains(*name) {
+            return Err(format!(
+                "plain-unit-enum drift proof {name} is not a named snapshot type"
+            ));
+        }
+        if let Some(previous) = states.insert((*name).to_string(), Status::Classified) {
+            return match previous {
+                Status::Pending { shard, .. } => Err(format!(
+                    "plain-unit-enum drift proof {name} is also pending in shard file {shard}"
+                )),
+                _ => Err(format!(
+                    "plain-unit-enum drift proof {name} is also pending"
+                )),
+            };
+        }
+    }
     for name in terminals {
         if !named.contains(*name) {
             return Err(format!(
@@ -124,6 +145,24 @@ pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards_classified(
         }
     }
     Ok(states)
+}
+
+pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards_classified(
+    shards: &[(&str, &[&str])],
+    terminals: &[&str],
+    named_helpers: &[(&str, &str)],
+    drift_proofs: &[(&str, &str)],
+    enum_drift_proofs: &[(&str, &str)],
+    named: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Status>, String> {
+    statuses_from_shards_classified_inner(
+        shards,
+        terminals,
+        named_helpers,
+        drift_proofs,
+        enum_drift_proofs,
+        named,
+    )
 }
 
 pub(in crate::wire::tests::wire_dictionary) fn validate_named_set(

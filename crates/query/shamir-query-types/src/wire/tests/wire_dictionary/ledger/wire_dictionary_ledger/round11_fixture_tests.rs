@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[test]
 fn secret_string_terminal_is_named_and_cannot_remain_pending() {
     let named = BTreeSet::from(["SecretString".to_string()]);
-    let state = statuses_from_shards_classified(&[], &["SecretString"], &[], &[], &named)
+    let state = statuses_from_shards_classified(&[], &["SecretString"], &[], &[], &[], &named)
         .expect("named terminal");
     assert!(state.contains_key("SecretString"));
 
@@ -21,13 +21,14 @@ fn secret_string_terminal_is_named_and_cannot_remain_pending() {
         &["SecretString"],
         &[],
         &[],
+        &[],
         &named,
     )
     .expect_err("terminal cannot also be pending");
     assert!(collision.contains("SecretString") && collision.contains("step_5.txt"));
 
     let unnamed =
-        statuses_from_shards_classified(&[], &["SecretString"], &[], &[], &BTreeSet::new())
+        statuses_from_shards_classified(&[], &["SecretString"], &[], &[], &[], &BTreeSet::new())
             .expect_err("terminal must name a snapshot type");
     assert!(unnamed.contains("SecretString") && unnamed.contains("not a named snapshot type"));
 }
@@ -108,6 +109,7 @@ fn named_only_helper_rejects_serialize_owner_omission_and_ledger_overlap() {
         &[("step_4", &["CancelRequestWire"])],
         &[],
         &[("CancelRequestWire", "BatchOp")],
+        &[],
         &[],
         &BTreeSet::from(["CancelRequestWire".to_string()]),
     )
