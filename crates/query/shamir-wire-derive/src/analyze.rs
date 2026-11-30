@@ -77,9 +77,6 @@ pub fn analyze(input: DeriveInput) -> syn::Result<Model> {
     if !has_tag && named_with.is_none() {
         return Err(reject(&name, "<enum>", "tag"));
     }
-    if has_content && !has_tag && named_with.is_none() {
-        return Err(reject(&name, "<enum>", "content requires tag"));
-    }
     if !has_remote && named_with.is_none() {
         return Err(reject(&name, "<enum>", "remote = \"Self\""));
     }

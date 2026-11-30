@@ -108,7 +108,11 @@ fn rejects_unsupported_container_forms_and_conversions() {
     );
     let error = check(r#"#[serde(remote = "Self", content = "value")] enum ContentOnly { V }"#)
         .unwrap_err();
-    assert_eq!(error.to_string(), "WireCodec rejects enum `ContentOnly`, variant `<enum>`, attribute/shape `content requires tag`");
+    // `content` without `tag` is reported as the missing `tag`.
+    assert_eq!(
+        error.to_string(),
+        "WireCodec rejects enum `ContentOnly`, variant `<enum>`, attribute/shape `tag`"
+    );
 }
 
 #[test]
