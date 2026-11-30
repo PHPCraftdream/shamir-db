@@ -129,11 +129,6 @@ pub(in crate::wire::tests::wire_dictionary) fn report(
     for candidate in indexed {
         let graph = reachable_syn(corpus, &[&candidate])
             .map_err(|error| format!("container {candidate} has unresolved edge: {error}"))?;
-        for edge in &graph {
-            if !corpus.snapshot.types.contains_key(edge) && !corpus.scan.contains_key(edge) {
-                return Err(format!("container {candidate} has unresolved edge {edge}"));
-            }
-        }
         if graph.iter().any(|name| named.contains(name)) {
             containers.push(candidate.clone());
             graphs.insert(candidate, graph);

@@ -142,6 +142,14 @@ impl Parse for ConversionMacroInput {
         let _: syn::Ident = input.parse()?;
         let content;
         syn::braced!(content in input);
+        // The variant list is not inspected; a nested stream must be drained.
+        content.step(|cursor| {
+            let mut rest = *cursor;
+            while let Some((_, next)) = rest.token_tree() {
+                rest = next;
+            }
+            Ok(((), rest))
+        })?;
         Ok(Self { source })
     }
 }
