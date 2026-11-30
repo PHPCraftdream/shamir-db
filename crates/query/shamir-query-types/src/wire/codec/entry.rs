@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::io::Cursor;
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Serialize};
 
 use super::{
     external_enum::{

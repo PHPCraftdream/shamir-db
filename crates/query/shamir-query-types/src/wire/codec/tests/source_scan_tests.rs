@@ -1,10 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
 
-fn codec_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/wire/codec")
-}
-
 fn rust_sources(root: &std::path::Path, out: &mut Vec<PathBuf>) {
     for item in fs::read_dir(root).unwrap() {
         let path = item.unwrap().path();

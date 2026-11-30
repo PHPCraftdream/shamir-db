@@ -376,7 +376,7 @@ struct NestedOptionTwin {
     maybe: Option<u8>,
 }
 
-fn assert_decode_error<T: serde::de::DeserializeOwned>(
+fn assert_decode_error<T: serde::de::DeserializeOwned + fmt::Debug>(
     bytes: &[u8],
     expected: impl FnOnce(&StrictIdsError<rmp_serde::decode::Error>) -> bool,
 ) {
@@ -553,6 +553,7 @@ fn recursive_tagged_enum_matches_named_twin_and_exact_numeric_oracles() {
 #[test]
 fn recursive_enum_rejects_invalid_wire_shapes_and_ids() {
     assert_decode_error::<Recursive>(&[0xc0], invalid_recursive_value);
+    assert_decode_error::<Recursive>(&[0xa1, b'x'], invalid_recursive_string_id);
     assert_decode_error::<Recursive>(&[0x80], |error| exact_error(error, "missing variant id"));
     assert_decode_error::<Recursive>(&[0x82, 0x00, 0xc0, 0x01, 0xc0], multiple_entries);
     assert_decode_error::<Recursive>(&[0x82, 0x00, 0xc0, 0x00, 0xc0], multiple_entries);
@@ -907,9 +908,7 @@ fn nested_variant_capture_restarts_adapter_inside_recursive_wire_call() {
         exact_error(error, "unknown RecursiveCapture variant")
     });
     assert_decode_error::<RecursiveCapture>(&[0x81, 0xa1, b'x', 0xc0], invalid_id);
-    assert_decode_error::<RecursiveCapture>(&[0x81, 0x01, 0x91, 0x00], |error| {
-        exact_error(error, "invalid length 1, expected a tuple of size 2")
-    });
+    assert_decode_error::<RecursiveCapture>(&[0x81, 0x01, 0x91, 0x00], invalid_capture_payload);
     assert!(!is_wire_mode());
 }
 
