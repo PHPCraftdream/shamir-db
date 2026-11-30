@@ -1,0 +1,628 @@
+//! Numeric-alias preflight walker over raw MessagePack request bodies
+//! (brief #217, item 3).
+//!
+//! Given the raw bytes of a *numeric* body (root grammar: a one-entry
+//! external-enum map `{unsigned DbRequest id: payload}` or a bare unsigned
+//! unit id), this module walks the protocol schema-context to every
+//! alias/repo/return-only collection and enforces
+//! `BatchLimits::CEILING.max_queries` occurrences per collection:
+//!
+//! - `BatchRequest` numeric field 7 (`queries`): a map of alias ->
+//!   `QueryEntry`; every raw occurrence counts, duplicates included.
+//! - `BatchRequest` numeric field 11 (`interner_epochs`): a map of repo name
+//!   -> epoch; every occurrence counts.
+//! - `BatchRequest` numeric field 9 (`return_only`): nil/absent or an array
+//!   of alias strings; every element counts.
+//!
+//! The count resets for each collection and for each nested batch: the walk
+//! follows `BatchOp` ids 66 (`Batch` -> `SubBatchOp` field 0) and 67
+//! (`ForEach` -> `ForEachOp` field 2) into nested `BatchRequest`s. `ForEachOp` fields `over` and `bind_row` are skipped and
+//! never descended into; `SubBatchOp.bind`, all other fields and ops, and all
+//! user record-data maps are structurally skipped — their keys are never
+//! interpreted as protocol IDs.
+//!
+//! Ordering guarantee: on a collection map, the alias/repo key is parsed as a
+//! complete MessagePack string, the occurrence counter is incremented, and an
+//! over-cap entry is rejected **before** that entry's value is read. A
+//! truncated duplicate-key flood therefore yields
+//! [`NumericPreflightError::AliasCapExceeded`] rather than
+//! [`NumericPreflightError::Truncated`].
+//!
+//! Protocol maps are parsed only with unsigned id markers
+//! (`read_unsigned_id`); non-unsigned keys are typed
+//! [`NumericPreflightError::Malformed`]. Duplicate known field IDs are
+//! rejected; unknown struct IDs and unknown enum variant payloads are
+//! structurally skipped (the typed strict decoder remains the authority for
+//! type-specific unknown IDs), and a second entry in a root/`BatchOp`
+//! external-enum map is [`NumericPreflightError::Malformed`].
+//!
+//! The alias walk is recursive but every protocol container entry is bounded
+//! by `MAX_RAW_WIRE_DEPTH`; no unbounded attacker-controlled
+//! recursion or allocation exists. Composition: the alias traversal runs
+//! first over the whole body; a found [`NumericPreflightError::AliasCapExceeded`]
+//! is returned immediately without invoking the raw-depth pass. Otherwise
+//! `walk_raw_body` (from the sibling `raw_cursor` module) runs over the whole
+//! body so arbitrary/data subtrees receive the exact physical depth
+//! validation and its verdict overrides any non-cap alias error.
+//!
+//! Depth is a single physical ledger from the body root: every structurally
+//! skipped subtree is skipped via `skip_value_at_depth` with the actual
+//! parent schema container depth (root variant payload base = 1, struct
+//! field skips base = the struct's depth, unknown `BatchOp` payloads base =
+//! the enum-map depth, epoch-map values base = the epoch-map depth), so a
+//! value nested deeper than [`MAX_RAW_WIRE_DEPTH`] from the body root is
+//! rejected even when it sits on an alias-first cap path that never reaches
+//! the whole-body `walk_raw_body` pass.
+
+use crate::batch::batch_limits::BatchLimits;
+
+use super::raw_cursor::{
+    read_frame, read_unsigned_id, skip_value_at_depth, walk_raw_body, Frame, RawCursor,
+    RawCursorError, MAX_RAW_WIRE_DEPTH,
+};
+
+/// Alias-entry ceiling: `BatchLimits::CEILING.max_queries`.
+const MAX_ALIAS_ENTRIES: usize = BatchLimits::CEILING.max_queries;
+
+/// Which capped collection rejected a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AliasCollection {
+    /// `BatchRequest.queries` alias map (field 7).
+    Queries,
+    /// `BatchRequest.interner_epochs` repo-name map (field 11).
+    InternerEpochs,
+    /// `BatchRequest.return_only` alias array (field 9).
+    ReturnOnly,
+}
+
+impl core::fmt::Display for AliasCollection {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let msg = match self {
+            AliasCollection::Queries => "queries",
+            AliasCollection::InternerEpochs => "interner_epochs",
+            AliasCollection::ReturnOnly => "return_only",
+        };
+        f.write_str(msg)
+    }
+}
+
+/// Why a numeric request body was refused by the preflight walkers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumericPreflightError {
+    /// A capped collection declared its 1001st alias/repo/element occurrence.
+    /// Raised before that entry's value is read.
+    AliasCapExceeded(AliasCollection),
+    /// MessagePack container nesting exceeded
+    /// `MAX_RAW_WIRE_DEPTH`.
+    DepthExceeded,
+    /// A marker, header, or declared payload extends past the frame.
+    Truncated,
+    /// A non-unsigned protocol-map key, a duplicate known field id, a second
+    /// external-enum entry, a wrong container shape at a schema position, a
+    /// malformed marker, or trailing bytes.
+    Malformed,
+}
+
+impl From<RawCursorError> for NumericPreflightError {
+    fn from(error: RawCursorError) -> Self {
+        match error {
+            RawCursorError::Truncated => NumericPreflightError::Truncated,
+            RawCursorError::Malformed => NumericPreflightError::Malformed,
+            RawCursorError::DepthExceeded => NumericPreflightError::DepthExceeded,
+        }
+    }
+}
+
+impl core::fmt::Display for NumericPreflightError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            NumericPreflightError::AliasCapExceeded(collection) => write!(
+                f,
+                "{collection} exceeds the {MAX_ALIAS_ENTRIES}-entry alias cap"
+            ),
+            NumericPreflightError::DepthExceeded => {
+                f.write_str("messagepack container nesting exceeds raw wire depth bound")
+            }
+            NumericPreflightError::Truncated => f.write_str("truncated messagepack frame"),
+            NumericPreflightError::Malformed => f.write_str("malformed numeric request shape"),
+        }
+    }
+}
+
+impl std::error::Error for NumericPreflightError {}
+
+/// Declaration-position wire IDs for the numeric request grammar, pinned by
+/// the `id_table_tests` snapshot test against
+/// `docs/guide-docs/client-server-protocol-spec/wire-dictionary.json`.
+#[allow(dead_code)]
+pub(crate) struct IdTable {
+    /// `DbRequest::Ping` external variant declaration index (bare unit id).
+    pub(crate) db_request_ping: u64,
+    /// `DbRequest::Execute` external variant declaration index.
+    pub(crate) db_request_execute: u64,
+    /// `DbRequest::TxExecute` external variant declaration index.
+    pub(crate) db_request_tx_execute: u64,
+    /// `DbRequest::Execute` payload `query_version` field id.
+    pub(crate) execute_query_version_field: u64,
+    /// `DbRequest::Execute` payload `db` field id.
+    pub(crate) execute_db_field: u64,
+    /// `DbRequest::Execute` payload `batch` field id.
+    pub(crate) execute_batch_field: u64,
+    /// `DbRequest::TxExecute` payload `query_version` field id.
+    pub(crate) tx_execute_query_version_field: u64,
+    /// `DbRequest::TxExecute` payload `db` field id.
+    pub(crate) tx_execute_db_field: u64,
+    /// `DbRequest::TxExecute` payload `tx_handle` field id.
+    pub(crate) tx_execute_tx_handle_field: u64,
+    /// `DbRequest::TxExecute` payload `batch` field id.
+    pub(crate) tx_execute_batch_field: u64,
+    /// `BatchRequest.id` field id.
+    pub(crate) batch_request_id: u64,
+    /// `BatchRequest.name` field id.
+    pub(crate) batch_request_name: u64,
+    /// `BatchRequest.transactional` field id.
+    pub(crate) batch_request_transactional: u64,
+    /// `BatchRequest.isolation` field id.
+    pub(crate) batch_request_isolation: u64,
+    /// `BatchRequest.durability` field id.
+    pub(crate) batch_request_durability: u64,
+    /// `BatchRequest.index_visibility` field id.
+    pub(crate) batch_request_index_visibility: u64,
+    /// `BatchRequest.visibility_wait` field id.
+    pub(crate) batch_request_visibility_wait: u64,
+    /// `BatchRequest.queries` field id.
+    pub(crate) batch_request_queries: u64,
+    /// `BatchRequest.return_all` field id.
+    pub(crate) batch_request_return_all: u64,
+    /// `BatchRequest.return_only` field id.
+    pub(crate) batch_request_return_only: u64,
+    /// `BatchRequest.limits` field id.
+    pub(crate) batch_request_limits: u64,
+    /// `BatchRequest.interner_epochs` field id.
+    pub(crate) batch_request_interner_epochs: u64,
+    /// `BatchRequest.result_encoding` field id.
+    pub(crate) batch_request_result_encoding: u64,
+    /// `QueryEntry.op` field id.
+    pub(crate) query_entry_op: u64,
+    /// `QueryEntry.return_result` field id.
+    pub(crate) query_entry_return_result: u64,
+    /// `QueryEntry.after` field id.
+    pub(crate) query_entry_after: u64,
+    /// `QueryEntry.when` field id.
+    pub(crate) query_entry_when: u64,
+    /// `QueryEntry.abort_on_skip` field id.
+    pub(crate) query_entry_abort_on_skip: u64,
+    /// `BatchOp::Insert` external variant declaration index.
+    pub(crate) batch_op_insert: u64,
+    /// `BatchOp::Batch` external variant declaration index.
+    pub(crate) batch_op_batch: u64,
+    /// `BatchOp::ForEach` external variant declaration index.
+    pub(crate) batch_op_for_each: u64,
+    /// `BatchOp::CancelTx` external variant declaration index.
+    pub(crate) batch_op_cancel_tx: u64,
+    /// `InsertOp.insert_into` field id.
+    pub(crate) insert_op_insert_into: u64,
+    /// `InsertOp.values` field id.
+    pub(crate) insert_op_values: u64,
+    /// `FilterValue::Int` external variant declaration index.
+    pub(crate) filter_value_int: u64,
+    /// `SubBatchOp.batch` field id.
+    pub(crate) sub_batch_op_batch: u64,
+    /// `SubBatchOp.bind` field id.
+    pub(crate) sub_batch_op_bind: u64,
+    /// `ForEachOp.over` field id.
+    pub(crate) foreach_over: u64,
+    /// `ForEachOp.bind_row` field id.
+    pub(crate) foreach_bind_row: u64,
+    /// `ForEachOp.batch` field id.
+    pub(crate) foreach_op_batch: u64,
+}
+
+/// The one ID table; every protocol id used by the walker lives here.
+pub(crate) const IDS: IdTable = IdTable {
+    db_request_ping: 0,
+    db_request_execute: 2,
+    db_request_tx_execute: 5,
+    execute_query_version_field: 0,
+    execute_db_field: 1,
+    execute_batch_field: 2,
+    tx_execute_query_version_field: 0,
+    tx_execute_db_field: 1,
+    tx_execute_tx_handle_field: 2,
+    tx_execute_batch_field: 3,
+    batch_request_id: 0,
+    batch_request_name: 1,
+    batch_request_transactional: 2,
+    batch_request_isolation: 3,
+    batch_request_durability: 4,
+    batch_request_index_visibility: 5,
+    batch_request_visibility_wait: 6,
+    batch_request_queries: 7,
+    batch_request_return_all: 8,
+    batch_request_return_only: 9,
+    batch_request_limits: 10,
+    batch_request_interner_epochs: 11,
+    batch_request_result_encoding: 12,
+    query_entry_op: 0,
+    query_entry_return_result: 1,
+    query_entry_after: 2,
+    query_entry_when: 3,
+    query_entry_abort_on_skip: 4,
+    batch_op_insert: 1,
+    batch_op_batch: 66,
+    batch_op_for_each: 67,
+    batch_op_cancel_tx: 89,
+    insert_op_insert_into: 0,
+    insert_op_values: 1,
+    sub_batch_op_batch: 0,
+    sub_batch_op_bind: 1,
+    foreach_over: 0,
+    foreach_bind_row: 1,
+    foreach_op_batch: 2,
+    filter_value_int: 2,
+};
+
+/// What the walker does with a known protocol struct field.
+#[derive(Clone, Copy)]
+enum FieldAction {
+    /// Structurally skip the value (data, never a protocol id source).
+    Skip,
+    /// Descend into a nested `BatchRequest`.
+    Batch,
+    /// Count the alias-keyed queries map and descend each `QueryEntry`.
+    Queries,
+    /// Count the return-only alias array.
+    ReturnOnly,
+    /// Count the repo-name-keyed epoch map.
+    InternerEpochs,
+    /// Descend into the `BatchOp` external-enum map.
+    Op,
+}
+
+/// Full schema field tables for every traversed protocol struct. Every
+/// schema-known id appears exactly once, with [`FieldAction::Skip`] for
+/// untraversed fields, so `walk_struct` rejects duplicate occurrences of all
+/// of them; unknown ids remain structurally skipped (typed strict decode
+/// stays the authority for type-specific unknown ids).
+///
+/// `DbRequest::Execute` payload struct fields.
+const EXECUTE_FIELDS: [(u64, FieldAction); 3] = [
+    (IDS.execute_query_version_field, FieldAction::Skip),
+    (IDS.execute_db_field, FieldAction::Skip),
+    (IDS.execute_batch_field, FieldAction::Batch),
+];
+
+/// `DbRequest::TxExecute` payload struct fields.
+const TX_EXECUTE_FIELDS: [(u64, FieldAction); 4] = [
+    (IDS.tx_execute_query_version_field, FieldAction::Skip),
+    (IDS.tx_execute_db_field, FieldAction::Skip),
+    (IDS.tx_execute_tx_handle_field, FieldAction::Skip),
+    (IDS.tx_execute_batch_field, FieldAction::Batch),
+];
+
+/// `BatchRequest` struct fields.
+const BATCH_REQUEST_FIELDS: [(u64, FieldAction); 13] = [
+    (IDS.batch_request_id, FieldAction::Skip),
+    (IDS.batch_request_name, FieldAction::Skip),
+    (IDS.batch_request_transactional, FieldAction::Skip),
+    (IDS.batch_request_isolation, FieldAction::Skip),
+    (IDS.batch_request_durability, FieldAction::Skip),
+    (IDS.batch_request_index_visibility, FieldAction::Skip),
+    (IDS.batch_request_visibility_wait, FieldAction::Skip),
+    (IDS.batch_request_queries, FieldAction::Queries),
+    (IDS.batch_request_return_all, FieldAction::Skip),
+    (IDS.batch_request_return_only, FieldAction::ReturnOnly),
+    (IDS.batch_request_limits, FieldAction::Skip),
+    (
+        IDS.batch_request_interner_epochs,
+        FieldAction::InternerEpochs,
+    ),
+    (IDS.batch_request_result_encoding, FieldAction::Skip),
+];
+
+/// `QueryEntry` struct fields.
+const QUERY_ENTRY_FIELDS: [(u64, FieldAction); 5] = [
+    (IDS.query_entry_op, FieldAction::Op),
+    (IDS.query_entry_return_result, FieldAction::Skip),
+    (IDS.query_entry_after, FieldAction::Skip),
+    (IDS.query_entry_when, FieldAction::Skip),
+    (IDS.query_entry_abort_on_skip, FieldAction::Skip),
+];
+
+/// `SubBatchOp` struct fields (`bind` is skipped: its string keys are never
+/// protocol ids).
+const SUB_BATCH_OP_FIELDS: [(u64, FieldAction); 2] = [
+    (IDS.sub_batch_op_batch, FieldAction::Batch),
+    (IDS.sub_batch_op_bind, FieldAction::Skip),
+];
+
+/// `ForEachOp` struct fields (`over`/`bind_row` are skipped; never descended
+/// into).
+const FOR_EACH_OP_FIELDS: [(u64, FieldAction); 3] = [
+    (IDS.foreach_over, FieldAction::Skip),
+    (IDS.foreach_bind_row, FieldAction::Skip),
+    (IDS.foreach_op_batch, FieldAction::Batch),
+];
+
+/// Maximum known fields per walked struct; bounds the fixed seen-id buffer.
+const MAX_KNOWN_FIELDS: usize = 13;
+
+/// Compile-time guard that every schema field table fits the seen buffer.
+const _: () = {
+    let tables = [
+        EXECUTE_FIELDS.len(),
+        TX_EXECUTE_FIELDS.len(),
+        BATCH_REQUEST_FIELDS.len(),
+        QUERY_ENTRY_FIELDS.len(),
+        SUB_BATCH_OP_FIELDS.len(),
+        FOR_EACH_OP_FIELDS.len(),
+    ];
+    let mut max_len = 0usize;
+    let mut i = 0usize;
+    while i < tables.len() {
+        if tables[i] > max_len {
+            max_len = tables[i];
+        }
+        i += 1;
+    }
+    assert!(
+        max_len <= MAX_KNOWN_FIELDS,
+        "field table exceeds seen buffer"
+    );
+};
+
+/// Validate the alias-entry caps of a raw numeric request body.
+///
+/// Composition, error precedence and work bounds:
+///
+/// 1. The **alias traversal runs first** over the whole body (`<= B` bytes,
+///    one linear pass). If it reports
+///    [`NumericPreflightError::AliasCapExceeded`], that error is returned
+///    **immediately**: the raw-depth pass never runs, and the 1001st
+///    collection entry's value and everything after it (e.g. a truncated
+///    suffix or a huge trailing payload) are never read. The cap path stops
+///    after at most the body prefix plus the first 1000 query values plus
+///    the 1001st key (or the first 1000 `return_only` strings plus the next
+///    element boundary); it never scans past the cap. Nesting stays bounded
+///    by `MAX_RAW_WIRE_DEPTH` (256) and no collection allocation is
+///    proportional to the body.
+/// 2. For any non-cap alias result (`Ok` or another alias error),
+///    `walk_raw_body` then scans the **entire** body (a second linear pass;
+///    at most `2 * B` bytes total for non-cap bodies). Its
+///    `DepthExceeded`/`Truncated`/`Malformed` verdict overrides any non-cap
+///    alias error.
+/// 3. On a successful raw scan, the alias result is returned.
+pub fn validate_numeric_request_caps(body: &[u8]) -> Result<(), NumericPreflightError> {
+    let alias = walk_aliases(body);
+    if let Err(cap @ NumericPreflightError::AliasCapExceeded(_)) = alias {
+        return Err(cap);
+    }
+    match walk_raw_body(body) {
+        Ok(()) => alias,
+        Err(raw_error) => Err(NumericPreflightError::from(raw_error)),
+    }
+}
+
+/// Test-only window onto the alias cursor: runs exactly the shared cursor
+/// routine used by [`validate_numeric_request_caps`] and additionally
+/// reports the byte position where the alias cursor stopped, so tests can
+/// assert early stop before a rejected entry's value/suffix.
+#[cfg(test)]
+pub(super) fn alias_walk_with_cursor_position(
+    body: &[u8],
+) -> (Result<(), NumericPreflightError>, usize) {
+    let mut cursor = RawCursor::new(body);
+    let result = walk_aliases_cursor(&mut cursor);
+    (result, cursor.position())
+}
+
+/// Walk the numeric request grammar and enforce the per-collection alias caps.
+fn walk_aliases(body: &[u8]) -> Result<(), NumericPreflightError> {
+    let mut cursor = RawCursor::new(body);
+    walk_aliases_cursor(&mut cursor)
+}
+
+/// The shared alias-cursor routine over one body.
+fn walk_aliases_cursor(cursor: &mut RawCursor<'_>) -> Result<(), NumericPreflightError> {
+    // Bare unsigned unit id: no collection exists; nothing to count.
+    if is_unsigned_marker(cursor.peek_marker()?) {
+        return Ok(());
+    }
+    // Root: exactly one entry in the external DbRequest enum map.
+    let root_entries = match read_frame(cursor)? {
+        Frame::Map(entries) => entries,
+        _ => return Err(NumericPreflightError::Malformed),
+    };
+    if root_entries != 1 {
+        // A second external-enum entry is malformed.
+        return Err(NumericPreflightError::Malformed);
+    }
+    let variant = read_unsigned_id(cursor)?;
+    if variant == IDS.db_request_execute {
+        walk_struct(cursor, 1, &EXECUTE_FIELDS)
+    } else if variant == IDS.db_request_tx_execute {
+        walk_struct(cursor, 1, &TX_EXECUTE_FIELDS)
+    } else {
+        // Other DB request variants carry no capped collection. The root
+        // external-enum map is level 1, so the skipped payload starts at
+        // base depth 1 (its own first container becomes level 2).
+        skip_value_at_depth(cursor, 1).map_err(NumericPreflightError::from)
+    }
+}
+
+/// Is this marker an unsigned-integer identifier (fixint or uint8/16/32/64)?
+fn is_unsigned_marker(marker: u8) -> bool {
+    matches!(marker, 0x00..=0x7f | 0xcc..=0xcf)
+}
+
+/// Enter one more protocol container, enforcing [`MAX_RAW_WIRE_DEPTH`].
+fn enter(depth: usize) -> Result<usize, NumericPreflightError> {
+    let next = depth
+        .checked_add(1)
+        .ok_or(NumericPreflightError::DepthExceeded)?;
+    if next > MAX_RAW_WIRE_DEPTH {
+        return Err(NumericPreflightError::DepthExceeded);
+    }
+    Ok(next)
+}
+
+/// Walk one protocol struct map: unsigned id keys, duplicate known ids
+/// rejected, unknown ids structurally skipped.
+fn walk_struct(
+    cursor: &mut RawCursor<'_>,
+    depth: usize,
+    fields: &[(u64, FieldAction)],
+) -> Result<(), NumericPreflightError> {
+    let depth = enter(depth)?;
+    let entries = match read_frame(cursor)? {
+        Frame::Map(entries) => entries,
+        _ => return Err(NumericPreflightError::Malformed),
+    };
+    let mut seen = [0u64; MAX_KNOWN_FIELDS];
+    let mut seen_count = 0usize;
+    for _ in 0..entries {
+        let id = read_unsigned_id(cursor)?;
+        let action = fields.iter().find(|(known, _)| *known == id);
+        if let Some((_, action)) = action {
+            // Duplicate known field ids are malformed.
+            if seen[..seen_count].contains(&id) {
+                return Err(NumericPreflightError::Malformed);
+            }
+            seen[seen_count] = id;
+            seen_count += 1;
+            apply_field(cursor, depth, *action)?;
+        } else {
+            // Unknown struct id: structurally skip at the struct's depth so
+            // the physical depth ledger stays shared with the schema walk;
+            // typed strict decode remains the authority for type-specific
+            // unknown ids.
+            skip_value_at_depth(cursor, depth)?;
+        }
+    }
+    Ok(())
+}
+
+/// Apply one known struct field action to its value at the cursor.
+fn apply_field(
+    cursor: &mut RawCursor<'_>,
+    depth: usize,
+    action: FieldAction,
+) -> Result<(), NumericPreflightError> {
+    match action {
+        FieldAction::Skip => {
+            skip_value_at_depth(cursor, depth).map_err(NumericPreflightError::from)
+        }
+        FieldAction::Batch => walk_struct(cursor, depth, &BATCH_REQUEST_FIELDS),
+        FieldAction::Queries => count_alias_map(cursor, depth, AliasCollection::Queries),
+        FieldAction::ReturnOnly => count_return_only(cursor, depth),
+        FieldAction::InternerEpochs => {
+            count_alias_map(cursor, depth, AliasCollection::InternerEpochs)
+        }
+        FieldAction::Op => walk_batch_op(cursor, depth),
+    }
+}
+
+/// Walk the one-entry `BatchOp` external-enum map at the cursor.
+///
+/// Only `Batch` (-> `SubBatchOp`) and `ForEach`
+/// (-> `ForEachOp`) payloads are followed; unknown variant payloads are
+/// structurally skipped and a second enum entry is malformed.
+fn walk_batch_op(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), NumericPreflightError> {
+    let depth = enter(depth)?;
+    match read_frame(cursor)? {
+        Frame::Map(1) => {}
+        _ => return Err(NumericPreflightError::Malformed),
+    }
+    let variant = read_unsigned_id(cursor)?;
+    if variant == IDS.batch_op_batch {
+        walk_struct(cursor, depth, &SUB_BATCH_OP_FIELDS)
+    } else if variant == IDS.batch_op_for_each {
+        walk_struct(cursor, depth, &FOR_EACH_OP_FIELDS)
+    } else {
+        // Unknown BatchOp variant payload: skipped at the enum-map's depth.
+        skip_value_at_depth(cursor, depth).map_err(NumericPreflightError::from)
+    }
+}
+
+/// Count the entries of an alias/repo-keyed map at the cursor.
+///
+/// Each key must be a complete MessagePack string (alias and repo keys are
+/// data strings, never protocol ids). The occurrence is counted and checked
+/// against [`MAX_ALIAS_ENTRIES`] **before** the entry's value is read, so a
+/// truncated duplicate-key flood reports the cap error, not truncation.
+/// `Queries` values are additionally descended as `QueryEntry` structs so
+/// nested batches are reached; other collection values are structurally
+/// skipped.
+fn count_alias_map(
+    cursor: &mut RawCursor<'_>,
+    depth: usize,
+    collection: AliasCollection,
+) -> Result<(), NumericPreflightError> {
+    let depth = enter(depth)?;
+    let entries = match read_frame(cursor)? {
+        Frame::Map(entries) => entries,
+        _ => return Err(NumericPreflightError::Malformed),
+    };
+    let mut count = 0usize;
+    for _ in 0..entries {
+        read_string(cursor)?;
+        count += 1;
+        if count > MAX_ALIAS_ENTRIES {
+            // Rejected before reading this entry's value.
+            return Err(NumericPreflightError::AliasCapExceeded(collection));
+        }
+        match collection {
+            AliasCollection::Queries => walk_struct(cursor, depth, &QUERY_ENTRY_FIELDS)?,
+            // Epoch values are skipped at the epoch map's own depth.
+            _ => skip_value_at_depth(cursor, depth)?,
+        }
+    }
+    Ok(())
+}
+
+/// Count a `return_only` value at the cursor: nil/absent (already handled by
+/// struct iteration) or an array of alias strings.
+///
+/// Element 1001 is rejected before its bytes are consumed.
+fn count_return_only(
+    cursor: &mut RawCursor<'_>,
+    depth: usize,
+) -> Result<(), NumericPreflightError> {
+    let _depth = enter(depth)?;
+    match cursor.peek_marker()? {
+        0xc0 => {
+            read_frame(cursor)?;
+            Ok(())
+        }
+        0x90..=0x9f | 0xdc | 0xdd => {
+            let elements = match read_frame(cursor)? {
+                Frame::Array(elements) => elements,
+                _ => return Err(NumericPreflightError::Malformed),
+            };
+            let mut count = 0usize;
+            for _ in 0..elements {
+                count += 1;
+                if count > MAX_ALIAS_ENTRIES {
+                    // Rejected before consuming this element.
+                    return Err(NumericPreflightError::AliasCapExceeded(
+                        AliasCollection::ReturnOnly,
+                    ));
+                }
+                read_string(cursor)?;
+            }
+            Ok(())
+        }
+        _ => Err(NumericPreflightError::Malformed),
+    }
+}
+
+/// Consume one complete MessagePack string (any str width) at the cursor.
+fn read_string(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
+    match cursor.peek_marker()? {
+        0xa0..=0xbf | 0xd9..=0xdb => {
+            read_frame(cursor)?;
+            Ok(())
+        }
+        _ => Err(RawCursorError::Malformed),
+    }
+}
