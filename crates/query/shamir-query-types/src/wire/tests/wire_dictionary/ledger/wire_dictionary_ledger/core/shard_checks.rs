@@ -183,7 +183,13 @@ pub(in crate::wire::tests::wire_dictionary) fn statuses() -> Result<BTreeMap<Str
         .zip(values.iter())
         .map(|((name, _), names)| (name.as_str(), names.as_slice()))
         .collect::<Vec<_>>();
-    super::status::statuses_from_shards(&references, super::status::TERMINALS, &named)
+    super::status::statuses_from_shards_classified(
+        &references,
+        super::status::TERMINALS,
+        super::status::NAMED_ONLY_HELPERS,
+        super::status::PLAIN_STRUCT_DRIFT_PROOFS,
+        &named,
+    )
 }
 
 pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards(
@@ -191,5 +197,15 @@ pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards(
     terminals: &[&str],
     named: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Status>, String> {
-    super::status::statuses_from_shards(shards, terminals, named)
+    super::status::statuses_from_shards_classified(shards, terminals, &[], &[], named)
+}
+
+pub(in crate::wire::tests::wire_dictionary) fn statuses_from_shards_classified(
+    shards: &[(&str, &[&str])],
+    terminals: &[&str],
+    helpers: &[(&str, &str)],
+    proofs: &[(&str, &str)],
+    named: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Status>, String> {
+    super::status::statuses_from_shards_classified(shards, terminals, helpers, proofs, named)
 }
