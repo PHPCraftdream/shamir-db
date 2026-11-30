@@ -11,7 +11,7 @@ pub enum StrictIdsError<E> {
     /// MessagePack decoding failed for a reason unrelated to strict identifiers.
     #[error("MessagePack decoding failed: {0}")]
     Decode(E),
-    /// An identifier used a non-unsigned marker.
+    /// An identifier used a signed, string, byte-string, or unknown unsigned marker/value.
     #[error("wire identifier must use an unsigned MessagePack integer")]
     InvalidIdentifier,
     /// An external enum map did not contain exactly one entry.
@@ -25,42 +25,12 @@ pub enum StrictIdsError<E> {
     PositionalStruct,
 }
 
-/// Decode a MessagePack value with strict indexed identifiers.
-pub fn decode<T: serde::de::DeserializeOwned>(
-    bytes: &[u8],
-) -> Result<T, StrictIdsError<rmp_serde::decode::Error>> {
-    let mut deserializer = rmp_serde::Deserializer::new(std::io::Cursor::new(bytes));
-    T::deserialize(StrictIds(&mut deserializer)).map_err(|error| match &error {
-        rmp_serde::decode::Error::Syntax(message)
-            if matches!(
-                message.as_str(),
-                "StrictIds: identifier rejected: signed marker"
-                    | "StrictIds: identifier rejected: string"
-                    | "StrictIds: identifier rejected: bytes"
-                    | "StrictIds: identifier rejected: string enum tag"
-            ) =>
-        {
-            StrictIdsError::InvalidIdentifier
-        }
-        rmp_serde::decode::Error::Syntax(message)
-            if matches!(
-                message.as_str(),
-                "StrictIds: positional struct rejected"
-                    | "StrictIds: positional struct variant rejected"
-            ) =>
-        {
-            StrictIdsError::PositionalStruct
-        }
-        _ => StrictIdsError::Decode(error),
-    })
-}
-
 /// Strict streaming wrapper that rejects non-unsigned identifiers and positional structs.
-pub struct StrictIds<D>(D);
+pub(crate) struct StrictIds<D>(D);
 
 impl<D> StrictIds<D> {
     /// Wraps a deserializer with strict identifier and struct-shape checks.
-    pub fn new(deserializer: D) -> Self {
+    pub(crate) fn new(deserializer: D) -> Self {
         Self(deserializer)
     }
 }

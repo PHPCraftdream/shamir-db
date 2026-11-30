@@ -392,9 +392,6 @@ fn invalid_id(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
 fn invalid_shape(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
     matches!(error, StrictIdsError::InvalidShape)
 }
-fn multiple_entries(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
-    exact_error(error, "more than one enum entry")
-}
 fn typed_multiple_entries(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
     matches!(error, StrictIdsError::MultipleEntries)
 }
@@ -552,8 +549,8 @@ fn recursive_enum_rejects_invalid_wire_shapes_and_ids() {
     assert_decode_error::<Recursive>(&[0xc0], invalid_recursive_value);
     assert_decode_error::<Recursive>(&[0xa1, b'x'], invalid_recursive_string_id);
     assert_decode_error::<Recursive>(&[0x80], |error| exact_error(error, "missing variant id"));
-    assert_decode_error::<Recursive>(&[0x82, 0x00, 0xc0, 0x01, 0xc0], multiple_entries);
-    assert_decode_error::<Recursive>(&[0x82, 0x00, 0xc0, 0x00, 0xc0], multiple_entries);
+    assert_decode_error::<Recursive>(&[0x82, 0x00, 0xc0, 0x01, 0xc0], typed_multiple_entries);
+    assert_decode_error::<Recursive>(&[0x82, 0x00, 0xc0, 0x00, 0xc0], typed_multiple_entries);
     assert_decode_error::<Recursive>(&[0x81, 0x63, 0xc0], unknown_recursive);
     assert_decode_error::<Recursive>(&[0x81, 0x01, 0xa1, b'x'], invalid_wrap);
     assert_decode_error::<Recursive>(&[0x81, 0x02, 0x81, 0xa1, b'x', 0xc0], invalid_id);
@@ -658,7 +655,7 @@ fn adjacent_enum_matches_named_twin_and_exact_numeric_oracles() {
 #[test]
 fn adjacent_enum_rejects_invalid_wire_shapes_and_ids() {
     assert_decode_error::<Adjacent>(&[0x80], |error| exact_error(error, "missing variant id"));
-    assert_decode_error::<Adjacent>(&[0x82, 0x00, 0xc0, 0x01, 0x07], multiple_entries);
+    assert_decode_error::<Adjacent>(&[0x82, 0x00, 0xc0, 0x01, 0x07], typed_multiple_entries);
     assert_decode_error::<Adjacent>(&[0x81, 0x63, 0xc0], unknown_adjacent);
     assert_decode_error::<Adjacent>(&[0x05], unknown_adjacent);
     assert_decode_error::<Adjacent>(&[0x81, 0x01, 0xa1, b'x'], |error| {
@@ -722,7 +719,10 @@ fn untagged_leaf_has_explicit_ids_instead_of_shape_retry() {
         )
     });
     assert_decode_error::<Leaf>(&[0x81, 0x63, 0xc0], unknown_leaf);
-    assert_decode_error::<Leaf>(&[0x82, 0x00, 0x07, 0x01, 0xa1, b'x'], multiple_entries);
+    assert_decode_error::<Leaf>(
+        &[0x82, 0x00, 0x07, 0x01, 0xa1, b'x'],
+        typed_multiple_entries,
+    );
     assert_decode_error::<Leaf>(&[0x81, 0x00, 0xa1, b'x'], |error| {
         type_mismatch(error, rmp::Marker::FixStr(1))
     });
@@ -892,7 +892,7 @@ fn nested_variant_capture_restarts_adapter_inside_recursive_wire_call() {
     assert_eq!(wire_decode::<RecursiveCapture>(&bytes).unwrap(), deep);
     assert_decode_error::<RecursiveCapture>(
         &[0x82, 0x01, 0x92, 0x00, 0x07, 0x01, 0x92, 0x00, 0x07],
-        multiple_entries,
+        typed_multiple_entries,
     );
     assert_decode_error::<RecursiveCapture>(&[0xc0], invalid_capture_value);
     // An unknown first id is rejected before the entry count is checked.

@@ -106,15 +106,21 @@ fn distinct_source_shape_round_trips_through_wire() {
 
 #[test]
 fn strict_decoder_rejects_invalid_shapes_and_tags() {
-    use crate::wire::codec::strict_ids::StrictIdsError;
+    use crate::wire::codec::StrictIdsError;
     let named_nested_field = [0x81, 0x46, 0x81, 0xa4, b't', b'e', b'x', b't', 0xa1, b'x'];
-    assert!(crate::wire::codec::wire_decode::<Wire>(&named_nested_field).is_err());
+    assert!(matches!(
+        crate::wire::codec::wire_decode::<Wire>(&named_nested_field),
+        Err(StrictIdsError::InvalidIdentifier)
+    ));
     let indexed_nested_field = [0x81, 0x46, 0x81, 0x00, 0xa1, b'x'];
     assert!(matches!(
         crate::wire::codec::wire_decode::<Wire>(&indexed_nested_field),
         Ok(Wire::Text(Payload { text })) if text == "x"
     ));
-    assert!(crate::wire::codec::wire_decode::<Wire>(&[0x81, 0x46, 0xc0]).is_err());
+    assert!(matches!(
+        crate::wire::codec::wire_decode::<Wire>(&[0x81, 0x46, 0xc0]),
+        Err(StrictIdsError::Decode(_))
+    ));
     assert!(matches!(
         crate::wire::codec::wire_decode::<Wire>(&[0xd0, 0x0a]),
         Err(StrictIdsError::InvalidIdentifier)

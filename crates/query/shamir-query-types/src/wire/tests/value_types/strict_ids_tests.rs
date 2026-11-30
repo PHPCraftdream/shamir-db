@@ -1,7 +1,6 @@
 //! Focused regression tests for StrictIds streaming policy.
 
-use crate::wire::codec::indexed_keys::IndexedKeys;
-use crate::wire::codec::strict_ids::{decode as decode_strict, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -49,11 +48,7 @@ struct FullValues {
 }
 
 fn encode_indexed<T: Serialize>(value: &T) -> Vec<u8> {
-    let mut serializer = rmp_serde::Serializer::new(Vec::new());
-    value
-        .serialize(IndexedKeys(&mut serializer))
-        .expect("indexed serialization succeeds");
-    serializer.into_inner()
+    wire_encode(value).expect("wire entry point encoding succeeds")
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -66,7 +61,7 @@ enum Choice {
 fn decode<T: for<'de> Deserialize<'de>>(
     bytes: &[u8],
 ) -> Result<T, StrictIdsError<rmp_serde::decode::Error>> {
-    decode_strict(bytes)
+    wire_decode(bytes)
 }
 
 #[test]

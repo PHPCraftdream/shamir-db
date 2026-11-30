@@ -1,24 +1,20 @@
 //! Exact MessagePack oracles for the IndexedKeys serializer adapter.
 
-use crate::wire::codec::indexed_keys::IndexedKeys;
+use crate::wire::codec::wire_encode;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use shamir_collections::{TFxMap, TMap};
 
 fn encode_raw<T: Serialize>(value: &T) -> Vec<u8> {
-    let mut serializer = rmp_serde::Serializer::new(Vec::new());
-    value
-        .serialize(IndexedKeys(&mut serializer))
-        .expect("adapter serialization succeeds");
-    serializer.into_inner()
+    wire_encode(value).expect("wire entry point encoding succeeds")
 }
 
 fn encode<T: Serialize + DeserializeOwned + PartialEq>(value: &T) -> Vec<u8> {
     let bytes = encode_raw(value);
     let plain: T = rmp_serde::from_slice(&bytes).expect("plain fixture decode succeeds");
     let strict: T =
-        crate::wire::codec::strict_ids::decode(&bytes).expect("StrictIds fixture decode succeeds");
+        crate::wire::codec::wire_decode(&bytes).expect("wire entry point decode succeeds");
     assert!(plain == *value, "plain fixture round trip differs");
-    assert!(strict == *value, "StrictIds fixture round trip differs");
+    assert!(strict == *value, "wire entry point round trip differs");
     bytes
 }
 
@@ -171,5 +167,8 @@ fn flatten_is_not_indexed_and_remains_an_explicitly_unsupported_wire_shape() {
     let plain: FlattenOuter =
         rmp_serde::from_slice(&encoded).expect("plain flatten decode succeeds");
     assert_eq!(plain.child.text, "f");
-    assert!(crate::wire::codec::strict_ids::decode::<FlattenOuter>(&encoded).is_err());
+    assert!(matches!(
+        crate::wire::codec::wire_decode::<FlattenOuter>(&encoded),
+        Err(crate::wire::codec::StrictIdsError::Decode(_))
+    ));
 }

@@ -97,8 +97,7 @@ macro_rules! external_enum {
                     fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER)) }
                     fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER)) }
                     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<$wire, A::Error> {
-                        let id = map.next_key_seed(IdSeed)
-                            .map_err(|_| <A::Error as serde::de::Error>::custom($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER))?
+                        let id = map.next_key_seed(IdSeed)?
                             .ok_or_else(|| <A::Error as serde::de::Error>::custom($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE))?;
                         let value = match id {
                             $( $id => $crate::external_enum!(@read map, $wire, $variant $(, $payload)?), )+

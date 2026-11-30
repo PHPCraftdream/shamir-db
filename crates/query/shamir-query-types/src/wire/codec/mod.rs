@@ -7,6 +7,7 @@ pub use entry::{is_wire_mode, wire_decode, wire_encode};
 pub use external_enum::external_enum;
 pub use field_count::{indexed_struct_field_count, serialize_indexed_struct};
 pub use indexed_keys::IndexedKeys;
-pub use strict_ids::{StrictIds, StrictIdsError};
+pub use shamir_wire_derive::WireCodec;
+pub use strict_ids::StrictIdsError;
 #[cfg(test)]
 mod tests;
