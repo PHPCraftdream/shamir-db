@@ -26,38 +26,6 @@ use super::super::wire_dictionary_scan_tests::{
 };
 use super::super::wire_dictionary_scan_typegraph::{snapshot_pinned_path, syn_type_edges};
 
-// These source-only declarations are intentionally cfg-disabled: the scanner
-// fixture parses this file, while its synthetic snapshots are assembled below.
-#[cfg(any())]
-mod implementation_classification_sources {
-    #[derive(serde::Serialize, serde::Deserialize)]
-    pub enum FixtureUnreachableDerived {
-        First,
-        Second,
-    }
-
-    #[derive(serde::Serialize, serde::Deserialize)]
-    enum FixturePlainDerived {
-        First,
-        Second,
-    }
-
-    #[derive(serde::Serialize, serde::Deserialize, WireCodec)]
-    #[serde(remote = "Self")]
-    enum FixtureWireCodecDerived {
-        First,
-        Second,
-    }
-
-    enum FixtureHandWritten {
-        First,
-        Second,
-    }
-
-    impl serde::Serialize for FixtureHandWritten {}
-    impl<'de> serde::Deserialize<'de> for FixtureHandWritten {}
-}
-
 #[test]
 fn fixture_missing_decode_helper_name_fails_real_verifier() {
     let mut owner = fixture_snap_type("struct", vec![]);
@@ -476,13 +444,14 @@ fn check_fixture_enum_impl_kind(
     snapshot_serde: Vec<SnapAttr>,
     snapshot_variants: Vec<SnapVariant>,
 ) -> Vec<String> {
-    let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/wire/tests/wire_dictionary/scan/fixtures/wire_dictionary_scan_fixture_tests.rs");
+    let source_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "src/wire/tests/wire_dictionary/scan/fixtures/implementation_classification_sources.txt",
+    );
     let ((scan, aliases, defining), errs) = scan_sources_with_errors(&[(source_path, source)]);
     assert!(errs.is_empty(), "fixture scan errors: {errs:?}");
     let mut snap = fixture_snap_type("enum", vec![]);
     snap.path = Some(
-        "src/wire/tests/wire_dictionary/scan/fixtures/wire_dictionary_scan_fixture_tests.rs"
+        "src/wire/tests/wire_dictionary/scan/fixtures/implementation_classification_sources.txt"
             .to_string(),
     );
     snap.impl_kind = snapshot_impl.to_string();
@@ -512,15 +481,16 @@ fn swapped_fixture_enum_variants() -> Vec<SnapVariant> {
 fn fixture_unreachable_source_enum_order_mismatch_is_reported_by_aggregate_check() {
     // Before CHECK 2 was extended, check_all_types unconditionally skipped
     // every entry carrying unreachable_reason, so this swapped order passed.
-    let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/wire/tests/wire_dictionary/scan/fixtures/wire_dictionary_scan_fixture_tests.rs");
+    let source_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "src/wire/tests/wire_dictionary/scan/fixtures/implementation_classification_sources.txt",
+    );
     let source = "#[derive(serde::Serialize, serde::Deserialize)] \
         pub enum FixtureUnreachableDerived { First, Second }";
     let ((scan, aliases, defining), errs) = scan_sources_with_errors(&[(source_path, source)]);
     assert!(errs.is_empty(), "fixture scan errors: {errs:?}");
     let mut snap = fixture_snap_type("enum", vec![]);
     snap.path = Some(
-        "src/wire/tests/wire_dictionary/scan/fixtures/wire_dictionary_scan_fixture_tests.rs"
+        "src/wire/tests/wire_dictionary/scan/fixtures/implementation_classification_sources.txt"
             .to_string(),
     );
     snap.unreachable_reason = "not reachable from the wire roots (fixture)".to_string();
