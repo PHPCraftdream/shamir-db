@@ -249,7 +249,9 @@ pub(in super::super) fn validate_snapshot_path_pin(
     definitions: Option<&[PathBuf]>,
 ) -> Result<(), String> {
     let Some(pinned) = snapshot_path else {
-        return Ok(());
+        return Err(format!(
+            "wire type {name} has no snapshot path pin; update the snapshot path pin for {name}"
+        ));
     };
     let Some(paths) = definitions else {
         return Err(format!("wire type {name} exact path pin `{pinned}` has no definition; update the snapshot path pin for {name}"));
@@ -283,31 +285,57 @@ fn snapshot_pinned_path_from_value(snapshot_path: &str, paths: &[PathBuf]) -> bo
     matches == 1
 }
 
-/// disambiguation: the snapshot `path` is repo-relative, e.g.
-/// `src/ops/...`, the scanner's defining paths are absolute.)
 pub(in super::super) fn snapshot_pinned_path<'a>(
     t: &SnapshotType,
     paths: &'a [PathBuf],
 ) -> Option<&'a PathBuf> {
     let snapshot_path = t.path.as_deref()?.replace('\\', "/");
     let crate_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut matching = paths.iter().filter(|def| {
-        let relative = if def.is_absolute() {
-            let Ok(relative) = def.strip_prefix(&crate_src) else {
+    let mut matching = paths.iter().filter(|definition| {
+        let relative = if definition.is_absolute() {
+            let Ok(relative) = definition.strip_prefix(&crate_src) else {
                 return false;
             };
             relative
         } else {
-            def.strip_prefix("src").unwrap_or(def.as_path())
+            definition
+                .strip_prefix("src")
+                .unwrap_or(definition.as_path())
         };
-        let comparable = Path::new("src").join(relative);
-        comparable.to_string_lossy().replace('\\', "/") == snapshot_path
+        Path::new("src")
+            .join(relative)
+            .to_string_lossy()
+            .replace('\\', "/")
+            == snapshot_path
     });
     let selected = matching.next()?;
     matching.next().is_none().then_some(selected)
 }
 
-/// Rescan just the file selected by an exact snapshot path pin. The main
+pub(in crate::wire::tests::wire_dictionary) fn snapshot_pinned_path_result<'a>(
+    name: &str,
+    t: &SnapshotType,
+    paths: &'a [PathBuf],
+) -> Result<&'a PathBuf, String> {
+    let pin = t.path.as_deref().ok_or_else(|| {
+        format!("wire type {name} has no snapshot path pin; update the snapshot path pin")
+    })?;
+    validate_snapshot_path_pin(name, Some(pin), Some(paths))?;
+    snapshot_pinned_path(t, paths).ok_or_else(|| {
+        format!(
+            "wire type {name} pin `{pin}` does not select one source definition; update the snapshot path pin"
+        )
+    })
+}
+
+pub(in crate::wire::tests::wire_dictionary) fn snapshot_path_for(
+    name: &str,
+    snapshot: &SnapshotType,
+    paths: &[PathBuf],
+) -> Result<PathBuf, String> {
+    Ok(snapshot_pinned_path_result(name, snapshot, paths)?.to_path_buf())
+}
+
 /// corpus is intentionally keyed by name and retains only the first entry;
 /// parsing this file locally selects the pinned definition instead.
 pub(in super::super) fn scan_definition_at(
@@ -363,17 +391,20 @@ pub(in super::super) fn reachable_syn(
         .map(|(k, _)| k.clone())
         .collect();
     let definitions: std::collections::BTreeMap<String, Vec<PathBuf>> = c.defining.clone();
-    let pinned_paths: std::collections::BTreeMap<String, PathBuf> = c
-        .defining
-        .iter()
-        .filter_map(|(name, paths)| {
-            c.snapshot
-                .types
-                .get(name)
-                .and_then(|t| snapshot_pinned_path(t, paths))
-                .map(|path| (name.clone(), path.clone()))
-        })
-        .collect();
+    let mut out = BTreeSet::new();
+    for (name, snapshot) in &c.snapshot.types {
+        if snapshot.crate_name != "shamir-query-types" {
+            continue;
+        }
+        let Some(paths) = c.defining.get(name) else {
+            continue;
+        };
+        let selected = snapshot_pinned_path_result(name, snapshot, paths)?;
+        out.insert((name.clone(), selected.clone()));
+    }
+    let pinned_paths = out
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut worklist: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
     while let Some(name) = worklist.pop() {
@@ -405,13 +436,16 @@ pub(in super::super) fn reachable_syn(
                     .snapshot
                     .types
                     .get(&name)
-                    .and_then(|t| snapshot_pinned_path(t, paths));
+                    .map(|snapshot| snapshot_pinned_path_result(&name, snapshot, paths))
+                    .transpose()?
+                    .map(|path| path.as_path());
                 let Some(pinned_path) = pinned_path else {
-                    let listed: Vec<String> =
-                        paths.iter().map(|p| p.display().to_string()).collect();
+                    let listed: Vec<String> = paths
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect();
                     return Err(format!(
-                        "ambiguous type name `{name}` is defined by {} definitions \
-                         {listed:?} — the snapshot entry must pin the qualifying `path`",
+                        "ambiguous type name `{name}` is defined by {} definitions {listed:?} — the snapshot entry must pin the qualifying `path`",
                         paths.len()
                     ));
                 };

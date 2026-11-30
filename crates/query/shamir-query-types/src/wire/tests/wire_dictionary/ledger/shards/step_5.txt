@@ -1,5 +1,6 @@
 ReplRequest
 ReplResponse
+SecretString
 ActivityRow
 ListActivityReq
 ListShapeStatsReq
