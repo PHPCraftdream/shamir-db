@@ -27,7 +27,19 @@ fn expand(model: analyze::Model) -> proc_macro2::TokenStream {
     let remote = format_ident!("__WireCodecRemote{}", name);
     let remote_name = syn::LitStr::new(&name.to_string(), name.span());
     let remote_attrs = &model.remote_attrs;
-    let variants = &model.variants;
+    // The hidden remote enum keeps only serde and doc attributes of a variant: another attribute,
+    // such as the `#[default]` of a `derive(Default)`, is valid on the original item only.
+    let variants: Vec<syn::Variant> = model
+        .variants
+        .iter()
+        .cloned()
+        .map(|mut variant| {
+            variant
+                .attrs
+                .retain(|attr| attr.path().is_ident("serde") || attr.path().is_ident("doc"));
+            variant
+        })
+        .collect();
     let payloads = model.variants.iter().filter_map(|variant| {
         let variant_name = &variant.ident;
         let Fields::Named(fields) = &variant.fields else {
