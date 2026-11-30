@@ -43,6 +43,16 @@ crate::external_enum!(OtherSource => OtherWire {
 
 #[test]
 fn source_named_values_round_trip_through_wire() {
+    let marker_payload = Source::Text(Payload {
+        text: "EXTERNAL_ENUM_INVALID_IDENTIFIER".to_owned(),
+    });
+    let marker_bytes = crate::wire::codec::wire_encode(&Wire::from(marker_payload.clone()))
+        .expect("marker payload encoding");
+    assert_eq!(
+        crate::wire::codec::wire_decode::<Wire>(&marker_bytes).expect("marker payload decode"),
+        Wire::from(marker_payload)
+    );
+
     let examples = [
         Source::Idle,
         Source::Ready,

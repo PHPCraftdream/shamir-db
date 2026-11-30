@@ -3,6 +3,7 @@ use serde::ser::{SerializeMap, SerializeTupleVariant};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+use crate::wire::codec::strict_ids::StrictIdsError;
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 
 struct Index(u64);
@@ -69,6 +70,7 @@ enum Recursive {
         #[serde(deserialize_with = "deserialize_number")]
         amount: u8,
     },
+    Node(NodePayload),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,6 +90,7 @@ enum RecursiveTwin {
         #[serde(deserialize_with = "deserialize_number")]
         amount: u8,
     },
+    Node(NodePayloadTwin),
 }
 
 fn recursive_twin(value: &Recursive) -> RecursiveTwin {
@@ -109,6 +112,9 @@ fn recursive_twin(value: &Recursive) -> RecursiveTwin {
             note: note.clone(),
             amount: *amount,
         },
+        Recursive::Node(payload) => RecursiveTwin::Node(NodePayloadTwin {
+            inner: Box::new(recursive_twin(&payload.inner)),
+        }),
     }
 }
 
@@ -125,13 +131,21 @@ struct PairPayload {
     amount: u8,
 }
 
-// A newtype variant holding `Box<Self>` inside an internally tagged enum makes serde wrap the
-// serializer once per level (`TaggedSerializer<TaggedSerializer<..>>`), which never terminates at
-// compile time (E0275). The self-recursive member is therefore a struct variant.
+// Struct hops keep recursive internals outside serde's non-terminating tagged serializer nesting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WrapPayload {
     inner: Box<Recursive>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodePayload {
+    inner: Box<Recursive>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodePayloadTwin {
+    inner: Box<RecursiveTwin>,
 }
 
 impl Serialize for Recursive {
@@ -165,6 +179,7 @@ impl Serialize for Recursive {
                     amount: *amount,
                 },
             ),
+            Self::Node(payload) => serialize_payload(serializer, 3, payload),
         }
     }
 }
@@ -194,6 +209,7 @@ impl<'de> Deserialize<'de> for Recursive {
                         note: p.note,
                         amount: p.amount,
                     }),
+                    3 => map.next_value::<NodePayload>().map(Recursive::Node),
                     _ => Err(serde::de::Error::custom("unknown Recursive variant")),
                 }
             }
@@ -231,7 +247,6 @@ enum Adjacent {
     Value(u8),
     Named { text: String },
 }
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", deny_unknown_fields)]
 enum AdjacentTwin {
@@ -239,7 +254,6 @@ enum AdjacentTwin {
     Value(u8),
     Named { text: String },
 }
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AdjacentNamedPayload {
@@ -260,7 +274,6 @@ impl Serialize for Adjacent {
         }
     }
 }
-
 impl<'de> Deserialize<'de> for Adjacent {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if !is_wire_mode() {
@@ -306,14 +319,12 @@ enum Leaf {
     Number(u8),
     Text(String),
 }
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum LeafTwin {
     Number(u8),
     Text(String),
 }
-
 impl Serialize for Leaf {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if !is_wire_mode() {
@@ -325,7 +336,6 @@ impl Serialize for Leaf {
         }
     }
 }
-
 impl<'de> Deserialize<'de> for Leaf {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if !is_wire_mode() {
@@ -360,12 +370,88 @@ struct NestedOption {
     values: Option<Vec<Option<u8>>>,
     maybe: Option<u8>,
 }
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct NestedOptionTwin {
     values: Option<Vec<Option<u8>>>,
     maybe: Option<u8>,
 }
+
+fn assert_decode_error<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    expected: impl FnOnce(&StrictIdsError<rmp_serde::decode::Error>) -> bool,
+) {
+    let error = wire_decode::<T>(bytes).expect_err("invalid control unexpectedly decoded");
+    assert!(expected(&error), "unexpected decode error: {error:?}");
+}
+fn exact_error(error: &StrictIdsError<rmp_serde::decode::Error>, text: &str) -> bool {
+    matches!(error, StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(actual)) if actual == text)
+}
+fn invalid_id(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    matches!(error, StrictIdsError::InvalidIdentifier)
+}
+fn invalid_shape(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    matches!(error, StrictIdsError::InvalidShape)
+}
+fn multiple_entries(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(error, "more than one enum entry")
+}
+fn positional_struct(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    matches!(error, StrictIdsError::PositionalStruct)
+}
+fn type_mismatch(error: &StrictIdsError<rmp_serde::decode::Error>, marker: rmp::Marker) -> bool {
+    matches!(error, StrictIdsError::Decode(rmp_serde::decode::Error::TypeMismatch(actual)) if *actual == marker)
+}
+fn unknown_recursive(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(error, "unknown Recursive variant")
+}
+fn invalid_wrap(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(
+        error,
+        "invalid type: string \"x\", expected struct WrapPayload",
+    )
+}
+fn unknown_adjacent(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(error, "unknown Adjacent variant")
+}
+fn unknown_leaf(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(error, "unknown Leaf variant")
+}
+fn invalid_recursive_string_id(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(
+        error,
+        "invalid type: string \"x\", expected an indexed Recursive enum",
+    )
+}
+fn invalid_recursive_value(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(
+        error,
+        "invalid type: unit value, expected an indexed Recursive enum",
+    )
+}
+fn invalid_adjacent_shape(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(
+        error,
+        "invalid type: map, expected an indexed Adjacent enum",
+    )
+}
+fn invalid_leaf_text(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(error, "invalid type: integer `7`, expected a string")
+}
+fn invalid_capture_value(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(
+        error,
+        "invalid type: unit value, expected an indexed RecursiveCapture enum",
+    )
+}
+fn invalid_capture_payload(error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
+    exact_error(error, "invalid length 1, expected a tuple of size 2")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum ShapeSource {
+    Unit,
+}
+crate::external_enum!(ShapeSource => ShapeWire { Unit = 0 });
 
 fn round_trip<T>(value: T) -> T
 where
@@ -381,6 +467,12 @@ where
 fn recursive_tagged_enum_matches_named_twin_and_exact_numeric_oracles() {
     let examples = [
         (Recursive::Stop, vec![0x00]),
+        (
+            Recursive::Node(NodePayload {
+                inner: Box::new(Recursive::Stop),
+            }),
+            vec![0x81, 0x03, 0x81, 0x00, 0x00],
+        ),
         (
             Recursive::Wrap {
                 inner: Box::new(Recursive::Stop),
@@ -422,61 +514,125 @@ fn recursive_tagged_enum_matches_named_twin_and_exact_numeric_oracles() {
         let twin = recursive_twin(&value);
         let named = rmp_serde::to_vec_named(&value).unwrap();
         assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        let decoded: Recursive = rmp_serde::from_slice(&named).unwrap();
-        assert_eq!(decoded, value);
+        assert_eq!(rmp_serde::from_slice::<Recursive>(&named).unwrap(), value);
         assert_eq!(wire_encode(&value).unwrap(), expected);
-        assert_eq!(round_trip(value.clone()), decoded);
-        // The derive-only twin has no wire-mode impl: it reads back only its own named form.
+        assert_eq!(round_trip(value.clone()), value);
         assert_eq!(
             rmp_serde::from_slice::<RecursiveTwin>(&rmp_serde::to_vec_named(&twin).unwrap())
                 .unwrap(),
             twin
         );
     }
-
-    let mut deep = Recursive::Stop;
-    for _ in 0..8 {
-        deep = Recursive::Wrap {
-            inner: Box::new(deep),
-        };
-    }
-    assert_eq!(round_trip(deep.clone()), deep);
+    let box_deep = (0..8).fold(Recursive::Stop, |inner, _| Recursive::Wrap {
+        inner: Box::new(inner),
+    });
+    assert_eq!(round_trip(box_deep.clone()), box_deep);
+    let node_deep = (0..8).fold(Recursive::Stop, |inner, _| {
+        Recursive::Node(NodePayload {
+            inner: Box::new(inner),
+        })
+    });
+    assert_eq!(round_trip(node_deep.clone()), node_deep);
+    let children_deep = (0..8).fold(Recursive::Stop, |child, _| Recursive::Pair {
+        left: Box::new(Recursive::Stop),
+        children: vec![child],
+        count: 0,
+        note: None,
+        amount: 0,
+    });
+    let vec_deep = Recursive::Pair {
+        left: Box::new(Recursive::Stop),
+        children: vec![children_deep],
+        count: 0,
+        note: None,
+        amount: 0,
+    };
+    assert_eq!(round_trip(vec_deep.clone()), vec_deep);
 }
 
 #[test]
 fn recursive_enum_rejects_invalid_wire_shapes_and_ids() {
-    for bytes in [
-        &[0xc0][..],
-        &[0x80][..],
-        &[0x82, 0x00, 0xc0, 0x01, 0xc0][..],
-        &[0x82, 0x00, 0xc0, 0x00, 0xc0][..],
-        &[0x81, 0x63, 0xc0][..],
-        &[0x81, 0x01, 0xa1, b'x', 0x07][..],
-        &[0x81, 0xa1, b'x', 0xc0][..],
-        &[0x81, 0x02, 0x81, 0xa1, b'x', 0x00][..],
-        &[0x81, 0x02, 0x82, 0x00, 0xa1, b'x', 0x01, 0xc0][..],
-        &[0x81, 0xd0, 0x00, 0xc0][..],
-    ] {
-        assert!(
-            wire_decode::<Recursive>(bytes).is_err(),
-            "accepted {bytes:02x?}"
-        );
-    }
+    assert_decode_error::<Recursive>(&[0xc0], invalid_recursive_value);
+    assert_decode_error::<Recursive>(&[0x80], |error| exact_error(error, "missing variant id"));
+    assert_decode_error::<Recursive>(&[0x82, 0x00, 0xc0, 0x01, 0xc0], multiple_entries);
+    assert_decode_error::<Recursive>(&[0x82, 0x00, 0xc0, 0x00, 0xc0], multiple_entries);
+    assert_decode_error::<Recursive>(&[0x81, 0x63, 0xc0], unknown_recursive);
+    assert_decode_error::<Recursive>(&[0x81, 0x01, 0xa1, b'x'], invalid_wrap);
+    assert_decode_error::<Recursive>(&[0x81, 0x02, 0x81, 0xa1, b'x', 0xc0], |error| {
+        type_mismatch(error, rmp::Marker::FixStr(1))
+    });
+    assert_decode_error::<Recursive>(&[0x81, 0xa1, b'x', 0xc0], invalid_id);
+    assert_decode_error::<Recursive>(&[0x81, 0xd0, 0x00, 0xc0], invalid_id);
+    assert_decode_error::<Recursive>(&[0x00, 0xff], |error| {
+        exact_error(error, "trailing bytes after MessagePack value")
+    });
+    assert_decode_error::<Recursive>(&[0x05], unknown_recursive); // Bare unknown unit identifier.
+    assert_decode_error::<Recursive>(
+        &[
+            0x81, 0x02, 0x84, 0x00, 0x81, 0x00, 0xc0, 0x01, 0x91, 0x81, 0x63, 0xc0, 0x02, 0x00,
+            0x04, 0x00,
+        ],
+        unknown_recursive,
+    ); // Unknown id nested in Pair.children.
+    assert_eq!(
+        wire_decode::<Recursive>(&[0x81, 0x00, 0xc0]).unwrap(),
+        Recursive::Stop
+    ); // {0: nil}.
+    let node = [0x81, 0x03, 0x81, 0x00, 0xc0];
+    assert_eq!(
+        wire_decode::<Recursive>(&node).unwrap(),
+        Recursive::Node(NodePayload {
+            inner: Box::new(Recursive::Stop)
+        })
+    );
     let defaulted = [0x81, 0x02, 0x83, 0x00, 0x00, 0x01, 0x90, 0x04, 0x04];
     assert_eq!(
         wire_decode::<Recursive>(&defaulted).unwrap(),
         Recursive::Pair {
             left: Box::new(Recursive::Stop),
-            children: Vec::new(),
+            children: vec![],
             count: 0,
             note: None,
-            amount: 4,
+            amount: 4
         }
     );
-    let unknown_numeric_field = [
-        0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x90, 0x04, 0x04, 0x05, 0xc0,
+    assert_decode_error::<Recursive>(
+        &[
+            0x81, 0x02, 0x82, 0x00, 0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x90, 0x02, 0x00, 0x03,
+            0xc0, 0x04, 0x04,
+        ],
+        |error| {
+            exact_error(
+                error,
+                "invalid value: integer `2`, expected field index 0 <= i < 2",
+            )
+        },
+    );
+    let unknown_numeric = [
+        0x81, 0x02, 0x85, 0x00, 0x00, 0x01, 0x90, 0x04, 0x04, 0x05, 0xc0,
     ];
-    assert!(wire_decode::<Recursive>(&unknown_numeric_field).is_err());
+    assert_decode_error::<Recursive>(&unknown_numeric, |error| {
+        exact_error(
+            error,
+            "invalid value: integer `5`, expected field index 0 <= i < 5",
+        )
+    });
+    let named_unknown =
+        rmp_serde::from_slice::<PairPayload>(&[0x81, 0xa1, b'x', 0xc0]).unwrap_err();
+    assert!(
+        matches!(named_unknown, rmp_serde::decode::Error::Syntax(ref message) if message == "unknown field `x`, expected one of `left`, `children`, `count`, `note`, `amount`")
+    );
+    assert_decode_error::<Recursive>(&[0x81, 0x02, 0x92, 0x00, 0x90], positional_struct);
+    assert!(!is_wire_mode());
+}
+
+#[test]
+fn generated_enum_rejects_invalid_shapes_with_specific_errors() {
+    assert_eq!(wire_encode(&ShapeWire::Unit).unwrap(), [0x00]);
+    assert_decode_error::<ShapeWire>(&[0xc0], invalid_shape);
+    assert_decode_error::<ShapeWire>(&[0x80], invalid_shape);
+    assert_decode_error::<ShapeWire>(&[0x82, 0x00, 0xc0, 0x01, 0xc0], multiple_entries);
+    assert_decode_error::<ShapeWire>(&[0x05], invalid_id);
 }
 
 #[test]
@@ -505,21 +661,43 @@ fn adjacent_enum_matches_named_twin_and_exact_numeric_oracles() {
 
 #[test]
 fn adjacent_enum_rejects_invalid_wire_shapes_and_ids() {
-    for bytes in [
-        &[0xc0][..],
-        &[0x82, 0x00, 0xc0, 0x01, 0x07][..],
-        &[0x81, 0x63, 0xc0][..],
-        &[0x81, 0x01, 0xa1, b'x', 0x07][..],
-        &[0x81, 0x02, 0x80][..],
-        &[0x81, 0x02, 0x81, 0xa1, b'x', 0x00][..],
-        &[0x81, 0xa1, b'x', 0x07][..],
-        &[0x81, 0xd0, 0x01, 0x07][..],
-    ] {
-        assert!(
-            wire_decode::<Adjacent>(bytes).is_err(),
-            "accepted {bytes:02x?}"
-        );
-    }
+    assert_decode_error::<Adjacent>(&[0x80], invalid_adjacent_shape);
+    assert_decode_error::<Adjacent>(&[0x82, 0x00, 0xc0, 0x01, 0x07], multiple_entries);
+    assert_decode_error::<Adjacent>(&[0x81, 0x63, 0xc0], unknown_adjacent);
+    assert_decode_error::<Adjacent>(&[0x05], unknown_adjacent);
+    assert_decode_error::<Adjacent>(&[0x81, 0x01, 0xa1, b'x'], |error| {
+        type_mismatch(error, rmp::Marker::FixStr(1))
+    });
+    assert_decode_error::<Adjacent>(&[0x81, 0x02, 0x80], |error| {
+        exact_error(error, "missing field `text`")
+    });
+    assert_decode_error::<Adjacent>(&[0x81, 0x02, 0x81, 0xa1, b'x', 0x00], |error| {
+        exact_error(error, "unknown field `x`, expected `text`")
+    });
+    assert_decode_error::<Adjacent>(&[0x81, 0x02, 0x81, 0x01, 0xc0], |error| {
+        exact_error(
+            error,
+            "invalid value: integer `1`, expected field index 0 <= i < 1",
+        )
+    });
+    let unknown_named_field = [
+        0x82, 0xa4, b'k', b'i', b'n', b'd', 0xa5, b'N', b'a', b'm', b'e', b'd', 0xa5, b'v', b'a',
+        b'l', b'u', b'e', 0x82, 0xa4, b't', b'e', b'x', b't', 0xa1, b'x', 0xa5, b'e', b'x', b't',
+        b'r', b'a', 0xc0,
+    ];
+    let error = rmp_serde::from_slice::<AdjacentTwin>(&unknown_named_field).unwrap_err();
+    assert!(
+        matches!(error, rmp_serde::decode::Error::Syntax(message) if message == "unknown field `extra`, expected `text`")
+    );
+    let unknown_outer_field = [
+        0x83, 0xa4, b'k', b'i', b'n', b'd', 0xa5, b'N', b'a', b'm', b'e', b'd', 0xa5, b'v', b'a',
+        b'l', b'u', b'e', 0x81, 0xa4, b't', b'e', b'x', b't', 0xa1, b'x', 0xa5, b'e', b'x', b't',
+        b'r', b'a', 0xc0,
+    ];
+    let error = rmp_serde::from_slice::<AdjacentTwin>(&unknown_outer_field).unwrap_err();
+    assert!(
+        matches!(error, rmp_serde::decode::Error::Syntax(message) if message == "unknown field `extra`, expected `kind` or `value`")
+    );
 }
 
 #[test]
@@ -538,19 +716,25 @@ fn untagged_leaf_has_explicit_ids_instead_of_shape_retry() {
         );
         assert_eq!(wire_encode(value).unwrap(), expected);
         assert_eq!(wire_decode::<Leaf>(expected).unwrap(), value.clone());
-        let twin_bytes = rmp_serde::to_vec(value).unwrap();
-        assert_eq!(twin_bytes, rmp_serde::to_vec(twin).unwrap());
+        assert_eq!(
+            rmp_serde::to_vec(value).unwrap(),
+            rmp_serde::to_vec(twin).unwrap()
+        );
     }
-    for bytes in [
-        &[0x07][..],
-        &[0x81, 0x63, 0xc0][..],
-        &[0x82, 0x00, 0x07, 0x01, 0xa1, b'x'][..],
-        &[0x81, 0x00, 0xa1, b'x'][..],
-        &[0x81, 0xd0, 0x00, 0x07][..],
-        &[0x81, 0xa1, b'x', 0x07][..],
-    ] {
-        assert!(wire_decode::<Leaf>(bytes).is_err(), "accepted {bytes:02x?}");
-    }
+    assert_decode_error::<Leaf>(&[0x07], |error| {
+        exact_error(
+            error,
+            "invalid type: integer `7`, expected an indexed Leaf enum",
+        )
+    });
+    assert_decode_error::<Leaf>(&[0x81, 0x63, 0xc0], unknown_leaf);
+    assert_decode_error::<Leaf>(&[0x82, 0x00, 0x07, 0x01, 0xa1, b'x'], multiple_entries);
+    assert_decode_error::<Leaf>(&[0x81, 0x00, 0xa1, b'x'], |error| {
+        type_mismatch(error, rmp::Marker::FixStr(1))
+    });
+    assert_decode_error::<Leaf>(&[0x81, 0xd0, 0x00, 0x07], invalid_id);
+    assert_decode_error::<Leaf>(&[0x81, 0xa1, b'x', 0x07], invalid_id);
+    assert_decode_error::<Leaf>(&[0x81, 0x01, 0x07], invalid_leaf_text);
 }
 
 #[test]
@@ -563,8 +747,10 @@ fn nested_option_struct_matches_derived_twin_and_exact_bytes() {
         values: value.values.clone(),
         maybe: value.maybe,
     };
-    let named = rmp_serde::to_vec_named(&value).unwrap();
-    assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
+    assert_eq!(
+        rmp_serde::to_vec_named(&value).unwrap(),
+        rmp_serde::to_vec_named(&twin).unwrap()
+    );
     assert_eq!(
         wire_encode(&value).unwrap(),
         [0x82, 0x00, 0x92, 0x07, 0xc0, 0x01, 0x03]
@@ -587,23 +773,28 @@ fn nested_option_struct_matches_derived_twin_and_exact_bytes() {
         [0x82, 0x00, 0xc0, 0x01, 0xc0]
     );
     assert_eq!(round_trip(absent.clone()), absent);
-    let permissive_unknown_field = [0x83, 0x00, 0xc0, 0x01, 0xc0, 0x09, 0xc0];
+    let permissive_unknown_numeric = [0x83, 0x00, 0xc0, 0x01, 0xc0, 0x09, 0xc0];
     assert_eq!(
-        wire_decode::<NestedOption>(&permissive_unknown_field).unwrap(),
+        wire_decode::<NestedOption>(&permissive_unknown_numeric).unwrap(),
         NestedOption {
             values: None,
             maybe: None
         }
     );
-    for invalid in [
-        &[0xc0][..],
-        &[0x82, 0x00, 0xc0, 0x00, 0xc0][..],
-        &[0x81, 0xd0, 0x00, 0xc0][..],
-        &[0x81, 0x00, 0x07][..],
-        &[0x81, 0xa1, b'x', 0xc0][..],
-    ] {
-        assert!(wire_decode::<NestedOption>(invalid).is_err());
-    }
+    assert_decode_error::<NestedOption>(&[0xc0], |error| {
+        exact_error(
+            error,
+            "invalid type: unit value, expected struct NestedOption",
+        )
+    });
+    assert_decode_error::<NestedOption>(&[0x82, 0x00, 0xc0, 0x00, 0xc0], |error| {
+        exact_error(error, "duplicate field `values`")
+    });
+    assert_decode_error::<NestedOption>(&[0x81, 0xd0, 0x00, 0xc0], invalid_id);
+    assert_decode_error::<NestedOption>(&[0x81, 0x00, 0x07], |error| {
+        exact_error(error, "invalid type: integer `7`, expected a sequence")
+    });
+    assert_decode_error::<NestedOption>(&[0x81, 0xa1, b'x', 0xc0], invalid_id);
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -612,13 +803,11 @@ enum RecursiveCapture {
     Leaf,
     Branch(Box<RecursiveCapture>, u8),
 }
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum RecursiveCaptureTwin {
     Leaf,
     Branch(Box<RecursiveCaptureTwin>, u8),
 }
-
 impl Serialize for RecursiveCapture {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if !is_wire_mode() {
@@ -636,7 +825,6 @@ impl Serialize for RecursiveCapture {
         }
     }
 }
-
 impl<'de> Deserialize<'de> for RecursiveCapture {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if !is_wire_mode() {
@@ -645,8 +833,8 @@ impl<'de> Deserialize<'de> for RecursiveCapture {
         struct CaptureVisitor;
         impl<'de> Visitor<'de> for CaptureVisitor {
             type Value = RecursiveCapture;
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("an indexed RecursiveCapture enum")
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an indexed RecursiveCapture enum")
             }
             fn visit_u64<E: serde::de::Error>(self, id: u64) -> Result<Self::Value, E> {
                 if id == 0 {
@@ -673,12 +861,11 @@ impl<'de> Deserialize<'de> for RecursiveCapture {
         deserializer.deserialize_any(CaptureVisitor)
     }
 }
-
 fn recursive_capture_twin(value: &RecursiveCapture) -> RecursiveCaptureTwin {
     match value {
         RecursiveCapture::Leaf => RecursiveCaptureTwin::Leaf,
-        RecursiveCapture::Branch(child, number) => {
-            RecursiveCaptureTwin::Branch(Box::new(recursive_capture_twin(child)), *number)
+        RecursiveCapture::Branch(child, n) => {
+            RecursiveCaptureTwin::Branch(Box::new(recursive_capture_twin(child)), *n)
         }
     }
 }
@@ -695,24 +882,51 @@ fn nested_variant_capture_restarts_adapter_inside_recursive_wire_call() {
         wire_encode(&shallow).unwrap(),
         [0x81, 0x01, 0x92, 0x00, 0x07]
     );
+    let named_path = rmp_serde::to_vec_named(&RecursiveCapture::Branch(
+        Box::new(RecursiveCapture::Leaf),
+        7,
+    ))
+    .unwrap();
     assert_eq!(
-        wire_decode::<RecursiveCapture>(&wire_encode(&shallow).unwrap()).unwrap(),
-        shallow
+        rmp_serde::from_slice::<RecursiveCapture>(&named_path).unwrap(),
+        RecursiveCapture::Branch(Box::new(RecursiveCapture::Leaf), 7)
     );
-    let mut deep = RecursiveCapture::Leaf;
-    for _ in 0..8 {
-        deep = RecursiveCapture::Branch(Box::new(deep), 7);
-    }
+    let deep = (0..8).fold(RecursiveCapture::Leaf, |child, _| {
+        RecursiveCapture::Branch(Box::new(child), 7)
+    });
     let bytes = wire_encode(&deep).unwrap();
     assert_eq!(wire_decode::<RecursiveCapture>(&bytes).unwrap(), deep);
-    for bytes in [
-        &[0xc0][..],
-        &[0x82, 0x00, 0xc0, 0x00, 0xc0][..],
-        &[0x81, 0xd0, 0x01, 0x92, 0x00, 0x07][..],
-        &[0x81, 0x63, 0xc0][..],
-        &[0x81, 0xa1, b'x', 0xc0][..],
-        &[0x81, 0x01, 0x91, 0x00][..],
-    ] {
-        assert!(wire_decode::<RecursiveCapture>(bytes).is_err());
+    assert_decode_error::<RecursiveCapture>(
+        &[0x82, 0x01, 0x92, 0x00, 0x07, 0x01, 0x92, 0x00, 0x07],
+        multiple_entries,
+    );
+    assert_decode_error::<RecursiveCapture>(&[0xc0], invalid_capture_value);
+    assert_decode_error::<RecursiveCapture>(&[0x82, 0x00, 0xc0, 0x00, 0xc0], multiple_entries);
+    assert_decode_error::<RecursiveCapture>(&[0x81, 0xd0, 0x01, 0x92, 0x00, 0x07], invalid_id);
+    assert_decode_error::<RecursiveCapture>(&[0x81, 0x63, 0xc0], |error| {
+        exact_error(error, "unknown RecursiveCapture variant")
+    });
+    assert_decode_error::<RecursiveCapture>(&[0x81, 0xa1, b'x', 0xc0], invalid_id);
+    assert_decode_error::<RecursiveCapture>(&[0x81, 0x01, 0x91, 0x00], |error| {
+        exact_error(error, "invalid length 1, expected a tuple of size 2")
+    });
+    assert!(!is_wire_mode());
+}
+
+#[test]
+fn toy_decode_errors_and_unwinds_restore_wire_mode() {
+    assert!(!is_wire_mode());
+    assert_decode_error::<Recursive>(&[0xc0], invalid_recursive_value);
+    assert!(!is_wire_mode());
+    struct PanicDecode;
+    impl<'de> Deserialize<'de> for PanicDecode {
+        fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+            panic!("panic while toy decode mode is active")
+        }
     }
+    let unwind = std::panic::catch_unwind(|| {
+        let _ = wire_decode::<PanicDecode>(&[0xc0]);
+    });
+    assert!(unwind.is_err());
+    assert!(!is_wire_mode());
 }

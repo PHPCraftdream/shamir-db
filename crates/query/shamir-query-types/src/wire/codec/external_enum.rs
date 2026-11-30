@@ -1,3 +1,8 @@
+pub const EXTERNAL_ENUM_INVALID_IDENTIFIER: &str = "EXTERNAL_ENUM_INVALID_IDENTIFIER";
+pub const EXTERNAL_ENUM_MULTIPLE_ENTRIES: &str = "EXTERNAL_ENUM_MULTIPLE_ENTRIES";
+pub const EXTERNAL_ENUM_INVALID_SHAPE: &str = "EXTERNAL_ENUM_INVALID_SHAPE";
+pub const EXTERNAL_ENUM_OUTSIDE_WIRE_MODE: &str = "EXTERNAL_ENUM_OUTSIDE_WIRE_MODE";
+
 /// Declares a wire-only externally tagged mirror of an existing internally tagged source enum.
 ///
 /// The generated traits consume the serializer and deserializer passed to them. They must be
@@ -28,6 +33,11 @@ macro_rules! external_enum {
 
         impl serde::Serialize for $wire {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                if !$crate::wire::codec::is_wire_mode() {
+                    return Err(serde::ser::Error::custom(
+                        $crate::wire::codec::external_enum::EXTERNAL_ENUM_OUTSIDE_WIRE_MODE,
+                    ));
+                }
                 match self {
                     $( $wire::$variant $( ( $crate::external_enum!(@bind payload, $payload) ) )?
                         => $crate::external_enum!(@serialize serializer, $id, payload $(, $payload)?), )+
@@ -37,6 +47,11 @@ macro_rules! external_enum {
 
         impl<'de> serde::Deserialize<'de> for $wire {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                if !$crate::wire::codec::is_wire_mode() {
+                    return Err(serde::de::Error::custom(
+                        $crate::wire::codec::external_enum::EXTERNAL_ENUM_OUTSIDE_WIRE_MODE,
+                    ));
+                }
                 struct IdSeed;
                 impl<'de> serde::de::DeserializeSeed<'de> for IdSeed {
                     type Value = u64;
@@ -60,7 +75,7 @@ macro_rules! external_enum {
                     fn unit<E: serde::de::Error>(self, id: u64) -> Result<$wire, E> {
                         match id {
                             $( $id => $crate::external_enum!(@unit $wire, $variant $(, $payload)?), )+
-                            _ => Err(E::custom("EXTERNAL_ENUM_INVALID_IDENTIFIER")),
+                            _ => Err(E::custom($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER)),
                         }
                     }
                     fn invalid<E: serde::de::Error>(&self, text: &'static str) -> E {
@@ -76,39 +91,39 @@ macro_rules! external_enum {
                     fn visit_u16<E: serde::de::Error>(self, id: u16) -> Result<$wire, E> { self.unit(u64::from(id)) }
                     fn visit_u32<E: serde::de::Error>(self, id: u32) -> Result<$wire, E> { self.unit(u64::from(id)) }
                     fn visit_u64<E: serde::de::Error>(self, id: u64) -> Result<$wire, E> { self.unit(id) }
-                    fn visit_i8<E: serde::de::Error>(self, _: i8) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_IDENTIFIER")) }
-                    fn visit_i16<E: serde::de::Error>(self, _: i16) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_IDENTIFIER")) }
-                    fn visit_i32<E: serde::de::Error>(self, _: i32) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_IDENTIFIER")) }
-                    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_IDENTIFIER")) }
-                    fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_IDENTIFIER")) }
+                    fn visit_i8<E: serde::de::Error>(self, _: i8) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER)) }
+                    fn visit_i16<E: serde::de::Error>(self, _: i16) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER)) }
+                    fn visit_i32<E: serde::de::Error>(self, _: i32) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER)) }
+                    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER)) }
+                    fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER)) }
                     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<$wire, A::Error> {
                         let id = map.next_key_seed(IdSeed)
-                            .map_err(|_| <A::Error as serde::de::Error>::custom("EXTERNAL_ENUM_INVALID_IDENTIFIER"))?
-                            .ok_or_else(|| <A::Error as serde::de::Error>::custom("EXTERNAL_ENUM_INVALID_SHAPE"))?;
+                            .map_err(|_| <A::Error as serde::de::Error>::custom($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER))?
+                            .ok_or_else(|| <A::Error as serde::de::Error>::custom($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE))?;
                         let value = match id {
                             $( $id => $crate::external_enum!(@read map, $wire, $variant $(, $payload)?), )+
-                            _ => return Err(<A::Error as serde::de::Error>::custom("EXTERNAL_ENUM_INVALID_IDENTIFIER")),
+                            _ => return Err(<A::Error as serde::de::Error>::custom($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER)),
                         }?;
                         if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                            return Err(<A::Error as serde::de::Error>::custom("EXTERNAL_ENUM_MULTIPLE_ENTRIES"));
+                            return Err(<A::Error as serde::de::Error>::custom($crate::wire::codec::external_enum::EXTERNAL_ENUM_MULTIPLE_ENTRIES));
                         }
                         Ok(value)
                     }
                     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<$wire, A::Error> {
-                        Err(<A::Error as serde::de::Error>::custom("EXTERNAL_ENUM_INVALID_SHAPE"))
+                        Err(<A::Error as serde::de::Error>::custom($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE))
                     }
-                    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_f32<E: serde::de::Error>(self, _: f32) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_char<E: serde::de::Error>(self, _: char) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_borrowed_str<E: serde::de::Error>(self, _: &'de str) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_string<E: serde::de::Error>(self, _: String) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_borrowed_bytes<E: serde::de::Error>(self, _: &'de [u8]) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_byte_buf<E: serde::de::Error>(self, _: Vec<u8>) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_unit<E: serde::de::Error>(self) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
-                    fn visit_none<E: serde::de::Error>(self) -> Result<$wire, E> { Err(self.invalid("EXTERNAL_ENUM_INVALID_SHAPE")) }
+                    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_f32<E: serde::de::Error>(self, _: f32) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_char<E: serde::de::Error>(self, _: char) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_borrowed_str<E: serde::de::Error>(self, _: &'de str) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_string<E: serde::de::Error>(self, _: String) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_borrowed_bytes<E: serde::de::Error>(self, _: &'de [u8]) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_byte_buf<E: serde::de::Error>(self, _: Vec<u8>) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_unit<E: serde::de::Error>(self) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
+                    fn visit_none<E: serde::de::Error>(self) -> Result<$wire, E> { Err(self.invalid($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE)) }
                 }
                 serde::Deserializer::deserialize_any(deserializer, EnumVisitor)
             }
@@ -125,7 +140,7 @@ macro_rules! external_enum {
     }};
     (@unit $wire:ident, $variant:ident) => { Ok($wire::$variant) };
     (@unit $wire:ident, $variant:ident, $payload:ty) => {
-        Err(serde::de::Error::custom("EXTERNAL_ENUM_INVALID_SHAPE"))
+        Err(serde::de::Error::custom($crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_SHAPE))
     };
     (@read $map:ident, $wire:ident, $variant:ident) => {
         $map.next_value::<()>().map(|()| $wire::$variant)

@@ -1,8 +1,16 @@
 use std::cell::Cell;
+use std::io::Cursor;
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use super::{indexed_keys::IndexedKeys, strict_ids::StrictIdsError};
+use super::{
+    external_enum::{
+        EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE,
+        EXTERNAL_ENUM_MULTIPLE_ENTRIES,
+    },
+    indexed_keys::IndexedKeys,
+    strict_ids::StrictIdsError,
+};
 
 thread_local! {
     static WIRE_MODE: Cell<bool> = const { Cell::new(false) };
@@ -40,23 +48,50 @@ pub fn wire_decode<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> Result<T, StrictIdsError<rmp_serde::decode::Error>> {
     let _guard = WireModeGuard::install();
-    super::strict_ids::decode(bytes).map_err(|error| match error {
+    let mut deserializer = rmp_serde::Deserializer::new(Cursor::new(bytes));
+    let value = T::deserialize(super::strict_ids::StrictIds::new(&mut deserializer))
+        .map_err(StrictIdsError::Decode)
+        .map_err(map_decode_error)?;
+    if deserializer.position() != bytes.len() as u64 {
+        return Err(StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(
+            "trailing bytes after MessagePack value".to_owned(),
+        )));
+    }
+    Ok(value)
+}
+
+fn map_decode_error(
+    error: StrictIdsError<rmp_serde::decode::Error>,
+) -> StrictIdsError<rmp_serde::decode::Error> {
+    match error {
         StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))
-            if message.contains("EXTERNAL_ENUM_INVALID_IDENTIFIER")
-                || message.contains("EXTERNAL_ENUM_UNKNOWN_IDENTIFIER") =>
+            if message == EXTERNAL_ENUM_INVALID_IDENTIFIER
+                || matches!(
+                    message.as_str(),
+                    "StrictIds: identifier rejected: signed marker"
+                        | "StrictIds: identifier rejected: string"
+                        | "StrictIds: identifier rejected: bytes"
+                        | "StrictIds: identifier rejected: string enum tag"
+                ) =>
         {
             StrictIdsError::InvalidIdentifier
         }
         StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))
-            if message.contains("EXTERNAL_ENUM_MULTIPLE_ENTRIES") =>
+            if message == "StrictIds: positional struct rejected"
+                || message == "StrictIds: positional struct variant rejected" =>
+        {
+            StrictIdsError::PositionalStruct
+        }
+        StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))
+            if message == EXTERNAL_ENUM_MULTIPLE_ENTRIES =>
         {
             StrictIdsError::MultipleEntries
         }
         StrictIdsError::Decode(rmp_serde::decode::Error::Syntax(message))
-            if message.contains("EXTERNAL_ENUM_INVALID_SHAPE") =>
+            if message == EXTERNAL_ENUM_INVALID_SHAPE =>
         {
             StrictIdsError::InvalidShape
         }
         error => error,
-    })
+    }
 }

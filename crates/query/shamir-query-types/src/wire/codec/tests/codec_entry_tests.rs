@@ -1,4 +1,4 @@
-//! A named encoder called during a wire encode inherits the active wire-mode flag.
+//! A named encoder called during a wire encode inherits the active wire-mode flag, a hazard.
 
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,18 @@ fn mode_is_default_off_and_restores_after_nested_calls_and_named_encoding() {
     }
     let unwind = std::panic::catch_unwind(|| {
         let _ = wire_encode(&PanicProbe);
+    });
+    assert!(unwind.is_err());
+    assert!(!is_wire_mode());
+
+    struct PanicDecode;
+    impl<'de> Deserialize<'de> for PanicDecode {
+        fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+            panic!("panic while wire decode mode is active")
+        }
+    }
+    let unwind = std::panic::catch_unwind(|| {
+        let _ = wire_decode::<PanicDecode>(&[0xc0]);
     });
     assert!(unwind.is_err());
     assert!(!is_wire_mode());

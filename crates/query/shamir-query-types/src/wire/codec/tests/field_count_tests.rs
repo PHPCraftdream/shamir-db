@@ -32,6 +32,53 @@ impl Serialize for ManualCount {
     }
 }
 
+#[derive(Debug)]
+struct MissingField;
+
+impl Serialize for MissingField {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::wire::codec::field_count::serialize_indexed_struct(
+            serializer,
+            "MissingField",
+            &[("first", true)],
+            |_, _| Ok(()),
+        )
+    }
+}
+
+#[derive(Debug)]
+struct DuplicateField;
+
+impl Serialize for DuplicateField {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::wire::codec::field_count::serialize_indexed_struct(
+            serializer,
+            "DuplicateField",
+            &[("first", true)],
+            |state, _| {
+                state.serialize_field("first", &1)?;
+                state.serialize_field("first", &2)
+            },
+        )
+    }
+}
+
+#[test]
+fn helper_rejects_missing_and_duplicate_closure_writes() {
+    assert_eq!(
+        crate::wire::codec::wire_encode(&MissingField)
+            .unwrap_err()
+            .to_string(),
+        "indexed struct closure omitted an included field"
+    );
+    assert_eq!(
+        crate::wire::codec::wire_encode(&DuplicateField)
+            .unwrap_err()
+            .to_string(),
+        "indexed struct closure wrote an unexpected field"
+    );
+}
+
 #[test]
 fn helper_counts_only_included_fields_but_preserves_decl_indices() {
     assert_eq!(
