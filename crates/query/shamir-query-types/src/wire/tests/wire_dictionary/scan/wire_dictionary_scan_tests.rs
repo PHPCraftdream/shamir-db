@@ -58,7 +58,7 @@ pub(in super::super) struct SnapshotType {
     /// external-crate entry MUST NOT — enforced by `validate_snapshot_model`.
     #[serde(default)]
     pub(in super::super) path: Option<String>,
-    pub(super) kind: String,
+    pub(in super::super) kind: String,
     #[serde(rename = "impl")]
     pub(in super::super) impl_kind: String,
     pub(in super::super) verdict: String,

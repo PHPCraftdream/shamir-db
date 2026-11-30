@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use syn::parse::{Parse, ParseStream};
 use syn::visit::Visit;
 
+use super::named_only::{expr_attrs, has_derive, impl_item_attrs, is_cfg_test, item_attrs};
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_source::collect_rs_files;
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_tests::Corpus;
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::{
@@ -71,7 +72,10 @@ impl<'ast> Visit<'ast> for Detector {
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if !self.allow_proofs || item.attrs.iter().any(is_cfg_test) {
+        if item.attrs.iter().any(is_cfg_test) {
+            return;
+        }
+        if !self.allow_proofs {
             return;
         }
         if let Some((_, trait_path, _)) = &item.trait_ {
@@ -218,88 +222,6 @@ impl Parse for ConversionMacroInput {
     }
 }
 
-fn is_cfg_test(attr: &syn::Attribute) -> bool {
-    if attr.path().is_ident("cfg") {
-        return attr
-            .parse_args::<syn::Meta>()
-            .is_ok_and(|meta| meta_mentions_test(&meta));
-    }
-    if attr.path().is_ident("cfg_attr") {
-        return attr
-            .parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            )
-            .is_ok_and(|metas| metas.first().is_some_and(meta_mentions_test));
-    }
-    false
-}
-
-fn meta_mentions_test(meta: &syn::Meta) -> bool {
-    match meta {
-        syn::Meta::Path(path) => path.is_ident("test"),
-        syn::Meta::List(list) => list
-            .parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            )
-            .is_ok_and(|nested| nested.iter().any(meta_mentions_test)),
-        syn::Meta::NameValue(_) => false,
-    }
-}
-
-fn has_derive(attrs: &[syn::Attribute], wanted: &str) -> syn::Result<bool> {
-    fn in_meta(meta: &syn::Meta, wanted: &str) -> syn::Result<bool> {
-        match meta {
-            syn::Meta::List(list) if list.path.is_ident("derive") => {
-                let paths = list.parse_args_with(
-                    syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
-                )?;
-                Ok(paths.iter().any(|path| {
-                    path.segments
-                        .last()
-                        .is_some_and(|segment| segment.ident == wanted)
-                }))
-            }
-            syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
-                let metas = list.parse_args_with(
-                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-                )?;
-                for nested in metas.iter().skip(1) {
-                    if in_meta(nested, wanted)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            _ => Ok(false),
-        }
-    }
-
-    for attr in attrs {
-        if attr.path().is_ident("derive") {
-            let paths = attr.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
-            )?;
-            if paths.iter().any(|path| {
-                path.segments
-                    .last()
-                    .is_some_and(|segment| segment.ident == wanted)
-            }) {
-                return Ok(true);
-            }
-        } else if attr.path().is_ident("cfg_attr") {
-            let metas = attr.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            )?;
-            for nested in metas.iter().skip(1) {
-                if in_meta(nested, wanted)? {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
 fn has_wire_codec_named_with(attrs: &[syn::Attribute]) -> syn::Result<bool> {
     fn in_meta(meta: &syn::Meta) -> syn::Result<bool> {
         match meta {
@@ -400,6 +322,42 @@ fn has_serde_remote_self(attrs: &[syn::Attribute]) -> syn::Result<bool> {
 struct WireModeCall(bool);
 
 impl<'ast> Visit<'ast> for WireModeCall {
+    fn visit_expr(&mut self, node: &'ast syn::Expr) {
+        if !expr_attrs(node).iter().any(is_cfg_test) {
+            syn::visit::visit_expr(self, node);
+        }
+    }
+
+    fn visit_stmt(&mut self, node: &'ast syn::Stmt) {
+        let attrs = match node {
+            syn::Stmt::Local(local) => Some(local.attrs.as_slice()),
+            syn::Stmt::Item(item) => Some(item_attrs(item)),
+            syn::Stmt::Expr(expr, _) => Some(expr_attrs(expr)),
+            syn::Stmt::Macro(mac) => Some(mac.attrs.as_slice()),
+        };
+        if !attrs.is_some_and(|attrs| attrs.iter().any(is_cfg_test)) {
+            syn::visit::visit_stmt(self, node);
+        }
+    }
+
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        if !item_attrs(node).iter().any(is_cfg_test) {
+            syn::visit::visit_item(self, node);
+        }
+    }
+
+    fn visit_impl_item(&mut self, node: &'ast syn::ImplItem) {
+        if !impl_item_attrs(node).iter().any(is_cfg_test) {
+            syn::visit::visit_impl_item(self, node);
+        }
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        if !node.attrs.iter().any(is_cfg_test) {
+            syn::visit::visit_local(self, node);
+        }
+    }
+
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
         if let syn::Expr::Path(path) = node.func.as_ref() {
             if path
