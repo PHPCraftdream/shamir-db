@@ -838,3 +838,38 @@ fn numeric_depth_exceeded_before_typed_construction() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn reply_codec_follows_the_failed_path() {
+    // (body, expected reply codec): unclassifiable and named failures answer
+    // named, numeric failures answer numeric.
+    let cases: [(&str, &[u8], BodyCodec); 3] = [
+        ("empty map", &[0x80], BodyCodec::Named),
+        (
+            "named unknown variant",
+            &[0x81, 0xa6, 0x70, 0x69, 0x6e, 0x67, 0x5f, 0x78, 0xc0],
+            BodyCodec::Named,
+        ),
+        (
+            "numeric unknown id",
+            &[0x81, 0x63, 0xc0],
+            BodyCodec::Numeric,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, body, expected) in cases {
+        match decode_db_request(body) {
+            Err(e) if e.reply_codec() == expected => {}
+            Err(e) => failures.push(format!(
+                "{name}: expected reply codec {expected:?}, got {:?} for {e:?}",
+                e.reply_codec()
+            )),
+            Ok(_) => failures.push(format!("{name}: body decoded, expected a failure")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "reply codec failures:\n{}",
+        failures.join("\n")
+    );
+}

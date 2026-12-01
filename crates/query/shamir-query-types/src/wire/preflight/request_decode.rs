@@ -39,6 +39,21 @@ pub enum RequestDecodeError {
     NumericDecode(StrictIdsError<RmpDecodeError>),
 }
 
+impl RequestDecodeError {
+    /// Codec a failure reply is encoded in: the codec of the path that failed;
+    /// a body the sniff could not classify answers named.
+    pub fn reply_codec(&self) -> BodyCodec {
+        match self {
+            RequestDecodeError::Sniff(_)
+            | RequestDecodeError::NamedPreflight(_)
+            | RequestDecodeError::NamedDecode(_) => BodyCodec::Named,
+            RequestDecodeError::NumericDepth(_)
+            | RequestDecodeError::NumericCaps(_)
+            | RequestDecodeError::NumericDecode(_) => BodyCodec::Numeric,
+        }
+    }
+}
+
 impl core::fmt::Display for RequestDecodeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
