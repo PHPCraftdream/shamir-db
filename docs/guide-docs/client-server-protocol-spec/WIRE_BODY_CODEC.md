@@ -22,9 +22,8 @@ Evidence: the request decode entry `decode_db_request` classifies and decodes
 only a raw request body
 (`crates/query/shamir-query-types/src/wire/preflight/request_decode.rs`); the
 token-WebSocket **outer** envelope is always encoded with the named writer
-regardless of the body codec — `encode_prereserved` uses
-`rmp_serde::encode::write_named`, and the DB reply body travels inside the
-envelope's `res` bytes field
+(`encode_prereserved` uses `rmp_serde::encode::write_named`);
+the DB reply body travels inside the envelope's `res` bytes field
 (`crates/server/shamir-sync/src/sync/connection/token_ws/token_loop.rs`,
 `ErrorReply`/`SuccessReply`/`encode_prereserved`). The subscription push envelope likewise stays **outside the DbRequest/DbResponse
 body selector**: the named outer envelope `PushEnvelope`
@@ -129,9 +128,9 @@ numeric `wire_encode`; no fallback between codecs —
 
 | Transport | Request decode point | Reply body codec | Outer envelope |
 |---|---|---|---|
-| Native session | `decode_db_request` in the native DB handler (`crates/server/shamir-server/src/engine/db_handler/handler/core.rs`, `handle_with_request_id`) | the sniffed codec, carried through execution and used for every reply encode of that request | n/a (raw framed body) |
+| Native session | `decode_db_request` in the native DB handler (`crates/server/shamir-server/src/engine/db_handler/handler/core.rs`, `handle_with_request_id`) | the sniffed codec, carried through execution and used for every reply encode of that request | always a **named** msgpack envelope; the body codec applies only to the inner opaque bytes — the server reads the inner request bytes from `RequestEnvelopeView.req` (`envelope.rs:121-132,134-152`) and returns the inner `DbResponse` bytes in `ResponseEnvelope.res` (`envelope.rs:154-179`); envelopes are written/decoded with `rmp_serde::to_vec_named`/`from_slice` (`envelope.rs:49-57,171-179`) |
 | Token WebSocket | `decode_db_request` in the token loop (`token_loop.rs`); the sniffed codec is forwarded into the scoped handler | the sniffed codec for the inner `res` bytes; refusal routes are named (§5) | always named |
-| Bearer REST | `decode_db_request` in the REST executor (`crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs`) | the sniffed codec for a normally returned reply; the `decode_db_request` refusal itself is encoded in `err.reply_codec()` — numeric for numerically classified failures, named for unclassifiable/named failures — while pre-decode infrastructure/auth failures and post-decode classifier/handler denials are encoded named (§5) | HTTP body |
+| Bearer REST | `decode_db_request` in the REST executor (`crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs`) | the sniffed codec for a normally returned reply; the `decode_db_request` refusal is encoded in the codec `err.reply_codec()` selects — numeric for numerically classified failures, named for sniff/named failures — and if that encode ever failed the executor substitutes fixed bytes (§5); other error routes are not specified here (§5) | HTTP body |
 
 Evidence for the codec carry-through: `handle_decoded_with_request_id`
 receives and reuses the `codec` parameter for its reply encodes, including
@@ -139,11 +138,22 @@ the stashed-serialized-response reuse keyed by codec
 (`handler/core.rs`, final `encode_reply(&response, codec)`); REST forwards
 `codec` through `ScopedHandler::handle`
 (`executor.rs`, `NativeHandlerRid` trailing `BodyCodec` parameter).
+Native plumbing: the frame is decoded into a `RequestEnvelopeView` in the
+request loop (`request_loop.rs:347`), the borrowed-path dispatcher
+`dispatch_request_view` runs the session-validity and rate gates
+(`dispatch.rs:181-222`, gates at 194-211), the handler receives the borrowed
+`view.req` bytes (`dispatch.rs:215-217`), and the inner reply bytes are
+wrapped by `ResponseEnvelope::ok` (`dispatch.rs:219-222`), all envelopes
+encoded named (`request_loop.rs:373,387,403,412`; `dispatch.rs:219-222`).
 
-A client **accepts a reply in either form regardless of the codec its
-request used**: the client sniffs the reply body and runs exactly one
+The **Rust client** accepts a reply in either form regardless of the codec its
+request used: the client sniffs the reply body and runs exactly one
 decoder, no fallback
-(`crates/client/shamir-client/src/client/api/codec.rs`, `decode_db_response`).
+(`crates/client/shamir-client/src/client/api/codec.rs:25-53`,
+`decode_db_response`). The TypeScript network paths are not covered by this
+claim: they still call the generic named `encode`/`decode`
+(§10, §8 — `crates/client/shamir-client-ts/src/core/protocol/token/{http.ts,ws.ts}`
+importing `framing.ts`).
 
 ## 5. Failure behaviour per transport
 
@@ -159,23 +169,49 @@ failures get their own new texts ("numeric body depth walk failed",
 | Transport | Presentation of a refused request |
 |---|---|
 | Native session | the full decoder text: `DbResponse::Error` with `code: "invalid_request"` and `message: e.to_string()` — the raw decoder text verbatim (`handler/core.rs:568-573`) — encoded in `err.reply_codec()` (named for sniff/named-path failures, numeric for numeric-path failures, named for an unclassifiable body) |
-| Token WebSocket | only the codec-neutral outer `invalid_request` envelope, carrying the optional `rid` and the string `invalid_request`; decoder diagnostics are **not** forwarded and the session is never touched (`token_loop.rs:349-363`); the envelope is always named (`encode_prereserved`). Post-decode `HandleDenial::Forbidden` denials go out as an inner named-encoded `DbResponse::Error` inside the named envelope (`denied_body(..., BodyCodec::Named)`); `HandleDenial::BadRequest` is the outer `invalid_request` envelope |
-| Bearer REST | `DbResponse::Error` with `code == message == "invalid_request"` — the generic string exactly, no decoder text — HTTP status **400** (`ExecStatus::BadRequest` → `StatusCode::BAD_REQUEST`, `crates/net/shamir-transport-http/src/server/service.rs:409`), encoded in `err.reply_codec()` (named except for numeric-path decode failures) (`executor.rs:218-225,244-248`); pre-decode infrastructure and gate errors (`server_busy`, `unauthorized`, `rate_limited`, classifier denials) are always encoded **named**; if encoding the refusal itself fails, the fixed bytes `81 a4 6b 69 6e 64 a5 65 72 72 6f 72` (`{"kind":"error"}`) are sent instead |
+| Token WebSocket | only the codec-neutral outer `invalid_request` envelope, carrying the optional `rid` and the string `invalid_request`; decoder diagnostics are **not** forwarded (`token_loop.rs:349-363`). This refusal point is reached only **after** the post-auth rate-limit gate has checked and debited the session bucket (`token_loop.rs:341-348`; `crates/net/shamir-connect/src/server/state/session.rs:405-448` — check plus atomic debit); what the refusal skips is the later work — the activity timestamp update `session.touch_at(now)` and the scoped handler are reached only after decode succeeds (`token_loop.rs:365-378,379-389`). The envelope is always named (`encode_prereserved`). Post-decode `HandleDenial::Forbidden` denials go out as an inner named-encoded `DbResponse::Error` inside the named envelope (`denied_body(..., BodyCodec::Named)`); `HandleDenial::BadRequest` is the outer `invalid_request` envelope |
+| Bearer REST | `DbResponse::Error` with `code == message == "invalid_request"` — the generic string exactly, no decoder text — HTTP status **400** (`ExecStatus::BadRequest` → `StatusCode::BAD_REQUEST`, `exec_status` at `crates/net/shamir-transport-http/src/server/service.rs:406-414`, BadRequest at 409), encoded in `err.reply_codec()` — numeric for numerically classified failures, named for sniff/named failures — (`executor.rs:244-248`; `Self::error` at `executor.rs:218-232`, including the `unwrap_or_else` fallback bytes `81 a4 6b 69 6e 64 a5 65 72 72 6f 72` = `{"kind":"error"}`)
+
+Other REST executor and HTTP-gate outcomes are outside the decode-refusal behavior specified here.
 
 Evidence: native — `handler/core.rs:564-573` (`decode_db_request` error
-arm); REST — `executor.rs:244-249`, `Self::error` at `executor.rs:218-227`
-(including the `unwrap_or_else` fallback bytes); token WebSocket —
-`token_loop.rs:349-365` (`decode_db_request` error arm; comment: "A refused
-body … is answered by the codec-neutral outer `invalid_request` envelope
-and never touches the session"). Errors are never retried under the other
-codec (§3).
+arm); REST decode refusals — `executor.rs:244-248` with HTTP 400 via
+`service.rs:406-414` (BadRequest arm at 409), the executor-level `BadRequest` outcome and the numeric reply bytes of a
+numeric-classified refusal (an unknown numeric id) are pinned by
+`codec_dispatch_tests.rs`; REST post-decode and HTTP-gate responses are
+**outside** the decode-refusal statement above and are not further specified
+here. Errors are never retried under
+the other codec (§3).
+
+**ASCII-text bodies sniff as numeric.** Because every byte `0x00..=0x7f` is a
+positive fixint (`root_sniff.rs:55-56`, dispatch at `root_sniff.rs:74,112`),
+a raw body starting with ASCII text such as `shk1-…` — first byte `s` =
+`0x73` — is *classified* `BodyCodec::Numeric` by the sniff. The refusal,
+however, never reaches strict numeric decode: inside
+`decode_db_request`'s numeric arm the raw depth walker `walk_raw_body` runs
+**before** `wire_decode` (`request_decode.rs:100-103`), and it consumes the
+leading `s` byte as a positive fixint scalar, then rejects the remaining
+bytes as trailing data (`RawCursorError::Malformed`,
+`raw_cursor.rs:418-424` — `skip_value` followed by the
+`cursor.pos != body.len()` trailing check). The failure surfaces as
+`RequestDecodeError::NumericDepth` (`request_decode.rs:35,101`), and
+`reply_codec()` still answers `BodyCodec::Numeric` for that arm
+(`request_decode.rs:50-52`). On the native and REST paths the refusal is
+therefore a **numeric** `invalid_request` body (REST: HTTP 400 through the transport status mapping). The ASCII-text example
+itself is derived from the source path above; the REST executor test
+`crates/server/shamir-server-security/src/security/perimeter/http_rest/tests/codec_dispatch_tests.rs`
+pins the numeric reply for a different numeric-classified refusal (an unknown
+numeric id), not for this ASCII body.
+In short: numeric *classification*, but a **raw-preflight** refusal
+(`NumericDepth`) — not a strict numeric decode or any
+"unowned identifier" judgement; the body is never strictly decoded.
 
 ## 6. Limits on request bodies today
 
 | Limit | Applies to | Rule |
 |---|---|---|
 | Raw depth walker | **numeric request bodies only** | every container is bounded by `MAX_RAW_WIRE_DEPTH = 256` from the body root; deeper nesting is refused (`messagepack container nesting exceeds raw wire depth bound`) |
-| Alias caps (1000 entries) | **both named and numeric request bodies**, each via its own preflight | `BatchRequest` field collections — numeric fields 7 (`queries`), 11 (`interner_epochs`) and 9 (`return_only`) — allow at most `BatchLimits::CEILING.max_queries` = 1000 occurrences per collection; on the numeric path the 1001st occurrence is refused before its value is read (`… exceeds the 1000-entry alias cap`) and the count resets per collection and per nested batch |
+| Alias caps (1000 entries) | **both named and numeric request bodies**, each via its own preflight | `BatchRequest` field collections — numeric fields 7 (`queries`), 11 (`interner_epochs`) and 9 (`return_only`) — allow at most `BatchLimits::CEILING.max_queries` = 1000 occurrences per collection; on the numeric path the **alias walker** refuses at the 1001st occurrence before reading that entry's value (`… exceeds the 1000-entry alias cap`) — note this early stop is within the alias walk only; the earlier whole-body structural pass has already scanned the full body (below) — and the count resets per collection and per nested batch |
 
 The **named path also enforces the same 1000-entry alias caps**, through its
 own raw named preflight (`validate_request_alias_caps`, wired into
@@ -183,6 +219,28 @@ own raw named preflight (`validate_request_alias_caps`, wired into
 `crates/query/shamir-query-types/src/ops/batch/req/options/wire_preflight.rs`
 and `crates/query/shamir-query-types/src/ops/batch/req/options/decode_caps.rs`
 ("Untrusted request bytes MUST pass `validate_request_alias_caps` first").
+
+**Where the numeric passes run, and what the early stop covers.** In
+`decode_db_request`'s numeric arm the raw structural pass runs **first**:
+`walk_raw_body(body)` (whole-body raw-depth scan) precedes
+`validate_numeric_request_caps(body)` (`request_decode.rs:100-103`).
+Inside `validate_numeric_request_caps` the alias traversal likewise runs
+before the second whole-body `walk_raw_body` pass, and a cap error returns
+immediately: the raw-depth pass never runs and the 1001st collection
+entry's value and everything after it are never read
+(`numeric_caps.rs:374-404`; the counter is checked against
+`MAX_ALIAS_ENTRIES` **before** the entry's value is read,
+`numeric_caps.rs:550-570`; `raw_cursor.rs:28,418`). So the "stop before the
+over-cap entry's value" early stop is a property of the alias walker's
+traversal — it happens **after** the initial full-depth structural pass has
+already scanned the whole body once, not instead of it. The first pass
+structurally validates the whole body (it skips scalar payloads by their
+declared length rather than reading every byte) and the alias walk adds a
+bounded prefix; what the cap skips is the rest of the **alias walk**, the **second**
+full-body raw pass, and strict decode (`request_decode.rs:100-103`,
+`numeric_caps.rs:374-403`) — the suffix bytes beyond the cap boundary are
+**not** skipped by ingress: the first structural pass has already traversed
+them structurally.
 
 **The named path has no raw depth walker.** The named decode arm runs only
 named alias-cap validation and `rmp_serde::from_slice`; whether a physical depth
@@ -227,23 +285,44 @@ walk first, then whole-body raw-depth pass) in
   `BodyCodec::Named`
   (`crates/client/shamir-client/src/client/session/client.rs`) and switches
   only via the explicit `connect_with_body_codec` /
-  `connect_ws_with_body_codec` / `connect_plain_with_body_codec` options
-  (`crates/client/shamir-client/src/client/session/entry.rs`,
-  `ConnectOptions::with_body_codec` in
-  `crates/client/shamir-client/src/client/session/options.rs`).
+  `connect_ws_with_body_codec` / `connect_plain_with_body_codec` entry
+  points, each taking a `BodyCodecOptions` built with
+  `ConnectOptions::with_body_codec` (which returns `BodyCodecOptions`)
+  (`crates/client/shamir-client/src/client/session/entry.rs:81-98`,
+  `crates/client/shamir-client/src/client/session/options.rs:65-77`). The
+  REST client selects the codec via `TokenHttpOptions::with_body_codec`
+  (`crates/client/shamir-client/src/client/session/token/options.rs:24-49`);
+  a searched-and-absent counterpart: `TokenWsOptions` in the same file has
+  **no** body-codec option (`token/options.rs:59-90`).
 - **The server accepts both forms** at all its request decode points
   (§4) — the sniff decides per body.
 - **TypeScript codec support today** (`crates/client/shamir-client-ts/src/core/support/wire-dict/root/`):
   - unit variants of **both** roots, encoded as the bare id and decoded
     from the bare id or the `{id: nil}` form (`root/common.ts`,
     `encodeRootValue`/`decodeRootValue`, `RootVariantEntry.unit`);
-  - exactly one payload variant: `DbResponse::TxRolledBack`, whose struct
-    payload is field index 0, `tx_handle: u64` (`root/response.ts`,
-    `TX_ROLLED_BACK_FIELDS`);
-  - **no** `DbRequest` payload variant: `root/request.ts` passes empty
-    payload encoder/reader tables, and any payload variant of either root
-    raises `UnsupportedRootVariantError`
-    (`root/common.ts`, `errors.ts`).
+  - payload variants whose generated field tables exist in `ids.gen.ts`
+    (`DB_REQUEST_PAYLOAD_FIELDS`, `ids.gen.ts:73-110`; `DB_RESPONSE_PAYLOAD_FIELDS`,
+    `ids.gen.ts:111-160`): `DbRequest` — `tx_rollback`,
+    `change_password_challenge`, `set_superuser`, `set_replicator`,
+    `list_api_tokens`, `revoke_api_token`, `revoke_user_tokens`,
+    `get_ddl_op_status`; `DbResponse` — `as_of_visibility_timeout`,
+    `user_created`, `superuser_set`, `replicator_set`,
+    `api_user_tokens_revoked`, `error`, `tx_opened`, `tx_rolled_back`,
+    `change_password_challenge` (payload encoders/decoders are built from
+    these tables in `root/request.ts:12-15` and `root/response.ts:9-12`,
+    exercised by `root/__tests__/root.test.ts:39-52,100-161`).
+  - payload variants **outside** those tables (e.g. `DbRequest::execute`,
+    `wait_for_visibility`, `DbResponse::batch`) raise
+    `UnsupportedRootVariantError` on encode of a well-formed frame, and a
+    well-formed frame at such a site raises it on decode
+    (`root/common.ts:286-292,303-323`; `root.test.ts:163-197`). Nuance: an
+    **unsupported malformed payload can fail the strict parse first** — for
+    the frames of the cited tests, a second root entry after a well-formed
+    first payload is `multiple-entries` (a truncated second key is `decode`:
+    the reader parses the first payload and the second key before raising it),
+    a positional array payload is `positional-struct`, trailing bytes are
+    `decode` (`root.test.ts:199-247`); `UnsupportedRootVariantError` is never reached
+    for such frames.
 
 This slice is **not** full TypeScript coverage of the type graph; see §10.
 
@@ -272,9 +351,9 @@ Hex is as written in the files.
 | `00` | `dbrequest-ping` / `dbresponse-pong`, accept — the shared vector's exact hex `00`; request oracle `request_tests.rs:128,388-394` (`Ping` = id 0, unit → `numeric == [id]` = `[0x00]`), response oracle `response_tests.rs:156,434-440` (`Pong` = id 0, same `[0x00]` pin) | bare unit id: `DbRequest::Ping` (id 0), `DbResponse::Pong` (id 0) |
 | `8100c0` | `dbrequest-ping-nil-form`, accept | the `{id: nil}` map form of a unit variant — decodable, never written by a producer |
 | `8112810009` | `dbresponse-tx-rolled-back`, accept | one-entry map `{id 0x12 = 18: payload}`; the payload is an indexed struct map `{field 0: 9}` (field index 0 = `tx_handle`, value fixint 9) |
-| `810283000401a3646230028600c002c20783a17282008100830092a3686f74a57573657273018200910001c2058100820005010a01c3a169820081018200a57573657273019181a37174790101c3a177830081008200a57573657273018200910001c201c3038109810091a661637469766508c20a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400c00` | `dbrequest-execute-frame-a`, accept | payload variant at root: one-entry map, id `02` (`Execute`), payload an indexed struct map (filter, parameters, resource refs) |
+| `810283000401a3646230028600c002c20783a17282008100830092a3686f74a57573657273018200910001c2058100820005010a01c3a169820081018200a57573657273019181a37174790101c3a177830081008200a57573657273018200910001c201c3038109810091a661637469766508c20a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400c00` | `dbrequest-execute-frame-a`, accept | payload variant at root: one-entry map, id `02` (`Execute`), payload the indexed `Execute` struct map — fields 0 `query_version` (fixint 4), 1 `db` (`"db0"`), 2 `batch` (`BatchRequest`); see the exact vector and `execute_oracle_tests.rs:10-14,188-194,485-500` |
 | `8163c0` | `dbrequest-reject-unknown-identifier` / `dbresponse-reject-unknown-identifier`, reject, error class `invalid-identifier`; oracle `CASES[0]` (`81 63 c0`, `InvalidIdentifier`) | one-entry map with key `0x63` = 99, an id no variant owns |
-| `8200c001c0` | `dbrequest-reject-second-entry`, reject, error class `multiple-entries`; oracle `CASES[1]` (`82 00 c0 01 c0`, `MultipleEntries`) | two entries in the external-enum root map — a second root entry is refused |
+| `8200c001c0` | `dbrequest-reject-second-entry`, reject, error class `multiple-entries`; oracle `CASES[1]` (`82 00 c0 01 c0`, `MultipleEntries`) | two entries in the external-enum root map — a second root entry is refused. **Class depends on the observer**: `MultipleEntries` is the typed strict-decode oracle result (`typed_error_contract.rs:10-15`), but the server ingress preflight intercepts a second root entry earlier, in the numeric caps walker, reporting `NumericCaps(Malformed)` (`preflight/tests/request_decode_tests.rs:621-628`) |
 | `80` | `dbrequest-reject-empty-map`, reject, error class `invalid-shape` | empty root map has no first key (the sniff refuses it as `EmptyMap`) |
 | `a178` | `dbrequest-reject-root-string`, reject, error class `invalid-shape` | a string root is neither map nor unsigned integer (`NotMapOrUnsigned`) |
 
@@ -283,29 +362,47 @@ and `decode` are the four classes covered by the shared typed-error contract
 (`typed_error_contract.rs`, the `Expected` enum's four variants and the
 `CASES` table) — they are not the whole of `StrictIdsError`, which also has a
 `PositionalStruct` variant (`crates/query/shamir-query-types/src/wire/codec/strict_ids.rs:10-26`).
+The error classes in this table and in `CASES` label the **strict-codec /
+typed-oracle** layer; they are not the server's ingress classification, which
+(`decode_db_request`) reports per `RequestDecodeError` arm — e.g. the
+`multiple-entries` oracle case surfaces at ingress as `NumericCaps(Malformed)`
+(above), and the numeric alias caps add the `… exceeds the 1000-entry alias
+cap` class of §6.
 
 ## 10. Not covered yet
 
 Explicitly **not** in scope today; no dates or versions are promised:
 
 - TypeScript codec coverage of the two roots is a **slice**, not the full
-  root payload type graph: the dedicated root codec covers only the unit
-  variants of both roots and `DbResponse::TxRolledBack` (§8), while the TS
+  root payload type graph: the dedicated root codec covers the unit variants
+of both roots and the payload variants listed in §8, while the TS
   network paths still call the generic named `encode`/`decode`
   (`crates/client/shamir-client-ts/src/core/protocol/token/{http.ts,ws.ts}`
   importing `crates/client/shamir-client-ts/src/core/protocol/framing.ts`).
   Full TypeScript type-graph support remains future/unimplemented. This is
   unimplemented TS coverage — it says nothing about the Rust numeric
   grammar, which is implemented (§2, §9).
+
 - Generic `QueryValue` maps remain **data**, not protocol dictionary maps:
   `IndexedMap` forwards dynamic map keys unchanged
   (`crates/query/shamir-query-types/src/wire/codec/indexed_keys.rs:58-79`),
   and `QueryValue` maps use string keys. A numeric root/DTO does not turn
-  dynamic value-map keys into indexed protocol identifiers. DTO conversion
-  for the current step-7 named reply DTOs/projections remains pending where
-  the ledger lists them
-  (`crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/shards/step_7.txt`:
-  the listed reply DTOs are `Pending` in the inventory design).
+  dynamic value-map keys into indexed protocol identifiers. The specific
+  step-7 reply-projection DTO conversions listed in the ledger remain
+  pending rather than converted. The pending shard
+  `crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/shards/step_7.txt`
+  currently lists **10** types (`step_7.txt:1-10`); six other step-7 leaves
+  are recorded **Classified** through standalone byte-oracle drift proofs
+  (`crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/wire_dictionary_ledger/core/status.rs:18-50,120-148`).
+  The typed reply boundary is a necessary design item because a generic
+  adapter preserves dynamic map keys rather than indexing them
+  (`docs/dev-artifacts/design/wire-dict-2-step-7-reply-dtos.md:132`), and the
+  per-family plan rows keep the listed migrations **Pending** (e.g. the
+  SeedRepositoryStatus and Migration-six rows,
+  `wire-dict-2-step-7-reply-dtos.md:128,130`, with the pending shard at
+  `crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/shards/step_7.txt`).
+  This is a statement about those listed DTO conversions only — not a claim
+  that all replies, or all `DbResponse` types, are non-numeric.
 - Out-of-codec selection concerns, not numeric-grammar gaps: no decision has
   been made on a named-path depth bound (§6), and the server does not read
   the `x-shamir-body-codec` header (§7); both are codec-selection choices
