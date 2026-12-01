@@ -215,7 +215,7 @@ describe('wire dictionary id tables drift', () => {
     expect(variant.shape).toBe('struct');
     expect(variant.fields!.some((field) => terminalTag(field) === undefined)).toBe(true);
     const terminalField = variant.fields!.find((field) => terminalTag(field) !== undefined)!;
-    (terminalField as { serde: { name: string; value?: string }[] }).serde = [
+    (terminalField as unknown as { serde: { name: string; value?: string }[] }).serde = [
       { name: 'default' },
       { name: 'skip_serializing_if', value: 'Option::is_none' },
       { name: 'deserialize_with', value: 'de_some' },
