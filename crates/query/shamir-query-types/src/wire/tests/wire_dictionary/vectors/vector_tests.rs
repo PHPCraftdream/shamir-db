@@ -14,7 +14,7 @@ use crate::admin::{ActivityRow, ListShapeStatsReq, ResetShapeStatsReq, ResourceR
 use crate::batch::{BatchOp, QueryEntry};
 use crate::read::filter::{Filter, FilterValue};
 use crate::wire::codec::{wire_decode, StrictIdsError};
-use crate::wire::ReplRequest;
+use crate::wire::{DbRequest, DbResponse, ReplRequest};
 use serde::de::DeserializeOwned;
 
 /// Typed-error classes of the shared contract
@@ -76,6 +76,10 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("ActivityRow", roundtrip::<ActivityRow>),
     ("ResetShapeStatsReq", roundtrip::<ResetShapeStatsReq>),
     ("ListShapeStatsReq", roundtrip::<ListShapeStatsReq>),
+    // Round B2 roots (`roots_side/` oracles): numeric root = one-entry map
+    // `{id: payload}`, unit variants as the bare id.
+    ("DbRequest", roundtrip::<DbRequest>),
+    ("DbResponse", roundtrip::<DbResponse>),
     // Item-3 scalar roots: plain std / serde_bytes types that `wire_decode`
     // already accepts at the root through `StrictIds` (scalar `deserialize_*`
     // calls and `deserialize_byte_buf` are forwarded unchanged); no new
@@ -91,9 +95,18 @@ const TABLE: &[(&str, RoundtripFn)] = &[
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
 /// decoded type whose shape satisfies the shared contract (unit variant at id 0,
-/// payload variant at id 1), so all eight shared negative bytes are asserted
-/// against it through the SAME classifier source as `typed_error_contract.rs`.
-const REJECT_TABLE: &[(&str, ObserveFn)] = &[("FilterValue", observe_reject::<FilterValue>)];
+/// payload variant at id 1); the roots `DbRequest` and `DbResponse` have the
+/// same shape (unit id 0, payload id 1), and `roots_side/typed_error_tests.rs`
+/// loops every one of the 13 shared negative bytes through BOTH roots, so the
+/// same cases are asserted per root through the SAME classifier source as
+/// `typed_error_contract.rs`.
+const REJECT_TABLE: &[(&str, ObserveFn)] = &[
+    ("FilterValue", observe_reject::<FilterValue>),
+    // Round B2 roots: `roots_side/typed_error_tests.rs` loops EVERY shared
+    // contract case through BOTH root types, so all 13 cases apply per root.
+    ("DbRequest", observe_reject::<DbRequest>),
+    ("DbResponse", observe_reject::<DbResponse>),
+];
 
 fn expected_from_name(name: &str) -> Option<Expected> {
     match name {
@@ -125,6 +138,13 @@ struct Vector {
     ty: String,
     bytes: Vec<u8>,
     error: Option<String>,
+    /// Wire name of the sampled root variant (root-family accept vectors;
+    /// REQUIRED for a `nil_form` vector, used to find its bare-id twin).
+    variant: Option<String>,
+    /// True for the `{id: nil}` map form of a unit variant: the bytes DECODE
+    /// to the unit variant, but the canonical re-encode is the bare id, so
+    /// byte equality cannot hold (the roots_side oracles pin exactly this).
+    nil_form: bool,
 }
 
 fn parse_vector(value: &serde_json::Value) -> Result<Vector, String> {
@@ -175,6 +195,23 @@ fn parse_vector(value: &serde_json::Value) -> Result<Vector, String> {
     if family.is_empty() {
         return Err(format!("`{name}`: `family` must be non-empty"));
     }
+    let variant = match obj.get("variant") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("`{name}`: `variant` must be a string"))?,
+        ),
+    };
+    let nil_form = match obj.get("nilForm") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("`{name}`: `nilForm` must be a boolean"))?,
+    };
+    if nil_form && variant.is_none() {
+        return Err(format!("`{name}`: `nilForm` vectors require a `variant`"));
+    }
     Ok(Vector {
         name,
         family,
@@ -182,6 +219,8 @@ fn parse_vector(value: &serde_json::Value) -> Result<Vector, String> {
         ty,
         bytes,
         error,
+        variant,
+        nil_form,
     })
 }
 
@@ -206,6 +245,9 @@ fn wire_dictionary_numeric_vectors() {
     }
 
     // Accepts: dispatch through the exhaustive table, assert exact bytes.
+    // A `nilForm` vector carries the `{id: nil}` map form of a unit variant:
+    // it must decode, and the canonical re-encode is the bare id of its
+    // non-nil bare-id twin (same type + variant) in this fixture.
     for v in vectors.iter().filter(|v| v.kind == "accept") {
         let Some(&(_, roundtrip)) = TABLE.iter().find(|(ty, _)| *ty == v.ty) else {
             failures.push(format!(
@@ -214,6 +256,37 @@ fn wire_dictionary_numeric_vectors() {
             ));
             continue;
         };
+        if v.nil_form {
+            // The `{id: nil}` map form decodes to the unit variant whose
+            // canonical re-encode is the BARE id; require it to equal the
+            // bytes of the non-nil bare-id vector of the SAME type + variant
+            // (grounded in the fixture, no hardcoded ids here).
+            let twin = vectors.iter().find(|w| {
+                w.kind == "accept"
+                    && w.family == "root"
+                    && !w.nil_form
+                    && w.ty == v.ty
+                    && w.variant == v.variant
+            });
+            let Some(twin) = twin else {
+                failures.push(format!(
+                    "`{}`: nil-form vector has no bare-id accept twin for type `{}` variant `{}`",
+                    v.name,
+                    v.ty,
+                    v.variant.as_deref().unwrap_or("?")
+                ));
+                continue;
+            };
+            match roundtrip(&v.bytes) {
+                Ok(reencoded) if reencoded == twin.bytes => {}
+                Ok(reencoded) => failures.push(format!(
+                    "`{}`: nil-form re-encode must be the bare id of the twin `{}` ({:02x?}), got {:02x?}",
+                    v.name, twin.name, twin.bytes, reencoded
+                )),
+                Err(e) => failures.push(format!("`{}`: nil-form decode failed: {e}", v.name)),
+            }
+            continue;
+        }
         match roundtrip(&v.bytes) {
             Ok(reencoded) if reencoded == v.bytes => {}
             Ok(reencoded) => failures.push(format!(
