@@ -428,25 +428,35 @@ async fn boot_with(login: Option<LoginSetup>) -> TokenFixture {
     fixture
 }
 
+/// Bound for the fixture's admin setup network operations (connect,
+/// execute, close) — each is an explicit Tokio timeout, checked.
+const SETUP_AWAIT: Duration = Duration::from_secs(60);
+
 async fn create_items_table(native: SocketAddr) {
-    let admin = Client::connect(ConnectOptions {
-        addr: native,
-        server_name: SERVER_NAME.into(),
-        username: "admin".into(),
-        password: Zeroizing::new(ADMIN_PASSWORD.to_vec()),
-        accept_new_host: true,
-        trusted_pin: None,
-        connect_timeout: Some(Duration::from_secs(10)),
-        handshake_timeout: Some(Duration::from_secs(60)),
-        request_timeout: Some(Duration::from_secs(30)),
-    })
+    let admin = tokio::time::timeout(
+        SETUP_AWAIT,
+        Client::connect(ConnectOptions {
+            addr: native,
+            server_name: SERVER_NAME.into(),
+            username: "admin".into(),
+            password: Zeroizing::new(ADMIN_PASSWORD.to_vec()),
+            accept_new_host: true,
+            trusted_pin: None,
+            connect_timeout: Some(Duration::from_secs(10)),
+            handshake_timeout: Some(Duration::from_secs(60)),
+            request_timeout: Some(Duration::from_secs(30)),
+        }),
+    )
     .await
+    .expect("admin connect timeout")
     .expect("admin connect");
-    admin
-        .execute("default", create_table_batch())
+    tokio::time::timeout(SETUP_AWAIT, admin.execute("default", create_table_batch()))
         .await
+        .expect("admin create-table timeout")
         .expect("create table");
-    admin.close().await;
+    tokio::time::timeout(SETUP_AWAIT, admin.close())
+        .await
+        .expect("admin close timeout");
 }
 
 fn create_table_batch() -> BatchRequest {
