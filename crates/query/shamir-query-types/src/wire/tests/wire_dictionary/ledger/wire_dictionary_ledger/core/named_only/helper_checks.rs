@@ -13,7 +13,7 @@ use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::s
 
 use super::attr_utils::{expr_attrs, has_derive, impl_item_attrs, is_cfg_test, item_attrs};
 
-struct HelperSourceChecks<'a> {
+struct HelperSourceChecks<'a, 'ast> {
     helper: &'a str,
     owner: &'a str,
     definitions: usize,
@@ -22,7 +22,104 @@ struct HelperSourceChecks<'a> {
     manual_serialize: bool,
     owner_mentions_helper: bool,
     owner_attr_mentions_helper: bool,
+    owner_named_module: Option<String>,
+    /// Lexical scopes seen so far (file root first, then each inline module
+    /// body). The top of the stack at the moment an owner definition is
+    /// visited is the exact scope the owner is declared in.
+    scope_items: Vec<&'ast [syn::Item]>,
+    /// The direct item list of the scope the owner was declared in.
+    owner_scope_items: Option<&'ast [syn::Item]>,
     errors: Vec<String>,
+}
+
+/// The name of the inline module an owner's own
+/// `#[wire_codec(named_with = "<module>")]` attribute points at. The
+/// attribute may sit among other attributes (as on `BatchOp`, next to
+/// `crate = ...`) and inside `cfg_attr`, and works on structs and enums
+/// alike.
+fn wire_codec_named_with_module(attrs: &[syn::Attribute]) -> syn::Result<Option<String>> {
+    fn in_meta(meta: &syn::Meta) -> syn::Result<Option<String>> {
+        match meta {
+            syn::Meta::List(list) if list.path.is_ident("wire_codec") => {
+                let metas = list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )?;
+                let mut found = None;
+                for nested in &metas {
+                    if nested.path().is_ident("named_with") {
+                        match nested {
+                            syn::Meta::NameValue(value) => {
+                                if let syn::Expr::Lit(syn::ExprLit {
+                                    lit: syn::Lit::Str(lit),
+                                    ..
+                                }) = &value.value
+                                {
+                                    found = Some(lit.value());
+                                } else {
+                                    return Err(syn::Error::new_spanned(
+                                        nested,
+                                        "wire_codec named_with value must be a string",
+                                    ));
+                                }
+                            }
+                            _ => {
+                                return Err(syn::Error::new_spanned(
+                                    nested,
+                                    "wire_codec named_with value must be a string",
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(found)
+            }
+            syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+                let metas = list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )?;
+                for nested in metas.iter().skip(1) {
+                    if let found @ Some(_) = in_meta(nested)? {
+                        return Ok(found);
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    let found = None;
+    for attr in attrs {
+        if attr.path().is_ident("wire_codec") || attr.path().is_ident("cfg_attr") {
+            if let found @ Some(_) = in_meta(&attr.meta)? {
+                return Ok(found);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Second pass: does the direct child module named by the owner's
+/// `named_with` attribute — at the owner's exact lexical parent scope —
+/// mention the helper? Only non-`cfg(test)` modules count, matching the
+/// rest of this checker. Nested same-name modules in unrelated scopes can
+/// never satisfy this.
+fn named_module_mentions_helper(scope: &[syn::Item], module: &str, helper: &str) -> bool {
+    let named = scope.iter().find_map(|item| match item {
+        syn::Item::Mod(item) if !item.attrs.iter().any(is_cfg_test) && item.ident == module => {
+            Some(item)
+        }
+        _ => None,
+    });
+
+    match named {
+        Some(item) if item.content.is_some() => {
+            let mut refs = HelperReference(helper, false);
+            refs.visit_item_mod(item);
+            refs.1
+        }
+        _ => false,
+    }
 }
 
 /// An owner may reference its decode helper through a serde container
@@ -50,7 +147,7 @@ fn owner_attr_mentions_helper(attrs: &[syn::Attribute], helper: &str) -> bool {
     })
 }
 
-impl HelperSourceChecks<'_> {
+impl HelperSourceChecks<'_, '_> {
     fn inspect_definition(&mut self, ident: &syn::Ident, attrs: &[syn::Attribute]) {
         if attrs.iter().any(is_cfg_test) {
             return;
@@ -73,18 +170,41 @@ impl HelperSourceChecks<'_> {
         if attrs.iter().any(is_cfg_test) {
             return;
         }
-        if ident == self.owner && owner_attr_mentions_helper(attrs, self.helper) {
-            self.owner_attr_mentions_helper = true;
+        if ident == self.owner {
+            match wire_codec_named_with_module(attrs) {
+                Ok(module) => {
+                    if module.is_some() {
+                        self.owner_named_module = module;
+                        self.owner_scope_items = self.scope_items.last().copied();
+                    }
+                }
+                Err(error) => self.errors.push(error.to_string()),
+            }
+            if owner_attr_mentions_helper(attrs, self.helper) {
+                self.owner_attr_mentions_helper = true;
+            }
         }
     }
 }
 
-impl<'ast> Visit<'ast> for HelperSourceChecks<'_> {
+impl<'ast> Visit<'ast> for HelperSourceChecks<'_, 'ast> {
+    fn visit_file(&mut self, file: &'ast syn::File) {
+        self.scope_items.push(file.items.as_slice());
+        syn::visit::visit_file(self, file);
+        self.scope_items.pop();
+    }
+
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if item.attrs.iter().any(is_cfg_test) {
             return;
         }
-        syn::visit::visit_item_mod(self, item);
+        if let Some((_, content)) = &item.content {
+            self.scope_items.push(content.as_slice());
+            syn::visit::visit_item_mod(self, item);
+            self.scope_items.pop();
+        } else {
+            syn::visit::visit_item_mod(self, item);
+        }
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
@@ -202,6 +322,12 @@ impl<'ast> Visit<'ast> for HelperReference<'_> {
         }
     }
 
+    fn visit_arm(&mut self, node: &'ast syn::Arm) {
+        if !node.attrs.iter().any(is_cfg_test) {
+            syn::visit::visit_arm(self, node);
+        }
+    }
+
     fn visit_path(&mut self, path: &'ast syn::Path) {
         if path.segments.iter().any(|segment| segment.ident == self.0) {
             self.1 = true;
@@ -229,6 +355,9 @@ pub(in crate::wire::tests::wire_dictionary) fn validate_named_only_helper_source
         manual_serialize: false,
         owner_mentions_helper: false,
         owner_attr_mentions_helper: false,
+        owner_named_module: None,
+        scope_items: Vec::new(),
+        owner_scope_items: None,
         errors: Vec::new(),
     };
     checks.visit_file(&helper_ast);
@@ -241,11 +370,19 @@ pub(in crate::wire::tests::wire_dictionary) fn validate_named_only_helper_source
         manual_serialize: false,
         owner_mentions_helper: false,
         owner_attr_mentions_helper: false,
+        owner_named_module: None,
+        scope_items: Vec::new(),
+        owner_scope_items: None,
         errors: Vec::new(),
     };
     owner_checks.visit_file(&owner_ast);
     checks.owner_mentions_helper |= owner_checks.owner_mentions_helper;
     checks.owner_attr_mentions_helper |= owner_checks.owner_attr_mentions_helper;
+    if let Some(module) = owner_checks.owner_named_module.as_deref() {
+        if let Some(scope) = owner_checks.owner_scope_items {
+            checks.owner_mentions_helper |= named_module_mentions_helper(scope, module, helper);
+        }
+    }
     checks.manual_serialize |= owner_checks.manual_serialize;
     checks.errors.extend(owner_checks.errors);
     if let Some(error) = checks.errors.first() {
