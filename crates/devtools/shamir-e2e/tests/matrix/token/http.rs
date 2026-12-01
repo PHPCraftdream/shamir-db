@@ -1,5 +1,7 @@
 //! Token-authenticated REST client against a live HTTP listener.
 
+mod numeric;
+
 use shamir_client::{
     ApiToken, ClientError, DbRequest, TokenHttpClient, TokenHttpOptions, CURRENT_QUERY_LANG_VERSION,
 };
