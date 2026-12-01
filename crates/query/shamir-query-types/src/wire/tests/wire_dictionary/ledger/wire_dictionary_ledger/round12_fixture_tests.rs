@@ -162,7 +162,7 @@ fn plain_unit_enum_source_classification_and_evidence_rules() {
                 "enum",
                 kind,
                 true,
-                Some("Mood wire_encode(value); wire_decode(bytes);"),
+                Some("fn check(v: Mood) { let _ = wire_encode(&v); let _ = wire_decode::<Mood>(&[]); }"),
             );
             record_rejection(
                 &mut failures,
@@ -190,7 +190,7 @@ fn plain_unit_enum_source_classification_and_evidence_rules() {
                     "struct",
                     struct_kind,
                     true,
-                    Some("MoodLike wire_encode(value); wire_decode(bytes);"),
+                    Some("fn check(v: MoodLike) { let _ = wire_encode(&v); let _ = wire_decode::<MoodLike>(&[]); }"),
                 ),
                 "requires snapshot kind enum",
             );

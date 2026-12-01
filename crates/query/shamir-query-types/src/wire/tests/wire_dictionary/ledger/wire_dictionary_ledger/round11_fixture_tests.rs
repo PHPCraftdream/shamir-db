@@ -1,3 +1,6 @@
+//! Round-11 fixtures, rewritten so that every independent case is recorded
+//! into one aggregate message instead of stopping at the first failure.
+
 use crate::wire::tests::wire_dictionary::ledger::wire_dictionary_ledger::{
     converted_types_from_sources, statuses_from_shards_classified,
     validate_named_only_helper_source, validate_named_only_helper_state,
@@ -9,83 +12,148 @@ use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Aggregate every independent fixture outcome into one message: a failure is
+/// only a recorded `String`, never an early panic.
+fn record(failures: &mut Vec<String>, label: &str, outcome: &Result<(), String>) {
+    if let Err(error) = outcome {
+        failures.push(format!("{label}: {error}"));
+    }
+}
+
+fn record_rejection<T>(
+    failures: &mut Vec<String>,
+    label: &str,
+    outcome: Result<T, String>,
+    needle: &str,
+) {
+    match outcome {
+        Ok(_) => failures.push(format!("{label}: unexpectedly accepted")),
+        Err(error) => {
+            if !error.contains(needle) {
+                failures.push(format!(
+                    "{label}: error {error:?} does not mention {needle:?}"
+                ));
+            }
+        }
+    }
+}
+
 #[test]
 fn secret_string_terminal_is_named_and_cannot_remain_pending() {
+    let mut failures = Vec::new();
     let named = BTreeSet::from(["SecretString".to_string()]);
-    let state = statuses_from_shards_classified(&[], &["SecretString"], &[], &[], &[], &named)
-        .expect("named terminal");
-    assert!(state.contains_key("SecretString"));
 
-    let collision = statuses_from_shards_classified(
-        &[("step_5", &["SecretString"])],
-        &["SecretString"],
-        &[],
-        &[],
-        &[],
-        &named,
-    )
-    .expect_err("terminal cannot also be pending");
-    assert!(collision.contains("SecretString") && collision.contains("step_5.txt"));
+    match statuses_from_shards_classified(&[], &["SecretString"], &[], &[], &[], &named) {
+        Ok(state) => {
+            if !state.contains_key("SecretString") {
+                failures.push("named terminal SecretString is not in its state map".into());
+            }
+        }
+        Err(error) => failures.push(format!("named terminal: {error}")),
+    }
 
-    let unnamed =
-        statuses_from_shards_classified(&[], &["SecretString"], &[], &[], &[], &BTreeSet::new())
-            .expect_err("terminal must name a snapshot type");
-    assert!(unnamed.contains("SecretString") && unnamed.contains("not a named snapshot type"));
+    record_rejection(
+        &mut failures,
+        "terminal cannot also be pending",
+        statuses_from_shards_classified(
+            &[("step_5", &["SecretString"])],
+            &["SecretString"],
+            &[],
+            &[],
+            &[],
+            &named,
+        ),
+        "step_5.txt",
+    );
+
+    record_rejection(
+        &mut failures,
+        "terminal must name a snapshot type",
+        statuses_from_shards_classified(&[], &["SecretString"], &[], &[], &[], &BTreeSet::new()),
+        "not a named snapshot type",
+    );
+
+    assert!(
+        failures.is_empty(),
+        "terminal naming fixture failures:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
 fn named_only_helper_rejects_serialize_owner_omission_and_ledger_overlap() {
+    let mut failures = Vec::new();
     let owner = "impl Deserialize for BatchOp { fn deserialize(&self) { CancelRequestWire::deserialize(); } }";
     let source = "#[derive(Deserialize)] struct CancelRequestWire;";
-    assert!(
-        validate_named_only_helper_source("CancelRequestWire", "BatchOp", source, owner).is_ok()
+
+    record(
+        &mut failures,
+        "valid helper/owner source is accepted",
+        &validate_named_only_helper_source("CancelRequestWire", "BatchOp", source, owner),
     );
 
-    let derives_serialize = "#[derive(Deserialize, Serialize)] struct CancelRequestWire;";
-    assert!(validate_named_only_helper_source(
-        "CancelRequestWire",
-        "BatchOp",
-        derives_serialize,
-        owner
-    )
-    .expect_err("Serialize derive rejected")
-    .contains("must not derive Serialize"));
+    record_rejection(
+        &mut failures,
+        "Serialize-derived helper is rejected",
+        validate_named_only_helper_source(
+            "CancelRequestWire",
+            "BatchOp",
+            "#[derive(Deserialize, Serialize)] struct CancelRequestWire;",
+            owner,
+        ),
+        "must not derive Serialize",
+    );
 
-    assert!(validate_named_only_helper_source(
-        "CancelRequestWire",
-        "BatchOp",
-        source,
-        "impl Deserialize for BatchOp {}"
-    )
-    .expect_err("owner omits helper")
-    .contains("does not reference helper"));
+    record_rejection(
+        &mut failures,
+        "owner omits helper",
+        validate_named_only_helper_source(
+            "CancelRequestWire",
+            "BatchOp",
+            source,
+            "impl Deserialize for BatchOp {}",
+        ),
+        "does not reference helper",
+    );
 
-    assert!(validate_named_only_helper_source(
-        "CancelRequestWire",
-        "BatchOp",
-        source,
-        "impl Deserialize for BatchOp { fn deserialize(&self) { #[cfg(test)] { CancelRequestWire::deserialize(); } } }"
-    )
-    .expect_err("owner helper mention only under cfg(test)")
-    .contains("does not reference helper"));
+    record_rejection(
+        &mut failures,
+        "owner helper mention only under cfg(test)",
+        validate_named_only_helper_source(
+            "CancelRequestWire",
+            "BatchOp",
+            source,
+            "impl Deserialize for BatchOp { fn deserialize(&self) { #[cfg(test)] { CancelRequestWire::deserialize(); } } }",
+        ),
+        "does not reference helper",
+    );
 
-    let cfg_test_mod_definition = r#"
+    record_rejection(
+        &mut failures,
+        "helper definition only in cfg(test) module is not production evidence",
+        validate_named_only_helper_source(
+            "CancelRequestWire",
+            "BatchOp",
+            r#"
         #[cfg(test)]
         mod tests {
             #[derive(Deserialize, Serialize)]
             struct CancelRequestWire;
         }
-    "#;
-    let cfg_test_mod_error = validate_named_only_helper_source(
-        "CancelRequestWire",
-        "BatchOp",
-        cfg_test_mod_definition,
-        owner,
-    )
-    .expect_err("helper definition only in cfg(test) module is not production evidence");
-    assert!(cfg_test_mod_error.contains("must have exactly one definition"));
+    "#,
+            owner,
+        ),
+        "must have exactly one definition",
+    );
 
-    let cfg_test_mod_owner = r#"
+    record_rejection(
+        &mut failures,
+        "owner helper mention only in cfg(test) module",
+        validate_named_only_helper_source(
+            "CancelRequestWire",
+            "BatchOp",
+            source,
+            r#"
         impl Deserialize for BatchOp {
             fn deserialize(&self) {}
         }
@@ -95,113 +163,178 @@ fn named_only_helper_rejects_serialize_owner_omission_and_ledger_overlap() {
                 fn deserialize(&self) { CancelRequestWire::deserialize(); }
             }
         }
-    "#;
-    assert!(validate_named_only_helper_source(
-        "CancelRequestWire",
-        "BatchOp",
-        source,
-        cfg_test_mod_owner
-    )
-    .expect_err("owner helper mention only in cfg(test) module")
-    .contains("does not reference helper"));
+    "#,
+        ),
+        "does not reference helper",
+    );
 
-    let pending = statuses_from_shards_classified(
-        &[("step_4", &["CancelRequestWire"])],
-        &[],
-        &[("CancelRequestWire", "BatchOp")],
-        &[],
-        &[],
-        &BTreeSet::from(["CancelRequestWire".to_string()]),
-    )
-    .expect_err("helper cannot overlap pending");
-    assert!(pending.contains("CancelRequestWire") && pending.contains("step_4.txt"));
+    record_rejection(
+        &mut failures,
+        "helper cannot overlap pending",
+        statuses_from_shards_classified(
+            &[("step_4", &["CancelRequestWire"])],
+            &[],
+            &[("CancelRequestWire", "BatchOp")],
+            &[],
+            &[],
+            &BTreeSet::from(["CancelRequestWire".to_string()]),
+        ),
+        "step_4.txt",
+    );
 
-    let states = BTreeMap::from([("CancelRequestWire".to_string(), Status::Classified)]);
-    assert!(validate_named_only_helper_state(
-        "CancelRequestWire",
-        &states,
-        &BTreeSet::from(["CancelRequestWire".to_string()])
-    )
-    .expect_err("helper cannot overlap converted")
-    .contains("also detected as converted"));
+    record_rejection(
+        &mut failures,
+        "helper cannot overlap converted",
+        validate_named_only_helper_state(
+            "CancelRequestWire",
+            &BTreeMap::from([("CancelRequestWire".to_string(), Status::Classified)]),
+            &BTreeSet::from(["CancelRequestWire".to_string()]),
+        ),
+        "also detected as converted",
+    );
+
+    assert!(
+        failures.is_empty(),
+        "named-only helper fixture failures:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
 fn plain_struct_drift_proof_requires_struct_plain_derive_and_textual_test_evidence() {
+    let mut failures = Vec::new();
     let source = "#[derive(Serialize, Deserialize)] struct Synthetic { field: u8 }";
-    let kind = source_impl_kind_from_source(source, "Synthetic").expect("source classification");
-    assert_eq!(kind, SourceImplKind::PlainDerived);
-    assert!(validate_plain_struct_drift_proof_evidence(
-        "Synthetic",
-        "wire/tests/synthetic.rs",
-        "struct",
-        kind,
-        true,
-        Some(
-            "fn check(value: Synthetic) { let _ = wire_encode(&value); let _ = wire_decode::<Synthetic>(&[]); }",
-        )
-    )
-    .is_ok());
 
-    assert!(validate_plain_struct_drift_proof_evidence(
-        "Synthetic",
-        "missing.rs",
-        "struct",
-        kind,
-        false,
-        None
-    )
-    .expect_err("missing active test path")
-    .contains("missing"));
+    let kind = match source_impl_kind_from_source(source, "Synthetic") {
+        Ok(kind) => {
+            if kind != SourceImplKind::PlainDerived {
+                failures.push(format!(
+                    "plain derived struct classified as {kind:?}, not PlainDerived"
+                ));
+            }
+            kind
+        }
+        Err(error) => {
+            // Record the classification failure, but keep running the other
+            // independent cases with a conservative fallback kind.
+            failures.push(format!("source classification: {error}"));
+            SourceImplKind::Mixed
+        }
+    };
 
-    for text in [
-        "fn check(v: u8) { let _ = wire_encode(&v); let _ = wire_decode::<u8>(&[]); }",
-        "fn check(value: Synthetic) { let _ = wire_decode::<Synthetic>(&[]); }",
-        "fn check(value: Synthetic) { let _ = wire_encode(&value); }",
-    ] {
-        assert!(validate_plain_struct_drift_proof_evidence(
+    record(
+        &mut failures,
+        "valid struct evidence is accepted",
+        &validate_plain_struct_drift_proof_evidence(
             "Synthetic",
             "wire/tests/synthetic.rs",
             "struct",
             kind,
             true,
-            Some(text)
-        )
-        .is_err());
+            Some(
+                "fn check(value: Synthetic) { let _ = wire_encode(&value); let _ = wire_decode::<Synthetic>(&[]); }",
+            ),
+            Some(source),
+        ),
+    );
+
+    record_rejection(
+        &mut failures,
+        "missing active test path",
+        validate_plain_struct_drift_proof_evidence(
+            "Synthetic",
+            "missing.rs",
+            "struct",
+            kind,
+            false,
+            None,
+            Some(source),
+        ),
+        "missing",
+    );
+
+    for (label, text) in [
+        (
+            "missing the type name",
+            "fn check(v: u8) { let _ = wire_encode(&v); let _ = wire_decode::<u8>(&[]); }",
+        ),
+        (
+            "missing wire_decode call",
+            "fn check(value: Synthetic) { let _ = wire_decode::<Synthetic>(&[]); }",
+        ),
+        (
+            "missing wire_encode call",
+            "fn check(value: Synthetic) { let _ = wire_encode(&value); }",
+        ),
+    ] {
+        let outcome = validate_plain_struct_drift_proof_evidence(
+            "Synthetic",
+            "wire/tests/synthetic.rs",
+            "struct",
+            kind,
+            true,
+            Some(text),
+            Some(source),
+        );
+        if outcome.is_ok() {
+            failures.push(format!("{label}: unexpectedly accepted"));
+        }
     }
 
-    let enum_kind = source_impl_kind_from_source(
+    let enum_kind = match source_impl_kind_from_source(
         "#[derive(Serialize, Deserialize)] enum Synthetic { A }",
         "Synthetic",
-    )
-    .expect("enum classification");
-    assert!(validate_plain_struct_drift_proof_evidence(
-        "Synthetic",
-        "wire/tests/synthetic.rs",
-        "enum",
-        enum_kind,
-        true,
-        Some(
-            "fn check(value: Synthetic) { let _ = wire_encode(&value); let _ = wire_decode::<Synthetic>(&[]); }",
-        )
-    )
-    .expect_err("enum cannot be listed as struct proof")
-    .contains("snapshot kind struct"));
+    ) {
+        Ok(enum_kind) => Some(enum_kind),
+        Err(error) => {
+            failures.push(format!("enum classification: {error}"));
+            None
+        }
+    };
+    if let Some(enum_kind) = enum_kind {
+        record_rejection(
+            &mut failures,
+            "enum cannot be listed as struct proof",
+            validate_plain_struct_drift_proof_evidence(
+                "Synthetic",
+                "wire/tests/synthetic.rs",
+                "enum",
+                enum_kind,
+                true,
+                Some(
+                    "fn check(value: Synthetic) { let _ = wire_encode(&value); let _ = wire_decode::<Synthetic>(&[]); }",
+                ),
+                None,
+            ),
+            "snapshot kind struct",
+        );
+    }
 
-    let parse_error = validate_plain_struct_drift_proof_evidence(
-        "Synthetic",
-        "wire/tests/synthetic.rs",
-        "struct",
-        kind,
-        true,
-        Some("fn broken() {"),
-    )
-    .expect_err("malformed test text fails closed");
-    assert!(parse_error.contains("test file does not parse as Rust"));
+    record_rejection(
+        &mut failures,
+        "malformed test text fails closed",
+        validate_plain_struct_drift_proof_evidence(
+            "Synthetic",
+            "wire/tests/synthetic.rs",
+            "struct",
+            kind,
+            true,
+            Some("fn broken() {"),
+            Some(source),
+        ),
+        "test file does not parse as Rust",
+    );
+
+    assert!(
+        failures.is_empty(),
+        "plain-struct evidence fixture failures:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
 fn wire_mode_manual_proof_ignores_nested_cfg_test_and_keeps_production() {
+    let mut failures = Vec::new();
     let selected = "src/ops/example.rs";
     let fixtures = [
         ("impl Serialize for Synthetic { #[cfg(test)] fn serialize(&self) { is_wire_mode(); } } impl Deserialize for Synthetic { fn deserialize(&self) {} }", false),
@@ -211,13 +344,22 @@ fn wire_mode_manual_proof_ignores_nested_cfg_test_and_keeps_production() {
         ("impl Serialize for Synthetic { fn serialize(&self) { let _ = { #[cfg(test)] is_wire_mode() }; } } impl Deserialize for Synthetic { fn deserialize(&self) {} }", false),
     ];
     for (source, expected) in fixtures {
-        let result = converted_types_from_sources(&[(selected, source)], selected, "Synthetic");
-        assert_eq!(
-            result.is_ok_and(|converted| converted),
-            expected,
-            "{source}"
-        );
+        match converted_types_from_sources(&[(selected, source)], selected, "Synthetic") {
+            Ok(converted) => {
+                if converted != expected {
+                    failures.push(format!(
+                        "wire-mode detection for {source:?}: got {converted}, expected {expected}"
+                    ));
+                }
+            }
+            Err(error) => failures.push(format!("wire-mode detection for {source:?}: {error}")),
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "wire-mode detection fixture failures:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
