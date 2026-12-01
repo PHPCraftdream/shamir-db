@@ -1,0 +1,336 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+import { UnsupportedRootVariantError, WireStrictError, type WireStrictErrorKind } from '../../errors.js';
+import { DB_REQUEST_IDS, DB_RESPONSE_IDS } from '../../ids/ids.gen.js';
+import { decodeDbRequest, encodeDbRequest } from '../request.js';
+import { decodeDbResponse, encodeDbResponse } from '../response.js';
+import { WireWriter } from '../../writer.js';
+
+interface VectorRecord {
+  readonly name: string;
+  readonly family: string;
+  readonly type: string;
+  readonly kind: 'accept' | 'reject';
+  readonly hex: string;
+  readonly error?: string;
+  readonly variant?: string;
+  readonly nilForm?: boolean;
+}
+
+const vectors = JSON.parse(readFileSync(new URL(
+  '../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  import.meta.url,
+), 'utf8')) as readonly VectorRecord[];
+
+interface RootVariantEntry {
+  readonly id: number;
+  readonly unit: boolean;
+  readonly rust: string;
+}
+
+const REQUEST_TABLE = DB_REQUEST_IDS as unknown as Readonly<Record<string, RootVariantEntry>>;
+const RESPONSE_TABLE = DB_RESPONSE_IDS as unknown as Readonly<Record<string, RootVariantEntry>>;
+
+const SLICE_PAYLOAD_VARIANTS: Readonly<Record<string, ReadonlySet<string>>> = {
+  DbRequest: new Set<string>([]),
+  DbResponse: new Set<string>(['tx_rolled_back']),
+};
+
+function inSlice(type: string, variant: string | undefined): boolean {
+  if (variant === undefined) {
+    return false;
+  }
+  const table = type === 'DbRequest' ? REQUEST_TABLE : RESPONSE_TABLE;
+  const entry = table[variant];
+  if (entry === undefined) {
+    return false;
+  }
+  return entry.unit || SLICE_PAYLOAD_VARIANTS[type].has(variant);
+}
+
+function bytesOfHex(hex: string): Uint8Array {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
+    throw new Error(`malformed vector hex "${hex}"`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function hexOf(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function vectorByName(name: string): VectorRecord {
+  const found = rootAccepts.find((vector) => vector.name === name);
+  if (found === undefined) {
+    throw new Error(`missing root accept vector "${name}"`);
+  }
+  return found;
+}
+
+function decodeOf(type: string): (bytes: Uint8Array) => Record<string, unknown> {
+  return type === 'DbRequest' ? (bytes) => decodeDbRequest(bytes) : (bytes) => decodeDbResponse(bytes);
+}
+
+function encodeOf(type: string): (value: object) => Uint8Array {
+  return type === 'DbRequest' ? (value) => encodeDbRequest(value as { op: string }) : (value) => encodeDbResponse(value as { kind: string });
+}
+
+const rootVectors = vectors.filter((vector) => vector.family === 'root');
+const rootAccepts = rootVectors.filter((vector) => vector.kind === 'accept');
+const rootRejects = rootVectors.filter((vector) => vector.kind === 'reject');
+
+const UNIT_COUNTS: Readonly<Record<string, number>> = {
+  DbRequest: Object.values(REQUEST_TABLE).filter((entry) => entry.unit).length,
+  DbResponse: Object.values(RESPONSE_TABLE).filter((entry) => entry.unit).length,
+};
+
+describe('root codec slice: accept vectors', () => {
+  it('every root accept vector inside the slice round-trips byte for byte', () => {
+    const failures: string[] = [];
+    let tested = 0;
+    for (const vector of rootAccepts) {
+      if (!inSlice(vector.type, vector.variant)) {
+        continue;
+      }
+      tested += 1;
+      const bytes = bytesOfHex(vector.hex);
+      const decoded = decodeOf(vector.type)(bytes);
+      const expectedTag = vector.variant as string;
+      const tag = vector.type === 'DbRequest' ? 'op' : 'kind';
+      if (decoded[tag] !== expectedTag) {
+        failures.push(`${vector.name}: decoded tag ${String(decoded[tag])} != ${expectedTag}`);
+        continue;
+      }
+      if (vector.nilForm === true) {
+        continue;
+      }
+      const reEncoded = encodeOf(vector.type)(decoded);
+      if (hexOf(reEncoded) !== vector.hex) {
+        failures.push(`${vector.name}: re-encoded ${hexOf(reEncoded)} != ${vector.hex}`);
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(tested).toBe(8);
+  });
+
+  it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {
+    const bare = vectorByName('dbrequest-ping');
+    const nilForm = vectorByName('dbrequest-ping-nil-form');
+    const bareBytes = bytesOfHex(bare.hex);
+    const decodedBare = decodeDbRequest(bareBytes);
+    const decodedNil = decodeDbRequest(bytesOfHex(nilForm.hex));
+    expect(decodedNil).toEqual(decodedBare);
+    expect(encodeDbRequest(decodedNil)).toEqual(bareBytes);
+  });
+
+  it('decodes each in-slice accept vector to the EXACT named-form value', () => {
+    const failures: string[] = [];
+    let tested = 0;
+    for (const vector of rootAccepts) {
+      if (!inSlice(vector.type, vector.variant) || vector.nilForm === true) {
+        continue;
+      }
+      tested += 1;
+      const expected: Record<string, unknown> =
+        vector.type === 'DbRequest' ? { op: vector.variant } : { kind: vector.variant };
+      if (vector.name === 'dbresponse-tx-rolled-back') {
+        expected.tx_handle = 9;
+      }
+      const decoded = decodeOf(vector.type)(bytesOfHex(vector.hex));
+      if (JSON.stringify(decoded) !== JSON.stringify(expected)) {
+        failures.push(`${vector.name}: decoded ${JSON.stringify(decoded)} != ${JSON.stringify(expected)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(tested).toBe(7);
+  });
+
+  it('encoding an unsupported known payload variant throws UnsupportedRootVariant', () => {
+    const cases: readonly {
+      encode: (value: object) => Uint8Array;
+      root: 'DbRequest' | 'DbResponse';
+      variant: string;
+    }[] = [
+      { encode: (value) => encodeDbRequest(value as { op: string }), root: 'DbRequest', variant: 'execute' },
+      { encode: (value) => encodeDbRequest(value as { op: string }), root: 'DbRequest', variant: 'wait_for_visibility' },
+      { encode: (value) => encodeDbResponse(value as { kind: string }), root: 'DbResponse', variant: 'error' },
+    ];
+    for (const testCase of cases) {
+      try {
+        testCase.encode({ [testCase.root === 'DbRequest' ? 'op' : 'kind']: testCase.variant });
+        expect.unreachable('encode must reject the unsupported variant');
+      } catch (err) {
+        expect(err).toBeInstanceOf(UnsupportedRootVariantError);
+        expect((err as UnsupportedRootVariantError).root).toBe(testCase.root);
+        expect((err as UnsupportedRootVariantError).variant).toBe(testCase.variant);
+      }
+    }
+  });
+
+  it('exactly ONE accept vector lies outside the slice and is rejected as UnsupportedRootVariant', () => {
+    const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant));
+    expect(outside.map((vector) => vector.name)).toEqual(['dbrequest-execute-frame-a']);
+    const bytes = bytesOfHex(outside[0]?.hex as string);
+    try {
+      decodeDbRequest(bytes);
+      expect.unreachable('decode must reject the execute frame');
+    } catch (err) {
+      expect(err).toBeInstanceOf(UnsupportedRootVariantError);
+      expect((err as UnsupportedRootVariantError).root).toBe('DbRequest');
+      expect((err as UnsupportedRootVariantError).variant).toBe('execute');
+    }
+  });
+
+  it('an unsupported map variant with a second root entry is multiple-entries, not UnsupportedRootVariant', () => {
+    const writer = new WireWriter();
+    writer.writeMapHeader(2);
+    writer.writeUnsigned((REQUEST_TABLE.execute as RootVariantEntry).id);
+    writer.writeMapHeader(0);
+    writer.writeUnsigned((REQUEST_TABLE.ping as RootVariantEntry).id);
+    writer.writeNil();
+    try {
+      decodeDbRequest(writer.finish());
+      expect.unreachable('decode must reject the multi-entry root map');
+    } catch (err) {
+      expect(err).toBeInstanceOf(WireStrictError);
+      expect((err as WireStrictError).kind).toBe('multiple-entries');
+    }
+  });
+
+  it('a positional array payload at an unsupported struct site is positional-struct, not decode', () => {
+    const writer = new WireWriter();
+    writer.writeMapHeader(1);
+    writer.writeUnsigned((REQUEST_TABLE.execute as RootVariantEntry).id);
+    writer.writeArrayHeader(0);
+    try {
+      decodeDbRequest(writer.finish());
+      expect.unreachable('decode must reject the positional array payload');
+    } catch (err) {
+      expect(err).toBeInstanceOf(WireStrictError);
+      expect((err as WireStrictError).kind).toBe('positional-struct');
+    }
+  });
+
+  it('trailing bytes after a well-formed unsupported root frame throw WireStrictError with kind decode', () => {
+    const writer = new WireWriter();
+    writer.writeMapHeader(1);
+    writer.writeUnsigned((REQUEST_TABLE.execute as RootVariantEntry).id);
+    writer.writeMapHeader(0);
+    const frame = writer.finish();
+    const bytes = new Uint8Array(frame.length + 1);
+    bytes.set(frame, 0);
+    bytes[frame.length] = (REQUEST_TABLE.ping as RootVariantEntry).id;
+    try {
+      decodeDbRequest(bytes);
+      expect.unreachable('decode must reject the trailing byte');
+    } catch (err) {
+      expect(err).toBeInstanceOf(WireStrictError);
+      expect((err as WireStrictError).kind).toBe('decode');
+    }
+  });
+});
+
+describe('root codec slice: reject vectors', () => {
+  it('every root reject vector (both types) throws the named error class', () => {
+    const failures: string[] = [];
+    for (const vector of rootRejects) {
+      const bytes = bytesOfHex(vector.hex);
+      try {
+        decodeOf(vector.type)(bytes);
+        failures.push(`${vector.name}: decoder accepted reject vector`);
+        continue;
+      } catch (err) {
+        if (!(err instanceof WireStrictError)) {
+          failures.push(`${vector.name}: threw ${(err as Error).constructor.name}, not WireStrictError`);
+          continue;
+        }
+        if (err.kind !== (vector.error as WireStrictErrorKind)) {
+          failures.push(`${vector.name}: kind ${err.kind} != ${vector.error}`);
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(rootRejects.length).toBe(26);
+  });
+});
+
+describe('root codec slice: exhaustive unit variants', () => {
+  it('every unit variant encodes the bare table id and decodes back, per root', () => {
+    for (const [type, table] of Object.entries({ DbRequest: REQUEST_TABLE, DbResponse: RESPONSE_TABLE })) {
+      const units = Object.entries(table).filter(([, entry]) => entry.unit);
+      expect(units.length).toBe(type === 'DbRequest' ? 2 : 4);
+      for (const [wire, entry] of units) {
+        const bytes = encodeOf(type)({ [type === 'DbRequest' ? 'op' : 'kind']: wire });
+        expect(hexOf(bytes)).toBe(hexOf(new Uint8Array([entry.id])));
+        const decoded = decodeOf(type)(bytes);
+        const tag = type === 'DbRequest' ? 'op' : 'kind';
+        expect(decoded[tag]).toBe(wire);
+      }
+    }
+  });
+
+  it('the unit variant counts match the generated tables', () => {
+    expect(UNIT_COUNTS.DbRequest).toBe(2);
+    expect(UNIT_COUNTS.DbResponse).toBe(4);
+  });
+});
+
+describe('root codec slice: unknown map identifier', () => {
+  it('a map frame with an id no variant owns is invalid-identifier, per root', () => {
+    for (const [type, table] of Object.entries({ DbRequest: REQUEST_TABLE, DbResponse: RESPONSE_TABLE })) {
+      const unknownId = Math.max(...Object.values(table).map((entry) => entry.id)) + 1;
+      const writer = new WireWriter();
+      writer.writeMapHeader(1);
+      writer.writeUnsigned(unknownId);
+      writer.writeNil();
+      const bytes = writer.finish();
+      const decode = type === 'DbRequest' ? decodeDbRequest : decodeDbResponse;
+      try {
+        decode(bytes);
+        expect.unreachable('decode must reject the unknown identifier');
+      } catch (err) {
+        expect(err).toBeInstanceOf(WireStrictError);
+        expect((err as WireStrictError).kind).toBe('invalid-identifier');
+      }
+    }
+  });
+});
+
+function strictKindOf(run: () => unknown): WireStrictErrorKind | 'no-error' {
+  try {
+    run();
+  } catch (err) {
+    if (err instanceof WireStrictError) {
+      return err.kind;
+    }
+    throw err;
+  }
+  return 'no-error';
+}
+
+describe('root codec slice: struct payload members (Rust parity)', () => {
+  it('an unsigned member no field owns is ignored, as a derived struct without deny_unknown_fields does', () => {
+    // {18: {0: 9, 3: nil}}: `tx_rolled_back` plus an unknown member 3.
+    const bytes = new Uint8Array([0x81, 0x12, 0x82, 0x00, 0x09, 0x03, 0xc0]);
+    expect(decodeDbResponse(bytes)).toEqual({ kind: 'tx_rolled_back', tx_handle: 9 });
+  });
+
+  it('a repeated member is a decode error', () => {
+    // {18: {0: 9, 0: 9}}
+    const bytes = new Uint8Array([0x81, 0x12, 0x82, 0x00, 0x09, 0x00, 0x09]);
+    expect(strictKindOf(() => decodeDbResponse(bytes))).toBe('decode');
+  });
+
+  it('a missing member is a decode error', () => {
+    // {18: {}}
+    const bytes = new Uint8Array([0x81, 0x12, 0x80]);
+    expect(strictKindOf(() => decodeDbResponse(bytes))).toBe('decode');
+  });
+});
