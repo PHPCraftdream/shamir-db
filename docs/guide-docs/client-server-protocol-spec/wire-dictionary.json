@@ -5301,73 +5301,45 @@
    "crate": "shamir-query-types",
    "path": "src/ops/batch/ops/query_entry.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "has a #[serde(flatten)] field (op: BatchOp)",
+   "reason": "hand-written mode-aware serde pair (query_entry.rs): the named branch keeps the flattened op next to return_result, after, when and abort_on_skip through private mirror structs; the wire branch writes op as an ordinary field of id 0 followed by the options by declaration index",
    "serde": [],
    "fields": [
     {
      "name": "op",
      "wire": "op",
      "type": "BatchOp",
-     "serde": [
-      {
-       "name": "flatten"
-      }
-     ]
+     "serde": [],
+     "note": "flattened on the named path, ordinary id 0 field in wire mode"
     },
     {
      "name": "return_result",
      "wire": "return_result",
      "type": "bool",
-     "serde": [
-      {
-       "name": "default",
-       "value": "default_return"
-      }
-     ]
+     "serde": [],
+     "note": "always written; default true on decode"
     },
     {
      "name": "after",
      "wire": "after",
      "type": "Vec<String>",
-     "serde": [
-      {
-       "name": "default"
-      },
-      {
-       "name": "skip_serializing_if",
-       "value": "Vec::is_empty"
-      }
-     ]
+     "serde": [],
+     "note": "skipped when empty"
     },
     {
      "name": "when",
      "wire": "when",
      "type": "Option<Filter>",
-     "serde": [
-      {
-       "name": "default"
-      },
-      {
-       "name": "skip_serializing_if",
-       "value": "Option::is_none"
-      }
-     ]
+     "serde": [],
+     "note": "skipped when None; id 3 stays unused"
     },
     {
      "name": "abort_on_skip",
      "wire": "abort_on_skip",
      "type": "bool",
-     "serde": [
-      {
-       "name": "default"
-      },
-      {
-       "name": "skip_serializing_if",
-       "value": "std::ops::Not::not"
-      }
-     ]
+     "serde": [],
+     "note": "skipped when false"
     }
    ]
   },
@@ -8909,6 +8881,10 @@
    "reason": "derived Serialize DTO; derived Deserialize delegates FieldPath decoding to the hand-written de_field_path helper (string or sequence); internally tagged (tag = \"op\")",
    "serde": [
     {
+     "name": "remote",
+     "value": "Self"
+    },
+    {
      "name": "tag",
      "value": "op"
     },
@@ -11158,15 +11134,10 @@
    "crate": "shamir-query-types",
    "path": "src/admin/types/db/schema_ops.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "named",
-   "reason": "has a #[serde(flatten)] field (constraints: ConstraintsDto); also deserialized via serde(from = \"FieldRuleWire\")",
-   "serde": [
-    {
-     "name": "from",
-     "value": "FieldRuleWire"
-    }
-   ],
+   "reason": "hand-written mode-aware serde pair (schema_ops.rs): the named path serializes through a private borrowed mirror with the flattened constraints and decodes through the decode-only FieldRuleWire and its From conversion (deny_unknown_fields on the flat object); the wire path writes the 21 fields of FieldRuleWire flat by declaration index (path=0 .. auto_now_add=20, a map16 header above 15 entries) and reads them back through FieldRuleWire",
+   "serde": [],
    "fields": [
     {
      "name": "path",
@@ -11184,25 +11155,15 @@
      "name": "constraints",
      "wire": "constraints",
      "type": "ConstraintsDto",
-     "serde": [
-      {
-       "name": "flatten"
-      }
-     ]
+     "serde": [],
+     "note": "flattened into the parent map on the named path (the 18 constraint fields of FieldRuleWire); the wire path writes them flat by FieldRuleWire index"
     },
     {
      "name": "keyset_safe",
      "wire": "keyset_safe",
      "type": "bool",
-     "serde": [
-      {
-       "name": "default"
-      },
-      {
-       "name": "skip_serializing_if",
-       "value": "crate::admin::types::schema_ops::is_false"
-      }
-     ]
+     "serde": [],
+     "note": "skipped when false on both paths (named: skip_serializing_if is_false; wire: omitted, id 2 stays unused)"
     }
    ]
   },
@@ -16737,7 +16698,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "named",
-   "reason": "deserialize-only wire rule object: FieldRuleDto carries serde(from = \"FieldRuleWire\"), so the completeness closure expands the conversion target and pins FieldRuleWire plus every type it references; deny_unknown_fields on the wire object",
+   "reason": "decode-only helper of FieldRuleDto: its hand-written Deserialize and impl From<FieldRuleWire> read the flat 21-field rule object through it (named keys and numeric ids); deny_unknown_fields on the flat object; never serialized",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -16882,7 +16843,8 @@
       }
      ]
     }
-   ]
+   ],
+   "unreachable_reason": "unvisited: decode-only helper of FieldRuleDto (its hand-written Deserialize and From conversion read the flat rule object through it); no reachable field type names it, the constraint field types stay pinned through ConstraintsDto"
   },
   "CancelRequestWire": {
    "crate": "shamir-query-types",

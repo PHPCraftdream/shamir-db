@@ -58,11 +58,6 @@ const DECLARATION_ORDER: &[(u8, &str)] = &[
     (18, "UnbindValidator"),
 ];
 
-// `FieldRuleDto` flattens its constraints into a dynamic string-keyed map, which the strict
-// numeric decoder rejects: the variant that carries it is a closed boundary until the field rule
-// round converts it. Only its encode prefix is asserted.
-const NUMERIC_DECODE_BLOCKED: &[&str] = &["AddSchemaRule"];
-
 macro_rules! case {
     ($name:literal, $variant:ident, $payload:expr) => {{
         let payload = $payload;
@@ -308,13 +303,11 @@ fn schema_migration_op_named_twin_and_numeric_roundtrips_cover_all_variants() {
 
         let numeric = wire_encode(value).unwrap();
         assert_eq!(&numeric[..2], &[0x81, *index], "{name}");
-        if !NUMERIC_DECODE_BLOCKED.contains(name) {
-            assert_eq!(
-                wire_decode::<SchemaMigrationOp>(&numeric).unwrap(),
-                *value,
-                "{name}"
-            );
-        }
+        assert_eq!(
+            wire_decode::<SchemaMigrationOp>(&numeric).unwrap(),
+            *value,
+            "{name}"
+        );
     }
 }
 
@@ -336,10 +329,10 @@ fn assert_hand_oracle(
 
 #[test]
 fn schema_migration_op_has_five_complete_numeric_and_named_oracles() {
-    // CreateTable includes Retention and FieldRuleDto; CreateIndex includes QueryValue;
-    // DropIndex/RenameIndex include RecordId; SetTableSchema/AddSchemaRule include FieldRuleDto;
-    // BindValidator includes WriteOp. These unconverted types are closed boundaries and remain
-    // roundtrip-only.
+    // CreateTable includes Retention and converted FieldRuleDto; CreateIndex includes QueryValue;
+    // DropIndex/RenameIndex include RecordId; SetTableSchema/AddSchemaRule include converted FieldRuleDto;
+    // BindValidator includes WriteOp. Retention, QueryValue, RecordId, and WriteOp remain
+    // unconverted closed boundaries and are roundtrip-only.
     assert_hand_oracle(
         &SchemaMigrationOp::DropFunction(Box::new(DropFunctionOp {
             drop_function: "f".into(),

@@ -49,6 +49,27 @@ pub(in crate::wire::tests::wire_dictionary) fn source_impl_kind_from_source(
     Ok(finder.classify())
 }
 
+/// Local, cycle-free cfg-test detector: scan/typegraph must NOT import the
+/// ledger tree's `attr_utils` (that would create a scan -> ledger module
+/// cycle), so the check is duplicated here. For ITEM gating only a DIRECT
+/// `#[cfg(test)]` counts: a `cfg_attr(test, derive(Deserialize))` attribute
+/// adds a derive in test builds but leaves the item a PRODUCTION declaration,
+/// so it must never hide the whole item; the nested-derive skip is handled
+/// separately inside `inspect_attribute_meta`.
+fn attrs_have_cfg_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if attr.path().is_ident("cfg") {
+            return attr
+                .parse_args::<syn::Meta>()
+                .is_ok_and(|meta| matches!(&meta, syn::Meta::Path(p) if p.is_ident("test")));
+        }
+        // NOTE: no `cfg_attr` branch here on purpose: a `cfg_attr(test, ...)`
+        // attribute gates only its NESTED attribute (skipped in
+        // `inspect_attribute_meta`), never the item it decorates.
+        false
+    })
+}
+
 pub(in crate::wire::tests::wire_dictionary) fn source_impl_kind_at(
     path: &Path,
     type_name: &str,
@@ -72,6 +93,17 @@ pub(in crate::wire::tests::wire_dictionary) enum SourceImplKind {
     /// and the type keeps its explicit oracle (for `BatchOp`, the pinned `ops` array).
     WireCodecNamedWith,
     HandWritten,
+    /// `#[derive(Serialize)]` only (no `derive(Deserialize)`), a hand-written
+    /// `impl Deserialize` for the type, no `impl Serialize`, no `WireCodec`,
+    /// and no `serde(remote)`: the encode half is a plain derive while the
+    /// decode half is a hand-written impl over a local `Fields` mirror
+    /// struct (for `TransactionInfo`). The derived `Serialize` writes the
+    /// type's declared field order, so this kind STILL PINS DECLARATION
+    /// ORDER via the generic snapshot-vs-scan positional compare; the
+    /// local-`Fields` mirror proof covers decoder field-order drift on top.
+    /// STRUCTS ONLY: an enum can never take this kind (derive(Serialize) +
+    /// `impl Deserialize` on an enum classifies as `Mixed`).
+    DerivedSerializeManualDeserialize,
     Mixed,
 }
 
@@ -82,12 +114,22 @@ impl SourceImplKind {
             Self::WireCodecDerived => "WireCodec-derived",
             Self::WireCodecNamedWith => "WireCodec named_with",
             Self::HandWritten => "hand-written",
+            Self::DerivedSerializeManualDeserialize => "derived-serialize/manual-deserialize",
             Self::Mixed => "mixed/incomplete",
         }
     }
 
     pub(in crate::wire::tests::wire_dictionary) fn pins_declaration_order(self) -> bool {
-        matches!(self, Self::PlainDerived | Self::WireCodecDerived)
+        // Every kind whose representation depends on declaration order is
+        // pinned. `DerivedSerializeManualDeserialize` derives `Serialize`, so
+        // the declared field/variant sequence directly determines the encoded
+        // bytes and is asserted by `check_one_type` against the snapshot; the
+        // separate local-`Fields` mirror proof covers only decoder field-order
+        // drift and does not replace the snapshot-vs-Serialize order pin.
+        matches!(
+            self,
+            Self::PlainDerived | Self::WireCodecDerived | Self::DerivedSerializeManualDeserialize
+        )
     }
 }
 
@@ -95,6 +137,10 @@ impl SourceImplKind {
 struct SourceImplFinder<'a> {
     type_name: &'a str,
     definition_count: usize,
+    /// Whether the (last seen) matching definition is a struct. Only a struct
+    /// may take the `DerivedSerializeManualDeserialize` classification: an
+    /// enum with `derive(Serialize)` + `impl Deserialize` stays `Mixed`.
+    definition_is_struct: bool,
     derive_serialize: bool,
     derive_deserialize: bool,
     derive_wire_codec: bool,
@@ -109,6 +155,21 @@ impl SourceImplFinder<'_> {
         let has_derive = self.derive_serialize || self.derive_deserialize || self.derive_wire_codec;
         let has_impl = self.impl_serialize || self.impl_deserialize;
         if has_derive && has_impl {
+            // Exactly this shape, checked BEFORE the generic Mixed branch:
+            // derive(Serialize) only, a hand-written Deserialize impl, no
+            // Serialize impl, no WireCodec (derive or named_with), and no
+            // serde(remote). Every other derive+impl combination stays Mixed.
+            if self.derive_serialize
+                && !self.derive_deserialize
+                && !self.derive_wire_codec
+                && !self.wire_codec_named_with
+                && self.remote_value.is_none()
+                && self.impl_deserialize
+                && !self.impl_serialize
+                && self.definition_is_struct
+            {
+                return SourceImplKind::DerivedSerializeManualDeserialize;
+            }
             return SourceImplKind::Mixed;
         }
         if self.derive_wire_codec {
@@ -144,6 +205,7 @@ impl SourceImplFinder<'_> {
             return;
         }
         self.definition_count += 1;
+        self.definition_is_struct = false;
         for attr in attrs {
             self.inspect_attribute_meta(&attr.meta);
         }
@@ -194,8 +256,19 @@ impl SourceImplFinder<'_> {
                 syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
             );
             if let Ok(metas) = parsed {
-                for nested in metas.iter().skip(1) {
-                    self.inspect_attribute_meta(nested);
+                // A cfg(test)-gated nested attribute (e.g.
+                // `cfg_attr(test, derive(Deserialize))`) must NOT be counted
+                // toward the classification: only a DIRECT cfg(test) is
+                // recognized as the gate, any other predicate is recursed
+                // into as before.
+                let gated_on_test = matches!(
+                    metas.first(),
+                    Some(syn::Meta::Path(p)) if p.is_ident("test")
+                );
+                if !gated_on_test {
+                    for nested in metas.iter().skip(1) {
+                        self.inspect_attribute_meta(nested);
+                    }
                 }
             }
         }
@@ -219,17 +292,46 @@ impl SourceImplFinder<'_> {
 }
 
 impl<'ast> Visit<'ast> for SourceImplFinder<'_> {
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        // Test-only code must not influence the classification: a
+        // `#[cfg(test)]` module's types, derives and impls are invisible
+        // here (a test-only `impl Deserialize` must never take the new
+        // `DerivedSerializeManualDeserialize` kind, and a test-gated struct
+        // must not satisfy the uniqueness checks).
+        if attrs_have_cfg_test(&item.attrs) {
+            return;
+        }
+        syn::visit::visit_item_mod(self, item);
+    }
+
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        if attrs_have_cfg_test(&item.attrs) {
+            return;
+        }
         self.inspect_definition(&item.ident, &item.attrs);
+        if item.ident.unraw() == self.type_name {
+            self.definition_is_struct = true;
+        }
         syn::visit::visit_item_struct(self, item);
     }
 
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        if attrs_have_cfg_test(&item.attrs) {
+            return;
+        }
         self.inspect_definition(&item.ident, &item.attrs);
         syn::visit::visit_item_enum(self, item);
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        // A `#[cfg(test)]` impl (e.g. a test-only `impl Deserialize`) is
+        // invisible to the classification. A PRODUCTION impl stays counted
+        // regardless of its methods: nested `#[cfg(test)]` methods inside a
+        // production impl never convert the impl itself (the impl-level
+        // flags are set here, before any method is visited).
+        if attrs_have_cfg_test(&item.attrs) {
+            return;
+        }
         let matching_type = match item.self_ty.as_ref() {
             syn::Type::Path(path) => path
                 .path

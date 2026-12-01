@@ -1,3 +1,4 @@
 mod admin_side;
 mod batch_side;
+mod ddl_side;
 mod read_side;
