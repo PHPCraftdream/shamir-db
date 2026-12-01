@@ -484,6 +484,50 @@ export class StrictReader {
   }
 
   /**
+   * Signed value as `bigint`, accepting any integer marker exactly as serde's
+   * i64 visitor does: positive fixint and the unsigned widths count as their
+   * non-negative value; negative fixint and int8/16/32/64 as their signed
+   * value. Any other marker is a `decode` error.
+   */
+  readI64(): bigint {
+    const marker = this.readU8();
+    if (marker <= 0x7f) {
+      return BigInt(marker);
+    }
+    if (marker >= 0xe0) {
+      return BigInt(marker - 0x100);
+    }
+    switch (marker) {
+      case UINT8:
+        return BigInt(this.readU8());
+      case UINT16:
+        return BigInt(this.readU16());
+      case UINT32:
+        return BigInt(this.readU32());
+      case UINT64:
+        return this.readU64Raw();
+      case INT8: {
+        const byte = this.readU8();
+        return BigInt(byte < 0x80 ? byte : byte - 0x100);
+      }
+      case INT16: {
+        const raw = this.readU16();
+        return BigInt(raw < 0x8000 ? raw : raw - 0x10000);
+      }
+      case INT32: {
+        const raw = this.readU32();
+        return BigInt(raw < 0x80000000 ? raw : raw - 0x100000000);
+      }
+      case INT64: {
+        const raw = this.readU64Raw();
+        return raw >= 0x8000000000000000n ? raw - 0x10000000000000000n : raw;
+      }
+      default:
+        decodeFail('expected a signed MessagePack integer');
+    }
+  }
+
+  /**
    * Float64: the float64 marker only (0xcb + eight big-endian bytes). Float32 is
    * rejected — use `readF32` for an explicitly typed float32 position.
    */

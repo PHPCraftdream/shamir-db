@@ -7,9 +7,12 @@
  * + `finish()` with integer map keys preserved as integers, then re-encoded
  * with `WireWriter.writeValue()` and compared byte for byte with the hex.
  *
- * Every reject vector is contract-shaped for unit id 0 / payload id 1 (the
- * shared contract of `wire/codec/tests/derive/typed_error_contract.rs`) and is
- * run through `readExternalEnum`, asserting `WireStrictError` and its `kind`.
+ * Reject vectors of every family but `root` are contract-shaped for unit id 0
+ * / payload id 1 (the shared contract of
+ * `wire/codec/tests/derive/typed_error_contract.rs`) and run through
+ * `readExternalEnum`. Root-family rejects are variant-specific (a member of a
+ * concrete root variant), so they run through the typed root codecs — the
+ * same decoders `root/__tests__/root.test.ts` exercises.
  *
  * All failures are collected into ONE assertion message.
  */
@@ -19,8 +22,18 @@ import { describe, expect, it } from 'vitest';
 
 import { WireStrictError, type WireStrictErrorKind } from '../errors.js';
 import { DB_REQUEST_IDS, DB_RESPONSE_IDS } from '../ids/ids.gen.js';
+import { decodeDbRequest } from '../root/request.js';
+import { decodeDbResponse } from '../root/response.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../reader.js';
 import { WireWriter } from '../writer.js';
+
+function decodeRootForReject(bytes: Uint8Array): Record<string, unknown> {
+  return decodeDbRequest(bytes);
+}
+
+function decodeResponseForReject(bytes: Uint8Array): Record<string, unknown> {
+  return decodeDbResponse(bytes);
+}
 
 /** One record of `numeric_vectors.json`. */
 interface VectorRecord {
@@ -114,7 +127,7 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    expect(rejects.length).toBe(39);
+    expect(rejects.length).toBe(41);
   });
 
   it('every vector name is unique', () => {
@@ -203,20 +216,43 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
 });
 
 describe('shared numeric vectors: reject vectors throw the typed error', () => {
+  /**
+   * Root-family rejects are variant-specific (a member of a concrete root
+   * variant), so they cannot all match the generic contract shape; they run
+   * through the typed root codecs. Every other family keeps the contract
+   * shape (unit id 0, payload id 1).
+   */
+  function observeReject(vector: VectorRecord): { kind?: WireStrictErrorKind; message?: string } {
+    const bytes = bytesOfHex(vector.hex);
+    try {
+      if (vector.family === 'root' && vector.type === 'DbRequest') {
+        decodeRootForReject(bytes);
+      } else if (vector.family === 'root' && vector.type === 'DbResponse') {
+        decodeResponseForReject(bytes);
+      } else {
+        const reader = new StrictReader(bytes);
+        readExternalEnum(reader, CONTRACT_VARIANTS);
+        reader.finish();
+      }
+      return {};
+    } catch (error) {
+      if (!(error instanceof WireStrictError)) {
+        return { message: `expected WireStrictError, got ${String(error)}` };
+      }
+      return { kind: error.kind };
+    }
+  }
+
   it('every reject vector throws WireStrictError with the JSON error kind', () => {
     const failures: string[] = [];
     for (const vector of rejects) {
-      const reader = new StrictReader(bytesOfHex(vector.hex));
-      try {
-        const value = readExternalEnum(reader, CONTRACT_VARIANTS);
-        reader.finish();
-        failures.push(`${vector.name}: expected ${String(vector.error)}, decoded ${JSON.stringify(value)}`);
-      } catch (error) {
-        if (!(error instanceof WireStrictError)) {
-          failures.push(`${vector.name}: expected WireStrictError(${String(vector.error)}), got ${String(error)}`);
-        } else if (error.kind !== vector.error) {
-          failures.push(`${vector.name}: expected kind ${String(vector.error)}, got ${error.kind}`);
-        }
+      const observed = observeReject(vector);
+      if (observed.message !== undefined) {
+        failures.push(`${vector.name}: ${observed.message}`);
+      } else if (observed.kind === undefined) {
+        failures.push(`${vector.name}: expected ${String(vector.error)}, decoded successfully`);
+      } else if (observed.kind !== vector.error) {
+        failures.push(`${vector.name}: expected kind ${String(vector.error)}, got ${observed.kind}`);
       }
     }
     expect(failures, `${rejects.length} reject vectors`).toEqual([]);
