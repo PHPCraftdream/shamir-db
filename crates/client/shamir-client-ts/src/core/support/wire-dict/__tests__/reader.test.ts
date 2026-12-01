@@ -700,3 +700,30 @@ describe('generic value parsing', () => {
     expect(value).toEqual([-1, true, new Uint8Array([7])]);
   });
 });
+
+// ── float marker preservation in the generic value tree ─────────────────────
+
+describe('generic value parsing: float marker preservation', () => {
+  it('readValue boxes float32 as WireF32 instead of rejecting it', () => {
+    // f32 1.5 = 0x3fc00000
+    const value = readOne([0xca, 0x3f, 0xc0, 0x00, 0x00]);
+    expect(value).toEqual({ f32: Math.fround(1.5) });
+  });
+
+  it('readValue boxes float64 as WireF64, so a whole number keeps its marker', () => {
+    // f64 1.0 = 0x3ff0000000000000 — without boxing this would collapse to 1.
+    const value = readOne([0xcb, 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    expect(value).toEqual({ f64: 1 });
+  });
+
+  it('a plain integer stays an unboxed number next to boxed floats', () => {
+    // [7, f32 1.5, f64 1.0]
+    const value = readOne([0x93, 0x07, 0xca, 0x3f, 0xc0, 0x00, 0x00, 0xcb, 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    expect(value).toEqual([7, { f32: Math.fround(1.5) }, { f64: 1 }]);
+  });
+
+  it('readF64 still rejects the float32 marker at a typed position', () => {
+    const reader = new StrictReader(bytesOf(0xca, 0x3f, 0xc0, 0x00, 0x00));
+    expect(() => reader.readF64()).toThrowError(expect.objectContaining({ kind: 'decode' }));
+  });
+});

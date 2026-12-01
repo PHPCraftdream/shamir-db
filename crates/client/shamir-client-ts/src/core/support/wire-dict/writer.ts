@@ -18,6 +18,8 @@
  * it is never wrapped and never silently truncated.
  */
 
+import type { WireExt, WireF32, WireF64, WireKey, WireMap, WireValue } from './reader.js';
+
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 const U8_MAX = 0xff;
 const U16_MAX = 0xffff;
@@ -58,6 +60,23 @@ const MAP32 = 0xdf;
 const FIXEXT_SIZES: readonly number[] = [1, 2, 4, 8, 16];
 
 const encoder = new TextEncoder();
+
+/** Narrowing helpers for the generic reader value tree. */
+function isWireF32(value: object): value is WireF32 {
+  return 'f32' in value;
+}
+
+function isWireF64(value: object): value is WireF64 {
+  return 'f64' in value;
+}
+
+function isWireExt(value: object): value is WireExt {
+  return 'extType' in value;
+}
+
+function isWireMap(value: object): value is WireMap {
+  return 'entries' in value;
+}
 
 function rangeError(message: string): never {
   throw new RangeError(message);
@@ -377,6 +396,91 @@ export class WireWriter {
       this.pushBytes(typeByte);
     }
     this.push(data.slice());
+  }
+
+  // ── generic value tree ─────────────────────────────────────────────────────
+
+  /**
+   * Re-encode a generic `WireValue` tree read back by `StrictReader.readValue`:
+   * arrays, ordered maps with integer or string keys, bin vs str, ext, the
+   * boxed `WireF32`/`WireF64` marker widths, and integers with the shortest
+   * marker. A plain integer `number`/`bigint` uses the signed shortest-marker
+   * rules; a non-integer `number` is written as float64.
+   */
+  writeValue(value: WireValue): void {
+    if (value === null) {
+      this.writeNil();
+      return;
+    }
+    if (typeof value === 'boolean') {
+      this.writeBool(value);
+      return;
+    }
+    if (typeof value === 'bigint') {
+      if (value >= 0n) {
+        this.writeUnsigned(value);
+      } else {
+        this.writeSigned(value);
+      }
+      return;
+    }
+    if (typeof value === 'number') {
+      if (Number.isSafeInteger(value)) {
+        this.writeSigned(value);
+      } else {
+        this.writeF64(value);
+      }
+      return;
+    }
+    if (typeof value === 'string') {
+      this.writeStr(value);
+      return;
+    }
+    if (value instanceof Uint8Array) {
+      this.writeBin(value);
+      return;
+    }
+    if (isWireF32(value)) {
+      this.writeF32(value.f32);
+      return;
+    }
+    if (isWireF64(value)) {
+      this.writeF64(value.f64);
+      return;
+    }
+    if (isWireExt(value)) {
+      this.writeExt(value.extType, value.data);
+      return;
+    }
+    if (isWireMap(value)) {
+      this.writeMapHeader(value.entries.length);
+      for (const entry of value.entries) {
+        this.writeKey(entry.key);
+        this.writeValue(entry.value);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      this.writeArrayHeader(value.length);
+      for (const item of value) {
+        this.writeValue(item);
+      }
+      return;
+    }
+    throw new TypeError(`writeValue cannot encode ${typeof value}`);
+  }
+
+  /** Map key: a string key as str; an integer key as unsigned/signed by sign. */
+  private writeKey(key: WireKey): void {
+    if (typeof key === 'string') {
+      this.writeStr(key);
+      return;
+    }
+    if (typeof key === 'bigint' ? key >= 0n : key >= 0) {
+      this.writeUnsigned(key);
+      return;
+    }
+    this.writeSigned(key);
   }
 
   // ── finish ────────────────────────────────────────────────────────────────

@@ -114,6 +114,19 @@ export interface WireExt {
   readonly data: Uint8Array;
 }
 
+/**
+ * An explicitly float32 value: boxed so the float32 marker (0xca) survives a
+ * generic `readValue` → writer round trip instead of collapsing into `number`.
+ */
+export interface WireF32 {
+  readonly f32: number;
+}
+
+/** An explicitly float64 value: boxed so the float64 marker (0xcb) survives. */
+export interface WireF64 {
+  readonly f64: number;
+}
+
 /** Fully parsed generic MessagePack value with integer keys preserved. */
 export type WireValue =
   | null
@@ -124,7 +137,9 @@ export type WireValue =
   | Uint8Array
   | readonly WireValue[]
   | WireMap
-  | WireExt;
+  | WireExt
+  | WireF32
+  | WireF64;
 
 // ── reader ───────────────────────────────────────────────────────────────────
 
@@ -567,7 +582,8 @@ export class StrictReader {
    * Full generic value parse with integer keys preserved: an integer map key
    * stays a number/bigint and a string key stays a string, so `{0: "a"}` and
    * `{"0": "a"}` are distinguishable. Map entries keep wire order; duplicate
-   * keys are preserved, never collapsed. Float32 is rejected.
+   * keys are preserved, never collapsed. Float32 and float64 are boxed as
+   * `WireF32`/`WireF64` so their marker width survives a round trip.
    */
   readValue(): WireValue {
     const marker = this.peekByte();
@@ -606,7 +622,7 @@ export class StrictReader {
       case BIN32:
         return this.readBin();
       case FLOAT64:
-        return this.readF64();
+        return { f64: this.readF64() };
       case FIXEXT1:
       case FIXEXT2:
       case FIXEXT4:
@@ -622,7 +638,7 @@ export class StrictReader {
       case UINT64:
         return this.readSignedOrUnsigned();
       case FLOAT32:
-        decodeFail('float32 is not accepted on the strict wire reader');
+        return { f32: this.readF32() };
       default:
         decodeFail('unsupported MessagePack marker in generic value');
     }

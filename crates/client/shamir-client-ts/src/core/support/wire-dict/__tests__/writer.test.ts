@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { StrictReader } from '../reader.js';
+import { StrictReader, type WireValue } from '../reader.js';
 import { WireStrictError } from '../errors.js';
 import { WireWriter } from '../writer.js';
 
@@ -371,4 +371,135 @@ describe('WireWriter: range rejections (RangeError, never a wrap)', () => {
       expect(() => write(new WireWriter())).toThrow(RangeError);
     });
   }
+});
+
+// ── generic WireValue tree re-encoding ───────────────────────────────────────
+
+/** Read one value with the generic reader, then re-encode it with writeValue. */
+function reEncode(bytes: Uint8Array): Uint8Array {
+  const reader = new StrictReader(bytes);
+  const value = reader.readValue();
+  reader.finish();
+  const writer = new WireWriter();
+  writer.writeValue(value);
+  return writer.finish();
+}
+
+describe('WireWriter: writeValue round trips (byte-exact)', () => {
+  it('preserves a mixed tree: array, integer/string keys, bin vs str, ext', () => {
+    // [ {0: bin(2), "k": "v"}, ext(5, 1 byte), -1, true, nil ]
+    const bytes = written((w) => {
+      w.writeArrayHeader(5);
+      w.writeMapHeader(2);
+      w.writeUnsigned(0);
+      w.writeBin(new Uint8Array([0x01, 0x02]));
+      w.writeStr('k');
+      w.writeStr('v');
+      w.writeExt(5, new Uint8Array([0xab]));
+      w.writeSigned(-1);
+      w.writeBool(true);
+      w.writeNil();
+    });
+    expect(hex(reEncode(bytes))).toBe(hex(bytes));
+  });
+
+  it('distinguishes {0: "a"} (integer key) from {"0": "a"} (string key)', () => {
+    const integerKey = written((w) => {
+      w.writeMapHeader(1);
+      w.writeUnsigned(0);
+      w.writeStr('a');
+    });
+    const stringKey = written((w) => {
+      w.writeMapHeader(1);
+      w.writeStr('0');
+      w.writeStr('a');
+    });
+    expect(hex(integerKey)).toBe('81 00 a1 61');
+    expect(hex(stringKey)).toBe('81 a1 30 a1 61');
+    expect(hex(reEncode(integerKey))).toBe(hex(integerKey));
+    expect(hex(reEncode(stringKey))).toBe(hex(stringKey));
+  });
+
+  it('preserves wire map entry order', () => {
+    // {2: "b", 1: "a"} — deliberately not key-sorted.
+    const bytes = written((w) => {
+      w.writeMapHeader(2);
+      w.writeUnsigned(2);
+      w.writeStr('b');
+      w.writeUnsigned(1);
+      w.writeStr('a');
+    });
+    const roundTripped = reEncode(bytes);
+    expect(hex(roundTripped)).toBe(hex(bytes));
+    const reader = new StrictReader(roundTripped);
+    expect(reader.readValue()).toEqual({
+      entries: [
+        { key: 2, value: 'b' },
+        { key: 1, value: 'a' },
+      ],
+    });
+    reader.finish();
+  });
+
+  it('keeps integers on the shortest marker through a round trip', () => {
+    // uint16 256, negative fixint -1, uint64 max
+    const bytes = written((w) => {
+      w.writeUnsigned(256);
+      w.writeSigned(-1);
+      w.writeUnsigned(0xff_ff_ff_ff_ff_ff_ff_ffn);
+    });
+    expect(hex(reEncode(bytes))).toBe('cd 01 00 ff cf ff ff ff ff ff ff ff ff');
+  });
+
+  it('keeps the float32 marker and the float64 marker apart', () => {
+    const f32 = written((w) => w.writeF32(1.5));
+    const f64 = written((w) => w.writeF64(1));
+    expect(hex(f32)).toBe('ca 3f c0 00 00');
+    expect(hex(f64)).toBe('cb 3f f0 00 00 00 00 00 00');
+    expect(hex(reEncode(f32))).toBe(hex(f32));
+    expect(hex(reEncode(f64))).toBe(hex(f64));
+  });
+
+  it('encodes a plain non-integer number as float64 and an integer as fixint', () => {
+    const writer = new WireWriter();
+    writer.writeValue(1.5 satisfies WireValue);
+    writer.writeValue(7 satisfies WireValue);
+    expect(hex(writer.finish())).toBe('cb 3f f8 00 00 00 00 00 00 07');
+  });
+
+  it('routes nonnegative bigint through writeUnsigned (u64 max shortest bytes)', () => {
+    const writer = new WireWriter();
+    writer.writeValue(0xff_ff_ff_ff_ff_ff_ff_ffn satisfies WireValue);
+    const bytes = writer.finish();
+    expect(hex(bytes)).toBe('cf ff ff ff ff ff ff ff ff');
+    roundTrip(bytes, (reader) => {
+      expect(reader.readValue()).toBe(0xff_ff_ff_ff_ff_ff_ff_ffn);
+    });
+  });
+
+  it('routes negative bigint through writeSigned', () => {
+    const writer = new WireWriter();
+    writer.writeValue(-33n satisfies WireValue);
+    const bytes = writer.finish();
+    expect(hex(bytes)).toBe('d0 df');
+    roundTrip(bytes, (reader) => {
+      expect(reader.readValue()).toBe(-33n);
+    });
+  });
+
+  it('re-encodes a map with a u64-max integer key byte-exactly', () => {
+    const bytes = written((w) => {
+      w.writeMapHeader(1);
+      w.writeUnsigned(0xff_ff_ff_ff_ff_ff_ff_ffn);
+      w.writeStr('v');
+    });
+    expect(hex(bytes)).toBe('81 cf ff ff ff ff ff ff ff ff a1 76');
+    expect(hex(reEncode(bytes))).toBe(hex(bytes));
+  });
+
+  it('rejects a value it cannot encode with a TypeError', () => {
+    // A symbol is not part of the WireValue union; the terminal branch throws.
+    const bogus = { toString: 42 } as unknown as WireValue;
+    expect(() => new WireWriter().writeValue(bogus)).toThrow(TypeError);
+  });
 });
