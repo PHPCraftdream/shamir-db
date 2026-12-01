@@ -8,8 +8,10 @@ use serde::Serialize;
 use shamir_connect::common::envelope::RequestEnvelopeView;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::token::Endpoint;
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::preflight::{
+    decode_db_request, encode_reply, BodyCodec, DecodedRequest,
+};
+use shamir_query_types::wire::DbResponse;
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_tungstenite::WebSocketStream;
@@ -344,15 +346,14 @@ pub async fn run_token_halves<R, W>(
                     let _ = sender.send(message).await;
                     return;
                 }
-                if shamir_query_types::validate_request_alias_caps(&request_bytes).is_err() {
-                    let Some(message) = error_message(request_id, "invalid_request") else {
-                        return;
-                    };
-                    let _ = sender.send(message).await;
-                    return;
-                }
-                let request: DbRequest = match rmp_serde::from_slice(&request_bytes) {
-                    Ok(request) => request,
+                // WIRE-DICT-2.5b — one strict decode entry: the sniff classifies
+                // the root, the matching codec-specific preflight and decoder
+                // run, and the sniffed codec travels with the decoded request.
+                // A refused body (sniff, preflight or decode failure under
+                // either codec) is answered by the codec-neutral outer
+                // `invalid_request` envelope and never touches the session.
+                let DecodedRequest { request, codec } = match decode_db_request(&request_bytes) {
+                    Ok(decoded) => decoded,
                     Err(_) => {
                         let Some(message) = error_message(request_id, "invalid_request") else {
                             return;
@@ -382,9 +383,9 @@ pub async fn run_token_halves<R, W>(
                         Endpoint::Ws,
                         &connection,
                         request_id,
-                        // WIRE-DICT-2.4c — the token-WS decode-point round
-                        // replaces this placeholder by the sniffed codec.
-                        BodyCodec::Named,
+                        // WIRE-DICT-2.5b — the sniffed codec, no longer the
+                        // placeholder.
+                        codec,
                     ))
                     .await;
                 metrics::histogram!("shamir_token_request_duration_seconds", "endpoint" => "ws")
