@@ -411,12 +411,13 @@ impl Client {
                     let fm = self
                         .interner_cache()
                         .get_or_create(db, &op.insert_into.repo);
-                    // Drain values, separating literal from $fn records.
+                    // Drain values, separating literal records from records that
+                    // carry an executable operand marker.
                     // Literal records → records_idmsgpack (id-keyed storage bytes).
-                    // $fn records → remain on values (server-side eval required).
+                    // Marker records → remain on values (server-side resolution required).
                     let mut remaining: Vec<QueryValue> = Vec::with_capacity(op.values.len());
                     for qv in op.values.drain(..) {
-                        if qv_has_fn_marker(&qv) {
+                        if qv_has_operand_marker(&qv) {
                             remaining.push(qv);
                         } else {
                             // §9.4: fm.id_of(name) — name is an opaque STRING,
@@ -505,23 +506,28 @@ fn collect_map_keys<'a>(v: &'a QueryValue, out: &mut BTreeSet<&'a str>) {
 
 // ─── v2 id-keyed helpers ──────────────────────────────────────────────────────
 
-/// Returns `true` if `v` contains a map with the key `"$fn"` anywhere in the
-/// value tree. Records containing `$fn` rely on server-side evaluation and
-/// MUST NOT be encoded as id-keyed storage bytes.
+/// Executable operand markers the server resolves on the `values` path
+/// (`param_subst` write-value resolver and the table computed-field pass).
+const OPERAND_MARKERS: [&str; 5] = ["$fn", "$param", "$query", "$cond", "$expr"];
+
+/// Returns `true` if `v` contains a map with any executable operand marker key
+/// (`$fn`, `$param`, `$query`, `$cond`, `$expr`) anywhere in the value tree.
+/// Records containing a marker rely on server-side resolution and MUST NOT be
+/// encoded as id-keyed storage bytes.
 ///
-/// The check is recursive: a `$fn` nested anywhere (including inside a list of
-/// maps or a nested map value) marks the whole record as non-literal.
-fn qv_has_fn_marker(v: &QueryValue) -> bool {
+/// The check is recursive: a marker nested anywhere (including inside a list
+/// or set of maps or a nested map value) marks the whole record as non-literal.
+fn qv_has_operand_marker(v: &QueryValue) -> bool {
     match v {
         Value::Map(m) => {
-            if m.contains_key("$fn") {
+            if OPERAND_MARKERS.iter().any(|marker| m.contains_key(*marker)) {
                 return true;
             }
-            m.values().any(qv_has_fn_marker)
+            m.values().any(qv_has_operand_marker)
         }
-        Value::List(items) => items.iter().any(qv_has_fn_marker),
-        Value::Set(items) => items.iter().any(qv_has_fn_marker),
-        // Scalars: no $fn possible.
+        Value::List(items) => items.iter().any(qv_has_operand_marker),
+        Value::Set(items) => items.iter().any(qv_has_operand_marker),
+        // Scalars: no marker possible.
         _ => false,
     }
 }
