@@ -15,13 +15,39 @@ pub(in crate::wire::tests::wire_dictionary) const NAMED_ONLY_HELPERS: &[(&str, &
     ("FieldRuleWire", "FieldRuleDto"),
 ];
 
-pub(in crate::wire::tests::wire_dictionary) const PLAIN_STRUCT_DRIFT_PROOFS: &[(&str, &str)] = &[(
-    "TransactionInfo",
-    "crates/query/shamir-query-types/src/wire/codec/tests/derive/converted/batch_side/transaction_info_tests.rs",
-)];
+pub(in crate::wire::tests::wire_dictionary) const PLAIN_STRUCT_DRIFT_PROOFS: &[(&str, &str)] = &[
+    (
+        "TransactionInfo",
+        "crates/query/shamir-query-types/src/wire/codec/tests/derive/converted/batch_side/transaction_info_tests.rs",
+    ),
+    (
+        "ExportStartReceipt",
+        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/export_start_receipt_tests.rs",
+    ),
+    (
+        "ExportStatusReceipt",
+        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/export_status_receipt_tests.rs",
+    ),
+    (
+        "ExportCancelReceipt",
+        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/export_cancel_receipt_tests.rs",
+    ),
+];
 
-pub(in crate::wire::tests::wire_dictionary) const PLAIN_UNIT_ENUM_DRIFT_PROOFS: &[(&str, &str)] =
-    &[];
+pub(in crate::wire::tests::wire_dictionary) const PLAIN_UNIT_ENUM_DRIFT_PROOFS: &[(&str, &str)] = &[
+    (
+        "ExportPhase",
+        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/export_phase_tests.rs",
+    ),
+    (
+        "ExportFailure",
+        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/export_failure_tests.rs",
+    ),
+    (
+        "ChangeOpKind",
+        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/change_op_kind_tests.rs",
+    ),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::wire::tests::wire_dictionary) enum Status {
