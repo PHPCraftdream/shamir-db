@@ -1,0 +1,624 @@
+[
+  {
+    "name": "filter-eq-string",
+    "family": "read",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "8100820091a178018105a179"
+  },
+  {
+    "name": "filter-and-or-not-is-null",
+    "family": "read",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "81138100918114810091811581008109810091a178"
+  },
+  {
+    "name": "filter-computed-lower-eq",
+    "family": "read",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "811a8400a56c6f7765720191a17803a26571048105a179"
+  },
+  {
+    "name": "filter-contains-param",
+    "family": "read",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "810d820091a17801810c8100a170"
+  },
+  {
+    "name": "filter-fts-and-mode",
+    "family": "read",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "8118830091a17801a17102a3616e64"
+  },
+  {
+    "name": "filter-between-ints",
+    "family": "read",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "8110830091a1780181020102810202"
+  },
+  {
+    "name": "filter-value-bool-true",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "8101c3"
+  },
+  {
+    "name": "filter-value-int-7",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "810207"
+  },
+  {
+    "name": "filter-value-float-1-5",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "8103cb3ff8000000000000"
+  },
+  {
+    "name": "filter-value-binary",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "8104c4020102"
+  },
+  {
+    "name": "filter-value-string-x",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "8105a178"
+  },
+  {
+    "name": "filter-value-array-null",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "81069100"
+  },
+  {
+    "name": "filter-value-field-ref",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "8107810091a178"
+  },
+  {
+    "name": "filter-value-query-ref",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "81088100a171"
+  },
+  {
+    "name": "filter-value-fn-call-now",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "810981008100a34e4f57"
+  },
+  {
+    "name": "filter-value-expr-add",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "810a81008200000191810201"
+  },
+  {
+    "name": "filter-value-cond-is-null",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "810b810083008109810091a178018105a37965730200"
+  },
+  {
+    "name": "filter-value-param",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "810c8100a170"
+  },
+  {
+    "name": "resource-ref-database",
+    "family": "batch",
+    "type": "ResourceRef",
+    "kind": "accept",
+    "hex": "81008100a26462"
+  },
+  {
+    "name": "resource-ref-store",
+    "family": "batch",
+    "type": "ResourceRef",
+    "kind": "accept",
+    "hex": "8101810092a26462a46d61696e"
+  },
+  {
+    "name": "resource-ref-table",
+    "family": "batch",
+    "type": "ResourceRef",
+    "kind": "accept",
+    "hex": "8102810093a26462a46d61696ea57573657273"
+  },
+  {
+    "name": "resource-ref-function",
+    "family": "batch",
+    "type": "ResourceRef",
+    "kind": "accept",
+    "hex": "81038100a2666e"
+  },
+  {
+    "name": "resource-ref-function-folder",
+    "family": "batch",
+    "type": "ResourceRef",
+    "kind": "accept",
+    "hex": "8104810092a47465616da2666e"
+  },
+  {
+    "name": "resource-ref-function-namespace",
+    "family": "batch",
+    "type": "ResourceRef",
+    "kind": "accept",
+    "hex": "81058100c3"
+  },
+  {
+    "name": "batch-op-create-db",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "81058100a178"
+  },
+  {
+    "name": "batch-op-drop-db",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "81068100a178"
+  },
+  {
+    "name": "batch-op-get-buffer-config",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "81138200a17801a46d61696e"
+  },
+  {
+    "name": "batch-op-cancel-request",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "815807"
+  },
+  {
+    "name": "batch-op-cancel-tx",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "815907"
+  },
+  {
+    "name": "batch-op-cancel-cursor-admin",
+    "family": "batch",
+    "type": "BatchOp",
+    "kind": "accept",
+    "hex": "815a07"
+  },
+  {
+    "name": "query-entry-plain",
+    "family": "batch",
+    "type": "QueryEntry",
+    "kind": "accept",
+    "hex": "820081068100a17801c3"
+  },
+  {
+    "name": "query-entry-populated",
+    "family": "batch",
+    "type": "QueryEntry",
+    "kind": "accept",
+    "hex": "840081068100a17801c20291a17804c3"
+  },
+  {
+    "name": "repl-request-hello",
+    "family": "admin",
+    "type": "ReplRequest",
+    "kind": "accept",
+    "hex": "810082000101a16e"
+  },
+  {
+    "name": "repl-request-hello-capabilities",
+    "family": "admin",
+    "type": "ReplRequest",
+    "kind": "accept",
+    "hex": "810083000101a16e0291a178"
+  },
+  {
+    "name": "repl-request-hello-proto-ver-max",
+    "family": "admin",
+    "type": "ReplRequest",
+    "kind": "accept",
+    "hex": "81008200ceffffffff01a16e"
+  },
+  {
+    "name": "repl-request-pull-minimal",
+    "family": "admin",
+    "type": "ReplRequest",
+    "kind": "accept",
+    "hex": "81018400a16401a17202020303"
+  },
+  {
+    "name": "repl-request-pull-wait-ms",
+    "family": "admin",
+    "type": "ReplRequest",
+    "kind": "accept",
+    "hex": "81018500a16401a172020203030404"
+  },
+  {
+    "name": "repl-request-pull-capabilities",
+    "family": "admin",
+    "type": "ReplRequest",
+    "kind": "accept",
+    "hex": "81018500a16401a172020203030591a178"
+  },
+  {
+    "name": "repl-request-pull-both-optionals",
+    "family": "admin",
+    "type": "ReplRequest",
+    "kind": "accept",
+    "hex": "81018600a16401a1720202030304040591a178"
+  },
+  {
+    "name": "repl-request-pull-integer-boundaries",
+    "family": "admin",
+    "type": "ReplRequest",
+    "kind": "accept",
+    "hex": "81018500a16401a17202cfffffffffffffffff03ceffffffff04ceffffffff"
+  },
+  {
+    "name": "activity-row-session",
+    "family": "admin",
+    "type": "ActivityRow",
+    "kind": "accept",
+    "hex": "810087000101a16102a1740302040305040605"
+  },
+  {
+    "name": "activity-row-cursor",
+    "family": "admin",
+    "type": "ActivityRow",
+    "kind": "accept",
+    "hex": "810386000b010102a16103a17404020503"
+  },
+  {
+    "name": "reset-shape-stats-req",
+    "family": "admin",
+    "type": "ResetShapeStatsReq",
+    "kind": "accept",
+    "hex": "8100a46d61696e"
+  },
+  {
+    "name": "list-shape-stats-req-without-limit",
+    "family": "admin",
+    "type": "ListShapeStatsReq",
+    "kind": "accept",
+    "hex": "8100a46d61696e"
+  },
+  {
+    "name": "list-shape-stats-req-with-limit",
+    "family": "admin",
+    "type": "ListShapeStatsReq",
+    "kind": "accept",
+    "hex": "8200a46d61696e0140"
+  },
+  {
+    "name": "reject-unknown-identifier",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "8163c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-bare-payload-id",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "01",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-signed-marker",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "d000",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-string-key",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "81a178c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-second-entry",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "8200c001c0",
+    "error": "multiple-entries"
+  },
+  {
+    "name": "reject-top-level-array",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "90",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-nil",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "c0",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-trailing-bytes",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "00ff",
+    "error": "decode"
+  },
+  {
+    "name": "reject-empty-map",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "80",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-root-string",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "a178",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-wrong-payload-type",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "8101a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-bare-unknown-id",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "63",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-signed-map-key",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "81d000c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "scalar-u64-zero",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "scalar-u64-127",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "7f"
+  },
+  {
+    "name": "scalar-u64-128",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "cc80"
+  },
+  {
+    "name": "scalar-u64-255",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "ccff"
+  },
+  {
+    "name": "scalar-u64-256",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "cd0100"
+  },
+  {
+    "name": "scalar-u64-65535",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "cdffff"
+  },
+  {
+    "name": "scalar-u64-65536",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "ce00010000"
+  },
+  {
+    "name": "scalar-u64-4294967295",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "ceffffffff"
+  },
+  {
+    "name": "scalar-u64-4294967296",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "cf0000000100000000"
+  },
+  {
+    "name": "scalar-u64-max",
+    "family": "scalar",
+    "type": "u64",
+    "kind": "accept",
+    "hex": "cfffffffffffffffff"
+  },
+  {
+    "name": "scalar-i64-minus-1",
+    "family": "scalar",
+    "type": "i64",
+    "kind": "accept",
+    "hex": "ff"
+  },
+  {
+    "name": "scalar-i64-minus-32",
+    "family": "scalar",
+    "type": "i64",
+    "kind": "accept",
+    "hex": "e0"
+  },
+  {
+    "name": "scalar-i64-minus-33",
+    "family": "scalar",
+    "type": "i64",
+    "kind": "accept",
+    "hex": "d0df"
+  },
+  {
+    "name": "scalar-i64-minus-128",
+    "family": "scalar",
+    "type": "i64",
+    "kind": "accept",
+    "hex": "d080"
+  },
+  {
+    "name": "scalar-i64-minus-129",
+    "family": "scalar",
+    "type": "i64",
+    "kind": "accept",
+    "hex": "d1ff7f"
+  },
+  {
+    "name": "scalar-i64-minus-32768",
+    "family": "scalar",
+    "type": "i64",
+    "kind": "accept",
+    "hex": "d18000"
+  },
+  {
+    "name": "scalar-i64-minus-32769",
+    "family": "scalar",
+    "type": "i64",
+    "kind": "accept",
+    "hex": "d2ffff7fff"
+  },
+  {
+    "name": "scalar-i64-min",
+    "family": "scalar",
+    "type": "i64",
+    "kind": "accept",
+    "hex": "d38000000000000000"
+  },
+  {
+    "name": "scalar-f32-1-5",
+    "family": "scalar",
+    "type": "f32",
+    "kind": "accept",
+    "hex": "ca3fc00000"
+  },
+  {
+    "name": "scalar-f64-1",
+    "family": "scalar",
+    "type": "f64",
+    "kind": "accept",
+    "hex": "cb3ff0000000000000"
+  },
+  {
+    "name": "scalar-bin-len-0",
+    "family": "scalar",
+    "type": "serde_bytes::ByteBuf",
+    "kind": "accept",
+    "hex": "c400"
+  },
+  {
+    "name": "scalar-bin-len-1",
+    "family": "scalar",
+    "type": "serde_bytes::ByteBuf",
+    "kind": "accept",
+    "hex": "c401ff"
+  },
+  {
+    "name": "scalar-bin-len-255",
+    "family": "scalar",
+    "type": "serde_bytes::ByteBuf",
+    "kind": "accept",
+    "hex": "c4ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  {
+    "name": "scalar-bin-len-256",
+    "family": "scalar",
+    "type": "serde_bytes::ByteBuf",
+    "kind": "accept",
+    "hex": "c50100ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  {
+    "name": "scalar-str-len-0",
+    "family": "scalar",
+    "type": "String",
+    "kind": "accept",
+    "hex": "a0"
+  },
+  {
+    "name": "scalar-str-len-31",
+    "family": "scalar",
+    "type": "String",
+    "kind": "accept",
+    "hex": "bf61616161616161616161616161616161616161616161616161616161616161"
+  },
+  {
+    "name": "scalar-str-len-32",
+    "family": "scalar",
+    "type": "String",
+    "kind": "accept",
+    "hex": "d9206161616161616161616161616161616161616161616161616161616161616161"
+  },
+  {
+    "name": "scalar-str-len-255",
+    "family": "scalar",
+    "type": "String",
+    "kind": "accept",
+    "hex": "d9ff616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161"
+  },
+  {
+    "name": "scalar-str-len-256",
+    "family": "scalar",
+    "type": "String",
+    "kind": "accept",
+    "hex": "da010061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161"
+  }
+]

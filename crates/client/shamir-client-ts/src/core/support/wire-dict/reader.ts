@@ -1,0 +1,856 @@
+/**
+ * Strict MessagePack reader for the numeric wire-dictionary form.
+ *
+ * TS mirror of the Rust strict decoder
+ * (`crates/query/shamir-query-types/src/wire/codec/strict_ids.rs`, `external_enum.rs`,
+ * `entry.rs`). Byte-level cursor over a `Uint8Array` — no `Buffer`, no `@msgpack/msgpack`,
+ * because the library coerces integer map keys to strings.
+ *
+ * Every failure is a typed `WireStrictError`; a length that runs past the end of the
+ * buffer is a `decode` error, never a RangeError.
+ */
+
+import { WireStrictError, type WireStrictErrorKind } from './errors.js';
+
+// ── MessagePack marker constants ─────────────────────────────────────────────
+
+/** "never used" byte (0xc1) — rejected everywhere. */
+const NEVER_USED = 0xc1;
+const NIL = 0xc0;
+const FALSE = 0xc2;
+const TRUE = 0xc3;
+const BIN8 = 0xc4;
+const BIN16 = 0xc5;
+const BIN32 = 0xc6;
+const EXT8 = 0xc7;
+const EXT16 = 0xc8;
+const EXT32 = 0xc9;
+const FLOAT32 = 0xca;
+const FLOAT64 = 0xcb;
+const UINT8 = 0xcc;
+const UINT16 = 0xcd;
+const UINT32 = 0xce;
+const UINT64 = 0xcf;
+const INT8 = 0xd0;
+const INT16 = 0xd1;
+const INT32 = 0xd2;
+const INT64 = 0xd3;
+const FIXEXT1 = 0xd4;
+const FIXEXT2 = 0xd5;
+const FIXEXT4 = 0xd6;
+const FIXEXT8 = 0xd7;
+const FIXEXT16 = 0xd8;
+const STR8 = 0xd9;
+const STR16 = 0xda;
+const STR32 = 0xdb;
+const ARRAY16 = 0xdc;
+const ARRAY32 = 0xdd;
+const MAP16 = 0xde;
+const MAP32 = 0xdf;
+
+const MAX_SAFE = Number.MAX_SAFE_INTEGER;
+const MAX_SAFE_BIGINT = BigInt(MAX_SAFE);
+
+function fail(kind: WireStrictErrorKind, message: string): never {
+  throw new WireStrictError(kind, message);
+}
+
+function decodeFail(message: string): never {
+  fail('decode', message);
+}
+
+function invalidIdentifier(message: string): never {
+  fail('invalid-identifier', message);
+}
+
+function invalidShape(message: string): never {
+  fail('invalid-shape', message);
+}
+
+function multipleEntries(): never {
+  fail('multiple-entries', 'wire enum map must contain exactly one entry');
+}
+
+function positionalStruct(): never {
+  fail('positional-struct', 'wire structs must use maps, not positional arrays');
+}
+
+/** True for the unsigned integer markers (positive fixint, uint8/16/32/64). */
+function isUnsignedMarker(marker: number): boolean {
+  return marker <= 0x7f || marker === UINT8 || marker === UINT16 || marker === UINT32 || marker === UINT64;
+}
+
+/** True for the signed integer markers (negative fixint, int8/16/32/64). */
+function isSignedMarker(marker: number): boolean {
+  return marker >= 0xe0 || marker === INT8 || marker === INT16 || marker === INT32 || marker === INT64;
+}
+
+function isMapMarker(marker: number): boolean {
+  return (marker >= 0x80 && marker <= 0x8f) || marker === MAP16 || marker === MAP32;
+}
+
+function isArrayMarker(marker: number): boolean {
+  return (marker >= 0x90 && marker <= 0x9f) || marker === ARRAY16 || marker === ARRAY32;
+}
+
+// ── generic value representation ─────────────────────────────────────────────
+
+/** A generic map key: integers survive as integers, strings as strings. */
+export type WireKey = number | bigint | string;
+
+/** A generic map: ordered entries, duplicates preserved exactly as on the wire. */
+export interface WireMap {
+  readonly entries: readonly WireMapEntry[];
+}
+
+export interface WireMapEntry {
+  readonly key: WireKey;
+  readonly value: WireValue;
+}
+
+/** An extension value; the reader never interprets the payload itself. */
+export interface WireExt {
+  readonly extType: number;
+  readonly data: Uint8Array;
+}
+
+/**
+ * An explicitly float32 value: boxed so the float32 marker (0xca) survives a
+ * generic `readValue` → writer round trip instead of collapsing into `number`.
+ */
+export interface WireF32 {
+  readonly f32: number;
+}
+
+/** An explicitly float64 value: boxed so the float64 marker (0xcb) survives. */
+export interface WireF64 {
+  readonly f64: number;
+}
+
+/** Fully parsed generic MessagePack value with integer keys preserved. */
+export type WireValue =
+  | null
+  | boolean
+  | number
+  | bigint
+  | string
+  | Uint8Array
+  | readonly WireValue[]
+  | WireMap
+  | WireExt
+  | WireF32
+  | WireF64;
+
+// ── reader ───────────────────────────────────────────────────────────────────
+
+/**
+ * Strict streaming reader. All typed reads advance the cursor; any marker that
+ * does not fit the requested type is a typed error, never an implicit coercion.
+ */
+export class StrictReader {
+  private readonly bytes: Uint8Array;
+  private pos = 0;
+
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
+  }
+
+  /** Bytes left unread (used by `finish`). */
+  remaining(): number {
+    return this.bytes.length - this.pos;
+  }
+
+  /** Rejects trailing bytes after the top-level value (Rust `entry.rs:55-59`). */
+  finish(): void {
+    if (this.pos !== this.bytes.length) {
+      decodeFail('trailing bytes after MessagePack value');
+    }
+  }
+
+  /**
+   * Consume one arbitrary MessagePack value without returning it: a real
+   * recursive skip parser that accepts every complete MessagePack value,
+   * including float32 (unlike the strict generic `readValue`). Reserved and
+   * truncated forms are `decode` errors. Exactly one value is consumed.
+   */
+  skipValue(): void {
+    const marker = this.peekByte();
+    if (marker === undefined) {
+      decodeFail('MessagePack input ended early');
+    }
+    if (marker === NEVER_USED) {
+      decodeFail('reserved MessagePack marker 0xc1');
+    }
+    if (marker <= 0x7f || isSignedMarker(marker) || marker === UINT8 || marker === UINT16 || marker === UINT32 || marker === UINT64) {
+      this.readSignedOrUnsigned();
+      return;
+    }
+    if (isMapMarker(marker)) {
+      const count = this.readMapHeader();
+      for (let i = 0; i < count; i += 1) {
+        this.skipValue();
+        this.skipValue();
+      }
+      return;
+    }
+    if (isArrayMarker(marker)) {
+      const count = this.readArrayHeader();
+      for (let i = 0; i < count; i += 1) {
+        this.skipValue();
+      }
+      return;
+    }
+    if ((marker >= 0xa0 && marker <= 0xbf) || marker === STR8 || marker === STR16 || marker === STR32) {
+      this.readStr();
+      return;
+    }
+    switch (marker) {
+      case NIL:
+        this.readNil();
+        return;
+      case FALSE:
+      case TRUE:
+        this.readBool();
+        return;
+      case BIN8:
+      case BIN16:
+      case BIN32:
+        this.readBin();
+        return;
+      case FLOAT64:
+        this.readF64();
+        return;
+      case FLOAT32:
+        // Parsed manually: `readF64` rejects float32, but IgnoredAny accepts it.
+        this.readU8();
+        this.take(4);
+        return;
+      case FIXEXT1:
+      case FIXEXT2:
+      case FIXEXT4:
+      case FIXEXT8:
+      case FIXEXT16:
+      case EXT8:
+      case EXT16:
+      case EXT32:
+        this.readExtAny();
+        return;
+      default:
+        decodeFail('unsupported MessagePack marker');
+    }
+  }
+
+  /** Next byte without consuming it; `undefined` when the input is exhausted. */
+  peekByte(): number | undefined {
+    const index = this.pos;
+    if (index >= this.bytes.length) {
+      return undefined;
+    }
+    const byte = this.bytes[index];
+    return byte === undefined ? undefined : byte;
+  }
+
+  private take(count: number): number {
+    const start = this.pos;
+    if (start + count > this.bytes.length) {
+      decodeFail('MessagePack input ended early');
+    }
+    this.pos = start + count;
+    const first = this.bytes[start];
+    if (first === undefined) {
+      decodeFail('MessagePack input ended early');
+    }
+    return first;
+  }
+
+  private readU8(): number {
+    return this.take(1);
+  }
+
+  private readU16(): number {
+    return (this.readU8() << 8) | this.readU8();
+  }
+
+  private readU32(): number {
+    return ((this.readU8() << 24) | (this.readU8() << 16) | (this.readU8() << 8) | this.readU8()) >>> 0;
+  }
+
+  /**
+   * Unsigned wire identifier: positive fixint or uint8/16/32/64 in ANY width
+   * (as the Rust decoder accepts). A uint64 above `Number.MAX_SAFE_INTEGER` is
+   * returned as `bigint`, everything else as `number`. Any other marker is
+   * `invalid-identifier` — but only after its encoded payload was fully
+   * parsed and validated, so truncation and malformed UTF-8 stay `decode`.
+   */
+  readIdentifier(): number | bigint {
+    const marker = this.peekByte();
+    if (marker === undefined) {
+      decodeFail('MessagePack input ended early');
+    }
+    if (marker <= 0x7f) {
+      this.pos += 1;
+      return marker;
+    }
+    switch (marker) {
+      case UINT8:
+        this.readU8();
+        return this.readU8();
+      case UINT16:
+        this.readU8();
+        return this.readU16();
+      case UINT32:
+        this.readU8();
+        return this.readU32();
+      case UINT64: {
+        this.readU8();
+        const value = this.readU64Raw();
+        return value <= MAX_SAFE_BIGINT ? Number(value) : value;
+      }
+      default:
+        break;
+    }
+    // Disallowed marker (signed, str, bin, bool, nil, float, ext, array, map…):
+    // fully parse it as a generic MessagePack value first, exactly as serde's
+    // byte-level parser would when deserializing into a permissive target, so
+    // truncated lengths/payloads and malformed UTF-8 surface as `decode`
+    // instead of being masked as `invalid-identifier`. Only a complete,
+    // well-formed disallowed value reaches the rejection below; `skipValue`
+    // accepts float32, so it is skipped like any other disallowed value.
+    this.skipValue();
+    invalidIdentifier('wire identifier must use an unsigned MessagePack integer');
+  }
+
+  /** Map entry count: fixmap, map16, map32; any other marker is a `decode` error. */
+  readMapHeader(): number {
+    const marker = this.readU8();
+    if (marker >= 0x80 && marker <= 0x8f) {
+      return marker & 0x0f;
+    }
+    switch (marker) {
+      case MAP16:
+        return this.readU16();
+      case MAP32:
+        return this.readU32();
+      default:
+        decodeFail('expected a MessagePack map header');
+    }
+  }
+
+  /** Array element count: fixarray, array16, array32; any other marker is a `decode` error. */
+  readArrayHeader(): number {
+    const marker = this.readU8();
+    if (marker >= 0x90 && marker <= 0x9f) {
+      return marker & 0x0f;
+    }
+    switch (marker) {
+      case ARRAY16:
+        return this.readU16();
+      case ARRAY32:
+        return this.readU32();
+      default:
+        decodeFail('expected a MessagePack array header');
+    }
+  }
+
+  /**
+   * Struct-site header: a map yields its entry count; a positional array is
+   * `positional-struct`; anything else is `invalid-shape`.
+   */
+  readStructHeader(): number {
+    const marker = this.peekByte();
+    if (marker === undefined) {
+      decodeFail('MessagePack input ended at a struct site');
+    }
+    if (isArrayMarker(marker)) {
+      this.readArrayHeader();
+      positionalStruct();
+    }
+    if (isMapMarker(marker)) {
+      return this.readMapHeader();
+    }
+    invalidShape('wire struct must be a map');
+  }
+
+  /** UTF-8 string (fixstr, str8/16/32) decoded with a FATAL decoder that preserves U+FEFF. */
+  readStr(): string {
+    const marker = this.readU8();
+    let length: number;
+    if (marker >= 0xa0 && marker <= 0xbf) {
+      length = marker & 0x1f;
+    } else {
+      switch (marker) {
+        case STR8:
+          length = this.readU8();
+          break;
+        case STR16:
+          length = this.readU16();
+          break;
+        case STR32:
+          length = this.readU32();
+          break;
+        default:
+          decodeFail('expected a MessagePack string');
+      }
+    }
+    const start = this.pos;
+    if (start + length > this.bytes.length) {
+      decodeFail('MessagePack input ended early');
+    }
+    this.pos = start + length;
+    const slice = this.bytes.subarray(start, this.pos);
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    try {
+      return decoder.decode(slice);
+    } catch {
+      decodeFail('invalid UTF-8 in MessagePack string');
+    }
+  }
+
+  /** Binary payload (bin8/16/32) as a fresh `Uint8Array`. */
+  readBin(): Uint8Array {
+    const marker = this.readU8();
+    let length: number;
+    switch (marker) {
+      case BIN8:
+        length = this.readU8();
+        break;
+      case BIN16:
+        length = this.readU16();
+        break;
+      case BIN32:
+        length = this.readU32();
+        break;
+      default:
+        decodeFail('expected a MessagePack bin');
+    }
+    return this.takeSlice(length);
+  }
+
+  private takeSlice(length: number): Uint8Array {
+    const start = this.pos;
+    if (start + length > this.bytes.length) {
+      decodeFail('MessagePack input ended early');
+    }
+    this.pos = start + length;
+    return this.bytes.slice(start, this.pos);
+  }
+
+  /** Boolean: the `true`/`false` markers only. */
+  readBool(): boolean {
+    const marker = this.readU8();
+    if (marker === TRUE) {
+      return true;
+    }
+    if (marker === FALSE) {
+      return false;
+    }
+    decodeFail('expected a MessagePack bool');
+  }
+
+  /** Nil marker; any other marker is a `decode` error. */
+  readNil(): void {
+    const marker = this.readU8();
+    if (marker !== NIL) {
+      decodeFail('expected MessagePack nil');
+    }
+  }
+
+  /** Unsigned value (any unsigned marker width) as `bigint`. */
+  readU64(): bigint {
+    const marker = this.readU8();
+    if (marker <= 0x7f) {
+      return BigInt(marker);
+    }
+    switch (marker) {
+      case UINT8:
+        return BigInt(this.readU8());
+      case UINT16:
+        return BigInt(this.readU16());
+      case UINT32:
+        return BigInt(this.readU32());
+      case UINT64:
+        return this.readU64Raw();
+      default:
+        decodeFail('expected an unsigned MessagePack integer');
+    }
+  }
+
+  private readU64Raw(): bigint {
+    let value = 0n;
+    for (let i = 0; i < 8; i += 1) {
+      value = (value << 8n) | BigInt(this.readU8());
+    }
+    return value;
+  }
+
+  /**
+   * Float64: the float64 marker only (0xcb + eight big-endian bytes). Float32 is
+   * rejected — use `readF32` for an explicitly typed float32 position.
+   */
+  readF64(): number {
+    const marker = this.readU8();
+    if (marker !== FLOAT64) {
+      decodeFail(marker === FLOAT32 ? 'float32 is not accepted on the strict wire reader' : 'expected a float64 MessagePack value');
+    }
+    let bits = 0n;
+    for (let i = 0; i < 8; i += 1) {
+      bits = (bits << 8n) | BigInt(this.readU8());
+    }
+    const scratch = new DataView(new ArrayBuffer(8));
+    scratch.setBigUint64(0, bits, false);
+    return scratch.getFloat64(0, false);
+  }
+
+  /**
+   * Float32: the float32 marker only (0xca + four big-endian bytes), decoded
+   * through a `DataView` as an explicitly typed scalar-position read. Float64
+   * stays the exclusive domain of `readF64`.
+   */
+  readF32(): number {
+    const marker = this.readU8();
+    if (marker !== FLOAT32) {
+      decodeFail('expected a float32 MessagePack value');
+    }
+    const start = this.pos;
+    this.take(4);
+    const view = new DataView(this.bytes.buffer, this.bytes.byteOffset + start, 4);
+    return view.getFloat32(0, false);
+  }
+
+  /**
+   * Extension value (fixext1/2/4/8/16, ext8/16/32). `expected` is the set of ext
+   * type numbers this position accepts: an unexpected ext type or a non-ext value
+   * is `invalid-shape`. The payload is returned untouched; the reader never
+   * interprets it.
+   */
+  readExt(expected: ReadonlySet<number>): WireExt {
+    const marker = this.readU8();
+    let extType: number;
+    let length: number;
+    switch (marker) {
+      case FIXEXT1:
+        extType = this.readExtType();
+        length = 1;
+        break;
+      case FIXEXT2:
+        extType = this.readExtType();
+        length = 2;
+        break;
+      case FIXEXT4:
+        extType = this.readExtType();
+        length = 4;
+        break;
+      case FIXEXT8:
+        extType = this.readExtType();
+        length = 8;
+        break;
+      case FIXEXT16:
+        extType = this.readExtType();
+        length = 16;
+        break;
+      case EXT8:
+        length = this.readU8();
+        extType = this.readExtType();
+        break;
+      case EXT16:
+        length = this.readU16();
+        extType = this.readExtType();
+        break;
+      case EXT32:
+        length = this.readU32();
+        extType = this.readExtType();
+        break;
+      default:
+        invalidShape('expected a MessagePack ext value');
+    }
+    // Consume and copy the payload first: a truncated payload must report
+    // `decode` even when the ext type is unexpected.
+    const data = this.takeSlice(length);
+    if (!expected.has(extType)) {
+      invalidShape(`unexpected ext type ${extType}`);
+    }
+    return { extType, data };
+  }
+
+  /** Ext type byte, read as a signed i8 exactly as the wire defines it. */
+  private readExtType(): number {
+    const byte = this.readU8();
+    return byte < 0x80 ? byte : byte - 0x100;
+  }
+
+  /**
+   * Full generic value parse with integer keys preserved: an integer map key
+   * stays a number/bigint and a string key stays a string, so `{0: "a"}` and
+   * `{"0": "a"}` are distinguishable. Map entries keep wire order; duplicate
+   * keys are preserved, never collapsed. Float32 and float64 are boxed as
+   * `WireF32`/`WireF64` so their marker width survives a round trip.
+   */
+  readValue(): WireValue {
+    const marker = this.peekByte();
+    if (marker === undefined) {
+      decodeFail('MessagePack input ended early');
+    }
+    if (marker === NEVER_USED) {
+      decodeFail('reserved MessagePack marker 0xc1');
+    }
+    if (marker <= 0x7f || isSignedMarker(marker)) {
+      return this.readSignedOrUnsigned();
+    }
+    if (isMapMarker(marker)) {
+      return this.readMapEntries();
+    }
+    if (isArrayMarker(marker)) {
+      const count = this.readArrayHeader();
+      const items: WireValue[] = [];
+      for (let i = 0; i < count; i += 1) {
+        items.push(this.readValue());
+      }
+      return items;
+    }
+    if ((marker >= 0xa0 && marker <= 0xbf) || marker === STR8 || marker === STR16 || marker === STR32) {
+      return this.readStr();
+    }
+    switch (marker) {
+      case NIL:
+        this.readNil();
+        return null;
+      case FALSE:
+      case TRUE:
+        return this.readBool();
+      case BIN8:
+      case BIN16:
+      case BIN32:
+        return this.readBin();
+      case FLOAT64:
+        return { f64: this.readF64() };
+      case FIXEXT1:
+      case FIXEXT2:
+      case FIXEXT4:
+      case FIXEXT8:
+      case FIXEXT16:
+      case EXT8:
+      case EXT16:
+      case EXT32:
+        return this.readExtAny();
+      case UINT8:
+      case UINT16:
+      case UINT32:
+      case UINT64:
+        return this.readSignedOrUnsigned();
+      case FLOAT32:
+        return { f32: this.readF32() };
+      default:
+        decodeFail('unsupported MessagePack marker in generic value');
+    }
+  }
+
+  private readSignedOrUnsigned(): number | bigint {
+    const marker = this.readU8();
+    if (marker <= 0x7f) {
+      return marker;
+    }
+    if (marker >= 0xe0) {
+      return marker - 0x100;
+    }
+    switch (marker) {
+      case UINT8:
+        return this.readU8();
+      case UINT16:
+        return this.readU16();
+      case UINT32:
+        return this.readU32();
+      case UINT64: {
+        const value = this.readU64Raw();
+        return value <= MAX_SAFE_BIGINT ? Number(value) : value;
+      }
+      case INT8: {
+        const byte = this.readU8();
+        return byte < 0x80 ? byte : byte - 0x100;
+      }
+      case INT16: {
+        const raw = this.readU16();
+        return raw < 0x8000 ? raw : raw - 0x10000;
+      }
+      case INT32: {
+        const raw = this.readU32();
+        return raw < 0x80000000 ? raw : raw - 0x100000000;
+      }
+      case INT64: {
+        const raw = this.readU64Raw();
+        const negative = raw >= 0x8000000000000000n;
+        const value = negative ? raw - 0x10000000000000000n : raw;
+        const magnitude = negative ? -value : value;
+        return magnitude <= MAX_SAFE_BIGINT ? Number(value) : value;
+      }
+      default:
+        decodeFail('expected a MessagePack integer');
+    }
+  }
+
+  private readMapEntries(): WireMap {
+    const count = this.readMapHeader();
+    const entries: WireMapEntry[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const key = this.readKey();
+      const value = this.readValue();
+      entries.push({ key, value });
+    }
+    return { entries };
+  }
+
+  /** Map entry key: unsigned/signed integer or string (bin keys are latin-1 decoded); anything else is a `decode` error. */
+  readKey(): WireKey {
+    const marker = this.peekByte();
+    if (marker === undefined) {
+      decodeFail('MessagePack input ended early');
+    }
+    if (marker <= 0x7f || isSignedMarker(marker) || marker === UINT8 || marker === UINT16 || marker === UINT32 || marker === UINT64) {
+      return this.readSignedOrUnsigned();
+    }
+    if ((marker >= 0xa0 && marker <= 0xbf) || marker === STR8 || marker === STR16 || marker === STR32) {
+      return this.readStr();
+    }
+    if (marker === BIN8 || marker === BIN16 || marker === BIN32) {
+      const bin = this.readBin();
+      let key = '';
+      for (const byte of bin) {
+        key += String.fromCharCode(byte);
+      }
+      return key;
+    }
+    decodeFail('unsupported MessagePack map key marker');
+  }
+
+  private readExtAny(): WireExt {
+    // Generic parse: accept every ext type, but do not interpret the payload.
+    const all = new Set<number>();
+    for (let t = -128; t <= 127; t += 1) {
+      all.add(t);
+    }
+    return this.readExt(all);
+  }
+}
+
+// ── externally tagged enum helper ────────────────────────────────────────────
+
+/** One declared variant of an externally tagged wire enum. */
+export type ExternalEnumVariant<T> =
+  | { readonly id: number; readonly unit: true }
+  | { readonly id: number; readonly unit: false; readonly readPayload: (reader: StrictReader) => T };
+
+/** A decoded enum value: the variant id plus its payload (`undefined` for units). */
+export interface ExternalEnumValue<T> {
+  readonly id: number;
+  readonly value: T | undefined;
+}
+
+/**
+ * Externally tagged enum grammar, exactly as the Rust derive
+ * (`external_enum.rs`) and `StrictIds` accept it:
+ *
+ * - a bare unsigned id is accepted only for a UNIT variant (a bare id of a
+ *   payload variant is `invalid-shape`, an id no variant owns is
+ *   `invalid-identifier`);
+ * - a one-entry map `{id: payload}` for a payload variant; a unit variant is
+ *   also accepted as `{id: nil}`;
+ * - a map with more than one entry is `multiple-entries`, but ONLY after the
+ *   payload of the first entry was read successfully (the Rust order);
+ * - an empty map, nil, a string and an array at the enum site are
+ *   `invalid-shape`; a string, bytes or signed marker as the id is
+ *   `invalid-identifier`.
+ */
+export function readExternalEnum<T>(
+  reader: StrictReader,
+  variants: readonly ExternalEnumVariant<T>[],
+): ExternalEnumValue<T> {
+  const unitById = new Map<number, Extract<ExternalEnumVariant<T>, { unit: true }>>();
+  const payloadById = new Map<number, Extract<ExternalEnumVariant<T>, { unit: false }>>();
+  for (const variant of variants) {
+    if (variant.unit) {
+      unitById.set(variant.id, variant);
+    } else {
+      payloadById.set(variant.id, variant);
+    }
+  }
+
+  const marker = reader.peekByte();
+  if (marker === undefined) {
+    decodeFail('MessagePack input ended at an enum site');
+  }
+
+  if (isUnsignedMarker(marker)) {
+    const id = reader.readIdentifier();
+    if (typeof id === 'bigint') {
+      invalidIdentifier('no wire enum variant owns this identifier');
+    }
+    if (unitById.has(id)) {
+      return { id, value: undefined };
+    }
+    if (payloadById.has(id)) {
+      invalidShape('a bare identifier cannot carry a payload variant');
+    }
+    invalidIdentifier('no wire enum variant owns this identifier');
+  }
+
+  if (isSignedMarker(marker)) {
+    // Consume/validate the full signed value first so a truncated int8/16/32/64
+    // payload surfaces as `decode`, not `invalid-identifier`.
+    reader.readIdentifier();
+    invalidIdentifier('wire identifier must use an unsigned MessagePack integer');
+  }
+
+  if (isMapMarker(marker)) {
+    const count = reader.readMapHeader();
+    if (count === 0) {
+      invalidShape('wire enum map must contain exactly one entry');
+    }
+    const id = reader.readIdentifier();
+    if (typeof id === 'bigint') {
+      invalidIdentifier('no wire enum variant owns this identifier');
+    }
+    const payload = payloadById.get(id);
+    let value: T | undefined;
+    if (payload !== undefined) {
+      value = payload.readPayload(reader);
+    } else if (unitById.has(id)) {
+      reader.readNil();
+    } else {
+      invalidIdentifier('no wire enum variant owns this identifier');
+    }
+    if (count > 1) {
+      // Rust `external_enum.rs` order: the second entry's key must itself
+      // parse successfully before `multiple-entries` is raised — a truncated
+      // or malformed second key surfaces as `decode` first. The second key is
+      // parsed as a fully generic MessagePack value (mirroring Rust
+      // `map.next_key::<IgnoredAny>()`, where nil, bools, maps, arrays, etc.
+      // are all valid keys); the key read alone advances the cursor and the
+      // second entry's value is NOT consumed.
+      reader.skipValue();
+      multipleEntries();
+    }
+    return { id, value };
+  }
+
+  // Array markers are classified BEFORE the generic skip below: only the
+  // COMPLETE array header is parsed — `readArrayHeader` naturally turns a
+  // truncated array16/array32 length into `decode` — and the container is
+  // rejected as `invalid-shape` without reading any element. For fixarray the
+  // marker byte itself is the complete header. Every other wrong-shape value
+  // (nil, bool, float, bin, str, ext) still goes through the generic
+  // `skipValue` parser, so complete wrong-shaped values stay `invalid-shape`
+  // and truncated ones surface as `decode`.
+  if (isArrayMarker(marker)) {
+    reader.readArrayHeader();
+    invalidShape('wire enum must be an unsigned unit index or map');
+  }
+
+  // Any remaining marker (nil, bool, float32/64, bin, str, ext, and every
+  // non-map/unsigned/signed form) is a wrong shape at the enum site — but the
+  // classification must stay systematic: the value is first consumed and fully
+  // validated by the generic `skipValue` parser, so a truncated length header,
+  // truncated payload or malformed UTF-8 surfaces as `decode`, and only a
+  // complete, well-formed wrong-shaped value reaches `invalid-shape`.
+  // `skipValue` accepts every complete MessagePack value, including float32.
+  reader.skipValue();
+  invalidShape('wire enum must be an unsigned unit index or map');
+}
