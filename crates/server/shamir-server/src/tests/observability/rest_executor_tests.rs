@@ -13,6 +13,7 @@ use shamir_connect::server::TokenSessionStore;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::{Batch, IntoBatchOp, Subscribe};
 use shamir_query_builder::write::{doc, insert};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_transport_http::{
     AuthHeader, Endpoint as HttpEndpoint, ExecStatus, GateDecision, PeerInfo, RestExecutor,
@@ -144,15 +145,31 @@ async fn executor_ping_returns_pong_and_malformed_bytes_are_400() {
         response(&outcome),
         shamir_query_types::wire::DbResponse::Pong
     ));
-    let malformed = executor
+    // A NAMED body that fails the named decode: a one-entry map whose key is the
+    // secret-shaped text (36 bytes, `str8`), so the error body must not echo it.
+    let mut named_malformed = vec![0x81, 0xd9, 36];
+    named_malformed.extend_from_slice(b"shk1-secret-shaped-sensitive-payload");
+    named_malformed.push(0xc0);
+    let malformed = executor.execute(&grant, Bytes::from(named_malformed)).await;
+    assert!(matches!(malformed.status, ExecStatus::BadRequest));
+    assert!(matches!(
+        response(&malformed),
+        shamir_query_types::wire::DbResponse::Error { code, message }
+            if code == "invalid_request" && message == "invalid_request"
+    ));
+    // Raw text is not a named body: its first byte (`s`, 0x73) is a bare
+    // unsigned id, so the root sniff classifies it NUMERIC, the strict numeric
+    // decode refuses it and the 400 body is a NUMERIC error reply.
+    let raw_text = executor
         .execute(
             &grant,
             Bytes::from_static(b"shk1-secret-shaped-sensitive-payload"),
         )
         .await;
-    assert!(matches!(malformed.status, ExecStatus::BadRequest));
+    assert!(matches!(raw_text.status, ExecStatus::BadRequest));
     assert!(matches!(
-        response(&malformed),
+        wire_decode::<shamir_query_types::wire::DbResponse>(&raw_text.body)
+            .expect("numeric error reply"),
         shamir_query_types::wire::DbResponse::Error { code, message }
             if code == "invalid_request" && message == "invalid_request"
     ));
