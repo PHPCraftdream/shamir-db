@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { UnsupportedRootVariantError, WireStrictError, type WireStrictErrorKind } from '../../errors.js';
-import { DB_REQUEST_IDS, DB_RESPONSE_IDS } from '../../ids/ids.gen.js';
+import {
+  DB_REQUEST_IDS,
+  DB_REQUEST_PAYLOAD_FIELDS,
+  DB_RESPONSE_IDS,
+  DB_RESPONSE_PAYLOAD_FIELDS,
+} from '../../ids/ids.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
 import { decodeDbResponse, encodeDbResponse } from '../response.js';
 import { WireWriter } from '../../writer.js';
@@ -33,8 +38,8 @@ const REQUEST_TABLE = DB_REQUEST_IDS as unknown as Readonly<Record<string, RootV
 const RESPONSE_TABLE = DB_RESPONSE_IDS as unknown as Readonly<Record<string, RootVariantEntry>>;
 
 const SLICE_PAYLOAD_VARIANTS: Readonly<Record<string, ReadonlySet<string>>> = {
-  DbRequest: new Set<string>([]),
-  DbResponse: new Set<string>(['tx_rolled_back']),
+  DbRequest: new Set<string>(Object.keys(DB_REQUEST_PAYLOAD_FIELDS)),
+  DbResponse: new Set<string>(Object.keys(DB_RESPONSE_PAYLOAD_FIELDS)),
 };
 
 function inSlice(type: string, variant: string | undefined): boolean {
@@ -117,7 +122,7 @@ describe('root codec slice: accept vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    expect(tested).toBe(8);
+    expect(tested).toBe(25);
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {
@@ -130,26 +135,29 @@ describe('root codec slice: accept vectors', () => {
     expect(encodeDbRequest(decodedNil)).toEqual(bareBytes);
   });
 
-  it('decodes each in-slice accept vector to the EXACT named-form value', () => {
+  it('decodes each in-slice UNIT accept vector to the EXACT named-form value', () => {
     const failures: string[] = [];
     let tested = 0;
     for (const vector of rootAccepts) {
       if (!inSlice(vector.type, vector.variant) || vector.nilForm === true) {
         continue;
       }
+      const table = vector.type === 'DbRequest' ? REQUEST_TABLE : RESPONSE_TABLE;
+      if (!table[vector.variant as string]?.unit) {
+        // Payload vectors are asserted to their exact named form in
+        // root-terminal.test.ts against the generated field tables.
+        continue;
+      }
       tested += 1;
       const expected: Record<string, unknown> =
         vector.type === 'DbRequest' ? { op: vector.variant } : { kind: vector.variant };
-      if (vector.name === 'dbresponse-tx-rolled-back') {
-        expected.tx_handle = 9;
-      }
       const decoded = decodeOf(vector.type)(bytesOfHex(vector.hex));
       if (JSON.stringify(decoded) !== JSON.stringify(expected)) {
         failures.push(`${vector.name}: decoded ${JSON.stringify(decoded)} != ${JSON.stringify(expected)}`);
       }
     }
     expect(failures).toEqual([]);
-    expect(tested).toBe(7);
+    expect(tested).toBe(6);
   });
 
   it('encoding an unsupported known payload variant throws UnsupportedRootVariant', () => {
@@ -160,7 +168,7 @@ describe('root codec slice: accept vectors', () => {
     }[] = [
       { encode: (value) => encodeDbRequest(value as { op: string }), root: 'DbRequest', variant: 'execute' },
       { encode: (value) => encodeDbRequest(value as { op: string }), root: 'DbRequest', variant: 'wait_for_visibility' },
-      { encode: (value) => encodeDbResponse(value as { kind: string }), root: 'DbResponse', variant: 'error' },
+      { encode: (value) => encodeDbResponse(value as { kind: string }), root: 'DbResponse', variant: 'batch' },
     ];
     for (const testCase of cases) {
       try {
@@ -257,7 +265,7 @@ describe('root codec slice: reject vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    expect(rootRejects.length).toBe(26);
+    expect(rootRejects.length).toBe(28);
   });
 });
 

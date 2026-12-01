@@ -901,5 +901,157 @@
     "kind": "reject",
     "hex": "81d000c0",
     "error": "invalid-identifier"
+  },
+  {
+    "name": "dbrequest-tx-rollback",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "81078200a36462300109",
+    "variant": "tx_rollback"
+  },
+  {
+    "name": "dbrequest-change-password-challenge",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "81098100c403010203",
+    "variant": "change_password_challenge"
+  },
+  {
+    "name": "dbrequest-set-superuser",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "810b8300a3626f6201c302a462656566",
+    "variant": "set_superuser"
+  },
+  {
+    "name": "dbrequest-set-superuser-none",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "810b8300a3626f6201c302c0",
+    "variant": "set_superuser"
+  },
+  {
+    "name": "dbrequest-set-replicator",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "810c8300a56361726f6c01c202c0",
+    "variant": "set_replicator"
+  },
+  {
+    "name": "dbrequest-list-api-tokens",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "810e8200c001a462616431",
+    "variant": "list_api_tokens"
+  },
+  {
+    "name": "dbrequest-revoke-api-token",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "810f8200a3746f6b01c0",
+    "variant": "revoke_api_token"
+  },
+  {
+    "name": "dbrequest-revoke-user-tokens",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "81108200c001a462656532",
+    "variant": "revoke_user_tokens"
+  },
+  {
+    "name": "dbrequest-get-ddl-op-status",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "81148400a364623001a46d61696e02a5757365727303a46f702d31",
+    "variant": "get_ddl_op_status"
+  },
+  {
+    "name": "dbresponse-as-of-visibility-timeout",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "81028500a774696d656f757401a6776169746564020503060407",
+    "variant": "as_of_visibility_timeout"
+  },
+  {
+    "name": "dbresponse-user-created",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "81048200a5616c69636501c402abcd",
+    "variant": "user_created"
+  },
+  {
+    "name": "dbresponse-superuser-set",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "81058200a3626f6201c3",
+    "variant": "superuser_set"
+  },
+  {
+    "name": "dbresponse-replicator-set",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "81068200a56361726f6c01c2",
+    "variant": "replicator_set"
+  },
+  {
+    "name": "dbresponse-api-user-tokens-revoked",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "810a810003",
+    "variant": "api_user_tokens_revoked"
+  },
+  {
+    "name": "dbresponse-error",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "810e8200a96e6f745f666f756e6401a66e6f20726f77",
+    "variant": "error"
+  },
+  {
+    "name": "dbresponse-tx-opened",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "810f830009010a02a8736e617073686f74",
+    "variant": "tx_opened"
+  },
+  {
+    "name": "dbresponse-change-password-challenge",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "81148600c4040102030401c402aaaa02cd4c00030204010513",
+    "variant": "change_password_challenge"
+  },
+  {
+    "name": "dbresponse-reject-error-wrong-member-type",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "810e82000101a66e6f20726f77",
+    "error": "decode"
+  },
+  {
+    "name": "dbresponse-reject-error-missing-member",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "810e8100a96e6f745f666f756e64",
+    "error": "decode"
   }
 ]
