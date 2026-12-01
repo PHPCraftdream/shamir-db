@@ -79,6 +79,7 @@ use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
 use shamir_db::query::batch::BatchError;
 use shamir_db::ShamirDb;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
@@ -570,7 +571,7 @@ impl RequestHandler for ShamirDbHandler {
                         code: "invalid_request".into(),
                         message: e.to_string(),
                     };
-                    return rmp_serde::to_vec_named(&response)
+                    return encode_reply(&response, BodyCodec::Named)
                         .map_err(|encode_err| format!("response encode: {}", encode_err));
                 }
             };
@@ -613,7 +614,7 @@ impl ShamirDbHandler {
                     code: "hmac_required".into(),
                     message: "request canonical encoding failed".into(),
                 };
-                return rmp_serde::to_vec_named(&response)
+                return encode_reply(&response, BodyCodec::Named)
                     .map_err(|encode_err| format!("response encode: {}", encode_err));
             }
         };
@@ -838,7 +839,7 @@ impl ShamirDbHandler {
             return Ok(bytes);
         }
 
-        rmp_serde::to_vec_named(&response).map_err(|e| format!("encode_error: {}", e))
+        encode_reply(&response, BodyCodec::Named).map_err(|e| format!("encode_error: {}", e))
     }
 }
 

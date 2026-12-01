@@ -163,7 +163,10 @@ pub(super) async fn enforce_page_budget(
         return Ok(None);
     }
 
-    let Ok(bytes) = rmp_serde::to_vec_named(response) else {
+    let Ok(bytes) = shamir_query_types::wire::preflight::encode_reply(
+        response,
+        shamir_query_types::wire::preflight::BodyCodec::Named,
+    ) else {
         // Mirrors `execute()`: a serialization failure here is swallowed
         // (the `if let Ok(...)` in `execute()` silently skips the acquire
         // on `Err`) rather than treated as a hard error — the response

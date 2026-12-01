@@ -95,6 +95,7 @@ use shamir_db::engine::repo::DurabilityPolicy;
 use shamir_db::query::batch::BatchError;
 use shamir_query_types::durability::DurabilityOverride;
 use shamir_query_types::read::QueryRecord;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{
     DbResponse, OperatorStatus, StatusReplication, StatusRepository, StatusRole,
     StatusStampOutcome, StatusWal,
@@ -506,7 +507,7 @@ impl ShamirDbHandler {
         let budget_active = self.byte_budget.cap().is_some();
         let cap_active = self.query_limits.max_result_size_bytes < usize::MAX;
         if budget_active || cap_active {
-            let Ok(bytes) = rmp_serde::to_vec_named(&response) else {
+            let Ok(bytes) = encode_reply(&response, BodyCodec::Named) else {
                 // Mirror `execute`/`enforce_page_budget`: a serialization
                 // failure here is swallowed — the response still goes out,
                 // just without budget accounting; any upfront reservation
@@ -777,7 +778,7 @@ impl ShamirDbHandler {
         // writer — and it never bypasses the cap (the reply measured and
         // the reply sent are the same value).
         if self.query_limits.max_result_size_bytes < usize::MAX {
-            if let Ok(bytes) = rmp_serde::to_vec_named(&response) {
+            if let Ok(bytes) = encode_reply(&response, BodyCodec::Named) {
                 if bytes.len() > self.query_limits.max_result_size_bytes {
                     return DbResponse::Error {
                         code: "result_too_large".to_string(),
