@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::api_token::ApiToken;
+use crate::client::session::options::BodyCodec;
 use crate::client::transport::token::TokenEndpoint;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -15,6 +16,9 @@ pub struct TokenHttpOptions {
     pub token: ApiToken,
     pub connect_timeout: Option<Duration>,
     pub request_timeout: Option<Duration>,
+    /// Request body codec (wire-dict-3); `Named` by default. On the REST
+    /// path a `Numeric` request also sends `x-shamir-body-codec: numeric`.
+    pub(super) body_codec: BodyCodec,
 }
 
 impl TokenHttpOptions {
@@ -24,6 +28,7 @@ impl TokenHttpOptions {
             token,
             connect_timeout: Some(DEFAULT_CONNECT_TIMEOUT),
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
+            body_codec: BodyCodec::Named,
         }
     }
 
@@ -34,6 +39,13 @@ impl TokenHttpOptions {
 
     pub fn with_request_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.request_timeout = timeout;
+        self
+    }
+
+    /// Selects the request body codec (wire-dict-3); `Named` keeps today's
+    /// wire bytes and sends no codec header.
+    pub fn with_body_codec(mut self, body_codec: BodyCodec) -> Self {
+        self.body_codec = body_codec;
         self
     }
 }

@@ -18,6 +18,7 @@ use shamir_query_types::batch::{BatchRequest, BatchResponse};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
+use crate::client::api::{decode_db_response, encode_request_into};
 use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
 use crate::client::transport::{await_pending_response, Lifecycle, WsPeerClose};
 use crate::client::AuthKind;
@@ -543,7 +544,9 @@ impl Client {
             // `encode_named_into`, keeping the typed rmp_serde source on
             // failure. Partial output stays in `body_vec` and is zeroized by
             // the `ScratchReturn` guard before the slot is refilled.
-            let body_encoded = encode_named_into(body_vec, req);
+            // Codec read ONCE per request from the client option (wire-dict-3):
+            // `Named` is the byte-identical `encode_named_into` path.
+            let body_encoded = encode_request_into(body_vec, req, self.body_codec);
             // The `ScratchReturn` guards zeroize the partial output before
             // the slot is refilled (35A189A9 contract).
             body_encoded?;
@@ -667,7 +670,7 @@ impl Client {
             let removed = self.state.pending.map.remove_sync(&rid).map(|(_, tx)| tx);
             if removed.is_none() {
                 let payload = await_pending_response(rx, None, &self.state, rid).await?;
-                let response: DbResponse = rmp_serde::from_slice(&payload)?;
+                let (response, _) = decode_db_response(&payload)?;
                 return crate::visibility::map_response(response);
             }
             return Err(ClientError::transport("send", e));
@@ -680,7 +683,7 @@ impl Client {
         let payload = await_pending_response(rx, self.request_timeout, &self.state, rid).await?;
 
         drop(registration_guard);
-        let response: DbResponse = rmp_serde::from_slice(&payload)?;
+        let (response, _) = decode_db_response(&payload)?;
         crate::visibility::map_response(response)
     }
 
