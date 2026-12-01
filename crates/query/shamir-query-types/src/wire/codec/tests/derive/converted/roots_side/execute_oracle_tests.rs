@@ -689,7 +689,7 @@ fn execute_complex_read_insert_frame_matches_full_numeric_and_named_bytes() {
     // The insert entry keeps a bare-string default-repo TableRef: the from
     // pair inside ENTRY_I_NUMERIC is `00 a5"users"` (7 bytes).
     assert_eq!(
-        &ENTRY_I_NUMERIC[6..13],
+        &ENTRY_I_NUMERIC[5..12],
         &[0x00, 0xa5, b'u', b's', b'e', b'r', b's']
     );
 
