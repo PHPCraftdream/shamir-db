@@ -34,6 +34,7 @@ impl ShamirDbHandler {
         db_name: &str,
         query: ReadQuery,
         page_size: u32,
+        codec: BodyCodec,
     ) -> DbResponse {
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return DbResponse::Error {
@@ -449,7 +450,7 @@ impl ShamirDbHandler {
         // still has to clear `cursor_registry.register`, which can itself
         // fail and produce a DIFFERENT response; stashing here would leak
         // stale `CursorPage` bytes into that failure's wire response.
-        let bytes = match enforce_page_budget(self, &response, budget_guard).await {
+        let bytes = match enforce_page_budget(self, &response, budget_guard, codec).await {
             Ok(bytes) => bytes,
             Err(e) => return error_response(&e),
         };
@@ -471,7 +472,7 @@ impl ShamirDbHandler {
             //
             // This `response` IS the final return value — safe to stash now.
             if let Some(bytes) = bytes {
-                stash_serialized_response(bytes, BodyCodec::Named);
+                stash_serialized_response(bytes, codec);
             }
             return response;
         }
@@ -518,7 +519,7 @@ impl ShamirDbHandler {
             Ok(_) => {
                 // `response` is now confirmed final — safe to stash.
                 if let Some(bytes) = bytes {
-                    stash_serialized_response(bytes, BodyCodec::Named);
+                    stash_serialized_response(bytes, codec);
                 }
                 response
             }

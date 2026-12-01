@@ -102,6 +102,7 @@ async fn final_page_fetch_preserves_replacement_cursor() {
                 "app",
                 ReadQuery::with_repo("main", "items"),
                 10,
+                shamir_query_types::wire::preflight::BodyCodec::Named,
             )
             .await
         {
@@ -117,7 +118,16 @@ async fn final_page_fetch_preserves_replacement_cursor() {
         );
         let task_owner = session(1, 1);
         let (fetch_result, _) = tokio::join!(
-            async { handler.fetch_next(&task_owner, cursor_id, Some(10)).await },
+            async {
+                handler
+                    .fetch_next(
+                        &task_owner,
+                        cursor_id,
+                        Some(10),
+                        shamir_query_types::wire::preflight::BodyCodec::Named,
+                    )
+                    .await
+            },
             async {
                 tokio::time::timeout(TIMEOUT, reached.wait())
                     .await

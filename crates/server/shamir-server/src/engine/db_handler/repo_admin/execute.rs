@@ -66,6 +66,33 @@ fn batch_needs_maintenance_admission(batch: &BatchRequest) -> bool {
     needs_admission && !pure_backup_control
 }
 
+/// Per-request dispatch context for [`ShamirDbHandler::execute_with_rid`]
+/// (WIRE-DICT-2.4c): groups the transport-scoped parameters that ride
+/// unchanged through the request path. The trailing `codec` is an explicit
+/// per-request parameter by design (no hidden default).
+pub(super) struct ExecuteCtx<'a> {
+    session: &'a Session,
+    conn: &'a ConnectionServices,
+    client_rid: Option<u32>,
+    codec: BodyCodec,
+}
+
+impl<'a> ExecuteCtx<'a> {
+    pub(super) fn new(
+        session: &'a Session,
+        conn: &'a ConnectionServices,
+        client_rid: Option<u32>,
+        codec: BodyCodec,
+    ) -> Self {
+        Self {
+            session,
+            conn,
+            client_rid,
+            codec,
+        }
+    }
+}
+
 impl ShamirDbHandler {
     /// Run the version and admin checks, then execute the batch. Only
     /// maintenance-enrolled batches move execution to an owned task.
@@ -84,13 +111,15 @@ impl ShamirDbHandler {
     /// cancel-safe: NO — drive this future to completion once DB execution starts.
     pub(super) async fn execute_with_rid(
         &self,
-        session: &Session,
+        ctx: &ExecuteCtx<'_>,
         query_version: u32,
         db_name: &str,
         mut batch: BatchRequest,
-        conn: &ConnectionServices,
-        client_rid: Option<u32>,
     ) -> DbResponse {
+        let session = ctx.session;
+        let conn = ctx.conn;
+        let client_rid = ctx.client_rid;
+        let codec = ctx.codec;
         // Query-language version dispatch — fast reject before any DB work.
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return DbResponse::Error {
@@ -649,7 +678,7 @@ impl ShamirDbHandler {
         // before execution as part of FIXED_ERROR_ALLOWANCE; never grow a live guard.
         // All other replies, including resync/as-of errors with contextual
         // fields, are caller-capped. The guard is stashed until writer completion.
-        if let Ok(bytes) = encode_reply(&final_response, BodyCodec::Named) {
+        if let Ok(bytes) = encode_reply(&final_response, codec) {
             let fixed_refusal = typed_canonical_refusal;
             let size_cap = if fixed_refusal {
                 reserve_bytes
@@ -675,7 +704,7 @@ impl ShamirDbHandler {
             if let Some(guard) = budget_guard {
                 crate::byte_budget::stash_guard(guard);
             }
-            crate::byte_budget::stash_serialized_response(bytes, BodyCodec::Named);
+            crate::byte_budget::stash_serialized_response(bytes, codec);
         }
 
         final_response
@@ -804,8 +833,20 @@ impl ShamirDbHandler {
         batch: BatchRequest,
         conn: &ConnectionServices,
     ) -> DbResponse {
-        self.execute_with_rid(session, query_version, db_name, batch, conn, None)
-            .await
+        // WIRE-DICT-2.4c — test-only compat shim: the byte-pinning tests
+        // assert named bytes, so the legacy 5-argument form stays Named.
+        self.execute_with_rid(
+            &ExecuteCtx {
+                session,
+                conn,
+                client_rid: None,
+                codec: BodyCodec::Named,
+            },
+            query_version,
+            db_name,
+            batch,
+        )
+        .await
     }
 }
 

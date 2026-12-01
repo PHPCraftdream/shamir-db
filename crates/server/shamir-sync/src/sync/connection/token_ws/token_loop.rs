@@ -382,6 +382,9 @@ pub async fn run_token_halves<R, W>(
                         Endpoint::Ws,
                         &connection,
                         request_id,
+                        // WIRE-DICT-2.4c — the token-WS decode-point round
+                        // replaces this placeholder by the sniffed codec.
+                        BodyCodec::Named,
                     ))
                     .await;
                 metrics::histogram!("shamir_token_request_duration_seconds", "endpoint" => "ws")

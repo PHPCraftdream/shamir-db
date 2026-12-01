@@ -22,19 +22,23 @@ pub type NativeHandler = dyn for<'a> Fn(
         &'a Session,
         DbRequest,
         &'a ConnectionServices,
+        BodyCodec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>
     + Send
     + Sync;
 
 /// R4b-1 — internal rid-capable closure shape. The trailing `Option<u32>` is
 /// the client's OPTIONAL transport request id forwarded from the token
-/// WebSocket; the legacy public [`NativeHandler`] alias and signatures are
-/// unchanged and keep flowing through with `None`.
+/// WebSocket. Both the legacy public [`NativeHandler`] alias and this
+/// rid-capable shape end with the per-request `BodyCodec`, forwarded to the
+/// reply encode; the plain [`NativeHandler`] closure still carries no client
+/// request id — it flows through this adapter with `None`.
 type NativeHandlerRid = dyn for<'a> Fn(
         &'a Session,
         DbRequest,
         &'a ConnectionServices,
         Option<u32>,
+        BodyCodec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>
     + Send
     + Sync;
@@ -55,11 +59,11 @@ impl ScopedHandler {
         // in-flight activity entry; implementors using the trait default
         // simply ignore it.
         let dispatch: Arc<NativeHandlerRid> =
-            Arc::new(move |session, request, conn, client_rid| {
+            Arc::new(move |session, request, conn, client_rid, codec| {
                 let handler = Arc::clone(&handler);
                 Box::pin(async move {
                     handler
-                        .handle_decoded_with_request_id(session, request, conn, client_rid)
+                        .handle_decoded_with_request_id(session, request, conn, client_rid, codec)
                         .await
                 })
             });
@@ -69,9 +73,9 @@ impl ScopedHandler {
     /// Legacy public constructor over a plain [`NativeHandler`] closure. The
     /// wrapped closure carries no client rid (`None`), exactly as before.
     pub fn with_handler(handler: Arc<NativeHandler>) -> Self {
-        let dispatch: Arc<NativeHandlerRid> = Arc::new(move |session, request, conn, _| {
+        let dispatch: Arc<NativeHandlerRid> = Arc::new(move |session, request, conn, _, codec| {
             let handler = Arc::clone(&handler);
-            Box::pin(async move { handler(session, request, conn).await })
+            Box::pin(async move { handler(session, request, conn, codec).await })
         });
         Self { handler: dispatch }
     }
@@ -101,10 +105,11 @@ impl ScopedHandler {
         request: DbRequest,
         endpoint: TokenEndpoint,
         conn: &ConnectionServices,
+        codec: BodyCodec,
     ) -> Result<Vec<u8>, HandleDenial> {
         self.authorize(session, &request, endpoint)?;
         // REST and other non-dispatch callers have no client rid: `None`.
-        (self.handler)(session, request, conn, None)
+        (self.handler)(session, request, conn, None, codec)
             .await
             .map_err(|_| HandleDenial::ApplicationError)
     }
@@ -120,9 +125,10 @@ impl ScopedHandler {
         endpoint: TokenEndpoint,
         conn: &ConnectionServices,
         request_id: Option<u32>,
+        codec: BodyCodec,
     ) -> Result<Vec<u8>, HandleDenial> {
         self.authorize(session, &request, endpoint)?;
-        (self.handler)(session, request, conn, request_id)
+        (self.handler)(session, request, conn, request_id, codec)
             .await
             .map_err(|_| HandleDenial::ApplicationError)
     }
@@ -279,9 +285,15 @@ impl RestExecutor<Verified> for RestHandler {
         if !self.service.still_valid(grant, execution_now_ns) {
             return Self::error("unauthorized", ExecStatus::Unauthorized);
         }
-        let handler = self
-            .handler
-            .handle(&session, request, TokenEndpoint::Rest, &conn);
+        let handler = self.handler.handle(
+            &session,
+            request,
+            TokenEndpoint::Rest,
+            &conn,
+            // WIRE-DICT-2.4c — the REST decode-point round replaces this
+            // placeholder by the sniffed codec of `body`.
+            BodyCodec::Named,
+        );
         let (result, hold) = crate::byte_budget::run_with_handoff(handler).await;
         metrics::histogram!("shamir_token_request_duration_seconds", "endpoint" => "rest")
             .record(started.elapsed().as_secs_f64());

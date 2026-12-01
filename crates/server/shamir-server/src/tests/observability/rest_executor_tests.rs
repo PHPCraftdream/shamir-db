@@ -312,7 +312,7 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
     );
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&calls);
-    let scoped = ScopedHandler::with_handler(Arc::new(move |_, _, _| {
+    let scoped = ScopedHandler::with_handler(Arc::new(move |_, _, _, _| {
         observed.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             Ok(
@@ -668,7 +668,7 @@ async fn executor_clock_failure_is_503_and_revocation_is_401() {
 async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
     let denied_calls = Arc::new(AtomicUsize::new(0));
     let denied_count = Arc::clone(&denied_calls);
-    let scoped = ScopedHandler::with_handler(Arc::new(move |_, _, _| {
+    let scoped = ScopedHandler::with_handler(Arc::new(move |_, _, _, _| {
         denied_count.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { panic!("denied request reached native handler") })
     }));
@@ -693,6 +693,7 @@ async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
             },
             Endpoint::Rest,
             &conn,
+            shamir_query_types::wire::preflight::BodyCodec::Named,
         )
         .await;
     assert_eq!(
@@ -703,7 +704,7 @@ async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
 
     let native_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&native_calls);
-    let allowed_handler = ScopedHandler::with_handler(Arc::new(move |_, _, _| {
+    let allowed_handler = ScopedHandler::with_handler(Arc::new(move |_, _, _, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             rmp_serde::to_vec_named(&shamir_query_types::wire::DbResponse::Pong)
@@ -716,6 +717,7 @@ async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
             shamir_query_types::wire::DbRequest::Ping,
             Endpoint::Rest,
             &conn,
+            shamir_query_types::wire::preflight::BodyCodec::Named,
         )
         .await;
     assert!(matches!(
