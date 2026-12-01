@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { decode as msgpackDecode } from '@msgpack/msgpack';
 import { FieldMap, InternerCacheRegistry } from '../field-map.js';
 import {
   encodeRecordIdMsgpack,
@@ -11,7 +12,19 @@ import {
   collectFieldNames,
   deinternResponse,
 } from '../interner-ops.js';
+import { executeWithTouch } from '../../client/client-internals.js';
+import {
+  param,
+  queryRef,
+  fn,
+  expr,
+  cond,
+  eq,
+} from '../../builders/read/filter.js';
+import { insert } from '../../builders/write/write.js';
+import { Batch } from '../../builders/write/batch.js';
 import type { BatchResponse } from '../../types/write/batch.js';
+import type { WireValue } from '../../types/write/write.js';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -375,3 +388,287 @@ function findNextBinKey(bytes: Uint8Array, start: number): number {
   }
   throw new Error('no bin key found');
 }
+
+// ── wire-dict-2 operand preflight: qvHasFnMarker matrix ─────────────────────
+//
+// The id-keyed INSERT drain must retain ANY row carrying an executable
+// operand marker on the typed `values` path. The server-side write-value
+// resolver recognizes five marker names ($param, $query, $fn, $cond, $expr);
+// the client-side diversion predicate must recognize all five anywhere in
+// the row tree — as a bare marker value, nested inside an object, inside an
+// array, and inside the array representation used for set values (TS
+// `WireValue` has no `Set` variant: sets travel as arrays on the wire, so a
+// marker inside an array is the set-value analogue).
+
+const EXECUTABLE_MARKERS: WireValue[] = [
+  param('batch_name') as WireValue, // { $param: "batch_name" }
+  queryRef('@users') as WireValue, // { $query: "@users" }
+  queryRef('@users', '[0].id') as WireValue, // { $query: "@users", path: ... }
+  fn('NOW') as WireValue, // { $fn: "NOW" }
+  fn('compute', [1, 2]) as WireValue, // { $fn: { name, args } }
+  expr('add', [1, 2]) as WireValue, // { $expr: { op: "add", args: [1, 2] } }
+  cond(eq('flag', true), 'yes', 'no') as WireValue, // { $cond: { if, then, else } }
+];
+
+describe('qvHasFnMarker: executable operand matrix', () => {
+  it('detects every marker as a bare marker value', () => {
+    for (const marker of EXECUTABLE_MARKERS) {
+      expect(qvHasFnMarker(marker)).toBe(true);
+    }
+  });
+
+  it('detects every marker nested inside an object value', () => {
+    for (const marker of EXECUTABLE_MARKERS) {
+      expect(qvHasFnMarker({ meta: { computed: marker } })).toBe(true);
+    }
+  });
+
+  it('detects every marker inside an array', () => {
+    for (const marker of EXECUTABLE_MARKERS) {
+      expect(qvHasFnMarker(['literal', marker])).toBe(true);
+    }
+  });
+
+  // TS represents set values as arrays on the wire (`WireValue` has no Set
+  // variant), so an array containing the marker is the marker-in-set case.
+  it('detects every marker in the set-array representation', () => {
+    for (const marker of EXECUTABLE_MARKERS) {
+      expect(qvHasFnMarker({ tags: [marker] })).toBe(true);
+    }
+  });
+
+  it('detects deep markers through mixed containers', () => {
+    const row = {
+      name: 'x',
+      profile: {
+        tags: ['a'],
+        meta: { scores: [1, { total: cond(eq('a', 1), 1, 2) }] },
+      },
+    };
+    expect(qvHasFnMarker(row as WireValue)).toBe(true);
+  });
+
+  it('ignores non-executable dollar-prefixed keys (control)', () => {
+    expect(qvHasFnMarker({ $notamarker: 1 } as WireValue)).toBe(false);
+    expect(
+      qvHasFnMarker({ profile: { $literal_key: 'x' } } as WireValue),
+    ).toBe(false);
+  });
+
+  it('ignores ordinary literal rows (control)', () => {
+    expect(qvHasFnMarker({ name: 'Alice', age: 30 })).toBe(false);
+    expect(qvHasFnMarker({ profile: { city: 'Berlin' } })).toBe(false);
+  });
+});
+
+// ── wire-dict-2 operand preflight: executeWithTouch INSERT drain ────────────
+//
+// Desired behavior (design §3): any row carrying any of the five executable
+// marker names anywhere in its tree stays on `values` with `records_idmsgpack`
+// empty; fully literal rows are drained into `records_idmsgpack`.
+
+/** Minimal BatchResponse for the execute callback. */
+function minimalBatchResponse(): BatchResponse {
+  return {
+    id: 1,
+    results: {},
+    execution_plan: [],
+    execution_time_us: 0,
+  } as unknown as BatchResponse;
+}
+
+/**
+ * Run the pure exported `executeWithTouch` helper against a typed INSERT
+ * batch built with `write.insert` + `Batch`, capture the outgoing batch
+ * passed to the execute callback, and return its `queries` map.
+ *
+ * The touch function interns every requested name into the repo FieldMap
+ * with deterministic ids (1-based in the sorted request order) and returns
+ * the `name → id` Map.
+ */
+async function runInsertDrain(
+  rows: { [key: string]: WireValue }[],
+): Promise<{
+  queries: Record<string, Record<string, unknown>>;
+  /** Field names the touch callback received, in request order. */
+  touchedNames: string[][];
+  /** The registry's repo FieldMap after the drain. */
+  fm: FieldMap;
+}> {
+  const registry = new InternerCacheRegistry();
+  const captured: object[] = [];
+  const touchedNames: string[][] = [];
+
+  const execute = async (
+    _db: string,
+    batch: object,
+  ): Promise<BatchResponse> => {
+    captured.push(batch);
+    return minimalBatchResponse();
+  };
+
+  const touchFieldsFn = async (
+    db: string,
+    repo: string,
+    names: string[],
+  ): Promise<Map<string, bigint>> => {
+    const fm = registry.getOrCreate(db, repo);
+    touchedNames.push([...names]);
+    const out = new Map<string, bigint>();
+    names.forEach((name, i) => {
+      const id = BigInt(i + 1);
+      fm.insertEntry(name, id);
+      out.set(name, id);
+    });
+    return out;
+  };
+
+  const batch = Batch.create(1)
+    .add('ins', insert('users', rows))
+    .build();
+  await executeWithTouch(registry, 2, execute, touchFieldsFn, 'testdb', batch);
+
+  expect(captured.length).toBe(1);
+  const wire = captured[0] as Record<string, unknown>;
+  return {
+    queries: wire['queries'] as Record<string, Record<string, unknown>>,
+    touchedNames,
+    fm: registry.getOrCreate('testdb', 'main'),
+  };
+}
+
+/** Assert that a marker row stayed on `values` with empty idmsgpack. */
+function expectRowRetainedOnValues(
+  entry: Record<string, unknown>,
+  row: { [key: string]: WireValue },
+): void {
+  expect(entry['values']).toEqual([row]);
+  const drained = entry['records_idmsgpack'] as Uint8Array[] | undefined;
+  expect(drained === undefined || drained.length === 0).toBe(true);
+}
+
+describe('executeWithTouch INSERT drain: executable operand matrix', () => {
+  it('retains a bare $param row on values', async () => {
+    const row = { name: param('batch_name') as WireValue };
+    const { queries } = await runInsertDrain([row]);
+    expectRowRetainedOnValues(queries['ins'], row);
+  });
+
+  it('retains a bare $query row (with and without path) on values', async () => {
+    const row = { owner: queryRef('@users') as WireValue };
+    const { queries } = await runInsertDrain([row]);
+    expectRowRetainedOnValues(queries['ins'], row);
+
+    const rowPath = { id: queryRef('@users', '[0].id') as WireValue };
+    const { queries: queriesPath } = await runInsertDrain([rowPath]);
+    expectRowRetainedOnValues(queriesPath['ins'], rowPath);
+  });
+
+  it('retains a bare $fn row on values', async () => {
+    const row = { created_at: fn('NOW') as WireValue };
+    const { queries } = await runInsertDrain([row]);
+    expectRowRetainedOnValues(queries['ins'], row);
+  });
+
+  it('retains a bare $cond row on values', async () => {
+    const row = { status: cond(eq('flag', true), 'on', 'off') as WireValue };
+    const { queries } = await runInsertDrain([row]);
+    expectRowRetainedOnValues(queries['ins'], row);
+  });
+
+  it('retains a bare $expr row on values', async () => {
+    const row = { total: expr('add', [1, 2]) as WireValue };
+    const { queries } = await runInsertDrain([row]);
+    expectRowRetainedOnValues(queries['ins'], row);
+  });
+
+  it('retains rows with markers nested in objects / arrays / set-arrays', async () => {
+    const nested = { profile: { tag: param('tag') as WireValue } };
+    const { queries: queriesNested } = await runInsertDrain([nested]);
+    expectRowRetainedOnValues(queriesNested['ins'], nested);
+
+    const inArray = { aliases: [queryRef('@users') as WireValue] };
+    const { queries: queriesArray } = await runInsertDrain([inArray]);
+    expectRowRetainedOnValues(queriesArray['ins'], inArray);
+
+    // TS encodes set values as arrays on the wire (no Set variant in
+    // `WireValue`), so this is the marker-in-set case.
+    const inSet = { tags: [fn('NOW') as WireValue] };
+    const { queries: queriesSet } = await runInsertDrain([inSet]);
+    expectRowRetainedOnValues(queriesSet['ins'], inSet);
+  });
+
+  it('retains a row with a deep $expr under mixed containers on values', async () => {
+    const row = {
+      name: 'x',
+      profile: { scores: [1, { total: expr('add', [1, 2]) as WireValue }] },
+    };
+    const { queries } = await runInsertDrain([row]);
+    expectRowRetainedOnValues(queries['ins'], row);
+  });
+
+  it('drains an ordinary literal row into records_idmsgpack (control)', async () => {
+    const row = { name: 'Alice', age: 30 };
+    const { queries } = await runInsertDrain([row]);
+    const entry = queries['ins'];
+    expect(entry['values']).toEqual([]);
+    const drained = entry['records_idmsgpack'] as Uint8Array[];
+    expect(drained.length).toBe(1);
+    // Decode the id-keyed bytes manually: bin8 key with the FieldMap id of
+    // 'name', msgpack-encoded value 'Alice'.
+    const bytes = drained[0];
+    expect(bytes[0]).toBe(0x82); // fixmap(2)
+    // Touch ids are assigned in sorted-name order: 'age' -> 1, 'name' -> 2.
+    // The first record key is 'name' (string key, not numeric data).
+    const key1 = readBinKey(bytes, 1);
+    expect(key1.id).toBe(2);
+    const nameValue = msgpackDecode(bytes.subarray(key1.end, key1.end + 6));
+    expect(nameValue).toBe('Alice');
+  });
+
+  it('drains a row with a non-executable dollar key (control)', async () => {
+    const row = { profile: { $literal_key: 'x' } };
+    const { queries } = await runInsertDrain([row]);
+    const entry = queries['ins'];
+    // Not an executable marker -> fully drained to id-keyed bytes.
+    expect(entry['values']).toEqual([]);
+    const drained = entry['records_idmsgpack'] as Uint8Array[];
+    expect(drained.length).toBe(1);
+    // Touch ids assigned in sorted-name order: '$literal_key' -> 1, 'profile' -> 2.
+    const bytes = drained[0];
+    expect(bytes[0]).toBe(0x81); // fixmap(1)
+    const topKey = readBinKey(bytes, 1);
+    expect(topKey.id).toBe(2); // 'profile' interned as an ordinary field
+    // Value of 'profile' is a nested fixmap(1) whose key is the interned id
+    // of the non-marker '$literal_key'.
+    expect(bytes[topKey.end]).toBe(0x81);
+    const nestedKey = readBinKey(bytes, topKey.end + 1);
+    expect(nestedKey.id).toBe(1); // '$literal_key' interned as an ordinary field
+  });
+
+  it('interns a digit-looking field name by string, not numeric id (control)', async () => {
+    const row = { '42': 'v' };
+    const { queries, touchedNames, fm } = await runInsertDrain([row]);
+
+    // §9.4 control, strengthened: the drain must have passed the OPAQUE
+    // STRING name "42" to touch (never the integer 42), and the registry's
+    // FieldMap must map that string name to id 1n.
+    expect(touchedNames.length).toBe(1);
+    expect(touchedNames[0]).toContain('42');
+    expect(fm.getId('42')).toBe(1n);
+
+    const entry = queries['ins'];
+    expect(entry['values']).toEqual([]);
+    const drained = entry['records_idmsgpack'] as Uint8Array[];
+    expect(drained.length).toBe(1);
+
+    const bytes = drained[0];
+    expect(bytes[0]).toBe(0x81); // fixmap(1)
+    const key = readBinKey(bytes, 1);
+    // The outgoing id-keyed key is the FieldMap id interned for the NAME
+    // "42" (1n) — it must NOT be interpreted as numeric protocol id 42.
+    expect(key.id).toBe(1);
+    expect(key.id).not.toBe(42);
+    expect(msgpackDecode(bytes.subarray(key.end))).toBe('v');
+  });
+});
