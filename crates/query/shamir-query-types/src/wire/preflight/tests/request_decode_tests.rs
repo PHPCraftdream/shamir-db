@@ -538,7 +538,6 @@ fn expect_error(
 /// compared via `Debug` equality (e.g. `Decode(_)` wrapping an underlying
 /// rmp error).
 enum NumericDecodeClass {
-    MultipleEntries,
     Decode,
     PositionalStruct,
 }
@@ -547,15 +546,13 @@ impl NumericDecodeClass {
     fn matches(&self, error: &StrictIdsError<rmp_serde::decode::Error>) -> bool {
         matches!(
             (self, error),
-            (Self::MultipleEntries, StrictIdsError::MultipleEntries)
-                | (Self::Decode, StrictIdsError::Decode(_))
+            (Self::Decode, StrictIdsError::Decode(_))
                 | (Self::PositionalStruct, StrictIdsError::PositionalStruct)
         )
     }
 
     fn label(&self) -> &'static str {
         match self {
-            Self::MultipleEntries => "MultipleEntries",
             Self::Decode => "Decode(_)",
             Self::PositionalStruct => "PositionalStruct",
         }
