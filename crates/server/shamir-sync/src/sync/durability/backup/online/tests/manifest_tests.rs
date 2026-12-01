@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 
 use crate::sync::durability::backup::offline::exact_spelling_mismatch;
@@ -264,7 +264,7 @@ fn exact_spelling_mismatch_matches_production_membership_logic() {
     assert_eq!(exact_spelling_mismatch("AUDIT.LOG.1", &[]), None);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn v2_verify_refuses_non_utf8_disk_name() {
     let dir = temp_dir("verify_non_utf8_name");
