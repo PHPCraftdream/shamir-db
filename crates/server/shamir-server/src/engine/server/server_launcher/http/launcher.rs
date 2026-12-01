@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use shamir_connect::server::admin::UserDirectory;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::DbRequest;
 use shamir_transport_http::{
     serve_with_routes, BodyBudget, ConnAdmission, EndpointSet, NoLogin, RouteServices,
@@ -169,7 +170,7 @@ pub(in crate::engine::server::server_launcher) async fn start_http_listener(
             code: code.to_string(),
             message: code.to_string(),
         };
-        rmp_serde::to_vec_named(&response)
+        encode_reply(&response, BodyCodec::Named)
             .map(bytes::Bytes::from)
             .unwrap_or_else(|_| {
                 bytes::Bytes::from_static(

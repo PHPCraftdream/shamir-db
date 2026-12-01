@@ -9,6 +9,7 @@ use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsR
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationAdminOp;
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::read::QueryResult;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::CursorId;
 use shamir_query_types::wire::DbResponse;
 use shamir_sync::subscriptions::SubscriptionRegistry;
@@ -648,7 +649,7 @@ impl ShamirDbHandler {
         // before execution as part of FIXED_ERROR_ALLOWANCE; never grow a live guard.
         // All other replies, including resync/as-of errors with contextual
         // fields, are caller-capped. The guard is stashed until writer completion.
-        if let Ok(bytes) = rmp_serde::to_vec_named(&final_response) {
+        if let Ok(bytes) = encode_reply(&final_response, BodyCodec::Named) {
             let fixed_refusal = typed_canonical_refusal;
             let size_cap = if fixed_refusal {
                 reserve_bytes

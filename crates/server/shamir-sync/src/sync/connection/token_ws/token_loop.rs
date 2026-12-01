@@ -8,6 +8,7 @@ use serde::Serialize;
 use shamir_connect::common::envelope::RequestEnvelopeView;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::token::Endpoint;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
@@ -68,10 +69,13 @@ async fn send_internal_error(sender: &mpsc::Sender<WriterMsg>, rid: Option<u32>)
 }
 
 fn denied_body(code: &'static str) -> Option<Vec<u8>> {
-    rmp_serde::to_vec_named(&DbResponse::Error {
-        code: code.to_owned(),
-        message: code.to_owned(),
-    })
+    encode_reply(
+        &DbResponse::Error {
+            code: code.to_owned(),
+            message: code.to_owned(),
+        },
+        BodyCodec::Named,
+    )
     .ok()
 }
 

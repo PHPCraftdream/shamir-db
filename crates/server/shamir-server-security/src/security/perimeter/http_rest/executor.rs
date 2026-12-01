@@ -6,6 +6,7 @@ use bytes::Bytes;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{Endpoint as TokenEndpoint, Verified};
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{ExecOutcome, ExecStatus, RestExecutor};
 
@@ -211,7 +212,7 @@ impl RestHandler {
             code: code.to_string(),
             message: code.to_string(),
         };
-        let body = rmp_serde::to_vec_named(&response)
+        let body = encode_reply(&response, BodyCodec::Named)
             .map(Bytes::from)
             .unwrap_or_else(|_| Bytes::from_static(b"\x81\xa4kind\xa5error"));
         ExecOutcome {
