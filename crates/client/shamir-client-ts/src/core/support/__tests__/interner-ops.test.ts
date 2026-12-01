@@ -1,5 +1,5 @@
 /**
- * Unit tests for interner-ops: encodeRecordIdMsgpack, qvHasFnMarker,
+ * Unit tests for interner-ops: encodeRecordIdMsgpack, qvHasOperandMarker,
  * collectFieldNames, deinternResponse.
  */
 
@@ -8,7 +8,7 @@ import { decode as msgpackDecode } from '@msgpack/msgpack';
 import { FieldMap, InternerCacheRegistry } from '../field-map.js';
 import {
   encodeRecordIdMsgpack,
-  qvHasFnMarker,
+  qvHasOperandMarker,
   collectFieldNames,
   deinternResponse,
 } from '../interner-ops.js';
@@ -199,37 +199,37 @@ describe('encodeRecordIdMsgpack', () => {
   });
 });
 
-// ── qvHasFnMarker ───────────────────────────────────────────────────────────
+// ── qvHasOperandMarker ───────────────────────────────────────────────────────────
 
-describe('qvHasFnMarker', () => {
+describe('qvHasOperandMarker', () => {
   it('returns false for plain objects', () => {
-    expect(qvHasFnMarker({ name: 'Alice', age: 30 })).toBe(false);
+    expect(qvHasOperandMarker({ name: 'Alice', age: 30 })).toBe(false);
   });
 
   it('returns true for top-level $fn', () => {
-    expect(qvHasFnMarker({ $fn: 'now', args: [] })).toBe(true);
+    expect(qvHasOperandMarker({ $fn: 'now', args: [] })).toBe(true);
   });
 
   it('returns true for nested $fn', () => {
     expect(
-      qvHasFnMarker({
+      qvHasOperandMarker({
         profile: { $fn: 'compute', args: [1] },
       }),
     ).toBe(true);
   });
 
   it('returns true for $fn inside array', () => {
-    expect(qvHasFnMarker([{ $fn: 'gen_id' }])).toBe(true);
+    expect(qvHasOperandMarker([{ $fn: 'gen_id' }])).toBe(true);
   });
 
   it('returns false for null', () => {
-    expect(qvHasFnMarker(null)).toBe(false);
+    expect(qvHasOperandMarker(null)).toBe(false);
   });
 
   it('returns false for scalars', () => {
-    expect(qvHasFnMarker(42)).toBe(false);
-    expect(qvHasFnMarker('hello')).toBe(false);
-    expect(qvHasFnMarker(true)).toBe(false);
+    expect(qvHasOperandMarker(42)).toBe(false);
+    expect(qvHasOperandMarker('hello')).toBe(false);
+    expect(qvHasOperandMarker(true)).toBe(false);
   });
 });
 
@@ -389,7 +389,7 @@ function findNextBinKey(bytes: Uint8Array, start: number): number {
   throw new Error('no bin key found');
 }
 
-// ── wire-dict-2 operand preflight: qvHasFnMarker matrix ─────────────────────
+// ── wire-dict-2 operand preflight: qvHasOperandMarker matrix ─────────────────────
 //
 // The id-keyed INSERT drain must retain ANY row carrying an executable
 // operand marker on the typed `values` path. The server-side write-value
@@ -406,26 +406,26 @@ const EXECUTABLE_MARKERS: WireValue[] = [
   queryRef('@users', '[0].id') as WireValue, // { $query: "@users", path: ... }
   fn('NOW') as WireValue, // { $fn: "NOW" }
   fn('compute', [1, 2]) as WireValue, // { $fn: { name, args } }
-  expr('add', [1, 2]) as WireValue, // { $expr: { op: "add", args: [1, 2] } }
-  cond(eq('flag', true), 'yes', 'no') as WireValue, // { $cond: { if, then, else } }
+  expr('add', [1, 2]) as unknown as WireValue, // { $expr: { op: "add", args: [1, 2] } }
+  cond(eq('flag', true), 'yes', 'no') as unknown as WireValue, // { $cond: { if, then, else } }
 ];
 
-describe('qvHasFnMarker: executable operand matrix', () => {
+describe('qvHasOperandMarker: executable operand matrix', () => {
   it('detects every marker as a bare marker value', () => {
     for (const marker of EXECUTABLE_MARKERS) {
-      expect(qvHasFnMarker(marker)).toBe(true);
+      expect(qvHasOperandMarker(marker)).toBe(true);
     }
   });
 
   it('detects every marker nested inside an object value', () => {
     for (const marker of EXECUTABLE_MARKERS) {
-      expect(qvHasFnMarker({ meta: { computed: marker } })).toBe(true);
+      expect(qvHasOperandMarker({ meta: { computed: marker } })).toBe(true);
     }
   });
 
   it('detects every marker inside an array', () => {
     for (const marker of EXECUTABLE_MARKERS) {
-      expect(qvHasFnMarker(['literal', marker])).toBe(true);
+      expect(qvHasOperandMarker(['literal', marker])).toBe(true);
     }
   });
 
@@ -433,7 +433,7 @@ describe('qvHasFnMarker: executable operand matrix', () => {
   // variant), so an array containing the marker is the marker-in-set case.
   it('detects every marker in the set-array representation', () => {
     for (const marker of EXECUTABLE_MARKERS) {
-      expect(qvHasFnMarker({ tags: [marker] })).toBe(true);
+      expect(qvHasOperandMarker({ tags: [marker] })).toBe(true);
     }
   });
 
@@ -445,19 +445,19 @@ describe('qvHasFnMarker: executable operand matrix', () => {
         meta: { scores: [1, { total: cond(eq('a', 1), 1, 2) }] },
       },
     };
-    expect(qvHasFnMarker(row as WireValue)).toBe(true);
+    expect(qvHasOperandMarker(row as WireValue)).toBe(true);
   });
 
   it('ignores non-executable dollar-prefixed keys (control)', () => {
-    expect(qvHasFnMarker({ $notamarker: 1 } as WireValue)).toBe(false);
+    expect(qvHasOperandMarker({ $notamarker: 1 } as WireValue)).toBe(false);
     expect(
-      qvHasFnMarker({ profile: { $literal_key: 'x' } } as WireValue),
+      qvHasOperandMarker({ profile: { $literal_key: 'x' } } as WireValue),
     ).toBe(false);
   });
 
   it('ignores ordinary literal rows (control)', () => {
-    expect(qvHasFnMarker({ name: 'Alice', age: 30 })).toBe(false);
-    expect(qvHasFnMarker({ profile: { city: 'Berlin' } })).toBe(false);
+    expect(qvHasOperandMarker({ name: 'Alice', age: 30 })).toBe(false);
+    expect(qvHasOperandMarker({ profile: { city: 'Berlin' } })).toBe(false);
   });
 });
 
@@ -571,13 +571,13 @@ describe('executeWithTouch INSERT drain: executable operand matrix', () => {
   });
 
   it('retains a bare $cond row on values', async () => {
-    const row = { status: cond(eq('flag', true), 'on', 'off') as WireValue };
+    const row = { status: cond(eq('flag', true), 'on', 'off') as unknown as WireValue };
     const { queries } = await runInsertDrain([row]);
     expectRowRetainedOnValues(queries['ins'], row);
   });
 
   it('retains a bare $expr row on values', async () => {
-    const row = { total: expr('add', [1, 2]) as WireValue };
+    const row = { total: expr('add', [1, 2]) as unknown as WireValue };
     const { queries } = await runInsertDrain([row]);
     expectRowRetainedOnValues(queries['ins'], row);
   });
@@ -601,7 +601,7 @@ describe('executeWithTouch INSERT drain: executable operand matrix', () => {
   it('retains a row with a deep $expr under mixed containers on values', async () => {
     const row = {
       name: 'x',
-      profile: { scores: [1, { total: expr('add', [1, 2]) as WireValue }] },
+      profile: { scores: [1, { total: expr('add', [1, 2]) as unknown as WireValue }] },
     };
     const { queries } = await runInsertDrain([row]);
     expectRowRetainedOnValues(queries['ins'], row);

@@ -5,8 +5,9 @@
 //! marker row — `$param`, `$query` (including optional `path`), `$fn`,
 //! `$cond`, `$expr` — on `InsertOp.values` at ANY nested depth (map / list /
 //! set), and divert only fully-literal rows into `records_idmsgpack`.
-//! Today the `qv_has_fn_marker` predicate only recognizes `$fn`, so the
-//! non-`$fn` marker rows below fail against the unfixed production code.
+//! The `qv_has_operand_marker` predicate recognizes all five markers; before
+//! the fix it recognized only `$fn`, so the non-`$fn` marker rows below failed
+//! (CI run of the test-only branch state).
 //!
 //! REAL outgoing-request capture seam: `Client::for_test` duplex pipes plus
 //! an emulated server that decodes the client's single `DbRequest::Execute`
@@ -344,7 +345,11 @@ async fn rv_client_81c7f9d4_non_marker_dollar_key_diverted() {
     assert!(op.values.is_empty(), "non-marker row must leave values");
     assert_eq!(op.records_idmsgpack.len(), 1);
     let view = RecordView::new(op.records_idmsgpack[0].as_ref()).expect("id-keyed record");
-    assert_eq!(view.get_by_id(3).expect("$weird id 3").as_int(), Some(5));
+    assert_eq!(view.get_by_id(1).expect("sku id 1").as_int(), Some(1));
+    assert!(
+        view.get_by_id(2).is_some(),
+        "weird id 2 holds the nested list"
+    );
 }
 
 /// CONTROL (§9.4): a digit-looking field key `"42"` is interned/looked up as

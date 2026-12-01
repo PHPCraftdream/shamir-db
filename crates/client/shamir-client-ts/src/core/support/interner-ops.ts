@@ -3,7 +3,7 @@
  *
  * Mirrors `crates/client/shamir-client/src/interner_cache_ops.rs`:
  *   - `encodeRecordIdMsgpack`  — string-keyed record -> id-keyed msgpack bytes
- *   - `qvHasFnMarker`         — detect $fn records (not id-encodable)
+ *   - `qvHasOperandMarker`     — detect operand-marker records (not id-encodable)
  *   - `collectFieldNames`     — walk INSERT/SET/UPDATE ops, collect field names
  *   - `deinternResponse`      — id-keyed result rows -> name-keyed objects
  *
@@ -214,24 +214,28 @@ function leBytesToId(bytes: Uint8Array): bigint {
   }
 }
 
-// ── qvHasFnMarker ───────────────────────────────────────────────────────────
+// ── qvHasOperandMarker ──────────────────────────────────────────────────────
+
+/** Executable operand markers the server resolves on the `values` path. */
+const OPERAND_MARKERS: readonly string[] = ['$fn', '$param', '$query', '$cond', '$expr'];
 
 /**
- * Returns `true` if `v` contains a map with the key `"$fn"` anywhere in the
- * value tree. Records containing `$fn` rely on server-side evaluation and
- * MUST NOT be encoded as id-keyed storage bytes.
+ * Returns `true` if `v` contains a map with any executable operand marker key
+ * (`$fn`, `$param`, `$query`, `$cond`, `$expr`) anywhere in the value tree.
+ * Records containing a marker rely on server-side resolution and MUST NOT be
+ * encoded as id-keyed storage bytes.
  *
- * Mirrors the Rust `qv_has_fn_marker`.
+ * Mirrors the Rust `qv_has_operand_marker`.
  */
-export function qvHasFnMarker(v: WireValue): boolean {
+export function qvHasOperandMarker(v: WireValue): boolean {
   if (v === null || v === undefined) return false;
   if (Array.isArray(v)) {
-    return v.some((item) => qvHasFnMarker(item));
+    return v.some((item) => qvHasOperandMarker(item));
   }
   if (typeof v === 'object') {
     const obj = v as Record<string, WireValue>;
-    if ('$fn' in obj) return true;
-    return Object.values(obj).some((child) => qvHasFnMarker(child));
+    if (OPERAND_MARKERS.some((marker) => marker in obj)) return true;
+    return Object.values(obj).some((child) => qvHasOperandMarker(child));
   }
   return false;
 }
