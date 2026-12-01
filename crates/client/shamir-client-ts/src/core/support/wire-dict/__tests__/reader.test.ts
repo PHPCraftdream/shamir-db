@@ -727,3 +727,31 @@ describe('generic value parsing: float marker preservation', () => {
     expect(() => reader.readF64()).toThrowError(expect.objectContaining({ kind: 'decode' }));
   });
 });
+
+// ── readI64 (round C2): typed signed read accepting every integer marker ────
+
+describe('readI64', () => {
+  it('reads a negative fixint', () => {
+    expect(new StrictReader(bytesOf(0xee)).readI64()).toBe(-18n);
+  });
+
+  it('reads int8, int16, int32 and int64 forms', () => {
+    expect(new StrictReader(bytesOf(0xd0, 0x80)).readI64()).toBe(-128n);
+    expect(new StrictReader(bytesOf(0xd1, 0x80, 0x00)).readI64()).toBe(-32768n);
+    expect(new StrictReader(bytesOf(0xd2, 0x80, 0x00, 0x00, 0x00)).readI64()).toBe(-2147483648n);
+    expect(
+      new StrictReader(bytesOf(0xd3, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)).readI64(),
+    ).toBe(BigInt('-9223372036854775808'));
+  });
+
+  it('accepts unsigned markers as non-negative values, like the i64 visitor', () => {
+    expect(new StrictReader(bytesOf(0x05)).readI64()).toBe(5n);
+    expect(new StrictReader(bytesOf(0xcc, 0xff)).readI64()).toBe(255n);
+  });
+
+  it('rejects a non-integer marker as decode', () => {
+    expect(() => new StrictReader(bytesOf(0xa1, 0x78)).readI64()).toThrowError(
+      expect.objectContaining({ kind: 'decode' }),
+    );
+  });
+});
