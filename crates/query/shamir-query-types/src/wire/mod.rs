@@ -10,6 +10,7 @@
 
 pub mod codec;
 pub mod db_message;
+pub mod preflight;
 pub mod repl;
 pub mod scalars;
 
