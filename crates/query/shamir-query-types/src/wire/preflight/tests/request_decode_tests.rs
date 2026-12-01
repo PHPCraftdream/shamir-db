@@ -632,12 +632,14 @@ fn decode_db_request_error_table_pins_exact_classes() {
     // Root id 8 (`Repl`): the numeric caps walker skips the Repl payload
     // after raw-depth validation, so these nested shapes reach the strict
     // decoder. ReplRequest::Hello is variant id 0 with a struct payload.
-    // Two entries in the nested ReplRequest enum map => MultipleEntries.
+    // Two entries in the nested ReplRequest enum map: the first entry's nil
+    // payload already fails the strict struct decode, so the class is Decode
+    // (the second entry is never reached).
     expect_numeric_decode_class(
         &mut failures,
-        "repl nested enum multiple entries",
+        "repl nested enum two entries, first payload nil",
         &[0x81, 0x08, 0x82, 0x00, 0xc0, 0x01, 0xc0],
-        NumericDecodeClass::MultipleEntries,
+        NumericDecodeClass::Decode,
     );
     // Hello payload decoded as nil => strict struct decode fails.
     expect_numeric_decode_class(
