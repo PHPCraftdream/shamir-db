@@ -86,12 +86,13 @@ fn keys_data_named_bytes_match_to_vec_named() {
 
 #[test]
 fn keys_data_named_bytes_match_to_vec_named_for_unparseable_key() {
-    let key = [0xff, 0xff];
+    // 0xc1 is the one MessagePack marker that is never used, so it cannot parse.
+    let key = [0xc1];
     let built = make_keys_data("users", &ChangeOp::Put, &key, 1, BodyCodec::Named);
     let expected = ExpectedKeysData {
         table: "users",
         op: "put",
-        key: &QueryValue::Str("ffff".into()),
+        key: &QueryValue::Str("c1".into()),
         commit_version: 1,
     };
     assert_eq!(built, rmp_serde::to_vec_named(&expected).unwrap());
