@@ -79,7 +79,7 @@ use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
 use shamir_db::query::batch::BatchError;
 use shamir_db::ShamirDb;
 use shamir_query_types::hmac as canon;
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec::Named};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
@@ -571,7 +571,7 @@ impl RequestHandler for ShamirDbHandler {
                         code: "invalid_request".into(),
                         message: e.to_string(),
                     };
-                    return encode_reply(&response, BodyCodec::Named)
+                    return encode_reply(&response, Named)
                         .map_err(|encode_err| format!("response encode: {}", encode_err));
                 }
             };
@@ -614,7 +614,7 @@ impl ShamirDbHandler {
                     code: "hmac_required".into(),
                     message: "request canonical encoding failed".into(),
                 };
-                return encode_reply(&response, BodyCodec::Named)
+                return encode_reply(&response, Named)
                     .map_err(|encode_err| format!("response encode: {}", encode_err));
             }
         };
@@ -835,11 +835,11 @@ impl ShamirDbHandler {
         // finite budget or cap (a fetch that loses the terminal removal
         // discards it); the other arms (`Ping`, `ChangePassword*`, ...)
         // never stash, so they fall through to the fresh serialize.
-        if let Some(bytes) = crate::byte_budget::take_stashed_serialized_response() {
+        if let Some(bytes) = crate::byte_budget::take_stashed_serialized_response(Named) {
             return Ok(bytes);
         }
 
-        encode_reply(&response, BodyCodec::Named).map_err(|e| format!("encode_error: {}", e))
+        encode_reply(&response, Named).map_err(|e| format!("encode_error: {}", e))
     }
 }
 

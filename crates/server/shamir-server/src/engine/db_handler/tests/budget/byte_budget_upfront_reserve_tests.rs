@@ -26,6 +26,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::byte_budget::{run_with_guard_slot, take_stashed_guard, ByteBudget, ByteBudgetGuard};
@@ -387,8 +388,10 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
         // `execute()` must have stashed serialized bytes for this exact
         // response — this is the P-2 mechanism (`stash_serialized_response`)
         // that lets `RequestHandler::handle` skip its own encode call.
-        let stashed = crate::byte_budget::take_stashed_serialized_response()
-            .expect("execute() must stash serialized bytes when the budget is bounded");
+        let stashed = crate::byte_budget::take_stashed_serialized_response(
+            shamir_query_types::wire::preflight::BodyCodec::Named,
+        )
+        .expect("execute() must stash serialized bytes when the budget is bounded");
         CALLS.fetch_add(1, Ordering::SeqCst);
 
         // The stashed bytes must decode back to the SAME logical response
@@ -400,7 +403,10 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
         // single-use slot (exactly one producer, one consumer), not a
         // cache that could be read twice / re-serialized twice.
         assert!(
-            crate::byte_budget::take_stashed_serialized_response().is_none(),
+            crate::byte_budget::take_stashed_serialized_response(
+                shamir_query_types::wire::preflight::BodyCodec::Named,
+            )
+            .is_none(),
             "the stashed bytes must be consumed exactly once"
         );
 
@@ -409,6 +415,70 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
     .await;
 
     assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+}
+
+// ---------------------------------------------------------------------------
+// CR-B2 codec tagging: the stash records the `BodyCodec` of its bytes and
+// `take_stashed_serialized_response` only hands them back for the SAME codec.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn stash_named_take_named_returns_bytes_once() {
+    // Outside `run_with_guard_slot` the stash is a silent no-op, so these
+    // direct stash/take pairs must run INSIDE a guard-slot scope to hit the
+    // real task-local slot.
+    run_with_guard_slot(async {
+        crate::byte_budget::stash_serialized_response(b"named-bytes".to_vec(), BodyCodec::Named);
+        assert_eq!(
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named),
+            Some(b"named-bytes".to_vec()),
+            "a Named take must reuse Named-encoded bytes",
+        );
+        assert!(
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named).is_none(),
+            "the take is one-shot",
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stash_named_take_numeric_returns_none_and_clears_stash() {
+    run_with_guard_slot(async {
+        crate::byte_budget::stash_serialized_response(b"named-bytes".to_vec(), BodyCodec::Named);
+        assert!(
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric).is_none(),
+            "a Numeric take must never receive Named-encoded bytes",
+        );
+        assert!(
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named).is_none(),
+            "the mismatching take must still have cleared the stash (one-shot)",
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn larger_replacement_stash_overwrites_earlier_stash() {
+    run_with_guard_slot(async {
+        crate::byte_budget::stash_serialized_response(b"small".to_vec(), BodyCodec::Named);
+        let larger = vec![b'x'; 64];
+        crate::byte_budget::stash_serialized_response(larger.clone(), BodyCodec::Named);
+        assert_eq!(
+            crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named),
+            Some(larger),
+            "the take must return the REPLACEMENT bytes, not the stale smaller stash",
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stash_and_take_outside_request_scope_are_silent_noops() {
+    // Outside `run_with_guard_slot` the task-local slot does not exist: the
+    // stash must silently drop its bytes and the take must return `None`.
+    crate::byte_budget::stash_serialized_response(b"dropped".to_vec(), BodyCodec::Named);
+    assert!(crate::byte_budget::take_stashed_serialized_response(BodyCodec::Named).is_none());
 }
 
 // ---------------------------------------------------------------------------

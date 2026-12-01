@@ -5,6 +5,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_db::access::Actor;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_types::types::value::QueryValue;
 
 use crate::subscriptions::{bridge, SubscriptionRegistry};
@@ -56,6 +57,8 @@ pub(crate) async fn activate_subscriptions(
         return false;
     };
 
+    // Decode points will pass the sniffed codec; this round always selects Named.
+    let body_codec = BodyCodec::Named;
     let mut ready_waiters = Vec::new();
     for (alias, entry) in &batch.queries {
         match &entry.op {
@@ -107,6 +110,7 @@ pub(crate) async fn activate_subscriptions(
                     op.initial,
                     batch.limits.clone(),
                     Arc::clone(&registry),
+                    body_codec,
                 ));
                 registry.attach_handle(sub_id, handle);
                 if let Some(qr) = response.results.get_mut(alias) {

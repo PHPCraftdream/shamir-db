@@ -8,6 +8,7 @@ use shamir_types::types::common::{new_map, TMap};
 
 use crate::byte_budget::stash_serialized_response;
 use crate::cursor_registry::{Cursor, CursorActivity, CursorRegistryError, PaginationMode};
+use shamir_query_types::wire::preflight::BodyCodec;
 
 use super::budget::{
     enforce_page_budget, error_response, reserve_page_budget_upfront, wrap_engine_err,
@@ -470,7 +471,7 @@ impl ShamirDbHandler {
             //
             // This `response` IS the final return value — safe to stash now.
             if let Some(bytes) = bytes {
-                stash_serialized_response(bytes);
+                stash_serialized_response(bytes, BodyCodec::Named);
             }
             return response;
         }
@@ -517,7 +518,7 @@ impl ShamirDbHandler {
             Ok(_) => {
                 // `response` is now confirmed final — safe to stash.
                 if let Some(bytes) = bytes {
-                    stash_serialized_response(bytes);
+                    stash_serialized_response(bytes, BodyCodec::Named);
                 }
                 response
             }

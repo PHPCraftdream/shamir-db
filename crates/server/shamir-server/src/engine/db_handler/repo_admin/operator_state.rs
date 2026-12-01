@@ -552,7 +552,7 @@ impl ShamirDbHandler {
                 };
                 stash_guard(guard);
             }
-            stash_serialized_response(bytes);
+            stash_serialized_response(bytes, BodyCodec::Named);
         }
 
         // The successful read is fully built and not rejected: emit its

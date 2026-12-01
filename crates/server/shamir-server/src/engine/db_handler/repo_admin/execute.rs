@@ -675,7 +675,7 @@ impl ShamirDbHandler {
             if let Some(guard) = budget_guard {
                 crate::byte_budget::stash_guard(guard);
             }
-            crate::byte_budget::stash_serialized_response(bytes);
+            crate::byte_budget::stash_serialized_response(bytes, BodyCodec::Named);
         }
 
         final_response

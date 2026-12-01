@@ -32,6 +32,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::admin::types::repl_ops::{ReplDirection, ReplMode};
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
+use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
 
 use super::super::super::bridge::bridge_task;
@@ -204,6 +205,7 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         true, // initial: run the snapshot
         BatchLimits::default(),
         registry.clone(),
+        BodyCodec::Named,
     ));
 
     // Snapshot seed event, then Ready; the latter must precede the live write.

@@ -6,6 +6,7 @@ use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, SubBatchOp,
 };
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_tx::ChangeOp;
 
 use crate::subscriptions::payload::hex_encode;
@@ -37,6 +38,7 @@ fn inject_event_bindings(
 
 /// Build a wrapper `BatchRequest` that wraps a sub-batch with merged bindings,
 /// execute it, and return the msgpack-encoded response (or error bytes).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_reactive_batch(
     db: &ShamirDb,
     db_name: &str,
@@ -45,6 +47,7 @@ pub(crate) async fn execute_reactive_batch(
     change: &shamir_tx::changefeed::RecordChange,
     commit_version: u64,
     query_limits: &BatchLimits,
+    codec: BodyCodec,
 ) -> Vec<u8> {
     let mut merged_bind = sub_batch.bind.clone();
     inject_event_bindings(&mut merged_bind, change, commit_version);
@@ -84,17 +87,18 @@ pub(crate) async fn execute_reactive_batch(
     };
 
     match db.execute_as(actor.clone(), db_name, &wrapper).await {
-        Ok(response) => rmp_serde::to_vec_named(&response).unwrap_or_default(),
+        Ok(response) => encode_reply(&response, codec).unwrap_or_default(),
         Err(e) => {
             let mut m = TMap::default();
             m.insert("error".to_string(), QueryValue::Str(e.to_string()));
-            rmp_serde::to_vec_named(&QueryValue::Map(m)).unwrap_or_default()
+            encode_reply(&QueryValue::Map(m), codec).unwrap_or_default()
         }
     }
 }
 
 /// Build a wrapper `BatchRequest` that wraps a Call op with `$event.*`
 /// bindings, execute it, and return the msgpack-encoded response.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_reactive_call(
     db: &ShamirDb,
     db_name: &str,
@@ -103,6 +107,7 @@ pub(crate) async fn execute_reactive_call(
     change: &shamir_tx::changefeed::RecordChange,
     commit_version: u64,
     query_limits: &BatchLimits,
+    codec: BodyCodec,
 ) -> Vec<u8> {
     // Wrap the call inside a sub-batch so $event.* params are available
     // to the function via the bind map → FilterContext.params resolution.
@@ -170,11 +175,11 @@ pub(crate) async fn execute_reactive_call(
     };
 
     match db.execute_as(actor.clone(), db_name, &wrapper).await {
-        Ok(response) => rmp_serde::to_vec_named(&response).unwrap_or_default(),
+        Ok(response) => encode_reply(&response, codec).unwrap_or_default(),
         Err(e) => {
             let mut m = TMap::default();
             m.insert("error".to_string(), QueryValue::Str(e.to_string()));
-            rmp_serde::to_vec_named(&QueryValue::Map(m)).unwrap_or_default()
+            encode_reply(&QueryValue::Map(m), codec).unwrap_or_default()
         }
     }
 }

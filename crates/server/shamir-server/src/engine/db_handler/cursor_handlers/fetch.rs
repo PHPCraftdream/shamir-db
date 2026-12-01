@@ -11,6 +11,7 @@ use shamir_types::types::common::{new_map, TMap};
 
 use crate::byte_budget::stash_serialized_response;
 use crate::cursor_registry::{CursorRegistryError, PaginationMode};
+use shamir_query_types::wire::preflight::BodyCodec;
 
 use super::budget::{
     enforce_page_budget, error_response, reserve_page_budget_upfront, wrap_engine_err,
@@ -658,7 +659,7 @@ impl ShamirDbHandler {
         // rejection runs BEFORE the stash. Safe to stash now: that lost
         // race is the only way `response` is replaced from here on.
         if let Some(bytes) = bytes {
-            stash_serialized_response(bytes);
+            stash_serialized_response(bytes, BodyCodec::Named);
         }
 
         state.seek_key = new_seek_key;
@@ -694,7 +695,9 @@ impl ShamirDbHandler {
                 // The page bytes were stashed for the wire path above; a lost removal
                 // race must not send them — `RequestHandler::handle` prefers stashed
                 // bytes over the returned error response.
-                drop(crate::byte_budget::take_stashed_serialized_response());
+                drop(crate::byte_budget::take_stashed_serialized_response(
+                    BodyCodec::Named,
+                ));
                 return error_response(&BatchError::CursorNotFound { cursor_id });
             }
         }

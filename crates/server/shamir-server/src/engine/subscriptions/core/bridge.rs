@@ -18,6 +18,7 @@ use shamir_query_types::filter::Filter;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscribe::event_mask::EventMask;
 use shamir_query_types::subscribe::source::SubscriptionSource;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_tx::ChangeOp;
 use tracing::Instrument;
 
@@ -101,6 +102,7 @@ pub(crate) async fn bridge_task(
     // Per-connection registry (finding 2b / former #513): the guard below uses
     // it to release this subscription's slot when the bridge exits on its own.
     registry: Arc<SubscriptionRegistry>,
+    codec: BodyCodec,
 ) {
     // Release this subscription's registry slot on EVERY exit path. Bound
     // before any `.await` so cancellation-unwind fires its `Drop` too.
@@ -269,6 +271,7 @@ pub(crate) async fn bridge_task(
                 let db_name = &db_name;
                 let actor = &actor;
                 let query_limits = &query_limits;
+                let codec = &codec;
                 let push = &push;
                 let seq = &seq;
                 async move {
@@ -373,6 +376,7 @@ pub(crate) async fn bridge_task(
                                 event.commit_version,
                                 change_idx,
                                 mode,
+                                *codec,
                             ) {
                                 cached_arc = arc;
                                 &cached_arc
@@ -399,6 +403,7 @@ pub(crate) async fn bridge_task(
                                     value_qv.as_ref(),
                                     event.commit_version,
                                     query_limits,
+                                    *codec,
                                 )
                                 .await;
                                 cached_arc = deliver_cache_insert(
@@ -407,6 +412,7 @@ pub(crate) async fn bridge_task(
                                     event.commit_version,
                                     change_idx,
                                     mode,
+                                    *codec,
                                     built,
                                 );
                                 &cached_arc
@@ -423,6 +429,7 @@ pub(crate) async fn bridge_task(
                                 None,
                                 event.commit_version,
                                 query_limits,
+                                *codec,
                             )
                             .await;
                             &owned_buf
@@ -464,7 +471,7 @@ pub(crate) async fn bridge_task(
                         data: None,
                         gap_at: Some(at),
                     };
-                    if let Ok(frame) = rmp_serde::to_vec_named(&envelope) {
+                    if let Ok(frame) = encode_reply(&envelope, BodyCodec::Named) {
                         let _ = push.try_push(frame);
                     }
                 }
@@ -559,7 +566,7 @@ pub(crate) async fn bridge_task(
                                             value: &value_qv,
                                             commit_version: 0,
                                         };
-                                        let data = match rmp_serde::to_vec_named(&obj) {
+                                        let data = match encode_reply(&obj, BodyCodec::Named) {
                                             Ok(data) => data,
                                             Err(error) => {
                                                 tracing::warn!(
@@ -617,7 +624,7 @@ pub(crate) async fn bridge_task(
                     data: None,
                     gap_at: None,
                 };
-                let frame = match rmp_serde::to_vec_named(&ready) {
+                let frame = match encode_reply(&ready, BodyCodec::Named) {
                     Ok(frame) => frame,
                     Err(error) => {
                         tracing::warn!(sub_id, %error, "control serialization failed");
@@ -679,7 +686,7 @@ pub(crate) async fn bridge_task(
             data: None,
             gap_at: None,
         };
-        if let Ok(frame) = rmp_serde::to_vec_named(&closed) {
+        if let Ok(frame) = encode_reply(&closed, BodyCodec::Named) {
             let _ = push.try_push(frame);
         }
     }
