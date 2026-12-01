@@ -313,6 +313,7 @@ impl ShamirDbHandler {
         repo_name: &str,
         table_name: &str,
         key: RecordId,
+        codec: BodyCodec,
     ) -> DbResponse {
         let started = Instant::now();
         // 1. Bound every caller-supplied name BEFORE anything can echo or
@@ -507,7 +508,7 @@ impl ShamirDbHandler {
         let budget_active = self.byte_budget.cap().is_some();
         let cap_active = self.query_limits.max_result_size_bytes < usize::MAX;
         if budget_active || cap_active {
-            let Ok(bytes) = encode_reply(&response, BodyCodec::Named) else {
+            let Ok(bytes) = encode_reply(&response, codec) else {
                 // Mirror `execute`/`enforce_page_budget`: a serialization
                 // failure here is swallowed — the response still goes out,
                 // just without budget accounting; any upfront reservation
@@ -552,7 +553,7 @@ impl ShamirDbHandler {
                 };
                 stash_guard(guard);
             }
-            stash_serialized_response(bytes, BodyCodec::Named);
+            stash_serialized_response(bytes, codec);
         }
 
         // The successful read is fully built and not rejected: emit its
@@ -658,7 +659,7 @@ impl ShamirDbHandler {
     ///    the per-repository caveat an overflow may show as `(other)/(other)`).
     /// 3. The role mapping is `NodeMode::ReadOnly → follower`, every other
     ///    configuration → `unknown` — never inferred from a local stream.
-    pub(super) async fn operator_status(&self, session: &Session) -> DbResponse {
+    pub(super) async fn operator_status(&self, session: &Session, codec: BodyCodec) -> DbResponse {
         let started = Instant::now();
         if !session.permissions.is_superuser {
             return DbResponse::Error {
@@ -778,7 +779,7 @@ impl ShamirDbHandler {
         // writer — and it never bypasses the cap (the reply measured and
         // the reply sent are the same value).
         if self.query_limits.max_result_size_bytes < usize::MAX {
-            if let Ok(bytes) = encode_reply(&response, BodyCodec::Named) {
+            if let Ok(bytes) = encode_reply(&response, codec) {
                 if bytes.len() > self.query_limits.max_result_size_bytes {
                     return DbResponse::Error {
                         code: "result_too_large".to_string(),

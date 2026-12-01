@@ -3,6 +3,7 @@ use std::pin::Pin;
 
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
+use shamir_query_types::wire::preflight::BodyCodec;
 
 use crate::security::http_rest::NativeDbHandler;
 
@@ -14,9 +15,10 @@ impl NativeDbHandler for ShamirDbHandler {
         session: &'a Session,
         request: DbRequest,
         conn: &'a ConnectionServices,
+        codec: BodyCodec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>> {
         Box::pin(ShamirDbHandler::handle_decoded(
-            self, session, request, conn,
+            self, session, request, conn, codec,
         ))
     }
 
@@ -30,9 +32,10 @@ impl NativeDbHandler for ShamirDbHandler {
         request: DbRequest,
         conn: &'a ConnectionServices,
         client_rid: Option<u32>,
+        codec: BodyCodec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>> {
         Box::pin(ShamirDbHandler::handle_decoded_with_request_id(
-            self, session, request, conn, client_rid,
+            self, session, request, conn, client_rid, codec,
         ))
     }
 

@@ -9,7 +9,6 @@
 //! shared [`ShamirDb`] instance and routes the payload straight into
 //! [`ShamirDb::execute`] — i.e. into the canonical, fully-featured query
 //! entry point of the database.
-//!
 //! # Wire schema (msgpack, `rmp_serde::to_vec_named` / `from_slice`)
 //!
 //! - [`DbRequest::Ping`] — health check (zero DB cost; useful for keepalive).
@@ -79,7 +78,7 @@ use shamir_db::engine::table::writer_drain_barrier::WriterDrainGuard;
 use shamir_db::query::batch::BatchError;
 use shamir_db::ShamirDb;
 use shamir_query_types::hmac as canon;
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec::Named};
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec, BodyCodec::Named};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
@@ -122,10 +121,9 @@ pub(in crate::engine::db_handler) const INTERACTIVE_TX_MAX_LIFETIME: Duration =
 // Wire schema
 // --------------------------------------------------------------------------
 //
-// `DbRequest` / `DbResponse` are defined in `shamir-query-types::wire`
-// (re-exported above). Server-side validation of `query_version`
-// against the hardcoded `SUPPORTED_QUERY_LANG_VERSIONS` list happens
-// inside `RequestHandler::handle` below.
+// Server-side validation of `query_version` against the hardcoded
+// `SUPPORTED_QUERY_LANG_VERSIONS` list happens inside `RequestHandler::handle`
+// below.
 
 // --------------------------------------------------------------------------
 // Handler
@@ -577,7 +575,8 @@ impl RequestHandler for ShamirDbHandler {
             };
             self.decoded_requests
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.handle_decoded_with_request_id(session, request, conn, request_id)
+            // WIRE-DICT-2.4c — raw native entry: the decode-point round replaces this placeholder.
+            self.handle_decoded_with_request_id(session, request, conn, request_id, Named)
                 .await
         })
     }
@@ -590,9 +589,10 @@ impl ShamirDbHandler {
         session: &Session,
         request: DbRequest,
         conn: &ConnectionServices,
+        codec: BodyCodec,
     ) -> Result<Vec<u8>, String> {
         // R4b-1 — compatibility path has no request id; rid callers use the variant below.
-        self.handle_decoded_with_request_id(session, request, conn, None)
+        self.handle_decoded_with_request_id(session, request, conn, None, codec)
             .await
     }
     /// R4b-1 — rid-carrying variant of [`Self::handle_decoded`]. The
@@ -605,6 +605,7 @@ impl ShamirDbHandler {
         request: DbRequest,
         conn: &ConnectionServices,
         client_rid: Option<u32>,
+        codec: BodyCodec,
     ) -> Result<Vec<u8>, String> {
         let top_level_canonical = match canon::canonical_db_request(&request) {
             Ok(bytes) => Some(bytes),
@@ -614,7 +615,7 @@ impl ShamirDbHandler {
                     code: "hmac_required".into(),
                     message: "request canonical encoding failed".into(),
                 };
-                return encode_reply(&response, Named)
+                return encode_reply(&response, codec)
                     .map_err(|encode_err| format!("response encode: {}", encode_err));
             }
         };
@@ -642,8 +643,8 @@ impl ShamirDbHandler {
                 db,
                 batch,
             } => {
-                self.execute_with_rid(session, query_version, &db, batch, conn, client_rid)
-                    .await
+                let ctx = super::super::execute::ExecuteCtx::new(session, conn, client_rid, codec);
+                self.execute_with_rid(&ctx, query_version, &db, batch).await
             }
             // R3-2b — identity mutations are enrolled: admission is taken
             // around the handler call and retained through it, so an
@@ -691,7 +692,6 @@ impl ShamirDbHandler {
                 )
                 .await
             }
-
             // --- Phase B: interactive (multi-call) transactions ---
             DbRequest::TxBegin {
                 query_version,
@@ -740,7 +740,6 @@ impl ShamirDbHandler {
             DbRequest::Repl(repl_req) => {
                 DbResponse::Repl(self.handle_repl(session, repl_req).await)
             }
-
             // changePassword (spec §12.5) — see `db_handler::admin`.
             DbRequest::ChangePasswordChallenge { client_nonce_cp } => {
                 change_password_challenge(self.admin.as_ref(), session, client_nonce_cp).await
@@ -760,7 +759,6 @@ impl ShamirDbHandler {
                 )
                 .await
             }
-
             // R3-2b — token administration: only the MUTATING ops
             // (`CreateApiToken`, `RevokeApiToken`, `RevokeUserTokens`) are
             // enrolled; `ListApiTokens` is a read and stays available
@@ -781,7 +779,6 @@ impl ShamirDbHandler {
                 };
                 token_admin::handle(self, session, &request, top_level_canonical.as_deref()).await
             }
-
             // --- FG-5b: server-side result cursors ---
             // See `crate::cursor_registry` and `db_handler::cursor_handlers`
             // for the registry + snapshot-pinning + keyset-pagination
@@ -792,13 +789,13 @@ impl ShamirDbHandler {
                 query,
                 page_size,
             } => {
-                self.create_cursor(session, query_version, &db, query, page_size)
+                self.create_cursor(session, query_version, &db, query, page_size, codec)
                     .await
             }
             DbRequest::FetchNext {
                 cursor_id,
                 page_size,
-            } => self.fetch_next(session, cursor_id, page_size).await,
+            } => self.fetch_next(session, cursor_id, page_size, codec).await,
             DbRequest::CancelCursor { cursor_id } => self.cancel_cursor(session, cursor_id).await,
             DbRequest::GetDdlOpStatus {
                 db,
@@ -818,13 +815,16 @@ impl ShamirDbHandler {
                 repo,
                 table,
                 key,
-            } => self.get_record(session, &db, &repo, &table, key).await,
+            } => {
+                self.get_record(session, &db, &repo, &table, key, codec)
+                    .await
+            }
             // Admin-shell PR3, P1 — the typed operator status snapshot.
             // See `repo_admin/operator_state.rs`: superuser gate, boot
             // capture (no request-time stamp or data-dir inspection; the
             // one catalogue read may touch disk), exported replication
             // snapshot.
-            DbRequest::Status => self.operator_status(session).await,
+            DbRequest::Status => self.operator_status(session, codec).await,
         };
 
         // CR-B2: `ShamirDbHandler::execute` already serialized this
@@ -835,11 +835,11 @@ impl ShamirDbHandler {
         // finite budget or cap (a fetch that loses the terminal removal
         // discards it); the other arms (`Ping`, `ChangePassword*`, ...)
         // never stash, so they fall through to the fresh serialize.
-        if let Some(bytes) = crate::byte_budget::take_stashed_serialized_response(Named) {
+        if let Some(bytes) = crate::byte_budget::take_stashed_serialized_response(codec) {
             return Ok(bytes);
         }
 
-        encode_reply(&response, Named).map_err(|e| format!("encode_error: {}", e))
+        encode_reply(&response, codec).map_err(|e| format!("encode_error: {}", e))
     }
 }
 

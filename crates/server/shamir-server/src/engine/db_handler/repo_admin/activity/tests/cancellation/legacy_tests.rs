@@ -19,6 +19,7 @@ use shamir_query_builder::{
 use shamir_query_types::admin::activity::{CancelOutcome, RequestExecId};
 use shamir_query_types::batch::{BatchOp, IsolationLevel};
 use shamir_query_types::read::ReadQuery;
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 use shamir_test_diag::FlakeGuard;
 use shamir_tx::{CancelHandle, CancelState};
@@ -341,7 +342,7 @@ async fn cancel_refusal_replies_while_durable_audit_gate_is_held() {
     let conn = ConnectionServices::without_push(0);
     let bytes = tokio::time::timeout(
         TIMEOUT,
-        Box::pin(handler.handle_decoded(&control, request, &conn)),
+        Box::pin(handler.handle_decoded(&control, request, &conn, BodyCodec::Named)),
     )
     .await
     .expect("cancel reply waited for the audit writer")
