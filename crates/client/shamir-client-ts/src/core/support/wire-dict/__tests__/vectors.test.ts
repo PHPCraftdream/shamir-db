@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { WireStrictError, type WireStrictErrorKind } from '../errors.js';
+import { DB_REQUEST_IDS, DB_RESPONSE_IDS } from '../ids/ids.gen.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../reader.js';
 import { WireWriter } from '../writer.js';
 
@@ -29,6 +30,10 @@ interface VectorRecord {
   readonly kind: 'accept' | 'reject';
   readonly hex: string;
   readonly error?: string;
+  /** Wire name of the sampled root variant (root-family accept vectors). */
+  readonly variant?: string;
+  /** True for the `{id: nil}` map form of a unit root variant. */
+  readonly nilForm?: boolean;
 }
 
 const vectors = JSON.parse(readFileSync(new URL(
@@ -92,11 +97,24 @@ const ERROR_KINDS: readonly WireStrictErrorKind[] = [
 const accepts = vectors.filter((vector) => vector.kind === 'accept');
 const rejects = vectors.filter((vector) => vector.kind === 'reject');
 
+/** One entry of a generated root table (shape of the ids.gen.ts values). */
+interface RootVariantEntry {
+  readonly id: number;
+  readonly unit: boolean;
+  readonly rust: string;
+}
+
+/** The generated id tables of the two roots, by Rust type name. */
+const ROOT_TABLES: Readonly<Record<string, Readonly<Record<string, RootVariantEntry>>>> = {
+  DbRequest: DB_REQUEST_IDS,
+  DbResponse: DB_RESPONSE_IDS,
+};
+
 describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    expect(rejects.length).toBe(13);
+    expect(rejects.length).toBe(39);
   });
 
   it('every vector name is unique', () => {
@@ -124,7 +142,18 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       try {
         const bytes = bytesOfHex(vector.hex);
         const actual = hexOf(reEncode(bytes));
-        if (actual !== vector.hex) {
+        if (vector.nilForm === true) {
+          // `{id: nil}` map form of a unit root variant: the generic reader
+          // and writer preserve the map STRUCTURALLY (they are not the Rust
+          // typed root codec and do not canonicalize it), so the re-encode
+          // must equal the original hex; the bare-id counterpart is checked
+          // in the dedicated root assertion below.
+          if (actual !== vector.hex) {
+            failures.push(
+              `${vector.name} (${vector.family}/${vector.type}): expected ${vector.hex}, re-encoded ${actual}`,
+            );
+          }
+        } else if (actual !== vector.hex) {
           failures.push(
             `${vector.name} (${vector.family}/${vector.type}): expected ${vector.hex}, re-encoded ${actual}`,
           );
@@ -134,6 +163,29 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       }
     }
     expect(failures, `${accepts.length} accept vectors`).toEqual([]);
+  });
+
+  it('every root accept vector of a UNIT variant is exactly the bare id from the generated table', () => {
+    const failures: string[] = [];
+    for (const vector of accepts) {
+      if (vector.family !== 'root' || vector.variant === undefined || vector.nilForm === true) {
+        continue;
+      }
+      const table = ROOT_TABLES[vector.type];
+      const entry = table?.[vector.variant];
+      if (entry === undefined) {
+        failures.push(`${vector.name}: variant ${vector.variant} missing from the generated ${vector.type} table`);
+        continue;
+      }
+      if (!entry.unit) {
+        continue;
+      }
+      const bare = entry.id.toString(16).padStart(2, '0');
+      if (vector.hex !== bare) {
+        failures.push(`${vector.name}: unit variant ${vector.variant} must be the bare id ${bare}, got ${vector.hex}`);
+      }
+    }
+    expect(failures, 'root unit-variant bare-id vectors').toEqual([]);
   });
 
   it('integer map keys survive as integers and entries keep wire order', () => {

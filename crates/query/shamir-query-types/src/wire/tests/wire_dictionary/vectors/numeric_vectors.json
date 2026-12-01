@@ -620,5 +620,286 @@
     "type": "String",
     "kind": "accept",
     "hex": "da010061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161"
+  },
+  {
+    "name": "dbrequest-ping",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "00",
+    "variant": "ping"
+  },
+  {
+    "name": "dbrequest-status",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "15",
+    "variant": "status"
+  },
+  {
+    "name": "dbrequest-ping-nil-form",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "8100c0",
+    "variant": "ping",
+    "nilForm": true
+  },
+  {
+    "name": "dbrequest-execute-frame-a",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "810283000401a3646230028600c002c20783a17282008100830092a3686f74a57573657273018200910001c2058100820005010a01c3a169820081018200a57573657273019181a37174790101c3a177830081008200a57573657273018200910001c201c3038109810091a661637469766508c20a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400c00",
+    "variant": "execute"
+  },
+  {
+    "name": "dbresponse-pong",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "00",
+    "variant": "pong"
+  },
+  {
+    "name": "dbresponse-api-token-revoked",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "09",
+    "variant": "api_token_revoked"
+  },
+  {
+    "name": "dbresponse-shape-stats-reset",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "0d",
+    "variant": "shape_stats_reset"
+  },
+  {
+    "name": "dbresponse-change-password-ok",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "15",
+    "variant": "change_password_ok"
+  },
+  {
+    "name": "dbresponse-tx-rolled-back",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "8112810009",
+    "variant": "tx_rolled_back"
+  },
+  {
+    "name": "dbrequest-reject-unknown-identifier",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "8163c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "dbrequest-reject-second-entry",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "8200c001c0",
+    "error": "multiple-entries"
+  },
+  {
+    "name": "dbrequest-reject-empty-map",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "80",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbrequest-reject-nil",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "c0",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbrequest-reject-root-string",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "a178",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbrequest-reject-signed-marker",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "d000",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "dbrequest-reject-string-key",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "81a178c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "dbrequest-reject-wrong-payload-type",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "8101a178",
+    "error": "decode"
+  },
+  {
+    "name": "dbrequest-reject-trailing-bytes",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "00ff",
+    "error": "decode"
+  },
+  {
+    "name": "dbrequest-reject-bare-payload-id",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "01",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbrequest-reject-bare-unknown-id",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "63",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "dbrequest-reject-top-level-array",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "90",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbrequest-reject-signed-map-key",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "81d000c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "dbresponse-reject-unknown-identifier",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "8163c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "dbresponse-reject-second-entry",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "8200c001c0",
+    "error": "multiple-entries"
+  },
+  {
+    "name": "dbresponse-reject-empty-map",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "80",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbresponse-reject-nil",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "c0",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbresponse-reject-root-string",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "a178",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbresponse-reject-signed-marker",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "d000",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "dbresponse-reject-string-key",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "81a178c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "dbresponse-reject-wrong-payload-type",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "8101a178",
+    "error": "decode"
+  },
+  {
+    "name": "dbresponse-reject-trailing-bytes",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "00ff",
+    "error": "decode"
+  },
+  {
+    "name": "dbresponse-reject-bare-payload-id",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "01",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbresponse-reject-bare-unknown-id",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "63",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "dbresponse-reject-top-level-array",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "90",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "dbresponse-reject-signed-map-key",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "hex": "81d000c0",
+    "error": "invalid-identifier"
   }
 ]
