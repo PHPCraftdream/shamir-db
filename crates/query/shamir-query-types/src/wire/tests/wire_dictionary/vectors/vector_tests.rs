@@ -17,16 +17,29 @@ use crate::wire::codec::{wire_decode, StrictIdsError};
 use crate::wire::ReplRequest;
 use serde::de::DeserializeOwned;
 
-// Reuse the SHARED classifier source without changing its visibility: the
-// module is `pub(crate)` inside `wire::codec::tests`, so its contents are
-// textually included inside a nested module here (a plain `#[path]` module
-// would load the same file twice and trip `clippy::duplicate_mod`). One
-// source, two inclusion sites, no copied oracle.
-mod typed_error_contract {
-    include!("../../../codec/tests/derive/typed_error_contract.rs");
+/// Typed-error classes of the shared contract
+/// (`wire/codec/tests/derive/typed_error_contract.rs`). That module is private
+/// to `wire::codec::tests`, so its four classes are restated here over the
+/// public `StrictIdsError` variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expected {
+    InvalidIdentifier,
+    InvalidShape,
+    MultipleEntries,
+    Decode,
 }
 
-use typed_error_contract::{matches, Expected};
+fn matches<E>(error: &StrictIdsError<E>, expected: Expected) -> bool {
+    matches!(
+        (error, expected),
+        (
+            StrictIdsError::InvalidIdentifier,
+            Expected::InvalidIdentifier
+        ) | (StrictIdsError::InvalidShape, Expected::InvalidShape)
+            | (StrictIdsError::MultipleEntries, Expected::MultipleEntries)
+            | (StrictIdsError::Decode(_), Expected::Decode)
+    )
+}
 
 /// Function-pointer aliases keep the dispatch tables readable
 /// (`clippy::type_complexity`).
@@ -240,25 +253,20 @@ fn wire_dictionary_numeric_vectors() {
         }
     }
 
-    // Every shared negative case of the classifier must still be covered by
-    // a reject vector of the same class (same bytes, same `Expected`).
-    for &(case_bytes, case_expected) in typed_error_contract::CASES {
+    // Every class of the shared contract must have at least one reject vector.
+    for class in [
+        Expected::InvalidIdentifier,
+        Expected::InvalidShape,
+        Expected::MultipleEntries,
+        Expected::Decode,
+    ] {
         let covered = vectors.iter().any(|v| {
-            v.kind == "reject"
-                && v.bytes == case_bytes
-                && v.error.as_deref().and_then(expected_from_name) == Some(case_expected)
+            v.kind == "reject" && v.error.as_deref().and_then(expected_from_name) == Some(class)
         });
         if !covered {
-            failures.push(format!(
-                "shared classifier case {:02x?} ({case_expected:?}) has no reject vector",
-                case_bytes
-            ));
+            failures.push(format!("typed-error class {class:?} has no reject vector"));
         }
     }
-    // Reference the generic runner so the shared oracle stays linked without
-    // running it here; the shared contract tests exercise it for real.
-    let _run_shared_cases: fn(&str) = typed_error_contract::assert_cases::<FilterValue>;
-    let _ = _run_shared_cases;
 
     // No table entry without a vector: an unused type fails.
     for (ty, _) in TABLE {

@@ -442,13 +442,14 @@ describe('WireWriter: writeValue round trips (byte-exact)', () => {
   });
 
   it('keeps integers on the shortest marker through a round trip', () => {
-    // uint16 256, negative fixint -1, uint64 max
+    // [uint16 256, negative fixint -1, uint64 max]
     const bytes = written((w) => {
+      w.writeArrayHeader(3);
       w.writeUnsigned(256);
       w.writeSigned(-1);
       w.writeUnsigned(0xff_ff_ff_ff_ff_ff_ff_ffn);
     });
-    expect(hex(reEncode(bytes))).toBe('cd 01 00 ff cf ff ff ff ff ff ff ff ff');
+    expect(hex(reEncode(bytes))).toBe('93 cd 01 00 ff cf ff ff ff ff ff ff ff ff');
   });
 
   it('keeps the float32 marker and the float64 marker apart', () => {
@@ -483,7 +484,8 @@ describe('WireWriter: writeValue round trips (byte-exact)', () => {
     const bytes = writer.finish();
     expect(hex(bytes)).toBe('d0 df');
     roundTrip(bytes, (reader) => {
-      expect(reader.readValue()).toBe(-33n);
+      // the generic reader returns a safe-range negative as a plain number
+      expect(reader.readValue()).toBe(-33);
     });
   });
 

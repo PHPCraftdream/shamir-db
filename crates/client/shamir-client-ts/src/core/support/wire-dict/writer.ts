@@ -75,7 +75,8 @@ function isWireExt(value: object): value is WireExt {
 }
 
 function isWireMap(value: object): value is WireMap {
-  return 'entries' in value;
+  // Arrays inherit `entries` from `Array.prototype`: require an own array.
+  return 'entries' in value && Array.isArray((value as WireMap).entries);
 }
 
 function rangeError(message: string): never {
@@ -452,18 +453,18 @@ export class WireWriter {
       this.writeExt(value.extType, value.data);
       return;
     }
+    if (Array.isArray(value)) {
+      this.writeArrayHeader(value.length);
+      for (const item of value) {
+        this.writeValue(item);
+      }
+      return;
+    }
     if (isWireMap(value)) {
       this.writeMapHeader(value.entries.length);
       for (const entry of value.entries) {
         this.writeKey(entry.key);
         this.writeValue(entry.value);
-      }
-      return;
-    }
-    if (Array.isArray(value)) {
-      this.writeArrayHeader(value.length);
-      for (const item of value) {
-        this.writeValue(item);
       }
       return;
     }
