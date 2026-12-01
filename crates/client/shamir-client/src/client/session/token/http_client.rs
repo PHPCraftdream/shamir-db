@@ -3,8 +3,11 @@ use shamir_query_types::read::DdlOpStatus;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use zeroize::Zeroizing;
 
+use shamir_query_types::wire::preflight::BodyCodec;
+
 use super::options::TokenHttpOptions;
 use super::request_filter::check_request_allowed;
+use crate::client::api::encode_request_into;
 use crate::client::transport::token::{map_ping_reply, map_reply, TokenTransport};
 use crate::error::ClientError;
 
@@ -13,6 +16,8 @@ use crate::error::ClientError;
 pub struct TokenHttpClient {
     transport: TokenTransport,
     validate_ping_payload: bool,
+    /// Read ONCE per request; `Named` keeps today's wire bytes.
+    body_codec: BodyCodec,
 }
 
 impl TokenHttpClient {
@@ -31,6 +36,7 @@ impl TokenHttpClient {
         Ok(Self {
             transport,
             validate_ping_payload: false,
+            body_codec: opts.body_codec,
         })
     }
 
@@ -51,6 +57,7 @@ impl TokenHttpClient {
         Ok(Self {
             transport,
             validate_ping_payload: true,
+            body_codec: opts.body_codec,
         })
     }
 
@@ -77,6 +84,7 @@ impl TokenHttpClient {
         Ok(Self {
             transport,
             validate_ping_payload: true,
+            body_codec: opts.body_codec,
         })
     }
 
@@ -100,10 +108,14 @@ impl TokenHttpClient {
     pub async fn request(&self, req: &DbRequest) -> Result<DbResponse, ClientError> {
         check_request_allowed(req)?;
         let mut body = Zeroizing::new(Vec::<u8>::new());
-        rmp_serde::encode::write_named(&mut *body, req).map_err(ClientError::Encode)?;
+        // Codec read ONCE per request (wire-dict-3) into one local value
+        // used for BOTH the encode and the header; `Named` is the
+        // byte-identical `write_named` path with no codec header.
+        let codec = self.body_codec;
+        encode_request_into(&mut body, req, codec)?;
         let reply = self
             .transport
-            .post_request(std::mem::take(&mut *body))
+            .post_request(std::mem::take(&mut *body), codec)
             .await?;
         crate::visibility::map_response(map_reply(reply)?)
     }
