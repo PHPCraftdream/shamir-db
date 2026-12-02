@@ -2,15 +2,13 @@
 //! kept as a descendant of `token` so the private token fixture stays
 //! private (`matrix/token/mod.rs` is byte-identical to base).
 //!
-//! API gap: the public client API cannot send a numeric body on this
-//! channel. `TokenWsOptions` (`shamir-client`
-//! `client/session/token/options.rs`) carries no `body_codec` field and
-//! no `with_body_codec` builder — unlike `TokenHttpOptions` — and
-//! `Client::connect_token_ws` always assembles the session with
-//! `BodyCodec::Named`; the `body_codec` field on `Client` itself is
-//! `pub(in crate::client)` and unreachable from tests. Adding the option
-//! would be a client (production) change, which this round must not
-//! make. The numeric frames are therefore built by hand with the
+//! Public-client legs: `TokenWsOptions::with_body_codec`
+//! (`shamir-client` `client/session/token/options.rs`) selects the body
+//! codec for `Client::connect_token_ws`, so the numeric decode point T
+//! is proven through the real client under both codecs (Ping + a real
+//! batch), alongside the hand-rolled raw-wire proofs.
+//!
+//! Raw-wire legs: the numeric frames are built by hand with the
 //! transport primitives the e2e crate already uses: `tokio::net`
 //! `TcpStream`, the `RequestEnvelope` from `shamir-connect` (the exact
 //! envelope the token loop parses), the typed `DbRequest`/`DbResponse`
@@ -28,9 +26,9 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 
-use shamir_client::{ApiToken, Client, TokenWsOptions};
+use shamir_client::{ApiToken, BodyCodec, Client, TokenEndpoint, TokenWsOptions};
 use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelope, ResponseEnvelope};
 use shamir_connect::server::token::TokenMode;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
@@ -136,8 +134,8 @@ impl RawTokenWs {
     }
 }
 
-/// Read HTTP/1.1 response head bytes until the `\r\n\r\n` terminator
-/// (byte-at-a-time; tokio buffers the remainder, nothing is lost).
+/// Read an HTTP/1.1 head one byte at a time, leaving any bytes after
+/// `\r\n\r\n` unread in the TCP stream.
 async fn read_http_head(stream: &mut TcpStream) -> String {
     let mut raw = Vec::new();
     let mut byte = [0u8; 1];
@@ -373,6 +371,309 @@ async fn token_ws_numeric_ping_named_control_invalid_and_unclassifiable() {
     guard.mark("session still usable");
 
     raw.close(&guard, "closing raw ws").await;
+    shutdown(fixture, &guard).await;
+}
+
+/// Connect the public client to the token WS channel under the given
+/// body codec. The token is issued with `TokenFixture::issue_ws` (a
+/// Ws-channel token — a REST-only token never reaches the codec); the
+/// connect await is explicitly bounded like every socket await here.
+async fn connect_codec_client(
+    fixture: &crate::token::common::TokenFixture,
+    label: &str,
+    codec: BodyCodec,
+    guard: &FlakeGuard,
+) -> Client {
+    let token = tokio::time::timeout(
+        AWAIT,
+        fixture.issue_ws(&format!("{label}-token"), TokenMode::ReadWrite, 3600),
+    )
+    .await
+    .expect("issue ws token timeout");
+    let client = tokio::time::timeout(
+        AWAIT,
+        Client::connect_token_ws(
+            TokenWsOptions::new(
+                fixture.plain_endpoint(),
+                ApiToken::new(token).expect("token"),
+            )
+            .with_body_codec(codec),
+        ),
+    )
+    .await
+    .expect("public token ws connect timeout")
+    .expect("public token ws connect");
+    guard.mark(format!("{label} client connected"));
+    client
+}
+
+/// Relay the public client's upgrade and first masked request to the real fixture;
+/// keep the reverse copy live so the server's binding and reply arrive.
+async fn record_public_request(
+    listener: TcpListener,
+    upstream_addr: SocketAddr,
+    tx: tokio::sync::oneshot::Sender<Vec<u8>>,
+) {
+    let (mut client, _) = tokio::time::timeout(AWAIT, listener.accept())
+        .await
+        .expect("relay accept timeout")
+        .expect("relay accept");
+    let mut upstream = tokio::time::timeout(AWAIT, TcpStream::connect(upstream_addr))
+        .await
+        .expect("upstream connect timeout")
+        .expect("upstream connect");
+    let head = tokio::time::timeout(AWAIT, read_http_head(&mut client))
+        .await
+        .expect("client HTTP head timeout");
+    tokio::time::timeout(AWAIT, upstream.write_all(head.as_bytes()))
+        .await
+        .expect("forward request head timeout")
+        .expect("forward request head");
+    let response = tokio::time::timeout(AWAIT, read_http_head(&mut upstream))
+        .await
+        .expect("upstream HTTP head timeout");
+    tokio::time::timeout(AWAIT, client.write_all(response.as_bytes()))
+        .await
+        .expect("forward response head timeout")
+        .expect("forward response head");
+    let (mut client_read, mut client_write) = client.into_split();
+    let (mut upstream_read, mut upstream_write) = upstream.into_split();
+    let reverse = tokio::spawn(async move {
+        // Keep the copy's io::Result as the task output: client close can
+        // interrupt the relay with an expected disconnect error.
+        tokio::time::timeout(
+            AWAIT,
+            tokio::io::copy(&mut upstream_read, &mut client_write),
+        )
+        .await
+        .expect("upstream copy timeout")
+    });
+    let mut header = [0; 2];
+    tokio::time::timeout(AWAIT, client_read.read_exact(&mut header))
+        .await
+        .expect("frame header timeout")
+        .expect("frame header");
+    assert_eq!(header[0], 0x82, "first client frame is FIN + binary");
+    assert_ne!(header[1] & 0x80, 0, "client frame is masked");
+    let len = (header[1] & 0x7f) as usize;
+    assert!(len <= 125, "first client frame uses short length");
+    let mut mask = [0; 4];
+    tokio::time::timeout(AWAIT, client_read.read_exact(&mut mask))
+        .await
+        .expect("frame mask timeout")
+        .expect("frame mask");
+    let mut payload = vec![0; len];
+    tokio::time::timeout(AWAIT, client_read.read_exact(&mut payload))
+        .await
+        .expect("frame payload timeout")
+        .expect("frame payload");
+    let mut frame = vec![header[0], header[1]];
+    frame.extend_from_slice(&mask);
+    frame.extend_from_slice(&payload);
+    tokio::time::timeout(AWAIT, upstream_write.write_all(&frame))
+        .await
+        .expect("forward frame timeout")
+        .expect("forward frame");
+    for (i, byte) in payload.iter_mut().enumerate() {
+        *byte ^= mask[i % 4];
+    }
+    let _ = tx.send(payload);
+    expect_relay_teardown(
+        tokio::time::timeout(
+            AWAIT,
+            tokio::io::copy(&mut client_read, &mut upstream_write),
+        )
+        .await
+        .expect("client copy timeout"),
+        "client copy",
+    );
+    expect_relay_teardown(
+        tokio::time::timeout(AWAIT, upstream_write.shutdown())
+            .await
+            .expect("upstream shutdown timeout"),
+        "upstream shutdown",
+    );
+    let reverse_result = tokio::time::timeout(AWAIT, reverse)
+        .await
+        .expect("reverse join timeout")
+        .expect("reverse task");
+    expect_relay_teardown(reverse_result, "upstream copy");
+}
+
+fn expect_relay_teardown<T>(result: std::io::Result<T>, phase: &str) {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected};
+
+    // Client::close aborts the reader and can drop TCP before the server's
+    // Close reply arrives. A disconnect can therefore surface as an I/O
+    // error rather than EOF. The test still checks the captured Ping and
+    // requires the client to receive Pong.
+    if let Err(error) = result {
+        assert!(
+            matches!(
+                error.kind(),
+                BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected
+            ),
+            "{phase}: {error}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn token_ws_public_connect_sets_codec_on_the_session() {
+    let guard = FlakeGuard::new("numeric token ws public-connect codec proof");
+    let fixture = tokio::time::timeout(AWAIT, boot())
+        .await
+        .expect("fixture boot timeout");
+    guard.mark("fixture booted");
+    for (codec, expected, label) in [
+        (BodyCodec::Named, NAMED_PING, "public-codec-named"),
+        (BodyCodec::Numeric, NUM_PING, "public-codec-numeric"),
+    ] {
+        let listener = tokio::time::timeout(AWAIT, TcpListener::bind("127.0.0.1:0"))
+            .await
+            .expect("relay bind timeout")
+            .expect("relay bind");
+        let addr = listener.local_addr().expect("relay address");
+        let token =
+            tokio::time::timeout(AWAIT, fixture.issue_ws(label, TokenMode::ReadWrite, 3600))
+                .await
+                .expect("issue ws token timeout");
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let relay = tokio::spawn(record_public_request(listener, fixture.plain, tx));
+        let client = tokio::time::timeout(
+            AWAIT,
+            Client::connect_token_ws(
+                TokenWsOptions::new(
+                    TokenEndpoint::plain_loopback(addr).expect("loopback endpoint"),
+                    ApiToken::new(token).expect("token"),
+                )
+                .with_body_codec(codec),
+            ),
+        )
+        .await
+        .expect("public connect timeout")
+        .expect("public connect");
+        guard.mark(format!("{codec:?} public client connected"));
+        let (ping_result, captured_result) =
+            tokio::time::timeout(AWAIT, async { tokio::join!(client.ping(), rx) })
+                .await
+                .expect("ping and capture timeout");
+        tokio::time::timeout(AWAIT, client.close())
+            .await
+            .expect("client close timeout");
+        tokio::time::timeout(AWAIT, relay)
+            .await
+            .expect("relay join timeout")
+            .expect("relay task");
+        let captured = captured_result.expect("captured frame");
+        // Named: 59-byte envelope; numeric: 51-byte envelope.
+        assert_eq!(
+            captured.len(),
+            if codec == BodyCodec::Named { 59 } else { 51 }
+        );
+        let envelope = RequestEnvelope::from_msgpack(&captured).expect("request envelope");
+        assert_eq!(envelope.req, expected, "wire body for {codec:?}");
+        ping_result.expect("ping succeeds");
+        guard.mark(format!("{codec:?} public-connect wire body verified"));
+    }
+    shutdown(fixture, &guard).await;
+}
+
+/// Public-client PING under both codecs: `with_body_codec(Numeric)` and
+/// `with_body_codec(Named)` sessions both carry `DbRequest::Ping`
+/// through the token WS decode point and return `DbResponse::Pong`.
+/// The raw-wire ping proof above stays the byte-for-byte wire evidence;
+/// this leg proves the real client API exercises the same decode point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn token_ws_public_client_typed_ping_under_both_codecs() {
+    let guard = FlakeGuard::new("numeric token ws public-client ping leg");
+    let fixture = tokio::time::timeout(AWAIT, boot())
+        .await
+        .expect("fixture boot timeout");
+    guard.mark("boot done");
+    let numeric =
+        connect_codec_client(&fixture, "numeric-ws-ping", BodyCodec::Numeric, &guard).await;
+    let named = connect_codec_client(&fixture, "named-ws-ping", BodyCodec::Named, &guard).await;
+
+    tokio::time::timeout(AWAIT, numeric.ping())
+        .await
+        .expect("numeric codec ping timeout")
+        .expect("numeric codec ping succeeds (server decoded numeric Ping)");
+    guard.mark("numeric ping done");
+    tokio::time::timeout(AWAIT, named.ping())
+        .await
+        .expect("named codec ping timeout")
+        .expect("named codec ping succeeds (server decoded named Ping)");
+    guard.mark("named ping done");
+
+    tokio::time::timeout(AWAIT, numeric.close())
+        .await
+        .expect("numeric close timeout");
+    tokio::time::timeout(AWAIT, named.close())
+        .await
+        .expect("named close timeout");
+    guard.mark("clients closed");
+    shutdown(fixture, &guard).await;
+}
+
+/// Public-client real batch under both codecs, REST-precedent shape
+/// (`token/http/numeric.rs`): seed the fixed key with a DIFFERENT
+/// marker through the NAMED public client first (a no-op numeric write
+/// would leave the seed row visible and fail the comparison), then run
+/// the same `roundtrip_batch` under Numeric and under Named and compare
+/// the WHOLE rows against each other and against `expected_full_row`.
+/// The named run deliberately runs AFTER the numeric run, so the named
+/// control never creates the numeric row for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn token_ws_numeric_public_client_batch_matches_the_named_public_client_run() {
+    let guard = FlakeGuard::new("numeric token ws public-client batch leg");
+    let fixture = tokio::time::timeout(AWAIT, boot())
+        .await
+        .expect("fixture boot timeout");
+    guard.mark("boot done");
+    let numeric =
+        connect_codec_client(&fixture, "numeric-ws-batch", BodyCodec::Numeric, &guard).await;
+    let named = connect_codec_client(&fixture, "named-ws-batch", BodyCodec::Named, &guard).await;
+
+    // Seed with a different marker via the NAMED public client first.
+    tokio::time::timeout(AWAIT, named.execute("default", seed_numeric_key_batch()))
+        .await
+        .expect("seed batch timeout")
+        .expect("seed batch");
+    guard.mark("seed row written");
+
+    let numeric_row = full_row(
+        &tokio::time::timeout(AWAIT, numeric.execute("default", roundtrip_batch()))
+            .await
+            .expect("numeric batch timeout")
+            .expect("numeric batch"),
+    );
+    guard.mark("numeric batch done");
+    let named_row = full_row(
+        &tokio::time::timeout(AWAIT, named.execute("default", roundtrip_batch()))
+            .await
+            .expect("named batch timeout")
+            .expect("named batch"),
+    );
+    guard.mark("named batch done");
+    assert_eq!(
+        numeric_row, named_row,
+        "numeric public-client rows equal named public-client rows (whole typed row)"
+    );
+    assert_eq!(
+        numeric_row,
+        expected_full_row(),
+        "full row is exactly the expected k/marker/n row"
+    );
+    guard.mark("full rows compared");
+
+    tokio::time::timeout(AWAIT, numeric.close())
+        .await
+        .expect("numeric close timeout");
+    tokio::time::timeout(AWAIT, named.close())
+        .await
+        .expect("named close timeout");
+    guard.mark("clients closed");
     shutdown(fixture, &guard).await;
 }
 

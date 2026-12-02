@@ -185,6 +185,27 @@ impl Client {
         )
     }
 
+    /// [`Self::for_test_with_auth`] with an explicit request body codec
+    /// (wire-dict-3): lets token-client tests exercise the `Numeric` session
+    /// codec without a real handshake. Goes through the SAME
+    /// [`Self::assemble`] path; only the post-assemble `body_codec` field
+    /// (the same field `connect_token_ws` sets) differs.
+    pub(crate) fn for_test_with_auth_and_codec<R, W>(
+        reader: R,
+        writer: W,
+        hooks: LifecycleHooks,
+        auth: AuthKind,
+        body_codec: shamir_query_types::wire::preflight::BodyCodec,
+    ) -> Self
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        let mut client = Self::for_test_with_auth(reader, writer, hooks, auth);
+        client.body_codec = body_codec;
+        client
+    }
+
     /// Test accessor: take the reader task's join handle so tests can await
     /// the reader's completion deterministically (no sleeps).
     pub(crate) fn take_reader_handle(&mut self) -> Option<JoinHandle<()>> {
