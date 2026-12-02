@@ -8,7 +8,7 @@
  */
 
 import { WireStrictError } from '../errors.js';
-import { type StrictReader } from '../reader.js';
+import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, type StrictReader } from '../reader.js';
 import { type WireWriter } from '../writer.js';
 import {
   NIL,
@@ -87,8 +87,9 @@ export function readStructPayload(
   reader: StrictReader,
   fields: readonly RootStructField[],
   codec?: SliceCodec,
-  depth = Number.MAX_SAFE_INTEGER,
+  depth = SLICE_DEPTH_BUDGET,
   denyUnknownFields = false,
+  what = 'struct',
 ): Record<string, unknown> {
   let count: number;
   try {
@@ -107,7 +108,7 @@ export function readStructPayload(
   const seen = new Set<number>();
   const values = new Map<number, unknown>();
   for (let i = 0; i < count; i += 1) {
-    const key = reader.readIdentifier();
+    const key = reader.readIdentifier(what);
     // Rust parity: a derived struct without `deny_unknown_fields` ignores an
     // unsigned member no field owns (its value is still fully parsed).
     const field = typeof key === 'number' ? fields.find((candidate) => candidate.index === key) : undefined;
@@ -115,7 +116,7 @@ export function readStructPayload(
       if (denyUnknownFields) {
         throw new WireStrictError('decode', `struct denies the unknown member index ${String(key)}`);
       }
-      reader.skipValue();
+      reader.skipValue(MAX_SKIP_DEPTH, what);
       continue;
     }
     // A repeated member is serde's `duplicate_field`, a `decode` error.
@@ -251,16 +252,24 @@ export function writeStructPayload(
 }
 
 /** Build the payload readers of a root from its generated field tables. */
-export function payloadReadersFromTables(tables: RootPayloadFieldTables, codec?: SliceCodec, depth?: number): RootPayloadReaders {
+export function payloadReadersFromTables(
+  tables: RootPayloadFieldTables,
+  codec?: SliceCodec,
+  depth = SLICE_DEPTH_BUDGET,
+): RootPayloadReaders {
   const readers: Record<string, RootPayloadReader> = {};
   for (const [wire, fields] of Object.entries(tables)) {
-    readers[wire] = (reader: StrictReader) => readStructPayload(reader, fields, codec, depth);
+    readers[wire] = (reader: StrictReader) => readStructPayload(reader, fields, codec, depth, false, wire);
   }
   return readers;
 }
 
 /** Build the payload encoders of a root from its generated field tables. */
-export function payloadEncodersFromTables(tables: RootPayloadFieldTables, codec?: SliceCodec, depth?: number): RootPayloadEncoders {
+export function payloadEncodersFromTables(
+  tables: RootPayloadFieldTables,
+  codec?: SliceCodec,
+  depth?: number,
+): RootPayloadEncoders {
   const encoders: Record<string, RootPayloadEncoder> = {};
   for (const [wire, fields] of Object.entries(tables)) {
     encoders[wire] = (writer: WireWriter, value: Record<string, unknown>) => writeStructPayload(writer, fields, value, codec, depth);

@@ -36,7 +36,7 @@
 
 import { WireStrictError } from '../errors.js';
 import { type RootStructField, readTerminalValue, writeTerminalValue } from './common.js';
-import { type StrictReader, readExternalEnum, type ExternalEnumVariant } from '../reader.js';
+import { type StrictReader, readExternalEnum, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../reader.js';
 import { type WireWriter } from '../writer.js';
 import { type SliceCodec, readStructPayload, writeStructPayload } from './payload.js';
 import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/nested.gen.js';
@@ -135,17 +135,11 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
         id: variant.index,
         unit: false as const,
         readPayload: (payloadReader: StrictReader) => {
-          // Rust parity: a SCALAR where the keyed struct-variant payload map
-          // is expected is a `decode` error and a positional array keeps its
-          // `positional-struct` class (visibility_tests.rs line 133). The
-          // conversion is scoped to the payload HEADER READ ONLY, inside
-          // `readStructPayload` itself, so an `invalid-shape` raised deeper —
-          // inside a child member — propagates unchanged.
-          return readStructPayload(payloadReader, variant.fields, SLICE_CODEC, depth - 1, extTable.deny);
+          return readStructPayload(payloadReader, variant.fields, SLICE_CODEC, depth - 1, extTable.deny, type);
         },
       };
     });
-    const decoded = readExternalEnum(reader, variants);
+    const decoded = readExternalEnum(reader, variants, type);
     const row = extTable.variants.find((candidate) => candidate.index === decoded.id);
     if (row === undefined) {
       throw new WireStrictError('decode', `${type} variant id ${decoded.id} outside the declaration order`);
@@ -164,7 +158,7 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     // nested struct is expected is `decode`, a positional array keeps its
     // `positional-struct` class, and a child member's `invalid-shape` is
     // preserved.
-    return readStructPayload(reader, table.fields, SLICE_CODEC, depth - 1, table.deny);
+    return readStructPayload(reader, table.fields, SLICE_CODEC, depth - 1, table.deny, type);
   }
   throw new TypeError(`${type} is not a slice type of the wire dictionary`);
 }
@@ -236,59 +230,7 @@ export const SLICE_CODEC: SliceCodec = {
   write: writeSliceValue,
 };
 
-/**
- * The hard depth bound of the table graph: for every slice type the longest
- * chain of slice members it can contain — plain structs through their member
- * tables AND externally tagged enums through their struct-variant member
- * tables AND any slice member edge of a unit enum (e.g. VisibilityState ->
- * VisibilityPendingReason). Unit enums and newtypes count as one level.
- * Root payloads add exactly one more level.
- */
-function depthOfType(type: string, seen: Set<string>): number {
-  if (seen.has(type)) {
-    return 1;
-  }
-  seen.add(type);
-  // A slice type contributes further levels only when it CONTAINS other
-  // slice types: a plain struct through its member table, an externally
-  // tagged enum through its struct-variant member tables (unit variants and
-  // newtypes are leaves and count as one level). A plain unit enum member is
-  // also an edge: it leads to another slice type (e.g. VisibilityState ->
-  // VisibilityPendingReason), so it has children too; newtypes are terminal
-  // leaves.
-  const hasChildren = (candidate: string): boolean =>
-    STRUCTS[candidate] !== undefined || EXT_ENUMS[candidate] !== undefined || ENUMS[candidate] !== undefined;
-  let best = 1;
-  const table = STRUCTS[type];
-  if (table !== undefined) {
-    for (const field of table.fields) {
-      if (hasChildren(field.type)) {
-        best = Math.max(best, 1 + depthOfType(field.type, seen));
-      }
-    }
-  }
-  const extTable = EXT_ENUMS[type];
-  if (extTable !== undefined) {
-    for (const variant of extTable.variants) {
-      if (variant.unit) continue;
-      for (const field of variant.fields) {
-        if (hasChildren(field.type)) {
-          best = Math.max(best, 1 + depthOfType(field.type, seen));
-        }
-      }
-    }
-  }
-  return best;
-}
-
 /** The depth budget a root payload reader/writer must hand to the codec. */
 export function sliceDepthBudget(): number {
-  let best = 1;
-  for (const type of Object.keys(STRUCTS)) {
-    best = Math.max(best, depthOfType(type, new Set()));
-  }
-  for (const type of Object.keys(EXT_ENUMS)) {
-    best = Math.max(best, depthOfType(type, new Set()));
-  }
-  return best + 1;
+  return SLICE_DEPTH_BUDGET;
 }
