@@ -27,20 +27,22 @@ use crate::admin::{
 use crate::admin::{CreateDbOp, DropDbOp, GetBufferConfigOp};
 use crate::auth::SecretString;
 use crate::batch::{
-    BatchOp, IsolationLevel, QueryEntry, ResultEncoding, VisibilityPendingReason, VisibilityState,
-    VisibilityWait,
+    BatchOp, ForEachOp, IsolationLevel, QueryEntry, ResultEncoding, VisibilityPendingReason,
+    VisibilityState, VisibilityWait,
 };
 use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
 use crate::read::{
     AggFunc, At, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem, OrderDirection,
 };
 use crate::security::validator::WriteOp;
+use crate::subscribe::{DeliverMode, SubscribeOp};
 use crate::wire::codec::{wire_decode, StrictIdsError};
 use crate::wire::{
     ApiTokenChannels, ApiTokenMode, ApiTokenView, ChangePasswordSecrets, CreatedApiToken, CursorId,
     DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
     StatusWal,
 };
+use crate::write::{InsertedRecord, SetOp, UpdateOp};
 use serde::de::DeserializeOwned;
 
 /// Typed-error classes of the shared contract
@@ -231,6 +233,22 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         "AlterSubscriptionOp",
         roundtrip::<crate::admin::AlterSubscriptionOp>,
     ),
+    // Round R-O1d / R-O2 write-subscribe slice: pinned byte for byte by the
+    // converted write_ops oracles (`converted/roots_side/write_ops/`). The
+    // nested BatchRequest bytes come ONLY from the existing execute FRAME C
+    // golden (`roots_side/execute_oracle_tests.rs` `frame_c_numeric`);
+    // `DeliverMode::Call` is deliberately unpinned (no existing exact CallOp
+    // golden supplies that payload).
+    // `InsertedRecord` is a hand-written data terminal whose bytes are the
+    // SAME in both modes; the vectors pin the id-None round trip only (the
+    // injected `_id` is serialize-only, so an id-Some frame cannot re-encode
+    // to itself after a decode).
+    ("DeliverMode", roundtrip::<DeliverMode>),
+    ("ForEachOp", roundtrip::<ForEachOp>),
+    ("InsertedRecord", roundtrip::<InsertedRecord>),
+    ("SetOp", roundtrip::<SetOp>),
+    ("SubscribeOp", roundtrip::<SubscribeOp>),
+    ("UpdateOp", roundtrip::<UpdateOp>),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable

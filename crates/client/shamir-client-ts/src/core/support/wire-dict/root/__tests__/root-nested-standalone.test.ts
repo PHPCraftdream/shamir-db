@@ -540,11 +540,12 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // accept goldens of task #2105 (DdlOpKind, DdlOpState, At, OrderByItem,
     // OrderBy, GroupBy: 6 vectors for types the slice does not own yet).
     // Task #2107 adds 9 more Rust-only accept goldens (buffer, repo and
-    // subscription types: 259 in total on this branch).
+    // subscription types: 259), and task #2108 adds 12 more (write and
+    // subscribe op types: 271 in total on this branch).
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
     expect(rootAccepts.length).toBe(47);
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(259);
+    expect(vectors.length).toBe(271);
   });
 });
