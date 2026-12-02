@@ -34,10 +34,10 @@
  * (`sliceDepthBudget()`), never from input; exceeding it is a `decode` error.
  */
 
-import { WireStrictError } from '../errors.js';
+import { WireStrictError } from '../primitives/errors.js';
 import { type RootStructField, readTerminalValue, writeTerminalValue } from './common.js';
-import { type StrictReader, readExternalEnum, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../reader.js';
-import { type WireWriter } from '../writer.js';
+import { type StrictReader, readExternalEnum, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../primitives/reader.js';
+import { type WireWriter } from '../primitives/writer.js';
 import { type SliceCodec, readStructPayload, writeStructPayload } from './payload.js';
 import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/nested.gen.js';
 

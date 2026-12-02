@@ -7,7 +7,7 @@ import {
 } from './common.js';
 import { payloadEncodersFromTables, payloadReadersFromTables } from './payload.js';
 import { SLICE_CODEC } from './nested.js';
-import { SLICE_DEPTH_BUDGET } from '../reader.js';
+import { SLICE_DEPTH_BUDGET } from '../primitives/reader.js';
 
 const TABLE: RootVariantTable = DB_REQUEST_IDS as unknown as RootVariantTable;
 const PAYLOAD_TABLES: RootPayloadFieldTables = DB_REQUEST_PAYLOAD_FIELDS as unknown as RootPayloadFieldTables;

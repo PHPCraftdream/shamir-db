@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { UnsupportedRootVariantError, WireStrictError, type WireStrictErrorKind } from '../../errors.js';
+import { UnsupportedRootVariantError, WireStrictError, type WireStrictErrorKind } from '../../primitives/errors.js';
 import {
   DB_REQUEST_IDS,
   DB_REQUEST_PAYLOAD_FIELDS,
@@ -10,7 +10,7 @@ import {
 } from '../../ids/ids.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
 import { decodeDbResponse, encodeDbResponse } from '../response.js';
-import { WireWriter } from '../../writer.js';
+import { WireWriter } from '../../primitives/writer.js';
 
 interface VectorRecord {
   readonly name: string;

@@ -20,7 +20,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { UnsupportedRootVariantError, WireStrictError } from '../../errors.js';
+import { UnsupportedRootVariantError, WireStrictError } from '../../primitives/errors.js';
 import {
   DB_REQUEST_IDS,
   DB_REQUEST_PAYLOAD_FIELDS,

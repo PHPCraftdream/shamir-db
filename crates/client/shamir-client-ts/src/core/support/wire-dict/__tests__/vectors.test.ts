@@ -20,7 +20,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { WireStrictError, type WireStrictErrorKind } from '../errors.js';
+import { WireStrictError, type WireStrictErrorKind } from '../primitives/errors.js';
 import { DB_REQUEST_IDS, DB_RESPONSE_IDS } from '../ids/ids.gen.js';
 import { decodeDbRequest } from '../root/request.js';
 import { decodeDbResponse } from '../root/response.js';
@@ -32,8 +32,8 @@ import {
   readSliceValue,
   sliceDepthBudget,
 } from '../root/nested.js';
-import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../reader.js';
-import { WireWriter } from '../writer.js';
+import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
+import { WireWriter } from '../primitives/writer.js';
 
 function decodeRootForReject(bytes: Uint8Array): Record<string, unknown> {
   return decodeDbRequest(bytes);

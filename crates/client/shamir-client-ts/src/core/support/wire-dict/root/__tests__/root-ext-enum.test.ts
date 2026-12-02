@@ -14,8 +14,8 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { UnsupportedRootVariantError, WireStrictError } from '../../errors.js';
-import { WireWriter } from '../../writer.js';
+import { UnsupportedRootVariantError, WireStrictError } from '../../primitives/errors.js';
+import { WireWriter } from '../../primitives/writer.js';
 import {
   DB_REQUEST_IDS,
   DB_REQUEST_PAYLOAD_FIELDS,
