@@ -1053,5 +1053,516 @@
     "kind": "reject",
     "hex": "810e8100a96e6f745f666f756e64",
     "error": "decode"
+  },
+  {
+    "name": "dbrequest-create-scram-user",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "create_scram_user",
+    "kind": "accept",
+    "hex": "81038400a5616c69636501a270770291a672656164657203a463616665"
+  },
+  {
+    "name": "dbrequest-create-scram-user-none",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "create_scram_user",
+    "kind": "accept",
+    "hex": "81038400a5616c69636501a27077029003c0"
+  },
+  {
+    "name": "dbrequest-tx-begin",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "tx_begin",
+    "kind": "accept",
+    "hex": "810484000001a364623002a46d61696e0301"
+  },
+  {
+    "name": "dbrequest-fetch-next",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "fetch_next",
+    "kind": "accept",
+    "hex": "81128200050107"
+  },
+  {
+    "name": "dbrequest-fetch-next-none",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "fetch_next",
+    "kind": "accept",
+    "hex": "811282000501c0"
+  },
+  {
+    "name": "dbrequest-cancel-cursor",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "cancel_cursor",
+    "kind": "accept",
+    "hex": "8113810005"
+  },
+  {
+    "name": "dbrequest-create-api-token",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "create_api_token",
+    "kind": "accept",
+    "hex": "810d8700a26369013c020003020491a364623005a3626f6206a466303064"
+  },
+  {
+    "name": "dbrequest-create-api-token-none",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "create_api_token",
+    "kind": "accept",
+    "hex": "810d8700a2636901c002c003c004c005c006c0"
+  },
+  {
+    "name": "dbrequest-change-password-verify",
+    "family": "root",
+    "type": "DbRequest",
+    "variant": "change_password_verify",
+    "kind": "accept",
+    "hex": "810a8400c4010201c4010302c4010403c40105"
+  },
+  {
+    "name": "dbresponse-cancel-outcome",
+    "family": "root",
+    "type": "DbResponse",
+    "variant": "cancel_outcome",
+    "kind": "accept",
+    "hex": "8119810003"
+  },
+  {
+    "name": "dbresponse-cursor-closed",
+    "family": "root",
+    "type": "DbResponse",
+    "variant": "cursor_closed",
+    "kind": "accept",
+    "hex": "8117810005"
+  },
+  {
+    "name": "dbresponse-api-tokens-listed",
+    "family": "root",
+    "type": "DbResponse",
+    "variant": "api_tokens_listed",
+    "kind": "accept",
+    "hex": "81088100918900a3746f6b01a2636902a3626f620300040005c00601070208c0"
+  },
+  {
+    "name": "dbresponse-api-tokens-listed-empty",
+    "family": "root",
+    "type": "DbResponse",
+    "variant": "api_tokens_listed",
+    "kind": "accept",
+    "hex": "8108810090"
+  },
+  {
+    "name": "dbresponse-api-token-created",
+    "family": "root",
+    "type": "DbResponse",
+    "variant": "api_token_created",
+    "kind": "accept",
+    "hex": "81078900a46447397201a673336372657402a2636903a3626f620400050006c007010802"
+  },
+  {
+    "name": "dbresponse-api-token-created-some",
+    "family": "root",
+    "type": "DbResponse",
+    "variant": "api_token_created",
+    "kind": "accept",
+    "hex": "81078900a46447397201a673336372657402a2636903a3626f62040005000691a364623007010802"
+  },
+  {
+    "name": "dbresponse-shape-stats-page",
+    "family": "root",
+    "type": "DbResponse",
+    "variant": "shape_stats_page",
+    "kind": "accept",
+    "hex": "810c81008400900183000001000200020003c2"
+  },
+  {
+    "name": "dbrequest-reject-tx-begin-enum-out-of-range",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "810484000001a364623002a46d61696e0303",
+    "error": "decode"
+  },
+  {
+    "name": "dbrequest-reject-fetch-next-wrong-member-type",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "hex": "81128100a178",
+    "error": "decode"
+  },
+  {
+    "name": "activity-kind-canonical",
+    "family": "ActivityKind",
+    "type": "ActivityKind",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "activity-request-state-canonical",
+    "family": "ActivityRequestState",
+    "type": "ActivityRequestState",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "activity-scope-canonical",
+    "family": "ActivityScope",
+    "type": "ActivityScope",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "activity-tx-state-canonical",
+    "family": "ActivityTxState",
+    "type": "ActivityTxState",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "agg-func-canonical",
+    "family": "AggFunc",
+    "type": "AggFunc",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "cancel-outcome-canonical",
+    "family": "CancelOutcome",
+    "type": "CancelOutcome",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "filter-expr-op-canonical",
+    "family": "FilterExprOp",
+    "type": "FilterExprOp",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "fk-action-canonical",
+    "family": "FkAction",
+    "type": "FkAction",
+    "kind": "accept",
+    "hex": "02"
+  },
+  {
+    "name": "isolation-level-canonical",
+    "family": "IsolationLevel",
+    "type": "IsolationLevel",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "order-direction-canonical",
+    "family": "OrderDirection",
+    "type": "OrderDirection",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "result-encoding-canonical",
+    "family": "ResultEncoding",
+    "type": "ResultEncoding",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "value-compare-op-canonical",
+    "family": "ValueCompareOp",
+    "type": "ValueCompareOp",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "visibility-pending-reason-canonical",
+    "family": "VisibilityPendingReason",
+    "type": "VisibilityPendingReason",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "write-op-canonical",
+    "family": "WriteOp",
+    "type": "WriteOp",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "api-token-channels-canonical",
+    "family": "ApiTokenChannels",
+    "type": "ApiTokenChannels",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "api-token-mode-canonical",
+    "family": "ApiTokenMode",
+    "type": "ApiTokenMode",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "status-role-canonical",
+    "family": "StatusRole",
+    "type": "StatusRole",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "status-stamp-outcome-canonical",
+    "family": "StatusStampOutcome",
+    "type": "StatusStampOutcome",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "cursor-id-canonical",
+    "family": "CursorId",
+    "type": "CursorId",
+    "kind": "accept",
+    "hex": "05"
+  },
+  {
+    "name": "request-exec-id-canonical",
+    "family": "RequestExecId",
+    "type": "RequestExecId",
+    "kind": "accept",
+    "hex": "05"
+  },
+  {
+    "name": "secret-string-canonical",
+    "family": "SecretString",
+    "type": "SecretString",
+    "kind": "accept",
+    "hex": "a27077"
+  },
+  {
+    "name": "alter-function-op-canonical",
+    "family": "AlterFunctionOp",
+    "type": "AlterFunctionOp",
+    "kind": "accept",
+    "hex": "8200a364623001a3646230"
+  },
+  {
+    "name": "api-token-view-canonical",
+    "family": "ApiTokenView",
+    "type": "ApiTokenView",
+    "kind": "accept",
+    "hex": "8900a364623001a364623002a3646230030004000591a3646230060307030803"
+  },
+  {
+    "name": "bind-validator-op-canonical",
+    "family": "BindValidatorOp",
+    "type": "BindValidatorOp",
+    "kind": "accept",
+    "hex": "8600a364623001a364623002a364623003a36462300491000503"
+  },
+  {
+    "name": "change-password-secrets-canonical",
+    "family": "ChangePasswordSecrets",
+    "type": "ChangePasswordSecrets",
+    "kind": "accept",
+    "hex": "8400c402010201c402010202c402010203c4020102"
+  },
+  {
+    "name": "check-function-op-canonical",
+    "family": "CheckFunctionOp",
+    "type": "CheckFunctionOp",
+    "kind": "accept",
+    "hex": "81008400a364623001a364623002a364623003a3646230"
+  },
+  {
+    "name": "check-function-spec-canonical",
+    "family": "CheckFunctionSpec",
+    "type": "CheckFunctionSpec",
+    "kind": "accept",
+    "hex": "8400a364623001a364623002a364623003a3646230"
+  },
+  {
+    "name": "compare-dto-canonical",
+    "family": "CompareDto",
+    "type": "CompareDto",
+    "kind": "accept",
+    "hex": "820091a364623001a3646230"
+  },
+  {
+    "name": "create-function-op-canonical",
+    "family": "CreateFunctionOp",
+    "type": "CreateFunctionOp",
+    "kind": "accept",
+    "hex": "8b00a364623001a364623002a364623003c304a364623005a36462300691a36462300791a364623008a364623009a36462300aa3646230"
+  },
+  {
+    "name": "create-validator-op-canonical",
+    "family": "CreateValidatorOp",
+    "type": "CreateValidatorOp",
+    "kind": "accept",
+    "hex": "8500a364623001a364623002a364623003c304a3646230"
+  },
+  {
+    "name": "created-api-token-canonical",
+    "family": "CreatedApiToken",
+    "type": "CreatedApiToken",
+    "kind": "accept",
+    "hex": "8900a364623001a2707702a364623003a3646230040005000691a364623007030803"
+  },
+  {
+    "name": "drop-function-op-canonical",
+    "family": "DropFunctionOp",
+    "type": "DropFunctionOp",
+    "kind": "accept",
+    "hex": "8300a364623001c302a3646230"
+  },
+  {
+    "name": "drop-table-op-canonical",
+    "family": "DropTableOp",
+    "type": "DropTableOp",
+    "kind": "accept",
+    "hex": "8500a364623001a364623002a364623003c304c3"
+  },
+  {
+    "name": "drop-validator-op-canonical",
+    "family": "DropValidatorOp",
+    "type": "DropValidatorOp",
+    "kind": "accept",
+    "hex": "8300a364623001c302a3646230"
+  },
+  {
+    "name": "foreign-key-dto-canonical",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "accept",
+    "hex": "8400a364623001a364623002020302"
+  },
+  {
+    "name": "remove-schema-rule-op-canonical",
+    "family": "RemoveSchemaRuleOp",
+    "type": "RemoveSchemaRuleOp",
+    "kind": "accept",
+    "hex": "8300a364623001a36462300291a3646230"
+  },
+  {
+    "name": "rename-function-op-canonical",
+    "family": "RenameFunctionOp",
+    "type": "RenameFunctionOp",
+    "kind": "accept",
+    "hex": "8200a364623001a3646230"
+  },
+  {
+    "name": "rename-table-op-canonical",
+    "family": "RenameTableOp",
+    "type": "RenameTableOp",
+    "kind": "accept",
+    "hex": "8300a364623001a364623002a3646230"
+  },
+  {
+    "name": "rename-validator-op-canonical",
+    "family": "RenameValidatorOp",
+    "type": "RenameValidatorOp",
+    "kind": "accept",
+    "hex": "8200a364623001a3646230"
+  },
+  {
+    "name": "retention-canonical",
+    "family": "Retention",
+    "type": "Retention",
+    "kind": "accept",
+    "hex": "83000301030203"
+  },
+  {
+    "name": "schema-migration-metadata-canonical",
+    "family": "SchemaMigrationMetadata",
+    "type": "SchemaMigrationMetadata",
+    "kind": "accept",
+    "hex": "8400a3646230010302a36462300303"
+  },
+  {
+    "name": "shape-stats-page-canonical",
+    "family": "ShapeStatsPage",
+    "type": "ShapeStatsPage",
+    "kind": "accept",
+    "hex": "8400918400a36462300103020303030183000301030203020303c3"
+  },
+  {
+    "name": "shape-stats-totals-canonical",
+    "family": "ShapeStatsTotals",
+    "type": "ShapeStatsTotals",
+    "kind": "accept",
+    "hex": "83000301030203"
+  },
+  {
+    "name": "status-replication-canonical",
+    "family": "StatusReplication",
+    "type": "StatusReplication",
+    "kind": "accept",
+    "hex": "8500a364623001a3646230020303030403"
+  },
+  {
+    "name": "status-wal-canonical",
+    "family": "StatusWal",
+    "type": "StatusWal",
+    "kind": "accept",
+    "hex": "8b00c30103020303030403050306030703080309030a03"
+  },
+  {
+    "name": "unbind-validator-op-canonical",
+    "family": "UnbindValidatorOp",
+    "type": "UnbindValidatorOp",
+    "kind": "accept",
+    "hex": "8400a364623001a364623002a364623003a3646230"
+  },
+  {
+    "name": "dbrequest-tx-begin-null-isolation",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "variant": "tx_begin",
+    "hex": "810483000001a364623002a46d61696e"
+  },
+  {
+    "name": "create-db-op-canonical",
+    "family": "CreateDbOp",
+    "type": "CreateDbOp",
+    "kind": "accept",
+    "hex": "8100a178"
+  },
+  {
+    "name": "drop-db-op-canonical",
+    "family": "DropDbOp",
+    "type": "DropDbOp",
+    "kind": "accept",
+    "hex": "8100a178"
+  },
+  {
+    "name": "get-buffer-config-op-canonical",
+    "family": "GetBufferConfigOp",
+    "type": "GetBufferConfigOp",
+    "kind": "accept",
+    "hex": "8200a17801a46d61696e"
+  },
+  {
+    "name": "reject-foreign-key-dto-wrong-member-type",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "84000701a17802020300"
+  },
+  {
+    "name": "reject-foreign-key-dto-enum-out-of-range",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8400a17801a17802090300"
   }
 ]

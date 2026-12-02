@@ -1,7 +1,8 @@
 import { UnsupportedRootVariantError, WireStrictError } from '../errors.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant } from '../reader.js';
-import { writeScalar } from '../scalars.js';
+import { writeScalar, type ScalarType } from '../scalars.js';
 import { WireWriter } from '../writer.js';
+import type { RootPayloadEncoders, RootPayloadReaders } from './payload.js';
 
 export type RootName = 'DbRequest' | 'DbResponse';
 
@@ -16,7 +17,9 @@ export type RootVariantTable = Readonly<Record<string, RootVariantEntry>>;
 /**
  * Terminal field type tags of the generated payload tables — the same closed
  * list the generator defines (`TERMINAL_TYPE_TAGS` in `ids/generate-ids.ts`).
- * `bytes` is the serde_bytes bin form of `Vec<u8>`.
+ * `bytes` is the serde_bytes bin form of `Vec<u8>`. A member whose `type`
+ * names none of these tags carries a nested slice type (see `./nested.ts`
+ * and the generated `ids/nested.gen.ts` tables).
  */
 export type TerminalFieldType =
   | 'u8'
@@ -35,9 +38,14 @@ export type TerminalFieldType =
 export interface RootStructField {
   readonly index: number;
   readonly wire: string;
-  readonly type: TerminalFieldType;
+  /** A terminal type tag or the name of a nested slice type. */
+  readonly type: string;
   /** True for `Option<T>` members: `None` decodes as `null`, encodes as nil. */
   readonly option: boolean;
+  /** True for `Vec` of a nested slice type. */
+  readonly vec?: true;
+  /** Pinned Rust `default` value (the decode result when the member is absent). */
+  readonly dv?: unknown;
   /** Serde facts as `[name]` or `[name, value]` pairs (e.g. `['with', 'serde_bytes']`). */
   readonly serde: readonly (readonly [name: string] | readonly [name: string, value: string])[];
 }
@@ -45,12 +53,8 @@ export interface RootStructField {
 /** Generated payload field tables: wire variant name → fields in declaration order. */
 export type RootPayloadFieldTables = Readonly<Record<string, readonly RootStructField[]>>;
 
-export type RootPayloadReader = (reader: StrictReader) => Record<string, unknown>;
-export type RootPayloadEncoder = (writer: WireWriter, value: Record<string, unknown>) => void;
-export type RootPayloadReaders = Readonly<Record<string, RootPayloadReader>>;
-export type RootPayloadEncoders = Readonly<Record<string, RootPayloadEncoder>>;
-
-const NIL = 0xc0;
+/** The msgpack nil marker, shared with the payload engine (`./payload.ts`). */
+export const NIL = 0xc0;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 /** Declared integer ranges, as bigint bounds (decode-side range parity). */
@@ -71,7 +75,7 @@ function normalizeInt(value: bigint): number | bigint {
 }
 
 /** One typed terminal value read: no coercion, every mismatch is `decode`. */
-function readTerminalValue(reader: StrictReader, field: RootStructField): unknown {
+export function readTerminalValue(reader: StrictReader, field: RootStructField): unknown {
   if (field.type === 'bool') {
     return reader.readBool();
   }
@@ -101,52 +105,6 @@ function readTerminalValue(reader: StrictReader, field: RootStructField): unknow
   return normalizeInt(value);
 }
 
-/** Read one field value: an option may be nil (`null`), a required member may not. */
-function readFieldValue(reader: StrictReader, field: RootStructField): unknown {
-  if (field.option && reader.peekByte() === NIL) {
-    reader.readNil();
-    return null;
-  }
-  return readTerminalValue(reader, field);
-}
-
-export function readStructPayload(reader: StrictReader, fields: readonly RootStructField[]): Record<string, unknown> {
-  const count = reader.readStructHeader();
-  const seen = new Set<number>();
-  const values = new Map<number, unknown>();
-  for (let i = 0; i < count; i += 1) {
-    const key = reader.readIdentifier();
-    // Rust parity: a derived struct without `deny_unknown_fields` ignores an
-    // unsigned member no field owns (its value is still fully parsed).
-    const field = typeof key === 'number' ? fields.find((candidate) => candidate.index === key) : undefined;
-    if (typeof key !== 'number' || field === undefined) {
-      reader.skipValue();
-      continue;
-    }
-    // A repeated member is serde's `duplicate_field`, a `decode` error.
-    if (seen.has(key)) {
-      throw new WireStrictError('decode', `duplicate struct field index ${key}`);
-    }
-    seen.add(key);
-    values.set(key, readFieldValue(reader, field));
-  }
-  const out: Record<string, unknown> = {};
-  for (const field of fields) {
-    if (!seen.has(field.index)) {
-      // serde's derive resolves an ABSENT member through `missing_field`,
-      // which succeeds only for `Option<T>` (yielding `None`, decoded here as
-      // `null`) and is `missing field` — a `decode` error — for anything else.
-      if (field.option) {
-        out[field.wire] = null;
-        continue;
-      }
-      throw new WireStrictError('decode', `missing struct field "${field.wire}" at index ${field.index}`);
-    }
-    out[field.wire] = values.get(field.index);
-  }
-  return out;
-}
-
 // A lone UTF-16 surrogate would be silently replaced by U+FFFD in the UTF-8
 // encoding: reject it instead (the strict reader rejects malformed UTF-8).
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -157,7 +115,7 @@ function requireWellFormedString(value: string, wire: string): void {
   }
 }
 
-function writeTerminalValue(writer: WireWriter, field: RootStructField, raw: unknown): void {
+export function writeTerminalValue(writer: WireWriter, field: RootStructField, raw: unknown): void {
   switch (field.type) {
     case 'bool':
       if (typeof raw !== 'boolean') {
@@ -193,52 +151,8 @@ function writeTerminalValue(writer: WireWriter, field: RootStructField, raw: unk
       if (typeof raw !== 'number' && typeof raw !== 'bigint') {
         throw new TypeError(`struct field "${field.wire}" requires a number or bigint`);
       }
-      writeScalar(writer, field.type, raw);
+      writeScalar(writer, field.type as ScalarType, raw);
   }
-}
-
-export function writeStructPayload(writer: WireWriter, fields: readonly RootStructField[], value: Record<string, unknown>): void {
-  const declared = new Set(fields.map((field) => field.wire));
-  for (const key of Object.keys(value)) {
-    if (!declared.has(key)) {
-      throw new WireStrictError('invalid-shape', `named-form value has undeclared struct field "${key}"`);
-    }
-  }
-  writer.writeMapHeader(fields.length);
-  for (const field of fields) {
-    const present = field.wire in value;
-    if (!present && !field.option) {
-      throw new WireStrictError('invalid-shape', `named-form value is missing struct field "${field.wire}"`);
-    }
-    writer.writeUnsigned(field.index);
-    const raw = value[field.wire];
-    // Only an `Option<T>` member absent from the value or explicitly
-    // null/undefined is `None` and serializes as nil; a required member with
-    // null/undefined flows to its typed writer and is rejected there.
-    if ((!present && field.option) || (field.option && (raw === null || raw === undefined))) {
-      writer.writeNil();
-      continue;
-    }
-    writeTerminalValue(writer, field, raw);
-  }
-}
-
-/** Build the payload readers of a root from its generated field tables. */
-export function payloadReadersFromTables(tables: RootPayloadFieldTables): RootPayloadReaders {
-  const readers: Record<string, RootPayloadReader> = {};
-  for (const [wire, fields] of Object.entries(tables)) {
-    readers[wire] = (reader: StrictReader) => readStructPayload(reader, fields);
-  }
-  return readers;
-}
-
-/** Build the payload encoders of a root from its generated field tables. */
-export function payloadEncodersFromTables(tables: RootPayloadFieldTables): RootPayloadEncoders {
-  const encoders: Record<string, RootPayloadEncoder> = {};
-  for (const [wire, fields] of Object.entries(tables)) {
-    encoders[wire] = (writer: WireWriter, value: Record<string, unknown>) => writeStructPayload(writer, fields, value);
-  }
-  return encoders;
 }
 
 const UNSUPPORTED_MARKER = Symbol('unsupported-root-variant');
