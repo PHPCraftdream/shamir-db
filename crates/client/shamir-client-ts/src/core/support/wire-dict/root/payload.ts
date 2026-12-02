@@ -74,8 +74,11 @@ function readBaseValue(reader: StrictReader, field: RootStructField, codec: Slic
   return readTerminalValue(reader, field);
 }
 
-/** Read one field value: an option may be nil (`null`), a required member may not. */
-function readFieldValue(reader: StrictReader, field: RootStructField, codec: SliceCodec | undefined, depth: number): unknown {
+/** Read one field value: an option may be nil (`null`), a required member may not.
+ * Exported for the NEWTYPE-variant payload engine of `./nested.ts` (round
+ * C4c-1): a newtype variant's `{id: payload}` payload is exactly one such
+ * field value. */
+export function readFieldValue(reader: StrictReader, field: RootStructField, codec: SliceCodec | undefined, depth: number): unknown {
   if (field.option && reader.peekByte() === NIL) {
     reader.readNil();
     return null;
@@ -173,8 +176,9 @@ function skippedMember(field: RootStructField, raw: unknown): boolean {
   return false;
 }
 
-/** The unwrapped base value of one member (slice codec or terminal). */
-function writeBaseValue(writer: WireWriter, field: RootStructField, raw: unknown, codec: SliceCodec | undefined, depth: number): void {
+/** The unwrapped base value of one member (slice codec or terminal). Exported
+ * for the NEWTYPE-variant payload engine of `./nested.ts` (round C4c-1). */
+export function writeBaseValue(writer: WireWriter, field: RootStructField, raw: unknown, codec: SliceCodec | undefined, depth: number): void {
   if (codec !== undefined && codec.owns(field.type)) {
     if (field.vec === true) {
       if (!Array.isArray(raw)) {

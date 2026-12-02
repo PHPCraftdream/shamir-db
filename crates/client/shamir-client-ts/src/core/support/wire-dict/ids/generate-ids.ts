@@ -35,7 +35,8 @@ import {
 
 const ROOT_NAMES = ['DbRequest', 'DbResponse'] as const;
 
-/** The closed list of terminal type tags of the payload field tables. */
+/** The closed list of terminal type tags of the payload field tables.
+ * Round C4c-1 adds `f64` (the terminal tag of the same name). */
 export const TERMINAL_TYPE_TAGS = [
   'u8',
   'u16',
@@ -45,6 +46,7 @@ export const TERMINAL_TYPE_TAGS = [
   'i16',
   'i32',
   'i64',
+  'f64',
   'bool',
   'string',
   'bytes',
@@ -237,6 +239,8 @@ function memberSupported(field: SnapshotField, sliceTypes: ReadonlySet<string>):
   const optionMatch = /^Option<(.+)>$/.exec(type);
   if (optionMatch !== null) type = optionMatch[1]!;
   if (type === 'bool' || type === 'String' || type === 'Vec<String>') return true;
+  if (type === 'usize' || type === 'f64') return true;
+  if (/^\[String; \d+\]$/.test(type)) return true;
   if (/^[ui](8|16|32|64)$/.test(type)) return true;
   // `Vec<u8>` is terminal `bytes` ONLY under `with: serde_bytes`; an
   // unannotated `Vec<u8>` is not admissible.
@@ -305,7 +309,12 @@ function payloadFieldRows(
     return undefined;
   }
   const rows: PayloadFieldRow[] = source.fields.map((field, index) => {
-    const { option, vec, tag } = memberTag(field, sliceTypes);
+    const { option, vec, tag, len } = memberTag(field, sliceTypes);
+    // The payload row table has no length column: a fixed `[String; N]` root
+    // member would silently lose its length check, so the generator fails closed.
+    if (len !== undefined) {
+      throw new Error(`root payload member "${field.wire}" is a fixed-length array: the payload row table has no length column`);
+    }
     const dv = defaultLiteral(field);
     const serdePairs: SerdeFact[] = (field.serde ?? []).map((fact) =>
       fact.value === undefined ? ([fact.name] as const) : ([fact.name, fact.value] as const),

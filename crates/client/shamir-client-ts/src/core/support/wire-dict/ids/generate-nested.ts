@@ -1,6 +1,9 @@
 /**
  * Pure generator for the nested slice tables of the wire dictionary (round
- * C3, task #2030; round C4a adds the externally tagged enum family).
+ * C3, task #2030; round C4a adds the externally tagged enum family; round
+ * C4c-1 adds the NEWTYPE variant of the externally tagged family, the
+ * `usize`/`f64` terminals, fixed-size string arrays `[String; N]`, the
+ * `FieldPath` alias and the pinned `BatchLimits` default functions).
  *
  * `generateNestedTables(snapshot)` recomputes the SELECTION RULE over the
  * parsed snapshot and returns the exact text of the generated module
@@ -15,8 +18,9 @@
  *   struct variant its member table in declaration order with the same
  *   member facts as C3). The wire form is the Rust
  *   externally-tagged-enum grammar (`shamir-wire-derive/src/lib.rs:117-147`:
- *   a unit variant is the bare id, a struct variant the one-entry map
- *   `{id: payload-map}`, pinned by `converted/read_side/visibility_tests.rs`);
+ *   a unit variant is the bare id, every payload variant the one-entry map
+ *   `{id: payload}`, pinned by `converted/read_side/visibility_tests.rs` and
+ *   `converted/read_side/untagged/aggregate_field_tests.rs`);
  * - `SLICE_NEWTYPES`: for every transparent newtype over a terminal, the
  *   inner terminal tag (`CursorId`/`RequestExecId` over `u64`); `SecretString`
  *   joins as `'string'` (hand-written transparent pass-through, pinned by
@@ -26,22 +30,35 @@
  *   `deny_unknown_fields` flag and the member table in declaration order
  *   (index, wire name, a type tag — a terminal tag or another slice type —
  *   the `option` flag, an optional `vec: true` for `Vec` of a slice type, an
- *   optional pinned default value `dv` and the serde facts).
+ *   optional pinned fixed length `len` for a `[String; N]` member (round
+ *   C4c-1, pinned by the `ResourceRef` Store/Table goldens in
+ *   `converted/batch_side/resource_ref_tests.rs`), an optional pinned default
+ *   value `dv` and the serde facts).
  *
  * SELECTION RULE (fixed point over `types`): verdict `indexed` AND (a plain
  * unit enum | a transparent newtype over a terminal | a DERIVED plain struct
  * with at least one field, no `flatten`, no `deserialize_with`, no `with`
  * other than `serde_bytes` on `Vec<u8>`, whose every member's unwrapped base
  * type is terminal or in the slice) | an EXTERNALLY TAGGED derived enum whose
- * variants are all `unit` or `struct`, whose enum-level `tag`/`content`/
+ * variants are all `unit`, NEWTYPE or `struct`, whose enum-level `tag`/`content`/
  * `untagged` metadata describes the NAMED form and does not exclude, with no
  * `flatten` representation and no byte-changing `with` / `deserialize_with`
- * (except `serde_bytes` on `Vec<u8>`), whose struct-variant
+ * (except `serde_bytes` on `Vec<u8>`), whose struct/newtype-variant
  * members are terminal, `Option`/`Vec` of terminal or another slice type, AND
  * whose numeric bytes a Rust oracle in `wire/codec/tests/derive/converted/`
  * pins with exact golden literals — that last clause is external knowledge, so
  * the admissible enums are SEEDED in `EXT_ENUM_ORACLE_SEEDS` below and the
- * seed list is closed. Hand-written `indexed` types (the snapshot's `ByteBuf`
+ * seed list is closed. The same oracle rule governs the STRUCT closure: a
+ * struct whose eligibility DEPENDS on a round C4c-1 widened fact (a
+ * `usize`/`f64`/fixed `[String; N]` terminal, or a member whose type is one
+ * of the round's own slice additions) is admitted only through the closed
+ * `STRUCT_ORACLE_SEEDS` list below — a widened-eligibility struct without a
+ * pinning oracle fails closed and stays OUT (`ActivityPage` closes over
+ * `ActivityRow`, `ChmodOp`/`ChownOp`/`ChgrpOp` close over `ResourceRef`, and
+ * none of the four has a converted exact-byte oracle: plan §1.3, and
+ * `ActivityPage` appears only as a roundtrip sample in
+ * `converted/roots_side/response_tests.rs:236-240`). Hand-written `indexed`
+ * types (the snapshot's `ByteBuf`
  * and `DurabilityOverride`, both `impl: hand_written`) are NOT derived plain
  * structs and stay out. `Option`/`Vec` wrappers are transparent for
  * membership. `SecretString` is seeded in (see the oracle above).
@@ -50,11 +67,23 @@
  * `Option::is_none`, `is_false`, `Vec::is_empty`,
  * `FkAction::is_no_action` are pinned), an unpinned default (only
  * `default_repo` = "main", `default_query_version` = 0, the Rust `Default`
- * of `Option`/`Vec`/`bool`/integers/`String`, and the `#[default]` variants
+ * of `Option`/`Vec`/`bool`/integers/`String`, the `#[default]` variants
  * of `FkAction` (`no_action`, fk_action.rs:44-52), `UpdateReturnMode`
  * (`changed`, ops/write/types.rs:17-25), `ReplDirection` (`pull`) and
- * `ReplMode` (`read_only`), admin/types/repl/repl_ops.rs:68-94) or a member
- * outside the slice aborts the generation instead of guessing a byte rule.
+ * `ReplMode` (`read_only`), admin/types/repl/repl_ops.rs:68-94, and — round
+ * C4c-1 — the ten `BatchLimits` default functions of
+ * `src/ops/batch/req/batch_limits.rs` (50, 10, 30, 10485760, 4, 1000,
+ * 10000, 1000000, 100000, 1000000; pinned byte for byte by the
+ * `LIMITS_NUMERIC`/`LIMITS_NAMED` goldens of
+ * `converted/roots_side/execute_oracle_tests.rs` lines 200-220, asserted at
+ * lines 618-632) or a member outside the slice aborts the generation instead
+ * of guessing a byte rule. A member type the snapshot does not define is
+ * equally fail-closed EXCEPT for the single closed `MEMBER_TYPE_ALIASES`
+ * entry below: `FieldPath` is a plain `pub type FieldPath = Vec<String>`
+ * alias (read/core/field_path.rs:2, NOT a snapshot type), and the alias is
+ * pinned by the `AggregateField` goldens (the `Field` payload is a bare
+ * string array: `0x91 0xa1 78` for `["x"]` and `0x90` for the empty vector,
+ * `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27).
  *
  * The function is pure and never mutates its input; the drift test
  * `ids/__tests__/ids-drift.test.ts` regenerates this text and asserts
@@ -97,7 +126,7 @@ export type SnapshotTypes = Readonly<Record<string, SnapshotType>>;
 
 /** The closed list of terminal tags, mirrored from `generate-ids.ts`. */
 const TERMINAL_TAGS = new Set([
-  'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'bool', 'string', 'bytes', 'string-array',
+  'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'f64', 'bool', 'string', 'bytes', 'string-array',
 ]);
 
 /** `skip_serializing_if` values the byte rule can pin (see the module doc). */
@@ -107,7 +136,100 @@ const SKIP_VALUES = new Set(['Option::is_none', 'is_false', 'Vec::is_empty', 'Fk
 const DEFAULT_FNS: Readonly<Record<string, string>> = {
   default_repo: "'main'",
   default_query_version: '0',
+  // Round C4c-1: the ten `BatchLimits` default functions of
+  // `src/ops/batch/req/batch_limits.rs`, pinned byte for byte by the
+  // `LIMITS_NUMERIC`/`LIMITS_NAMED` goldens of
+  // `converted/roots_side/execute_oracle_tests.rs` (lines 200-220, asserted
+  // at lines 618-632: fixmap 0x8a, ten members, 41/195 bytes).
+  default_max_queries: '50',
+  default_max_dependency_depth: '10',
+  default_max_execution_time_secs: '30',
+  default_max_result_size: '10485760',
+  default_max_nesting_depth: '4',
+  default_max_iterations: '1000',
+  default_max_total_queries: '10000',
+  default_max_total_work: '1000000',
+  default_max_page_size: '100000',
+  default_max_offset: '1000000',
 };
+
+/**
+ * Round C4c-1: the closed member-type alias table for snapshot-foreign type
+ * texts. `FieldPath` is a plain `pub type FieldPath = Vec<String>` alias
+ * (`read/core/field_path.rs:2`) and is NOT a snapshot type, so the
+ * fail-closed generator cannot resolve it from `snapshot.types`; the alias
+ * is pinned by the `AggregateField` goldens (the `Field` payload is a bare
+ * string array: `0x91 0xa1 78` for `["x"]` and `0x90` for the empty vector,
+ * `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27).
+ * NOTE: the alias is admitted ONLY through `memberTag` (seeded-enum variant
+ * members); the STRUCT membership check stays on `baseIsTerminal`, so a
+ * plain struct member of type `FieldPath` (e.g. `OrderByItem.field`) keeps
+ * the struct OUT of the slice.
+ */
+const MEMBER_TYPE_ALIASES: Readonly<Record<string, string>> = {
+  FieldPath: 'string-array',
+};
+
+/** Fixed-size string array `[String; N]` (round C4c-1, `ResourceRef`). */
+const FIXED_STRING_ARRAY = /^\[String; (\d+)\]$/;
+
+/**
+ * The closed list of the slice types round C4c-1 ADDS (the oracle-seeded
+ * enums plus the plain `BatchLimits` struct): a struct that closes over one
+ * of these needs its own converted exact-byte oracle (see
+ * `STRUCT_ORACLE_SEEDS`).
+ */
+const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
+  'ActivityRow',
+  'ResourceRef',
+  'SelectExprValue',
+  'AggregateField',
+  'NumDto',
+  'BatchLimits',
+  'BufferConfigDto',
+  'SetBufferConfigOp',
+]);
+
+/**
+ * The CLOSED list of plain structs whose eligibility depends on a round
+ * C4c-1 widened fact (see the module doc) AND whose exact numeric bytes a
+ * converted oracle pins with golden literals:
+ * - `BufferConfigDto`:
+ *   `converted/ddl_side/repo_repl_source_tests/buffer_config_tests.rs`
+ *   `DTO_MINIMAL` (line 35: `84 00 00 01 00 03 00 04 00`) and `DTO_FULL`
+ *   (lines 40-45), shared JSON vector `buffer-config-dto-minimal`;
+ * - `SetBufferConfigOp`: `buffer_ops_tests.rs` `SET_MINIMAL` (lines 30-34:
+ *   `83 00 a1 74 01 a4 "main" 02 <DTO>`) and `SET_TTL` (lines 40-43),
+ *   shared JSON vector `set-buffer-config-op-minimal`.
+ * - `BatchLimits`: `converted/roots_side/execute_oracle_tests.rs`
+ *   `LIMITS_NUMERIC` (lines 200-220: ten `usize`/`u64` members, 41 bytes),
+ *   shared JSON vector `batch-limits-default`.
+ * A widened-eligibility struct NOT in this list fails closed and stays out
+ * (`ActivityPage`, `ChmodOp`, `ChownOp`, `ChgrpOp` — no converted oracle
+ * pins their exact bytes, plan §1.3; `ActivityPage` appears only as a
+ * roundtrip sample in `converted/roots_side/response_tests.rs:236-240`).
+ */
+const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'BufferConfigDto',
+  'SetBufferConfigOp',
+  'BatchLimits',
+]);
+
+/**
+ * Round C4c-1 closure gate: does this struct's membership depend on a fact
+ * the round widened (a `usize`/`f64`/fixed `[String; N]` terminal, or a
+ * member whose base type is one of the round's own slice additions)? If so
+ * the struct must be oracle-seeded (`STRUCT_ORACLE_SEEDS`) instead of
+ * silently riding the widened closure.
+ */
+function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: ReadonlySet<string>): boolean {
+  return fields.some((field) => {
+    const { inner } = unwrap(field.type);
+    const base = shortName(inner);
+    if (base === 'usize' || base === 'f64' || FIXED_STRING_ARRAY.test(base)) return true;
+    return C4C1_SLICE_ADDITIONS.has(base) && slice.has(base);
+  });
+}
 
 /** Pinned Rust `#[default]` unit-enum variants (see the module doc). */
 const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
@@ -119,14 +241,16 @@ const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
 
 /**
  * The CLOSED seed list of externally tagged enums of the slice: every entry
- * must be a derived enum with unit/struct variants only whose numeric bytes a
+ * must be a derived enum with unit/newtype/struct variants only whose numeric
+ * bytes a
  * Rust oracle under `wire/codec/tests/derive/converted/` pins with exact
  * golden literals. Enum `tag`/`content`/`untagged` metadata describes the
  * NAMED form and does not by itself exclude. Candidates that stay OUT:
  * `ReplRequest`/`ReplResponse` (explicitly forbidden by the committed round
- * brief), `ResourceRef` (`[String; N]` member types are not
- * terminal/`Option`/`Vec`/slice), `ActivityRow` (`usize` members outside the
- * terminal list), `SelectItem`/`SelectExpr`/`Pagination`/`Temporal` (members
+ * brief; round C4c-1 admits the former brief exclusions `ResourceRef`
+ * (fixed `[String; N]` members are now the pinned `string-array` + `len`
+ * rule) and `ActivityRow` (`usize` members are now the terminal `u64` tag)),
+ * `SelectItem`/`SelectExpr`/`Pagination`/`Temporal` (members
  * outside the slice, `Box<SelectExpr>` recursion, `deserialize_with`
  * `deserialize_aggregate_input`, `with` `opt_record_id_base58`),
  * `ExportPhase`/`ExportFailure`/`ChangeOpKind`/`DdlOpKind`/`DdlOpState`/
@@ -165,6 +289,38 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // describes the NAMED form only: the derived NUMERIC form is the same
   // externally tagged grammar.
   'GroupRef',
+  // Round C4c-1: the NEWTYPE-VARIANT and mixed-shape enum candidates of the
+  // round brief, each with the converted oracle that pins its exact numeric
+  // bytes:
+  // - `ActivityRow` (`tag = kind`, remote = Self — the NAMED form only):
+  //   `converted/admin_side/activity_row_tests.rs` pins the Session golden
+  //   (lines 103-110: `81 00 87 00 01 ...`), the Cursor golden (lines
+  //   146-149) and the typed-error matrix (lines 210-260); the `usize`
+  //   members (`open_transactions`/`open_cursors`) serialize exactly as
+  //   `u64`.
+  'ActivityRow',
+  // - `ResourceRef` (untagged, deny_unknown_fields): six STRUCT variants
+  //   pinned by `converted/batch_side/resource_ref_tests.rs` lines 45-99
+  //   (one-entry map `{id: {0: payload}}`, the `[String; 2]`/`[String; 3]`
+  //   Store/Table payloads as plain string arrays) and the typed-error cases
+  //   at lines 103-150 (unknown id `81 06 c0` = invalid-identifier, wrong
+  //   payload type = Decode).
+  'ResourceRef',
+  // - `SelectExprValue` (untagged): unit `Null` = bare `00` and the four
+  //   newtype variants as one-entry maps, pinned by
+  //   `converted/read_side/untagged/select_expr_value_tests.rs` lines 20-56.
+  'SelectExprValue',
+  // - `AggregateField` (untagged): newtype `Field(FieldPath)` = `81 00 91 a1 78`
+  //   and unit `All` = bare `01`, pinned by
+  //   `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27;
+  //   the rejection classes at lines 60-90 (unknown index `81 02 c0` =
+  //   InvalidIdentifier, string where the array is expected `81 00 a1 78` =
+  //   Decode) pin the reject-vector classes.
+  'AggregateField',
+  // - `NumDto` (untagged): `Int(i64)` = `81 00 05`, `F64(f64)` =
+  //   `81 01 cb 3f f8 ..`, pinned by
+  //   `converted/read_side/untagged/num_dto_tests.rs` lines 17-38.
+  'NumDto',
 ]);
 
 /** Unwrap one `Option`/`Vec` wrapper; returns the flags and the inner text. */
@@ -187,22 +343,34 @@ function unwrap(
   return { option, vec, inner };
 }
 
-/** Terminal classification of a raw (possibly wrapped) type, C2 parity. */
+/** Terminal classification of a raw (possibly wrapped) type, C2 parity.
+ * Round C4c-1: `usize` carries the `u64` tag (rmp-serde serializes a usize
+ * exactly as a u64, pinned by the ActivityRow Session golden), and `f64` is
+ * its own tag. */
 function terminalTag(type: string): string | undefined {
   if (type === 'bool') return 'bool';
   if (type === 'String') return 'string';
   if (type === 'Vec<String>') return 'string-array';
+  if (type === 'usize') return 'u64';
+  if (type === 'f64') return 'f64';
   if (/^[ui](8|16|32|64)$/.test(type)) return type;
   return undefined;
 }
 
-/** Rust-level terminal membership of an unwrapped base type (C2 parity). */
+/** Rust-level terminal membership of an unwrapped base type (C2 parity).
+ * Round C4c-1: `usize` and `f64` are terminal; a fixed-size `[String; N]`
+ * string array is terminal with a pinned length (the alias table is NOT
+ * consulted here, so a plain struct member of type `FieldPath` stays
+ * outside — see `MEMBER_TYPE_ALIASES`). */
 function baseIsTerminal(base: string): boolean {
   return (
     base === 'bool' ||
     base === 'String' ||
     base === 'Vec<u8>' ||
     base === 'Vec<String>' ||
+    base === 'usize' ||
+    base === 'f64' ||
+    FIXED_STRING_ARRAY.test(base) ||
     /^[ui](8|16|32|64)$/.test(base)
   );
 }
@@ -280,6 +448,13 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
           if (baseIsTerminal(base) || slice.has(base)) continue;
           ok = false;
         }
+        // Round C4c-1 oracle gate: a struct whose closure rides a widened
+        // terminal or one of the round's own slice additions must be pinned
+        // by a converted exact-byte oracle (`STRUCT_ORACLE_SEEDS`); an
+        // unpinned one fails closed and stays out.
+        if (ok && structNeedsOracleSeed(fields, slice) && !STRUCT_ORACLE_SEEDS.has(name)) {
+          continue;
+        }
         if (ok) {
           slice.add(name);
           changed = true;
@@ -296,14 +471,16 @@ function fail(message: string): never {
 
 /**
  * Structural admissibility of an externally tagged enum candidate: derived
- * (checked by the caller), variants all `unit` or `struct`, and no `flatten`
- * representation at the enum level. Enum-level `tag`/`content`/`untagged`
- * metadata describes the NAMED form and does NOT exclude: only the `flatten`
+ * (checked by the caller), variants all `unit`, NEWTYPE or `struct`, and no
+ * `flatten` representation at the enum level. Enum-level `tag`/`content`/
+ * `untagged` metadata describes the NAMED form and does NOT exclude: only the `flatten`
  * representation changes the byte grammar at the enum level (the member-level
  * `with`/`deserialize_with` byte-changing rules are enforced by `memberTag`
  * below, and the derived requirement is checked by the caller — a
  * hand-written numeric serde stays out). A `flatten` on a struct-variant
- * MEMBER is equally excluded: it changes the member's wire grammar too.
+ * MEMBER is equally excluded: it changes the member's wire grammar too. A
+ * NEWTYPE variant must carry EXACTLY one member, classified by the same
+ * `memberTag` (round C4c-1).
  */
 function extEnumAdmissible(entry: SnapshotType, slice: ReadonlySet<string>): boolean {
   for (const fact of entry.serde ?? []) {
@@ -317,7 +494,7 @@ function extEnumAdmissible(entry: SnapshotType, slice: ReadonlySet<string>): boo
   if (variants.length === 0) return false;
   return variants.every((variant) => {
     if (variant.shape === 'unit') return true;
-    if (variant.shape !== 'struct') return false;
+    if (variant.shape !== 'struct' && variant.shape !== 'newtype') return false;
     const fields = variant.fields ?? [];
     if (fields.length === 0) return false;
     try {
@@ -326,9 +503,6 @@ function extEnumAdmissible(entry: SnapshotType, slice: ReadonlySet<string>): boo
           if (fact.name === 'flatten') return false;
         }
         memberTag(field, slice);
-        const { inner } = unwrap(field.type);
-        const base = shortName(inner);
-        if (!baseIsTerminal(base) && !slice.has(base)) return false;
       }
       return true;
     } catch {
@@ -362,6 +536,7 @@ export function defaultLiteral(field: SnapshotField): string | undefined {
   if (vec) return '[]';
   const base = shortName(inner);
   if (base === 'bool') return 'false';
+  if (base === 'usize') return '0';
   if (/^[ui](8|16|32|64)$/.test(base)) return '0';
   if (base === 'String') return "''";
   const enumDefault = ENUM_DEFAULTS[base];
@@ -374,7 +549,7 @@ export function defaultLiteral(field: SnapshotField): string | undefined {
  * tag, or a slice type name; every `skip_serializing_if` / `with` /
  * `deserialize_with` fact must be one of the pinned byte rules.
  */
-export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { option: boolean; vec: boolean; tag: string } {
+export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { option: boolean; vec: boolean; tag: string; len?: number } {
   for (const fact of field.serde ?? []) {
     if (fact.name === 'skip_serializing_if' && (fact.value === undefined || !SKIP_VALUES.has(fact.value))) {
       fail(`unpinnable skip_serializing_if on field "${field.wire}"`);
@@ -395,6 +570,12 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   }
   const terminal = terminalTag(type);
   if (terminal !== undefined) return { option, vec: false, tag: terminal };
+  // Round C4c-1: a fixed-size `[String; N]` member is the `string-array`
+  // tag with the pinned length (ResourceRef Store/Table, oracle above).
+  const fixed = FIXED_STRING_ARRAY.exec(type);
+  if (fixed !== null) {
+    return { option, vec: false, tag: 'string-array', len: Number(fixed[1]) };
+  }
   if (type === 'Vec<u8>') {
     // `bytes` is the serde_bytes bin form: an unannotated `Vec<u8>` is not
     // admissible.
@@ -409,19 +590,25 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
     if (!slice.has(base)) fail(`Vec element outside the slice on field "${field.wire}"`);
     return { option, vec: true, tag: base };
   }
+  // Round C4c-1: the closed alias table (see `MEMBER_TYPE_ALIASES`).
   const base = shortName(type);
+  // Own keys only: a type named `constructor`/`toString` must not resolve to an
+  // inherited `Object.prototype` member.
+  const alias = Object.hasOwn(MEMBER_TYPE_ALIASES, base) ? MEMBER_TYPE_ALIASES[base] : undefined;
+  if (alias !== undefined) return { option, vec: false, tag: alias };
   if (!slice.has(base)) fail(`member outside the slice on field "${field.wire}"`);
   return { option, vec: false, tag: base };
 }
 
 /** One emitted member row of a struct table. */
-function memberRowText(index: number, field: SnapshotField, tag: string, option: boolean, vec: boolean): string {
+function memberRowText(index: number, field: SnapshotField, tag: string, option: boolean, vec: boolean, len?: number): string {
   const parts = [
     `index: ${index}`,
     `wire: '${field.wire}'`,
     `type: '${tag}'`,
-    `option: ${option ? 'true' : 'false'}`,
   ];
+  if (len !== undefined) parts.push(`len: ${len}`);
+  parts.push(`option: ${option ? 'true' : 'false'}`);
   if (vec) parts.push('vec: true');
   const dv = defaultLiteral(field);
   if (dv !== undefined) parts.push(`dv: ${dv}`);
@@ -433,14 +620,15 @@ function memberRowText(index: number, field: SnapshotField, tag: string, option:
 const MODULE_HEADER = `/**
  * GENERATED FILE - do not edit by hand.
  *
- * The nested slice tables of the wire dictionary (rounds C3 and C4a): for every type
- * the selection rule selects (plain unit enums, externally tagged enums with
- * unit and struct variants, transparent newtypes over a terminal, derived
- * plain structs whose members are terminal, \`Option\`/\`Vec\` of terminal or
- * another slice type), the ordered unit-variant table
- * (\`SLICE_ENUMS\`, declaration order), the ordered variant table of the
- * externally tagged enums (\`SLICE_EXT_ENUMS\`, with the \`deny_unknown_fields\`
- * flag and per-struct-variant member tables), the inner terminal tag of a
+ * The nested slice tables of the wire dictionary (rounds C3, C4a and C4c-1):
+ * for every type the selection rule selects (plain unit enums, externally
+ * tagged enums with unit, NEWTYPE and struct variants, transparent newtypes
+ * over a terminal, derived plain structs whose members are terminal,
+ * \`Option\`/\`Vec\` of terminal or another slice type), the ordered
+ * unit-variant table (\`SLICE_ENUMS\`, declaration order), the ordered
+ * variant table of the externally tagged enums (\`SLICE_EXT_ENUMS\`, with the
+ * \`deny_unknown_fields\` flag, per-variant \`newtype\` flags and
+ * per-struct/newtype-variant member tables), the inner terminal tag of a
  * transparent newtype (\`SLICE_NEWTYPES\`) and the member table of a plain
  * struct in declaration order (\`SLICE_STRUCTS\`, with the
  * \`deny_unknown_fields\` flag). Regenerated by the pure function
@@ -479,8 +667,9 @@ export function generateNestedTables(snapshot: unknown): string {
   out.push('export const SLICE_EXT_ENUMS = Object.freeze({\n');
   for (const name of Object.keys(types)) {
     // The externally tagged table is exactly the MIXED-shape enum selection:
-    // every slice enum that is not all-unit (i.e. has at least one struct
-    // variant among unit/struct variants). The all-unit enums were already
+    // every slice enum that is not all-unit (i.e. has at least one newtype
+    // or struct variant among unit/newtype/struct variants). The all-unit
+    // enums were already
     // emitted into `SLICE_ENUMS` above, so no enum is classified twice.
     if (!slice.has(name) || types[name]!.kind !== 'enum') continue;
     const entry = types[name]!;
@@ -495,10 +684,23 @@ export function generateNestedTables(snapshot: unknown): string {
         out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: true, fields: Object.freeze([]) }),\n`);
         return;
       }
+      // Round C4c-1: a NEWTYPE variant is one entry in the one-entry-map
+      // form `{id: payload}` whose payload is the single inner value; the
+      // row carries `newtype: true` and EXACTLY one member.
+      if (variant.shape === 'newtype') {
+        const inner = variant.fields ?? [];
+        if (inner.length !== 1) fail(`newtype variant "${variant.wire}" of ${name} must carry exactly one member`);
+        const field = inner[0]!;
+        const { option, vec, tag, len } = memberTag(field, slice);
+        out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: false, newtype: true, fields: Object.freeze([\n`);
+        out.push(`        ${memberRowText(0, field, tag, option, vec, len)},\n`);
+        out.push('      ]) }),\n');
+        return;
+      }
       out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: false, fields: Object.freeze([\n`);
       (variant.fields ?? []).forEach((field, fieldIndex) => {
-        const { option, vec, tag } = memberTag(field, slice);
-        out.push(`        ${memberRowText(fieldIndex, field, tag, option, vec)},\n`);
+        const { option, vec, tag, len } = memberTag(field, slice);
+        out.push(`        ${memberRowText(fieldIndex, field, tag, option, vec, len)},\n`);
       });
       out.push('      ]) }),\n');
     });
@@ -524,8 +726,8 @@ export function generateNestedTables(snapshot: unknown): string {
     out.push(`    deny: ${deny ? 'true' : 'false'},\n`);
     out.push('    fields: Object.freeze([\n');
     (entry.fields ?? []).forEach((field, index) => {
-      const { option, vec, tag } = memberTag(field, slice);
-      out.push(`      ${memberRowText(index, field, tag, option, vec)},\n`);
+      const { option, vec, tag, len } = memberTag(field, slice);
+      out.push(`      ${memberRowText(index, field, tag, option, vec, len)},\n`);
     });
     out.push('    ]),\n');
     out.push('  }),\n');

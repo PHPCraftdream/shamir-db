@@ -30,6 +30,7 @@ export type TerminalFieldType =
   | 'i16'
   | 'i32'
   | 'i64'
+  | 'f64'
   | 'bool'
   | 'string'
   | 'bytes'
@@ -40,6 +41,12 @@ export interface RootStructField {
   readonly wire: string;
   /** A terminal type tag or the name of a nested slice type. */
   readonly type: string;
+  /**
+   * Pinned fixed length of a `[String; N]` member (round C4c-1, the
+   * `ResourceRef` Store/Table members): the read count and the write count
+   * must equal it exactly.
+   */
+  readonly len?: number;
   /** True for `Option<T>` members: `None` decodes as `null`, encodes as nil. */
   readonly option: boolean;
   /** True for `Vec` of a nested slice type. */
@@ -85,8 +92,19 @@ export function readTerminalValue(reader: StrictReader, field: RootStructField):
   if (field.type === 'bytes') {
     return reader.readBin();
   }
+  if (field.type === 'f64') {
+    // Round C4c-1: the float64 marker only, exactly what the strict reader's
+    // `readF64` accepts (pinned by the NumDto/SelectExprValue Float goldens
+    // of `converted/read_side/untagged/`).
+    return reader.readF64();
+  }
   if (field.type === 'string-array') {
     const count = reader.readArrayHeader();
+    if (field.len !== undefined && count !== field.len) {
+      // serde's `[String; N]` derive rejects a wrong element count as an
+      // invalid-length error — the `decode` class.
+      throw new WireStrictError('decode', `field "${field.wire}" must carry exactly ${field.len} strings, got ${count}`);
+    }
     const items: string[] = [];
     for (let i = 0; i < count; i += 1) {
       items.push(reader.readStr());
@@ -139,6 +157,9 @@ export function writeTerminalValue(writer: WireWriter, field: RootStructField, r
     case 'string-array': {
       if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string')) {
         throw new TypeError(`struct field "${field.wire}" requires an array of strings`);
+      }
+      if (field.len !== undefined && raw.length !== field.len) {
+        throw new TypeError(`struct field "${field.wire}" requires exactly ${field.len} strings`);
       }
       writer.writeArrayHeader(raw.length);
       for (const item of raw) {

@@ -1994,5 +1994,98 @@
     "type": "InsertedRecord",
     "kind": "accept",
     "hex": "01"
+  },
+  {
+    "name": "aggregate-field-x",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "accept",
+    "hex": "810091a178"
+  },
+  {
+    "name": "aggregate-field-empty",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "accept",
+    "hex": "810090"
+  },
+  {
+    "name": "aggregate-field-all",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "accept",
+    "hex": "01"
+  },
+  {
+    "name": "num-dto-int-5",
+    "family": "NumDto",
+    "type": "NumDto",
+    "kind": "accept",
+    "hex": "810005"
+  },
+  {
+    "name": "num-dto-f64-1-5",
+    "family": "NumDto",
+    "type": "NumDto",
+    "kind": "accept",
+    "hex": "8101cb3ff8000000000000"
+  },
+  {
+    "name": "select-expr-value-null",
+    "family": "SelectExprValue",
+    "type": "SelectExprValue",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "select-expr-value-bool-true",
+    "family": "SelectExprValue",
+    "type": "SelectExprValue",
+    "kind": "accept",
+    "hex": "8101c3"
+  },
+  {
+    "name": "select-expr-value-int-5",
+    "family": "SelectExprValue",
+    "type": "SelectExprValue",
+    "kind": "accept",
+    "hex": "810205"
+  },
+  {
+    "name": "select-expr-value-float-1-5",
+    "family": "SelectExprValue",
+    "type": "SelectExprValue",
+    "kind": "accept",
+    "hex": "8103cb3ff8000000000000"
+  },
+  {
+    "name": "select-expr-value-string-x",
+    "family": "SelectExprValue",
+    "type": "SelectExprValue",
+    "kind": "accept",
+    "hex": "8104a178"
+  },
+  {
+    "name": "batch-limits-default",
+    "family": "BatchLimits",
+    "type": "BatchLimits",
+    "kind": "accept",
+    "hex": "8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f4240"
+  },
+  {
+    "name": "reject-aggregate-field-wrong-member-type",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "8100a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-aggregate-field-unknown-variant",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "8102c0",
+    "error": "invalid-identifier"
   }
 ]

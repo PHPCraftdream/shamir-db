@@ -64,12 +64,15 @@ function hexOf(bytes: Uint8Array): string {
 }
 
 /**
- * The 49 standalone nested-slice accept vectors (round C3 item-4 gap): one
- * type-specific family per nested unit enum / transparent newtype / plain
+ * The standalone nested-slice accept vectors (round C3 item-4 gap; 93 after
+ * round C4c-1): one
+ * type-specific family per nested unit enum / externally tagged enum /
+ * transparent newtype / plain
  * struct whose canonical value and encoding a converted Rust oracle pins
  * (`wire/codec/tests/derive/converted/`). `expected` is the named form the
  * slice codec reads (unit-enum members by wire name, newtypes unwrapped,
- * struct members by wire name with every member written), and the ONLY
+ * struct and newtype variants as discriminated objects, struct members by
+ * wire name with every member written), and the ONLY
  * encoding the Rust `wire_encode` produces for it (canonical, every member
  * present, no `skip_serializing_if` omission fires).
  */
@@ -404,7 +407,177 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<{
   { name: 'listop-function-folders-some', type: 'ListOp', expected: {
       variant: 'function_folders',
       parent: 'parent-folder',
-    } }];
+    } },
+  // Round C4c-1: the buffer/repo structs whose `usize` members kept them out
+  // before (`usize` is now the terminal `u64` tag, pinned by the ActivityRow
+  // Session golden); oracle `converted/ddl_side/repo_repl_source_tests/
+  // buffer_config_tests.rs`.
+  // Recount (9 bytes): 84 = fixmap(4), then pairs 00 00 / 01 00 / 03 00 /
+  // 04 00 — the Option `ttl_ms` (id 2) is None and OMITTED.
+  { name: 'buffer-config-dto-minimal', type: 'BufferConfigDto', expected: {
+      max_bytes: 0,
+      max_entries: 0,
+      ttl_ms: null,
+      flush_interval_ms: 0,
+      flush_batch_size: 0,
+    } },
+  // Recount (20 bytes): 83 = fixmap(3); 00 a1 74 = {0: "t"} (3); 01 a4 "main"
+  // = {1: "main"} (6); 02 + the nine-byte BufferConfigDto payload above.
+  // 1 + 3 + 6 + 1 + 9 = 20. Second recount: 40 hex digits, even.
+  { name: 'set-buffer-config-op-minimal', type: 'SetBufferConfigOp', expected: {
+      set_buffer_config: 't',
+      repo: 'main',
+      config: {
+        max_bytes: 0,
+        max_entries: 0,
+        ttl_ms: null,
+        flush_interval_ms: 0,
+        flush_batch_size: 0,
+      },
+    } },
+  // Round C4c-1: the NEWTYPE-variant enums. A unit variant decodes to the
+  // bare wire string; a NEWTYPE variant decodes to the discriminated object
+  // `{ variant: <wire>, <member wire>: value }` (the single member wire is
+  // the snapshot's "0"). Oracles:
+  // `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27,
+  // `num_dto_tests.rs` lines 17-38, `select_expr_value_tests.rs` lines 20-56,
+  // `converted/roots_side/execute_oracle_tests.rs` lines 200-220 (BatchLimits).
+  // Recount (5 bytes): 81 00 = {variant id 0 (Field)}, 91 = fixarray(1),
+  // a1 78 = "x". 2 + 1 + 2 = 5.
+  { name: 'aggregate-field-x', type: 'AggregateField', expected: {
+      variant: 'Field',
+      '0': ['x'],
+    } },
+  // Recount (3 bytes): 81 00 {Field}, 90 = fixarray(0). 2 + 1 = 3.
+  { name: 'aggregate-field-empty', type: 'AggregateField', expected: {
+      variant: 'Field',
+      '0': [],
+    } },
+  // Recount (1 byte): the bare unit id 01 (All).
+  { name: 'aggregate-field-all', type: 'AggregateField', expected: 'All' },
+  // Recount (3 bytes): 81 00 {Int}, 05 = positive fixint 5. 2 + 1 = 3.
+  { name: 'num-dto-int-5', type: 'NumDto', expected: {
+      variant: 'Int',
+      '0': 5,
+    } },
+  // Recount (11 bytes): 81 01 {F64}, cb = float64 marker, 3f f8 00 00 00 00
+  // 00 00 = 1.5. 2 + 1 + 8 = 11. Second recount: 22 hex digits, even.
+  { name: 'num-dto-f64-1-5', type: 'NumDto', expected: {
+      variant: 'F64',
+      '0': 1.5,
+    } },
+  // Recount (1 byte): the bare unit id 00 (Null).
+  { name: 'select-expr-value-null', type: 'SelectExprValue', expected: 'Null' },
+  // Recount (3 bytes): 81 01 {Bool}, c3 = true. 2 + 1 = 3.
+  { name: 'select-expr-value-bool-true', type: 'SelectExprValue', expected: {
+      variant: 'Bool',
+      '0': true,
+    } },
+  // Recount (3 bytes): 81 02 {Int}, 05. 2 + 1 = 3.
+  { name: 'select-expr-value-int-5', type: 'SelectExprValue', expected: {
+      variant: 'Int',
+      '0': 5,
+    } },
+  // Recount (11 bytes): 81 03 {Float}, cb + 3f f8 00 00 00 00 00 00 = 1.5.
+  { name: 'select-expr-value-float-1-5', type: 'SelectExprValue', expected: {
+      variant: 'Float',
+      '0': 1.5,
+    } },
+  // Recount (4 bytes): 81 04 {String}, a1 78 = "x". 2 + 2 = 4.
+  { name: 'select-expr-value-string-x', type: 'SelectExprValue', expected: {
+      variant: 'String',
+      '0': 'x',
+    } },
+  // Recount (41 bytes): 8a = fixmap(10); pairs 00 32 / 01 0a / 02 1e /
+  // 03 ce 00 a0 00 00 / 04 04 / 05 cd 03 e8 / 06 cd 27 10 / 07 ce 00 0f 42 40 /
+  // 08 ce 00 01 86 a0 / 09 ce 00 0f 42 40 — the `BatchLimits::default()`
+  // golden of `execute_oracle_tests.rs` (`LIMITS_NUMERIC`, 41 bytes,
+  // second recount: 82 hex digits, even).
+  { name: 'batch-limits-default', type: 'BatchLimits', expected: {
+      max_queries: 50,
+      max_dependency_depth: 10,
+      max_execution_time_secs: 30,
+      max_result_size: 10485760,
+      max_nesting_depth: 4,
+      max_iterations: 1000,
+      max_total_queries: 10000,
+      max_total_work: 1000000,
+      max_page_size: 100000,
+      max_offset: 1000000,
+    } },
+  // Round C4c-1 continuation: the pre-existing per-type accept vectors of
+  // `ActivityRow` (family `admin`) and `ResourceRef` (family `batch`) are
+  // now slice-owned and join the table. Goldens:
+  // `converted/admin_side/activity_row_tests.rs` lines 105-110 (Session:
+  // `81 00 87 00 01 01 a1 61 02 a1 74 03 02 04 03 05 04 06 05`) and
+  // lines 146-149 (Cursor: `81 03 86 00 0b 01 01 02 a1 61 03 a1 74 04 02
+  // 05 03`); `converted/batch_side/resource_ref_tests.rs` lines 45-99 (one
+  // golden per STRUCT variant). Recounts beside each vector.
+  // Recount (19 bytes): 81 00 = {variant id 0 (session)}, 87 = fixmap(7);
+  // pairs 00 01 / 01 a1 61 / 02 a1 74 / 03 02 / 04 03 / 05 04 / 06 05.
+  // 2 + 1 + 2 + 3 + 3 + 2 + 2 + 2 + 2 = 19. Second recount: 38 hex digits, even.
+  { name: 'activity-row-session', type: 'ActivityRow', expected: {
+      variant: 'session',
+      session_handle: 1,
+      user: 'a',
+      transport: 't',
+      created_at_ns: 2,
+      idle_ns: 3,
+      open_transactions: 4,
+      open_cursors: 5,
+    } },
+  // Recount (17 bytes): 81 03 = {variant id 3 (cursor)}, 86 = fixmap(6);
+  // pairs 00 0b / 01 01 / 02 a1 61 / 03 a1 74 / 04 02 / 05 03.
+  // 2 + 1 + 2 + 2 + 3 + 3 + 2 + 2 = 17. Second recount: 34 hex digits, even.
+  { name: 'activity-row-cursor', type: 'ActivityRow', expected: {
+      variant: 'cursor',
+      cursor_id: 11,
+      session_handle: 1,
+      user: 'a',
+      table: 't',
+      pinned_version: 2,
+      open_ns: 3,
+    } },
+  // Recount (7 bytes): 81 00 = {0 (Database)}, 81 00 = payload map(1),
+  // a2 64 62 = "db". 2 + 2 + 3 = 7. Second recount: 14 hex digits, even.
+  { name: 'resource-ref-database', type: 'ResourceRef', expected: {
+      variant: 'Database',
+      database: 'db',
+    } },
+  // Recount (13 bytes): 81 01 = {1 (Store)}, 81 00, 92 = fixarray(2),
+  // a2 64 62 = "db" (3), a4 6d 61 69 6e = "main" (5). 2 + 2 + 1 + 3 + 5 = 13.
+  // Second recount: 26 hex digits, even.
+  { name: 'resource-ref-store', type: 'ResourceRef', expected: {
+      variant: 'Store',
+      store: ['db', 'main'],
+    } },
+  // Recount (19 bytes): 81 02 = {2 (Table)}, 81 00, 93 = fixarray(3),
+  // "db" (3) + "main" (5) + a5 75 73 65 72 73 = "users" (6).
+  // 2 + 2 + 1 + 3 + 5 + 6 = 19. Second recount: 38 hex digits, even.
+  { name: 'resource-ref-table', type: 'ResourceRef', expected: {
+      variant: 'Table',
+      table: ['db', 'main', 'users'],
+    } },
+  // Recount (7 bytes): 81 03 = {3 (Function)}, 81 00, a2 66 6e = "fn".
+  // 2 + 2 + 3 = 7. Second recount: 14 hex digits, even.
+  { name: 'resource-ref-function', type: 'ResourceRef', expected: {
+      variant: 'Function',
+      function: 'fn',
+    } },
+  // Recount (13 bytes): 81 04 = {4 (FunctionFolder)}, 81 00, 92 = fixarray(2),
+  // a4 74 65 61 6d = "team" (5), a2 66 6e = "fn" (3). 2 + 2 + 1 + 5 + 3 = 13.
+  // Second recount: 26 hex digits, even.
+  { name: 'resource-ref-function-folder', type: 'ResourceRef', expected: {
+      variant: 'FunctionFolder',
+      function_folder: ['team', 'fn'],
+    } },
+  // Recount (5 bytes): 81 05 = {5 (FunctionNamespace)}, 81 00, c3 = true.
+  // 2 + 2 + 1 = 5. Second recount: 10 hex digits, even.
+  { name: 'resource-ref-function-namespace', type: 'ResourceRef', expected: {
+      variant: 'FunctionNamespace',
+      function_namespace: true,
+    } },
+];
 
 /** Structural deep equality: Uint8Array members compare element-wise. */
 function deepEq(a: unknown, b: unknown): boolean {
@@ -456,7 +629,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       }
     }
     expect(failures, `${NESTED_ACCEPT_VECTORS.length} nested vectors`).toEqual([]);
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(72);
+    expect(NESTED_ACCEPT_VECTORS.length).toBe(93);
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -520,10 +693,17 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     const isSliceType = (type: string): boolean =>
       isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type);
     // Every standalone (type-specific family) accept vector whose type the
-    // slice owns is in the table, exactly once.
+    // slice owns is in the table, exactly once. A vector is type-specific
+    // when its family IS the type name (the C3/C4a/C4c-1 hand-derived
+    // families) or when it is one of the pre-existing per-type families
+    // `admin`/`batch` whose type joined the slice (round C4c-1:
+    // `ActivityRow`, `ResourceRef`); root and non-slice families stay out.
     const tableNames = new Set(NESTED_ACCEPT_VECTORS.map((row) => row.name));
     const standalone = vectors.filter(
-      (candidate) => candidate.kind === 'accept' && candidate.family === candidate.type && isSliceType(candidate.type),
+      (candidate) =>
+        candidate.kind === 'accept'
+        && isSliceType(candidate.type)
+        && (candidate.family === candidate.type || candidate.family === 'admin' || candidate.family === 'batch'),
     );
     expect(standalone.map((candidate) => candidate.name).sort()).toEqual([...tableNames].sort());
     // Every table row names a type the generated tables own (the dispatch
@@ -535,17 +715,123 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // accepts / 30 root rejects; the tx_begin omitted-isolation canonical
     // frame was added by task #242 continuation 2) plus the four round C4a
     // root frames (47), the 49 C3 nested families plus the 8 round C4a
-    // externally tagged enum families (57), and the round C4a continuation
-    // adds the 5 GroupRef + 10 ListOp oracle goldens (72), and the Rust-only
-    // accept goldens of task #2105 (DdlOpKind, DdlOpState, At, OrderByItem,
-    // OrderBy, GroupBy: 6 vectors for types the slice does not own yet).
-    // Task #2107 adds 9 more Rust-only accept goldens (buffer, repo and
-    // subscription types: 259), and task #2108 adds 12 more (write and
-    // subscribe op types: 271 in total on this branch).
+    // externally tagged enum families (57), the round C4a continuation
+    // GroupRef/ListOp goldens (72) and the Rust-only accept goldens of tasks
+    // #2105/#2107 (259 on the C4a branch), task #2108 adds 12 more (write and
+    // subscribe op types: 271); round C4c-1 adds the 11 newtype-variant /
+    // BatchLimits oracle goldens plus the 2 AggregateField rejects (13) and
+    // the 2 newly slice-owned buffer vectors (85 standalone table rows) and
+    // routes the 8 pre-existing `admin`/`batch`-family goldens of
+    // `ActivityRow` (2) and `ResourceRef` (6) through the table (93
+    // standalone rows, 284 vectors in total).
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
     expect(rootAccepts.length).toBe(47);
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(271);
+    expect(vectors.length).toBe(284);
+  });
+
+  it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {
+    // Both classes are the exact oracle cases
+    // (`converted/read_side/untagged/aggregate_field_tests.rs` lines 60-90):
+    // the string payload where the `FieldPath` string array is expected
+    // (`81 00 a1 78`) is `decode`, and the one-entry unknown-variant map
+    // `{2: nil}` (`81 02 c0`) is `invalid-identifier` — never a string at an
+    // enum-identifier position.
+    const expectations: Record<string, string> = {
+      'reject-aggregate-field-wrong-member-type': 'decode',
+      'reject-aggregate-field-unknown-variant': 'invalid-identifier',
+    };
+    for (const [name, expected] of Object.entries(expectations)) {
+      const vector = vectors.find((candidate) => candidate.name === name);
+      expect(vector?.error, name).toBe(expected);
+      expect(vector?.type, name).toBe('AggregateField');
+      expect(
+        () => readSliceValue(new StrictReader(bytesOfHex(vector!.hex)), 'AggregateField', DEPTH),
+        name,
+      ).toThrowError(expect.objectContaining({ kind: expected }));
+    }
+  });
+
+  it('BatchLimits omitted members decode through the pinned defaults and re-encode canonically (round C4c-1)', () => {
+    // The pinned `BatchLimits` default functions of
+    // `src/ops/batch/req/batch_limits.rs` (oracle:
+    // `converted/roots_side/execute_oracle_tests.rs` LIMITS_NUMERIC):
+    // encode a named form with every member OMITTED — the writer applies
+    // each pinned `dv` and the re-encode is the oracle's 41-byte frame.
+    const empty: Record<string, unknown> = {};
+    const writer = new WireWriter();
+    writeSliceValue(writer, 'BatchLimits', empty, DEPTH);
+    const vector = vectors.find((candidate) => candidate.name === 'batch-limits-default');
+    expect(vector).toBeDefined();
+    expect(hexOf(writer.finish())).toBe(vector!.hex);
+    // Decode the EMPTY map `80` (zero members on the wire) twice: every member
+    // is omitted, so each value resolves through its pinned default, and each
+    // decode re-resolves them identically. A reader whose defaults were broken
+    // would fail here (the full oracle frame carries every member).
+    const first = readSliceValue(new StrictReader(bytesOfHex('80')), 'BatchLimits', DEPTH) as Record<string, unknown>;
+    const second = readSliceValue(new StrictReader(bytesOfHex('80')), 'BatchLimits', DEPTH) as Record<string, unknown>;
+    expect(second).toEqual({
+      max_queries: 50,
+      max_dependency_depth: 10,
+      max_execution_time_secs: 30,
+      max_result_size: 10485760,
+      max_nesting_depth: 4,
+      max_iterations: 1000,
+      max_total_queries: 10000,
+      max_total_work: 1000000,
+      max_page_size: 100000,
+      max_offset: 1000000,
+    });
+    expect(first).toEqual(second);
+    // The full oracle frame decodes to the same defaults.
+    const oracle = readSliceValue(new StrictReader(bytesOfHex(vector!.hex)), 'BatchLimits', DEPTH);
+    expect(oracle).toEqual(first);
+    // The value decoded from the EMPTY map re-encodes to the exact oracle
+    // frame (the encoder writes all ten members: no member has a skip rule).
+    const reEncodedWriter = new WireWriter();
+    writeSliceValue(reEncodedWriter, 'BatchLimits', first, DEPTH);
+    expect(hexOf(reEncodedWriter.finish())).toBe(vector!.hex);
+  });
+
+  it('mutating a decoded default ARRAY never changes a later decode (round C4c-1)', () => {
+    // Fresh-array regression over the SLICE, non-vacuous: the omitted
+    // `CreateFunctionOp` members `secret_grants`/`net_grants` (`Vec<String>`
+    // with `default` + `skip_serializing_if = Vec::is_empty`, pinned by the
+    // canonical vector `create-function-op-canonical`) decode through the
+    // pinned `[]` default as a FRESH array copy per decode. Encode the
+    // omission frame: every `Option` member fires `skip_serializing_if`
+    // (None → omitted) and both grant arrays are empty (omitted), while
+    // `replace` carries a `default` but NO skip predicate so `false` is
+    // always written — the canonical frame is fixmap(2) {0: "x", 3: false}
+    // = `82 00 a1 78 03 c2` (6 bytes; second recount: 12 hex digits, even).
+    const omission: Record<string, unknown> = { create_function: 'x' };
+    const writer = new WireWriter();
+    writeSliceValue(writer, 'CreateFunctionOp', omission, DEPTH);
+    expect(hexOf(writer.finish())).toBe('8200a17803c2');
+    const first = readSliceValue(new StrictReader(bytesOfHex('8200a17803c2')), 'CreateFunctionOp', DEPTH) as Record<string, unknown>;
+    expect(first['secret_grants']).toEqual([]);
+    expect(first['net_grants']).toEqual([]);
+    // Mutate the decoded default arrays; a LATER decode of the same bytes
+    // must be unaffected (fresh copies, not shared module constants).
+    (first['secret_grants'] as string[]).push('mutated');
+    (first['net_grants'] as unknown[]).push(1);
+    const second = readSliceValue(new StrictReader(bytesOfHex('8200a17803c2')), 'CreateFunctionOp', DEPTH) as Record<string, unknown>;
+    expect(second['secret_grants']).toEqual([]);
+    expect(second['net_grants']).toEqual([]);
+    expect(second['secret_grants']).not.toBe(first['secret_grants']);
+  });
+
+  it('a scalar where a struct map is expected throws decode (round C4c-1)', () => {
+    // Decision of rounds C1-C4a, now over the new slice types: a scalar at
+    // the `BatchLimits` struct site is the `decode` class (the Rust decoder
+    // expects the keyed member map), and the bare id of a payload variant at
+    // an externally tagged enum site stays `invalid-shape`.
+    expect(() => readSliceValue(new StrictReader(new Uint8Array([0x05])), 'BatchLimits', DEPTH))
+      .toThrowError(expect.objectContaining({ kind: 'decode' }));
+    expect(() => readSliceValue(new StrictReader(new Uint8Array([0xc0])), 'BatchLimits', DEPTH))
+      .toThrowError(expect.objectContaining({ kind: 'decode' }));
+    expect(() => readSliceValue(new StrictReader(new Uint8Array([0x00])), 'NumDto', DEPTH))
+      .toThrowError(expect.objectContaining({ kind: 'invalid-shape' }));
   });
 });

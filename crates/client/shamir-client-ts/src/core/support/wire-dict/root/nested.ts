@@ -12,17 +12,21 @@
  *   lines 117-147, pinned by
  *   `converted/read_side/visibility_tests.rs` lines 43-155) is a unit variant
  *   as the bare id (also decodable as the one-entry map `{id: nil}`, oracle
- *   line 151-154), or a struct variant as the one-entry map
- *   `{index: payload-map}` keyed by declaration index; the whole enum site is
+ *   line 151-154), a NEWTYPE variant (round C4c-1, pinned by
+ *   `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27 and
+ *   `converted/read_side/untagged/num_dto_tests.rs` lines 17-38) or a struct
+ *   variant as the one-entry map `{index: payload}` keyed by declaration
+ *   index — the newtype payload is the single inner value, the struct
+ *   payload the member map; the whole enum site is
  *   parsed by `readExternalEnum` so every error class (invalid-identifier,
  *   invalid-shape, multiple-entries, decode, positional-struct) matches the
  *   Rust decoder INCLUDING inside nested payloads (`entry.rs` maps the
  *   generated visitor's error strings at any depth). The named-form value of
  *   a unit variant is the snapshot's wire string (exactly how C3 returns a
- *   unit enum); the named-form value of a struct variant is the DISCRIMINATED
- *   OBJECT `{ variant: <variant wire name>, ...members }` — the same shape is
- *   accepted on encode, and a string naming a unit variant encodes the bare
- *   id;
+ *   unit enum); the named-form value of a struct or newtype variant is the
+ *   DISCRIMINATED OBJECT `{ variant: <variant wire name>, ...members }` —
+ *   the same shape is accepted on encode, and a string naming a unit variant
+ *   encodes the bare id;
  * - a transparent newtype is its inner terminal value with no wrapper
  *   (`CursorId`/`RequestExecId` over `u64`, cursor_id.rs; `SecretString` as a
  *   plain string, shamir-types/src/entries/secret.rs);
@@ -38,7 +42,7 @@ import { WireStrictError } from '../primitives/errors.js';
 import { type RootStructField, readTerminalValue, writeTerminalValue } from './common.js';
 import { type StrictReader, readExternalEnum, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../primitives/reader.js';
 import { type WireWriter } from '../primitives/writer.js';
-import { type SliceCodec, readStructPayload, writeStructPayload } from './payload.js';
+import { type SliceCodec, readFieldValue, readStructPayload, writeBaseValue, writeStructPayload } from './payload.js';
 import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/nested.gen.js';
 
 interface StructTable {
@@ -46,11 +50,15 @@ interface StructTable {
   readonly fields: readonly RootStructField[];
 }
 
-/** One variant row of an externally tagged enum table (round C4a). */
+/** One variant row of an externally tagged enum table (round C4a; round
+ * C4c-1 adds the `newtype` flag: a NEWTYPE variant carries exactly one
+ * member and its `{id: payload}` payload is that single member value, not a
+ * member map). */
 interface ExtEnumVariantRow {
   readonly index: number;
   readonly wire: string;
   readonly unit: boolean;
+  readonly newtype?: true;
   readonly fields: readonly RootStructField[];
 }
 
@@ -131,6 +139,21 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
       if (variant.unit) {
         return { id: variant.index, unit: true as const };
       }
+      // Round C4c-1: a NEWTYPE variant's payload is the single inner value
+      // (the one-entry map `{id: payload}`, pinned by
+      // `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27:
+      // `Field(["x"])` = `81 00 91 a1 78`, `All` = bare `01`).
+      if (variant.newtype === true) {
+        const field = variant.fields[0]!;
+        return {
+          id: variant.index,
+          unit: false as const,
+          readPayload: (payloadReader: StrictReader) => {
+            const value = readFieldValue(payloadReader, field, SLICE_CODEC, depth - 1);
+            return { [field.wire]: value } as Record<string, unknown>;
+          },
+        };
+      }
       return {
         id: variant.index,
         unit: false as const,
@@ -145,7 +168,10 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
       throw new WireStrictError('decode', `${type} variant id ${decoded.id} outside the declaration order`);
     }
     const payload = decoded.value as Record<string, unknown> | undefined;
-    return row.unit ? row.wire : { variant: row.wire, ...(payload ?? {}) };
+    if (row.unit) {
+      return row.wire;
+    }
+    return { variant: row.wire, ...(payload ?? {}) };
   }
   const inner = NEWTYPES[type];
   if (inner !== undefined) {
@@ -205,6 +231,29 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     delete payload['variant'];
     writer.writeMapHeader(1);
     writer.writeUnsigned(row.index);
+    // Round C4c-1: a NEWTYPE variant writes its single member value (the
+    // `{id: payload}` form); a struct variant writes the keyed member map.
+    if (row.newtype === true) {
+      const field = row.fields[0]!;
+      // A newtype payload carries exactly one member; a named-form value with
+      // any other key is the same strictness as struct variants
+      // (`writeStructPayload` rejects undeclared named-form fields).
+      for (const key of Object.keys(payload)) {
+        if (key !== field.wire) {
+          throw new WireStrictError('invalid-shape', `named-form value has undeclared struct field "${key}"`);
+        }
+      }
+      const raw = payload[field.wire];
+      if (field.option && (raw === null || raw === undefined)) {
+        writer.writeNil();
+        return;
+      }
+      if (raw === undefined) {
+        throw new TypeError(`${type} variant "${row.wire}" requires the member "${field.wire}"`);
+      }
+      writeBaseValue(writer, field, raw, SLICE_CODEC, depth - 1);
+      return;
+    }
     writeStructPayload(writer, row.fields, payload, SLICE_CODEC, depth - 1);
     return;
   }
