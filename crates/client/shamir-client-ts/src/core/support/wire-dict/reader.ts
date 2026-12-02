@@ -11,6 +11,76 @@
  */
 
 import { WireStrictError, type WireStrictErrorKind } from './errors.js';
+import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_STRUCTS } from './ids/nested.gen.js';
+
+interface DepthStructField {
+  readonly type: string;
+}
+
+interface DepthStructTable {
+  readonly fields: readonly DepthStructField[];
+}
+
+interface DepthExtEnumVariant {
+  readonly unit: boolean;
+  readonly fields: readonly DepthStructField[];
+}
+
+interface DepthExtEnumTable {
+  readonly variants: readonly DepthExtEnumVariant[];
+}
+
+const DEPTH_ENUMS: Readonly<Record<string, readonly string[]>> = SLICE_ENUMS;
+const DEPTH_STRUCTS = SLICE_STRUCTS as unknown as Readonly<Record<string, DepthStructTable>>;
+const DEPTH_EXT_ENUMS = SLICE_EXT_ENUMS as unknown as Readonly<Record<string, DepthExtEnumTable>>;
+
+function depthOfType(type: string, seen: Set<string>): number {
+  if (seen.has(type)) {
+    return 1;
+  }
+  seen.add(type);
+  const hasChildren = (candidate: string): boolean =>
+    DEPTH_STRUCTS[candidate] !== undefined || DEPTH_EXT_ENUMS[candidate] !== undefined || DEPTH_ENUMS[candidate] !== undefined;
+  let best = 1;
+  const table = DEPTH_STRUCTS[type];
+  if (table !== undefined) {
+    for (const field of table.fields) {
+      if (hasChildren(field.type)) {
+        best = Math.max(best, 1 + depthOfType(field.type, new Set(seen)));
+      }
+    }
+  }
+  const extTable = DEPTH_EXT_ENUMS[type];
+  if (extTable !== undefined) {
+    for (const variant of extTable.variants) {
+      if (variant.unit) continue;
+      for (const field of variant.fields) {
+        if (hasChildren(field.type)) {
+          best = Math.max(best, 1 + depthOfType(field.type, new Set(seen)));
+        }
+      }
+    }
+  }
+  return best;
+}
+
+function computeSliceDepthBudget(): number {
+  let best = 1;
+  for (const type of Object.keys(DEPTH_STRUCTS)) {
+    best = Math.max(best, depthOfType(type, new Set()));
+  }
+  for (const type of Object.keys(DEPTH_EXT_ENUMS)) {
+    best = Math.max(best, depthOfType(type, new Set()));
+  }
+  for (const type of Object.keys(DEPTH_ENUMS)) {
+    best = Math.max(best, depthOfType(type, new Set()));
+  }
+  // Root payload structs add one level above the generated slice-type graph.
+  return best + 1;
+}
+
+/** Table-derived bound for known typed slice reads; generic skips use MAX_SKIP_DEPTH. */
+export const SLICE_DEPTH_BUDGET = computeSliceDepthBudget();
 
 // ── MessagePack marker constants ─────────────────────────────────────────────
 
@@ -50,6 +120,9 @@ const MAP32 = 0xdf;
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 const MAX_SAFE_BIGINT = BigInt(MAX_SAFE);
+
+/** Physical container bound for ignored values, matching Rust `MAX_RAW_WIRE_DEPTH` (`crates/query/shamir-query-types/src/wire/preflight/raw_cursor.rs:22-28`). Root of skipped value is depth one. */
+export const MAX_SKIP_DEPTH = 256;
 
 function fail(kind: WireStrictErrorKind, message: string): never {
   throw new WireStrictError(kind, message);
@@ -168,75 +241,92 @@ export class StrictReader {
   }
 
   /**
-   * Consume one arbitrary MessagePack value without returning it: a real
-   * recursive skip parser that accepts every complete MessagePack value,
-   * including float32 (unlike the strict generic `readValue`). Reserved and
-   * truncated forms are `decode` errors. Exactly one value is consumed.
+   * Consume one arbitrary MessagePack value iteratively, without returning it.
+   * Container nesting is bounded by the physical MAX_SKIP_DEPTH (root skipped
+   * value depth is one); exactly one value is consumed.
+   * Float32 is accepted, unlike the strict generic `readValue`.
+   * Reserved and truncated forms are `decode` errors.
    */
-  skipValue(): void {
-    const marker = this.peekByte();
-    if (marker === undefined) {
-      decodeFail('MessagePack input ended early');
-    }
-    if (marker === NEVER_USED) {
-      decodeFail('reserved MessagePack marker 0xc1');
-    }
-    if (marker <= 0x7f || isSignedMarker(marker) || marker === UINT8 || marker === UINT16 || marker === UINT32 || marker === UINT64) {
-      this.readSignedOrUnsigned();
-      return;
-    }
-    if (isMapMarker(marker)) {
-      const count = this.readMapHeader();
-      for (let i = 0; i < count; i += 1) {
-        this.skipValue();
-        this.skipValue();
+  skipValue(maxDepth = MAX_SKIP_DEPTH, what = 'generic value'): void {
+    // This initial frame is a virtual depth-zero root; each pushed container
+    // adds one depth level, so the first value is checked at level one.
+    const remainingSlots: number[] = [1];
+    while (remainingSlots.length > 0) {
+      const parentIndex = remainingSlots.length - 1;
+      const parentRemaining = remainingSlots[parentIndex];
+      if (parentRemaining === undefined) {
+        decodeFail('MessagePack input ended early');
       }
-      return;
-    }
-    if (isArrayMarker(marker)) {
-      const count = this.readArrayHeader();
-      for (let i = 0; i < count; i += 1) {
-        this.skipValue();
+      if (parentRemaining === 0) {
+        remainingSlots.pop();
+        continue;
       }
-      return;
-    }
-    if ((marker >= 0xa0 && marker <= 0xbf) || marker === STR8 || marker === STR16 || marker === STR32) {
-      this.readStr();
-      return;
-    }
-    switch (marker) {
-      case NIL:
-        this.readNil();
-        return;
-      case FALSE:
-      case TRUE:
-        this.readBool();
-        return;
-      case BIN8:
-      case BIN16:
-      case BIN32:
-        this.readBin();
-        return;
-      case FLOAT64:
-        this.readF64();
-        return;
-      case FLOAT32:
-        // Parsed manually: `readF64` rejects float32, but IgnoredAny accepts it.
-        this.readU8();
-        this.take(4);
-        return;
-      case FIXEXT1:
-      case FIXEXT2:
-      case FIXEXT4:
-      case FIXEXT8:
-      case FIXEXT16:
-      case EXT8:
-      case EXT16:
-      case EXT32:
-        this.readExtAny();
-        return;
-      default:
-        decodeFail('unsupported MessagePack marker');
+      const valueDepth = remainingSlots.length;
+      const marker = this.peekByte();
+      if (marker === undefined) {
+        decodeFail('MessagePack input ended early');
+      }
+      if (marker === NEVER_USED) {
+        decodeFail('reserved MessagePack marker 0xc1');
+      }
+
+      let childSlots = 0;
+      let isContainer = false;
+      if (marker <= 0x7f || isSignedMarker(marker) || marker === UINT8 || marker === UINT16 || marker === UINT32 || marker === UINT64) {
+        this.readSignedOrUnsigned();
+      } else if (isMapMarker(marker)) {
+        const count = this.readMapHeader();
+        childSlots = count * 2;
+        isContainer = true;
+      } else if (isArrayMarker(marker)) {
+        childSlots = this.readArrayHeader();
+        isContainer = true;
+      } else if ((marker >= 0xa0 && marker <= 0xbf) || marker === STR8 || marker === STR16 || marker === STR32) {
+        this.readStr();
+      } else {
+        switch (marker) {
+          case NIL:
+            this.readNil();
+            break;
+          case FALSE:
+          case TRUE:
+            this.readBool();
+            break;
+          case BIN8:
+          case BIN16:
+          case BIN32:
+            this.readBin();
+            break;
+          case FLOAT64:
+            this.readF64();
+            break;
+          case FLOAT32:
+            // Parsed manually: `readF64` rejects float32, but IgnoredAny accepts it.
+            this.readU8();
+            this.take(4);
+            break;
+          case FIXEXT1:
+          case FIXEXT2:
+          case FIXEXT4:
+          case FIXEXT8:
+          case FIXEXT16:
+          case EXT8:
+          case EXT16:
+          case EXT32:
+            this.readExtAny();
+            break;
+          default:
+            decodeFail('unsupported MessagePack marker');
+        }
+      }
+
+      if (isContainer && valueDepth > maxDepth) {
+        decodeFail(`${what}: nested depth budget exceeded`);
+      }
+      remainingSlots[parentIndex] = parentRemaining - 1;
+      if (isContainer && childSlots > 0) {
+        remainingSlots.push(childSlots);
+      }
     }
   }
 
@@ -282,7 +372,7 @@ export class StrictReader {
    * `invalid-identifier` — but only after its encoded payload was fully
    * parsed and validated, so truncation and malformed UTF-8 stay `decode`.
    */
-  readIdentifier(): number | bigint {
+  readIdentifier(what = 'generic value'): number | bigint {
     const marker = this.peekByte();
     if (marker === undefined) {
       decodeFail('MessagePack input ended early');
@@ -316,7 +406,7 @@ export class StrictReader {
     // instead of being masked as `invalid-identifier`. Only a complete,
     // well-formed disallowed value reaches the rejection below; `skipValue`
     // accepts float32, so it is skipped like any other disallowed value.
-    this.skipValue();
+    this.skipValue(MAX_SKIP_DEPTH, what);
     invalidIdentifier('wire identifier must use an unsigned MessagePack integer');
   }
 
@@ -806,6 +896,7 @@ export interface ExternalEnumValue<T> {
 export function readExternalEnum<T>(
   reader: StrictReader,
   variants: readonly ExternalEnumVariant<T>[],
+  what = 'generic value',
 ): ExternalEnumValue<T> {
   const unitById = new Map<number, Extract<ExternalEnumVariant<T>, { unit: true }>>();
   const payloadById = new Map<number, Extract<ExternalEnumVariant<T>, { unit: false }>>();
@@ -823,7 +914,7 @@ export function readExternalEnum<T>(
   }
 
   if (isUnsignedMarker(marker)) {
-    const id = reader.readIdentifier();
+    const id = reader.readIdentifier(what);
     if (typeof id === 'bigint') {
       invalidIdentifier('no wire enum variant owns this identifier');
     }
@@ -839,7 +930,7 @@ export function readExternalEnum<T>(
   if (isSignedMarker(marker)) {
     // Consume/validate the full signed value first so a truncated int8/16/32/64
     // payload surfaces as `decode`, not `invalid-identifier`.
-    reader.readIdentifier();
+    reader.readIdentifier(what);
     invalidIdentifier('wire identifier must use an unsigned MessagePack integer');
   }
 
@@ -848,7 +939,7 @@ export function readExternalEnum<T>(
     if (count === 0) {
       invalidShape('wire enum map must contain exactly one entry');
     }
-    const id = reader.readIdentifier();
+    const id = reader.readIdentifier(what);
     if (typeof id === 'bigint') {
       invalidIdentifier('no wire enum variant owns this identifier');
     }
@@ -869,7 +960,7 @@ export function readExternalEnum<T>(
       // `map.next_key::<IgnoredAny>()`, where nil, bools, maps, arrays, etc.
       // are all valid keys); the key read alone advances the cursor and the
       // second entry's value is NOT consumed.
-      reader.skipValue();
+      reader.skipValue(MAX_SKIP_DEPTH, what);
       multipleEntries();
     }
     return { id, value };
@@ -895,6 +986,6 @@ export function readExternalEnum<T>(
   // truncated payload or malformed UTF-8 surfaces as `decode`, and only a
   // complete, well-formed wrong-shaped value reaches `invalid-shape`.
   // `skipValue` accepts every complete MessagePack value, including float32.
-  reader.skipValue();
+  reader.skipValue(MAX_SKIP_DEPTH, what);
   invalidShape('wire enum must be an unsigned unit index or map');
 }

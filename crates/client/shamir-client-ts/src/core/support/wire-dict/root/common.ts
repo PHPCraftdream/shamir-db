@@ -1,5 +1,5 @@
 import { UnsupportedRootVariantError, WireStrictError } from '../errors.js';
-import { StrictReader, readExternalEnum, type ExternalEnumVariant } from '../reader.js';
+import { StrictReader, readExternalEnum, MAX_SKIP_DEPTH, type ExternalEnumVariant } from '../reader.js';
 import { writeScalar, type ScalarType } from '../scalars.js';
 import { WireWriter } from '../writer.js';
 import type { RootPayloadEncoders, RootPayloadReaders } from './payload.js';
@@ -164,8 +164,8 @@ function unsupportedPayload(reader: StrictReader, wire: string): Record<string, 
   }
   const count = reader.readMapHeader();
   for (let i = 0; i < count; i += 1) {
-    reader.skipValue();
-    reader.skipValue();
+    reader.skipValue(MAX_SKIP_DEPTH, wire);
+    reader.skipValue(MAX_SKIP_DEPTH, wire);
   }
   return { [UNSUPPORTED_MARKER]: wire } as Record<string, unknown>;
 }
@@ -193,7 +193,7 @@ export function decodeRootValue(
     }
   }
   const reader = new StrictReader(bytes);
-  const decoded = readExternalEnum(reader, variants);
+  const decoded = readExternalEnum(reader, variants, root);
   reader.finish();
   const wire = idToWire.get(decoded.id);
   if (wire === undefined) {
