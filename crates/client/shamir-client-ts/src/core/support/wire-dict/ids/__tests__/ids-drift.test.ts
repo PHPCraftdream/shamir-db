@@ -522,7 +522,7 @@ describe('nested slice tables drift', () => {
     expect(struct.impl).toBe('derived');
     const field = struct.fields!.find((candidate) => candidate.wire === 'client_proof_old')!;
     expect(field.type).toBe('Vec<u8>');
-    (field as { serde: { name: string; value?: string }[] }).serde = (field.serde ?? []).filter(
+    (field as unknown as { serde: { name: string; value?: string }[] }).serde = (field.serde ?? []).filter(
       (fact) => !(fact.name === 'with' && fact.value === 'serde_bytes'),
     );
     const generated = generateNestedTables(mutated) as unknown as string;
