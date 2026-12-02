@@ -1,6 +1,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[cfg(test)]
+use std::sync::Mutex;
+
 use arc_swap::ArcSwap;
 use scc::HashMap;
 use shamir_collections::THasher;
@@ -25,10 +28,12 @@ const SNAPSHOT_GUARD_ATTEMPTS: u32 = 64;
 /// cold-path guard — lives here, so a recorder that pins one generation
 /// and a snapshot that loads one generation can never mix generations.
 ///
-/// The `tracked` mirror is reserved before an insertion, so `tracked` never
-/// exceeds [`SHAPE_ROWS_CAP`] and the map can never hold more rows than the
-/// mirror. Every execution is counted exactly once per state: in a live row,
-/// or folded into `other` when no slot is available or a row is evicted.
+/// The reservation mirror remains the cap and gauge counter; snapshots report
+/// the number of copied rows.
+/// `tracked` never exceeds [`SHAPE_ROWS_CAP`], and the map can never hold more
+/// rows than the mirror. Every execution is counted exactly once per state:
+/// in a live row or folded into `other` when no slot is available or a row is
+/// evicted.
 ///
 /// That count-once invariant — `sum(rows.executions) + other.executions ==
 /// executions recorded since the last reset` — is a *quiescent* property: it
@@ -52,6 +57,8 @@ struct ShapeState {
     /// while it runs exhausts [`SNAPSHOT_GUARD_ATTEMPTS`] attempts and falls
     /// back to the documented best-effort copy.
     exclusive: AtomicBool,
+    #[cfg(test)]
+    trim_pause: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl ShapeState {
@@ -61,6 +68,8 @@ impl ShapeState {
             other: ShapeRow::new(),
             tracked: AtomicUsize::new(0),
             exclusive: AtomicBool::new(false),
+            #[cfg(test)]
+            trim_pause: Mutex::new(None),
         }
     }
 
@@ -130,12 +139,13 @@ impl ShapeState {
         }
     }
 
-    /// Number of slots reserved (equivalently: rows held) in this state.
+    /// Number of slot reservations, which may precede map insertion.
     fn tracked(&self) -> usize {
         self.tracked.load(Ordering::Acquire)
     }
 
-    /// Copy of every row, the `other` bucket and the mirror of this state.
+    /// Copy of every row and the `other` bucket; `tracked` is the number of
+    /// rows copied, not the reservation mirror.
     ///
     /// The copy is taken under the same cold-path guard as [`trim`](Self::trim),
     /// so a trim cannot fold evicted counters into `(other)` between the row
@@ -153,11 +163,11 @@ impl ShapeState {
     }
 
     /// [`snapshot`](Self::snapshot) with a hand-shake hole: `between` runs
-    /// after the row copy and before the `(other)`/mirror reads, so a test can
+    /// after the row copy and before the `(other)` read, so a test can
     /// park a snapshot inside that window without sleeping.
     ///
     /// The guard, when taken, is held across the copy, `between` and the
-    /// `(other)`/mirror reads, and released by [`ExclusiveGuard`] on the way
+    /// `(other)` read, and released by [`ExclusiveGuard`] on the way
     /// out — a panic in `between` still releases it. As in
     /// [`snapshot`](Self::snapshot), the rows-plus-`(other)` equality holds
     /// only while no recorder writes concurrently; the guard guarantees the
@@ -171,10 +181,11 @@ impl ShapeState {
             true
         });
         between();
+        let tracked = rows.len() as u64;
         let snapshot = ShapeStatsSnapshot {
+            tracked,
             rows,
             other: self.other.counters(),
-            tracked: self.tracked.load(Ordering::Relaxed) as u64,
         };
         if guarded {
             drop(guard);
@@ -218,9 +229,24 @@ impl ShapeState {
             for (_, key) in ticks.into_iter().take(excess) {
                 if let Some((_, row)) = self.rows.remove_sync(&key) {
                     self.other.merge(&row);
+                    #[cfg(test)]
+                    self.pause_after_eviction();
                     self.release_reservation();
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    fn trim_paused(&self, after_first_eviction: impl FnOnce() + Send + 'static) {
+        *self.trim_pause.lock().expect("trim pause mutex") = Some(Box::new(after_first_eviction));
+        self.trim();
+    }
+
+    #[cfg(test)]
+    fn pause_after_eviction(&self) {
+        if let Some(pause) = self.trim_pause.lock().expect("trim pause mutex").take() {
+            pause();
         }
     }
 }
@@ -275,8 +301,10 @@ impl Drop for ExclusiveGuard<'_> {
 /// published through an [`ArcSwap`]. A recorder pins the state it started on
 /// with one `load_full`, so its whole reserve-insert sequence — and only
 /// that — is charged to one state; [`snapshot`](Self::snapshot) likewise
-/// pins one state and copies rows, `other` and `tracked` from it only. A
-/// concurrent reset can never yield old rows next to a new mirror, and the
+/// pins one state and copies rows and `other` from it only. The snapshot's
+/// `tracked` value is the number of copied rows; the atomic reservation mirror
+/// remains the capacity counter read by [`ShapeRegistry::tracked`]. A
+/// concurrent reset cannot mix rows and `(other)` from different generations, and the
 /// copy is taken under the same cold-path guard as the trimmer, so the rows
 /// and `(other)` belong to one logical state instead of straddling a trim.
 ///
@@ -325,12 +353,21 @@ impl ShapeRegistry {
     }
 
     /// Test hand-shake seam: identical to [`snapshot`](Self::snapshot) but
-    /// calls `between` after the row copy and before the `(other)`/mirror
-    /// reads, so a test can park a snapshot inside that window.
+    /// calls `between` after the row copy and before the `(other)` read,
+    /// so a test can park a snapshot inside that window.
     #[cfg(test)]
     pub(crate) fn snapshot_paused(&self, between: impl FnOnce()) -> ShapeStatsSnapshot {
         let state = self.state.load_full();
         state.snapshot_with(between)
+    }
+
+    /// Test hand-shake seam: run the real trim and pause after its first
+    /// eviction folded a row into `(other)` and before that row's reservation
+    /// is released, while the trim's exclusion guard is still held.
+    #[cfg(test)]
+    pub(super) fn trim_paused(&self, after_first_eviction: impl FnOnce() + Send + 'static) {
+        let state = self.state.load_full();
+        state.trim_paused(after_first_eviction);
     }
 
     fn record_with(&self, key: [u8; 16], elapsed_ns: u64, failed: bool, between: impl FnOnce()) {
@@ -341,7 +378,7 @@ impl ShapeRegistry {
         state.record(key, elapsed_ns, failed, tick, between);
     }
 
-    /// Number of shape rows currently tracked.
+    /// Number of slot reservations, which may briefly precede map insertion.
     pub fn tracked(&self) -> usize {
         self.state.load().tracked()
     }
