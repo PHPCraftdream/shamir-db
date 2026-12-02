@@ -1,0 +1,44 @@
+/**
+ * The CLOSED adapter registry of the wire dictionary (round C4c-2).
+ *
+ * `ADAPTERS` is frozen and holds EXACTLY the adapters implemented so far —
+ * item 2 registers `TableRef` and `RecordId`; item 3 adds
+ * `DurabilityOverride`; item 4 adds `TransactionInfo`. The registration set
+ * must always equal the generated `SLICE_ADAPTERS` family
+ * (`ids/nested.gen.ts`) once every adapter exists — never exceed it, never
+ * fall short of it silently for an adapter-owned type a caller can reach
+ * (`getAdapter` fails closed on a missing entry).
+ */
+
+import type { WireDictAdapter } from './adapter.js';
+import { DURABILITY_OVERRIDE_ADAPTER } from './impl/durability-override.js';
+import { RECORD_ID_ADAPTER } from './impl/record-id.js';
+import { TABLE_REF_ADAPTER } from './impl/table-ref.js';
+import { TRANSACTION_INFO_ADAPTER } from './impl/transaction-info.js';
+
+const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
+  [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,
+  [TABLE_REF_ADAPTER.typeName]: TABLE_REF_ADAPTER,
+  [RECORD_ID_ADAPTER.typeName]: RECORD_ID_ADAPTER,
+  [TRANSACTION_INFO_ADAPTER.typeName]: TRANSACTION_INFO_ADAPTER,
+};
+
+/**
+ * The registered adapters, keyed by the owned Rust type name (a
+ * `SLICE_ADAPTERS` key). Frozen.
+ */
+export const ADAPTERS: Readonly<Record<string, WireDictAdapter>> = Object.freeze(REGISTERED);
+
+/**
+ * The adapter owning `typeName`, or a fail-closed error when none is
+ * registered (an adapter-owned type reaching the runtime before its adapter
+ * is a wiring bug, not a decode error).
+ */
+export function getAdapter(typeName: string): WireDictAdapter {
+  // Own keys only: a type named `constructor`/`toString` must not resolve to
+  // an inherited `Object.prototype` member.
+  if (!Object.hasOwn(ADAPTERS, typeName)) {
+    throw new Error(`wire dictionary adapters: no adapter registered for "${typeName}"`);
+  }
+  return ADAPTERS[typeName];
+}

@@ -1,0 +1,246 @@
+/**
+ * The independent fixed-point mirror of `sliceSelection` (round C4c-2 shape)
+ * and the closed adapter/module-name seed mirrors it reads, shared by
+ * `nested-adapters.test.ts`. Every list here is independently pinned — a
+ * mirror that disagrees with `../generate-nested.ts` is how a previous round
+ * broke CI — and the snapshot load happens once, here.
+ */
+import { readFileSync } from 'node:fs';
+
+/** The part of the snapshot the mirror reads. */
+export interface SnapshotType {
+  readonly kind?: string;
+  readonly verdict?: string;
+  readonly impl?: string;
+  readonly serde?: readonly { readonly name: string; readonly value?: string }[];
+  readonly variants?: readonly {
+    readonly wire: string;
+    readonly shape: string;
+    readonly fields?: readonly { readonly wire: string; readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }[];
+  }[];
+  readonly fields?: readonly { readonly wire: string; readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }[];
+}
+
+export interface Snapshot {
+  readonly types: Record<string, SnapshotType>;
+}
+
+// Same path as `ids-drift.test.ts`, which lives in this directory.
+const snapshotUrl = new URL(
+  '../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
+  import.meta.url,
+);
+
+export const snapshot = JSON.parse(readFileSync(snapshotUrl, 'utf8')) as Snapshot;
+
+/** The closed, independently pinned adapter and module-name mirror. */
+export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
+  DurabilityOverride: 'durability-override',
+  TableRef: 'table-ref',
+  TransactionInfo: 'transaction-info',
+  // Round C4c-2 continuation: the `record_id_wire` fixed 16-byte bin form.
+  RecordId: 'record-id',
+};
+export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADAPTER_MODULE_NAMES));
+export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([]);
+
+/** Strip one `Option`/`Vec` wrapper. */
+function unwrapBase(type: string): string {
+  const option = /^Option<(.+)>$/.exec(type);
+  let inner = option !== null ? option[1]! : type;
+  const vec = /^Vec<(.+)>$/.exec(inner);
+  if (vec !== null) {
+    inner = vec[1]!;
+  }
+  return inner;
+}
+
+/** Short name of a path-carrying type text. */
+function shortName(type: string): string {
+  const at = type.lastIndexOf('::');
+  return at === -1 ? type : type.slice(at + 2);
+}
+
+/** Rust-level terminal membership (C2/C4c-1 parity mirror). */
+function baseIsTerminal(base: string): boolean {
+  return (
+    base === 'bool' ||
+    base === 'String' ||
+    base === 'Vec<u8>' ||
+    base === 'Vec<String>' ||
+    base === 'usize' ||
+    base === 'f64' ||
+    /^\[String; \d+\]$/.test(base) ||
+    /^[ui](8|16|32|64)$/.test(base)
+  );
+}
+
+function newtypeTerminal(type: string): boolean {
+  return type !== 'Vec<u8>' && !/^\[String; \d+\]$/.test(type) && baseIsTerminal(type);
+}
+
+/** Independent fixed-point mirror of `sliceSelection` (C4c-2 shape); member eligibility mirrors `memberTag`. */
+export function sliceSelection(
+  input: Snapshot = snapshot,
+  adapterStructSeeds: ReadonlySet<string> = ADAPTER_MEMBER_STRUCT_SEEDS,
+): ReadonlySet<string> {
+  const slice = new Set<string>(['SecretString']);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const name of Object.keys(input.types)) {
+      const entry = input.types[name]!;
+      if (slice.has(name)) continue;
+      const extCandidate =
+        entry.kind === 'enum' && entry.impl === 'derived' && EXT_ENUM_ORACLE_SEEDS.has(name);
+      if (entry.verdict !== 'indexed' && !extCandidate) continue;
+      if (entry.kind === 'enum') {
+        const variants = entry.variants ?? [];
+        if (variants.length > 0 && variants.every((variant) => variant.shape === 'unit')) {
+          slice.add(name);
+          changed = true;
+        } else if (extCandidate && extEnumAdmissible(entry, slice)) {
+          slice.add(name);
+          changed = true;
+        }
+      } else if (entry.kind === 'newtype') {
+        const fields = entry.fields ?? [];
+        if (!(entry.serde ?? []).some((fact) => fact.name === 'transparent')) continue;
+        if (fields.length === 1 && newtypeTerminal(fields[0]!.type)) {
+          slice.add(name);
+          changed = true;
+        }
+      } else if (entry.kind === 'struct') {
+        if (entry.impl !== 'derived') continue;
+        const fields = entry.fields ?? [];
+        if (fields.length === 0) continue;
+        const pinnedBytes = fields.every((field) => {
+          const facts = field.serde ?? [];
+          return (
+            facts.every(
+              (fact) =>
+                fact.name !== 'deserialize_with' &&
+                (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>')),
+            ) &&
+            (field.type !== 'Vec<u8>' || facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes'))
+          );
+        });
+        const allIn =
+          pinnedBytes &&
+          fields.every((field) => structMemberAdmissible(field, slice)) &&
+          // Admissible without adapters keeps the C4c-1 gate; an adapter-riding struct needs its seed.
+          (!structNeedsC4C1Seed(fields, slice) || STRUCT_ORACLE_SEEDS.has(name)) &&
+          (!structRidesAdapterMembership(fields) || adapterStructSeeds.has(name));
+        if (allIn) {
+          slice.add(name);
+          changed = true;
+        }
+      }
+    }
+  }
+  return slice;
+}
+
+/** The C4c-1 widened-fact mirror of `structNeedsOracleSeed`. */
+function structNeedsC4C1Seed(fields: readonly { readonly type: string }[], slice: ReadonlySet<string>): boolean {
+  return fields.some((field) => {
+    const base = shortName(unwrapBase(field.type));
+    if (base === 'usize' || base === 'f64' || /^\[String; \d+\]$/.test(base)) return true;
+    return C4C1_SLICE_ADDITIONS.has(base) && slice.has(base);
+  });
+}
+
+/** The C4c-2 widened-fact mirror of `structRidesAdapterMembership`. */
+function structRidesAdapterMembership(fields: readonly { readonly type: string }[]): boolean {
+  return fields.some((field) => ADAPTER_ORACLE_SEEDS.has(shortName(unwrapBase(field.type))));
+}
+
+/** Mirror of the generator's `structMemberAdmissible` (memberTag parity). */
+export function structMemberAdmissible(
+  field: { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }, slice: ReadonlySet<string>,
+): boolean {
+  const inner = /^Option<(.+)>$/.exec(field.type)?.[1] ?? field.type;
+  const vecMatch = /^Vec<(.+)>$/.exec(inner);
+  const base = shortName(vecMatch === null ? unwrapBase(field.type) : vecMatch[1]!);
+  if (vecMatch === null) {
+    return baseIsTerminal(base) || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
+  }
+  if (base === 'u8') {
+    return field.type === 'Vec<u8>' && (field.serde ?? []).some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
+  }
+  return base === 'String' || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
+}
+
+/** The closed C4a/C4c-1 externals mirror of `EXT_ENUM_ORACLE_SEEDS`. */
+const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'VisibilityWait',
+  'VisibilityState',
+  'ListOp',
+  'GroupRef',
+  'ActivityRow',
+  'ResourceRef',
+  'SelectExprValue',
+  'AggregateField',
+  'NumDto',
+]);
+
+const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
+  'ActivityRow', 'ResourceRef', 'SelectExprValue', 'AggregateField',
+  'NumDto', 'BatchLimits', 'BufferConfigDto', 'SetBufferConfigOp',
+]);
+
+const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['BufferConfigDto', 'SetBufferConfigOp', 'BatchLimits']);
+const PINNED_SKIP_VALUES = new Set(['Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action']);
+
+/** Structural admissibility of an externally tagged enum candidate (mirror). */
+function extEnumAdmissible(entry: SnapshotType, slice: ReadonlySet<string>): boolean {
+  for (const fact of entry.serde ?? []) {
+    if (fact.name === 'flatten') return false;
+  }
+  const variants = entry.variants ?? [];
+  if (variants.length === 0) return false;
+  return variants.every((variant) => {
+    if (variant.shape === 'unit') return true;
+    if (variant.shape !== 'struct' && variant.shape !== 'newtype') return false;
+    const fields = variant.fields ?? [];
+    if (fields.length === 0) return false;
+    return fields.every((field) => memberAdmissible(field, slice));
+  });
+}
+
+/** The member rule mirror of `../generate-nested.ts` (C4c-1/C4c-2 shape).
+ * Generic over the field row so the tests' narrow helper rows (and any
+ * snapshot-derived row) are accepted without strict excess-property
+ * complaints; only the members read below are constrained. */
+export function memberAdmissible<F extends {
+  readonly wire?: string;
+  readonly type: string;
+  readonly serde?: readonly { readonly name: string; readonly value?: string }[];
+}>(field: F, slice: ReadonlySet<string>): boolean {
+  const facts = field.serde ?? [];
+  for (const fact of facts) {
+    if (fact.name === 'flatten') return false;
+    if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation') return false;
+    if (fact.name === 'skip_serializing_if' && (fact.value === undefined || !PINNED_SKIP_VALUES.has(fact.value))) return false;
+    // Mirror of `memberTag`'s pinned `with` rules: serde_bytes on the exact
+    // `Vec<u8>`, and (C4c-2 continuation) `record_id_wire` on `RecordId`.
+    if (
+      fact.name === 'with' &&
+      !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>') &&
+      !(fact.value === 'record_id_wire' && shortName(field.type) === 'RecordId')
+    ) {
+      return false;
+    }
+  }
+  let type = field.type;
+  const optionMatch = /^Option<(.+)>$/.exec(type);
+  if (optionMatch !== null) type = optionMatch[1]!;
+  if (newtypeTerminal(type) || /^\[String; \d+\]$/.test(type)) return true;
+  if (type === 'Vec<u8>') return facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
+  const vecMatch = /^Vec<(.+)>$/.exec(type);
+  const base = shortName(vecMatch === null ? type : vecMatch[1]!);
+  return (vecMatch === null && base === 'FieldPath') || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
+}
+
+// Import-time selection: MUST stay below every const `sliceSelection()` reads (TDZ).
+export const SLICE = sliceSelection();

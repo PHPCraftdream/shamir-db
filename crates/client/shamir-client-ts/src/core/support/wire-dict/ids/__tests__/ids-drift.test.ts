@@ -27,8 +27,7 @@ import {
   DB_REQUEST_IDS,
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_COUNT,
-  DB_RESPONSE_IDS,
-  DB_RESPONSE_PAYLOAD_FIELDS,
+  DB_RESPONSE_IDS, DB_RESPONSE_PAYLOAD_FIELDS,
 } from '../ids.gen.js';
 import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../nested.gen.js';
 
@@ -154,8 +153,8 @@ function shortName(type: string): string {
  * Adding `GroupRef`/`ListOp` closes the four group-op structs
  * `DropGroupOp`/`RenameGroupOp`/`AddGroupMemberOp`/`RemoveGroupMemberOp`
  * (their only non-terminal member is `GroupRef`). Hand-written
- * `indexed` types (`ByteBuf`, `DurabilityOverride`) are NOT derived plain
- * structs and stay out.
+ * `indexed` types (`ByteBuf`, `DurabilityOverride`) are NOT derived plain structs and stay
+ * out of the generic tables (`DurabilityOverride` is adapter-owned since the C4c-2 re-evaluation: see `nested-adapters.test.ts`).
  */
 function sliceSelection(input: Snapshot = snapshot): ReadonlySet<string> {
   const slice = new Set<string>(['SecretString']);
@@ -349,6 +348,11 @@ const PINNED_SKIP_VALUES: ReadonlySet<string> = new Set([
   'Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action',
 ]);
 
+// Mirrors of the closed C4c-2 seeds of `generate-nested.ts`; item 4 adds the
+// `tx_committed` payload seed.
+const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId']);
+const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
+
 // Import-time selection: MUST stay below every const `sliceSelection()` reads (TDZ).
 const SLICE = sliceSelection();
 
@@ -401,21 +405,19 @@ function memberAdmissible(field: {
   let type = field.type;
   const optionMatch = /^Option<(.+)>$/.exec(type);
   if (optionMatch !== null) type = optionMatch[1]!;
-  if (type === 'bool' || type === 'String' || type === 'Vec<String>') return true;
-  if (type === 'usize' || type === 'f64') return true;
-  if (/^\[String; \d+\]$/.test(type)) return true;
-  if (/^[ui](8|16|32|64)$/.test(type)) return true;
+  if (type === 'bool' || type === 'String' || type === 'Vec<String>' || type === 'usize' || type === 'f64') return true;
+  if (/^\[String; \d+\]$/.test(type) || /^[ui](8|16|32|64)$/.test(type)) return true;
   if (type === 'Vec<u8>') {
     return facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
   }
   const vecMatch = /^Vec<(.+)>$/.exec(type);
-  if (vecMatch !== null) return slice.has(shortName(vecMatch[1]!));
+  const vecBase = vecMatch === null ? undefined : shortName(vecMatch[1]!);
+  if (vecBase !== undefined) return slice.has(vecBase) || ADAPTER_SEEDS.has(vecBase);
   const base = shortName(type);
-  if (base === 'FieldPath') return true; // the closed MEMBER_TYPE_ALIASES entry
-  return slice.has(base);
+  return base === 'FieldPath' || slice.has(base) || ADAPTER_SEEDS.has(base);
 }
 
-/** The INDEPENDENT root payload selection (the C3 variant rule). */
+/** The INDEPENDENT root payload selection (the C3 variant rule plus the C4c-2 seeded adapter gate). */
 function selectedPayloadVariants(root: string): readonly string[] {
   const selected: string[] = [];
   for (const variant of snapshotVariants(root)) {
@@ -425,18 +427,16 @@ function selectedPayloadVariants(root: string): readonly string[] {
     if (variant.shape === 'newtype') {
       const base = shortName(variant.fields[0]!.type);
       const entry = snapshot.types[base];
-      if (SLICE.has(base) && entry !== undefined && entry.kind === 'struct') {
-        selected.push(variant.wire);
-      }
+      if (SLICE.has(base) && entry !== undefined && entry.kind === 'struct') selected.push(variant.wire);
       continue;
     }
+    const ridesAdapter = variant.fields.some((field) => ADAPTER_SEEDS.has(shortName(unwrapBase(field.type))));
+    if (ridesAdapter && !PAYLOAD_ADAPTER_SEEDS.has(variant.wire)) continue;
     const allIn = variant.fields.every((field) => {
       const base = shortName(unwrapBase(field.type));
-      return baseIsTerminal(base) || SLICE.has(base);
+      return baseIsTerminal(base) || SLICE.has(base) || ADAPTER_SEEDS.has(base);
     });
-    if (allIn) {
-      selected.push(variant.wire);
-    }
+    if (allIn) selected.push(variant.wire);
   }
   return selected;
 }

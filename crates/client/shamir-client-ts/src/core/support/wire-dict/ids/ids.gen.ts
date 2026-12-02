@@ -155,6 +155,12 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 2, wire: 'table', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 3, wire: 'op_id', type: 'string', option: false, serde: [] }),
   ]),
+  'get_record': Object.freeze([
+    Object.freeze({ index: 0, wire: 'db', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 2, wire: 'table', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 3, wire: 'key', type: 'RecordId', option: false, serde: [['with', 'record_id_wire']] }),
+  ]),
 });
 
 export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
@@ -209,6 +215,9 @@ export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 0, wire: 'tx_handle', type: 'u64', option: false, serde: [] }),
     Object.freeze({ index: 1, wire: 'snapshot_version', type: 'u64', option: false, serde: [] }),
     Object.freeze({ index: 2, wire: 'isolation', type: 'string', option: false, serde: [] }),
+  ]),
+  'tx_committed': Object.freeze([
+    Object.freeze({ index: 0, wire: 'transaction', type: 'TransactionInfo', option: false, serde: [] }),
   ]),
   'tx_rolled_back': Object.freeze([
     Object.freeze({ index: 0, wire: 'tx_handle', type: 'u64', option: false, serde: [] }),

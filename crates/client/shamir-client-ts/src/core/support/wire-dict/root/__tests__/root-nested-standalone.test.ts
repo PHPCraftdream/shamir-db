@@ -13,9 +13,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+import { WireStrictError } from '../../primitives/errors.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { WireWriter } from '../../primitives/writer.js';
 import {
+  isSliceAdapter,
   isSliceEnum,
   isSliceExtEnum,
   isSliceNewtype,
@@ -64,8 +66,8 @@ function hexOf(bytes: Uint8Array): string {
 }
 
 /**
- * The standalone nested-slice accept vectors (round C3 item-4 gap; 93 after
- * round C4c-1): one
+ * The standalone nested-slice accept vectors (round C3 item-4 gap; 104 after
+ * round C4c-2, including the 11 adapter-owned goldens): one
  * type-specific family per nested unit enum / externally tagged enum /
  * transparent newtype / plain
  * struct whose canonical value and encoding a converted Rust oracle pins
@@ -577,6 +579,114 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<{
       variant: 'FunctionNamespace',
       function_namespace: true,
     } },
+  // Round C4c-2: the eleven adapter-owned standalone goldens. Each hex is
+  // the oracle literal, recounted twice next to the expectation.
+  // table-ref-main (6 bytes): a5 = fixstr(5), 75 73 65 72 73 = "users".
+  // Recount #1: 1 + 5 = 6. Recount #2: 12 hex digits, even.
+  { name: 'table-ref-main', type: 'TableRef', expected: { repo: 'main', table: 'users' } },
+  // table-ref-pair (14 bytes): 92 = fixarray(2), a3 68 6f 74 = "hot" (4),
+  // a8 73 65 73 73 69 6f 6e 73 = "sessions" (9). Recount #1: 1 + 4 + 9 = 14.
+  // Recount #2: 28 hex digits, even.
+  { name: 'table-ref-pair', type: 'TableRef', expected: { repo: 'hot', table: 'sessions' } },
+  // record-id-bin16 (18 bytes): c4 = bin8, 10 = 16, then 0x07 sixteen times.
+  // Recount #1: 2 + 16 = 18. Recount #2: 36 hex digits, even.
+  { name: 'record-id-bin16', type: 'RecordId', expected: new Uint8Array(16).fill(0x07) },
+  // durability-override-empty (1 byte): 80 = fixmap(0), every Option member
+  // skipped (each absent Rust `None` decodes as `null`); 1 byte, 2 hex digits.
+  { name: 'durability-override-empty', type: 'DurabilityOverride', expected: {
+      wal_commit: null,
+      wal_retention_max_bytes: null,
+      on_wal_retention_exceeded: null,
+      replication_serve: null,
+    } },
+  // durability-override-full (13 bytes): 84 = fixmap(4), 00 01 (wal_commit
+  // Synced), 01 a4 31 30 32 34 (retention "1024", 6), 02 01 (DeclareGap),
+  // 03 01 (CompletedReseed); 1 + 2 + 6 + 2 + 2 = 13 bytes, 26 hex digits.
+  { name: 'durability-override-full', type: 'DurabilityOverride', expected: {
+      wal_commit: 'synced',
+      wal_retention_max_bytes: 1024n,
+      on_wal_retention_exceeded: 'declare_gap',
+      replication_serve: 'completed_reseed',
+    } },
+  // durability-override-retention-u64max (23 bytes): 81 = fixmap(1), 01 = id 1,
+  // b4 = fixstr(20), the 20 digits of u64::MAX; 1 + 2 + 20 = 23, 46 hex digits.
+  { name: 'durability-override-retention-u64max', type: 'DurabilityOverride', expected: {
+      wal_commit: null,
+      wal_retention_max_bytes: 18446744073709551615n,
+      on_wal_retention_exceeded: null,
+      replication_serve: null,
+    } },
+  // transaction-info-minimal: 83 00 01 01 a7 61 62 6f 72 74 65 64 07 c3 —
+  // fixmap(3): tx_id pair (00 01), status pair (01 + a7 + 7 chars = 9 bytes
+  // TOTAL), materialized pair (07 c3); 1 + 2 + 9 + 2 = 14 bytes, 28 hex.
+  { name: 'transaction-info-minimal', type: 'TransactionInfo', expected: {
+      tx_id: 1n,
+      status: 'aborted',
+      reason: null,
+      abort_code: null,
+      error: null,
+      snapshot_version: null,
+      commit_version: null,
+      materialized: true,
+      visibility: null,
+    } },
+  // transaction-info-populated (40 bytes): 88 = fixmap(8), 00 07, 01 a7
+  // "aborted" (9), 02 a5 "why-2" (7), 03 a6 "code-3" (8), 04 a5 "err-4" (7),
+  // 05 05, 06 06, 07 c2. Recount #1: 1 + 2 + 9 + 7 + 8 + 7 + 2 + 2 + 2 = 40.
+  // Recount #2: 80 hex digits, even.
+  { name: 'transaction-info-populated', type: 'TransactionInfo', expected: {
+      tx_id: 7n,
+      status: 'aborted',
+      reason: 'why-2',
+      abort_code: 'code-3',
+      error: 'err-4',
+      snapshot_version: 5n,
+      commit_version: 6n,
+      materialized: false,
+      visibility: null,
+    } },
+  // transaction-info-indeterminate (45 bytes): 86 = fixmap(6), 00 08, 01 ad
+  // "indeterminate" (15), 04 b3 "wal_outcome_unknown" (21), 05 09, 06 0a,
+  // 07 c2; 1 + 2 + 15 + 21 + 2 + 2 + 2 = 45 bytes, 90 hex digits.
+  { name: 'transaction-info-indeterminate', type: 'TransactionInfo', expected: {
+      tx_id: 8n,
+      status: 'indeterminate',
+      reason: null,
+      abort_code: null,
+      error: 'wal_outcome_unknown',
+      snapshot_version: 9n,
+      commit_version: 10n,
+      materialized: false,
+      visibility: null,
+    } },
+  // transaction-info-committed-visible (18 bytes): 84 = fixmap(4), 00 02,
+  // 01 a9 "committed" (11), 07 c3, 08 00 (Visible = bare unit id 0).
+  // Recount #1: 1 + 2 + 11 + 2 + 2 = 18. Recount #2: 36 hex digits, even.
+  { name: 'transaction-info-committed-visible', type: 'TransactionInfo', expected: {
+      tx_id: 2n,
+      status: 'committed',
+      reason: null,
+      abort_code: null,
+      error: null,
+      snapshot_version: null,
+      commit_version: null,
+      materialized: true,
+      visibility: 'visible',
+    } },
+  // transaction-info-committed-pending (26 bytes): 84 = fixmap(4), 00 03,
+  // 01 a9 "committed" (11), 07 c3, 08 81 01 83 00 05 01 06 02 00 (Pending =
+  // one-entry map {1: map3{0:5, 1:6, 2:0}}); 1 + 2 + 11 + 2 + 10 = 26, 52 hex.
+  { name: 'transaction-info-committed-pending', type: 'TransactionInfo', expected: {
+      tx_id: 3n,
+      status: 'committed',
+      reason: null,
+      abort_code: null,
+      error: null,
+      snapshot_version: null,
+      commit_version: null,
+      materialized: true,
+      visibility: { variant: 'pending', visible_through: 5, blocking_version: 6, reason: 'timeout' },
+    } },
 ];
 
 /** Structural deep equality: Uint8Array members compare element-wise. */
@@ -618,7 +728,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         continue;
       }
       if (!deepEq(decoded, row.expected)) {
-        failures.push(`${row.name}: decoded ${JSON.stringify(decoded)} != expected ${JSON.stringify(row.expected)}`);
+        failures.push(`${row.name}: decoded ${String(JSON.stringify(decoded, (_, v) => (typeof v === 'bigint' ? `${v}n` : v)))} != expected ${String(JSON.stringify(row.expected, (_, v) => (typeof v === 'bigint' ? `${v}n` : v)))}`);
         continue;
       }
       const writer = new WireWriter();
@@ -629,7 +739,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       }
     }
     expect(failures, `${NESTED_ACCEPT_VECTORS.length} nested vectors`).toEqual([]);
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(93);
+    expect(NESTED_ACCEPT_VECTORS.length).toBe(104);
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -689,9 +799,57 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     }
   });
 
+  it('the standalone adapter rejects fail with their oracle classes through the slice codec (round C4c-2)', () => {
+    // Every class is the exact oracle case: TableRef nil / map / 3-element /
+    // non-string element are `invalid-shape` and the trailing byte is
+    // `decode` (`converted/batch_side/table_ref_tests.rs` lines 85-113);
+    // RecordId 15-byte / 17-byte bins and a bare integer are `decode`
+    // (the exact-16 `ByteArray<16>` bound, `db_message.rs` lines 413-419);
+    // DurabilityOverride unknown member / zero retention / wrong member type
+    // are `decode` (`repo_ops_tests.rs` lines 230-302); TransactionInfo
+    // wrong type / missing status / duplicate id / committed without
+    // visibility / indeterminate without commit version / unknown status are
+    // `decode` (`transaction_info_tests.rs` lines 115-187).
+    const expectations: Readonly<Record<string, { type: string; kind: string }>> = {
+      'reject-table-ref-nil': { type: 'TableRef', kind: 'invalid-shape' },
+      'reject-table-ref-map': { type: 'TableRef', kind: 'invalid-shape' },
+      'reject-table-ref-three-elements': { type: 'TableRef', kind: 'invalid-shape' },
+      'reject-table-ref-non-string-element': { type: 'TableRef', kind: 'invalid-shape' },
+      'reject-table-ref-trailing-bytes': { type: 'TableRef', kind: 'decode' },
+      'reject-record-id-bin15': { type: 'RecordId', kind: 'decode' },
+      'reject-record-id-bin17': { type: 'RecordId', kind: 'decode' },
+      'reject-record-id-integer': { type: 'RecordId', kind: 'decode' },
+      'reject-durability-override-unknown-member': { type: 'DurabilityOverride', kind: 'decode' },
+      'reject-durability-override-zero-retention': { type: 'DurabilityOverride', kind: 'decode' },
+      'reject-durability-override-wrong-member-type': { type: 'DurabilityOverride', kind: 'decode' },
+      'reject-transaction-info-wrong-type': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-missing-status': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-duplicate-id': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-committed-without-visibility': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-indeterminate-without-commit-version': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-unknown-status': { type: 'TransactionInfo', kind: 'decode' },
+    };
+    expect(Object.keys(expectations).length).toBe(17);
+    for (const [name, expected] of Object.entries(expectations)) {
+      const vector = vectors.find((candidate) => candidate.name === name);
+      expect(vector?.error, name).toBe(expected.kind);
+      expect(vector?.type, name).toBe(expected.type);
+      try {
+        const reader = new StrictReader(bytesOfHex(vector!.hex));
+        readSliceValue(reader, expected.type, DEPTH);
+        reader.finish();
+        expect.unreachable(`${name} must be rejected`);
+      } catch (err) {
+        expect(err, name).toBeInstanceOf(WireStrictError);
+        expect((err as WireStrictError).kind, name).toBe(expected.kind);
+      }
+    }
+  });
+
   it('the nested families are exhaustive over the shared vectors and the generated tables', () => {
     const isSliceType = (type: string): boolean =>
-      isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type);
+      isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type)
+      || isSliceAdapter(type);
     // Every standalone (type-specific family) accept vector whose type the
     // slice owns is in the table, exactly once. A vector is type-specific
     // when its family IS the type name (the C3/C4a/C4c-1 hand-derived
@@ -714,23 +872,25 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // Shared-vector counts: the round C3 root vectors are retained (43 root
     // accepts / 30 root rejects; the tx_begin omitted-isolation canonical
     // frame was added by task #242 continuation 2) plus the four round C4a
-    // root frames (47), the 49 C3 nested families plus the 8 round C4a
-    // externally tagged enum families (57), the round C4a continuation
-    // GroupRef/ListOp goldens (72) and the Rust-only accept goldens of tasks
-    // #2105/#2107 (259 on the C4a branch), task #2108 adds 12 more (write and
-    // subscribe op types: 271); round C4c-1 adds the 11 newtype-variant /
-    // BatchLimits oracle goldens plus the 2 AggregateField rejects (13) and
-    // the 2 newly slice-owned buffer vectors (85 standalone table rows) and
-    // routes the 8 pre-existing `admin`/`batch`-family goldens of
-    // `ActivityRow` (2) and `ResourceRef` (6) through the table (93
-    // standalone rows, 284 vectors); task #2106 adds 10 more Rust-only accept
-    // goldens (access, purge, delete, call, corrupt-ref, interner-delta and
-    // ByteBuf types: 294 vectors in total).
+    // root frames (47) and the two round C4c-2 adapter-riding root frames
+    // `get_record` / `tx_committed` (49), the 49 C3 nested families plus the
+    // 8 round C4a externally tagged enum families (57), the round C4a
+    // continuation GroupRef/ListOp goldens (72) and the Rust-only accept
+    // goldens of tasks #2105/#2107 (259 on the C4a branch), task #2108 adds
+    // 12 more (write and subscribe op types: 271); round C4c-1 adds the 11
+    // newtype-variant / BatchLimits oracle goldens plus the 2 AggregateField
+    // rejects (13) and the 2 newly slice-owned buffer vectors (85 standalone
+    // table rows) and routes the 8 pre-existing `admin`/`batch`-family
+    // goldens of `ActivityRow` (2) and `ResourceRef` (6) through the table
+    // (93 standalone rows, 284 vectors); task #2106 adds 10 more Rust-only
+    // accept goldens (294 vectors); round C4c-2 adds the 11 adapter-owned
+    // standalone accepts and the 17 adapter rejects plus the 2 root frames
+    // (104 standalone rows, 324 vectors in total).
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
-    expect(rootAccepts.length).toBe(47);
+    expect(rootAccepts.length).toBe(49);
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(294);
+    expect(vectors.length).toBe(324);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

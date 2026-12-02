@@ -25,6 +25,7 @@ import { DB_REQUEST_IDS, DB_RESPONSE_IDS } from '../ids/ids.gen.js';
 import { decodeDbRequest } from '../root/request.js';
 import { decodeDbResponse } from '../root/response.js';
 import {
+  isSliceAdapter,
   isSliceEnum,
   isSliceExtEnum,
   isSliceNewtype,
@@ -32,6 +33,7 @@ import {
   readSliceValue,
   sliceDepthBudget,
 } from '../root/nested.js';
+import { getAdapter } from '../adapters/registry.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
 import { WireWriter } from '../primitives/writer.js';
 
@@ -135,7 +137,7 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    expect(rejects.length).toBe(53);
+    expect(rejects.length).toBe(70);
   });
 
   it('every vector name is unique', () => {
@@ -184,6 +186,44 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       }
     }
     expect(failures, `${accepts.length} accept vectors`).toEqual([]);
+  });
+
+  it('every adapter-owned accept vector decodes through its adapter and re-encodes byte for byte', () => {
+    // The generic structural round trip above proves the BYTES; this control
+    // proves the ADAPTER: the named form each adapter reads re-encodes, via
+    // the SAME adapter, to exactly the shared hex (round C4c-2 item 5).
+    const adapterAccepts = accepts.filter((vector) => isSliceAdapter(vector.type));
+    expect(adapterAccepts.map((vector) => vector.name).sort()).toEqual([
+      'durability-override-empty',
+      'durability-override-full',
+      'durability-override-retention-u64max',
+      'record-id-bin16',
+      'table-ref-main',
+      'table-ref-pair',
+      'transaction-info-committed-pending',
+      'transaction-info-committed-visible',
+      'transaction-info-indeterminate',
+      'transaction-info-minimal',
+      'transaction-info-populated',
+    ]);
+    const failures: string[] = [];
+    const budget = sliceDepthBudget();
+    for (const vector of adapterAccepts) {
+      try {
+        const reader = new StrictReader(bytesOfHex(vector.hex));
+        const decoded = getAdapter(vector.type).read(reader, budget);
+        reader.finish();
+        const writer = new WireWriter();
+        getAdapter(vector.type).write(writer, decoded, budget);
+        const actual = hexOf(writer.finish());
+        if (actual !== vector.hex) {
+          failures.push(`${vector.name}: adapter re-encoded ${actual} != ${vector.hex}`);
+        }
+      } catch (error) {
+        failures.push(`${vector.name} (${vector.type}): ${String(error)}`);
+      }
+    }
+    expect(failures, `${adapterAccepts.length} adapter accept vectors`).toEqual([]);
   });
 
   it('every root accept vector of a UNIT variant is exactly the bare id from the generated table', () => {
@@ -241,7 +281,11 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
         isSliceStruct(vector.type) ||
         isSliceEnum(vector.type) ||
         isSliceExtEnum(vector.type) ||
-        isSliceNewtype(vector.type)
+        isSliceNewtype(vector.type) ||
+        // Round C4c-2: the adapter-owned standalone types ride the slice
+        // codec too — `readSliceValue` dispatches them through the closed
+        // adapter registry (and the trailing-bytes case through finish()).
+        isSliceAdapter(vector.type)
       ) {
         // Standalone nested type of the C3 slice: not contract-shaped, so it
         // runs through the slice codec that the nested tests exercise.

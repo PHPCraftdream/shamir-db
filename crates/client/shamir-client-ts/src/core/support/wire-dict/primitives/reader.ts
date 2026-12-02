@@ -461,8 +461,8 @@ export class StrictReader {
     invalidShape('wire struct must be a map');
   }
 
-  /** UTF-8 string (fixstr, str8/16/32) decoded with a FATAL decoder that preserves U+FEFF. */
-  readStr(): string {
+  /** Raw str payload (fixstr/str8/16/32) WITHOUT UTF-8 validation (`rmp-serde` `read_str_data` fallback). */
+  readStrBytes(): Uint8Array {
     const marker = this.readU8();
     let length: number;
     if (marker >= 0xa0 && marker <= 0xbf) {
@@ -482,12 +482,12 @@ export class StrictReader {
           decodeFail('expected a MessagePack string');
       }
     }
-    const start = this.pos;
-    if (start + length > this.bytes.length) {
-      decodeFail('MessagePack input ended early');
-    }
-    this.pos = start + length;
-    const slice = this.bytes.subarray(start, this.pos);
+    return this.takeSlice(length);
+  }
+
+  /** UTF-8 string (fixstr, str8/16/32) decoded with a FATAL decoder that preserves U+FEFF. */
+  readStr(): string {
+    const slice = this.readStrBytes();
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     try {
       return decoder.decode(slice);

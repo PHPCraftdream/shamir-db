@@ -122,12 +122,13 @@ describe('root codec slice: accept vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    // 46 root accepts: the 43 of round C3 (including the tx_begin
+    // 48 root accepts: the 43 of round C3 (including the tx_begin
     // omitted-isolation canonical frame of task #242 continuation 2) plus the
     // four round C4a frames (wait_for_visibility, tx_commit with None,
-    // tx_commit with Some, visibility_observed); only execute is outside the
-    // slice.
-    expect(tested).toBe(46);
+    // tx_commit with Some, visibility_observed) and the two round C4c-2
+    // adapter-riding frames (get_record, tx_committed); only execute is
+    // outside the slice.
+    expect(tested).toBe(48);
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {

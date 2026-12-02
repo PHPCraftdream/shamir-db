@@ -3,7 +3,10 @@
  * C3, task #2030; round C4a adds the externally tagged enum family; round
  * C4c-1 adds the NEWTYPE variant of the externally tagged family, the
  * `usize`/`f64` terminals, fixed-size string arrays `[String; N]`, the
- * `FieldPath` alias and the pinned `BatchLimits` default functions).
+ * `FieldPath` alias and the pinned `BatchLimits` default functions; round
+ * C4c-2 adds the adapter-owned family `SLICE_ADAPTERS` and admits
+ * adapter-owned base types as struct members behind a closed, EMPTY seed
+ * gate).
  *
  * `generateNestedTables(snapshot)` recomputes the SELECTION RULE over the
  * parsed snapshot and returns the exact text of the generated module
@@ -33,7 +36,17 @@
  *   optional pinned fixed length `len` for a `[String; N]` member (round
  *   C4c-1, pinned by the `ResourceRef` Store/Table goldens in
  *   `converted/batch_side/resource_ref_tests.rs`), an optional pinned default
- *   value `dv` and the serde facts).
+ *   value `dv` and the serde facts);
+ * - `SLICE_ADAPTERS` (round C4c-2): for every ADAPTER-OWNED type of the
+ *   closed `ADAPTER_ORACLE_SEEDS` list (a hand-written type whose exact
+ *   numeric bytes a converted oracle pins but whose byte rule is bespoke and
+ *   can never be expressed by the table grammar), one row naming the adapter
+ *   module (`adapter`, derived from the type name) and the snapshot member
+ *   count (`members`, read from the snapshot — the drift controls prove the
+ *   rows come from the snapshot, not from a hard-coded table). The family is
+ *   DATA ONLY: no adapter is registered by generation; the runtime registry
+ *   (`wire-dict/adapters/registry.ts`) is filled by later rounds, one file
+ *   per adapter.
  *
  * SELECTION RULE (fixed point over `types`): verdict `indexed` AND (a plain
  * unit enum | a transparent newtype over a terminal | a DERIVED plain struct
@@ -58,10 +71,17 @@
  * none of the four has a converted exact-byte oracle: plan §1.3, and
  * `ActivityPage` appears only as a roundtrip sample in
  * `converted/roots_side/response_tests.rs:236-240`). Hand-written `indexed`
- * types (the snapshot's `ByteBuf`
- * and `DurabilityOverride`, both `impl: hand_written`) are NOT derived plain
- * structs and stay out. `Option`/`Vec` wrappers are transparent for
- * membership. `SecretString` is seeded in (see the oracle above).
+ * types stay out of the generic struct table; the ones whose exact bytes a
+ * converted oracle pins with golden literals join the closed adapter family
+ * instead (`ADAPTER_ORACLE_SEEDS` below — round C4c-2 re-evaluated the
+ * `DurabilityOverride` oracle and admitted it), while the rest (`ByteBuf`)
+ * stays out entirely. `Option`/`Vec` wrappers are transparent for
+ * membership; round C4c-2 additionally admits an ADAPTER-OWNED base type as
+ * a struct member (resolving through the runtime registry), and a struct
+ * whose eligibility rides that widening joins only through the closed
+ * (currently EMPTY) `ADAPTER_MEMBER_STRUCT_SEEDS` list, so the selection is
+ * unchanged in this round. `SecretString` is seeded in (see the oracle
+ * above).
  *
  * The function FAILS CLOSED: an unpinned `skip_serializing_if` value (only
  * `Option::is_none`, `is_false`, `Vec::is_empty`,
@@ -174,6 +194,106 @@ const MEMBER_TYPE_ALIASES: Readonly<Record<string, string>> = {
 const FIXED_STRING_ARRAY = /^\[String; (\d+)\]$/;
 
 /**
+ * Round C4c-2: the CLOSED list of ADAPTER-OWNED types — hand-written types
+ * whose exact numeric bytes a converted oracle pins with golden literals but
+ * whose byte rule is bespoke (the table grammar is never bent to fit them):
+ * - `TableRef`: bare string for the `main` repo, else the 2-string array
+ *   `[repo, table]`, no tags; pinned by exact golden literals in
+ *   `converted/batch_side/table_ref_tests.rs` (`NAMED_STRING` line 5,
+ *   `NAMED_PAIR` lines 6-8, `NAMED_MAP` lines 9-12, `NUMERIC_MAIN` line 13,
+ *   `NUMERIC_OTHER` lines 14-16);
+ * - `TransactionInfo`: nine members keyed by declaration index with the
+ *   cross-field v3 invariant; pinned by exact golden literals in
+ *   `converted/batch_side/transaction_info_tests.rs` (`POPULATED_NUMERIC`
+ *   lines 5-9, `POPULATED_NAMED` lines 10-19, `MINIMAL_NUMERIC` lines
+ *   20-22, `MINIMAL_NAMED` lines 23-27, `VALID_INDETERMINATE` lines 28-32);
+ * - `DurabilityOverride`: four `Option` members (`wal_commit`,
+ *   `wal_retention_max_bytes` as a DECIMAL STRING via `nonzero_u64_wire`,
+ *   `on_wal_retention_exceeded`, `replication_serve`); pinned by exact
+ *   golden byte-array literals in
+ *   `converted/ddl_side/repo_repl_source_tests/repo_ops_tests.rs`
+ *   (`CREATE_DURABILITY_FULL` lines 59-67, `ALTER_WITH_DEFAULT_DURABILITY`
+ *   line 70, `ALTER_DURABILITY_U64_MAX` lines 75-81), each enforced by an
+ *   exact `assert_eq!(wire_encode(...), CONSTANT)` check (lines 141-144 and
+ *   153-178). That file's own header (lines 19-21) says no PRIOR converted
+ *   oracle pinned these bytes and that they are hand-derived — it does NOT
+ *   say this converted oracle lacks literal pins: the file itself carries
+ *   the exact literals, which satisfies the seed rule.
+ *
+ * - `RecordId` (`crates/shamir-types`, hand-written newtype): the
+ *   `record_id_wire` fixed 16-byte msgpack `bin` form at the `get_record`
+ *   site (`crates/query/shamir-query-types/src/wire/db_message.rs` lines
+ *   375-420). The continuation decision of round C4c-2 supersedes the
+ *   earlier fail-closed exclusion: the exact golden literals are
+ *   hand-derived from the Rust sources and validated in CI against the
+ *   actual Rust decode/re-encode (`converted/roots_side/request_tests.rs`
+ *   lines 315-322, GetRecord sample `RecordId([7u8; 16])`), so the form is
+ *   pinned. The base58 sites (`CorruptRecordRef`, `InsertedRecord`) are
+ *   DIFFERENT wire forms and stay out; the adapter owns ONLY the
+ *   `record_id_wire` bin form.
+ * A type OUTSIDE this list is never adapter-owned (the set is closed); a
+ * member whose base type is in this list is membership-admissible (see the
+ * struct closure below) but resolves through the runtime registry, never
+ * through a table. The ROOT CLOSURE that rides `DurabilityOverride`
+ * (`CreateRepoOp` member id 5 `durability`, `CREATE_FULL` lines 44-52, and
+ * `AlterRepoOp` member id 1 `durability`) stays OUT of the generic slice
+ * tables behind the closed, EMPTY `ADAPTER_MEMBER_STRUCT_SEEDS` gate (an
+ * adapter owns a MEMBER type, not its enclosing structs), and neither root
+ * variant is wired this round.
+ */
+const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  // Keep the oracle list in snapshot key order for readability.
+  // `DurabilityOverride` IS adapter-owned: its converted oracle pins exact
+  // golden literals (repo_ops_tests.rs lines 59-67, 70, 75-81, asserted at
+  // lines 141-144 and 153-178); see the note above.
+  'DurabilityOverride',
+  'TableRef',
+  'TransactionInfo',
+  // Round C4c-2 continuation: the `record_id_wire` fixed 16-byte bin form
+  // (`crates/query/shamir-query-types/src/wire/db_message.rs` lines 375-420)
+  // — see the exclusion note above for the superseded decision.
+  'RecordId',
+]);
+
+/**
+ * Round C4c-2 closure gate: admitting an adapter-owned base type as a struct
+ * member is a WIDENED fact of the round, so a struct whose eligibility rides
+ * it joins ONLY through this closed oracle-seed list — the same rule as
+ * `STRUCT_ORACLE_SEEDS` for the C4c-1 widening. The list is EMPTY in this
+ * round: enclosing structs such as `AlterRepoOp` do not join the generic
+ * tables merely because their member is adapter-owned (a parent of a
+ * `RecordId` member, e.g. `CorruptRecordRef`, is kept out the same way).
+ * The generic table selection is unchanged by the widening.
+ */
+const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([]);
+
+/**
+ * The CLOSED seed list of the root payload variants that may carry an
+ * adapter-owned member (`generate-ids.ts` reads it): a root variant whose
+ * eligibility rides an adapter-owned member joins ONLY through this list,
+ * the same fail-closed rule as `ADAPTER_MEMBER_STRUCT_SEEDS`. Round C4c-2
+ * item 2 seeds `get_record`; item 4 adds `tx_committed` (the oracle sample
+ * `DbResponse::TxCommitted { transaction: TransactionInfo::committed(1, 41,
+ * 42, true) }`, response_tests.rs lines 283-289).
+ */
+export const ROOT_ADAPTER_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
+
+/**
+ * Round C4c-2: the CLOSED adapter module-name mapping, one entry per
+ * `ADAPTER_ORACLE_SEEDS` entry (kebab-case of the Rust type name, the
+ * module file the per-type adapters of later rounds must use:
+ * `TableRef` → `table-ref`, `TransactionInfo` → `transaction-info`,
+ * `DurabilityOverride` → `durability-override`,
+ * `RecordId` → `record-id`).
+ */
+const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
+  DurabilityOverride: 'durability-override',
+  TableRef: 'table-ref',
+  TransactionInfo: 'transaction-info',
+  RecordId: 'record-id',
+};
+
+/**
  * The closed list of the slice types round C4c-1 ADDS (the oracle-seeded
  * enums plus the plain `BatchLimits` struct): a struct that closes over one
  * of these needs its own converted exact-byte oracle (see
@@ -229,6 +349,16 @@ function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: Readonly
     if (base === 'usize' || base === 'f64' || FIXED_STRING_ARRAY.test(base)) return true;
     return C4C1_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
+}
+
+/**
+ * Round C4c-2 gate: does this struct's membership ride the adapter widening
+ * (a member whose base type is adapter-owned)? If so the struct must be
+ * oracle-seeded (`ADAPTER_MEMBER_STRUCT_SEEDS`) instead of silently riding
+ * the widened closure.
+ */
+function structRidesAdapterMembership(fields: readonly SnapshotField[]): boolean {
+  return fields.some((field) => ADAPTER_ORACLE_SEEDS.has(shortName(unwrap(field.type).inner)));
 }
 
 /** Pinned Rust `#[default]` unit-enum variants (see the module doc). */
@@ -382,6 +512,27 @@ function shortName(type: string): string {
 }
 
 /**
+ * Struct-member eligibility matching `memberTag` EXACTLY: terminals wrapped in
+ * a generic `Vec` are NOT admissible (memberTag would reject the emitted row)
+ * except the `Vec<String>` terminal (the `string-array` tag), a serde_bytes
+ * `Vec<u8>` (the `bytes` tag — ONLY the exact `Vec<u8>` type; memberTag fails
+ * `Option<Vec<u8>>` with or without the annotation, so it must fail here too)
+ * and a `Vec` of a slice or adapter-owned type (an adapter-owned base type
+ * resolves through the registry, never through a table).
+ */
+function structMemberAdmissible(field: SnapshotField, slice: ReadonlySet<string>): boolean {
+  const { vec, inner } = unwrap(field.type);
+  const base = shortName(inner);
+  if (!vec) {
+    return baseIsTerminal(base) || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
+  }
+  if (base === 'u8') {
+    return field.type === 'Vec<u8>' && (field.serde ?? []).some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
+  }
+  return base === 'String' || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
+}
+
+/**
  * The fixed-point slice selection over `snapshot.types` (see the module
  * doc). `SecretString` is seeded from its hand-written transparent oracle;
  * struct entries must be `impl: derived`, which keeps the hand-written
@@ -443,9 +594,9 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
             ok = false;
           }
           if (!ok) break;
-          const { inner } = unwrap(field.type);
-          const base = shortName(inner);
-          if (baseIsTerminal(base) || slice.has(base)) continue;
+          // Round C4c-2: an adapter-owned base type is membership-admissible
+          // (it resolves through the registry, never through a table).
+          if (structMemberAdmissible(field, slice)) continue;
           ok = false;
         }
         // Round C4c-1 oracle gate: a struct whose closure rides a widened
@@ -453,6 +604,11 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
         // by a converted exact-byte oracle (`STRUCT_ORACLE_SEEDS`); an
         // unpinned one fails closed and stays out.
         if (ok && structNeedsOracleSeed(fields, slice) && !STRUCT_ORACLE_SEEDS.has(name)) {
+          continue;
+        }
+        // Round C4c-2 adapter gate: an adapter-riding struct without its own
+        // converted exact-byte oracle fails closed and stays out.
+        if (ok && structRidesAdapterMembership(fields) && !ADAPTER_MEMBER_STRUCT_SEEDS.has(name)) {
           continue;
         }
         if (ok) {
@@ -467,6 +623,13 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
 
 function fail(message: string): never {
   throw new Error(`wire dictionary nested tables: ${message}`);
+}
+
+/** True when `base` names a closed adapter-owned type (`ADAPTER_ORACLE_SEEDS`).
+ * Exported for `generate-ids.ts`, which admits adapter-owned members at the
+ * seeded root payload variants. */
+export function isAdapterOwnedBase(base: string): boolean {
+  return ADAPTER_ORACLE_SEEDS.has(base);
 }
 
 /**
@@ -557,7 +720,12 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
     if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation') {
       fail(`deserialize_with on nested field "${field.wire}"`);
     }
-    if (fact.name === 'with' && !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>')) {
+    if (fact.name === 'with' &&
+        !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>') &&
+        // Round C4c-2 continuation: the pinned `record_id_wire` codec on the
+        // `RecordId` member (db_message.rs lines 385, 404-420 — fixed 16-byte
+        // bin) is a pinned byte rule too.
+        !(fact.value === 'record_id_wire' && shortName(field.type) === 'RecordId')) {
       fail(`unsupported with on field "${field.wire}"`);
     }
   }
@@ -587,7 +755,12 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   const vecMatch = /^Vec<(.+)>$/.exec(type);
   if (vecMatch !== null) {
     const base = shortName(vecMatch[1]!);
-    if (!slice.has(base)) fail(`Vec element outside the slice on field "${field.wire}"`);
+    // Round C4c-2: Option/Vec wrappers are transparent — a Vec of an
+    // adapter-owned type resolves through the registry exactly like the
+    // plain/Option member below, so it is admitted with `vec: true`.
+    if (!slice.has(base) && !ADAPTER_ORACLE_SEEDS.has(base)) {
+      fail(`Vec element outside the slice on field "${field.wire}"`);
+    }
     return { option, vec: true, tag: base };
   }
   // Round C4c-1: the closed alias table (see `MEMBER_TYPE_ALIASES`).
@@ -596,6 +769,9 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   // inherited `Object.prototype` member.
   const alias = Object.hasOwn(MEMBER_TYPE_ALIASES, base) ? MEMBER_TYPE_ALIASES[base] : undefined;
   if (alias !== undefined) return { option, vec: false, tag: alias };
+  // Round C4c-2: an adapter-owned member resolves through the registry; the
+  // emitted row carries the type name as the tag.
+  if (ADAPTER_ORACLE_SEEDS.has(base)) return { option, vec: false, tag: base };
   if (!slice.has(base)) fail(`member outside the slice on field "${field.wire}"`);
   return { option, vec: false, tag: base };
 }
@@ -620,18 +796,22 @@ function memberRowText(index: number, field: SnapshotField, tag: string, option:
 const MODULE_HEADER = `/**
  * GENERATED FILE - do not edit by hand.
  *
- * The nested slice tables of the wire dictionary (rounds C3, C4a and C4c-1):
- * for every type the selection rule selects (plain unit enums, externally
- * tagged enums with unit, NEWTYPE and struct variants, transparent newtypes
- * over a terminal, derived plain structs whose members are terminal,
- * \`Option\`/\`Vec\` of terminal or another slice type), the ordered
+ * The nested slice tables of the wire dictionary (rounds C3, C4a, C4c-1 and
+ * C4c-2): for every type the selection rule selects (plain unit enums,
+ * externally tagged enums with unit, NEWTYPE and struct variants, transparent
+ * newtypes over a terminal, derived plain structs whose members are
+ * terminal, adapter-owned, \`Option\`/\`Vec\` of those or another slice type),
+ * the ordered
  * unit-variant table (\`SLICE_ENUMS\`, declaration order), the ordered
  * variant table of the externally tagged enums (\`SLICE_EXT_ENUMS\`, with the
  * \`deny_unknown_fields\` flag, per-variant \`newtype\` flags and
  * per-struct/newtype-variant member tables), the inner terminal tag of a
- * transparent newtype (\`SLICE_NEWTYPES\`) and the member table of a plain
+ * transparent newtype (\`SLICE_NEWTYPES\`), the member table of a plain
  * struct in declaration order (\`SLICE_STRUCTS\`, with the
- * \`deny_unknown_fields\` flag). Regenerated by the pure function
+ * \`deny_unknown_fields\` flag) and the closed family of the adapter-owned
+ * types with their adapter module names and snapshot member counts
+ * (\`SLICE_ADAPTERS\`; data only — the runtime registry lives in
+ * \`wire-dict/adapters/registry.ts\`). Regenerated by the pure function
  * \`generateNestedTables\` in \`./generate-nested.ts\` from the snapshot
  * \`docs/guide-docs/client-server-protocol-spec/wire-dictionary.json\`; the
  * drift test \`ids/__tests__/ids-drift.test.ts\` regenerates this text and
@@ -731,6 +911,30 @@ export function generateNestedTables(snapshot: unknown): string {
     });
     out.push('    ]),\n');
     out.push('  }),\n');
+  }
+  out.push('});\n\n');
+  // Round C4c-2: the closed adapter-owned family. Each seed must exist in
+  // the snapshot with `impl: hand_written`; the row is derived from the
+  // snapshot (member count), not hard-coded, so a mutated snapshot drifts
+  // the generated text (see the drift controls).
+  out.push('export const SLICE_ADAPTERS = Object.freeze({\n');
+  for (const name of ADAPTER_ORACLE_SEEDS) {
+    if (!Object.hasOwn(types, name)) fail(`adapter-owned type ${name} is missing from the snapshot`);
+  }
+  for (const name of Object.keys(types)) {
+    if (!ADAPTER_ORACLE_SEEDS.has(name)) continue;
+    const entry = types[name]!;
+    if (entry.impl !== 'hand_written') fail(`adapter-owned type ${name} is not impl: hand_written`);
+    const members = (entry.fields ?? []).length;
+    // Own keys only: the mapping is a closed literal, never a prototype
+    // inherited member.
+    const moduleName = Object.hasOwn(ADAPTER_MODULE_NAMES, name)
+      ? ADAPTER_MODULE_NAMES[name]
+      : undefined;
+    if (moduleName === undefined) {
+      fail(`adapter-owned type ${name} has no pinned adapter module name`);
+    }
+    out.push(`  '${name}': Object.freeze({ adapter: '${moduleName}', members: ${members} }),\n`);
   }
   out.push('});\n');
   return out.join('');

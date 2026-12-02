@@ -209,6 +209,11 @@ function selectedPayloadVariants(root: string): readonly string[] {
     return inner;
   };
   const slice = new Set<string>(['SecretString']);
+  // Round C4c-2: the adapter-owned family and the seeded root payload
+  // variants, mirroring `ADAPTER_ORACLE_SEEDS` / `ROOT_ADAPTER_PAYLOAD_SEEDS`
+  // in `ids/generate-nested.ts` (item 2 `get_record`, item 4 `tx_committed`).
+  const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId']);
+  const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
   // Round C4a: the externally tagged enums whose unit/struct-variant numeric
   // bytes a converted oracle pins with exact goldens (`visibility_tests.rs`
   // lines 43-113, `tagged/list_op_tests.rs` lines 44-112 and
@@ -221,10 +226,14 @@ function selectedPayloadVariants(root: string): readonly string[] {
     'GroupRef',
   ]);
   // Supported-field membership: no `flatten`, no `deserialize_with`, no
-  // `with` beyond `serde_bytes` on exact `Vec<u8>`, and `Vec<u8>` is
+  // `with` beyond `serde_bytes` on exact `Vec<u8>` or the pinned
+  // `record_id_wire` on exactly `RecordId` (the C4c-2 continuation rule of
+  // `memberTag` in `ids/generate-ids.ts`), and `Vec<u8>` is
   // terminal `bytes` ONLY under `with: serde_bytes` (an unannotated
   // `Vec<u8>` is not admissible). A member is admissible when it is
-  // supported and its unwrapped base is terminal or in the slice.
+  // supported and its unwrapped base is terminal, in the slice, or one of
+  // the closed adapter seeds (an adapter-owned member resolves through the
+  // registry, never through a table).
   const memberSupported = (field: LocalField): boolean => {
     const facts = field.serde ?? [];
     if (
@@ -236,7 +245,12 @@ function selectedPayloadVariants(root: string): readonly string[] {
           // wire rule: tx_begin stays covered. Every OTHER
           // `deserialize_with` still excludes the member.
           (fact.name !== 'deserialize_with' || fact.value === 'deserialize_tx_isolation') &&
-          (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>')),
+          // Round C4c-2: `serde_bytes` on exact `Vec<u8>` AND the pinned
+          // `record_id_wire` on EXACTLY `RecordId` (shortName of the RAW
+          // type, mirroring `memberTag`); every other `with` excludes.
+          (fact.name !== 'with' ||
+            (fact.value === 'serde_bytes' && field.type === 'Vec<u8>') ||
+            (fact.value === 'record_id_wire' && shortName(field.type) === 'RecordId')),
       )
     ) {
       return false;
@@ -245,7 +259,7 @@ function selectedPayloadVariants(root: string): readonly string[] {
       return false;
     }
     const base = shortName(unwrap(field.type));
-    return terminal(base) || slice.has(base);
+    return terminal(base) || slice.has(base) || ADAPTER_SEEDS.has(base);
   };
   let changed = true;
   while (changed) {
@@ -306,6 +320,11 @@ function selectedPayloadVariants(root: string): readonly string[] {
       if (slice.has(base) && structEntry !== undefined && structEntry.kind === 'struct') {
         selected.push(variant.wire);
       }
+      continue;
+    }
+    const ridesAdapter = (variant.fields as readonly LocalField[]).some((field) =>
+      ADAPTER_SEEDS.has(shortName(unwrap(field.type))));
+    if (ridesAdapter && !PAYLOAD_ADAPTER_SEEDS.has(variant.wire)) {
       continue;
     }
     const allIn = (variant.fields as readonly LocalField[]).every(memberSupported);
