@@ -2157,5 +2157,93 @@
     "type": "serde_bytes::ByteBuf",
     "kind": "accept",
     "hex": "c4020a0b"
+  },
+  {
+    "name": "reject-at-unknown-variant",
+    "family": "read",
+    "type": "At",
+    "kind": "reject",
+    "hex": "8102c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-ddl-op-kind-unknown-variant",
+    "family": "read",
+    "type": "DdlOpKind",
+    "kind": "reject",
+    "hex": "810bc0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-ddl-op-state-unknown-variant",
+    "family": "read",
+    "type": "DdlOpState",
+    "kind": "reject",
+    "hex": "8105c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-sub-action-unknown-variant",
+    "family": "read",
+    "type": "SubAction",
+    "kind": "reject",
+    "hex": "8103c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-purge-scope-unknown-variant",
+    "family": "batch",
+    "type": "PurgeScope",
+    "kind": "reject",
+    "hex": "8102c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-purgescope-wrong-member-type",
+    "family": "batch",
+    "type": "PurgeScope",
+    "kind": "reject",
+    "hex": "81008100a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-purgescope-multiple-entries",
+    "family": "batch",
+    "type": "PurgeScope",
+    "kind": "reject",
+    "hex": "8200c001c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-order-by-item-unknown-member",
+    "family": "read",
+    "type": "OrderByItem",
+    "kind": "reject",
+    "hex": "82009003c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-order-by-item-wrong-member-type",
+    "family": "read",
+    "type": "OrderByItem",
+    "kind": "reject",
+    "hex": "8200c001c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-purge-history-unknown-member",
+    "family": "batch",
+    "type": "PurgeHistoryOp",
+    "kind": "reject",
+    "hex": "8500a5757365727301a46d61696e02810181003c03a261620400",
+    "error": "decode"
+  },
+  {
+    "name": "reject-alter-subscription-op-unknown-nested-variant",
+    "family": "read",
+    "type": "AlterSubscriptionOp",
+    "kind": "reject",
+    "hex": "8200a1730105",
+    "error": "decode"
   }
 ]

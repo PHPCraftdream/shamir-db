@@ -65,6 +65,15 @@ interface ExtEnumVariantRow {
 /** Generated table of one externally tagged enum of the slice. */
 interface ExtEnumTable {
   readonly deny: boolean;
+  /** Round C4gh: a PLAIN `#[derive(Serialize, Deserialize)]` enum — the
+   * exact converted Rust oracles pin the whole plain-Serde class set
+   * (at_tests.rs lines 143-151, purge_tests.rs lines 236-247,
+   * subscription_tests.rs lines 271-290, ddl_op_state_tests.rs lines 181-200,
+   * ddl_op_kind_tests.rs lines 236-249): an unknown UNSIGNED variant
+   * identifier AND the enum-site shape mismatches (empty map, bare
+   * payload-variant id, multi-entry map) are `decode`, not
+   * `invalid-identifier`/`invalid-shape`/`multiple-entries`. */
+  readonly plain?: true;
   readonly variants: readonly ExtEnumVariantRow[];
 }
 
@@ -134,7 +143,10 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     // for a unit variant, `{id: nil}` decodes a unit variant, a one-entry map
     // `{id: payload}` carries a struct variant, and every error class matches
     // the Rust decoder at ANY depth (`entry.rs` maps the generated visitor's
-    // error strings).
+    // error strings). For a `plain: true` table the option below ALSO flips
+    // the plain-Serde class set (`readExternalEnum` doc comment): unknown
+    // unsigned ids and the empty-map/bare-payload-id/multi-entry-map shape
+    // sites are `decode`, per the same converted oracles.
     const variants: ExternalEnumVariant<Record<string, unknown>>[] = extTable.variants.map((variant) => {
       if (variant.unit) {
         return { id: variant.index, unit: true as const };
@@ -162,7 +174,12 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
         },
       };
     });
-    const decoded = readExternalEnum(reader, variants, type);
+    const decoded = readExternalEnum(
+      reader,
+      variants,
+      type,
+      extTable.plain === true ? { unknownUnsignedIdentifier: 'decode' } : undefined,
+    );
     const row = extTable.variants.find((candidate) => candidate.index === decoded.id);
     if (row === undefined) {
       throw new WireStrictError('decode', `${type} variant id ${decoded.id} outside the declaration order`);

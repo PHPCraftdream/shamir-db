@@ -1,0 +1,400 @@
+/**
+ * INDEPENDENT mirror controls for the round C4gh slice additions (task
+ * #2030, round C4gh): the closed covered set versus the seed lists, the
+ * contiguous `0..n-1` row indices of the new generated entries, the
+ * mutated-snapshot drift controls, and the blocked-types-out controls.
+ * This file is intentionally separate from `ids-drift.test.ts` (which is at
+ * its 1000-line budget) and re-derives its expectations from the committed
+ * tables and the snapshot, never from the generator's seed lists.
+ */
+
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+import { generateNestedTables } from '../generate-nested.js';
+import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../nested.gen.js';
+import { WireStrictError, type WireStrictErrorKind } from '../../primitives/errors.js';
+import { StrictReader } from '../../primitives/reader.js';
+import { readSliceValue } from '../../root/nested.js';
+
+/** The part of the snapshot the controls read. */
+interface SnapshotField {
+  readonly wire: string;
+  readonly type: string;
+  readonly serde?: readonly { readonly name: string; readonly value?: string }[];
+}
+interface SnapshotVariant {
+  readonly wire: string;
+  readonly shape: string;
+  readonly fields?: readonly SnapshotField[];
+}
+interface SnapshotType {
+  readonly kind?: string;
+  readonly verdict?: string;
+  readonly impl?: string;
+  readonly serde?: readonly { readonly name: string; readonly value?: string }[];
+  readonly variants?: readonly SnapshotVariant[];
+  readonly fields?: readonly SnapshotField[];
+}
+interface Snapshot {
+  readonly types: Record<string, SnapshotType>;
+}
+
+const snapshotUrl = new URL(
+  '../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
+  import.meta.url,
+);
+const committedNestedUrl = new URL('../nested.gen.ts', import.meta.url);
+
+const snapshot = JSON.parse(readFileSync(snapshotUrl, 'utf8')) as Snapshot;
+const committedNested = readFileSync(committedNestedUrl, 'utf8');
+
+/** Row shape of a generated member table entry. */
+interface MemberRow {
+  readonly index: number;
+  readonly wire: string;
+  readonly type: string;
+  readonly option: boolean;
+  readonly dv?: unknown;
+}
+
+/** The CLOSED round C4gh seed lists (independent restatement, not an import). */
+const C4GH_EXT_ENUM_SEEDS = ['At', 'DdlOpKind', 'DdlOpState', 'PurgeScope', 'SubAction'] as const;
+const C4GH_STRUCT_SEEDS = [
+  'OrderBy',
+  'OrderByItem',
+  'ChgrpOp',
+  'ChmodOp',
+  'ChownOp',
+  'PurgeHistoryOp',
+  'AlterSubscriptionOp',
+] as const;
+
+/** Types that must stay OUT of every generated table (blocked, report-only). */
+const BLOCKED_TYPES = [
+  'Temporal', // AsOf/History variants have no exact-byte oracle (`temporal_tests.rs` 67-69)
+  'GroupBy', // needs `Filter` (a later round)
+  'DeleteOp', // needs `TableRef` (sibling adapter) and `Filter`
+  'SubscriptionSource', // needs `TableRef` and `Filter`
+  'CallOp', // needs `FilterValue`
+  'CorruptRecordRef', // base58 `RecordId` `with` adapter (sibling)
+  'ByteBuf', // sibling adapter-owned hand-written type
+  'CreateRepoOp', // needs `DurabilityOverride` (sibling adapter)
+  'AlterRepoOp', // needs `DurabilityOverride` (sibling adapter)
+  'BufferConfigPatch', // `Option<Option<u64>>` double-option grammar not this round
+  'AlterBufferConfigOp', // `Option<Option<u64>>` double-option grammar not this round
+  'InternerDelta', // `Vec<(u64, String)>` tuple-pair grammar not this round
+  'DdlOpStatus', // member `RecordId` with a sibling-owned `with` adapter
+] as const;
+
+describe('round C4gh slice additions: closed covered set', () => {
+  it('the round additions are exactly the closed seed lists, in the generated tables', () => {
+    const extKeys = Object.keys(SLICE_EXT_ENUMS);
+    const structKeys = Object.keys(SLICE_STRUCTS);
+    for (const name of C4GH_EXT_ENUM_SEEDS) {
+      expect(extKeys, name).toContain(name);
+      expect(snapshot.types[name]!.kind, name).toBe('enum');
+    }
+    for (const name of C4GH_STRUCT_SEEDS) {
+      expect(structKeys, name).toContain(name);
+      expect(snapshot.types[name]!.kind, name).toBe('struct');
+    }
+    // No other type joined via the round: the previous ext-enum keys plus
+    // exactly the five seeds, and the struct table grew by exactly seven.
+    expect(extKeys).toEqual([
+      'ActivityRow',
+      'ResourceRef',
+      'GroupRef',
+      'VisibilityState',
+      'VisibilityWait',
+      'SelectExprValue',
+      'AggregateField',
+      ...C4GH_EXT_ENUM_SEEDS.filter((n) => n !== 'SubAction'),
+      'NumDto',
+      'ListOp',
+      'SubAction',
+    ]);
+    expect(structKeys.length).toBe(93);
+  });
+
+  it('the blocked types stay out of every generated table', () => {
+    const allKeys = [
+      ...Object.keys(SLICE_ENUMS),
+      ...Object.keys(SLICE_EXT_ENUMS),
+      ...Object.keys(SLICE_NEWTYPES),
+      ...Object.keys(SLICE_STRUCTS),
+    ];
+    for (const name of BLOCKED_TYPES) {
+      expect(allKeys, name).not.toContain(name);
+      expect(committedNested.includes(`'${name}'`), name).toBe(false);
+    }
+  });
+});
+
+describe('round C4gh slice additions: contiguous rows read from the snapshot', () => {
+  it('every new externally tagged enum table has variant indices 0..n-1 in declaration order', () => {
+    for (const name of C4GH_EXT_ENUM_SEEDS) {
+      const table = SLICE_EXT_ENUMS[name]!;
+      const variants = snapshot.types[name]!.variants!;
+      expect(table.variants.length, name).toBe(variants.length);
+      table.variants.forEach((variant, index) => {
+        expect(variant.index, `${name}[${index}]`).toBe(index);
+        expect(variant.wire, `${name}[${index}].wire`).toBe(variants[index]!.wire);
+        expect(variant.unit, `${name}[${index}].unit`).toBe(variants[index]!.shape === 'unit');
+        const fields = variant.unit ? [] : variants[index]!.fields ?? [];
+        expect(variant.fields.length, `${name}[${index}].fields`).toBe(fields.length);
+        variant.fields.forEach((row, fieldIndex) => {
+          const payloadRow = row as unknown as MemberRow;
+          expect(payloadRow.index, `${name}[${fieldIndex}]`).toBe(fieldIndex);
+          expect(payloadRow.wire, `${name}[${fieldIndex}].wire`).toBe(fields[fieldIndex]!.wire);
+          expect(payloadRow.option, `${name}[${fieldIndex}].option`).toBe(
+            /^Option<.+>$/.test(fields[fieldIndex]!.type),
+          );
+        });
+      });
+    }
+  });
+
+  it('every new struct member table has declaration indices 0..n-1 and snapshot wire names', () => {
+    for (const name of C4GH_STRUCT_SEEDS) {
+      const table = SLICE_STRUCTS[name]!;
+      const fields = snapshot.types[name]!.fields!;
+      expect(table.fields.length, name).toBe(fields.length);
+      table.fields.forEach((row, index) => {
+        const payloadRow = row as unknown as MemberRow;
+        expect(payloadRow.index, `${name}[${index}]`).toBe(index);
+        expect(payloadRow.wire, `${name}[${index}].wire`).toBe(fields[index]!.wire);
+        expect(payloadRow.option, `${name}[${index}].option`).toBe(
+          /^Option<.+>$/.test(fields[index]!.type),
+        );
+        const hasDefault = (fields[index]!.serde ?? []).some((fact) => fact.name === 'default');
+        expect(payloadRow.dv !== undefined, `${name}[${index}].dv`).toBe(hasDefault);
+      });
+    }
+  });
+
+  it('the OrderByItem FieldPath alias member is the string-array tag', () => {
+    const field = SLICE_STRUCTS['OrderByItem']!.fields[0] as unknown as MemberRow & { type: string };
+    expect(snapshot.types['OrderByItem']!.fields![0]!.type).toBe('FieldPath');
+    expect(field.type).toBe('string-array');
+  });
+});
+
+describe('round C4gh slice additions: mutated-snapshot drift controls', () => {
+  it('a mutated externally tagged enum variant list drifts the tables (moved from ids-drift.test.ts)', () => {
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    mutated.types['VisibilityWait'] = {
+      ...mutated.types['VisibilityWait']!,
+      variants: mutated.types['VisibilityWait']!.variants!.slice(1),
+    };
+    expect(generateNestedTables(mutated)).not.toBe(committedNested);
+  });
+
+  it('mutating the At newtype inner type evicts At and drifts the tables', () => {
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    const entry = mutated.types['At']!;
+    // An unannotated `Vec<u8>` is NOT an admissible member (it needs
+    // `with: serde_bytes`), so the newtype variant fails closed and the
+    // whole enum is evicted from the tables.
+    const variants = entry.variants!.map((variant) =>
+      variant.wire === 'timestamp'
+        ? { ...variant, fields: [{ ...variant.fields![0]!, type: 'Vec<u8>' }] }
+        : variant,
+    );
+    mutated.types['At'] = { ...entry, variants };
+    const generated = generateNestedTables(mutated);
+    expect(generated).not.toBe(committedNested);
+    expect(generated.includes("'At'")).toBe(false);
+  });
+
+  it('an unpinned default fn on OrderByItem.direction fails the generation closed', () => {
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    const entry = mutated.types['OrderByItem']!;
+    const fields = entry.fields!.map((field) =>
+      field.wire === 'direction'
+        ? { ...field, serde: [{ name: 'default', value: 'default_bogus' }] }
+        : field,
+    );
+    mutated.types['OrderByItem'] = { ...entry, fields };
+    expect(() => generateNestedTables(mutated)).toThrowError(/unpinnable default fn/);
+  });
+
+  it('adding deserialize_with to a PurgeScope member evicts PurgeScope AND PurgeHistoryOp', () => {
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    const entry = mutated.types['PurgeScope']!;
+    const variants = entry.variants!.map((variant) => ({
+      ...variant,
+      fields: [{ ...variant.fields![0]!, serde: [{ name: 'deserialize_with', value: 'de_x' }] }],
+    }));
+    mutated.types['PurgeScope'] = { ...entry, variants };
+    const generated = generateNestedTables(mutated);
+    expect(generated.includes("'PurgeScope'")).toBe(false);
+    expect(generated.includes("'PurgeHistoryOp'")).toBe(false);
+    expect(generated).not.toBe(committedNested);
+  });
+
+  it('demoting SubAction to hand_written evicts SubAction AND AlterSubscriptionOp', () => {
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    mutated.types['SubAction'] = { ...mutated.types['SubAction']!, impl: 'hand_written' };
+    const generated = generateNestedTables(mutated);
+    expect(generated.includes("'SubAction'")).toBe(false);
+    expect(generated.includes("'AlterSubscriptionOp'")).toBe(false);
+    expect(generated).not.toBe(committedNested);
+  });
+
+  it('a non-alias foreign member type still keeps its struct out (ChgrpOp rider check)', () => {
+    // Control that the FieldPath admission did not widen anything else:
+    // renaming the AlterSubscriptionOp action member to a snapshot-foreign
+    // type evicts the struct (fail-closed member rule).
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    const entry = mutated.types['AlterSubscriptionOp']!;
+    const fields = entry.fields!.map((field) =>
+      field.wire === 'action' ? { ...field, type: 'FieldRoute' } : field,
+    );
+    mutated.types['AlterSubscriptionOp'] = { ...entry, fields };
+    const generated = generateNestedTables(mutated);
+    expect(generated.includes("'AlterSubscriptionOp'")).toBe(false);
+  });
+});
+
+// ── round C4gh follow-up: plain-Serde class mirror over the typed reader ────
+
+/**
+ * Reads the bytes as one `type` slice value and returns the WireStrictError
+ * kind, failing the frame when it decodes. Depth mirrors the slice budget
+ * hand-off (`readSliceValue(reader, type, depth)`).
+ */
+function expectRejected(bytes: readonly number[], type: string, kind: WireStrictErrorKind): void {
+  try {
+    readSliceValue(new StrictReader(new Uint8Array([...bytes])), type, 16);
+  } catch (error) {
+    if (error instanceof WireStrictError) {
+      expect(error.kind, `${type} over [${bytes.map((b) => b.toString(16)).join(' ')}]`).toBe(kind);
+      return;
+    }
+    throw error;
+  }
+  throw new Error(`${type} frame [${bytes.join(' ')}] unexpectedly decoded`);
+}
+
+describe('round C4gh plain-Serde classes mirror the exact converted oracles', () => {
+  // `purge_tests.rs:236-247` — wire_decode::<PurgeScope>.
+  it('PurgeScope: unknown id, empty map, bare payload id, extra entry are decode', () => {
+    expectRejected([0x81, 0x02, 0xc0], 'PurgeScope', 'decode'); // unknown unsigned id 2; 3 bytes: 0x81 map(1 entry), 0x02 key, 0xc0 nil — 1+1+1
+    expectRejected([0x80], 'PurgeScope', 'decode'); // empty enum map; 1 byte: 0x80 map(0 entries)
+    expectRejected([0x01], 'PurgeScope', 'decode'); // bare payload-variant id 1; 1 byte: 0x01 positive int
+    expectRejected([0x82, 0x00, 0xc0, 0x01, 0xc0], 'PurgeScope', 'decode'); // second entry; 5 bytes: 0x82 map(2), key 0x00 + nil 0xc0, key 0x01 + nil 0xc0 — 1+2+2
+  });
+
+  // `purge_tests.rs:245-252` — payload-level classes the reader already pins.
+  it('PurgeScope: wrong member type is decode, positional payload stays positional-struct', () => {
+    expectRejected([0x81, 0x00, 0x81, 0x00, 0xa1, 0x78], 'PurgeScope', 'decode'); // str where u64; 6 bytes: 0x81 outer map(1), key 0x00, inner 0x81 map(1), key 0x00, fixstr(1) 0xa1 marker + 0x78 'x' — 1+1+1+1+2
+    expectRejected([0x81, 0x00, 0x91, 0x00], 'PurgeScope', 'positional-struct'); // [0] payload; 4 bytes: 0x81 map(1), key 0x00, value 0x91 array(1) + 0x00 — 1+1+1+1
+  });
+
+  // `purge_tests.rs:238-239` — identifier boundary classes are unchanged.
+  it('PurgeScope: string and signed identifiers stay invalid-identifier', () => {
+    expectRejected([0x81, 0xa1, 0x78, 0xc0], 'PurgeScope', 'invalid-identifier'); // string id; 4 bytes: 0x81 map(1), key 0xa1 fixstr(1) + 0x78 'x', value 0xc0 nil — 1+2+1
+    expectRejected([0x81, 0xd0, 0x00, 0xc0], 'PurgeScope', 'invalid-identifier'); // signed id; 4 bytes: 0x81 map(1), key 0xd0 int8 + 0x00, value 0xc0 nil — 1+2+1
+  });
+
+  // `subscription_tests.rs:271-290` — wire_decode::<SubAction>.
+  it('SubAction: unknown id, empty map, bare payload id, extra entry are decode', () => {
+    expectRejected([0x81, 0x03, 0xc0], 'SubAction', 'decode'); // unknown unsigned id 3; 3 bytes: 0x81 map(1), key 0x03, value 0xc0 — 1+1+1
+    expectRejected([0x80], 'SubAction', 'decode'); // empty enum map; 1 byte: 0x80 map(0)
+    expectRejected([0x02], 'SubAction', 'decode'); // bare SetProfile id, no payload; 1 byte: 0x02
+    expectRejected([0x82, 0x00, 0xc0, 0x01, 0xc0], 'SubAction', 'decode'); // second entry; 5 bytes: 0x82 map(2) + (key,nil) x2 — 1+2+2
+    expectRejected([0x81, 0xa1, 0x78, 0xc0], 'SubAction', 'invalid-identifier'); // string id; 4 bytes: 0x81 map(1) + fixstr key(2) + nil — 1+2+1
+    expectRejected([0x81, 0xd0, 0x00, 0xc0], 'SubAction', 'invalid-identifier'); // signed id; 4 bytes: 0x81 map(1) + int8 key(2) + nil — 1+2+1
+    expectRejected([0xc4, 0x00], 'SubAction', 'invalid-identifier'); // bare bin tag; 2 bytes: bin8 marker + len 0 — 1+1 (strict_ids.rs:78-88 rejects bytes, entry.rs:67-77 maps it)
+    expectRejected([0x82, 0xa1, 0x78, 0xc0, 0x01, 0xc0], 'SubAction', 'decode'); // map(2) with a STRING first key: the length is rejected before the key is read; 6 bytes: 1+2+1+1+1
+    expectRejected([0x81, 0x00, 0x05], 'SubAction', 'decode'); // unit variant `pause` with a non-nil payload; 3 bytes: 0x81 map(1), key 0x00, int 5 — 1+1+1 (rmp-serde unit_variant expects nil)
+  });
+
+  // `ddl_op_state_tests.rs:181-200` — wire_decode::<DdlOpState>.
+  it('DdlOpState: unknown id, empty map, bare payload id, extra entry, scalar/array payloads', () => {
+    expectRejected([0x81, 0x05, 0xc0], 'DdlOpState', 'decode'); // unknown unsigned id 5; 3 bytes: 0x81 map(1), key 0x05, value 0xc0 — 1+1+1
+    expectRejected([0x80], 'DdlOpState', 'decode'); // empty enum map; 1 byte: 0x80 map(0)
+    expectRejected([0x01], 'DdlOpState', 'decode'); // bare Succeeded id, no payload; 1 byte: 0x01
+    expectRejected([0x82, 0x00, 0xc0, 0x01, 0xc0], 'DdlOpState', 'decode'); // second entry; 5 bytes: 0x82 map(2) + (key,nil) x2 — 1+2+2
+    expectRejected([0x81, 0x01, 0x81, 0x00, 0xa1, 0x78], 'DdlOpState', 'decode'); // str where u64; 6 bytes: 0x81 outer map(1), key 0x01, inner 0x81 map(1), key 0x00, fixstr(1) 0xa1 marker + 0x78 'x' — 1+1+1+1+2
+    expectRejected([0x81, 0x01, 0x00], 'DdlOpState', 'decode'); // SCALAR_FOR_STRUCT; 3 bytes: 0x81 map(1), key 0x01, value 0x00 int — 1+1+1
+    expectRejected([0x81, 0xa1, 0x78, 0xc0], 'DdlOpState', 'invalid-identifier'); // string id; 4 bytes: 0x81 map(1) + fixstr key(2) + nil — 1+2+1
+    expectRejected([0x81, 0xd0, 0x00, 0xc0], 'DdlOpState', 'invalid-identifier'); // signed id; 4 bytes: 0x81 map(1) + int8 key(2) + nil — 1+2+1
+  });
+
+  // `ddl_op_state_tests.rs:196-197` (TRAILING_BYTES): a valid bare unit id
+  // plus junk — the value decodes, the strict `finish` raises the class.
+  it('DdlOpState: trailing bytes after a valid bare unit id are decode at finish', () => {
+    const reader = new StrictReader(new Uint8Array([0x00, 0xff])); // 2 bytes: 0x00 bare unit id (decodes), 0xff trailing junk caught by finish — 1+1
+    expect(readSliceValue(reader, 'DdlOpState', 16)).toBe('in_progress');
+    try {
+      reader.finish();
+    } catch (error) {
+      if (error instanceof WireStrictError) {
+        expect(error.kind).toBe('decode');
+        expect(error.name).toBe('WireStrictError');
+        return;
+      }
+      throw error;
+    }
+    throw new Error('trailing bytes accepted after the unit variant');
+  });
+
+  // `ddl_op_kind_tests.rs:236-249` — wire_decode::<DdlOpKind> (no unit variants).
+  it('DdlOpKind: empty map, bare payload id, extra entry, wrong member type are decode', () => {
+    expectRejected([0x81, 0x0b, 0xc0], 'DdlOpKind', 'decode'); // unknown unsigned id 11; 3 bytes: 0x81 map(1), key 0x0b, value 0xc0 — 1+1+1
+    expectRejected([0x80], 'DdlOpKind', 'decode'); // empty enum map; 1 byte: 0x80 map(0)
+    expectRejected([0x00], 'DdlOpKind', 'decode'); // bare CreateHashIndex id, no payload; 1 byte: 0x00
+    expectRejected([0x82, 0x00, 0xc0, 0x01, 0xc0], 'DdlOpKind', 'decode'); // second entry; 5 bytes: 0x82 map(2) + (key,nil) x2 — 1+2+2
+    expectRejected([0x81, 0x00, 0x81, 0x00, 0xc0], 'DdlOpKind', 'decode'); // nil where str; 5 bytes: 0x81 outer map(1), key 0x00, inner 0x81 map(1), key 0x00, 0xc0 nil — 1+1+1+1+1
+    expectRejected([0x81, 0xa1, 0x78, 0xc0], 'DdlOpKind', 'invalid-identifier'); // string id; 4 bytes: 0x81 map(1) + fixstr key(2) + nil — 1+2+1
+    expectRejected([0x81, 0xd0, 0x00, 0xc0], 'DdlOpKind', 'invalid-identifier'); // signed id; 4 bytes: 0x81 map(1) + int8 key(2) + nil — 1+2+1
+  });
+
+  // `at_tests.rs:143-151` — wire_decode::<At> (newtype payload members).
+  it('At: unknown id and wrong newtype payload member are decode', () => {
+    expectRejected([0x81, 0x02, 0xc0], 'At', 'decode'); // unknown unsigned id 2; 3 bytes: 0x81 map(1), key 0x02, value 0xc0 — 1+1+1
+    expectRejected([0x81, 0x00, 0xa1, 0x78], 'At', 'decode'); // str where u64; 4 bytes: 0x81 map(1), key 0x00, value 0xa1 fixstr(1) + 0x78 'x' — 1+1+1+1
+    expectRejected([0x81, 0xa1, 0x78, 0xc0], 'At', 'invalid-identifier'); // string id; 4 bytes: 0x81 map(1) + fixstr key(2) + nil — 1+2+1
+    expectRejected([0x81, 0xd0, 0x00, 0xc0], 'At', 'invalid-identifier'); // signed id; 4 bytes: 0x81 map(1) + int8 key(2) + nil — 1+2+1
+  });
+
+  // Default behavior for a CUSTOM (non-plain) external enum is unchanged:
+  // the same shapes keep their original classes (AggregateField, whose
+  // payload variant 0 / unit variant 1 mirror the plain probes).
+  it('AggregateField keeps invalid-shape / multiple-entries / invalid-identifier defaults', () => {
+    expectRejected([0x80], 'AggregateField', 'invalid-shape'); // empty map; 1 byte: 0x80 map(0)
+    expectRejected([0x00], 'AggregateField', 'invalid-shape'); // bare payload id; 1 byte: 0x00
+    // Oracle `aggregate_field_tests.rs:79-82`: the map(2) frame with a VALID
+    // first payload (array ["x"]) still hits the length check -> multiple
+    // entries. Byte recount: 7 bytes = 0x82 map hdr + (0x00 key + 0x91 arr
+    // hdr + 0xa1 78 fixstr(1)) + 0x01 key + 0xc0 = 1+3+1+1+1.
+    expectRejected([0x82, 0x00, 0x91, 0xa1, 0x78, 0x01, 0xc0], 'AggregateField', 'multiple-entries'); // 7 bytes: 1+3+1+1+1
+    // Nil FIRST payload fails before the length check, so the class is
+    // `decode`, not `multiple-entries`. Byte recount: 5 bytes = 0x82 map hdr
+    // + (0x00 key + 0xc0 nil) + (0x01 key + 0xc0 nil) = 1+2+2.
+    expectRejected([0x82, 0x00, 0xc0, 0x01, 0xc0], 'AggregateField', 'decode'); // 5 bytes: 1+2+2
+    expectRejected([0x81, 0x05, 0xc0], 'AggregateField', 'invalid-identifier'); // unknown id; 3 bytes: 0x81 map(1), key 0x05, value 0xc0 — 1+1+1
+    // The bare unit id still decodes its wire name (`{id: nil}` also does).
+    expect(readSliceValue(new StrictReader(new Uint8Array([0x01])), 'AggregateField', 16)).toBe('All'); // 1 byte: 0x01 bare unit id — 1
+    expect(readSliceValue(new StrictReader(new Uint8Array([0x81, 0x01, 0xc0])), 'AggregateField', 16)).toBe('All'); // 3 bytes: 0x81 map(1), key 0x01, value 0xc0 — 1+1+1
+  });
+
+  // Plain-Serde enum-site classes through the owning struct oracle
+  // (`subscription_tests.rs`): nil AT the `SubAction` enum site inside
+  // AlterSubscriptionOp is `decode` (line 309 "action nil"), while a bare
+  // string enum tag there is `invalid-identifier` (lines 323-328). The
+  // unsigned unknown / unknown signed / bare payload / unit-non-nil enum
+  // classes stay as pinned above — the reader classifies them, not these
+  // struct-level controls.
+  it('AlterSubscriptionOp: nil and string tags at the SubAction site mirror the oracle', () => {
+    expectRejected([0x82, 0x00, 0xa1, 0x73, 0x01, 0xc0], 'AlterSubscriptionOp', 'decode'); // 6 bytes: 0x82 map hdr + (0x00 key + 0xa1 73 fixstr(1)) + (0x01 key + 0xc0 nil) = 1+3+1+1
+    expectRejected([0x82, 0x00, 0xa1, 0x73, 0x01, 0xa1, 0x78], 'AlterSubscriptionOp', 'invalid-identifier'); // 7 bytes: 0x82 map hdr + (0x00 key + 0xa1 73 fixstr(1)) + (0x01 key + 0xa1 78 fixstr(1)) = 1+3+1+2
+    expectRejected([0x90], 'SubAction', 'decode'); // 1 byte: fixarray(0); plain wrong shape → decode (strict_ids.rs:41-88, entry.rs:67-95)
+    expectRejected([0xc3], 'SubAction', 'decode'); // 1 byte: true; plain wrong shape → decode
+    expectRejected([0x81, 0xc3, 0xc0], 'SubAction', 'decode'); // bool key; 3 bytes: map(1)+bool key 0xc3+nil = 1+1+1; Unsigned visitor has no bool override → Decode
+    expectRejected([0x81, 0x90, 0xc0], 'SubAction', 'decode'); // array key; 3 bytes: map(1)+fixarray(1) key 0x90+nil = 1+1+1; Unsigned has no visit_seq → Decode (entry.rs:53-54)
+    expectRejected([0x81, 0x80, 0xc0], 'SubAction', 'decode'); // map key; 3 bytes: map(1)+fixmap(1) key 0x80+nil = 1+1+1; Unsigned has no visit_map → Decode (entry.rs:53-54)
+  });
+});

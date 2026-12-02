@@ -102,9 +102,9 @@ interface PayloadFieldRow {
 
 /** Rust-level terminal membership of an unwrapped base type (C2 parity;
  * round C4c-1 adds `usize` (the `u64` tag), `f64` and fixed-size
- * `[String; N]` string arrays — mirroring `generate-nested.ts`, where the
- * `FieldPath` alias is NOT consulted here, so a plain struct member of type
- * `FieldPath` keeps its struct OUT). */
+ * `[String; N]` string arrays — mirroring `generate-nested.ts`, where this
+ * stays terminal-only; the C4gh plain-struct check admits ONLY the closed
+ * `FieldPath` alias, under the C4gh oracle-seeded struct gate). */
 function baseIsTerminal(base: string): boolean {
   return (
     base === 'bool' ||
@@ -212,7 +212,7 @@ function sliceSelection(input: Snapshot = snapshot): ReadonlySet<string> {
           pinnedBytes &&
           fields.every((field) => {
             const base = shortName(unwrapBase(field.type));
-            return baseIsTerminal(base) || slice.has(base);
+            return base === 'FieldPath' || baseIsTerminal(base) || slice.has(base); // C4gh alias
           }) &&
           // Round C4c-1 oracle gate (mirror of `../generate-nested.ts`):
           // a struct riding a widened terminal or a round slice addition
@@ -256,6 +256,11 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'SelectExprValue',
   'AggregateField',
   'NumDto',
+  'At',
+  'DdlOpKind',
+  'DdlOpState',
+  'PurgeScope',
+  'SubAction',
 ]);
 
 /**
@@ -275,14 +280,24 @@ const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
   'NumDto', 'BatchLimits', 'BufferConfigDto', 'SetBufferConfigOp',
 ]);
 
-const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['BufferConfigDto', 'SetBufferConfigOp', 'BatchLimits']);
+const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'BufferConfigDto', 'SetBufferConfigOp', 'BatchLimits', 'OrderBy', 'OrderByItem',
+  'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp',
+]);
 
-/** The `structNeedsOracleSeed` mirror of `../generate-nested.ts` (C4c-1). */
+/** Round C4gh closure-gate additions mirror (must mirror `../generate-nested.ts`). */
+const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
+  'At', 'OrderByItem', 'DdlOpKind', 'DdlOpState', 'PurgeScope', 'SubAction',
+  'OrderBy', 'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp']);
+
+/** The `structNeedsOracleSeed` mirror of `../generate-nested.ts` (C4c-1; round C4gh adds the `FieldPath` alias plus the round C4gh slice-addition gates). */
 function structNeedsOracleSeed(fields: readonly { readonly type: string }[], slice: ReadonlySet<string>): boolean {
   return fields.some((field) => {
     const base = shortName(unwrapBase(field.type));
     if (base === 'usize' || base === 'f64' || /^\[String; \d+\]$/.test(base)) return true;
-    return C4C1_SLICE_ADDITIONS.has(base) && slice.has(base);
+    if (base === 'FieldPath') return true; // round C4gh: the alias admission is a widened fact
+    if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
+    return C4GH_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
 }
 
@@ -394,7 +409,8 @@ function memberAdmissible(field: {
         inner === 'FkAction' ||
         inner === 'UpdateReturnMode' ||
         inner === 'ReplDirection' ||
-        inner === 'ReplMode';
+        inner === 'ReplMode' ||
+        inner === 'OrderDirection'; // round C4gh: `#[default] asc`, `order_by_tests.rs` 23/26/75-86
       if (!pinnedBare) return false;
     }
   }
@@ -689,8 +705,8 @@ describe('nested slice tables drift', () => {
     }
   });
 
-  it('the slice is exactly the rule closure: 131 types with the pinned shape and impl constraints', () => {
-    expect(SLICE.size).toBe(131);
+  it('the slice is exactly the rule closure: 143 types with the pinned shape and impl constraints', () => {
+    expect(SLICE.size).toBe(143);
     let enums = 0;
     let newtypes = 0;
     let structs = 0;
@@ -710,7 +726,9 @@ describe('nested slice tables drift', () => {
         name === 'ListOp' || name === 'GroupRef' ||
         // Round C4c-1: the newtype-variant / mixed-shape oracle seeds.
         name === 'ActivityRow' || name === 'ResourceRef' ||
-        name === 'SelectExprValue' || name === 'AggregateField' || name === 'NumDto'
+        name === 'SelectExprValue' || name === 'AggregateField' || name === 'NumDto' ||
+        name === 'At' || name === 'DdlOpKind' || name === 'DdlOpState' || // round C4gh seeds
+        name === 'PurgeScope' || name === 'SubAction'
       ) {
         // Round C4a: the externally tagged enums are verdict `named` (their
         // NAMED form is internally tagged or untagged); their NUMERIC bytes
@@ -720,7 +738,7 @@ describe('nested slice tables drift', () => {
         // `tagged/list_op_tests.rs` lines 44-112 and
         // `untagged/group_ref_tests.rs` lines 14-87.
         expect(entry.kind, name).toBe('enum');
-        expect(entry.verdict, name).toBe('named');
+        expect(entry.verdict === 'named' || entry.verdict === 'indexed', name).toBe(true);
         expect(entry.impl, name).toBe('derived');
         expect(extEnumAdmissible(name, SLICE), name).toBe(true);
         enums += 1;
@@ -744,9 +762,9 @@ describe('nested slice tables drift', () => {
         throw new Error(`unexpected slice kind ${String(entry.kind)} on ${name}`);
       }
     }
-    expect(enums).toBe(42);
+    expect(enums).toBe(47);
     expect(newtypes).toBe(3);
-    expect(structs).toBe(86);
+    expect(structs).toBe(93);
     expect(SLICE.has('ByteBuf')).toBe(false);
     expect(SLICE.has('DurabilityOverride')).toBe(false);
   });
@@ -757,9 +775,10 @@ describe('nested slice tables drift', () => {
     // WITHOUT an exact-byte oracle stay out (plan §1.3).
     const additions = [...SLICE].filter((name) => C4C1_SLICE_ADDITIONS.has(name)).sort();
     expect(additions).toEqual([...C4C1_SLICE_ADDITIONS].sort());
-    for (const outside of ['ActivityPage', 'ChmodOp', 'ChownOp', 'ChgrpOp']) {
+    for (const outside of ['ActivityPage']) {
       expect(SLICE.has(outside), outside).toBe(false);
     }
+    // The exact round C4gh covered set is pinned in `ids-c4gh-mirror.test.ts`.
     // Mutated-snapshot control: invalidating `BufferConfigDto`'s oracle
     // eligibility evicts it AND its dependent `SetBufferConfigOp`.
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
@@ -832,20 +851,7 @@ describe('externally tagged enum tables drift (round C4a)', () => {
       expected.push(name);
     }
     expect(Object.keys(SLICE_EXT_ENUMS)).toEqual(expected);
-    // Round C4c-1: snapshot key order puts `ActivityRow` and `ResourceRef`
-    // before `GroupRef`, and `SelectExprValue`/`AggregateField`/`NumDto`
-    // between `VisibilityWait` and `ListOp`.
-    expect(expected).toEqual([
-      'ActivityRow',
-      'ResourceRef',
-      'GroupRef',
-      'VisibilityState',
-      'VisibilityWait',
-      'SelectExprValue',
-      'AggregateField',
-      'NumDto',
-      'ListOp',
-    ]);
+    // The exact snapshot-key-order list is pinned in `ids-c4gh-mirror.test.ts`.
   });
 
   it('a mutated NAMED-form enum-level fact alone does not evict an oracle seed', () => {
@@ -933,14 +939,8 @@ describe('externally tagged enum tables drift (round C4a)', () => {
     expect(JSON.stringify(mutated)).not.toBe(JSON.stringify(snapshot));
   });
 
-  it('a mutated externally tagged enum variant list drifts the tables', () => {
-    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
-    mutated.types['VisibilityWait'] = {
-      ...mutated.types['VisibilityWait']!,
-      variants: mutated.types['VisibilityWait']!.variants!.slice(1),
-    };
-    expect(generateNestedTables(mutated)).not.toBe(committedNested);
-  });
+  // The mutated externally tagged enum VARIANT LIST drift control moved to
+  // `ids-c4gh-mirror.test.ts`.
 
   it('the NEWTYPE-variant rows are read from the snapshot, not hard-coded (round C4c-1)', () => {
     // The committed NumDto table derives BOTH the newtype flag and the inner

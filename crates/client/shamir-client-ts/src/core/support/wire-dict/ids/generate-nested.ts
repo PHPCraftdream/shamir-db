@@ -49,15 +49,32 @@
  * pins with exact golden literals — that last clause is external knowledge, so
  * the admissible enums are SEEDED in `EXT_ENUM_ORACLE_SEEDS` below and the
  * seed list is closed. The same oracle rule governs the STRUCT closure: a
- * struct whose eligibility DEPENDS on a round C4c-1 widened fact (a
+ * struct whose eligibility DEPENDS on a widened fact (round C4c-1: a
  * `usize`/`f64`/fixed `[String; N]` terminal, or a member whose type is one
- * of the round's own slice additions) is admitted only through the closed
- * `STRUCT_ORACLE_SEEDS` list below — a widened-eligibility struct without a
- * pinning oracle fails closed and stays OUT (`ActivityPage` closes over
- * `ActivityRow`, `ChmodOp`/`ChownOp`/`ChgrpOp` close over `ResourceRef`, and
- * none of the four has a converted exact-byte oracle: plan §1.3, and
- * `ActivityPage` appears only as a roundtrip sample in
- * `converted/roots_side/response_tests.rs:236-240`). Hand-written `indexed`
+ * of that round's own slice additions; round C4gh: `Vec<T>` members over
+ * C4c-1 slice additions and widened fixed-length array pins) is admitted
+ * only through the closed `STRUCT_ORACLE_SEEDS` list below, whose seed sets
+ * name the exact structs. Round C4c-1 admitted the widened `ResourceRef`
+ * grammar (so the `ChmodOp`/`ChownOp`/`ChgrpOp` closures over it enter the
+ * slice); round C4gh adds SEVEN own exact-byte seeds, each pinned in its
+ * own cited converted oracle — NOT one oracle for all:
+ * - `OrderBy`: `converted/read_side/clause/order_by_clause_tests.rs`
+ *   (`ORDER_EMPTY` line 24, `ORDER_TWO_ITEMS` lines 28-31);
+ * - `OrderByItem`: `converted/read_side/clause/order_by_tests.rs`
+ *   (`ITEM_FULL` line 19, `ITEM_ABSENT` line 26);
+ * - `ChgrpOp`/`ChmodOp`/`ChownOp`:
+ *   `converted/batch_side/small_ops/access_ops_tests/chmod_chown_tests.rs`
+ *   lines 18-31, 42-91;
+ * - `PurgeHistoryOp`: `converted/batch_side/small_ops/purge_tests.rs`
+ *   (nested frames from line 127 on);
+ * - `AlterSubscriptionOp`:
+ *   `converted/ddl_side/repo_repl_source_tests/subscription_tests.rs`
+ *   lines 52-57 (see `STRUCT_ORACLE_SEEDS` for the full list).
+ * A widened-eligibility struct without a pinning oracle fails closed and
+ * stays OUT (`ActivityPage` closes over `ActivityRow`, and it has no
+ * converted exact-byte oracle: plan §1.3, and it appears only as a
+ * roundtrip sample in `converted/roots_side/response_tests.rs:236-240`;
+ * it remains the ONLY unseeded exclusion). Hand-written `indexed`
  * types (the snapshot's `ByteBuf`
  * and `DurabilityOverride`, both `impl: hand_written`) are NOT derived plain
  * structs and stay out. `Option`/`Vec` wrappers are transparent for
@@ -161,10 +178,13 @@ const DEFAULT_FNS: Readonly<Record<string, string>> = {
  * is pinned by the `AggregateField` goldens (the `Field` payload is a bare
  * string array: `0x91 0xa1 78` for `["x"]` and `0x90` for the empty vector,
  * `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27).
- * NOTE: the alias is admitted ONLY through `memberTag` (seeded-enum variant
- * members); the STRUCT membership check stays on `baseIsTerminal`, so a
- * plain struct member of type `FieldPath` (e.g. `OrderByItem.field`) keeps
- * the struct OUT of the slice.
+ * NOTE: the alias is admitted through `memberTag` (seeded-enum variant
+ * members) AND — since round C4gh, proven by the `OrderByItem`/`OrderBy`
+ * exact-byte goldens (`converted/read_side/clause/order_by_tests.rs` lines
+ * 19-34: the `field` member at key 0 is a bare string array; lines 75-86 pin
+ * the omitted-direction default decode and canonical re-encode) — in the
+ * PLAIN STRUCT membership check below; before C4gh a plain struct member of
+ * type `FieldPath` kept its struct OUT of the slice.
  */
 const MEMBER_TYPE_ALIASES: Readonly<Record<string, string>> = {
   FieldPath: 'string-array',
@@ -191,6 +211,28 @@ const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Round C4gh closure gate additions: the externally tagged enums the round
+ * seeds by oracle (`EXT_ENUM_ORACLE_SEEDS`). A plain struct that closes over
+ * one of these (or over the `FieldPath` alias, itself a C4gh widened fact)
+ * must carry its own converted exact-byte oracle seed in
+ * `STRUCT_ORACLE_SEEDS` below instead of silently riding the closure.
+ */
+const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
+  'At',
+  'OrderByItem',
+  'DdlOpKind',
+  'DdlOpState',
+  'PurgeScope',
+  'SubAction',
+  'OrderBy',
+  'ChgrpOp',
+  'ChmodOp',
+  'ChownOp',
+  'PurgeHistoryOp',
+  'AlterSubscriptionOp',
+]);
+
+/**
  * The CLOSED list of plain structs whose eligibility depends on a round
  * C4c-1 widened fact (see the module doc) AND whose exact numeric bytes a
  * converted oracle pins with golden literals:
@@ -204,30 +246,57 @@ const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
  * - `BatchLimits`: `converted/roots_side/execute_oracle_tests.rs`
  *   `LIMITS_NUMERIC` (lines 200-220: ten `usize`/`u64` members, 41 bytes),
  *   shared JSON vector `batch-limits-default`.
+ * Round C4gh additions (each pinned by its own converted oracle):
+ * - `OrderByItem`: `converted/read_side/clause/order_by_tests.rs`
+ *   `ITEM_FULL` (line 19), `ITEM_DEFAULT` (line 23), `ITEM_ABSENT` (line 26)
+ *   and the hole/canonical pair (lines 30-34);
+ * - `OrderBy`: `converted/read_side/clause/order_by_clause_tests.rs`
+ *   `ORDER_EMPTY` (line 24) and `ORDER_TWO_ITEMS` (lines 28-31);
+ * - `ChgrpOp`/`ChmodOp`/`ChownOp`:
+ *   `converted/batch_side/small_ops/access_ops_tests/chmod_chown_tests.rs`
+ *   lines 18-31 (u16 boundaries) and 42-91 (skip holes);
+ * - `PurgeHistoryOp`: `converted/batch_side/small_ops/purge_tests.rs`
+ *   (nested frames from line 127 on);
+ * - `AlterSubscriptionOp`:
+ *   `converted/ddl_side/repo_repl_source_tests/subscription_tests.rs`
+ *   `ALTER_SUB_PAUSE`/`ALTER_SUB_RESUME`/`ALTER_SUB_SET_PROFILE` (lines
+ *   52-57, asserted 146-181).
  * A widened-eligibility struct NOT in this list fails closed and stays out
- * (`ActivityPage`, `ChmodOp`, `ChownOp`, `ChgrpOp` — no converted oracle
- * pins their exact bytes, plan §1.3; `ActivityPage` appears only as a
- * roundtrip sample in `converted/roots_side/response_tests.rs:236-240`).
+ * (`ActivityPage` — no converted oracle pins its exact bytes, plan §1.3; it
+ * appears only as a roundtrip sample in
+ * `converted/roots_side/response_tests.rs:236-240`).
  */
 const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'BufferConfigDto',
   'SetBufferConfigOp',
   'BatchLimits',
+  // Round C4gh (see the doc above for the pinning oracles).
+  'OrderBy',
+  'OrderByItem',
+  'ChgrpOp',
+  'ChmodOp',
+  'ChownOp',
+  'PurgeHistoryOp',
+  'AlterSubscriptionOp',
 ]);
 
 /**
- * Round C4c-1 closure gate: does this struct's membership depend on a fact
- * the round widened (a `usize`/`f64`/fixed `[String; N]` terminal, or a
- * member whose base type is one of the round's own slice additions)? If so
- * the struct must be oracle-seeded (`STRUCT_ORACLE_SEEDS`) instead of
- * silently riding the widened closure.
+ * Round C4c-1 closure gate (extended round C4gh): does this struct's
+ * membership depend on a widened fact (a `usize`/`f64`/fixed `[String; N]`
+ * terminal, the C4gh-closed `FieldPath` alias, or a member whose base type
+ * is one of the round's own C4c-1 or C4gh slice additions)? If so the
+ * struct must be oracle-seeded (`STRUCT_ORACLE_SEEDS`) instead of silently
+ * riding the widened closure.
  */
 function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: ReadonlySet<string>): boolean {
   return fields.some((field) => {
     const { inner } = unwrap(field.type);
     const base = shortName(inner);
     if (base === 'usize' || base === 'f64' || FIXED_STRING_ARRAY.test(base)) return true;
-    return C4C1_SLICE_ADDITIONS.has(base) && slice.has(base);
+    // Round C4gh: the `FieldPath` alias admission is a widened fact too.
+    if (base === 'FieldPath') return true;
+    if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
+    return C4GH_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
 }
 
@@ -237,6 +306,11 @@ const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
   UpdateReturnMode: "'changed'",
   ReplDirection: "'pull'",
   ReplMode: "'read_only'",
+  // Round C4gh: `#[default] asc` of `OrderDirection`, pinned byte for byte
+  // by the `OrderByItem` goldens (`order_by_tests.rs` `ITEM_DEFAULT` line 23
+  // and `ITEM_ABSENT` lines 26, 75-86: the omitted direction decodes to
+  // index 0 and re-encodes at key 1 as `0x01 0x00`).
+  OrderDirection: "'asc'",
 };
 
 /**
@@ -253,15 +327,54 @@ const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
  * `SelectItem`/`SelectExpr`/`Pagination`/`Temporal` (members
  * outside the slice, `Box<SelectExpr>` recursion, `deserialize_with`
  * `deserialize_aggregate_input`, `with` `opt_record_id_base58`),
- * `ExportPhase`/`ExportFailure`/`ChangeOpKind`/`DdlOpKind`/`DdlOpState`/
- * `PurgeScope` (structurally eligible but NO converted oracle pins their
- * exact enum bytes: `DdlOpKind`/`DdlOpState` appear only as sample values
- * with behavioral round-trip assertions in
- * `converted/roots_side/response_tests.rs:333-344,421-447` — prefix-only
- * root behavior is not an exact-numeric-oracle pin — and `PurgeScope`/
- * `ExportPhase`/`ExportFailure`/`ChangeOpKind` are not mentioned in
- * `converted/` at all).
+ * `ExportPhase`/`ExportFailure`/`ChangeOpKind` (structurally eligible but NO
+ * converted oracle pins their exact enum bytes, and none of the three is
+ * mentioned in `converted/` at all). Round C4gh: `DdlOpKind`/`DdlOpState`/
+ * `PurgeScope` are no longer exclusions — each now has its own converted
+ * exact-byte oracle (`ddl_op_kind_tests.rs`, `ddl_op_state_tests.rs`,
+ * `purge_tests.rs`; see `EXT_ENUM_ORACLE_SEEDS`). `Temporal` stays out: its
+ * converted test explicitly lacks exact `At`/`OrderDirection` coverage, so
+ * no oracle pins its numeric bytes.
  */
+/**
+ * The CLOSED list of externally tagged enums whose Rust type is a PLAIN
+ * `#[derive(Serialize, Deserialize)]` enum (round C4gh): plain Serde
+ * classifies an unknown UNSIGNED variant identifier as `decode`, unlike the
+ * custom generated wire enums which classify it as `invalid-identifier`.
+ * Pinned by the oracle rejection tests `at_tests.rs` lines 143-151,
+ * `purge_tests.rs` lines 236-247 and `subscription_tests.rs` lines 271-290.
+ */
+const PLAIN_SERDE_EXT_ENUMS: ReadonlySet<string> = new Set([
+  'At',
+  'DdlOpKind',
+  'DdlOpState',
+  'PurgeScope',
+  'SubAction',
+]);
+
+/**
+ * Round C4gh: the entries the round ADDS to the generated tables. These are
+ * emitted in a COMPACT form (each struct entry, and each non-unit variant of
+ * an ext enum, on a single line with the member rows inline) to keep the
+ * generated module within its 1000-line budget; each member row string is
+ * still the exact `memberRowText(...)` text. Pre-C4gh entries keep the
+ * original multi-line layout.
+ */
+const C4GH_COMPACT_NAMES: ReadonlySet<string> = new Set([
+  'At',
+  'DdlOpKind',
+  'DdlOpState',
+  'PurgeScope',
+  'SubAction',
+  'ChmodOp',
+  'ChownOp',
+  'ChgrpOp',
+  'OrderBy',
+  'OrderByItem',
+  'PurgeHistoryOp',
+  'AlterSubscriptionOp',
+]);
+
 const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // `converted/read_side/visibility_tests.rs` lines 43-113 pin the exact
   // numeric goldens of both types (`VisibilityState::Visible` = 00,
@@ -321,6 +434,35 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   //   `81 01 cb 3f f8 ..`, pinned by
   //   `converted/read_side/untagged/num_dto_tests.rs` lines 17-38.
   'NumDto',
+  // Round C4gh: the read-chain leaf, access/purge, subscription and DDL
+  // enum candidates, each with the converted oracle that pins its exact
+  // numeric bytes:
+  // - `At` (externally tagged, two NEWTYPE variants `Version(u64)` /
+  //   `Timestamp(u64)`): `converted/read_side/clause/at_tests.rs` pins every
+  //   u64 boundary of both variants (lines 16-63, asserted 77-133) and the
+  //   rejection classes (lines 143-151: string/signed identifier =
+  //   invalid-identifier, unknown id / wrong payload = decode).
+  'At',
+  // - `DdlOpKind` (11 struct variants over strings):
+  //   `converted/ddl_side/ddl_op_kind_tests.rs` pins every variant golden
+  //   (lines 53-95, asserted 97-226) and the rejection classes (lines
+  //   236-249).
+  'DdlOpKind',
+  // - `DdlOpState` (unit `in_progress`/`unknown`, struct `succeeded` /
+  //   `succeeded_via_crash_recovery` / `failed`):
+  //   `converted/ddl_side/ddl_op_state_tests.rs` pins the unit ids (lines
+  //   67-70), the u64 boundary grids (lines 18-65, asserted 119-171), the
+  //   `Failed` golden (line 161) and the rejection classes (lines 190-201).
+  'DdlOpState',
+  // - `PurgeScope` (two struct variants over one `u64`):
+  //   `converted/batch_side/small_ops/purge_tests.rs` pins both variants at
+  //   the full u64 boundary grid (lines 40-124).
+  'PurgeScope',
+  // - `SubAction` (unit `pause`/`resume`, newtype `set_profile(String)`):
+  //   `converted/ddl_side/repo_repl_source_tests/subscription_tests.rs`
+  //   `SUB_ACTION_PAUSE`/`SUB_ACTION_RESUME`/`SUB_ACTION_SET_PROFILE`
+  //   (lines 37-43, asserted 78-90; rejections 263-292).
+  'SubAction',
 ]);
 
 /** Unwrap one `Option`/`Vec` wrapper; returns the flags and the inner text. */
@@ -359,9 +501,11 @@ function terminalTag(type: string): string | undefined {
 
 /** Rust-level terminal membership of an unwrapped base type (C2 parity).
  * Round C4c-1: `usize` and `f64` are terminal; a fixed-size `[String; N]`
- * string array is terminal with a pinned length (the alias table is NOT
- * consulted here, so a plain struct member of type `FieldPath` stays
- * outside — see `MEMBER_TYPE_ALIASES`). */
+ * string array is terminal with a pinned length. This check stays
+ * terminal-only (the alias table is NOT consulted here); since round C4gh
+ * the plain-struct membership check explicitly admits ONLY the closed
+ * `FieldPath` alias (see `MEMBER_TYPE_ALIASES`) under the C4gh
+ * oracle-seeded struct gate. */
 function baseIsTerminal(base: string): boolean {
   return (
     base === 'bool' ||
@@ -445,7 +589,16 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
           if (!ok) break;
           const { inner } = unwrap(field.type);
           const base = shortName(inner);
-          if (baseIsTerminal(base) || slice.has(base)) continue;
+          // Round C4gh: the closed `MEMBER_TYPE_ALIASES` entries (only
+          // `FieldPath`) are admitted as plain struct members — the
+          // `OrderByItem`/`OrderBy` oracles pin the alias bytes exactly.
+          if (
+            baseIsTerminal(base) ||
+            Object.hasOwn(MEMBER_TYPE_ALIASES, base) ||
+            slice.has(base)
+          ) {
+            continue;
+          }
           ok = false;
         }
         // Round C4c-1 oracle gate: a struct whose closure rides a widened
@@ -620,7 +773,8 @@ function memberRowText(index: number, field: SnapshotField, tag: string, option:
 const MODULE_HEADER = `/**
  * GENERATED FILE - do not edit by hand.
  *
- * The nested slice tables of the wire dictionary (rounds C3, C4a and C4c-1):
+ * The nested slice tables of the wire dictionary (rounds C3, C4a, C4c-1
+ * and C4gh):
  * for every type the selection rule selects (plain unit enums, externally
  * tagged enums with unit, NEWTYPE and struct variants, transparent newtypes
  * over a terminal, derived plain structs whose members are terminal,
@@ -631,7 +785,10 @@ const MODULE_HEADER = `/**
  * per-struct/newtype-variant member tables), the inner terminal tag of a
  * transparent newtype (\`SLICE_NEWTYPES\`) and the member table of a plain
  * struct in declaration order (\`SLICE_STRUCTS\`, with the
- * \`deny_unknown_fields\` flag). Regenerated by the pure function
+ * \`deny_unknown_fields\` flag). Round C4gh additionally marks the
+ * externally tagged enums of the PLAIN-Serde family with the \`plain\`
+ * metadata flag (an unknown UNSIGNED variant identifier classifies as
+ * \`decode\` there, not \`invalid-identifier\`). Regenerated by the pure function
  * \`generateNestedTables\` in \`./generate-nested.ts\` from the snapshot
  * \`docs/guide-docs/client-server-protocol-spec/wire-dictionary.json\`; the
  * drift test \`ids/__tests__/ids-drift.test.ts\` regenerates this text and
@@ -678,6 +835,9 @@ export function generateNestedTables(snapshot: unknown): string {
     const deny = (entry.serde ?? []).some((fact) => fact.name === 'deny_unknown_fields');
     out.push(`  '${name}': Object.freeze({\n`);
     out.push(`    deny: ${deny ? 'true' : 'false'},\n`);
+    // Round C4gh: plain-Serde enums carry the `plain` flag — an unknown
+    // UNSIGNED variant identifier is `decode` there, not `invalid-identifier`.
+    if (PLAIN_SERDE_EXT_ENUMS.has(name)) out.push('    plain: true,\n');
     out.push('    variants: Object.freeze([\n');
     variants.forEach((variant, index) => {
       if (variant.shape === 'unit') {
@@ -692,15 +852,27 @@ export function generateNestedTables(snapshot: unknown): string {
         if (inner.length !== 1) fail(`newtype variant "${variant.wire}" of ${name} must carry exactly one member`);
         const field = inner[0]!;
         const { option, vec, tag, len } = memberTag(field, slice);
-        out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: false, newtype: true, fields: Object.freeze([\n`);
-        out.push(`        ${memberRowText(0, field, tag, option, vec, len)},\n`);
-        out.push('      ]) }),\n');
+        const row = memberRowText(0, field, tag, option, vec, len);
+        if (C4GH_COMPACT_NAMES.has(name)) {
+          out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: false, newtype: true, fields: Object.freeze([${row}]) }),\n`);
+        } else {
+          out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: false, newtype: true, fields: Object.freeze([\n`);
+          out.push(`        ${row},\n`);
+          out.push('      ]) }),\n');
+        }
+        return;
+      }
+      const rows = (variant.fields ?? []).map((field, fieldIndex) => {
+        const { option, vec, tag, len } = memberTag(field, slice);
+        return memberRowText(fieldIndex, field, tag, option, vec, len);
+      });
+      if (C4GH_COMPACT_NAMES.has(name)) {
+        out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: false, fields: Object.freeze([${rows.join(', ')}]) }),\n`);
         return;
       }
       out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: false, fields: Object.freeze([\n`);
-      (variant.fields ?? []).forEach((field, fieldIndex) => {
-        const { option, vec, tag, len } = memberTag(field, slice);
-        out.push(`        ${memberRowText(fieldIndex, field, tag, option, vec, len)},\n`);
+      rows.forEach((row) => {
+        out.push(`        ${row},\n`);
       });
       out.push('      ]) }),\n');
     });
@@ -722,12 +894,19 @@ export function generateNestedTables(snapshot: unknown): string {
     if (!slice.has(name) || types[name]!.kind !== 'struct') continue;
     const entry = types[name]!;
     const deny = (entry.serde ?? []).some((fact) => fact.name === 'deny_unknown_fields');
+    const structRows = (entry.fields ?? []).map((field, index) => {
+      const { option, vec, tag, len } = memberTag(field, slice);
+      return memberRowText(index, field, tag, option, vec, len);
+    });
+    if (C4GH_COMPACT_NAMES.has(name)) {
+      out.push(`  '${name}': Object.freeze({ deny: ${deny ? 'true' : 'false'}, fields: Object.freeze([${structRows.join(', ')}]) }),\n`);
+      continue;
+    }
     out.push(`  '${name}': Object.freeze({\n`);
     out.push(`    deny: ${deny ? 'true' : 'false'},\n`);
     out.push('    fields: Object.freeze([\n');
-    (entry.fields ?? []).forEach((field, index) => {
-      const { option, vec, tag, len } = memberTag(field, slice);
-      out.push(`      ${memberRowText(index, field, tag, option, vec, len)},\n`);
+    structRows.forEach((row) => {
+      out.push(`      ${row},\n`);
     });
     out.push('    ]),\n');
     out.push('  }),\n');

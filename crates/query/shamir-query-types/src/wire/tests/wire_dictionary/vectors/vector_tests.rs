@@ -327,6 +327,29 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     // contract case through BOTH root types, so all 13 cases apply per root.
     ("DbRequest", observe_reject::<DbRequest>),
     ("DbResponse", observe_reject::<DbResponse>),
+    // Round C4gh item 4: the plain derived enums and structs of the
+    // access/purge/DDL/subscription selection — every class is the exact
+    // oracle case: an unknown UNSIGNED variant identifier of a plain
+    // `#[derive(Serialize, Deserialize)]` enum is `Decode`
+    // (`at_tests.rs:143-151` `{2: nil}`, `ddl_op_kind_tests.rs:238` id 11,
+    // `ddl_op_state_tests.rs:182,192` id 5,
+    // `subscription_tests.rs:271` id 3, `purge_tests.rs:241` id 2), a wrong
+    // member type is `Decode` (`order_by_tests.rs:98-106`,
+    // `purge_tests.rs:245`), an unknown member under `deny_unknown_fields`
+    // is `Decode` (`order_by_tests.rs:98-106`,
+    // `purge_tests.rs:273-279`), and an unknown nested variant inside a
+    // struct member is `Decode` (`subscription_tests.rs:303`).
+    ("At", observe_reject::<At>),
+    ("DdlOpKind", observe_reject::<DdlOpKind>),
+    ("DdlOpState", observe_reject::<DdlOpState>),
+    ("SubAction", observe_reject::<crate::admin::SubAction>),
+    ("PurgeScope", observe_reject::<PurgeScope>),
+    ("OrderByItem", observe_reject::<OrderByItem>),
+    ("PurgeHistoryOp", observe_reject::<PurgeHistoryOp>),
+    (
+        "AlterSubscriptionOp",
+        observe_reject::<crate::admin::AlterSubscriptionOp>,
+    ),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

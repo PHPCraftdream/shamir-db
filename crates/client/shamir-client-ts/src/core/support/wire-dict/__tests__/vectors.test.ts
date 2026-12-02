@@ -135,7 +135,7 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    expect(rejects.length).toBe(53);
+    expect(rejects.length).toBe(64);
   });
 
   it('every vector name is unique', () => {

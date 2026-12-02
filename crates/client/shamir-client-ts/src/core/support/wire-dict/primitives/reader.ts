@@ -1,13 +1,10 @@
 /**
  * Strict MessagePack reader for the numeric wire-dictionary form.
  *
- * TS mirror of the Rust strict decoder
- * (`crates/query/shamir-query-types/src/wire/codec/strict_ids.rs`, `external_enum.rs`,
- * `entry.rs`). Byte-level cursor over a `Uint8Array` — no `Buffer`, no `@msgpack/msgpack`,
- * because the library coerces integer map keys to strings.
+ * TS mirror of the Rust strict decoder (`crates/query/shamir-query-types/src/wire/codec/strict_ids.rs`, `external_enum.rs`, `entry.rs`). Byte-level cursor over a `Uint8Array` — no `Buffer`,
+ * no `@msgpack/msgpack`, because the library coerces integer map keys to strings.
  *
- * Every failure is a typed `WireStrictError`; a length that runs past the end of the
- * buffer is a `decode` error, never a RangeError.
+ * Every failure is a typed `WireStrictError`; a length that runs past the end of the buffer is a `decode` error, never a RangeError.
  */
 
 import { WireStrictError, type WireStrictErrorKind } from './errors.js';
@@ -166,6 +163,12 @@ function isArrayMarker(marker: number): boolean {
   return (marker >= 0x90 && marker <= 0x9f) || marker === ARRAY16 || marker === ARRAY32;
 }
 
+/** Plain enum-map key probe: bool/nil/float/ext/array/map markers whose serde `Unsigned` visitor default is invalid type (`strict_ids.rs:41-88`). */
+function isNonIdKeyMarker(marker: number | undefined): boolean {
+  if (marker === undefined) return false;
+  return marker === NIL || marker === FALSE || marker === TRUE || marker === FLOAT32 || marker === FLOAT64 || marker === FIXEXT1 || marker === FIXEXT2 || marker === FIXEXT4 || marker === FIXEXT8 || marker === FIXEXT16 || marker === EXT8 || marker === EXT16 || marker === EXT32 || isArrayMarker(marker) || isMapMarker(marker);
+}
+
 // ── generic value representation ─────────────────────────────────────────────
 
 /** A generic map key: integers survive as integers, strings as strings. */
@@ -241,15 +244,12 @@ export class StrictReader {
   }
 
   /**
-   * Consume one arbitrary MessagePack value iteratively, without returning it.
-   * Container nesting is bounded by the physical MAX_SKIP_DEPTH (root skipped
-   * value depth is one); exactly one value is consumed.
-   * Float32 is accepted, unlike the strict generic `readValue`.
-   * Reserved and truncated forms are `decode` errors.
+   * Consume one arbitrary MessagePack value iteratively, without returning it. Container nesting
+   * is bounded by the physical MAX_SKIP_DEPTH (root skipped value depth is one); exactly one value
+   * is consumed. Float32 is accepted, unlike strict `readValue`; reserved/truncated forms are `decode`.
    */
   skipValue(maxDepth = MAX_SKIP_DEPTH, what = 'generic value'): void {
-    // This initial frame is a virtual depth-zero root; each pushed container
-    // adds one depth level, so the first value is checked at level one.
+    // Virtual depth-zero root frame; each container adds a depth level.
     const remainingSlots: number[] = [1];
     while (remainingSlots.length > 0) {
       const parentIndex = remainingSlots.length - 1;
@@ -366,11 +366,10 @@ export class StrictReader {
   }
 
   /**
-   * Unsigned wire identifier: positive fixint or uint8/16/32/64 in ANY width
-   * (as the Rust decoder accepts). A uint64 above `Number.MAX_SAFE_INTEGER` is
-   * returned as `bigint`, everything else as `number`. Any other marker is
-   * `invalid-identifier` — but only after its encoded payload was fully
-   * parsed and validated, so truncation and malformed UTF-8 stay `decode`.
+   * Unsigned wire identifier: positive fixint or uint8/16/32/64 in ANY width (as the Rust
+   * decoder accepts). A uint64 above `Number.MAX_SAFE_INTEGER` is returned as `bigint`,
+   * everything else as `number`. Any other marker is `invalid-identifier` — but only after
+   * its encoded payload was fully parsed/validated, so truncation and bad UTF-8 stay `decode`.
    */
   readIdentifier(what = 'generic value'): number | bigint {
     const marker = this.peekByte();
@@ -399,13 +398,9 @@ export class StrictReader {
       default:
         break;
     }
-    // Disallowed marker (signed, str, bin, bool, nil, float, ext, array, map…):
-    // fully parse it as a generic MessagePack value first, exactly as serde's
-    // byte-level parser would when deserializing into a permissive target, so
-    // truncated lengths/payloads and malformed UTF-8 surface as `decode`
-    // instead of being masked as `invalid-identifier`. Only a complete,
-    // well-formed disallowed value reaches the rejection below; `skipValue`
-    // accepts float32, so it is skipped like any other disallowed value.
+    // Disallowed marker: fully parse it as a generic MessagePack value first, exactly as
+    // serde's permissive byte-level parser would; truncated lengths/payloads and malformed UTF-8
+    // surface as `decode`; only a complete value reaches the rejection below.
     this.skipValue(MAX_SKIP_DEPTH, what);
     invalidIdentifier('wire identifier must use an unsigned MessagePack integer');
   }
@@ -443,8 +438,8 @@ export class StrictReader {
   }
 
   /**
-   * Struct-site header: a map yields its entry count; a positional array is
-   * `positional-struct`; anything else is `invalid-shape`.
+   * Struct-site header: a map yields its entry count; a positional array is `positional-struct`;
+   * anything else is `invalid-shape`.
    */
   readStructHeader(): number {
     const marker = this.peekByte();
@@ -574,10 +569,9 @@ export class StrictReader {
   }
 
   /**
-   * Signed value as `bigint`, accepting any integer marker exactly as serde's
-   * i64 visitor does: positive fixint and the unsigned widths count as their
-   * non-negative value; negative fixint and int8/16/32/64 as their signed
-   * value. Any other marker is a `decode` error.
+   * Signed value as `bigint`, accepting any integer marker exactly as serde's i64 visitor
+   * does: positive fixint and the unsigned widths count as their non-negative value;
+   * negative fixint and int8/16/32/64 as their signed value. Any other marker is a `decode` error.
    */
   readI64(): bigint {
     const marker = this.readU8();
@@ -618,8 +612,8 @@ export class StrictReader {
   }
 
   /**
-   * Float64: the float64 marker only (0xcb + eight big-endian bytes). Float32 is
-   * rejected — use `readF32` for an explicitly typed float32 position.
+   * Float64: the float64 marker only (0xcb + eight big-endian bytes). Float32 is rejected —
+   * use `readF32` for an explicitly typed float32 position.
    */
   readF64(): number {
     const marker = this.readU8();
@@ -636,9 +630,9 @@ export class StrictReader {
   }
 
   /**
-   * Float32: the float32 marker only (0xca + four big-endian bytes), decoded
-   * through a `DataView` as an explicitly typed scalar-position read. Float64
-   * stays the exclusive domain of `readF64`.
+   * Float32: the float32 marker only (0xca + four big-endian bytes), decoded through a
+   * `DataView` as an explicitly typed scalar-position read. Float64 stays the exclusive
+   * domain of `readF64`.
    */
   readF32(): number {
     const marker = this.readU8();
@@ -654,8 +648,7 @@ export class StrictReader {
   /**
    * Extension value (fixext1/2/4/8/16, ext8/16/32). `expected` is the set of ext
    * type numbers this position accepts: an unexpected ext type or a non-ext value
-   * is `invalid-shape`. The payload is returned untouched; the reader never
-   * interprets it.
+   * is `invalid-shape`. The payload is returned untouched; the reader never interprets it.
    */
   readExt(expected: ReadonlySet<number>): WireExt {
     const marker = this.readU8();
@@ -697,8 +690,7 @@ export class StrictReader {
       default:
         invalidShape('expected a MessagePack ext value');
     }
-    // Consume and copy the payload first: a truncated payload must report
-    // `decode` even when the ext type is unexpected.
+    // Consume and copy the payload first: a truncated payload must report `decode` even when the ext type is unexpected.
     const data = this.takeSlice(length);
     if (!expected.has(extType)) {
       invalidShape(`unexpected ext type ${extType}`);
@@ -713,11 +705,11 @@ export class StrictReader {
   }
 
   /**
-   * Full generic value parse with integer keys preserved: an integer map key
-   * stays a number/bigint and a string key stays a string, so `{0: "a"}` and
-   * `{"0": "a"}` are distinguishable. Map entries keep wire order; duplicate
-   * keys are preserved, never collapsed. Float32 and float64 are boxed as
-   * `WireF32`/`WireF64` so their marker width survives a round trip.
+   * Full generic value parse with integer keys preserved: an integer map key stays a
+   * number/bigint and a string key stays a string, so `{0: "a"}` and `{"0": "a"}` are
+   * distinguishable. Map entries keep wire order; duplicate keys are preserved, never
+   * collapsed. Float32 and float64 are boxed as `WireF32`/`WireF64` so their marker
+   * width survives a round trip.
    */
   readValue(): WireValue {
     const marker = this.peekByte();
@@ -879,25 +871,39 @@ export interface ExternalEnumValue<T> {
 }
 
 /**
- * Externally tagged enum grammar, exactly as the Rust derive
- * (`external_enum.rs`) and `StrictIds` accept it:
+ * Externally tagged enum grammar, exactly as the Rust derive (`external_enum.rs`)
+ * and `StrictIds` accept it: a bare unsigned id is accepted only for a UNIT variant
+ * (bare payload-variant id is `invalid-shape`, unknown id is `invalid-identifier`);
+ * one-entry map `{id: payload}`, units `{id: nil}`; non-plain multi-entry maps are
+ * `multiple-entries` only AFTER the first entry parsed (Rust order); empty map/nil/
+ * string/array at the enum site are `invalid-shape`; string/bytes/signed id is
+ * `invalid-identifier`.
  *
- * - a bare unsigned id is accepted only for a UNIT variant (a bare id of a
- *   payload variant is `invalid-shape`, an id no variant owns is
- *   `invalid-identifier`);
- * - a one-entry map `{id: payload}` for a payload variant; a unit variant is
- *   also accepted as `{id: nil}`;
- * - a map with more than one entry is `multiple-entries`, but ONLY after the
- *   payload of the first entry was read successfully (the Rust order);
- * - an empty map, nil, a string and an array at the enum site are
- *   `invalid-shape`; a string, bytes or signed marker as the id is
- *   `invalid-identifier`.
+ * Plain-Serde classes (pass `{ unknownUnsignedIdentifier: 'decode' }`; non-plain unchanged
+ * byte-for-byte), gated ONLY for `plain` — per `strict_ids.rs:41-88` (Unsigned visitor: no
+ * bool override; signed/string/bytes rejected at :54-85) and `entry.rs:67-95`: nil, complete
+ * wrong-shape array/bool/scalar, empty map, bare payload id, multi-entry map, unknown unsigned
+ * id, bad first payload, unit-non-nil → decode; string tag, signed/bytes identifier, unknown
+ * signed → invalid-identifier; truncation stays decode. Decode/identifier errors map through
+ * `entry.rs:53-54` / `entry.rs:67-77`.
  */
 export function readExternalEnum<T>(
   reader: StrictReader,
   variants: readonly ExternalEnumVariant<T>[],
   what = 'generic value',
+  options?: { readonly unknownUnsignedIdentifier?: 'decode' },
 ): ExternalEnumValue<T> {
+  const unknownId: () => never = () =>
+    options?.unknownUnsignedIdentifier === 'decode'
+      ? decodeFail('no wire enum variant owns this identifier')
+      : invalidIdentifier('no wire enum variant owns this identifier');
+
+  const plain = options?.unknownUnsignedIdentifier === 'decode';
+  const wrongEnumMapShape: (message: string) => never = (message: string) =>
+    plain ? decodeFail(message) : invalidShape(message);
+  const extraEntries: () => never = () =>
+    plain ? decodeFail('wire enum map must contain exactly one entry') : multipleEntries();
+
   const unitById = new Map<number, Extract<ExternalEnumVariant<T>, { unit: true }>>();
   const payloadById = new Map<number, Extract<ExternalEnumVariant<T>, { unit: false }>>();
   for (const variant of variants) {
@@ -916,32 +922,46 @@ export function readExternalEnum<T>(
   if (isUnsignedMarker(marker)) {
     const id = reader.readIdentifier(what);
     if (typeof id === 'bigint') {
-      invalidIdentifier('no wire enum variant owns this identifier');
+      unknownId();
     }
     if (unitById.has(id)) {
       return { id, value: undefined };
     }
     if (payloadById.has(id)) {
-      invalidShape('a bare identifier cannot carry a payload variant');
+      wrongEnumMapShape('a bare identifier cannot carry a payload variant');
     }
-    invalidIdentifier('no wire enum variant owns this identifier');
+    unknownId();
   }
 
   if (isSignedMarker(marker)) {
-    // Consume/validate the full signed value first so a truncated int8/16/32/64
-    // payload surfaces as `decode`, not `invalid-identifier`.
+    // Consume/validate the full signed value first: a truncated int8/16/32/64 payload surfaces as `decode`, not `invalid-identifier`.
     reader.readIdentifier(what);
     invalidIdentifier('wire identifier must use an unsigned MessagePack integer');
+  }
+
+  // Plain mode: nil at the enum site is `decode` (subscription_tests.rs:309); nil is a complete single-byte value.
+  if (plain && marker === NIL) {
+    decodeFail('wire enum must not be nil');
   }
 
   if (isMapMarker(marker)) {
     const count = reader.readMapHeader();
     if (count === 0) {
-      invalidShape('wire enum map must contain exactly one entry');
+      wrongEnumMapShape('wire enum map must contain exactly one entry');
+    }
+    if (plain && count > 1) {
+      decodeFail('wire enum map must contain exactly one entry');
+    }
+    if (plain && isNonIdKeyMarker(reader.peekByte())) {
+      // Plain only (`strict_ids.rs:41-88`, `entry.rs:67-95`): the Unsigned visitor has no bool
+      // override, so a complete non-id key (bool/nil/float/ext) is serde's invalid type → decode;
+      // signed/string/bin keys keep invalid-identifier via readIdentifier; truncation stays decode.
+      reader.skipValue(MAX_SKIP_DEPTH, what);
+      decodeFail('wire enum map key must be an unsigned MessagePack integer');
     }
     const id = reader.readIdentifier(what);
     if (typeof id === 'bigint') {
-      invalidIdentifier('no wire enum variant owns this identifier');
+      unknownId();
     }
     const payload = payloadById.get(id);
     let value: T | undefined;
@@ -950,42 +970,30 @@ export function readExternalEnum<T>(
     } else if (unitById.has(id)) {
       reader.readNil();
     } else {
-      invalidIdentifier('no wire enum variant owns this identifier');
+      unknownId();
     }
     if (count > 1) {
-      // Rust `external_enum.rs` order: the second entry's key must itself
-      // parse successfully before `multiple-entries` is raised — a truncated
-      // or malformed second key surfaces as `decode` first. The second key is
-      // parsed as a fully generic MessagePack value (mirroring Rust
-      // `map.next_key::<IgnoredAny>()`, where nil, bools, maps, arrays, etc.
-      // are all valid keys); the key read alone advances the cursor and the
-      // second entry's value is NOT consumed.
+      // Rust `external_enum.rs` order (non-plain only): the second entry's key must parse before `multiple-entries`.
       reader.skipValue(MAX_SKIP_DEPTH, what);
-      multipleEntries();
+      extraEntries();
     }
     return { id, value };
   }
 
-  // Array markers are classified BEFORE the generic skip below: only the
-  // COMPLETE array header is parsed — `readArrayHeader` naturally turns a
-  // truncated array16/array32 length into `decode` — and the container is
-  // rejected as `invalid-shape` without reading any element. For fixarray the
-  // marker byte itself is the complete header. Every other wrong-shape value
-  // (nil, bool, float, bin, str, ext) still goes through the generic
-  // `skipValue` parser, so complete wrong-shaped values stay `invalid-shape`
-  // and truncated ones surface as `decode`.
+  // Array markers classified BEFORE the generic skip: only the COMPLETE header is parsed, then rejected — plain `decode`, non-plain `invalid-shape`.
   if (isArrayMarker(marker)) {
     reader.readArrayHeader();
-    invalidShape('wire enum must be an unsigned unit index or map');
+    wrongEnumMapShape('wire enum must be an unsigned unit index or map');
   }
 
-  // Any remaining marker (nil, bool, float32/64, bin, str, ext, and every
-  // non-map/unsigned/signed form) is a wrong shape at the enum site — but the
-  // classification must stay systematic: the value is first consumed and fully
-  // validated by the generic `skipValue` parser, so a truncated length header,
-  // truncated payload or malformed UTF-8 surfaces as `decode`, and only a
-  // complete, well-formed wrong-shaped value reaches `invalid-shape`.
-  // `skipValue` accepts every complete MessagePack value, including float32.
+  // Bare string/bin tag in plain mode: fully parsed (UTF-8 validated), then `invalid-identifier` (`strict_ids.rs:78-88`); non-plain keeps `invalid-shape`.
+  const isStrMarker = (marker >= 0xa0 && marker <= 0xbf) || marker === STR8 || marker === STR16 || marker === STR32 || marker === BIN8 || marker === BIN16 || marker === BIN32;
+  if (isStrMarker && plain) {
+    reader.skipValue(MAX_SKIP_DEPTH, what);
+    invalidIdentifier('string or bin enum tag is not a valid numeric wire identifier');
+  }
+
+  // Any other wrong shape is fully consumed/validated by `skipValue` first: truncated → `decode`, complete → plain `decode` / non-plain `invalid-shape`.
   reader.skipValue(MAX_SKIP_DEPTH, what);
-  invalidShape('wire enum must be an unsigned unit index or map');
+  wrongEnumMapShape('wire enum must be an unsigned unit index or map');
 }
