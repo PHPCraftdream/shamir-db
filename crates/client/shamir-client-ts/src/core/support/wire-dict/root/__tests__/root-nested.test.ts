@@ -357,10 +357,11 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
 
   it('get_record rejects a wrong-length RecordId key with the decode class', () => {
     // Same frame with a 15-byte bin key: 81 16 | 84 | 00 a3 "db0"
-    // | 01 a4 "main" | 02 a5 "users" | 03 c4 0f (07 x15) — 38 bytes.
+    // | 01 a4 "main" | 02 a5 "users" | 03 c4 0f (07 x15) — 39 bytes (24 of
+    // header and members + 15 key bytes), 78 hex chars.
     const hex =
       '81168400a364623001a46d61696e02a5757365727303c40f' + '07'.repeat(15);
-    expect(hex.length).toBe(76);
+    expect(hex.length).toBe(78);
     try {
       decodeDbRequest(bytesOfHex(hex));
       expect.unreachable('a 15-byte key must be rejected');

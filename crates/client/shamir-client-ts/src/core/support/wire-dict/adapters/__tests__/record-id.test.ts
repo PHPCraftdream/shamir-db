@@ -164,7 +164,8 @@ describe('RecordId adapter (round C4c-2 item 2)', () => {
     expect(decoded).toEqual(bytesOf('c3a9'.repeat(8)));
     const writer = new WireWriter();
     RECORD_ID_ADAPTER.write(writer, decoded, 1);
-    expect(hexOf(writer.finish())).toBe(`c410${SEVENS}`);
+    // The decoded bytes are the 16 UTF-8 bytes, re-emitted as bin8.
+    expect(hexOf(writer.finish())).toBe(`c410${'c3a9'.repeat(8)}`);
   });
 
   it('accepts a 16-element array of u8 (visit_seq)', () => {
