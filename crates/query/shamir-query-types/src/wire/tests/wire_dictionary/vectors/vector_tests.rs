@@ -231,6 +231,27 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         "AlterSubscriptionOp",
         roundtrip::<crate::admin::AlterSubscriptionOp>,
     ),
+    // Round C4c-1: the newtype-variant / plain-struct standalone types whose
+    // exact numeric bytes a converted oracle pins. Fully qualified paths keep
+    // this block the only edit in this file.
+    // - `AggregateField` (`converted/read_side/untagged/aggregate_field_tests.rs`
+    //   lines 15-27: `Field(["x"])` = `81 00 91 a1 78`, `All` = bare `01`,
+    //   empty `Field` = `81 00 90`).
+    ("AggregateField", roundtrip::<crate::read::AggregateField>),
+    // - `NumDto` (`converted/read_side/untagged/num_dto_tests.rs` lines
+    //   17-38: `Int(5)` = `81 00 05`, `F64(1.5)` = `81 01 cb 3f f8 ..`).
+    ("NumDto", roundtrip::<crate::admin::types::NumDto>),
+    // - `SelectExprValue` (`converted/read_side/untagged/
+    //   select_expr_value_tests.rs` lines 20-56: unit `Null` = bare `00`,
+    //   `Bool`/`Int`/`Float`/`String` as one-entry maps `81 01 c3`,
+    //   `81 02 05`, `81 03 cb ..`, `81 04 a1 78`).
+    ("SelectExprValue", roundtrip::<crate::read::SelectExprValue>),
+    // - `BatchLimits` (`converted/roots_side/execute_oracle_tests.rs`
+    //   `LIMITS_NUMERIC` lines 200-220, asserted at lines 618-632: fixmap
+    //   `8a`, ten members, 41 bytes). The vector carries the canonical
+    //   encoding of `BatchLimits::default()` (every member present, no
+    //   `skip_serializing_if` fires).
+    ("BatchLimits", roundtrip::<crate::batch::BatchLimits>),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -259,6 +280,15 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     // `InvalidIdentifier` and a wrong member type is `Decode`.
     ("GroupRef", observe_reject::<GroupRef>),
     ("ListOp", observe_reject::<ListOp>),
+    // Round C4c-1: `AggregateField` — the oracle-pinned classes
+    // (`converted/read_side/untagged/aggregate_field_tests.rs` lines 60-90):
+    // the one-entry unknown-variant map `{2: nil}` (`81 02 c0`) is
+    // `InvalidIdentifier` and the string payload where the `FieldPath`
+    // string array is expected (`81 00 a1 78`) is `Decode`.
+    (
+        "AggregateField",
+        observe_reject::<crate::read::AggregateField>,
+    ),
     // Round B2 roots: `roots_side/typed_error_tests.rs` loops EVERY shared
     // contract case through BOTH root types, so all 13 cases apply per root.
     ("DbRequest", observe_reject::<DbRequest>),
