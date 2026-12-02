@@ -21,18 +21,21 @@ use crate::admin::types::validator_ops::{
 use crate::admin::types::{DropTableOp, RemoveSchemaRuleOp, RenameTableOp, Retention};
 use crate::admin::{
     ActivityKind, ActivityRequestState, ActivityRow, ActivityScope, ActivityTxState, CancelOutcome,
-    CompareDto, FkAction, ForeignKeyDto, GroupRef, ListOp, ListShapeStatsReq, RequestExecId,
-    ResetShapeStatsReq, ResourceRef, ShapeStatsPage, ShapeStatsTotals,
+    ChgrpOp, ChmodOp, ChownOp, CompareDto, FkAction, ForeignKeyDto, GroupRef, ListOp,
+    ListShapeStatsReq, PurgeHistoryOp, PurgeScope, RequestExecId, ResetShapeStatsReq, ResourceRef,
+    ShapeStatsPage, ShapeStatsTotals,
 };
 use crate::admin::{CreateDbOp, DropDbOp, GetBufferConfigOp};
 use crate::auth::SecretString;
 use crate::batch::{
-    BatchOp, ForEachOp, IsolationLevel, QueryEntry, ResultEncoding, VisibilityPendingReason,
-    VisibilityState, VisibilityWait,
+    BatchOp, ForEachOp, InternerDelta, IsolationLevel, QueryEntry, ResultEncoding,
+    VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
+use crate::call::CallOp;
 use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
 use crate::read::{
-    AggFunc, At, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem, OrderDirection,
+    AggFunc, At, CorruptRecordRef, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem,
+    OrderDirection,
 };
 use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
@@ -42,7 +45,7 @@ use crate::wire::{
     DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
     StatusWal,
 };
-use crate::write::{InsertedRecord, SetOp, UpdateOp};
+use crate::write::{DeleteOp, InsertedRecord, SetOp, UpdateOp};
 use serde::de::DeserializeOwned;
 
 /// Typed-error classes of the shared contract
@@ -270,6 +273,19 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     //   encoding of `BatchLimits::default()` (every member present, no
     //   `skip_serializing_if` fires).
     ("BatchLimits", roundtrip::<crate::batch::BatchLimits>),
+    // Round R-O1 part b: the ten plain-Serde indexed types pinned byte for
+    // byte by `converted/batch_side/small_ops/` (access ops, purge ops,
+    // corrupt record ref, delete/call ops, interner delta); the serde_bytes
+    // ByteBuf bin vector pins through the existing scalar entry above.
+    ("ChgrpOp", roundtrip::<ChgrpOp>),
+    ("ChownOp", roundtrip::<ChownOp>),
+    ("ChmodOp", roundtrip::<ChmodOp>),
+    ("PurgeScope", roundtrip::<PurgeScope>),
+    ("PurgeHistoryOp", roundtrip::<PurgeHistoryOp>),
+    ("CorruptRecordRef", roundtrip::<CorruptRecordRef>),
+    ("DeleteOp", roundtrip::<DeleteOp>),
+    ("CallOp", roundtrip::<CallOp>),
+    ("InternerDelta", roundtrip::<InternerDelta>),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable

@@ -723,12 +723,14 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // the 2 newly slice-owned buffer vectors (85 standalone table rows) and
     // routes the 8 pre-existing `admin`/`batch`-family goldens of
     // `ActivityRow` (2) and `ResourceRef` (6) through the table (93
-    // standalone rows, 284 vectors in total).
+    // standalone rows, 284 vectors); task #2106 adds 10 more Rust-only accept
+    // goldens (access, purge, delete, call, corrupt-ref, interner-delta and
+    // ByteBuf types: 294 vectors in total).
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
     expect(rootAccepts.length).toBe(47);
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(284);
+    expect(vectors.length).toBe(294);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

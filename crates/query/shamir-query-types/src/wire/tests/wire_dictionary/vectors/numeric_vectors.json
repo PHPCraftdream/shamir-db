@@ -2087,5 +2087,75 @@
     "kind": "reject",
     "hex": "8102c0",
     "error": "invalid-identifier"
+  },
+  {
+    "name": "chgrp-canonical",
+    "family": "ChgrpOp",
+    "type": "ChgrpOp",
+    "kind": "accept",
+    "hex": "83008102810093a26462a46d61696ea57573657273010302a26162"
+  },
+  {
+    "name": "chown-canonical",
+    "family": "ChownOp",
+    "type": "ChownOp",
+    "kind": "accept",
+    "hex": "83008102810093a26462a46d61696ea57573657273010702a26162"
+  },
+  {
+    "name": "chmod-canonical",
+    "family": "ChmodOp",
+    "type": "ChmodOp",
+    "kind": "accept",
+    "hex": "83008102810093a26462a46d61696ea5757365727301cd01c002a26162"
+  },
+  {
+    "name": "purge-scope-age",
+    "family": "PurgeScope",
+    "type": "PurgeScope",
+    "kind": "accept",
+    "hex": "810181003c"
+  },
+  {
+    "name": "purge-history-canonical",
+    "family": "PurgeHistoryOp",
+    "type": "PurgeHistoryOp",
+    "kind": "accept",
+    "hex": "8400a5757365727301a46d61696e02810181003c03a26162"
+  },
+  {
+    "name": "corrupt-record-ref-zero-id",
+    "family": "CorruptRecordRef",
+    "type": "CorruptRecordRef",
+    "kind": "accept",
+    "hex": "8200a5757365727301b031313131313131313131313131313131"
+  },
+  {
+    "name": "delete-op-canonical",
+    "family": "DeleteOp",
+    "type": "DeleteOp",
+    "kind": "accept",
+    "hex": "8400a57573657273018100820091a178018105a17902810091a1610307"
+  },
+  {
+    "name": "call-op-canonical",
+    "family": "CallOp",
+    "type": "CallOp",
+    "kind": "accept",
+    "hex": "8300a2666e019181020702a46d61696e"
+  },
+  {
+    "name": "interner-delta-one-entry",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "82000301919201a161"
+  },
+  {
+    "name": "bytebuf-bin8-len2",
+    "family": "scalar",
+    "type": "serde_bytes::ByteBuf",
+    "kind": "accept",
+    "hex": "c4020a0b"
   }
 ]
