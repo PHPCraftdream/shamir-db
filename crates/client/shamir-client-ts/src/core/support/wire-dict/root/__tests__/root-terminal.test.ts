@@ -27,7 +27,7 @@ import {
   DB_RESPONSE_IDS,
   DB_RESPONSE_PAYLOAD_FIELDS,
 } from '../../ids/ids.gen.js';
-import { SLICE_ENUMS, SLICE_NEWTYPES } from '../../ids/nested.gen.js';
+import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES } from '../../ids/nested.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
 import { decodeDbResponse, encodeDbResponse } from '../response.js';
 import type { RootStructField } from '../common.js';
@@ -209,6 +209,17 @@ function selectedPayloadVariants(root: string): readonly string[] {
     return inner;
   };
   const slice = new Set<string>(['SecretString']);
+  // Round C4a: the externally tagged enums whose unit/struct-variant numeric
+  // bytes a converted oracle pins with exact goldens (`visibility_tests.rs`
+  // lines 43-113, `tagged/list_op_tests.rs` lines 44-112 and
+  // `untagged/group_ref_tests.rs` lines 14-87); the seed list
+  // mirrors `EXT_ENUM_ORACLE_SEEDS` in `ids/generate-nested.ts`.
+  const EXT_ENUM_SEEDS: ReadonlySet<string> = new Set([
+    'VisibilityWait',
+    'VisibilityState',
+    'ListOp',
+    'GroupRef',
+  ]);
   // Supported-field membership: no `flatten`, no `deserialize_with`, no
   // `with` beyond `serde_bytes` on exact `Vec<u8>`, and `Vec<u8>` is
   // terminal `bytes` ONLY under `with: serde_bytes` (an unannotated
@@ -241,10 +252,16 @@ function selectedPayloadVariants(root: string): readonly string[] {
     changed = false;
     for (const name of Object.keys(types)) {
       const entry = types[name]!;
-      if (slice.has(name) || entry.verdict !== 'indexed') continue;
+      if (slice.has(name)) continue;
+      const extSeed =
+        entry.kind === 'enum' && EXT_ENUM_SEEDS.has(name) && entry.impl === 'derived';
+      if (entry.verdict !== 'indexed' && !extSeed) continue;
       if (entry.kind === 'enum') {
         const variants = entry.variants ?? [];
         if (variants.length > 0 && variants.every((variant) => variant.shape === 'unit')) {
+          slice.add(name);
+          changed = true;
+        } else if (EXT_ENUM_SEEDS.has(name)) {
           slice.add(name);
           changed = true;
         }
@@ -334,6 +351,24 @@ describe('round C2 terminal payload variants: vectors', () => {
           ? new Uint8Array([0xd4])
           : 1;
       }
+      // Round C4a: an externally tagged enum member takes its unit variant
+      // wire name (the C3 unit-enum named form).
+      if (field.type in SLICE_EXT_ENUMS) {
+        // A unit variant takes its wire name directly; a struct variant needs
+        // `{ variant, ...fields }` built from the table's first variant.
+        const table = (SLICE_EXT_ENUMS as unknown as Readonly<Record<string, {
+          variants: readonly { wire: string; unit: boolean; fields: readonly { wire: string }[] }[];
+        }>>)[field.type]!;
+        const first = table.variants[0]!;
+        if (first.unit) {
+          return first.wire;
+        }
+        const payload: Record<string, unknown> = { variant: first.wire };
+        for (const member of first.fields) {
+          payload[member.wire] = someValueOf(member as unknown as RootStructField);
+        }
+        return payload;
+      }
       switch (field.type) {
         case 'string':
           return 'opt-some';
@@ -398,16 +433,16 @@ describe('round C2 terminal payload variants: vectors', () => {
     // list_api_tokens.hmac, revoke_api_token.hmac, revoke_user_tokens.user,
     // revoke_user_tokens.hmac, create_scram_user.hmac, tx_begin.isolation,
     // create_api_token.ttl_secs/mode/channels/databases/for_user/hmac,
-    // fetch_next.page_size, api_token_created.databases
-    expect(checked).toBe(17);
+    // fetch_next.page_size, api_token_created.databases, tx_commit.visibility_wait (C4a)
+    expect(checked).toBe(18);
   });
 
-  it('the generated root tables pin exactly 17 Option members (count derived, not assumed)', () => {
+  it('the generated root tables pin exactly 18 Option members (count derived, not assumed)', () => {
     const derived = Object.values(PAYLOAD_TABLES)
       .flatMap((table) => Object.values(table))
       .reduce((sum, fields) => sum + fields.filter((field) => field.option).length, 0);
     // Dynamic recount over DB_REQUEST_PAYLOAD_FIELDS/DB_RESPONSE_PAYLOAD_FIELDS.
-    expect(derived).toBe(17);
+    expect(derived).toBe(18);
   });
 
   it('an ABSENT Option member decodes to null (serde missing_field → None) and re-encodes as the None bytes', () => {
@@ -469,8 +504,8 @@ describe('round C2 terminal payload variants: vectors', () => {
 
   it('a variant outside the slice stays UnsupportedRootVariant on decode and encode', () => {
     for (const [type, wire] of [
-      ['DbRequest', 'wait_for_visibility'],
-      ['DbResponse', 'visibility_observed'],
+      ['DbRequest', 'execute'],
+      ['DbResponse', 'batch'],
     ] as const) {
       const entry = ID_TABLES[type]![wire]!;
       const frame = new Uint8Array([0x81, entry.id, 0x80]);

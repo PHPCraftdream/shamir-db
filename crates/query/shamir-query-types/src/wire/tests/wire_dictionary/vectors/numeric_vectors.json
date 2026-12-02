@@ -1564,5 +1564,246 @@
     "kind": "reject",
     "error": "decode",
     "hex": "8400a17801a17802090300"
+  },
+  {
+    "name": "visibilitywait-strict",
+    "family": "VisibilityWait",
+    "type": "VisibilityWait",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "visibilitywait-bounded-zero",
+    "family": "VisibilityWait",
+    "type": "VisibilityWait",
+    "kind": "accept",
+    "hex": "8101810000"
+  },
+  {
+    "name": "visibilitywait-bounded-five",
+    "family": "VisibilityWait",
+    "type": "VisibilityWait",
+    "kind": "accept",
+    "hex": "8101810005"
+  },
+  {
+    "name": "visibilitywait-bounded-u64-max",
+    "family": "VisibilityWait",
+    "type": "VisibilityWait",
+    "kind": "accept",
+    "hex": "81018100cfffffffffffffffff"
+  },
+  {
+    "name": "visibilitystate-visible",
+    "family": "VisibilityState",
+    "type": "VisibilityState",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "visibilitystate-pending-timeout",
+    "family": "VisibilityState",
+    "type": "VisibilityState",
+    "kind": "accept",
+    "hex": "810183000301040200"
+  },
+  {
+    "name": "visibilitystate-pending-reopen-required",
+    "family": "VisibilityState",
+    "type": "VisibilityState",
+    "kind": "accept",
+    "hex": "810183000301040201"
+  },
+  {
+    "name": "visibilitystate-pending-u64-boundary",
+    "family": "VisibilityState",
+    "type": "VisibilityState",
+    "kind": "accept",
+    "hex": "81018300cffffffffffffffffe01cfffffffffffffffff0200"
+  },
+  {
+    "name": "dbrequest-wait-for-visibility",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "variant": "wait_for_visibility",
+    "hex": "810185000401a364623002a46d61696e032a0481018100ccfa"
+  },
+  {
+    "name": "dbrequest-tx-commit-none",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "variant": "tx_commit",
+    "hex": "810683000402a36462300309"
+  },
+  {
+    "name": "dbrequest-tx-commit-some-strict",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "variant": "tx_commit",
+    "hex": "8106840004010002a36462300309"
+  },
+  {
+    "name": "dbresponse-visibility-observed-visible",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "variant": "visibility_observed",
+    "hex": "81018200070100"
+  },
+  {
+    "name": "reject-visibilitystate-wrong-member-type",
+    "family": "VisibilityState",
+    "type": "VisibilityState",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81018300a17801040200"
+  },
+  {
+    "name": "reject-visibilitystate-unknown-variant",
+    "family": "VisibilityState",
+    "type": "VisibilityState",
+    "kind": "reject",
+    "error": "invalid-identifier",
+    "hex": "8102c0"
+  },
+  {
+    "name": "groupref-name-devs",
+    "family": "GroupRef",
+    "type": "GroupRef",
+    "kind": "accept",
+    "hex": "81008100a464657673"
+  },
+  {
+    "name": "groupref-name-empty",
+    "family": "GroupRef",
+    "type": "GroupRef",
+    "kind": "accept",
+    "hex": "81008100a0"
+  },
+  {
+    "name": "groupref-id-three",
+    "family": "GroupRef",
+    "type": "GroupRef",
+    "kind": "accept",
+    "hex": "8101810003"
+  },
+  {
+    "name": "groupref-id-zero",
+    "family": "GroupRef",
+    "type": "GroupRef",
+    "kind": "accept",
+    "hex": "8101810000"
+  },
+  {
+    "name": "groupref-id-u64-max",
+    "family": "GroupRef",
+    "type": "GroupRef",
+    "kind": "accept",
+    "hex": "81018100cfffffffffffffffff"
+  },
+  {
+    "name": "listop-databases",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "listop-repos",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "01"
+  },
+  {
+    "name": "listop-tables",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "81028100ab7461626c65732d7265706f"
+  },
+  {
+    "name": "listop-indexes",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "81038200ac6f72646572732d7461626c6501ac696e64657865732d7265706f"
+  },
+  {
+    "name": "listop-users",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "04"
+  },
+  {
+    "name": "listop-functions-none",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "810580"
+  },
+  {
+    "name": "listop-functions-some",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "81058100b0616e616c79746963732d666f6c646572"
+  },
+  {
+    "name": "listop-validators",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "06"
+  },
+  {
+    "name": "listop-function-folders-none",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "810780"
+  },
+  {
+    "name": "listop-function-folders-some",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "accept",
+    "hex": "81078100ad706172656e742d666f6c646572"
+  },
+  {
+    "name": "reject-groupref-unknown-variant",
+    "family": "GroupRef",
+    "type": "GroupRef",
+    "kind": "reject",
+    "error": "invalid-identifier",
+    "hex": "8102c0"
+  },
+  {
+    "name": "reject-groupref-wrong-member-type",
+    "family": "GroupRef",
+    "type": "GroupRef",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8100810003"
+  },
+  {
+    "name": "reject-listop-unknown-variant",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "reject",
+    "error": "invalid-identifier",
+    "hex": "8163c0"
+  },
+  {
+    "name": "reject-listop-wrong-member-type",
+    "family": "ListOp",
+    "type": "ListOp",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81028100c0"
   }
 ]

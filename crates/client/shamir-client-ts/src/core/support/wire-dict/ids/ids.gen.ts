@@ -73,6 +73,13 @@ export const DB_RESPONSE_IDS = Object.freeze({
 export const DB_RESPONSE_COUNT = 28;
 
 export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
+  'wait_for_visibility': Object.freeze([
+    Object.freeze({ index: 0, wire: 'query_version', type: 'u32', option: false, dv: 0, serde: [['default', 'default_query_version']] }),
+    Object.freeze({ index: 1, wire: 'db', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 2, wire: 'repo', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 3, wire: 'version', type: 'u64', option: false, serde: [] }),
+    Object.freeze({ index: 4, wire: 'visibility_wait', type: 'VisibilityWait', option: false, serde: [] }),
+  ]),
   'create_scram_user': Object.freeze([
     Object.freeze({ index: 0, wire: 'name', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 1, wire: 'password', type: 'SecretString', option: false, serde: [] }),
@@ -84,6 +91,12 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 1, wire: 'db', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 2, wire: 'repo', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 3, wire: 'isolation', type: 'IsolationLevel', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'deserialize_tx_isolation']] }),
+  ]),
+  'tx_commit': Object.freeze([
+    Object.freeze({ index: 0, wire: 'query_version', type: 'u32', option: false, dv: 0, serde: [['default', 'default_query_version']] }),
+    Object.freeze({ index: 1, wire: 'visibility_wait', type: 'VisibilityWait', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+    Object.freeze({ index: 2, wire: 'db', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 3, wire: 'tx_handle', type: 'u64', option: false, serde: [] }),
   ]),
   'tx_rollback': Object.freeze([
     Object.freeze({ index: 0, wire: 'db', type: 'string', option: false, serde: [] }),
@@ -145,6 +158,10 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
 });
 
 export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
+  'visibility_observed': Object.freeze([
+    Object.freeze({ index: 0, wire: 'version', type: 'u64', option: false, serde: [] }),
+    Object.freeze({ index: 1, wire: 'visibility', type: 'VisibilityState', option: false, serde: [] }),
+  ]),
   'as_of_visibility_timeout': Object.freeze([
     Object.freeze({ index: 0, wire: 'code', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 1, wire: 'message', type: 'string', option: false, serde: [] }),

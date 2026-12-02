@@ -90,7 +90,20 @@ export function readStructPayload(
   depth = Number.MAX_SAFE_INTEGER,
   denyUnknownFields = false,
 ): Record<string, unknown> {
-  const count = reader.readStructHeader();
+  let count: number;
+  try {
+    count = reader.readStructHeader();
+  } catch (error) {
+    // Rust parity: where the decoder expects the keyed struct map and finds a
+    // SCALAR (any marker that is neither a map nor a positional array), the
+    // mismatch is a `decode` error, NOT `invalid-shape`. The positional-array
+    // case keeps its own `positional-struct` class (`readStructHeader` raises
+    // it before this conversion applies), so it passes through untouched.
+    if (error instanceof WireStrictError && error.kind === 'invalid-shape') {
+      throw new WireStrictError('decode', 'wire struct must be a keyed map, not a scalar');
+    }
+    throw error;
+  }
   const seen = new Set<number>();
   const values = new Map<number, unknown>();
   for (let i = 0; i < count; i += 1) {

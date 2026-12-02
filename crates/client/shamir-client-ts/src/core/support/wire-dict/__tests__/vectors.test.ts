@@ -26,6 +26,7 @@ import { decodeDbRequest } from '../root/request.js';
 import { decodeDbResponse } from '../root/response.js';
 import {
   isSliceEnum,
+  isSliceExtEnum,
   isSliceNewtype,
   isSliceStruct,
   readSliceValue,
@@ -134,7 +135,7 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    expect(rejects.length).toBe(45);
+    expect(rejects.length).toBe(51);
   });
 
   it('every vector name is unique', () => {
@@ -236,7 +237,12 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
         decodeRootForReject(bytes);
       } else if (vector.family === 'root' && vector.type === 'DbResponse') {
         decodeResponseForReject(bytes);
-      } else if (isSliceStruct(vector.type) || isSliceEnum(vector.type) || isSliceNewtype(vector.type)) {
+      } else if (
+        isSliceStruct(vector.type) ||
+        isSliceEnum(vector.type) ||
+        isSliceExtEnum(vector.type) ||
+        isSliceNewtype(vector.type)
+      ) {
         // Standalone nested type of the C3 slice: not contract-shaped, so it
         // runs through the slice codec that the nested tests exercise.
         const reader = new StrictReader(bytes);
