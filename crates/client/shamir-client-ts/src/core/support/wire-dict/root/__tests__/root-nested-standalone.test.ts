@@ -536,11 +536,13 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // frame was added by task #242 continuation 2) plus the four round C4a
     // root frames (47), the 49 C3 nested families plus the 8 round C4a
     // externally tagged enum families (57), and the round C4a continuation
-    // adds the 5 GroupRef + 10 ListOp oracle goldens (72).
+    // adds the 5 GroupRef + 10 ListOp oracle goldens (72), and the Rust-only
+    // accept goldens of task #2105 (DdlOpKind, DdlOpState, At, OrderByItem,
+    // OrderBy, GroupBy: 6 vectors for types the slice does not own yet).
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
     expect(rootAccepts.length).toBe(47);
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(244);
+    expect(vectors.length).toBe(250);
   });
 });
