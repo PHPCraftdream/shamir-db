@@ -201,6 +201,9 @@ const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
  * - `SetBufferConfigOp`: `buffer_ops_tests.rs` `SET_MINIMAL` (lines 30-34:
  *   `83 00 a1 74 01 a4 "main" 02 <DTO>`) and `SET_TTL` (lines 40-43),
  *   shared JSON vector `set-buffer-config-op-minimal`.
+ * - `BatchLimits`: `converted/roots_side/execute_oracle_tests.rs`
+ *   `LIMITS_NUMERIC` (lines 200-220: ten `usize`/`u64` members, 41 bytes),
+ *   shared JSON vector `batch-limits-default`.
  * A widened-eligibility struct NOT in this list fails closed and stays out
  * (`ActivityPage`, `ChmodOp`, `ChownOp`, `ChgrpOp` — no converted oracle
  * pins their exact bytes, plan §1.3; `ActivityPage` appears only as a
@@ -209,6 +212,7 @@ const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
 const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'BufferConfigDto',
   'SetBufferConfigOp',
+  'BatchLimits',
 ]);
 
 /**

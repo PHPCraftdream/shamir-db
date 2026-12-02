@@ -275,7 +275,7 @@ const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
   'NumDto', 'BatchLimits', 'BufferConfigDto', 'SetBufferConfigOp',
 ]);
 
-const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['BufferConfigDto', 'SetBufferConfigOp']);
+const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['BufferConfigDto', 'SetBufferConfigOp', 'BatchLimits']);
 
 /** The `structNeedsOracleSeed` mirror of `../generate-nested.ts` (C4c-1). */
 function structNeedsOracleSeed(fields: readonly { readonly type: string }[], slice: ReadonlySet<string>): boolean {
