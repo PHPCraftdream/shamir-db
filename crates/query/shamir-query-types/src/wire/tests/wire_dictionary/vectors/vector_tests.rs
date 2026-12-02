@@ -28,7 +28,7 @@ use crate::admin::{
 use crate::admin::{CreateDbOp, DropDbOp, GetBufferConfigOp};
 use crate::auth::SecretString;
 use crate::batch::{
-    BatchOp, ForEachOp, InternerDelta, IsolationLevel, QueryEntry, ResultEncoding,
+    BatchOp, ForEachOp, InternerDelta, IsolationLevel, QueryEntry, ResultEncoding, TransactionInfo,
     VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use crate::call::CallOp;
@@ -286,6 +286,32 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("DeleteOp", roundtrip::<DeleteOp>),
     ("CallOp", roundtrip::<CallOp>),
     ("InternerDelta", roundtrip::<InternerDelta>),
+    // Round C4c-2: the hand-written adapter types, pinned byte for byte by
+    // their converted oracles.
+    // - `TableRef` (`converted/batch_side/table_ref_tests.rs` lines 13-16:
+    //   NUMERIC_MAIN = `a5 "users"`, NUMERIC_OTHER = the 2-string array).
+    ("TableRef", roundtrip::<crate::TableRef>),
+    // - `RecordId`: the bare `RecordId` type CANNOT be dispatched here — its
+    //   own serde binds borrowed bytes and uses the base58 sites, and the
+    //   `record_id_wire` bin codec is a PRIVATE module (`db_message.rs`
+    //   lines 401-403). The vector is dispatched through the IDENTICAL
+    //   public codec the module uses internally,
+    //   `serde_bytes::ByteArray<16>` (`db_message.rs` lines 405-421: the
+    //   bin8 c4 10 frame, exactly 16 bytes), so the bytes and the exact-16
+    //   bound are the same as the `get_record` site.
+    ("RecordId", roundtrip::<serde_bytes::ByteArray<16>>),
+    // - `DurabilityOverride` (`converted/ddl_side/repo_repl_source_tests/
+    //   repo_ops_tests.rs` lines 54-81: CREATE_DURABILITY_FULL, the
+    //   `80` default and the ALTER_DURABILITY_U64_MAX decimal-string
+    //   extreme).
+    (
+        "DurabilityOverride",
+        roundtrip::<crate::durability::DurabilityOverride>,
+    ),
+    // - `TransactionInfo` (`converted/batch_side/transaction_info_tests.rs`
+    //   lines 5-32 and 190-246: minimal/populated/indeterminate and the two
+    //   committed-with-visibility frames).
+    ("TransactionInfo", roundtrip::<TransactionInfo>),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -350,6 +376,23 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         "AlterSubscriptionOp",
         observe_reject::<crate::admin::AlterSubscriptionOp>,
     ),
+    // Round C4c-2: the adapter-owned standalone rejects. `TableRef` keeps
+    // its own `InvalidShape` class (`table_ref_tests.rs` lines 85-113) and
+    // the trailing-bytes case stays `Decode` (lines 105-113); `RecordId`
+    // rides the same `serde_bytes::ByteArray<16>` codec as the accept arm
+    // (wrong length / non-bin are `Decode`, `db_message.rs` lines 413-419);
+    // `DurabilityOverride` rejects the unknown member, the zero retention
+    // and the wrong member type as `Decode` (`repo_ops_tests.rs` lines
+    // 230-302); `TransactionInfo` rejects the malformed fields and every
+    // `validate()` failure as `Decode` (`transaction_info_tests.rs` lines
+    // 115-187).
+    ("TableRef", observe_reject::<crate::TableRef>),
+    ("RecordId", observe_reject::<serde_bytes::ByteArray<16>>),
+    (
+        "DurabilityOverride",
+        observe_reject::<crate::durability::DurabilityOverride>,
+    ),
+    ("TransactionInfo", observe_reject::<TransactionInfo>),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

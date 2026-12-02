@@ -13,9 +13,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+import { WireStrictError } from '../../primitives/errors.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { WireWriter } from '../../primitives/writer.js';
+import { C4_NESTED_ACCEPT_VECTORS, type NestedAcceptRow } from '../../ids/__tests__/standalone-c4-vectors.js';
 import {
+  isSliceAdapter,
   isSliceEnum,
   isSliceExtEnum,
   isSliceNewtype,
@@ -64,8 +67,9 @@ function hexOf(bytes: Uint8Array): string {
 }
 
 /**
- * The standalone nested-slice accept vectors (round C3 item-4 gap; 105 after
- * round C4gh item 4): one
+ * The standalone nested-slice accept vectors (round C3 item-4 gap; 93 here
+ * plus the 23 of `C4_NESTED_ACCEPT_VECTORS`: 116 in total after rounds C4gh
+ * and C4c-2): one
  * type-specific family per nested unit enum / externally tagged enum /
  * transparent newtype / plain
  * struct whose canonical value and encoding a converted Rust oracle pins
@@ -76,7 +80,7 @@ function hexOf(bytes: Uint8Array): string {
  * encoding the Rust `wire_encode` produces for it (canonical, every member
  * present, no `skip_serializing_if` omission fires).
  */
-const NESTED_ACCEPT_VECTORS: ReadonlyArray<{
+const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<{
   readonly name: string;
   readonly type: string;
   readonly expected: unknown;
@@ -577,91 +581,12 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<{
       variant: 'FunctionNamespace',
       function_namespace: true,
     } },
-  // Round C4gh item 4: the oracle-pinned plain types that need no adapter —
-  // read-chain leaves, access/purge ops, subscription action, DDL enums.
-  // Every `expected` is the named form `readSliceValue` produces and the
-  // ONLY form `writeSliceValue` re-encodes canonically.
-  // Recount (15 bytes): 81 00 = {variant id 0 (create_hash_index)}, 82 =
-  // payload map(2) {0: a2 69 78 "ix", 1: a6 6f 72 64 65 72 73 "orders"}.
-  // 2 + 1 + 3 + 9 = 15. Second recount: 30 hex digits, even.
-  { name: 'ddl-op-kind-create-hash-index', type: 'DdlOpKind', expected: {
-      variant: 'create_hash_index',
-      index_name: 'ix',
-      table_name: 'orders',
-    } },
-  // Recount (1 byte): the bare unit id 00 (in_progress).
-  { name: 'ddl-op-state-in-progress-canonical', type: 'DdlOpState', expected: 'in_progress' },
-  // Recount (11 bytes): 81 00 = {variant id 0 (version)}, cf = UINT64
-  // marker, ff ff ff ff ff ff ff ff = u64::MAX (8 payload bytes).
-  // 2 + 1 + 8 = 11. Second recount: 22 hex digits, even.
-  { name: 'at-version-u64-max', type: 'At', expected: {
-      variant: 'version',
-      '0': 18446744073709551615n,
-    } },
-  // Recount (7 bytes): 82 = fixmap(2) {0: 91 a1 78 (["x"]), 1: 00 (asc)};
-  // the Option member `nulls` is absent and decodes null.
-  // 1 + 1 + 3 + 1 + 1 = 7 (the oracle ITEM_DEFAULT is 7 bytes). Second
-  // recount: 14 hex digits, even.
-  { name: 'order-by-item-asc-field-x', type: 'OrderByItem', expected: {
-      field: ['x'],
-      direction: 'asc',
-      nulls: null,
-    } },
-  // Recount (3 bytes): 81 00 = {member 0 (items)}, 90 = fixarray(0).
-  // 2 + 1 = 3. Second recount: 6 hex digits, even.
-  { name: 'order-by-empty', type: 'OrderBy', expected: { items: [] } },
-  // Recount (4 bytes): 81 02 = {variant id 2 (set_profile)}, a1 70 = "p".
-  // 2 + 2 = 4. Second recount: 8 hex digits, even.
-  { name: 'sub-action-set-profile', type: 'SubAction', expected: {
-      variant: 'set_profile',
-      '0': 'p',
-    } },
-  // Recount (6 bytes): 82 = fixmap(2) {0: a1 73 "s", 1: 00 (pause)}.
-  // 1 + 3 + 2 = 6. Second recount: 12 hex digits, even.
-  { name: 'alter-subscription-op-pause', type: 'AlterSubscriptionOp', expected: {
-      alter_subscription: 's',
-      action: 'pause',
-    } },
-  // Recount (27 bytes): 83 = fixmap(3); 00 + the 19-byte ResourceRef Table
-  // payload (81 02 81 00 93 "db" "main" "users"), 01 03 (group = Some(3)),
-  // 02 a2 61 62 (hmac "ab"). 1 + 1 + 19 + 2 + 4 = 27. Second recount:
-  // 54 hex digits, even.
-  { name: 'chgrp-canonical', type: 'ChgrpOp', expected: {
-      chgrp: { variant: 'Table', table: ['db', 'main', 'users'] },
-      group: 3,
-      hmac: 'ab',
-    } },
-  // Recount (27 bytes): as chgrp-canonical but member 1 = 07 (owner 7).
-  // Second recount: 54 hex digits, even.
-  { name: 'chown-canonical', type: 'ChownOp', expected: {
-      chown: { variant: 'Table', table: ['db', 'main', 'users'] },
-      owner: 7,
-      hmac: 'ab',
-    } },
-  // Recount (29 bytes): as chown-canonical but member 1 = cd 01 c0
-  // (uint16 marker + 448, 3 bytes). 1 + 1 + 19 + 4 + 4 = 29. Second
-  // recount: 58 hex digits, even.
-  { name: 'chmod-canonical', type: 'ChmodOp', expected: {
-      chmod: { variant: 'Table', table: ['db', 'main', 'users'] },
-      mode: 448,
-      hmac: 'ab',
-    } },
-  // Recount (5 bytes): 81 01 = {variant id 1 (older_than_age)}, 81 00 =
-  // payload map(1) {member 0}, 3c = 60. 2 + 2 + 1 = 5. Second recount:
-  // 10 hex digits, even.
-  { name: 'purge-scope-age', type: 'PurgeScope', expected: {
-      variant: 'older_than_age',
-      age_secs: 60,
-    } },
-  // Recount (24 bytes): 84 = fixmap(4); 00 a5 "users" (7), 01 a4 "main" (6),
-  // 02 + the 5-byte PurgeScope payload, 03 a2 "ab" (4).
-  // 1 + 7 + 6 + 6 + 4 = 24. Second recount: 48 hex digits, even.
-  { name: 'purge-history-canonical', type: 'PurgeHistoryOp', expected: {
-      purge_history: 'users',
-      repo: 'main',
-      scope: { variant: 'older_than_age', age_secs: 60 },
-      hmac: 'ab',
-    } },
+];
+
+/** The base table plus the rounds C4gh and C4c-2 additions (the split-out file). */
+const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
+  ...NESTED_BASE_ACCEPT_VECTORS,
+  ...C4_NESTED_ACCEPT_VECTORS,
 ];
 
 /** Structural deep equality: Uint8Array members compare element-wise. */
@@ -703,7 +628,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         continue;
       }
       if (!deepEq(decoded, row.expected)) {
-        failures.push(`${row.name}: decoded ${JSON.stringify(decoded)} != expected ${JSON.stringify(row.expected)}`);
+        failures.push(`${row.name}: decoded ${String(JSON.stringify(decoded, (_, v) => (typeof v === 'bigint' ? `${v}n` : v)))} != expected ${String(JSON.stringify(row.expected, (_, v) => (typeof v === 'bigint' ? `${v}n` : v)))}`);
         continue;
       }
       const writer = new WireWriter();
@@ -714,7 +639,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       }
     }
     expect(failures, `${NESTED_ACCEPT_VECTORS.length} nested vectors`).toEqual([]);
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(105);
+    expect(NESTED_ACCEPT_VECTORS.length).toBe(116);
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -774,9 +699,57 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     }
   });
 
+  it('the standalone adapter rejects fail with their oracle classes through the slice codec (round C4c-2)', () => {
+    // Every class is the exact oracle case: TableRef nil / map / 3-element /
+    // non-string element are `invalid-shape` and the trailing byte is
+    // `decode` (`converted/batch_side/table_ref_tests.rs` lines 85-113);
+    // RecordId 15-byte / 17-byte bins and a bare integer are `decode`
+    // (the exact-16 `ByteArray<16>` bound, `db_message.rs` lines 413-419);
+    // DurabilityOverride unknown member / zero retention / wrong member type
+    // are `decode` (`repo_ops_tests.rs` lines 230-302); TransactionInfo
+    // wrong type / missing status / duplicate id / committed without
+    // visibility / indeterminate without commit version / unknown status are
+    // `decode` (`transaction_info_tests.rs` lines 115-187).
+    const expectations: Readonly<Record<string, { type: string; kind: string }>> = {
+      'reject-table-ref-nil': { type: 'TableRef', kind: 'invalid-shape' },
+      'reject-table-ref-map': { type: 'TableRef', kind: 'invalid-shape' },
+      'reject-table-ref-three-elements': { type: 'TableRef', kind: 'invalid-shape' },
+      'reject-table-ref-non-string-element': { type: 'TableRef', kind: 'invalid-shape' },
+      'reject-table-ref-trailing-bytes': { type: 'TableRef', kind: 'decode' },
+      'reject-record-id-bin15': { type: 'RecordId', kind: 'decode' },
+      'reject-record-id-bin17': { type: 'RecordId', kind: 'decode' },
+      'reject-record-id-integer': { type: 'RecordId', kind: 'decode' },
+      'reject-durability-override-unknown-member': { type: 'DurabilityOverride', kind: 'decode' },
+      'reject-durability-override-zero-retention': { type: 'DurabilityOverride', kind: 'decode' },
+      'reject-durability-override-wrong-member-type': { type: 'DurabilityOverride', kind: 'decode' },
+      'reject-transaction-info-wrong-type': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-missing-status': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-duplicate-id': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-committed-without-visibility': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-indeterminate-without-commit-version': { type: 'TransactionInfo', kind: 'decode' },
+      'reject-transaction-info-unknown-status': { type: 'TransactionInfo', kind: 'decode' },
+    };
+    expect(Object.keys(expectations).length).toBe(17);
+    for (const [name, expected] of Object.entries(expectations)) {
+      const vector = vectors.find((candidate) => candidate.name === name);
+      expect(vector?.error, name).toBe(expected.kind);
+      expect(vector?.type, name).toBe(expected.type);
+      try {
+        const reader = new StrictReader(bytesOfHex(vector!.hex));
+        readSliceValue(reader, expected.type, DEPTH);
+        reader.finish();
+        expect.unreachable(`${name} must be rejected`);
+      } catch (err) {
+        expect(err, name).toBeInstanceOf(WireStrictError);
+        expect((err as WireStrictError).kind, name).toBe(expected.kind);
+      }
+    }
+  });
+
   it('the nested families are exhaustive over the shared vectors and the generated tables', () => {
     const isSliceType = (type: string): boolean =>
-      isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type);
+      isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type)
+      || isSliceAdapter(type);
     // Every standalone (type-specific family) accept vector whose type the
     // slice owns is in the table, exactly once. A vector is type-specific
     // when its family IS the type name (the C3/C4a/C4c-1 hand-derived
@@ -796,29 +769,27 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     for (const row of NESTED_ACCEPT_VECTORS) {
       expect(isSliceType(row.type), row.type).toBe(true);
     }
-    // Shared-vector counts: the round C3 root vectors are retained (43 root accepts
-    // / 30 root rejects; the tx_begin omitted-isolation canonical frame was added
-    // by task #242 continuation 2) plus the four round C4a root frames (47), the
-    // 49 C3 nested families plus the 8 round C4a externally
-    // tagged enum families (57), the round C4a continuation
-    // GroupRef/ListOp goldens (72) and the Rust-only accept goldens of tasks
-    // #2105/#2107 (259 on the C4a branch); task #2108 adds 12 more (271);
-    // round C4c-1 adds the 11 newtype-variant /
-    // BatchLimits oracle goldens plus the 2 AggregateField rejects (13) and the
-    // 2 newly slice-owned buffer vectors (85 standalone table rows) and routes
-    // the 8 pre-existing `admin`/`batch`-family goldens of
-    // `ActivityRow` (2) and `ResourceRef` (6) through the table (93
-    // standalone rows, 284 vectors); task #2106 adds 10 more Rust-only accept goldens
-    // (access, purge, delete, call, corrupt-ref, interner-delta and ByteBuf types:
-    // 294 vectors in total); round C4gh item 4 routes the 12
-    // selected plain-type accept goldens through the table (105 standalone
-    // rows) and appends 11 oracle-pinned rejects (305 vectors, 64 rejects; #11 splits
-    // `82 00 c0 01 c0` out of the mislabeled wrong-member-type vector, now oracle `81 00 81 00 a1 78`).
+    // Shared-vector counts: the round C3 root vectors are retained (43 root
+    // accepts / 30 root rejects; the tx_begin omitted-isolation canonical
+    // frame was added by task #242 continuation 2) plus the four round C4a
+    // root frames (47) and the two round C4c-2 root frames `get_record` /
+    // `tx_committed` (49); the 49 C3 nested families plus the 8 round C4a
+    // externally tagged enum families (57), the C4a continuation GroupRef/
+    // ListOp goldens (72) and the Rust-only accept goldens of tasks
+    // #2105/#2107 (259 on the C4a branch); task #2108 adds 12 (271); round
+    // C4c-1 adds 11 newtype-variant / BatchLimits goldens plus 2 AggregateField
+    // rejects (13) and 2 buffer vectors (85 standalone rows), and routes the 8
+    // `ActivityRow`/`ResourceRef` goldens through the table (93 standalone
+    // rows, 284 vectors); task #2106 adds 10 Rust-only accepts (294); round
+    // C4gh routes 12 plain-type goldens through the table (105 rows) and
+    // appends 11 oracle-pinned rejects (305); round C4c-2 routes 11
+    // adapter-owned goldens (116 standalone rows in total) and appends 17
+    // adapter rejects plus 2 root frames (335 vectors in total).
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
-    expect(rootAccepts.length).toBe(47);
+    expect(rootAccepts.length).toBe(49);
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(305);
+    expect(vectors.length).toBe(335);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

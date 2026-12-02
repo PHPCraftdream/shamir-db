@@ -333,6 +333,76 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
     expect(sliceDepthBudget()).toBe(4);
   });
 
+  it('get_record decodes and encodes the Rust GetRecord oracle frame exactly', () => {
+    // Hand-derived from `converted/roots_side/request_tests.rs` lines
+    // 315-322 (GetRecord { db: "db0", repo: "main", table: "users",
+    // key: RecordId([7u8; 16]) }): 81 16 (root map {22:}) | 84 (the FOUR-
+    // member payload map) | 00 a3 "db0" | 01 a4 "main"
+    // | 02 a5 "users" | 03 c4 10 (07 x16). Recount #1: 2 + 1 + 5 + 6 + 7 +
+    // 19 = 40 bytes. Recount #2: 80 hex chars, even.
+    const key = new Uint8Array(16).fill(0x07);
+    const hex =
+      '81168400a364623001a46d61696e02a5757365727303c410' + '07'.repeat(16);
+    expect(hex.length).toBe(80);
+    const decoded = decodeDbRequest(bytesOfHex(hex));
+    expect(decoded['op']).toBe('get_record');
+    expect(decoded['db']).toBe('db0');
+    expect(decoded['repo']).toBe('main');
+    expect(decoded['table']).toBe('users');
+    expect(decoded['key']).toEqual(key);
+    expect(
+      hexOf(encodeDbRequest({ op: 'get_record', db: 'db0', repo: 'main', table: 'users', key })),
+    ).toBe(hex);
+  });
+
+  it('get_record rejects a wrong-length RecordId key with the decode class', () => {
+    // Same frame with a 15-byte bin key: 81 16 | 84 | 00 a3 "db0"
+    // | 01 a4 "main" | 02 a5 "users" | 03 c4 0f (07 x15) — 39 bytes (24 of
+    // header and members + 15 key bytes), 78 hex chars.
+    const hex =
+      '81168400a364623001a46d61696e02a5757365727303c40f' + '07'.repeat(15);
+    expect(hex.length).toBe(78);
+    try {
+      decodeDbRequest(bytesOfHex(hex));
+      expect.unreachable('a 15-byte key must be rejected');
+    } catch (error) {
+      expect(error).toBeInstanceOf(WireStrictError);
+      expect((error as WireStrictError).kind).toBe('decode');
+    }
+  });
+
+  it('tx_committed joins the payload tables through the item-4 adapter seed (round C4c-2 item 4)', () => {
+    // The C4c-2 item-4 seed: the adapter-riding response variant joins the
+    // payload tables (alongside the item-2 `get_record`), its single member
+    // `transaction` dispatching through the `TransactionInfo` adapter.
+    expect('get_record' in DB_REQUEST_PAYLOAD_TABLE).toBe(true);
+    expect('tx_committed' in DB_RESPONSE_PAYLOAD_TABLE).toBe(true);
+    // The response oracle: DbResponse::TxCommitted { transaction:
+    // TransactionInfo::committed(1, 41, 42, true) } (response_tests.rs lines
+    // 283-289) — root map {17: payload}; PAYLOAD map {0: <TransactionInfo>};
+    // the TransactionInfo map 6 {0: 1,
+    // 1: "committed", 5: 41, 6: 42, 7: true, 8: Visible = bare id 00}.
+    // `materialized` (id 7) is ALWAYS serialized even when true; the
+    // `None` optional ids 2-4 are omitted, the Some ids 5, 6, 8 present.
+    const hex = '8111810086000101a9636f6d6d69747465640529062a07c30800';
+    const decoded = decodeDbResponse(bytesOfHex(hex));
+    expect(decoded).toEqual({
+      kind: 'tx_committed',
+      transaction: {
+        tx_id: 1n,
+        status: 'committed',
+        reason: null,
+        abort_code: null,
+        error: null,
+        snapshot_version: 41n,
+        commit_version: 42n,
+        materialized: true,
+        visibility: 'visible',
+      },
+    });
+    expect(hexOf(encodeDbResponse(decoded))).toBe(hex);
+  });
+
   it('every new root accept vector is covered by the generated payload tables', () => {
     const outside: string[] = [];
     for (const name of NEW_ACCEPT_NAMES) {
@@ -352,3 +422,56 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
   });
 });
 
+describe('round C4c-2: the new adapter-riding root vectors', () => {
+  it('the dbrequest-get-record vector keeps the oracle bytes and round trips through the root codec', () => {
+    // Hand-derived from `converted/roots_side/request_tests.rs` lines
+    // 315-322 (GetRecord { db: "db0", repo: "main", table: "users",
+    // key: RecordId([7u8; 16]) }): 81 16 (root map {22:}), 84 (the
+    // FOUR-member payload map), 00 a3 "db0", 01 a4 "main", 02 a5 "users",
+    // 03 c4 10 + 07 x16. Recount #1: 2 + 1 + 5 + 6 + 7 + 19 = 40 bytes.
+    // Recount #2: 80 hex digits, even.
+    const vector = vectors.find((candidate) => candidate.name === 'dbrequest-get-record');
+    expect(vector?.type, 'dbrequest-get-record type').toBe('DbRequest');
+    expect(vector?.variant, 'dbrequest-get-record variant').toBe('get_record');
+    expect(vector!.hex).toBe('81168400a364623001a46d61696e02a5757365727303c410' + '07'.repeat(16));
+    expect(vector!.hex.length).toBe(80);
+    const key = new Uint8Array(16).fill(0x07);
+    const decoded = decodeDbRequest(bytesOfHex(vector!.hex));
+    expect(decoded['op']).toBe('get_record');
+    expect(decoded['db']).toBe('db0');
+    expect(decoded['repo']).toBe('main');
+    expect(decoded['table']).toBe('users');
+    expect(decoded['key']).toEqual(key);
+    expect(hexOf(encodeDbRequest({ op: 'get_record', db: 'db0', repo: 'main', table: 'users', key })))
+      .toBe(vector!.hex);
+  });
+
+  it('the dbresponse-tx-committed vector keeps the oracle bytes and round trips through the root codec', () => {
+    // Hand-derived from `converted/roots_side/response_tests.rs` lines
+    // 283-289 (TxCommitted { transaction: TransactionInfo::committed(1, 41,
+    // 42, true) }): 81 11 (root map {17:}), 81 00 (the payload map {0:}),
+    // 86 (TransactionInfo map6), 00 01 (tx_id), 01 a9 "committed", 05 29
+    // (snapshot 41), 06 2a (commit 42), 07 c3 (materialized TRUE still
+    // serialized), 08 00 (Visible bare id). Recount #1: 2 + 1 + 1 + 22 = 26
+    // bytes. Recount #2: 52 hex digits, even.
+    const vector = vectors.find((candidate) => candidate.name === 'dbresponse-tx-committed');
+    expect(vector?.type, 'dbresponse-tx-committed type').toBe('DbResponse');
+    expect(vector?.variant, 'dbresponse-tx-committed variant').toBe('tx_committed');
+    expect(vector!.hex).toBe('8111810086000101a9636f6d6d69747465640529062a07c30800');
+    expect(vector!.hex.length).toBe(52);
+    const decoded = decodeDbResponse(bytesOfHex(vector!.hex));
+    expect(decoded['kind']).toBe('tx_committed');
+    expect(decoded['transaction']).toEqual({
+      tx_id: 1n,
+      status: 'committed',
+      reason: null,
+      abort_code: null,
+      error: null,
+      snapshot_version: 41n,
+      commit_version: 42n,
+      materialized: true,
+      visibility: 'visible',
+    });
+    expect(hexOf(encodeDbResponse(decoded))).toBe(vector!.hex);
+  });
+});

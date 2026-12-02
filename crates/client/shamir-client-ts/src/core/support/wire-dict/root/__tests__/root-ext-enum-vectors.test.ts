@@ -193,26 +193,29 @@ describe('round C4a: exhaustiveness control', () => {
     // over a Set yields no own enumerable keys).
     expect([...SLICE_PAYLOAD_VARIANTS.DbRequest].sort()).toEqual(
       ['cancel_cursor', 'create_api_token', 'create_scram_user', 'fetch_next', 'get_ddl_op_status',
-        'list_api_tokens', 'revoke_api_token', 'revoke_user_tokens', 'set_replicator', 'set_superuser',
+        'get_record', 'list_api_tokens', 'revoke_api_token', 'revoke_user_tokens', 'set_replicator', 'set_superuser',
         'tx_begin', 'tx_commit', 'tx_rollback', 'wait_for_visibility', 'change_password_challenge',
         'change_password_verify'].sort(),
     );
-    expect(SLICE_PAYLOAD_VARIANTS.DbRequest.size).toBe(16);
+    // Round C4c-2 item 2 adds the seeded adapter-riding `get_record`.
+    expect(SLICE_PAYLOAD_VARIANTS.DbRequest.size).toBe(17);
+    // Round C4c-2 item 4 adds the seeded adapter-riding `tx_committed`.
     expect([...SLICE_PAYLOAD_VARIANTS.DbResponse].sort()).toEqual(
       ['api_token_created', 'api_tokens_listed', 'api_user_tokens_revoked', 'as_of_visibility_timeout',
         'cancel_outcome', 'change_password_challenge', 'cursor_closed', 'error', 'replicator_set',
-        'shape_stats_page', 'superuser_set', 'tx_opened', 'tx_rolled_back', 'user_created',
+        'shape_stats_page', 'superuser_set', 'tx_committed', 'tx_opened', 'tx_rolled_back', 'user_created',
         'visibility_observed'].sort(),
     );
-    expect(SLICE_PAYLOAD_VARIANTS.DbResponse.size).toBe(15);
+    expect(SLICE_PAYLOAD_VARIANTS.DbResponse.size).toBe(16);
   });
 
   it('every root accept vector is handled or in the explicit count-checked outside list', () => {
     const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant));
     expect(outside.map((vector) => vector.name)).toEqual(['dbrequest-execute-frame-a']);
-    // 43 C3 root accepts + 4 round C4a frames = 47 total, of which all but
-    // the execute frame (46) are handled.
-    expect(rootAccepts.length - outside.length).toBe(46);
+    // 43 C3 root accepts + 4 round C4a frames = 47, plus the 2 round C4c-2
+    // adapter-riding frames (get_record, tx_committed) = 49 total, of which
+    // all but the execute frame (48) are handled.
+    expect(rootAccepts.length - outside.length).toBe(48);
   });
 
   it('every new root reject vector keeps its named class through the root codec', () => {

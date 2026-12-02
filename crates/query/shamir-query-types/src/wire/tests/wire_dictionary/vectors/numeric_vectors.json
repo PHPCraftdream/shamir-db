@@ -2245,5 +2245,234 @@
     "kind": "reject",
     "hex": "8200a1730105",
     "error": "decode"
+  },
+  {
+    "name": "table-ref-main",
+    "family": "TableRef",
+    "type": "TableRef",
+    "kind": "accept",
+    "hex": "a57573657273"
+  },
+  {
+    "name": "table-ref-pair",
+    "family": "TableRef",
+    "type": "TableRef",
+    "kind": "accept",
+    "hex": "92a3686f74a873657373696f6e73"
+  },
+  {
+    "name": "record-id-bin16",
+    "family": "RecordId",
+    "type": "RecordId",
+    "kind": "accept",
+    "hex": "c41007070707070707070707070707070707"
+  },
+  {
+    "name": "durability-override-empty",
+    "family": "DurabilityOverride",
+    "type": "DurabilityOverride",
+    "kind": "accept",
+    "hex": "80"
+  },
+  {
+    "name": "durability-override-full",
+    "family": "DurabilityOverride",
+    "type": "DurabilityOverride",
+    "kind": "accept",
+    "hex": "84000101a43130323402010301"
+  },
+  {
+    "name": "durability-override-retention-u64max",
+    "family": "DurabilityOverride",
+    "type": "DurabilityOverride",
+    "kind": "accept",
+    "hex": "8101b43138343436373434303733373039353531363135"
+  },
+  {
+    "name": "transaction-info-minimal",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "accept",
+    "hex": "83000101a761626f7274656407c3"
+  },
+  {
+    "name": "transaction-info-populated",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "accept",
+    "hex": "88000701a761626f7274656402a57768792d3203a6636f64652d3304a56572722d340505060607c2"
+  },
+  {
+    "name": "transaction-info-indeterminate",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "accept",
+    "hex": "86000801ad696e64657465726d696e61746504b377616c5f6f7574636f6d655f756e6b6e6f776e0509060a07c2"
+  },
+  {
+    "name": "transaction-info-committed-visible",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "accept",
+    "hex": "84000201a9636f6d6d697474656407c30800"
+  },
+  {
+    "name": "transaction-info-committed-pending",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "accept",
+    "hex": "84000301a9636f6d6d697474656407c308810183000501060200"
+  },
+  {
+    "name": "dbrequest-get-record",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "81168400a364623001a46d61696e02a5757365727303c41007070707070707070707070707070707",
+    "variant": "get_record"
+  },
+  {
+    "name": "dbresponse-tx-committed",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "8111810086000101a9636f6d6d69747465640529062a07c30800",
+    "variant": "tx_committed"
+  },
+  {
+    "name": "reject-table-ref-nil",
+    "family": "TableRef",
+    "type": "TableRef",
+    "kind": "reject",
+    "hex": "c0",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-table-ref-map",
+    "family": "TableRef",
+    "type": "TableRef",
+    "kind": "reject",
+    "hex": "81a178a179",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-table-ref-three-elements",
+    "family": "TableRef",
+    "type": "TableRef",
+    "kind": "reject",
+    "hex": "93a161a162a163",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-table-ref-non-string-element",
+    "family": "TableRef",
+    "type": "TableRef",
+    "kind": "reject",
+    "hex": "92a16101",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-table-ref-trailing-bytes",
+    "family": "TableRef",
+    "type": "TableRef",
+    "kind": "reject",
+    "hex": "a57573657273ff",
+    "error": "decode"
+  },
+  {
+    "name": "reject-record-id-bin15",
+    "family": "RecordId",
+    "type": "RecordId",
+    "kind": "reject",
+    "hex": "c40f070707070707070707070707070707",
+    "error": "decode"
+  },
+  {
+    "name": "reject-record-id-bin17",
+    "family": "RecordId",
+    "type": "RecordId",
+    "kind": "reject",
+    "hex": "c4110707070707070707070707070707070707",
+    "error": "decode"
+  },
+  {
+    "name": "reject-record-id-integer",
+    "family": "RecordId",
+    "type": "RecordId",
+    "kind": "reject",
+    "hex": "01",
+    "error": "decode"
+  },
+  {
+    "name": "reject-durability-override-unknown-member",
+    "family": "DurabilityOverride",
+    "type": "DurabilityOverride",
+    "kind": "reject",
+    "hex": "8109c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-durability-override-zero-retention",
+    "family": "DurabilityOverride",
+    "type": "DurabilityOverride",
+    "kind": "reject",
+    "hex": "810100",
+    "error": "decode"
+  },
+  {
+    "name": "reject-durability-override-wrong-member-type",
+    "family": "DurabilityOverride",
+    "type": "DurabilityOverride",
+    "kind": "reject",
+    "hex": "810180",
+    "error": "decode"
+  },
+  {
+    "name": "reject-transaction-info-wrong-type",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "reject",
+    "hex": "8200010101",
+    "error": "decode"
+  },
+  {
+    "name": "reject-transaction-info-missing-status",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "reject",
+    "hex": "810001",
+    "error": "decode"
+  },
+  {
+    "name": "reject-transaction-info-duplicate-id",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "reject",
+    "hex": "830001000201a761626f72746564",
+    "error": "decode"
+  },
+  {
+    "name": "reject-transaction-info-committed-without-visibility",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "reject",
+    "hex": "82000101a9636f6d6d6974746564",
+    "error": "decode"
+  },
+  {
+    "name": "reject-transaction-info-indeterminate-without-commit-version",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "reject",
+    "hex": "82000101ad696e64657465726d696e617465",
+    "error": "decode"
+  },
+  {
+    "name": "reject-transaction-info-unknown-status",
+    "family": "TransactionInfo",
+    "type": "TransactionInfo",
+    "kind": "reject",
+    "hex": "82000101a56f74686572",
+    "error": "decode"
   }
 ]

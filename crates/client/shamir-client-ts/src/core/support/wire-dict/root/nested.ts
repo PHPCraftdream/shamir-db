@@ -1,9 +1,9 @@
 /**
  * The nested slice codec of the wire dictionary (round C3; round C4a adds the
  * externally tagged enum family): reads and writes
- * the value of any member whose type names a slice type, driven ONLY by the
+ * the value of any member whose type names a slice type, driven by the
  * generated tables of `../ids/nested.gen.ts` and the Rust byte rules they
- * pin:
+ * pin; adapter-owned types dispatch through the closed registry:
  * - a plain unit enum is the bare unsigned variant index in declaration
  *   order (`indexed_keys.rs` `serialize_unit_variant` → `serialize_u32`);
  *   the named-form value is the snapshot's wire string; an index outside the
@@ -43,7 +43,9 @@ import { type RootStructField, readTerminalValue, writeTerminalValue } from './c
 import { type StrictReader, readExternalEnum, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../primitives/reader.js';
 import { type WireWriter } from '../primitives/writer.js';
 import { type SliceCodec, readFieldValue, readStructPayload, writeBaseValue, writeStructPayload } from './payload.js';
-import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/nested.gen.js';
+import { SLICE_ADAPTERS, SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/nested.gen.js';
+import { getAdapter } from '../adapters/index.js';
+import { publishSliceCodec } from '../adapters/slice-codec.js';
 
 interface StructTable {
   readonly deny: boolean;
@@ -83,34 +85,43 @@ const NEWTYPES: Readonly<Record<string, string>> = SLICE_NEWTYPES;
 // `RootStructField`; the double cast is the same one the root tables use.
 const STRUCTS = SLICE_STRUCTS as unknown as Readonly<Record<string, StructTable>>;
 const EXT_ENUMS = SLICE_EXT_ENUMS as unknown as Readonly<Record<string, ExtEnumTable>>;
+// The generated literal infers the per-row literal type, not a string-keyed
+// record; the double cast is the same one the other tables use.
+const ADAPTER_OWNED = SLICE_ADAPTERS as unknown as Readonly<Record<string, unknown>>;
 
 /** True when the type names a plain unit enum of the slice. */
 export function isSliceEnum(type: string): boolean {
-  return type in ENUMS;
+  return Object.hasOwn(ENUMS, type);
 }
 
 /** True when the type names an externally tagged enum of the slice (round C4a). */
 export function isSliceExtEnum(type: string): boolean {
-  return type in EXT_ENUMS;
+  return Object.hasOwn(EXT_ENUMS, type);
 }
 
 /** True when the type names a transparent newtype of the slice. */
 export function isSliceNewtype(type: string): boolean {
-  return type in NEWTYPES;
+  return Object.hasOwn(NEWTYPES, type);
 }
 
 /** True when the type names a plain struct of the slice. */
 export function isSliceStruct(type: string): boolean {
-  return type in STRUCTS;
+  return Object.hasOwn(STRUCTS, type);
+}
+
+/** True when the type names an adapter-owned type of the slice (round C4c-2). */
+export function isSliceAdapter(type: string): boolean {
+  // Own keys only: a name inherited from `Object.prototype` (e.g.
+  // `constructor`, `toString`) must not count as adapter-owned.
+  return Object.hasOwn(ADAPTER_OWNED, type);
 }
 
 /** The slice's unit-enum wire names of one enum type (declaration order). */
 export function sliceEnumVariants(type: string): readonly string[] {
-  const variants = ENUMS[type];
-  if (variants === undefined) {
+  if (!Object.hasOwn(ENUMS, type)) {
     throw new TypeError(`${type} is not a unit enum of the wire dictionary slice`);
   }
-  return variants;
+  return ENUMS[type]!;
 }
 
 function pseudoField(type: string, wire: string): RootStructField {
@@ -126,7 +137,7 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
   if (depth <= 0) {
     throw depthError(type);
   }
-  const enumVariants = ENUMS[type];
+  const enumVariants = Object.hasOwn(ENUMS, type) ? ENUMS[type] : undefined;
   if (enumVariants !== undefined) {
     // Rust parity: the declaration index as an unsigned integer; a negative
     // or out-of-range index is the Rust decoder's `decode` class.
@@ -136,7 +147,7 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     }
     return enumVariants[Number(index)];
   }
-  const extTable = EXT_ENUMS[type];
+  const extTable = Object.hasOwn(EXT_ENUMS, type) ? EXT_ENUMS[type] : undefined;
   if (extTable !== undefined) {
     // The Rust externally tagged grammar (`shamir-wire-derive/src/lib.rs`
     // lines 219-256) via the shared `readExternalEnum` helper: a bare id only
@@ -190,11 +201,11 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     }
     return { variant: row.wire, ...(payload ?? {}) };
   }
-  const inner = NEWTYPES[type];
+  const inner = Object.hasOwn(NEWTYPES, type) ? NEWTYPES[type] : undefined;
   if (inner !== undefined) {
     return readTerminalValue(reader, pseudoField(inner, type));
   }
-  const table = STRUCTS[type];
+  const table = Object.hasOwn(STRUCTS, type) ? STRUCTS[type] : undefined;
   if (table !== undefined) {
     // Rust parity for the scalar/positional header cases is enforced by
     // `readStructPayload` itself (header read only): a scalar where the keyed
@@ -202,6 +213,12 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     // `positional-struct` class, and a child member's `invalid-shape` is
     // preserved.
     return readStructPayload(reader, table.fields, SLICE_CODEC, depth - 1, table.deny, type);
+  }
+  if (isSliceAdapter(type)) {
+    // An adapter-owned member routes through the closed registry; the budget
+    // is this frame's REMAINING depth, passed on unchanged (`adapter.ts`),
+    // and a missing adapter is the registry's fail-closed wiring bug.
+    return getAdapter(type).read(reader, depth);
   }
   throw new TypeError(`${type} is not a slice type of the wire dictionary`);
 }
@@ -211,7 +228,7 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
   if (depth <= 0) {
     throw new TypeError(`${type}: nested slice depth budget exceeded`);
   }
-  const enumVariants = ENUMS[type];
+  const enumVariants = Object.hasOwn(ENUMS, type) ? ENUMS[type] : undefined;
   if (enumVariants !== undefined) {
     if (typeof value !== 'string' || !enumVariants.includes(value)) {
       throw new TypeError(`${type} requires one of the wire variant names ${JSON.stringify(enumVariants)}`);
@@ -219,7 +236,7 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     writer.writeUnsigned(enumVariants.indexOf(value));
     return;
   }
-  const extTable = EXT_ENUMS[type];
+  const extTable = Object.hasOwn(EXT_ENUMS, type) ? EXT_ENUMS[type] : undefined;
   if (extTable !== undefined) {
     // Named-form shape (see the module doc): a unit variant is the bare wire
     // string; a struct variant is the discriminated object
@@ -274,12 +291,12 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     writeStructPayload(writer, row.fields, payload, SLICE_CODEC, depth - 1);
     return;
   }
-  const inner = NEWTYPES[type];
+  const inner = Object.hasOwn(NEWTYPES, type) ? NEWTYPES[type] : undefined;
   if (inner !== undefined) {
     writeTerminalValue(writer, pseudoField(inner, type), value);
     return;
   }
-  const table = STRUCTS[type];
+  const table = Object.hasOwn(STRUCTS, type) ? STRUCTS[type] : undefined;
   if (table !== undefined) {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
       throw new TypeError(`${type} requires an object named-form value`);
@@ -287,14 +304,26 @@ export function writeSliceValue(writer: WireWriter, type: string, value: unknown
     writeStructPayload(writer, table.fields, value as Record<string, unknown>, SLICE_CODEC, depth - 1);
     return;
   }
+  if (isSliceAdapter(type)) {
+    // Same dispatch as `readSliceValue`: the registry owns the type, the
+    // remaining depth budget is handed on unchanged.
+    getAdapter(type).write(writer, value, depth);
+    return;
+  }
   throw new TypeError(`${type} is not a slice type of the wire dictionary`);
 }
 
 export const SLICE_CODEC: SliceCodec = {
-  owns: (type: string) => type in ENUMS || type in EXT_ENUMS || type in NEWTYPES || type in STRUCTS,
+  owns: (type: string) =>
+    isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type) || isSliceAdapter(type),
   read: readSliceValue,
   write: writeSliceValue,
 };
+// Publish the codec to the adapters' deferred holder (see
+// `adapters/slice-codec.ts`): the `TransactionInfo` adapter reads its
+// `Option<VisibilityState>` member through it, and publishing here (after
+// the codec literal above) breaks the registry import cycle.
+publishSliceCodec(SLICE_CODEC);
 
 /** The depth budget a root payload reader/writer must hand to the codec. */
 export function sliceDepthBudget(): number {

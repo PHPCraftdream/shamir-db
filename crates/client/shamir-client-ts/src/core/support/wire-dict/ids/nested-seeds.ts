@@ -1,0 +1,404 @@
+/**
+ * The CLOSED seed lists, pinned defaults and alias tables of the nested-slice
+ * generator (`./generate-nested.ts`), split out of it to keep both files
+ * within the 1000-line limit. Every list here is closed and fail-closed: a
+ * type or fact outside it is never selected. The independent mirrors of the
+ * drift tests (`ids/__tests__/`) repeat these lists on purpose and must agree
+ * with them line by line.
+ */
+
+/** Pinned `default = "fn"` values (see the module doc). */
+export const DEFAULT_FNS: Readonly<Record<string, string>> = {
+  default_repo: "'main'",
+  default_query_version: '0',
+  // Round C4c-1: the ten `BatchLimits` default functions of
+  // `src/ops/batch/req/batch_limits.rs`, pinned byte for byte by the
+  // `LIMITS_NUMERIC`/`LIMITS_NAMED` goldens of
+  // `converted/roots_side/execute_oracle_tests.rs` (lines 200-220, asserted
+  // at lines 618-632: fixmap 0x8a, ten members, 41/195 bytes).
+  default_max_queries: '50',
+  default_max_dependency_depth: '10',
+  default_max_execution_time_secs: '30',
+  default_max_result_size: '10485760',
+  default_max_nesting_depth: '4',
+  default_max_iterations: '1000',
+  default_max_total_queries: '10000',
+  default_max_total_work: '1000000',
+  default_max_page_size: '100000',
+  default_max_offset: '1000000',
+};
+
+/**
+ * Round C4c-1: the closed member-type alias table for snapshot-foreign type
+ * texts. `FieldPath` is a plain `pub type FieldPath = Vec<String>` alias
+ * (`read/core/field_path.rs:2`) and is NOT a snapshot type, so the
+ * fail-closed generator cannot resolve it from `snapshot.types`; the alias
+ * is pinned by the `AggregateField` goldens (the `Field` payload is a bare
+ * string array: `0x91 0xa1 78` for `["x"]` and `0x90` for the empty vector,
+ * `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27).
+ * NOTE: the alias is admitted through `memberTag` (seeded-enum variant
+ * members) AND — since round C4gh, proven by the `OrderByItem`/`OrderBy`
+ * exact-byte goldens (`converted/read_side/clause/order_by_tests.rs` lines
+ * 19-34: the `field` member at key 0 is a bare string array; lines 75-86 pin
+ * the omitted-direction default decode and canonical re-encode) — in the
+ * PLAIN STRUCT membership check below; before C4gh a plain struct member of
+ * type `FieldPath` kept its struct OUT of the slice.
+ */
+export const MEMBER_TYPE_ALIASES: Readonly<Record<string, string>> = {
+  FieldPath: 'string-array',
+};
+
+/** Fixed-size string array `[String; N]` (round C4c-1, `ResourceRef`). */
+export const FIXED_STRING_ARRAY = /^\[String; (\d+)\]$/;
+
+/**
+ * Round C4c-2: the CLOSED list of ADAPTER-OWNED types — hand-written types
+ * whose exact numeric bytes a converted oracle pins with golden literals but
+ * whose byte rule is bespoke (the table grammar is never bent to fit them):
+ * - `TableRef`: bare string for the `main` repo, else the 2-string array
+ *   `[repo, table]`, no tags; pinned by exact golden literals in
+ *   `converted/batch_side/table_ref_tests.rs` (`NAMED_STRING` line 5,
+ *   `NAMED_PAIR` lines 6-8, `NAMED_MAP` lines 9-12, `NUMERIC_MAIN` line 13,
+ *   `NUMERIC_OTHER` lines 14-16);
+ * - `TransactionInfo`: nine members keyed by declaration index with the
+ *   cross-field v3 invariant; pinned by exact golden literals in
+ *   `converted/batch_side/transaction_info_tests.rs` (`POPULATED_NUMERIC`
+ *   lines 5-9, `POPULATED_NAMED` lines 10-19, `MINIMAL_NUMERIC` lines
+ *   20-22, `MINIMAL_NAMED` lines 23-27, `VALID_INDETERMINATE` lines 28-32);
+ * - `DurabilityOverride`: four `Option` members (`wal_commit`,
+ *   `wal_retention_max_bytes` as a DECIMAL STRING via `nonzero_u64_wire`,
+ *   `on_wal_retention_exceeded`, `replication_serve`); pinned by exact
+ *   golden byte-array literals in
+ *   `converted/ddl_side/repo_repl_source_tests/repo_ops_tests.rs`
+ *   (`CREATE_DURABILITY_FULL` lines 59-67, `ALTER_WITH_DEFAULT_DURABILITY`
+ *   line 70, `ALTER_DURABILITY_U64_MAX` lines 75-81), each enforced by an
+ *   exact `assert_eq!(wire_encode(...), CONSTANT)` check (lines 141-144 and
+ *   153-178). That file's own header (lines 19-21) says no PRIOR converted
+ *   oracle pinned these bytes and that they are hand-derived — it does NOT
+ *   say this converted oracle lacks literal pins: the file itself carries
+ *   the exact literals, which satisfies the seed rule.
+ *
+ * - `RecordId` (`crates/shamir-types`, hand-written newtype): the
+ *   `record_id_wire` fixed 16-byte msgpack `bin` form at the `get_record`
+ *   site (`crates/query/shamir-query-types/src/wire/db_message.rs` lines
+ *   375-420). The continuation decision of round C4c-2 supersedes the
+ *   earlier fail-closed exclusion: the exact golden literals are
+ *   hand-derived from the Rust sources and validated in CI against the
+ *   actual Rust decode/re-encode (`converted/roots_side/request_tests.rs`
+ *   lines 315-322, GetRecord sample `RecordId([7u8; 16])`), so the form is
+ *   pinned. The base58 sites (`CorruptRecordRef`, `InsertedRecord`) are
+ *   DIFFERENT wire forms and stay out; the adapter owns ONLY the
+ *   `record_id_wire` bin form.
+ * A type OUTSIDE this list is never adapter-owned (the set is closed); a
+ * member whose base type is in this list is membership-admissible (see the
+ * struct closure below) but resolves through the runtime registry, never
+ * through a table. The ROOT CLOSURE that rides `DurabilityOverride`
+ * (`CreateRepoOp` member id 5 `durability`, `CREATE_FULL` lines 44-52, and
+ * `AlterRepoOp` member id 1 `durability`) stays OUT of the generic slice
+ * tables behind the closed, EMPTY `ADAPTER_MEMBER_STRUCT_SEEDS` gate (an
+ * adapter owns a MEMBER type, not its enclosing structs), and neither root
+ * variant is wired this round.
+ */
+export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  // Keep the oracle list in snapshot key order for readability.
+  // `DurabilityOverride` IS adapter-owned: its converted oracle pins exact
+  // golden literals (repo_ops_tests.rs lines 59-67, 70, 75-81, asserted at
+  // lines 141-144 and 153-178); see the note above.
+  'DurabilityOverride',
+  'TableRef',
+  'TransactionInfo',
+  // Round C4c-2 continuation: the `record_id_wire` fixed 16-byte bin form
+  // (`crates/query/shamir-query-types/src/wire/db_message.rs` lines 375-420)
+  // — see the exclusion note above for the superseded decision.
+  'RecordId',
+]);
+
+/**
+ * Round C4c-2 closure gate: admitting an adapter-owned base type as a struct
+ * member is a WIDENED fact of the round, so a struct whose eligibility rides
+ * it joins ONLY through this closed oracle-seed list — the same rule as
+ * `STRUCT_ORACLE_SEEDS` for the C4c-1 widening. The list is EMPTY in this
+ * round: enclosing structs such as `AlterRepoOp` do not join the generic
+ * tables merely because their member is adapter-owned (a parent of a
+ * `RecordId` member, e.g. `CorruptRecordRef`, is kept out the same way).
+ * The generic table selection is unchanged by the widening.
+ */
+export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([]);
+
+/**
+ * The CLOSED seed list of the root payload variants that may carry an
+ * adapter-owned member (`generate-ids.ts` reads it): a root variant whose
+ * eligibility rides an adapter-owned member joins ONLY through this list,
+ * the same fail-closed rule as `ADAPTER_MEMBER_STRUCT_SEEDS`. Round C4c-2
+ * item 2 seeds `get_record`; item 4 adds `tx_committed` (the oracle sample
+ * `DbResponse::TxCommitted { transaction: TransactionInfo::committed(1, 41,
+ * 42, true) }`, response_tests.rs lines 283-289).
+ */
+export const ROOT_ADAPTER_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
+
+/**
+ * Round C4c-2: the CLOSED adapter module-name mapping, one entry per
+ * `ADAPTER_ORACLE_SEEDS` entry (kebab-case of the Rust type name, the
+ * module file the per-type adapters of later rounds must use:
+ * `TableRef` → `table-ref`, `TransactionInfo` → `transaction-info`,
+ * `DurabilityOverride` → `durability-override`,
+ * `RecordId` → `record-id`).
+ */
+export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
+  DurabilityOverride: 'durability-override',
+  TableRef: 'table-ref',
+  TransactionInfo: 'transaction-info',
+  RecordId: 'record-id',
+};
+
+/**
+ * The closed list of the slice types round C4c-1 ADDS (the oracle-seeded
+ * enums plus the plain `BatchLimits` struct): a struct that closes over one
+ * of these needs its own converted exact-byte oracle (see
+ * `STRUCT_ORACLE_SEEDS`).
+ */
+export const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
+  'ActivityRow',
+  'ResourceRef',
+  'SelectExprValue',
+  'AggregateField',
+  'NumDto',
+  'BatchLimits',
+  'BufferConfigDto',
+  'SetBufferConfigOp',
+]);
+
+/**
+ * Round C4gh closure gate additions: the externally tagged enums the round
+ * seeds by oracle (`EXT_ENUM_ORACLE_SEEDS`). A plain struct that closes over
+ * one of these (or over the `FieldPath` alias, itself a C4gh widened fact)
+ * must carry its own converted exact-byte oracle seed in
+ * `STRUCT_ORACLE_SEEDS` below instead of silently riding the closure.
+ */
+export const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
+  'At',
+  'OrderByItem',
+  'DdlOpKind',
+  'DdlOpState',
+  'PurgeScope',
+  'SubAction',
+  'OrderBy',
+  'ChgrpOp',
+  'ChmodOp',
+  'ChownOp',
+  'PurgeHistoryOp',
+  'AlterSubscriptionOp',
+]);
+
+/**
+ * The CLOSED list of plain structs whose eligibility depends on a round
+ * C4c-1 widened fact (see the module doc) AND whose exact numeric bytes a
+ * converted oracle pins with golden literals:
+ * - `BufferConfigDto`:
+ *   `converted/ddl_side/repo_repl_source_tests/buffer_config_tests.rs`
+ *   `DTO_MINIMAL` (line 35: `84 00 00 01 00 03 00 04 00`) and `DTO_FULL`
+ *   (lines 40-45), shared JSON vector `buffer-config-dto-minimal`;
+ * - `SetBufferConfigOp`: `buffer_ops_tests.rs` `SET_MINIMAL` (lines 30-34:
+ *   `83 00 a1 74 01 a4 "main" 02 <DTO>`) and `SET_TTL` (lines 40-43),
+ *   shared JSON vector `set-buffer-config-op-minimal`.
+ * - `BatchLimits`: `converted/roots_side/execute_oracle_tests.rs`
+ *   `LIMITS_NUMERIC` (lines 200-220: ten `usize`/`u64` members, 41 bytes),
+ *   shared JSON vector `batch-limits-default`.
+ * Round C4gh additions (each pinned by its own converted oracle):
+ * - `OrderByItem`: `converted/read_side/clause/order_by_tests.rs`
+ *   `ITEM_FULL` (line 19), `ITEM_DEFAULT` (line 23), `ITEM_ABSENT` (line 26)
+ *   and the hole/canonical pair (lines 30-34);
+ * - `OrderBy`: `converted/read_side/clause/order_by_clause_tests.rs`
+ *   `ORDER_EMPTY` (line 24) and `ORDER_TWO_ITEMS` (lines 28-31);
+ * - `ChgrpOp`/`ChmodOp`/`ChownOp`:
+ *   `converted/batch_side/small_ops/access_ops_tests/chmod_chown_tests.rs`
+ *   lines 18-31 (u16 boundaries) and 42-91 (skip holes);
+ * - `PurgeHistoryOp`: `converted/batch_side/small_ops/purge_tests.rs`
+ *   (nested frames from line 127 on);
+ * - `AlterSubscriptionOp`:
+ *   `converted/ddl_side/repo_repl_source_tests/subscription_tests.rs`
+ *   `ALTER_SUB_PAUSE`/`ALTER_SUB_RESUME`/`ALTER_SUB_SET_PROFILE` (lines
+ *   52-57, asserted 146-181).
+ * A widened-eligibility struct NOT in this list fails closed and stays out
+ * (`ActivityPage` — no converted oracle pins its exact bytes, plan §1.3; it
+ * appears only as a roundtrip sample in
+ * `converted/roots_side/response_tests.rs:236-240`).
+ */
+export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'BufferConfigDto',
+  'SetBufferConfigOp',
+  'BatchLimits',
+  // Round C4gh (see the doc above for the pinning oracles).
+  'OrderBy',
+  'OrderByItem',
+  'ChgrpOp',
+  'ChmodOp',
+  'ChownOp',
+  'PurgeHistoryOp',
+  'AlterSubscriptionOp',
+]);
+
+/** Pinned Rust `#[default]` unit-enum variants (see the module doc). */
+export const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
+  FkAction: "'no_action'",
+  UpdateReturnMode: "'changed'",
+  ReplDirection: "'pull'",
+  ReplMode: "'read_only'",
+  // Round C4gh: `#[default] asc` of `OrderDirection`, pinned byte for byte
+  // by the `OrderByItem` goldens (`order_by_tests.rs` `ITEM_DEFAULT` line 23
+  // and `ITEM_ABSENT` lines 26, 75-86: the omitted direction decodes to
+  // index 0 and re-encodes at key 1 as `0x01 0x00`).
+  OrderDirection: "'asc'",
+};
+
+/**
+ * The CLOSED seed list of externally tagged enums of the slice: every entry
+ * must be a derived enum with unit/newtype/struct variants only whose numeric
+ * bytes a
+ * Rust oracle under `wire/codec/tests/derive/converted/` pins with exact
+ * golden literals. Enum `tag`/`content`/`untagged` metadata describes the
+ * NAMED form and does not by itself exclude. Candidates that stay OUT:
+ * `ReplRequest`/`ReplResponse` (explicitly forbidden by the committed round
+ * brief; round C4c-1 admits the former brief exclusions `ResourceRef`
+ * (fixed `[String; N]` members are now the pinned `string-array` + `len`
+ * rule) and `ActivityRow` (`usize` members are now the terminal `u64` tag)),
+ * `SelectItem`/`SelectExpr`/`Pagination`/`Temporal` (members
+ * outside the slice, `Box<SelectExpr>` recursion, `deserialize_with`
+ * `deserialize_aggregate_input`, `with` `opt_record_id_base58`),
+ * `ExportPhase`/`ExportFailure`/`ChangeOpKind` (structurally eligible but NO
+ * converted oracle pins their exact enum bytes, and none of the three is
+ * mentioned in `converted/` at all). Round C4gh: `DdlOpKind`/`DdlOpState`/
+ * `PurgeScope` are no longer exclusions — each now has its own converted
+ * exact-byte oracle (`ddl_op_kind_tests.rs`, `ddl_op_state_tests.rs`,
+ * `purge_tests.rs`; see `EXT_ENUM_ORACLE_SEEDS`). `Temporal` stays out: its
+ * converted test explicitly lacks exact `At`/`OrderDirection` coverage, so
+ * no oracle pins its numeric bytes.
+ */
+/**
+ * The CLOSED list of externally tagged enums whose Rust type is a PLAIN
+ * `#[derive(Serialize, Deserialize)]` enum (round C4gh): plain Serde
+ * classifies an unknown UNSIGNED variant identifier as `decode`, unlike the
+ * custom generated wire enums which classify it as `invalid-identifier`.
+ * Pinned by the oracle rejection tests `at_tests.rs` lines 143-151,
+ * `purge_tests.rs` lines 236-247 and `subscription_tests.rs` lines 271-290.
+ */
+export const PLAIN_SERDE_EXT_ENUMS: ReadonlySet<string> = new Set([
+  'At',
+  'DdlOpKind',
+  'DdlOpState',
+  'PurgeScope',
+  'SubAction',
+]);
+
+/**
+ * Round C4gh: the entries the round ADDS to the generated tables. These are
+ * emitted in a COMPACT form (each struct entry, and each non-unit variant of
+ * an ext enum, on a single line with the member rows inline) to keep the
+ * generated module within its 1000-line budget; each member row string is
+ * still the exact `memberRowText(...)` text. Pre-C4gh entries keep the
+ * original multi-line layout.
+ */
+export const C4GH_COMPACT_NAMES: ReadonlySet<string> = new Set([
+  'At',
+  'DdlOpKind',
+  'DdlOpState',
+  'PurgeScope',
+  'SubAction',
+  'ChmodOp',
+  'ChownOp',
+  'ChgrpOp',
+  'OrderBy',
+  'OrderByItem',
+  'PurgeHistoryOp',
+  'AlterSubscriptionOp',
+]);
+
+export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  // `converted/read_side/visibility_tests.rs` lines 43-113 pin the exact
+  // numeric goldens of both types (`VisibilityState::Visible` = 00,
+  // `Pending` = 81 01 83 .. , `VisibilityWait::Strict` = 00,
+  // `Bounded` = 81 01 81 00 ..) and lines 115-119 run the shared
+  // typed-error contract over both.
+  'VisibilityWait',
+  'VisibilityState',
+  // `converted/read_side/tagged/list_op_tests.rs` pins the exact numeric
+  // goldens of all eight `ListOp` variants (lines 44-112: unit variants as
+  // the bare id `00`/`01`/`04`/`06`, struct variants as the one-entry map
+  // `81 <id> <payload-map>`, with the `default_repo` = "main" default
+  // decodable at line 146-150) and lines 161-194 pin the typed-error cases
+  // (unknown outer variant `81 63 c0` = invalid-identifier, wrong member
+  // type `81 02 81 00 c0` = decode, positional payload array =
+  // `StrictIdsError::PositionalStruct`).
+  'ListOp',
+  // `converted/read_side/untagged/group_ref_tests.rs` pins the exact numeric
+  // goldens of both variants (lines 14-87: `Name` = `81 00 81 00 <str>`,
+  // `Id` = `81 01 81 00 <u64>`, including the empty-string and `u64::MAX`
+  // boundaries) and lines 97-130 pin the typed-error cases (unknown outer
+  // variant id `81 02 c0` = invalid-identifier, integer where the `name`
+  // string is expected `81 00 81 00 03` = decode, positional payload array =
+  // `StrictIdsError::PositionalStruct`). The enum-level `untagged` metadata
+  // describes the NAMED form only: the derived NUMERIC form is the same
+  // externally tagged grammar.
+  'GroupRef',
+  // Round C4c-1: the NEWTYPE-VARIANT and mixed-shape enum candidates of the
+  // round brief, each with the converted oracle that pins its exact numeric
+  // bytes:
+  // - `ActivityRow` (`tag = kind`, remote = Self — the NAMED form only):
+  //   `converted/admin_side/activity_row_tests.rs` pins the Session golden
+  //   (lines 103-110: `81 00 87 00 01 ...`), the Cursor golden (lines
+  //   146-149) and the typed-error matrix (lines 210-260); the `usize`
+  //   members (`open_transactions`/`open_cursors`) serialize exactly as
+  //   `u64`.
+  'ActivityRow',
+  // - `ResourceRef` (untagged, deny_unknown_fields): six STRUCT variants
+  //   pinned by `converted/batch_side/resource_ref_tests.rs` lines 45-99
+  //   (one-entry map `{id: {0: payload}}`, the `[String; 2]`/`[String; 3]`
+  //   Store/Table payloads as plain string arrays) and the typed-error cases
+  //   at lines 103-150 (unknown id `81 06 c0` = invalid-identifier, wrong
+  //   payload type = Decode).
+  'ResourceRef',
+  // - `SelectExprValue` (untagged): unit `Null` = bare `00` and the four
+  //   newtype variants as one-entry maps, pinned by
+  //   `converted/read_side/untagged/select_expr_value_tests.rs` lines 20-56.
+  'SelectExprValue',
+  // - `AggregateField` (untagged): newtype `Field(FieldPath)` = `81 00 91 a1 78`
+  //   and unit `All` = bare `01`, pinned by
+  //   `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27;
+  //   the rejection classes at lines 60-90 (unknown index `81 02 c0` =
+  //   InvalidIdentifier, string where the array is expected `81 00 a1 78` =
+  //   Decode) pin the reject-vector classes.
+  'AggregateField',
+  // - `NumDto` (untagged): `Int(i64)` = `81 00 05`, `F64(f64)` =
+  //   `81 01 cb 3f f8 ..`, pinned by
+  //   `converted/read_side/untagged/num_dto_tests.rs` lines 17-38.
+  'NumDto',
+  // Round C4gh: the read-chain leaf, access/purge, subscription and DDL
+  // enum candidates, each with the converted oracle that pins its exact
+  // numeric bytes:
+  // - `At` (externally tagged, two NEWTYPE variants `Version(u64)` /
+  //   `Timestamp(u64)`): `converted/read_side/clause/at_tests.rs` pins every
+  //   u64 boundary of both variants (lines 16-63, asserted 77-133) and the
+  //   rejection classes (lines 143-151: string/signed identifier =
+  //   invalid-identifier, unknown id / wrong payload = decode).
+  'At',
+  // - `DdlOpKind` (11 struct variants over strings):
+  //   `converted/ddl_side/ddl_op_kind_tests.rs` pins every variant golden
+  //   (lines 53-95, asserted 97-226) and the rejection classes (lines
+  //   236-249).
+  'DdlOpKind',
+  // - `DdlOpState` (unit `in_progress`/`unknown`, struct `succeeded` /
+  //   `succeeded_via_crash_recovery` / `failed`):
+  //   `converted/ddl_side/ddl_op_state_tests.rs` pins the unit ids (lines
+  //   67-70), the u64 boundary grids (lines 18-65, asserted 119-171), the
+  //   `Failed` golden (line 161) and the rejection classes (lines 190-201).
+  'DdlOpState',
+  // - `PurgeScope` (two struct variants over one `u64`):
+  //   `converted/batch_side/small_ops/purge_tests.rs` pins both variants at
+  //   the full u64 boundary grid (lines 40-124).
+  'PurgeScope',
+  // - `SubAction` (unit `pause`/`resume`, newtype `set_profile(String)`):
+  //   `converted/ddl_side/repo_repl_source_tests/subscription_tests.rs`
+  //   `SUB_ACTION_PAUSE`/`SUB_ACTION_RESUME`/`SUB_ACTION_SET_PROFILE`
+  //   (lines 37-43, asserted 78-90; rejections 263-292).
+  'SubAction',
+]);

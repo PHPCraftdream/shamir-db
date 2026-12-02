@@ -16,6 +16,13 @@
  * with any unpinned byte rule stay outside the payload tables (the codec
  * reports them as unsupported); the generator FAILS instead of guessing.
  *
+ * Round C4c-2 item 2: an adapter-owned member type is admitted at a root
+ * payload variant ONLY behind the closed `ROOT_ADAPTER_PAYLOAD_SEEDS`
+ * gate (`get_record` from item 2; item 4 adds `tx_committed`), and
+ * the pinned `with: record_id_wire` fact on the `RecordId` member is a
+ * pinned byte rule (`wire/db_message.rs` lines 385, 404-420, the fixed
+ * 16-byte bin form).
+ *
  * The function is pure: it throws a clear error on a missing root, a
  * non-enum root, a duplicate variant name or an unsupported serde fact on a
  * terminal field, and never mutates its input.
@@ -29,7 +36,9 @@ import {
   type SnapshotSerdeFact,
   type SnapshotTypes,
   defaultLiteral,
+  isAdapterOwnedBase,
   memberTag,
+  ROOT_ADAPTER_PAYLOAD_SEEDS,
   selectSliceTypes,
 } from './generate-nested.js';
 
@@ -248,8 +257,11 @@ function memberSupported(field: SnapshotField, sliceTypes: ReadonlySet<string>):
     return (field.serde ?? []).some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
   }
   const vecMatch = /^Vec<(.+)>$/.exec(type);
-  if (vecMatch !== null) return sliceTypes.has(shortName(vecMatch[1]!));
-  return sliceTypes.has(shortName(type));
+  if (vecMatch !== null) {
+    const base = shortName(vecMatch[1]!);
+    return sliceTypes.has(base) || isAdapterOwnedBase(base);
+  }
+  return sliceTypes.has(shortName(type)) || isAdapterOwnedBase(shortName(type));
 }
 
 /** Rust type name of a path-carrying type text (`crate::x::Y` → `Y`). */
@@ -270,7 +282,8 @@ function shortName(type: string): string {
  * pinned: `skip_serializing_if` only for the four pinned predicates,
  * `deserialize_with` only for the bytes-neutral `deserialize_tx_isolation`
  * (pinned by `ops/batch/req/options/deserialization.rs` and
- * `wire/db_message.rs`), `with` only for `serde_bytes` on `Vec<u8>`.
+ * `wire/db_message.rs`), `with` only for `serde_bytes` on `Vec<u8>` and
+ * (round C4c-2 continuation) `record_id_wire` on `RecordId`.
  */
 function payloadFieldRows(
   variant: SnapshotVariant,
@@ -278,6 +291,23 @@ function payloadFieldRows(
   snapshotTypes: SnapshotTypes,
 ): readonly PayloadFieldRow[] | undefined {
   if (variant.shape === 'unit' || variant.fields.length === 0) {
+    return undefined;
+  }
+  // Round C4c-2 adapter gate: a STRUCT variant whose eligibility rides an
+  // adapter-owned member joins ONLY through `ROOT_ADAPTER_PAYLOAD_SEEDS`
+  // (the same fail-closed rule as the nested `ADAPTER_MEMBER_STRUCT_SEEDS`).
+  // An unseeded rider stays excluded so
+  // it keeps reporting as an unsupported root variant.
+  if (
+    variant.fields.some((field) => {
+      let type = field.type;
+      const optionMatch = /^Option<(.+)>$/.exec(type);
+      if (optionMatch !== null) type = optionMatch[1]!;
+      const vecMatch = /^Vec<(.+)>$/.exec(type);
+      return isAdapterOwnedBase(shortName(vecMatch === null ? type : vecMatch[1]!));
+    }) &&
+    !ROOT_ADAPTER_PAYLOAD_SEEDS.has(variant.wire)
+  ) {
     return undefined;
   }
   const innerStructOfNewtype = (): SnapshotVariant | undefined => {
