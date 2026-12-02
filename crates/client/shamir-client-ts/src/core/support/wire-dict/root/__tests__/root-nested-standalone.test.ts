@@ -13,8 +13,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { StrictReader } from '../../reader.js';
-import { WireWriter } from '../../writer.js';
+import { StrictReader } from '../../primitives/reader.js';
+import { WireWriter } from '../../primitives/writer.js';
 import {
   isSliceEnum,
   isSliceExtEnum,

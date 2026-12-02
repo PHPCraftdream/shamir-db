@@ -11,7 +11,7 @@
  */
 
 import { WireStrictError, type WireStrictErrorKind } from './errors.js';
-import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_STRUCTS } from './ids/nested.gen.js';
+import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_STRUCTS } from '../ids/nested.gen.js';
 
 interface DepthStructField {
   readonly type: string;

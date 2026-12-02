@@ -1,7 +1,7 @@
-import { UnsupportedRootVariantError, WireStrictError } from '../errors.js';
-import { StrictReader, readExternalEnum, MAX_SKIP_DEPTH, type ExternalEnumVariant } from '../reader.js';
-import { writeScalar, type ScalarType } from '../scalars.js';
-import { WireWriter } from '../writer.js';
+import { UnsupportedRootVariantError, WireStrictError } from '../primitives/errors.js';
+import { StrictReader, readExternalEnum, MAX_SKIP_DEPTH, type ExternalEnumVariant } from '../primitives/reader.js';
+import { writeScalar, type ScalarType } from '../primitives/scalars.js';
+import { WireWriter } from '../primitives/writer.js';
 import type { RootPayloadEncoders, RootPayloadReaders } from './payload.js';
 
 export type RootName = 'DbRequest' | 'DbResponse';

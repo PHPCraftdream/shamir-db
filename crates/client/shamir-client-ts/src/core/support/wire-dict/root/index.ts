@@ -32,4 +32,4 @@ export {
   sliceEnumVariants,
   SLICE_CODEC,
 } from './nested.js';
-export { UnsupportedRootVariantError } from '../errors.js';
+export { UnsupportedRootVariantError } from '../primitives/errors.js';

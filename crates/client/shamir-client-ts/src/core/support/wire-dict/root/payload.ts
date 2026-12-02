@@ -7,9 +7,9 @@
  * reader/encoder tables of a root.
  */
 
-import { WireStrictError } from '../errors.js';
-import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, type StrictReader } from '../reader.js';
-import { type WireWriter } from '../writer.js';
+import { WireStrictError } from '../primitives/errors.js';
+import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, type StrictReader } from '../primitives/reader.js';
+import { type WireWriter } from '../primitives/writer.js';
 import {
   NIL,
   type RootPayloadFieldTables,
