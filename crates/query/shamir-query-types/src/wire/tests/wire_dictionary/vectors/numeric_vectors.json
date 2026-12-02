@@ -1805,5 +1805,47 @@
     "kind": "reject",
     "error": "decode",
     "hex": "81028100c0"
+  },
+  {
+    "name": "ddl-op-kind-create-hash-index",
+    "family": "DdlOpKind",
+    "type": "DdlOpKind",
+    "kind": "accept",
+    "hex": "81008200a2697801a66f7264657273"
+  },
+  {
+    "name": "ddl-op-state-in-progress-canonical",
+    "family": "DdlOpState",
+    "type": "DdlOpState",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "at-version-u64-max",
+    "family": "At",
+    "type": "At",
+    "kind": "accept",
+    "hex": "8100cfffffffffffffffff"
+  },
+  {
+    "name": "order-by-item-asc-field-x",
+    "family": "OrderByItem",
+    "type": "OrderByItem",
+    "kind": "accept",
+    "hex": "82009191a1780100"
+  },
+  {
+    "name": "order-by-empty",
+    "family": "OrderBy",
+    "type": "OrderBy",
+    "kind": "accept",
+    "hex": "810090"
+  },
+  {
+    "name": "group-by-empty",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "accept",
+    "hex": "810090"
   }
 ]
