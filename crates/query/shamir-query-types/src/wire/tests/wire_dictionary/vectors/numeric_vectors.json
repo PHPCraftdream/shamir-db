@@ -1847,5 +1847,89 @@
     "type": "GroupBy",
     "kind": "accept",
     "hex": "810090"
+  },
+  {
+    "name": "setop-plain",
+    "family": "SetOp",
+    "type": "SetOp",
+    "kind": "accept",
+    "hex": "8300a5757365727301a16b0281a371747901"
+  },
+  {
+    "name": "setop-dollar-slot-map",
+    "family": "SetOp",
+    "type": "SetOp",
+    "kind": "accept",
+    "hex": "8300a575736572730181a22478010281a2247902"
+  },
+  {
+    "name": "updateop-minimal",
+    "family": "UpdateOp",
+    "type": "UpdateOp",
+    "kind": "accept",
+    "hex": "8200a5757365727302a176"
+  },
+  {
+    "name": "updateop-select",
+    "family": "UpdateOp",
+    "type": "UpdateOp",
+    "kind": "accept",
+    "hex": "8300a5757365727302a176038200010191a161"
+  },
+  {
+    "name": "delivermode-records",
+    "family": "DeliverMode",
+    "type": "DeliverMode",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "delivermode-keys",
+    "family": "DeliverMode",
+    "type": "DeliverMode",
+    "kind": "accept",
+    "hex": "01"
+  },
+  {
+    "name": "delivermode-batch",
+    "family": "DeliverMode",
+    "type": "DeliverMode",
+    "kind": "accept",
+    "hex": "810281008600c002c20781a177830081008200a57573657273018200910001c201c3038109810091a661637469766508c20a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400c00"
+  },
+  {
+    "name": "foreachop-loop",
+    "family": "ForEachOp",
+    "type": "ForEachOp",
+    "kind": "accept",
+    "hex": "83008105a17801a3726f77028600c002c20781a177830081008200a57573657273018200910001c201c3038109810091a661637469766508c20a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400c00"
+  },
+  {
+    "name": "subscribeop-minimal",
+    "family": "SubscribeOp",
+    "type": "SubscribeOp",
+    "kind": "accept",
+    "hex": "8300918200a575736572730200010002c2"
+  },
+  {
+    "name": "subscribeop-full",
+    "family": "SubscribeOp",
+    "type": "SubscribeOp",
+    "kind": "accept",
+    "hex": "8400918200a575736572730200010002c20305"
+  },
+  {
+    "name": "insertedrecord-map",
+    "family": "InsertedRecord",
+    "type": "InsertedRecord",
+    "kind": "accept",
+    "hex": "82a16101a16202"
+  },
+  {
+    "name": "insertedrecord-scalar",
+    "family": "InsertedRecord",
+    "type": "InsertedRecord",
+    "kind": "accept",
+    "hex": "01"
   }
 ]
