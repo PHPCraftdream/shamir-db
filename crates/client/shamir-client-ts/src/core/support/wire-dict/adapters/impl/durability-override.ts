@@ -83,7 +83,7 @@ const U64_MAX = 0xffff_ffff_ffff_ffffn;
  * — the same representation as an absent entry — while any other marker is
  * dispatched to the concrete reader.
  */
-function readOptionMember(reader: StrictReader, readSome: () => string | bigint): string | bigint | null {
+function readOptionMember<T extends string | bigint>(reader: StrictReader, readSome: () => T): T | null {
   if (reader.peekByte() === 0xc0) {
     reader.readNil();
     return null;
