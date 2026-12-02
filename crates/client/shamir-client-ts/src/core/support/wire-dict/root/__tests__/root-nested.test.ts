@@ -1,0 +1,353 @@
+/**
+ * Round C3 acceptance item 4: the nested slice types (plain unit enums,
+ * transparent newtypes, plain structs) and the root variants they complete,
+ * driven by the generated tables and the shared numeric vectors.
+ *
+ * Every new shared `root` accept vector decodes to its EXACT named-form value
+ * (sample values derived by hand from the snapshot and the Rust oracles
+ * `roots_side/request_tests.rs`, `indexed_keys.rs`, `cursor_id.rs` and
+ * `shamir-types/src/entries/secret.rs`) and re-encodes byte for byte. The
+ * reject vectors pin the Rust `decode` class for a unit-enum index outside
+ * the declaration order and a wrong member type. The `skip_serializing_if`
+ * omission (never nil), the pinned `default` decode values, the nested
+ * struct recursion and the depth budget are asserted on the generated
+ * tables through `nested.ts`. Every claim is count-checked.
+ *
+ * The per-type STANDALONE nested-slice families live in
+ * `root-nested-standalone.test.ts` (split by concern).
+ */
+
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+import { WireStrictError } from '../../errors.js';
+import { StrictReader } from '../../reader.js';
+import { WireWriter } from '../../writer.js';
+import { DB_REQUEST_PAYLOAD_FIELDS, DB_RESPONSE_PAYLOAD_FIELDS } from '../../ids/ids.gen.js';
+import { decodeDbRequest, encodeDbRequest } from '../request.js';
+import { decodeDbResponse, encodeDbResponse } from '../response.js';
+import { readSliceValue, writeSliceValue, sliceDepthBudget, sliceEnumVariants } from '../nested.js';
+
+const DB_REQUEST_PAYLOAD_TABLE = DB_REQUEST_PAYLOAD_FIELDS;
+const DB_RESPONSE_PAYLOAD_TABLE = DB_RESPONSE_PAYLOAD_FIELDS;
+
+interface VectorRecord {
+  readonly name: string;
+  readonly family: string;
+  readonly type: string;
+  readonly kind: 'accept' | 'reject';
+  readonly hex: string;
+  readonly error?: string;
+  readonly variant?: string;
+}
+
+const vectors = JSON.parse(readFileSync(new URL(
+  '../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  import.meta.url,
+), 'utf8')) as readonly VectorRecord[];
+
+const NEW_ACCEPT_NAMES = [
+  'dbrequest-create-scram-user',
+  'dbrequest-create-scram-user-none',
+  'dbrequest-tx-begin',
+  'dbrequest-tx-begin-null-isolation',
+  'dbrequest-fetch-next',
+  'dbrequest-fetch-next-none',
+  'dbrequest-cancel-cursor',
+  'dbrequest-create-api-token',
+  'dbrequest-create-api-token-none',
+  'dbrequest-change-password-verify',
+  'dbresponse-cancel-outcome',
+  'dbresponse-cursor-closed',
+  'dbresponse-api-tokens-listed',
+  'dbresponse-api-tokens-listed-empty',
+  'dbresponse-api-token-created',
+  'dbresponse-api-token-created-some',
+  'dbresponse-shape-stats-page',
+] as const;
+
+const NEW_REJECT_NAMES = [
+  'dbrequest-reject-tx-begin-enum-out-of-range',
+  'dbrequest-reject-fetch-next-wrong-member-type',
+] as const;
+
+/** The decoded named-form payload of each new accept vector. */
+const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
+  'dbrequest-create-scram-user': {
+    name: 'alice', password: 'pw', roles: ['reader'], hmac: 'cafe',
+  },
+  'dbrequest-create-scram-user-none': {
+    name: 'alice', password: 'pw', roles: [], hmac: null,
+  },
+  'dbrequest-tx-begin': {
+    query_version: 0, db: 'db0', repo: 'main', isolation: 'serializable',
+  },
+  'dbrequest-tx-begin-null-isolation': {
+    query_version: 0, db: 'db0', repo: 'main', isolation: null,
+  },
+  'dbrequest-fetch-next': { cursor_id: 5, page_size: 7 },
+  'dbrequest-fetch-next-none': { cursor_id: 5, page_size: null },
+  'dbrequest-cancel-cursor': { cursor_id: 5 },
+  'dbrequest-create-api-token': {
+    label: 'ci', ttl_secs: 60, mode: 'read_only', channels: 'both',
+    databases: ['db0'], for_user: 'bob', hmac: 'f00d',
+  },
+  'dbrequest-create-api-token-none': {
+    label: 'ci', ttl_secs: null, mode: null, channels: null,
+    databases: null, for_user: null, hmac: null,
+  },
+  'dbrequest-change-password-verify': {
+    client_proof_old: new Uint8Array([2]),
+    new_salt: new Uint8Array([3]),
+    new_stored_key: new Uint8Array([4]),
+    new_server_key: new Uint8Array([5]),
+  },
+  'dbresponse-cancel-outcome': { outcome: 'not_cancellable' },
+  'dbresponse-cursor-closed': { cursor_id: 5 },
+  'dbresponse-api-tokens-listed': {
+    tokens: [
+      {
+        id: 'tok', label: 'ci', owner: 'bob', mode: 'read_only', channels: 'rest',
+        databases: null, created_at_ns: 1, expires_at_ns: 2, revoked_at_ns: null,
+      },
+    ],
+  },
+  'dbresponse-api-tokens-listed-empty': { tokens: [] },
+  'dbresponse-api-token-created': {
+    id: 'dG9r', token: 's3cret', label: 'ci', owner: 'bob', mode: 'read_only',
+    channels: 'rest', databases: null, created_at_ns: 1, expires_at_ns: 2,
+  },
+  'dbresponse-api-token-created-some': {
+    id: 'dG9r', token: 's3cret', label: 'ci', owner: 'bob', mode: 'read_only',
+    channels: 'rest', databases: ['db0'], created_at_ns: 1, expires_at_ns: 2,
+  },
+  'dbresponse-shape-stats-page': {
+    page: {
+      rows: [],
+      other: { executions: 0, total_nanos: 0, errors: 0 },
+      tracked: 0,
+      truncated: false,
+    },
+  },
+};
+
+function bytesOfHex(hex: string): Uint8Array {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) {
+    throw new Error(`malformed vector hex "${hex}"`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function hexOf(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function decodeOf(type: string): (bytes: Uint8Array) => Record<string, unknown> {
+  return type === 'DbRequest' ? (bytes) => decodeDbRequest(bytes) : (bytes) => decodeDbResponse(bytes);
+}
+
+function encodeOf(type: string): (value: object) => Uint8Array {
+  return type === 'DbRequest'
+    ? (value) => encodeDbRequest(value as { op: string })
+    : (value) => encodeDbResponse(value as { kind: string });
+}
+
+function tagOf(type: string): 'op' | 'kind' {
+  return type === 'DbRequest' ? 'op' : 'kind';
+}
+
+describe('round C3 nested slice: shared root accept vectors', () => {
+  it('every new accept vector decodes to its EXACT named form and re-encodes byte for byte', () => {
+    const failures: string[] = [];
+    for (const name of NEW_ACCEPT_NAMES) {
+      const vector = vectors.find((candidate) => candidate.name === name && candidate.kind === 'accept');
+      if (vector === undefined) {
+        failures.push(`missing accept vector "${name}"`);
+        continue;
+      }
+      const decoded = decodeOf(vector.type)(bytesOfHex(vector.hex));
+      const expected = { [tagOf(vector.type)]: vector.variant, ...SAMPLES[name] };
+      if (JSON.stringify(decoded) !== JSON.stringify(expected)) {
+        failures.push(`${name}: decoded ${JSON.stringify(decoded)} != ${JSON.stringify(expected)}`);
+        continue;
+      }
+      const reEncoded = hexOf(encodeOf(vector.type)(decoded));
+      if (reEncoded !== vector.hex) {
+        failures.push(`${name}: re-encoded ${reEncoded} != ${vector.hex}`);
+      }
+    }
+    expect(failures, `${NEW_ACCEPT_NAMES.length} new vectors`).toEqual([]);
+    expect(NEW_ACCEPT_NAMES.length).toBe(17);
+  });
+
+  it('the new reject vectors fail with the Rust decode class', () => {
+    for (const name of NEW_REJECT_NAMES) {
+      const vector = vectors.find((candidate) => candidate.name === name);
+      expect(vector?.error, name).toBe('decode');
+      try {
+        decodeOf(vector!.type)(bytesOfHex(vector!.hex));
+        expect.unreachable(`${name} must be rejected`);
+      } catch (err) {
+        expect(err, name).toBeInstanceOf(WireStrictError);
+        expect((err as WireStrictError).kind, name).toBe('decode');
+      }
+    }
+  });
+});
+
+describe('round C3 nested slice: unit enum members', () => {
+  it('a unit enum member is the bare unsigned declaration index, named as the snapshot wire string', () => {
+    // tx_begin carries isolation = serializable as the bare index 1 (the
+    // second declaration variant of IsolationLevel).
+    const decoded = decodeDbRequest(bytesOfHex(
+      vectors.find((candidate) => candidate.name === 'dbrequest-tx-begin')!.hex,
+    ));
+    expect(decoded['isolation']).toBe('serializable');
+    const writer = new WireWriter();
+    writeSliceValue(writer, 'IsolationLevel', 'pessimistic', 4);
+    const reader = new StrictReader(writer.finish());
+    expect(reader.readU64()).toBe(2n);
+  });
+
+  it('an index outside the declaration order is the decode class, on the member and on the slice codec', () => {
+    expect(() => decodeDbRequest(bytesOfHex(
+      vectors.find((candidate) => candidate.name === 'dbrequest-reject-tx-begin-enum-out-of-range')!.hex,
+    ))).toThrowError(expect.objectContaining({ kind: 'decode' }));
+    const writer = new WireWriter();
+    writer.writeUnsigned(3);
+    const reader = new StrictReader(writer.finish());
+    expect(() => readSliceValue(reader, 'IsolationLevel', 4)).toThrowError(WireStrictError);
+  });
+
+  it('the named-form write takes exactly the snapshot wire names', () => {
+    const writer = new WireWriter();
+    writeSliceValue(writer, 'CancelOutcome', 'already_committing', 4);
+    const round = new StrictReader(writer.finish());
+    expect(readSliceValue(round, 'CancelOutcome', 4)).toBe('already_committing');
+    expect(sliceEnumVariants('CancelOutcome')).toEqual([
+      'cancelled', 'already_finished', 'already_committing', 'not_cancellable',
+    ]);
+    expect(() => writeSliceValue(new WireWriter(), 'CancelOutcome', 'cancelled ', 4)).toThrowError(TypeError);
+  });
+});
+
+describe('round C3 nested slice: transparent newtypes and struct recursion', () => {
+  it('CursorId and SecretString members are their inner values with no wrapper', () => {
+    // fetch_next carries cursor_id as the bare u64; create_scram_user the
+    // password as the plain string — both pinned by the accept vectors above.
+    const fetched = decodeDbRequest(bytesOfHex(
+      vectors.find((candidate) => candidate.name === 'dbrequest-fetch-next')!.hex,
+    ));
+    expect(fetched['cursor_id']).toBe(5);
+    const created = decodeDbRequest(bytesOfHex(
+      vectors.find((candidate) => candidate.name === 'dbrequest-create-scram-user')!.hex,
+    ));
+    expect(created['password']).toBe('pw');
+  });
+
+  it('nested structs recurse through the tables (two levels: shape_stats_page)', () => {
+    const decoded = decodeDbResponse(bytesOfHex(
+      vectors.find((candidate) => candidate.name === 'dbresponse-shape-stats-page')!.hex,
+    ));
+    const page = decoded['page'] as Record<string, unknown>;
+    expect((page['rows'] as readonly unknown[]).length).toBe(0);
+    expect(page['other']).toEqual({ executions: 0, total_nanos: 0, errors: 0 });
+    // re-encode round trip through the nested codec directly
+    const writer = new WireWriter();
+    writeSliceValue(writer, 'ShapeStatsPage', page, 4);
+    const reader = new StrictReader(writer.finish());
+    expect(readSliceValue(reader, 'ShapeStatsPage', 4)).toEqual(page);
+  });
+
+  it('skip_serializing_if omits the member, never nil (is_false, FkAction::is_no_action)', () => {
+    // CreateDbOp.if_not_exists (is_false): false is OMITTED, true is written.
+    const falseForm: Record<string, unknown> = { create_db: 'db0', if_not_exists: false };
+    const trueForm: Record<string, unknown> = { create_db: 'db0', if_not_exists: true };
+    const falseBytes = (() => {
+      const writer = new WireWriter();
+      writeSliceValue(writer, 'CreateDbOp', falseForm, 4);
+      return writer.finish();
+    })();
+    const trueBytes = (() => {
+      const writer = new WireWriter();
+      writeSliceValue(writer, 'CreateDbOp', trueForm, 4);
+      return writer.finish();
+    })();
+    // falseForm = fixmap(1){0:"db0"}; trueForm = fixmap(2){0:"db0",1:true}.
+    expect(hexOf(falseBytes)).toBe('81' + '00' + 'a3' + hexOf(new TextEncoder().encode('db0')));
+    expect(hexOf(trueBytes)).toBe('82' + '00' + 'a3' + hexOf(new TextEncoder().encode('db0')) + '01' + 'c3');
+    const falseRound = new StrictReader(falseBytes);
+    expect(readSliceValue(falseRound, 'CreateDbOp', 4)).toEqual(falseForm);
+    const trueRound = new StrictReader(trueBytes);
+    expect(readSliceValue(trueRound, 'CreateDbOp', 4)).toEqual(trueForm);
+    // FkAction::is_no_action: 'no_action' omitted, 'cascade' written.
+    const noAction: Record<string, unknown> = { ref_table: 'users', ref_field: 'id', on_delete: 'no_action', on_update: 'no_action' };
+    const cascade: Record<string, unknown> = { ...noAction, on_update: 'cascade' };
+    const noActionBytes = (() => {
+      const writer = new WireWriter();
+      writeSliceValue(writer, 'ForeignKeyDto', noAction, 4);
+      return writer.finish();
+    })();
+    const cascadeBytes = (() => {
+      const writer = new WireWriter();
+      writeSliceValue(writer, 'ForeignKeyDto', cascade, 4);
+      return writer.finish();
+    })();
+    // noAction = fixmap(2){0,1}; cascade = fixmap(3){0,1,3}: the extra entry
+    // is EXACTLY the key byte 03 and the bare variant index 02 of 'cascade'
+    // (the third declaration variant of FkAction) — two bytes, no more.
+    expect(noActionBytes[0]).toBe(0x82);
+    expect(cascadeBytes[0]).toBe(0x83);
+    expect(cascadeBytes.length).toBe(noActionBytes.length + 2);
+    expect(Array.from(cascadeBytes.slice(-2))).toEqual([0x03, 0x02]);
+    const cascadeRound = new StrictReader(cascadeBytes);
+    expect(readSliceValue(cascadeRound, 'ForeignKeyDto', 4)).toEqual(cascade);
+    const noActionRound = new StrictReader(noActionBytes);
+    expect(readSliceValue(noActionRound, 'ForeignKeyDto', 4)).toEqual(noAction);
+  });
+
+  it('a pinned Rust default is the decode result of an ABSENT member', () => {
+    // {4: {1:"db0",2:"main",3:1}} — tx_begin WITHOUT query_version: decodes
+    // with default_query_version = 0 (db_message.rs).
+    const bytes = bytesOfHex('81048301a364623002a46d61696e0301');
+    const decoded = decodeDbRequest(bytes);
+    expect(decoded['query_version']).toBe(0);
+    // The TS encoder omits only the skipped None member (isolation, index 03,
+    // `skip_serializing_if = Option::is_none`); query_version carries its
+    // serde `default` but NO skip predicate, so the encode still writes the
+    // key 00 with the default value 0 — a 3-entry map {0:0, 1:"db0", 2:"main"}.
+    expect(hexOf(encodeDbRequest({
+      op: 'tx_begin', query_version: 0, db: 'db0', repo: 'main', isolation: null,
+    }))).toBe('810483000001a364623002a46d61696e');
+  });
+
+  it('the depth budget is computed from the generated table graph, not from input', () => {
+    // The longest slice-struct chain in the snapshot is 3 nested struct
+    // levels; a root payload adds exactly one more level.
+    expect(sliceDepthBudget()).toBe(4);
+  });
+
+  it('every new root accept vector is covered by the generated payload tables', () => {
+    const outside: string[] = [];
+    for (const name of NEW_ACCEPT_NAMES) {
+      const vector = vectors.find((candidate) => candidate.name === name)!;
+      if (vector.variant === undefined) {
+        outside.push(name);
+        continue;
+      }
+      const table = vector.type === 'DbRequest'
+        ? DB_REQUEST_PAYLOAD_TABLE
+        : DB_RESPONSE_PAYLOAD_TABLE;
+      if (!(vector.variant in table)) {
+        outside.push(name);
+      }
+    }
+    expect(outside).toEqual([]);
+  });
+});

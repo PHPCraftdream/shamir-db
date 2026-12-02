@@ -10,11 +10,32 @@
 //!
 //! No typed value is built in this file: the JSON vectors are the source.
 
-use crate::admin::{ActivityRow, ListShapeStatsReq, ResetShapeStatsReq, ResourceRef};
-use crate::batch::{BatchOp, QueryEntry};
-use crate::read::filter::{Filter, FilterValue};
+use crate::admin::types::function_ops::{
+    AlterFunctionOp, CheckFunctionOp, CheckFunctionSpec, CreateFunctionOp, DropFunctionOp,
+    RenameFunctionOp,
+};
+use crate::admin::types::schema_migration::SchemaMigrationMetadata;
+use crate::admin::types::validator_ops::{
+    BindValidatorOp, CreateValidatorOp, DropValidatorOp, RenameValidatorOp, UnbindValidatorOp,
+};
+use crate::admin::types::{DropTableOp, RemoveSchemaRuleOp, RenameTableOp, Retention};
+use crate::admin::{
+    ActivityKind, ActivityRequestState, ActivityRow, ActivityScope, ActivityTxState, CancelOutcome,
+    CompareDto, FkAction, ForeignKeyDto, ListShapeStatsReq, RequestExecId, ResetShapeStatsReq,
+    ResourceRef, ShapeStatsPage, ShapeStatsTotals,
+};
+use crate::admin::{CreateDbOp, DropDbOp, GetBufferConfigOp};
+use crate::auth::SecretString;
+use crate::batch::{BatchOp, IsolationLevel, QueryEntry, ResultEncoding, VisibilityPendingReason};
+use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
+use crate::read::{AggFunc, OrderDirection};
+use crate::security::validator::WriteOp;
 use crate::wire::codec::{wire_decode, StrictIdsError};
-use crate::wire::{DbRequest, DbResponse, ReplRequest};
+use crate::wire::{
+    ApiTokenChannels, ApiTokenMode, ApiTokenView, ChangePasswordSecrets, CreatedApiToken, CursorId,
+    DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
+    StatusWal,
+};
 use serde::de::DeserializeOwned;
 
 /// Typed-error classes of the shared contract
@@ -91,6 +112,70 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("f64", roundtrip::<f64>),
     ("String", roundtrip::<String>),
     ("serde_bytes::ByteBuf", roundtrip::<serde_bytes::ByteBuf>),
+    // Round C3 nested slice: one standalone family per nested struct / unit
+    // enum / transparent newtype whose canonical value/encoding a converted
+    // Rust oracle pins (`wire/codec/tests/derive/converted/`); the vectors
+    // carry the CANONICAL encoding of a sample whose members avoid every
+    // `skip_serializing_if` omission (written forms, `Some`, one element,
+    // `FkAction::Cascade`).
+    ("ActivityKind", roundtrip::<ActivityKind>),
+    ("ActivityRequestState", roundtrip::<ActivityRequestState>),
+    ("ActivityScope", roundtrip::<ActivityScope>),
+    ("ActivityTxState", roundtrip::<ActivityTxState>),
+    ("AggFunc", roundtrip::<AggFunc>),
+    ("AlterFunctionOp", roundtrip::<AlterFunctionOp>),
+    ("ApiTokenChannels", roundtrip::<ApiTokenChannels>),
+    ("ApiTokenMode", roundtrip::<ApiTokenMode>),
+    ("ApiTokenView", roundtrip::<ApiTokenView>),
+    ("BindValidatorOp", roundtrip::<BindValidatorOp>),
+    ("CancelOutcome", roundtrip::<CancelOutcome>),
+    // Task #242 continuation 2: the simple batch-op payload structs, pinned
+    // byte for byte by the converted batch-op oracle
+    // (`batch_op_tests.rs::batch_op_hand_derived_numeric_bytes_pin_the_simple_payloads`).
+    ("CreateDbOp", roundtrip::<CreateDbOp>),
+    ("DropDbOp", roundtrip::<DropDbOp>),
+    ("GetBufferConfigOp", roundtrip::<GetBufferConfigOp>),
+    ("ChangePasswordSecrets", roundtrip::<ChangePasswordSecrets>),
+    ("CheckFunctionOp", roundtrip::<CheckFunctionOp>),
+    ("CheckFunctionSpec", roundtrip::<CheckFunctionSpec>),
+    ("CompareDto", roundtrip::<CompareDto>),
+    ("CreateFunctionOp", roundtrip::<CreateFunctionOp>),
+    ("CreateValidatorOp", roundtrip::<CreateValidatorOp>),
+    ("CreatedApiToken", roundtrip::<CreatedApiToken>),
+    ("CursorId", roundtrip::<CursorId>),
+    ("DropFunctionOp", roundtrip::<DropFunctionOp>),
+    ("DropTableOp", roundtrip::<DropTableOp>),
+    ("DropValidatorOp", roundtrip::<DropValidatorOp>),
+    ("FilterExprOp", roundtrip::<FilterExprOp>),
+    ("FkAction", roundtrip::<FkAction>),
+    ("ForeignKeyDto", roundtrip::<ForeignKeyDto>),
+    ("IsolationLevel", roundtrip::<IsolationLevel>),
+    ("OrderDirection", roundtrip::<OrderDirection>),
+    ("RemoveSchemaRuleOp", roundtrip::<RemoveSchemaRuleOp>),
+    ("RenameFunctionOp", roundtrip::<RenameFunctionOp>),
+    ("RenameTableOp", roundtrip::<RenameTableOp>),
+    ("RenameValidatorOp", roundtrip::<RenameValidatorOp>),
+    ("RequestExecId", roundtrip::<RequestExecId>),
+    ("ResultEncoding", roundtrip::<ResultEncoding>),
+    ("Retention", roundtrip::<Retention>),
+    (
+        "SchemaMigrationMetadata",
+        roundtrip::<SchemaMigrationMetadata>,
+    ),
+    ("SecretString", roundtrip::<SecretString>),
+    ("ShapeStatsPage", roundtrip::<ShapeStatsPage>),
+    ("ShapeStatsTotals", roundtrip::<ShapeStatsTotals>),
+    ("StatusReplication", roundtrip::<StatusReplication>),
+    ("StatusRole", roundtrip::<StatusRole>),
+    ("StatusStampOutcome", roundtrip::<StatusStampOutcome>),
+    ("StatusWal", roundtrip::<StatusWal>),
+    ("UnbindValidatorOp", roundtrip::<UnbindValidatorOp>),
+    ("ValueCompareOp", roundtrip::<ValueCompareOp>),
+    (
+        "VisibilityPendingReason",
+        roundtrip::<VisibilityPendingReason>,
+    ),
+    ("WriteOp", roundtrip::<WriteOp>),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -102,6 +187,10 @@ const TABLE: &[(&str, RoundtripFn)] = &[
 /// `typed_error_contract.rs`.
 const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     ("FilterValue", observe_reject::<FilterValue>),
+    // Task #242 continuation 2: the nested slice struct with required
+    // `FkAction` members — a wrong member type (string where the unit enum
+    // is expected) and an out-of-range unit-enum index are both `Decode`.
+    ("ForeignKeyDto", observe_reject::<ForeignKeyDto>),
     // Round B2 roots: `roots_side/typed_error_tests.rs` loops EVERY shared
     // contract case through BOTH root types, so all 13 cases apply per root.
     ("DbRequest", observe_reject::<DbRequest>),

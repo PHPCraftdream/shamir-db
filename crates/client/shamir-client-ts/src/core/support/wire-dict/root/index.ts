@@ -1,19 +1,34 @@
 export { decodeDbRequest, encodeDbRequest, type DbRequestValue } from './request.js';
 export { decodeDbResponse, encodeDbResponse, type DbResponseValue } from './response.js';
 export {
-  payloadEncodersFromTables,
-  payloadReadersFromTables,
-  readStructPayload,
-  writeStructPayload,
   type RootName,
-  type RootPayloadEncoder,
-  type RootPayloadEncoders,
   type RootPayloadFieldTables,
-  type RootPayloadReader,
-  type RootPayloadReaders,
   type RootStructField,
   type RootVariantEntry,
   type RootVariantTable,
+  readTerminalValue,
   type TerminalFieldType,
+  writeTerminalValue,
 } from './common.js';
+export {
+  payloadEncodersFromTables,
+  payloadReadersFromTables,
+  readStructPayload,
+  type RootPayloadEncoder,
+  type RootPayloadEncoders,
+  type RootPayloadReader,
+  type RootPayloadReaders,
+  writeStructPayload,
+  type SliceCodec,
+} from './payload.js';
+export {
+  isSliceEnum,
+  isSliceNewtype,
+  isSliceStruct,
+  readSliceValue,
+  writeSliceValue,
+  sliceDepthBudget,
+  sliceEnumVariants,
+  SLICE_CODEC,
+} from './nested.js';
 export { UnsupportedRootVariantError } from '../errors.js';

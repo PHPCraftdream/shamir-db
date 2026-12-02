@@ -1,0 +1,257 @@
+/**
+ * The keyed struct-payload engine of the root codec (C1/C2/C3): reads and
+ * writes the member map of a payload variant from its GENERATED field table
+ * (declaration-index keys, `option` nil handling, pinned Rust `default`
+ * values, `skip_serializing_if` omission, nested slice recursion through the
+ * optional `SliceCodec`, `deny_unknown_fields`), and builds the per-variant
+ * reader/encoder tables of a root.
+ */
+
+import { WireStrictError } from '../errors.js';
+import { type StrictReader } from '../reader.js';
+import { type WireWriter } from '../writer.js';
+import {
+  NIL,
+  type RootPayloadFieldTables,
+  type RootStructField,
+  readTerminalValue,
+  writeTerminalValue,
+} from './common.js';
+
+/**
+ * The nested slice codec: reads and writes the value of a member whose type
+ * names a slice type (a unit enum by its wire name, a transparent newtype by
+ * its inner terminal, a plain struct by its member table). Implemented in
+ * `./nested.ts` over the generated tables; `depth` is the remaining nesting
+ * budget, never derived from input.
+ */
+export interface SliceCodec {
+  readonly owns: (type: string) => boolean;
+  readonly read: (reader: StrictReader, type: string, depth: number) => unknown;
+  readonly write: (writer: WireWriter, type: string, value: unknown, depth: number) => void;
+}
+
+export type RootPayloadReader = (reader: StrictReader) => Record<string, unknown>;
+export type RootPayloadEncoder = (writer: WireWriter, value: Record<string, unknown>) => void;
+export type RootPayloadReaders = Readonly<Record<string, RootPayloadReader>>;
+export type RootPayloadEncoders = Readonly<Record<string, RootPayloadEncoder>>;
+
+/**
+ * The pinned Rust `default` value of one member, copied when it is an array:
+ * the generated table row is a shared frozen module constant, so handing the
+ * raw array to a caller would let one decode/encode mutate every later
+ * application of the same default (regression-tested in `root.test.ts`).
+ */
+function defaultValue(field: RootStructField): unknown {
+  const dv = field.dv;
+  return Array.isArray(dv) ? [...dv] : dv;
+}
+
+/**
+ * The unwrapped base value of one member: a nested slice type (through the
+ * slice codec, `Vec` as an array of slice values) or a terminal.
+ */
+function readBaseValue(reader: StrictReader, field: RootStructField, codec: SliceCodec | undefined, depth: number): unknown {
+  if (codec !== undefined && codec.owns(field.type)) {
+    if (field.vec === true) {
+      const count = reader.readArrayHeader();
+      const items: unknown[] = [];
+      for (let i = 0; i < count; i += 1) {
+        items.push(codec.read(reader, field.type, depth));
+      }
+      return items;
+    }
+    return codec.read(reader, field.type, depth);
+  }
+  if (field.vec === true) {
+    const count = reader.readArrayHeader();
+    const items: unknown[] = [];
+    for (let i = 0; i < count; i += 1) {
+      items.push(readTerminalValue(reader, { ...field, vec: undefined }));
+    }
+    return items;
+  }
+  return readTerminalValue(reader, field);
+}
+
+/** Read one field value: an option may be nil (`null`), a required member may not. */
+function readFieldValue(reader: StrictReader, field: RootStructField, codec: SliceCodec | undefined, depth: number): unknown {
+  if (field.option && reader.peekByte() === NIL) {
+    reader.readNil();
+    return null;
+  }
+  return readBaseValue(reader, field, codec, depth);
+}
+
+export function readStructPayload(
+  reader: StrictReader,
+  fields: readonly RootStructField[],
+  codec?: SliceCodec,
+  depth = Number.MAX_SAFE_INTEGER,
+  denyUnknownFields = false,
+): Record<string, unknown> {
+  const count = reader.readStructHeader();
+  const seen = new Set<number>();
+  const values = new Map<number, unknown>();
+  for (let i = 0; i < count; i += 1) {
+    const key = reader.readIdentifier();
+    // Rust parity: a derived struct without `deny_unknown_fields` ignores an
+    // unsigned member no field owns (its value is still fully parsed).
+    const field = typeof key === 'number' ? fields.find((candidate) => candidate.index === key) : undefined;
+    if (typeof key !== 'number' || field === undefined) {
+      if (denyUnknownFields) {
+        throw new WireStrictError('decode', `struct denies the unknown member index ${String(key)}`);
+      }
+      reader.skipValue();
+      continue;
+    }
+    // A repeated member is serde's `duplicate_field`, a `decode` error.
+    if (seen.has(key)) {
+      throw new WireStrictError('decode', `duplicate struct field index ${key}`);
+    }
+    seen.add(key);
+    values.set(key, readFieldValue(reader, field, codec, depth));
+  }
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (!seen.has(field.index)) {
+      // serde's derive resolves an ABSENT member through `missing_field`,
+      // which succeeds for `Option<T>` (decoded here as `null`) and for a
+      // member with a pinned Rust `default` (`dv`); anything else is
+      // `missing field` — a `decode` error.
+      if (field.dv !== undefined) {
+        out[field.wire] = defaultValue(field);
+        continue;
+      }
+      if (field.option) {
+        out[field.wire] = null;
+        continue;
+      }
+      throw new WireStrictError('decode', `missing struct field "${field.wire}" at index ${field.index}`);
+    }
+    out[field.wire] = values.get(field.index);
+  }
+  return out;
+}
+
+/** The `skip_serializing_if` predicate of a member, pinned byte for byte:
+ * `Option::is_none`, `is_false` (`!*b`, db_ops.rs), `Vec::is_empty` and
+ * `FkAction::is_no_action` (fk_action.rs). Without a fact the member is
+ * always written (a plain `Option` `None` as nil). */
+function skippedMember(field: RootStructField, raw: unknown): boolean {
+  for (const fact of field.serde) {
+    if (fact[0] !== 'skip_serializing_if') continue;
+    const predicate = fact[1];
+    if (predicate === 'Option::is_none') {
+      return raw === null || raw === undefined;
+    }
+    if (predicate === 'is_false') {
+      return raw === false;
+    }
+    if (predicate === 'Vec::is_empty') {
+      return Array.isArray(raw) && raw.length === 0;
+    }
+    if (predicate === 'FkAction::is_no_action') {
+      return raw === 'no_action';
+    }
+    throw new TypeError(`struct field "${field.wire}" has an unpinned skip_serializing_if predicate`);
+  }
+  return false;
+}
+
+/** The unwrapped base value of one member (slice codec or terminal). */
+function writeBaseValue(writer: WireWriter, field: RootStructField, raw: unknown, codec: SliceCodec | undefined, depth: number): void {
+  if (codec !== undefined && codec.owns(field.type)) {
+    if (field.vec === true) {
+      if (!Array.isArray(raw)) {
+        throw new TypeError(`struct field "${field.wire}" requires an array of ${field.type}`);
+      }
+      writer.writeArrayHeader(raw.length);
+      for (const item of raw) {
+        codec.write(writer, field.type, item, depth);
+      }
+      return;
+    }
+    codec.write(writer, field.type, raw, depth);
+    return;
+  }
+  if (field.vec === true) {
+    if (!Array.isArray(raw)) {
+      throw new TypeError(`struct field "${field.wire}" requires an array`);
+    }
+    writer.writeArrayHeader(raw.length);
+    for (const item of raw) {
+      writeTerminalValue(writer, { ...field, vec: undefined }, item);
+    }
+    return;
+  }
+  writeTerminalValue(writer, field, raw);
+}
+
+export function writeStructPayload(
+  writer: WireWriter,
+  fields: readonly RootStructField[],
+  value: Record<string, unknown>,
+  codec?: SliceCodec,
+  depth = Number.MAX_SAFE_INTEGER,
+): void {
+  const declared = new Set(fields.map((field) => field.wire));
+  for (const key of Object.keys(value)) {
+    if (!declared.has(key)) {
+      throw new WireStrictError('invalid-shape', `named-form value has undeclared struct field "${key}"`);
+    }
+  }
+  // The Rust payload struct serializes every member EXCEPT the ones its
+  // `skip_serializing_if` fires on; a skipped member is omitted, never nil
+  // (indexed_keys.rs writes the map header eagerly, so the written count is
+  // the number of entries actually emitted).
+  const entries: { field: RootStructField; raw: unknown }[] = [];
+  for (const field of fields) {
+    const present = field.wire in value;
+    let raw = value[field.wire];
+    if (!present) {
+      if (field.dv !== undefined) {
+        raw = defaultValue(field);
+      } else if (field.option) {
+        raw = undefined;
+      } else {
+        throw new WireStrictError('invalid-shape', `named-form value is missing struct field "${field.wire}"`);
+      }
+    }
+    if (skippedMember(field, raw)) {
+      continue;
+    }
+    entries.push({ field, raw });
+  }
+  writer.writeMapHeader(entries.length);
+  for (const { field, raw } of entries) {
+    writer.writeUnsigned(field.index);
+    // Only an `Option<T>` member explicitly null/undefined (or absent, in
+    // the no-`dv` case above) is `None` and serializes as nil; a required
+    // member with null/undefined flows to its typed writer and is rejected.
+    if (field.option && (raw === null || raw === undefined)) {
+      writer.writeNil();
+      continue;
+    }
+    writeBaseValue(writer, field, raw, codec, depth);
+  }
+}
+
+/** Build the payload readers of a root from its generated field tables. */
+export function payloadReadersFromTables(tables: RootPayloadFieldTables, codec?: SliceCodec, depth?: number): RootPayloadReaders {
+  const readers: Record<string, RootPayloadReader> = {};
+  for (const [wire, fields] of Object.entries(tables)) {
+    readers[wire] = (reader: StrictReader) => readStructPayload(reader, fields, codec, depth);
+  }
+  return readers;
+}
+
+/** Build the payload encoders of a root from its generated field tables. */
+export function payloadEncodersFromTables(tables: RootPayloadFieldTables, codec?: SliceCodec, depth?: number): RootPayloadEncoders {
+  const encoders: Record<string, RootPayloadEncoder> = {};
+  for (const [wire, fields] of Object.entries(tables)) {
+    encoders[wire] = (writer: WireWriter, value: Record<string, unknown>) => writeStructPayload(writer, fields, value, codec, depth);
+  }
+  return encoders;
+}
+

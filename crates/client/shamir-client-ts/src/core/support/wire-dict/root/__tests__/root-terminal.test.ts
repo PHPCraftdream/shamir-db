@@ -27,6 +27,7 @@ import {
   DB_RESPONSE_IDS,
   DB_RESPONSE_PAYLOAD_FIELDS,
 } from '../../ids/ids.gen.js';
+import { SLICE_ENUMS, SLICE_NEWTYPES } from '../../ids/nested.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
 import { decodeDbResponse, encodeDbResponse } from '../response.js';
 import type { RootStructField } from '../common.js';
@@ -154,32 +155,148 @@ function tagOf(type: string): 'op' | 'kind' {
   return type === 'DbRequest' ? 'op' : 'kind';
 }
 
-/** The INDEPENDENT terminal-variant rule over the snapshot (the oracle). */
-function terminalVariants(root: string): readonly string[] {
+/** Rust type name of a path-carrying type text (`crate::x::Y` → `Y`). */
+function shortName(type: string): string {
+  const at = type.lastIndexOf('::');
+  return at === -1 ? type : type.slice(at + 2);
+}
+
+/**
+ * The INDEPENDENT slice-variant rule over the snapshot (the oracle): the
+ * fixed-point selection of round C3 (verdict `indexed` plain unit enums,
+ * TRANSPARENT newtypes over a terminal, and DERIVED plain structs — `impl`
+ * `derived`, no `flatten`, no `deserialize_with`, no `with` beyond
+ * `serde_bytes` on exact `Vec<u8>` — whose unwrapped member bases are
+ * terminal or in the slice), then a root variant is in the payload slice
+ * when it is a non-empty struct whose members are all supported (terminal —
+ * `Vec<u8>` only under `with: serde_bytes` — or slice types) or a newtype
+ * over a slice STRUCT.
+ */
+function selectedPayloadVariants(root: string): readonly string[] {
+  interface LocalSerde {
+    readonly name: string;
+    readonly value?: string;
+  }
+  interface LocalField {
+    readonly wire: string;
+    readonly type: string;
+    readonly serde?: readonly LocalSerde[];
+  }
+  const types = snapshot.types as Record<
+    string,
+    {
+      readonly kind?: string;
+      readonly verdict?: string;
+      readonly impl?: string;
+      readonly serde?: readonly LocalSerde[];
+      readonly variants?: readonly { readonly wire: string; readonly shape: string }[];
+      readonly fields?: readonly LocalField[];
+    }
+  >;
+  const terminal = (base: string): boolean =>
+    base === 'bool' ||
+    base === 'String' ||
+    base === 'Vec<u8>' ||
+    base === 'Vec<String>' ||
+    /^[ui](8|16|32|64)$/.test(base);
+  const unwrap = (type: string): string => {
+    const option = /^Option<(.+)>$/.exec(type);
+    let inner = option !== null ? option[1]! : type;
+    const vec = /^Vec<(.+)>$/.exec(inner);
+    if (vec !== null) {
+      inner = vec[1]!;
+    }
+    return inner;
+  };
+  const slice = new Set<string>(['SecretString']);
+  // Supported-field membership: no `flatten`, no `deserialize_with`, no
+  // `with` beyond `serde_bytes` on exact `Vec<u8>`, and `Vec<u8>` is
+  // terminal `bytes` ONLY under `with: serde_bytes` (an unannotated
+  // `Vec<u8>` is not admissible). A member is admissible when it is
+  // supported and its unwrapped base is terminal or in the slice.
+  const memberSupported = (field: LocalField): boolean => {
+    const facts = field.serde ?? [];
+    if (
+      !facts.every(
+        (fact) =>
+          fact.name !== 'flatten' &&
+          // `deserialize_tx_isolation` is bytes-neutral (it validates the
+          // already-decoded declaration index), so it does not change the
+          // wire rule: tx_begin stays covered. Every OTHER
+          // `deserialize_with` still excludes the member.
+          (fact.name !== 'deserialize_with' || fact.value === 'deserialize_tx_isolation') &&
+          (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>')),
+      )
+    ) {
+      return false;
+    }
+    if (field.type === 'Vec<u8>' && !facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes')) {
+      return false;
+    }
+    const base = shortName(unwrap(field.type));
+    return terminal(base) || slice.has(base);
+  };
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const name of Object.keys(types)) {
+      const entry = types[name]!;
+      if (slice.has(name) || entry.verdict !== 'indexed') continue;
+      if (entry.kind === 'enum') {
+        const variants = entry.variants ?? [];
+        if (variants.length > 0 && variants.every((variant) => variant.shape === 'unit')) {
+          slice.add(name);
+          changed = true;
+        }
+      } else if (entry.kind === 'newtype') {
+        const fields = entry.fields ?? [];
+        // Only TRANSPARENT newtypes over a terminal are eligible (the
+        // top-level `serde` facts must carry the `transparent` attribute).
+        if (!(entry.serde ?? []).some((fact) => fact.name === 'transparent')) continue;
+        if (fields.length === 1 && terminal(fields[0]!.type)) {
+          slice.add(name);
+          changed = true;
+        }
+      } else if (entry.kind === 'struct') {
+        // The slice rule admits DERIVED plain structs only: the snapshot's
+        // `impl` must be `derived` (a missing `impl` is not proof of
+        // `#[derive(Serialize, Deserialize)]`).
+        if (entry.impl !== 'derived') continue;
+        const fields = entry.fields ?? [];
+        if (fields.length === 0) continue;
+        const supported = fields.every(memberSupported);
+        const allIn =
+          supported &&
+          fields.every((field) => {
+            const base = shortName(unwrap(field.type));
+            return terminal(base) || slice.has(base);
+          });
+        if (allIn) {
+          slice.add(name);
+          changed = true;
+        }
+      }
+    }
+  }
   const selected: string[] = [];
   for (const variant of snapshot.types[root]!.variants) {
-    if (variant.shape !== 'struct' || !variant.fields || variant.fields.length === 0) {
+    if (variant.shape === 'unit' || !variant.fields || variant.fields.length === 0) {
       continue;
     }
-    if (variant.fields.every((field) => isTerminalType(field.type))) {
+    if (variant.shape === 'newtype') {
+      const base = shortName(variant.fields[0]!.type);
+      const structEntry = types[base];
+      if (slice.has(base) && structEntry !== undefined && structEntry.kind === 'struct') {
+        selected.push(variant.wire);
+      }
+      continue;
+    }
+    const allIn = (variant.fields as readonly LocalField[]).every(memberSupported);
+    if (allIn) {
       selected.push(variant.wire);
     }
   }
   return selected;
-}
-
-function isTerminalType(type: string): boolean {
-  const option = /^Option<(.+)>$/.exec(type);
-  if (option !== null) {
-    return isTerminalType(option[1]!);
-  }
-  return (
-    type === 'bool' ||
-    type === 'String' ||
-    type === 'Vec<String>' ||
-    /^[ui](8|16|32|64)$/.test(type) ||
-    type === 'Vec<u8>'
-  );
 }
 
 describe('round C2 terminal payload variants: vectors', () => {
@@ -209,6 +326,14 @@ describe('round C2 terminal payload variants: vectors', () => {
   it('every Option MEMBER covers BOTH cases: a typed Some and None, per field', () => {
     /** A valid `Some` payload for each generated terminal field type. */
     function someValueOf(field: RootStructField): unknown {
+      if (field.type in SLICE_ENUMS) {
+        return (SLICE_ENUMS as Readonly<Record<string, readonly string[]>>)[field.type]![0]!;
+      }
+      if (field.type in SLICE_NEWTYPES) {
+        return (SLICE_NEWTYPES as Readonly<Record<string, string>>)[field.type] === 'bytes'
+          ? new Uint8Array([0xd4])
+          : 1;
+      }
       switch (field.type) {
         case 'string':
           return 'opt-some';
@@ -271,8 +396,18 @@ describe('round C2 terminal payload variants: vectors', () => {
     expect(failures).toEqual([]);
     // set_superuser.hmac, set_replicator.hmac, list_api_tokens.for_user,
     // list_api_tokens.hmac, revoke_api_token.hmac, revoke_user_tokens.user,
-    // revoke_user_tokens.hmac
-    expect(checked).toBe(7);
+    // revoke_user_tokens.hmac, create_scram_user.hmac, tx_begin.isolation,
+    // create_api_token.ttl_secs/mode/channels/databases/for_user/hmac,
+    // fetch_next.page_size, api_token_created.databases
+    expect(checked).toBe(17);
+  });
+
+  it('the generated root tables pin exactly 17 Option members (count derived, not assumed)', () => {
+    const derived = Object.values(PAYLOAD_TABLES)
+      .flatMap((table) => Object.values(table))
+      .reduce((sum, fields) => sum + fields.filter((field) => field.option).length, 0);
+    // Dynamic recount over DB_REQUEST_PAYLOAD_FIELDS/DB_RESPONSE_PAYLOAD_FIELDS.
+    expect(derived).toBe(17);
   });
 
   it('an ABSENT Option member decodes to null (serde missing_field → None) and re-encodes as the None bytes', () => {
@@ -356,9 +491,9 @@ describe('round C2 terminal payload variants: vectors', () => {
     }
   });
 
-  it('the supported payload variants equal the independently recomputed terminal selection, per root', () => {
-    expect(Object.keys(PAYLOAD_TABLES.DbRequest)).toEqual(terminalVariants('DbRequest'));
-    expect(Object.keys(PAYLOAD_TABLES.DbResponse)).toEqual(terminalVariants('DbResponse'));
+  it('the supported payload variants equal the independently recomputed slice selection, per root', () => {
+    expect(Object.keys(PAYLOAD_TABLES.DbRequest)).toEqual(selectedPayloadVariants('DbRequest'));
+    expect(Object.keys(PAYLOAD_TABLES.DbResponse)).toEqual(selectedPayloadVariants('DbResponse'));
   });
 
   it('the codec behaviourally supports exactly the generated selection, probed in both directions over the full inventory', () => {

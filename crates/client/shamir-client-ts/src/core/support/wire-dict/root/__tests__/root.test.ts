@@ -122,7 +122,9 @@ describe('root codec slice: accept vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    expect(tested).toBe(25);
+    // 43 root accepts (the tx_begin omitted-isolation canonical frame added
+    // by task #242 continuation 2), only execute outside the slice.
+    expect(tested).toBe(42);
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {
@@ -265,7 +267,7 @@ describe('root codec slice: reject vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    expect(rootRejects.length).toBe(28);
+    expect(rootRejects.length).toBe(30);
   });
 });
 
@@ -339,6 +341,34 @@ describe('root codec slice: struct payload members (Rust parity)', () => {
   it('a missing member is a decode error', () => {
     // {18: {}}
     const bytes = new Uint8Array([0x81, 0x12, 0x80]);
+    expect(strictKindOf(() => decodeDbResponse(bytes))).toBe('decode');
+  });
+
+  it('a pinned array default is copied per application, on decode and encode', () => {
+    // Regression: `create_scram_user.roles` carries the pinned Rust default
+    // `dv: []` — a shared table constant. Handing out the raw array would let
+    // one application mutate every later one.
+    const encoded = encodeDbRequest({ op: 'create_scram_user', name: 'u', password: 'p' });
+    const first = decodeDbRequest(encoded);
+    expect(first.roles).toEqual([]);
+    (first.roles as string[]).push('mutated');
+    expect(decodeDbRequest(encoded).roles).toEqual([]);
+    // Decode path: a hand-built payload map without the `roles` member
+    // ({create_scram_user: {0: "u", 1: "p"}}).
+    const id = (REQUEST_TABLE.create_scram_user as RootVariantEntry).id;
+    const bytes = new Uint8Array([0x81, id, 0x82, 0x00, 0xa1, 0x75, 0x01, 0xa1, 0x76]);
+    const third = decodeDbRequest(bytes);
+    expect(third.roles).toEqual([]);
+    (third.roles as string[]).push('mutated');
+    expect(decodeDbRequest(bytes).roles).toEqual([]);
+  });
+
+  it('a scalar where a nested slice STRUCT is expected is decode, not invalid-shape', () => {
+    // {shape_stats_page(12): {0: 0}} — member `page` is the nested struct
+    // `ShapeStatsPage`; the Rust decoder classifies the scalar mismatch as
+    // `Decode` (typed_error_contract.rs CASES line "wrong payload type").
+    const id = (RESPONSE_TABLE.shape_stats_page as RootVariantEntry).id;
+    const bytes = new Uint8Array([0x81, id, 0x81, 0x00, 0x00]);
     expect(strictKindOf(() => decodeDbResponse(bytes))).toBe('decode');
   });
 });
