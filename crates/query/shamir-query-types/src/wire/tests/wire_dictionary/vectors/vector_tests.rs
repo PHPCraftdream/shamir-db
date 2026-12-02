@@ -21,12 +21,15 @@ use crate::admin::types::validator_ops::{
 use crate::admin::types::{DropTableOp, RemoveSchemaRuleOp, RenameTableOp, Retention};
 use crate::admin::{
     ActivityKind, ActivityRequestState, ActivityRow, ActivityScope, ActivityTxState, CancelOutcome,
-    CompareDto, FkAction, ForeignKeyDto, ListShapeStatsReq, RequestExecId, ResetShapeStatsReq,
-    ResourceRef, ShapeStatsPage, ShapeStatsTotals,
+    CompareDto, FkAction, ForeignKeyDto, GroupRef, ListOp, ListShapeStatsReq, RequestExecId,
+    ResetShapeStatsReq, ResourceRef, ShapeStatsPage, ShapeStatsTotals,
 };
 use crate::admin::{CreateDbOp, DropDbOp, GetBufferConfigOp};
 use crate::auth::SecretString;
-use crate::batch::{BatchOp, IsolationLevel, QueryEntry, ResultEncoding, VisibilityPendingReason};
+use crate::batch::{
+    BatchOp, IsolationLevel, QueryEntry, ResultEncoding, VisibilityPendingReason, VisibilityState,
+    VisibilityWait,
+};
 use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
 use crate::read::{AggFunc, OrderDirection};
 use crate::security::validator::WriteOp;
@@ -175,6 +178,19 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         "VisibilityPendingReason",
         roundtrip::<VisibilityPendingReason>,
     ),
+    // Round C4a: the externally tagged enums with unit and struct variants,
+    // pinned byte for byte by the converted read-side oracle
+    // (`converted/read_side/visibility_tests.rs` lines 43-113): a unit
+    // variant is the bare id, a struct variant the one-entry map
+    // `{index: payload-map}`.
+    ("VisibilityState", roundtrip::<VisibilityState>),
+    ("VisibilityWait", roundtrip::<VisibilityWait>),
+    // Round C4a continuation: the newly eligible externally tagged enums,
+    // pinned byte for byte by their converted read-side oracles
+    // (`tagged/list_op_tests.rs` lines 44-112 and
+    // `untagged/group_ref_tests.rs` lines 14-87).
+    ("GroupRef", roundtrip::<GroupRef>),
+    ("ListOp", roundtrip::<ListOp>),
     ("WriteOp", roundtrip::<WriteOp>),
 ];
 
@@ -191,6 +207,19 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     // `FkAction` members — a wrong member type (string where the unit enum
     // is expected) and an out-of-range unit-enum index are both `Decode`.
     ("ForeignKeyDto", observe_reject::<ForeignKeyDto>),
+    // Round C4a: the externally tagged enum with struct variants — a wrong
+    // member type (string where the u64 is expected) is `Decode`, and the
+    // exact one-entry unknown external variant map `{2: nil}` (`8102c0`,
+    // variant id 2 owned by neither `Visible` nor `Pending`) is
+    // `InvalidIdentifier` per `typed_error_contract.rs` unknown-id /
+    // `converted/read_side/visibility_tests.rs` lines 121-155.
+    ("VisibilityState", observe_reject::<VisibilityState>),
+    // Round C4a continuation: the newly eligible externally tagged enums —
+    // the oracle-pinned cases (`group_ref_tests.rs` lines 99/112,
+    // `list_op_tests.rs` lines 165/175): an unknown outer variant id is
+    // `InvalidIdentifier` and a wrong member type is `Decode`.
+    ("GroupRef", observe_reject::<GroupRef>),
+    ("ListOp", observe_reject::<ListOp>),
     // Round B2 roots: `roots_side/typed_error_tests.rs` loops EVERY shared
     // contract case through BOTH root types, so all 13 cases apply per root.
     ("DbRequest", observe_reject::<DbRequest>),

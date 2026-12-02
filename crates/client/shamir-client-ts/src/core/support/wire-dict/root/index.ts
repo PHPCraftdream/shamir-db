@@ -23,6 +23,7 @@ export {
 } from './payload.js';
 export {
   isSliceEnum,
+  isSliceExtEnum,
   isSliceNewtype,
   isSliceStruct,
   readSliceValue,

@@ -29,7 +29,7 @@ import {
   DB_RESPONSE_IDS,
   DB_RESPONSE_PAYLOAD_FIELDS,
 } from '../ids.gen.js';
-import { SLICE_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../nested.gen.js';
+import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../nested.gen.js';
 
 /** The part of the snapshot the generator reads. */
 interface SnapshotVariant {
@@ -134,7 +134,17 @@ function shortName(type: string): string {
  * `Vec<u8>`) whose unwrapped member bases are terminal or in the slice —
  * seeded with `SecretString`
  * (hand-written transparent pass-through over a plain string, pinned by
- * `crates/foundation/shamir-types/src/entries/secret.rs`). Hand-written
+ * `crates/foundation/shamir-types/src/entries/secret.rs`) and, since round
+ * C4a, with the externally tagged enums whose unit/struct-variant numeric
+ * bytes a converted oracle pins with exact goldens: `VisibilityWait`,
+ * `VisibilityState` (`converted/read_side/visibility_tests.rs` lines 43-113),
+ * `ListOp` (`converted/read_side/tagged/list_op_tests.rs` lines 44-112) and
+ * `GroupRef` (`converted/read_side/untagged/group_ref_tests.rs` lines 14-87;
+ * enum-level `tag`/`content`/`untagged` metadata describes
+ * the NAMED form and does not exclude; only a `flatten` representation does).
+ * Adding `GroupRef`/`ListOp` closes the four group-op structs
+ * `DropGroupOp`/`RenameGroupOp`/`AddGroupMemberOp`/`RemoveGroupMemberOp`
+ * (their only non-terminal member is `GroupRef`). Hand-written
  * `indexed` types (`ByteBuf`, `DurabilityOverride`) are NOT derived plain
  * structs and stay out.
  */
@@ -145,10 +155,20 @@ function sliceSelection(): ReadonlySet<string> {
     changed = false;
     for (const name of Object.keys(snapshot.types)) {
       const entry = snapshot.types[name]!;
-      if (slice.has(name) || entry.verdict !== 'indexed') continue;
+      if (slice.has(name)) continue;
+      // Round C4a mirror: an externally tagged enum candidate whose enum-level
+      // metadata is only the NAMED form may be verdict `named`; its NUMERIC
+      // bytes are derived by the WireCodec derive, so an oracle-seeded enum
+      // candidate bypasses the `indexed` gate (as in `generate-nested.ts`).
+      const extCandidate =
+        entry.kind === 'enum' && entry.impl === 'derived' && EXT_ENUM_ORACLE_SEEDS.has(name);
+      if (entry.verdict !== 'indexed' && !extCandidate) continue;
       if (entry.kind === 'enum') {
         const variants = entry.variants ?? [];
         if (variants.length > 0 && variants.every((variant) => variant.shape === 'unit')) {
+          slice.add(name);
+          changed = true;
+        } else if (extCandidate && extEnumAdmissible(name, slice)) {
           slice.add(name);
           changed = true;
         }
@@ -195,7 +215,82 @@ function sliceSelection(): ReadonlySet<string> {
   return slice;
 }
 
+/**
+ * The CLOSED seed of externally tagged enums whose numeric bytes a converted
+ * oracle pins (round C4a). Must mirror `EXT_ENUM_ORACLE_SEEDS` in
+ * `../generate-nested.ts`. DECLARED BEFORE `sliceSelection()` is CALLED:
+ * import-time evaluation order matters because `sliceSelection()` (and the
+ * fixed point it drives through `extEnumAdmissible`) reads this const, so a
+ * later declaration would be a TDZ error.
+ */
+const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'VisibilityWait',
+  'VisibilityState',
+  // `converted/read_side/tagged/list_op_tests.rs` lines 44-112 pin the exact
+  // numeric goldens of every `ListOp` variant.
+  'ListOp',
+  // `converted/read_side/untagged/group_ref_tests.rs` lines 14-87 pin the
+  // exact numeric goldens of both `GroupRef` variants (`untagged` describes
+  // the NAMED form only).
+  'GroupRef',
+]);
+
 const SLICE = sliceSelection();
+
+/**
+ * Structural admissibility of an externally tagged enum candidate (C4a):
+ * seeded, derived, unit/struct variants only, and NO `flatten` representation
+ * at the enum level. Enum-level `tag`/`content`/`untagged` metadata describes
+ * the NAMED form and does NOT exclude: only `flatten` changes the byte
+ * grammar at the enum level (member-level `with`/`deserialize_with` byte
+ * rules are checked below; `impl: derived` keeps hand-written numeric serde
+ * out). A `flatten` on a struct-variant MEMBER is equally excluded: it
+ * changes the member's wire grammar too. The in-progress slice set is passed in (`slice`) rather than read
+ * from the module-level `SLICE`: `SLICE` is initialized by calling
+ * `sliceSelection()` at import time, so reading `SLICE` here would be a TDZ
+ * error while that initialization is still running.
+ */
+function extEnumAdmissible(name: string, slice: ReadonlySet<string>): boolean {
+  if (!EXT_ENUM_ORACLE_SEEDS.has(name)) {
+    return false;
+  }
+  const entry = snapshot.types[name]!;
+  if (entry.impl !== 'derived') {
+    return false;
+  }
+  for (const fact of entry.serde ?? []) {
+    if (fact.name === 'flatten') {
+      return false;
+    }
+  }
+  const variants = entry.variants ?? [];
+  if (variants.length === 0) {
+    return false;
+  }
+  return variants.every((variant) => {
+    if (variant.shape === 'unit') {
+      return true;
+    }
+    if (variant.shape !== 'struct') {
+      return false;
+    }
+    const fields = variant.fields ?? [];
+    if (fields.length === 0) {
+      return false;
+    }
+    return fields.every((field) => {
+      const facts = field.serde ?? [];
+      const pinned = facts.every(
+        (fact) =>
+          fact.name !== 'flatten' &&
+          fact.name !== 'deserialize_with' &&
+          (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>')),
+      );
+      const base = shortName(unwrapBase(field.type));
+      return pinned && (baseIsTerminal(base) || slice.has(base));
+    });
+  });
+}
 
 /** The INDEPENDENT root payload selection (the C3 variant rule). */
 function selectedPayloadVariants(root: string): readonly string[] {
@@ -293,12 +388,15 @@ describe('wire dictionary id tables drift', () => {
   });
 
   it('serde facts on fields of an excluded MIXED variant do not trigger or change the output', () => {
-    // Control: `tx_commit` is a mixed variant (non-terminal `error` field),
-    // so it is excluded from the payload table before any serde validation.
+    // Control: `execute` is a mixed variant (member `batch` of type
+    // `BatchRequest`, which is outside the slice), so it is excluded from the
+    // payload table before any serde validation. (Round C4a moved `tx_commit`
+    // INTO the slice via `VisibilityWait`, so it no longer serves as the
+    // mixed example.)
     // Adding the facts the generator fail-closes on to its TERMINAL field
     // must neither throw nor alter the generated text.
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
-    const variant = (mutated.types['DbRequest']!.variants ?? []).find((v) => v.wire === 'tx_commit')!;
+    const variant = (mutated.types['DbRequest']!.variants ?? []).find((v) => v.wire === 'execute')!;
     expect(variant.shape).toBe('struct');
     expect(
       variant.fields!.some((field) => {
@@ -382,12 +480,18 @@ describe('wire dictionary id tables drift', () => {
 });
 
 describe('nested slice tables drift', () => {
-  it('SLICE_ENUMS holds exactly the plain unit enums of the slice, with wire names in declaration order', () => {
+  it('SLICE_ENUMS holds exactly the ALL-UNIT plain enums of the slice, with wire names in declaration order', () => {
     const expected: Record<string, readonly string[]> = {};
     for (const name of Object.keys(snapshot.types)) {
       const entry = snapshot.types[name]!;
       if (!SLICE.has(name) || entry.kind !== 'enum') continue;
-      expected[name] = (entry.variants ?? []).map((variant) => variant.wire);
+      const variants = entry.variants ?? [];
+      // ALL-UNIT enums only: the mixed unit/struct enums of the slice are
+      // external enums and belong to `SLICE_EXT_ENUMS` (checked below); the
+      // generator must not emit them here (root/nested.ts checks ENUMS before
+      // EXT_ENUMS, so a duplicate would break the numeric codec).
+      if (!(variants.length > 0 && variants.every((variant) => variant.shape === 'unit'))) continue;
+      expected[name] = variants.map((variant) => variant.wire);
     }
     expect({ ...SLICE_ENUMS }).toEqual(expected);
   });
@@ -456,8 +560,8 @@ describe('nested slice tables drift', () => {
     }
   });
 
-  it('the slice is exactly the rule closure: 115 types with the pinned shape and impl constraints', () => {
-    expect(SLICE.size).toBe(115);
+  it('the slice is exactly the rule closure: 123 types with the pinned shape and impl constraints', () => {
+    expect(SLICE.size).toBe(123);
     let enums = 0;
     let newtypes = 0;
     let structs = 0;
@@ -470,6 +574,24 @@ describe('nested slice tables drift', () => {
         expect(entry.verdict, name).toBe('named');
         expect(entry.impl, name).toBe('hand_written');
         newtypes += 1;
+        continue;
+      }
+      if (
+        name === 'VisibilityWait' || name === 'VisibilityState' ||
+        name === 'ListOp' || name === 'GroupRef'
+      ) {
+        // Round C4a: the externally tagged enums are verdict `named` (their
+        // NAMED form is internally tagged or untagged); their NUMERIC bytes
+        // are derived
+        // by the WireCodec derive and pinned by
+        // `converted/read_side/visibility_tests.rs` lines 43-113,
+        // `tagged/list_op_tests.rs` lines 44-112 and
+        // `untagged/group_ref_tests.rs` lines 14-87.
+        expect(entry.kind, name).toBe('enum');
+        expect(entry.verdict, name).toBe('named');
+        expect(entry.impl, name).toBe('derived');
+        expect(extEnumAdmissible(name, SLICE), name).toBe(true);
+        enums += 1;
         continue;
       }
       expect(entry.verdict, name).toBe('indexed');
@@ -490,9 +612,9 @@ describe('nested slice tables drift', () => {
         throw new Error(`unexpected slice kind ${String(entry.kind)} on ${name}`);
       }
     }
-    expect(enums).toBe(33);
+    expect(enums).toBe(37);
     expect(newtypes).toBe(3);
-    expect(structs).toBe(79);
+    expect(structs).toBe(83);
     expect(SLICE.has('ByteBuf')).toBe(false);
     expect(SLICE.has('DurabilityOverride')).toBe(false);
   });
@@ -539,5 +661,118 @@ describe('nested slice tables drift', () => {
     // it as a member type is excluded by the fixed point as well.
     expect(generated.includes("'ApiTokenMode'")).toBe(false);
     expect(generated.includes("'ApiTokenView'")).toBe(false);
+  });
+});
+
+describe('externally tagged enum tables drift (round C4a)', () => {
+  it('SLICE_EXT_ENUMS holds exactly the externally tagged (oracle-seeded) enums of the slice selection', () => {
+    // The externals are audited ONLY here, against the CLOSED seed set: a
+    // slice enum is external iff it is oracle-seeded (the mixed-shape enums).
+    const expected: string[] = [];
+    for (const name of Object.keys(snapshot.types)) {
+      const entry = snapshot.types[name]!;
+      if (!SLICE.has(name) || entry.kind !== 'enum') continue;
+      if (!EXT_ENUM_ORACLE_SEEDS.has(name)) continue;
+      expected.push(name);
+    }
+    expect(Object.keys(SLICE_EXT_ENUMS)).toEqual(expected);
+    expect(expected).toEqual(['GroupRef', 'VisibilityState', 'VisibilityWait', 'ListOp']);
+  });
+
+  it('a mutated NAMED-form enum-level fact alone does not evict an oracle seed', () => {
+    // Control: adding enum-level `tag` / `content` / `untagged` metadata (the
+    // NAMED form) to an oracle-seeded enum does NOT change the selection or
+    // the generated tables — only `flatten` would. (The seed stays closed;
+    // adding such a fact to a NON-seeded enum admits nothing either.)
+    for (const fact of [
+      { name: 'tag', value: 'type' },
+      { name: 'content', value: 'value' },
+      { name: 'untagged' },
+    ]) {
+      const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+      mutated.types['VisibilityWait'] = {
+        ...mutated.types['VisibilityWait']!,
+        serde: [...(mutated.types['VisibilityWait']!.serde ?? []), fact],
+      };
+      expect(generateNestedTables(mutated)).toBe(committedNested);
+    }
+  });
+
+  it('every externally tagged enum table row has the deny flag, index 0..n-1 and the snapshot variant tables', () => {
+    for (const [name, table] of Object.entries(SLICE_EXT_ENUMS)) {
+      const entry = snapshot.types[name]!;
+      const variants = entry.variants!;
+      const deny = (entry.serde ?? []).some((fact) => fact.name === 'deny_unknown_fields');
+      expect(table.deny, `${name}.deny`).toBe(deny);
+      expect(table.variants.length, name).toBe(variants.length);
+      table.variants.forEach((variant, index) => {
+        expect(variant.index, `${name}[${index}].index`).toBe(index);
+        expect(variant.wire, `${name}[${index}].wire`).toBe(variants[index]!.wire);
+        expect(variant.unit, `${name}[${index}].unit`).toBe(variants[index]!.shape === 'unit');
+        const fields = variant.unit ? [] : variants[index]!.fields ?? [];
+        expect(variant.fields.length, `${name}[${index}].fields`).toBe(fields.length);
+        variant.fields.forEach((row, fieldIndex) => {
+          const field = fields[fieldIndex]!;
+          const payloadRow = row as unknown as PayloadFieldRow;
+          expect(payloadRow.index, `${name}[${fieldIndex}]`).toBe(fieldIndex);
+          expect(payloadRow.wire).toBe(field.wire);
+          expect(/^Option<.+>$/.test(field.type)).toBe(payloadRow.option);
+          const expectedSerde = (field.serde ?? []).map((fact) =>
+            fact.value === undefined ? [fact.name] : [fact.name, fact.value],
+          );
+          expect(payloadRow.serde).toEqual(expectedSerde);
+        });
+      });
+    }
+  });
+
+  it('a flattened struct-variant member evicts the externally tagged enum', () => {
+    // Control: the clarified rule excludes ANY `flatten`, including on a
+    // struct-variant FIELD (its serde facts change the member wire grammar).
+    // Adding `flatten` to a VisibilityState variant member must make the enum
+    // inadmissible in the fixed point, so it is no longer selected/emitted
+    // (the generation does NOT abort: `extEnumAdmissible` returns false
+    // fail-closed and the seed is simply left out of the tables).
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    const entry = mutated.types['VisibilityState']!;
+    const pending = entry.variants!.find((variant) => variant.wire === 'pending')!;
+    expect(pending.shape).toBe('struct');
+    const field = pending.fields![0]!;
+    expect((field.serde ?? []).some((fact) => fact.name === 'flatten')).toBe(false);
+    (field as unknown as { serde: { name: string; value?: string }[] }).serde = [
+      ...(field.serde ?? []),
+      { name: 'flatten' },
+    ];
+    const generated = generateNestedTables(mutated) as unknown as string;
+    expect(generated).not.toBe(committedNested);
+    expect(generated.includes("'VisibilityState'")).toBe(false);
+    // The mutated copy stays independent of the parsed snapshot.
+    expect(JSON.stringify(mutated)).not.toBe(JSON.stringify(snapshot));
+  });
+
+  it('a mutated struct-variant member type drifts the externally tagged tables', () => {
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    const entry = mutated.types['VisibilityState']!;
+    const pending = entry.variants!.find((variant) => variant.wire === 'pending')!;
+    (pending.fields![0] as { type: string }).type = 'u32';
+    expect(generateNestedTables(mutated)).not.toBe(committedNested);
+    expect(JSON.stringify(mutated)).not.toBe(JSON.stringify(snapshot));
+  });
+
+  it('a mutated externally tagged enum variant list drifts the tables', () => {
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    mutated.types['VisibilityWait'] = {
+      ...mutated.types['VisibilityWait']!,
+      variants: mutated.types['VisibilityWait']!.variants!.slice(1),
+    };
+    expect(generateNestedTables(mutated)).not.toBe(committedNested);
+  });
+
+  it('a demoted externally tagged enum leaves both its table and dependent selections', () => {
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    mutated.types['VisibilityWait'] = { ...mutated.types['VisibilityWait']!, impl: 'hand_written' };
+    const generated = generateNestedTables(mutated) as unknown as string;
+    expect(generated.includes("'VisibilityWait'")).toBe(false);
+    expect(generated).not.toBe(committedNested);
   });
 });
