@@ -1847,5 +1847,68 @@
     "type": "GroupBy",
     "kind": "accept",
     "hex": "810090"
+  },
+  {
+    "name": "buffer-config-dto-minimal",
+    "family": "BufferConfigDto",
+    "type": "BufferConfigDto",
+    "kind": "accept",
+    "hex": "840000010003000400"
+  },
+  {
+    "name": "buffer-config-patch-ttl-null",
+    "family": "BufferConfigPatch",
+    "type": "BufferConfigPatch",
+    "kind": "accept",
+    "hex": "8102c0"
+  },
+  {
+    "name": "set-buffer-config-op-minimal",
+    "family": "SetBufferConfigOp",
+    "type": "SetBufferConfigOp",
+    "kind": "accept",
+    "hex": "8300a17401a46d61696e02840000010003000400"
+  },
+  {
+    "name": "alter-buffer-config-op-minimal",
+    "family": "AlterBufferConfigOp",
+    "type": "AlterBufferConfigOp",
+    "kind": "accept",
+    "hex": "8300a17401a46d61696e0280"
+  },
+  {
+    "name": "create-repo-op-minimal",
+    "family": "CreateRepoOp",
+    "type": "CreateRepoOp",
+    "kind": "accept",
+    "hex": "8100a172"
+  },
+  {
+    "name": "alter-repo-op-durability-default",
+    "family": "AlterRepoOp",
+    "type": "AlterRepoOp",
+    "kind": "accept",
+    "hex": "8200a1720180"
+  },
+  {
+    "name": "sub-action-set-profile",
+    "family": "SubAction",
+    "type": "SubAction",
+    "kind": "accept",
+    "hex": "8102a170"
+  },
+  {
+    "name": "subscription-source-minimal",
+    "family": "SubscriptionSource",
+    "type": "SubscriptionSource",
+    "kind": "accept",
+    "hex": "8200a575736572730200"
+  },
+  {
+    "name": "alter-subscription-op-pause",
+    "family": "AlterSubscriptionOp",
+    "type": "AlterSubscriptionOp",
+    "kind": "accept",
+    "hex": "8200a1730100"
   }
 ]
