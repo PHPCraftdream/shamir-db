@@ -62,6 +62,11 @@ pub struct TokenWsOptions {
     pub connect_timeout: Option<Duration>,
     pub handshake_timeout: Option<Duration>,
     pub request_timeout: Option<Duration>,
+    /// Request body codec (wire-dict-3); `Named` by default, keeping today's
+    /// wire bytes. The data plane of the token WebSocket session uses the
+    /// same shared request encoder and sniffing reply decoder as every other
+    /// transport; this only selects which codec the encoder writes with.
+    pub(super) body_codec: BodyCodec,
 }
 
 impl TokenWsOptions {
@@ -72,6 +77,7 @@ impl TokenWsOptions {
             connect_timeout: Some(DEFAULT_CONNECT_TIMEOUT),
             handshake_timeout: Some(DEFAULT_HANDSHAKE_TIMEOUT),
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
+            body_codec: BodyCodec::Named,
         }
     }
 
@@ -88,5 +94,20 @@ impl TokenWsOptions {
     pub fn with_request_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.request_timeout = timeout;
         self
+    }
+
+    /// Selects the request body codec for the session (wire-dict-3);
+    /// `Named` keeps today's wire bytes. Connect, handshake and request
+    /// timeouts are left untouched.
+    pub fn with_body_codec(mut self, body_codec: BodyCodec) -> Self {
+        self.body_codec = body_codec;
+        self
+    }
+
+    /// Internal read access to the selected codec; visible only within
+    /// `crate::client::session` so sibling modules (`entry_ws`) can consume a
+    /// `TokenWsOptions` without exposing the field outside the session.
+    pub(in crate::client::session) fn body_codec(&self) -> BodyCodec {
+        self.body_codec
     }
 }

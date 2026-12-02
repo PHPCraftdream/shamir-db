@@ -354,12 +354,17 @@ impl Client {
     /// (4011 revoked, 4012 expired, ...).
     pub async fn connect_token_ws(opts: TokenWsOptions) -> Result<Self, ClientError> {
         let _ = default_provider().install_default();
+        // The codec field is private to `client::session::token`; it is read
+        // via the `pub(in crate::client::session)` accessor on `TokenWsOptions` before
+        // the public fields are destructured.
+        let body_codec = opts.body_codec();
         let TokenWsOptions {
             endpoint,
             token,
             connect_timeout,
             handshake_timeout,
             request_timeout,
+            ..
         } = opts;
         let authorization = token.authorization_header();
         drop(token);
@@ -378,7 +383,7 @@ impl Client {
         };
         let (binding, (read, write)) = bound_handshake(handshake_timeout, &phase, fut).await?;
 
-        Ok(Self::assemble(
+        let mut client = Self::assemble(
             read,
             WriteSink::TokenWs(write),
             SessionMeta {
@@ -394,6 +399,13 @@ impl Client {
                 auth: AuthKind::Token,
             },
             LifecycleHooks::default(),
-        ))
+        );
+        // wire-dict-3: carry the caller's codec selection onto the session
+        // (same additive post-assemble pattern as `connect_with_body_codec`).
+        // Everything else — dial, binding read, timeout semantics — is
+        // unchanged, and the session keeps the shared request encoder and
+        // sniffing reply decoder in `roundtrip`.
+        client.body_codec = body_codec;
+        Ok(client)
     }
 }

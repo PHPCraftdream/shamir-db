@@ -292,8 +292,9 @@ walk first, then whole-body raw-depth pass) in
   `crates/client/shamir-client/src/client/session/options.rs:65-77`). The
   REST client selects the codec via `TokenHttpOptions::with_body_codec`
   (`crates/client/shamir-client/src/client/session/token/options.rs:24-49`);
-  a searched-and-absent counterpart: `TokenWsOptions` in the same file has
-  **no** body-codec option (`token/options.rs:59-90`).
+  The Rust token WebSocket client also supports
+  `TokenWsOptions::with_body_codec(BodyCodec)`; `Named` remains the default
+  (`crates/client/shamir-client/src/client/session/token/options.rs:59-112`).
 - **The server accepts both forms** at all its request decode points
   (§4) — the sniff decides per body.
 - **TypeScript codec support today** (`crates/client/shamir-client-ts/src/core/support/wire-dict/root/`):
