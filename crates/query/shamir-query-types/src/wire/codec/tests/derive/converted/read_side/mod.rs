@@ -1,3 +1,4 @@
+mod clause;
 mod filter;
 mod tagged;
 mod untagged;

@@ -31,7 +31,9 @@ use crate::batch::{
     VisibilityWait,
 };
 use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
-use crate::read::{AggFunc, OrderDirection};
+use crate::read::{
+    AggFunc, At, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem, OrderDirection,
+};
 use crate::security::validator::WriteOp;
 use crate::wire::codec::{wire_decode, StrictIdsError};
 use crate::wire::{
@@ -185,6 +187,12 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // `{index: payload-map}`.
     ("VisibilityState", roundtrip::<VisibilityState>),
     ("VisibilityWait", roundtrip::<VisibilityWait>),
+    ("At", roundtrip::<At>),
+    ("DdlOpKind", roundtrip::<DdlOpKind>),
+    ("DdlOpState", roundtrip::<DdlOpState>),
+    ("GroupBy", roundtrip::<GroupBy>),
+    ("OrderBy", roundtrip::<OrderBy>),
+    ("OrderByItem", roundtrip::<OrderByItem>),
     // Round C4a continuation: the newly eligible externally tagged enums,
     // pinned byte for byte by their converted read-side oracles
     // (`tagged/list_op_tests.rs` lines 44-112 and
