@@ -200,6 +200,37 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("GroupRef", roundtrip::<GroupRef>),
     ("ListOp", roundtrip::<ListOp>),
     ("WriteOp", roundtrip::<WriteOp>),
+    // Round R-O1 part c: the nine buffer/repo/subscription oracle types,
+    // pinned byte for byte by the converted oracle
+    // (`converted/ddl_side/repo_repl_source_tests/`); fully qualified paths
+    // keep this block the only edit in this file.
+    (
+        "BufferConfigDto",
+        roundtrip::<crate::admin::BufferConfigDto>,
+    ),
+    (
+        "BufferConfigPatch",
+        roundtrip::<crate::admin::BufferConfigPatch>,
+    ),
+    (
+        "SetBufferConfigOp",
+        roundtrip::<crate::admin::SetBufferConfigOp>,
+    ),
+    (
+        "AlterBufferConfigOp",
+        roundtrip::<crate::admin::AlterBufferConfigOp>,
+    ),
+    ("CreateRepoOp", roundtrip::<crate::admin::CreateRepoOp>),
+    ("AlterRepoOp", roundtrip::<crate::admin::AlterRepoOp>),
+    ("SubAction", roundtrip::<crate::admin::SubAction>),
+    (
+        "SubscriptionSource",
+        roundtrip::<crate::subscribe::SubscriptionSource>,
+    ),
+    (
+        "AlterSubscriptionOp",
+        roundtrip::<crate::admin::AlterSubscriptionOp>,
+    ),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
