@@ -58,11 +58,12 @@ const UPDATE_SELECT: &[u8] = &[
 /// `Changed`): `UpdateSelect` member id 0 is
 /// `return_mode` and its VALUE follows it (ops/write/types.rs lines 19-43):
 /// `return_mode: All(0), fields: None` = {0: 00} = 81 00 00 (4-byte pair).
+/// Member ids {0, 2, 3, 4} -> fixmap 0x84.
 /// 17 bytes; recount 1: 1 header + 7 + 3 + 4 + 2 = 17; recount 2:
 /// [00 + a5"users" = 7] + [02 + a1"v" = 3] + [03 + 81 00 00 = 4]
 /// + [04 + 07 = 2].
 const UPDATE_DEFAULTS: &[u8] = &[
-    0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0xa1, b'v', 0x03, 0x81, 0x00, 0x00, 0x04,
+    0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0xa1, b'v', 0x03, 0x81, 0x00, 0x00, 0x04,
     0x07,
 ];
 
