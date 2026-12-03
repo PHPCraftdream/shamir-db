@@ -152,6 +152,7 @@ describe('round C4gh slice additions: closed covered set', () => {
       'GroupRef',
       'VisibilityState',
       'VisibilityWait',
+      'SelectExpr', // round C4f item 3
       'SelectExprValue',
       'AggregateField',
       ...C4GH_EXT_ENUM_SEEDS,
