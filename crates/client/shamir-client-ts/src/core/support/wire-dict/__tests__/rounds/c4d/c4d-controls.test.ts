@@ -12,11 +12,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { WireStrictError } from '../../primitives/errors.js';
-import { StrictReader } from '../../primitives/reader.js';
-import { WireWriter } from '../../primitives/writer.js';
-import { encodeDbRequest, decodeDbRequest } from '../../root/request.js';
-import { isSliceAdapter, isSliceExtEnum, isSliceStruct, readSliceValue, writeSliceValue, sliceDepthBudget } from '../../root/nested.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { StrictReader } from '../../../primitives/reader.js';
+import { WireWriter } from '../../../primitives/writer.js';
+import { encodeDbRequest, decodeDbRequest } from '../../../root/request.js';
+import { isSliceAdapter, isSliceExtEnum, isSliceStruct, readSliceValue, writeSliceValue, sliceDepthBudget } from '../../../root/nested.js';
 
 interface VectorRecord {
   readonly name: string;
@@ -28,7 +28,7 @@ interface VectorRecord {
 }
 
 const vectors = JSON.parse(readFileSync(new URL(
-  '../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  '../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
   import.meta.url,
 ), 'utf8')) as readonly VectorRecord[];
 

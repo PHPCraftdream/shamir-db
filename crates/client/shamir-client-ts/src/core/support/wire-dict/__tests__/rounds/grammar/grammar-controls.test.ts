@@ -10,13 +10,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { WireStrictError } from '../../primitives/errors.js';
-import { StrictReader } from '../../primitives/reader.js';
-import { WireWriter } from '../../primitives/writer.js';
-import { SLICE_STRUCTS } from '../../ids/generated/nested.gen.js';
-import { generateNestedTables } from '../../ids/generate-nested.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { StrictReader } from '../../../primitives/reader.js';
+import { WireWriter } from '../../../primitives/writer.js';
+import { SLICE_STRUCTS } from '../../../ids/generated/nested.gen.js';
+import { generateNestedTables } from '../../../ids/generate-nested.js';
 import { GRAMMAR_NESTED_ACCEPT_VECTORS } from './grammar-standalone.js';
-import { isSliceStruct, readSliceValue, writeSliceValue, sliceDepthBudget } from '../../root/nested.js';
+import { isSliceStruct, readSliceValue, writeSliceValue, sliceDepthBudget } from '../../../root/nested.js';
 
 /** The part of the snapshot the mutated-snapshot controls read. */
 interface SnapshotField {
@@ -40,12 +40,12 @@ interface Snapshot {
 }
 
 const snapshotUrl = new URL(
-  // Eight ups: __tests__ -> wire-dict -> support -> core -> src ->
-  // shamir-client-ts -> client -> crates -> the worktree root.
-  '../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
+  // Ten ups: grammar -> rounds -> __tests__ -> wire-dict -> support -> core ->
+  // src -> shamir-client-ts -> client -> crates -> the worktree root.
+  '../../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
   import.meta.url,
 );
-const committedNestedUrl = new URL('../../ids/generated/nested.gen.ts', import.meta.url);
+const committedNestedUrl = new URL('../../../ids/generated/nested.gen.ts', import.meta.url);
 const snapshot = JSON.parse(readFileSync(snapshotUrl, 'utf8')) as Snapshot;
 const committedNested = readFileSync(committedNestedUrl, 'utf8');
 
@@ -59,8 +59,8 @@ interface VectorRecord {
 }
 
 const vectors = JSON.parse(readFileSync(new URL(
-  // Eight ups to the worktree root, then the shared fixture under `crates/`.
-  '../../../../../../../../crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  // Ten ups to the worktree root, then the shared fixture under `crates/`.
+  '../../../../../../../../../../crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
   import.meta.url,
 ), 'utf8')) as readonly VectorRecord[];
 
