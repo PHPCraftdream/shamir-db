@@ -137,7 +137,9 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    expect(rejects.length).toBe(81);
+    // Round grammar (task #2114): 9 oracle-pinned rejects for the
+    // double-option and tuple-pair types (81 + 9 = 90).
+    expect(rejects.length).toBe(90);
   });
 
   it('every vector name is unique', () => {

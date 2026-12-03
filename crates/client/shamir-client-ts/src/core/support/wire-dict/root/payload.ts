@@ -135,12 +135,16 @@ export function readStructPayload(
       // serde's derive resolves an ABSENT member through `missing_field`,
       // which succeeds for `Option<T>` (decoded here as `null`) and for a
       // member with a pinned Rust `default` (`dv`); anything else is
-      // `missing field` — a `decode` error.
+      // `missing field` — a `decode` error. A DOUBLE-OPTION member (round
+      // grammar) leaves the named-form key ABSENT for the outer `None` so
+      // the three wire states stay distinguishable (no `dv` is emitted for
+      // it; buffer_config_tests.rs PATCH_EMPTY line 184).
       if (field.dv !== undefined) {
         out[field.wire] = defaultValue(field);
         continue;
       }
       if (field.option) {
+        if (field.double === true) continue;
         out[field.wire] = null;
         continue;
       }
@@ -154,8 +158,14 @@ export function readStructPayload(
 /** The `skip_serializing_if` predicate of a member, pinned byte for byte:
  * `Option::is_none`, `is_false` (`!*b`, db_ops.rs), `Vec::is_empty` and
  * `FkAction::is_no_action` (fk_action.rs). Without a fact the member is
- * always written (a plain `Option` `None` as nil). */
+ * always written (a plain `Option` `None` as nil). A DOUBLE-OPTION member
+ * (round grammar) skips ONLY the absent key (raw `undefined` — the outer
+ * `None`, a member hole); a present `null` is `Some(None)` and is WRITTEN
+ * as nil (buffer_config_tests.rs PATCH_TTL_NULL line 187). */
 function skippedMember(field: RootStructField, raw: unknown): boolean {
+  if (field.double === true) {
+    return raw === undefined;
+  }
   for (const fact of field.serde) {
     if (fact[0] !== 'skip_serializing_if') continue;
     const predicate = fact[1];

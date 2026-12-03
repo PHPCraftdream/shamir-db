@@ -2474,5 +2474,189 @@
     "kind": "reject",
     "hex": "82000101a56f74686572",
     "error": "decode"
+  },
+  {
+    "name": "buffer-config-patch-empty",
+    "family": "BufferConfigPatch",
+    "type": "BufferConfigPatch",
+    "kind": "accept",
+    "hex": "80"
+  },
+  {
+    "name": "buffer-config-patch-ttl-127",
+    "family": "BufferConfigPatch",
+    "type": "BufferConfigPatch",
+    "kind": "accept",
+    "hex": "81027f"
+  },
+  {
+    "name": "buffer-config-patch-full",
+    "family": "BufferConfigPatch",
+    "type": "BufferConfigPatch",
+    "kind": "accept",
+    "hex": "8500ccff01cd0100020003cdffff04cf0000000100000000"
+  },
+  {
+    "name": "alter-buffer-config-op-ttl-null",
+    "family": "AlterBufferConfigOp",
+    "type": "AlterBufferConfigOp",
+    "kind": "accept",
+    "hex": "8300a17401a46d61696e028102c0"
+  },
+  {
+    "name": "interner-delta-empty",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200030190"
+  },
+  {
+    "name": "interner-delta-two-entries",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "82000301929201a1619202a162"
+  },
+  {
+    "name": "interner-delta-epoch-0",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200000190"
+  },
+  {
+    "name": "interner-delta-epoch-127",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "82007f0190"
+  },
+  {
+    "name": "interner-delta-epoch-128",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200cc800190"
+  },
+  {
+    "name": "interner-delta-epoch-255",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200ccff0190"
+  },
+  {
+    "name": "interner-delta-epoch-256",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200cd01000190"
+  },
+  {
+    "name": "interner-delta-epoch-65535",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200cdffff0190"
+  },
+  {
+    "name": "interner-delta-epoch-65536",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200ce000100000190"
+  },
+  {
+    "name": "interner-delta-epoch-4294967295",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200ceffffffff0190"
+  },
+  {
+    "name": "interner-delta-epoch-4294967296",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200cf00000001000000000190"
+  },
+  {
+    "name": "interner-delta-epoch-u64max",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "accept",
+    "hex": "8200cfffffffffffffffff0190"
+  },
+  {
+    "name": "reject-buffer-config-patch-unknown-member",
+    "family": "BufferConfigPatch",
+    "type": "BufferConfigPatch",
+    "kind": "reject",
+    "hex": "8105c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-buffer-config-patch-ttl-wrong-type",
+    "family": "BufferConfigPatch",
+    "type": "BufferConfigPatch",
+    "kind": "reject",
+    "hex": "8102a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-buffer-config-patch-trailing-bytes",
+    "family": "BufferConfigPatch",
+    "type": "BufferConfigPatch",
+    "kind": "reject",
+    "hex": "80ff",
+    "error": "decode"
+  },
+  {
+    "name": "reject-buffer-config-patch-string-identifier",
+    "family": "BufferConfigPatch",
+    "type": "BufferConfigPatch",
+    "kind": "reject",
+    "hex": "81a17800",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-interner-delta-wrong-epoch-type",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "reject",
+    "hex": "8200a1780190",
+    "error": "decode"
+  },
+  {
+    "name": "reject-interner-delta-wrong-entry-type",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "reject",
+    "hex": "820003019101",
+    "error": "decode"
+  },
+  {
+    "name": "reject-interner-delta-entry-tuple-wrong-type",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "reject",
+    "hex": "820003019192a178a161",
+    "error": "decode"
+  },
+  {
+    "name": "reject-interner-delta-pair-wrong-length",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "reject",
+    "hex": "82000301919101",
+    "error": "decode"
+  },
+  {
+    "name": "reject-interner-delta-scalar",
+    "family": "InternerDelta",
+    "type": "InternerDelta",
+    "kind": "reject",
+    "hex": "01",
+    "error": "decode"
   }
 ]

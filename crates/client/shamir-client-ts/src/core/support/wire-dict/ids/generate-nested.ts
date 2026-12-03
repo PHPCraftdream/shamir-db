@@ -134,13 +134,17 @@ import {
   C4GH_COMPACT_NAMES,
   C4GH_SLICE_ADDITIONS,
   DEFAULT_FNS,
+  DOUBLE_OPTION_STRUCT_SEEDS,
   ENUM_DEFAULTS,
   EXT_ENUM_ORACLE_SEEDS,
+  EXT_ENUM_VARIANT_FORM_SEEDS,
   FIXED_STRING_ARRAY,
+  GRAMMAR_SLICE_ADDITIONS,
   MEMBER_TYPE_ALIASES,
   PLAIN_SERDE_EXT_ENUMS,
   STRUCT_ORACLE_SEEDS,
   ROOT_ADAPTER_PAYLOAD_SEEDS,
+  TUPLE_PAIR_STRUCT_SEEDS,
 } from './nested-seeds.js';
 
 export { ROOT_ADAPTER_PAYLOAD_SEEDS };
@@ -187,6 +191,28 @@ const TERMINAL_TAGS = new Set([
 /** `skip_serializing_if` values the byte rule can pin (see the module doc). */
 const SKIP_VALUES = new Set(['Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action']);
 
+/** The exact double-option member type the pinned rule covers (round grammar). */
+const DOUBLE_OPTION_TYPE = 'Option<Option<u64>>';
+/** The exact tuple-pair member type the pinned rule covers (round grammar). */
+const TUPLE_PAIR_TYPE = 'Vec<(u64, String)>';
+
+/**
+ * Round grammar gates (task #2114): does this struct's membership ride one
+ * of the two new member forms? Each form is seeded through its own closed
+ * list (`DOUBLE_OPTION_STRUCT_SEEDS` / `TUPLE_PAIR_STRUCT_SEEDS`).
+ */
+function structRidesDoubleOption(fields: readonly SnapshotField[]): boolean {
+  return fields.some(
+    (field) =>
+      field.type === DOUBLE_OPTION_TYPE &&
+      (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option'),
+  );
+}
+
+function structRidesTuplePair(fields: readonly SnapshotField[]): boolean {
+  return fields.some((field) => field.type === TUPLE_PAIR_TYPE);
+}
+
 
 
 /**
@@ -204,8 +230,11 @@ function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: Readonly
     if (base === 'usize' || base === 'f64' || FIXED_STRING_ARRAY.test(base)) return true;
     // Round C4gh: the `FieldPath` alias admission is a widened fact too.
     if (base === 'FieldPath') return true;
+    // Round grammar: the two new member forms are widened facts themselves.
+    if (structRidesDoubleOption([field]) || structRidesTuplePair([field])) return true;
     if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
-    return C4GH_SLICE_ADDITIONS.has(base) && slice.has(base);
+    if (C4GH_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
+    return GRAMMAR_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
 }
 
@@ -294,6 +323,17 @@ function shortName(type: string): string {
 function structMemberAdmissible(field: SnapshotField, slice: ReadonlySet<string>): boolean {
   const { vec, inner } = unwrap(field.type);
   const base = shortName(inner);
+  // Round grammar: the pinned tuple-pair member is a terminal-per-element
+  // `Vec` form (`u64-string`); see `memberTag`.
+  if (field.type === TUPLE_PAIR_TYPE) return true;
+  // Round grammar: the exact double-option member only with its exact pinned
+  // fact (memberTag parity; see the mirror in `adapter-mirror.ts`).
+  if (
+    field.type === DOUBLE_OPTION_TYPE &&
+    (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')
+  ) {
+    return true;
+  }
   if (!vec) {
     return (
       baseIsTerminal(base) ||
@@ -335,7 +375,7 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
         if (variants.length > 0 && variants.every((variant) => variant.shape === 'unit')) {
           slice.add(name);
           changed = true;
-        } else if (extCandidate && extEnumAdmissible(entry, slice)) {
+        } else if (extCandidate && extEnumAdmissible(name, entry, slice)) {
           slice.add(name);
           changed = true;
         }
@@ -361,7 +401,11 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
         let ok = true;
         for (const field of fields) {
           for (const fact of field.serde ?? []) {
-            if (fact.name === 'deserialize_with') ok = false;
+            if (fact.name === 'deserialize_with') {
+              const pinnedDoubleOption =
+                fact.value === 'deserialize_double_option' && field.type === DOUBLE_OPTION_TYPE;
+              if (fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption) ok = false;
+            }
             if (fact.name === 'with' && !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>')) ok = false;
           }
           // `Vec<u8>` is terminal `bytes` ONLY under `with: serde_bytes`; an
@@ -375,6 +419,12 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
           // C4gh: so is the closed `FieldPath` alias.
           if (structMemberAdmissible(field, slice)) continue;
           ok = false;
+        }
+        if (ok && structRidesDoubleOption(fields) && !DOUBLE_OPTION_STRUCT_SEEDS.has(name)) {
+          continue;
+        }
+        if (ok && structRidesTuplePair(fields) && !TUPLE_PAIR_STRUCT_SEEDS.has(name)) {
+          continue;
         }
         // Round C4c-1 oracle gate: a struct whose closure rides a widened
         // terminal or one of the round's own slice additions must be pinned
@@ -422,7 +472,7 @@ export function isAdapterOwnedBase(base: string): boolean {
  * NEWTYPE variant must carry EXACTLY one member, classified by the same
  * `memberTag` (round C4c-1).
  */
-function extEnumAdmissible(entry: SnapshotType, slice: ReadonlySet<string>): boolean {
+function extEnumAdmissible(name: string, entry: SnapshotType, slice: ReadonlySet<string>): boolean {
   for (const fact of entry.serde ?? []) {
     // Only `flatten` changes the enum-level representation; `tag`/`content`/
     // `untagged` metadata describes the NAMED form and does not exclude.
@@ -443,6 +493,19 @@ function extEnumAdmissible(entry: SnapshotType, slice: ReadonlySet<string>): boo
           if (fact.name === 'flatten') return false;
         }
         memberTag(field, slice);
+        // Round grammar fail-closed enum gate: a variant member riding one of
+        // the two new member forms (the widened facts `memberTag` now admits
+        // for structs) joins ONLY through the closed enum+variant seed set —
+        // never through the general struct oracle seeds (see
+        // `EXT_ENUM_VARIANT_FORM_SEEDS`). Empty today: the snapshot carries
+        // no such variant member, so this admits no enum candidate.
+        const ridesDoubleOption =
+          field.type === DOUBLE_OPTION_TYPE &&
+          (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option');
+        if ((ridesDoubleOption || field.type === TUPLE_PAIR_TYPE)
+          && !EXT_ENUM_VARIANT_FORM_SEEDS.has(`${name}::${variant.wire}`)) {
+          return false;
+        }
       }
       return true;
     } catch {
@@ -489,12 +552,16 @@ export function defaultLiteral(field: SnapshotField): string | undefined {
  * tag, or a slice type name; every `skip_serializing_if` / `with` /
  * `deserialize_with` fact must be one of the pinned byte rules.
  */
-export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { option: boolean; vec: boolean; tag: string; len?: number } {
+export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { option: boolean; vec: boolean; tag: string; len?: number; double?: true } {
   for (const fact of field.serde ?? []) {
     if (fact.name === 'skip_serializing_if' && (fact.value === undefined || !SKIP_VALUES.has(fact.value))) {
       fail(`unpinnable skip_serializing_if on field "${field.wire}"`);
     }
-    if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation') {
+    // Round grammar: the pinned double-option rule (`deserialize_double_option`
+    // on the exact `Option<Option<u64>>`) is a pinned byte rule.
+    const pinnedDoubleOption =
+      fact.value === 'deserialize_double_option' && field.type === DOUBLE_OPTION_TYPE;
+    if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption) {
       fail(`deserialize_with on nested field "${field.wire}"`);
     }
     if (fact.name === 'with' &&
@@ -512,6 +579,11 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   if (optionMatch !== null) {
     option = true;
     type = optionMatch[1]!;
+  }
+  // Round grammar: the pinned double-option member keeps the `option` flag
+  // and adds `double: true` (three wire states, see DOUBLE_OPTION_STRUCT_SEEDS).
+  if (field.type === DOUBLE_OPTION_TYPE && (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')) {
+    return { option: true, vec: false, tag: 'u64', double: true };
   }
   const terminal = terminalTag(type);
   if (terminal !== undefined) return { option, vec: false, tag: terminal };
@@ -531,6 +603,11 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   }
   const vecMatch = /^Vec<(.+)>$/.exec(type);
   if (vecMatch !== null) {
+    // Round grammar: the pinned tuple-pair member is the `u64-string`
+    // terminal tag carried as a `Vec` (an array of 2-element arrays).
+    if (field.type === TUPLE_PAIR_TYPE) {
+      return { option, vec: true, tag: 'u64-string' };
+    }
     const base = shortName(vecMatch[1]!);
     // Round C4c-2: Option/Vec wrappers are transparent — a Vec of an
     // adapter-owned type resolves through the registry exactly like the
@@ -554,7 +631,7 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
 }
 
 /** One emitted member row of a struct table. */
-function memberRowText(index: number, field: SnapshotField, tag: string, option: boolean, vec: boolean, len?: number): string {
+function memberRowText(index: number, field: SnapshotField, tag: string, option: boolean, vec: boolean, len?: number, double?: true): string {
   const parts = [
     `index: ${index}`,
     `wire: '${field.wire}'`,
@@ -562,8 +639,11 @@ function memberRowText(index: number, field: SnapshotField, tag: string, option:
   ];
   if (len !== undefined) parts.push(`len: ${len}`);
   parts.push(`option: ${option ? 'true' : 'false'}`);
+  if (double === true) parts.push('double: true');
   if (vec) parts.push('vec: true');
-  const dv = defaultLiteral(field);
+  // A double-option member's Rust default is the OUTER `None` — the key is
+  // ABSENT in the named form — so no `dv` is emitted for it.
+  const dv = double === true ? undefined : defaultLiteral(field);
   if (dv !== undefined) parts.push(`dv: ${dv}`);
   parts.push(`serde: ${serdePairsText(field.serde ?? [])}`);
   return `Object.freeze({ ${parts.join(', ')} })`;
@@ -654,8 +734,8 @@ export function generateNestedTables(snapshot: unknown): string {
         const inner = variant.fields ?? [];
         if (inner.length !== 1) fail(`newtype variant "${variant.wire}" of ${name} must carry exactly one member`);
         const field = inner[0]!;
-        const { option, vec, tag, len } = memberTag(field, slice);
-        const row = memberRowText(0, field, tag, option, vec, len);
+        const { option, vec, tag, len, double } = memberTag(field, slice);
+        const row = memberRowText(0, field, tag, option, vec, len, double);
         if (C4GH_COMPACT_NAMES.has(name)) {
           out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: false, newtype: true, fields: Object.freeze([${row}]) }),\n`);
         } else {
@@ -666,8 +746,8 @@ export function generateNestedTables(snapshot: unknown): string {
         return;
       }
       const rows = (variant.fields ?? []).map((field, fieldIndex) => {
-        const { option, vec, tag, len } = memberTag(field, slice);
-        return memberRowText(fieldIndex, field, tag, option, vec, len);
+        const { option, vec, tag, len, double } = memberTag(field, slice);
+        return memberRowText(fieldIndex, field, tag, option, vec, len, double);
       });
       if (C4GH_COMPACT_NAMES.has(name)) {
         out.push(`      Object.freeze({ index: ${index}, wire: '${variant.wire}', unit: false, fields: Object.freeze([${rows.join(', ')}]) }),\n`);
@@ -698,8 +778,8 @@ export function generateNestedTables(snapshot: unknown): string {
     const entry = types[name]!;
     const deny = (entry.serde ?? []).some((fact) => fact.name === 'deny_unknown_fields');
     const structRows = (entry.fields ?? []).map((field, index) => {
-      const { option, vec, tag, len } = memberTag(field, slice);
-      return memberRowText(index, field, tag, option, vec, len);
+      const { option, vec, tag, len, double } = memberTag(field, slice);
+      return memberRowText(index, field, tag, option, vec, len, double);
     });
     if (C4GH_COMPACT_NAMES.has(name)) {
       out.push(`  '${name}': Object.freeze({ deny: ${deny ? 'true' : 'false'}, fields: Object.freeze([${structRows.join(', ')}]) }),\n`);

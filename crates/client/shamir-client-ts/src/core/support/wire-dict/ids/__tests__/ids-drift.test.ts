@@ -93,7 +93,7 @@ interface PayloadFieldRow {
   readonly wire: string;
   readonly type: string;
   readonly len?: number;
-  readonly option: boolean;
+  readonly option: boolean; readonly double?: true; // round grammar: double-option member flag
   readonly vec?: true;
   readonly dv?: unknown;
   readonly serde: readonly (readonly [string] | readonly [string, string])[];
@@ -200,7 +200,7 @@ function sliceSelection(input: Snapshot = snapshot): ReadonlySet<string> {
           return (
             facts.every(
               (fact) =>
-                fact.name !== 'deserialize_with' &&
+                (fact.name !== 'deserialize_with' || fact.value === 'deserialize_tx_isolation' || (fact.value === 'deserialize_double_option' && field.type === 'Option<Option<u64>>')) && // round grammar: each `deserialize_with` fact is checked on its OWN value
                 (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>')),
             ) &&
             // `Vec<u8>` is terminal `bytes` ONLY under `with: serde_bytes`.
@@ -211,12 +211,13 @@ function sliceSelection(input: Snapshot = snapshot): ReadonlySet<string> {
           pinnedBytes &&
           fields.every((field) => {
             const base = shortName(unwrapBase(field.type));
-            return base === 'FieldPath' || baseIsTerminal(base) || slice.has(base); // C4gh alias
+            return base === 'FieldPath' || baseIsTerminal(base) || slice.has(base) || (field.type === 'Option<Option<u64>>' && (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')) || field.type === 'Vec<(u64, String)>'; // C4gh alias; round grammar: the exact pinned double-option / tuple-pair member forms
           }) &&
           // Round C4c-1 oracle gate (mirror of `../generate-nested.ts`):
           // a struct riding a widened terminal or a round slice addition
           // must be oracle-seeded; an unpinned one fails closed.
-          (!structNeedsOracleSeed(fields, slice) || STRUCT_ORACLE_SEEDS.has(name));
+          (!structNeedsOracleSeed(fields, slice) || STRUCT_ORACLE_SEEDS.has(name)) && // continuation C: exact form-specific rider gates, conjoined with the general oracle-seed check
+          fields.every((field) => !((field.type === 'Option<Option<u64>>' && (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')) || field.type === 'Vec<(u64, String)>') || (field.type === 'Vec<(u64, String)>' ? TUPLE_PAIR_STRUCT_SEEDS.has(name) : DOUBLE_OPTION_STRUCT_SEEDS.has(name)));
         if (allIn) {
           slice.add(name);
           changed = true;
@@ -279,24 +280,22 @@ const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
   'NumDto', 'BatchLimits', 'BufferConfigDto', 'SetBufferConfigOp',
 ]);
 
-const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
-  'BufferConfigDto', 'SetBufferConfigOp', 'BatchLimits', 'OrderBy', 'OrderByItem',
-  'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp',
-]);
+const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set(['BufferConfigDto', 'SetBufferConfigOp', 'BatchLimits', 'OrderBy', 'OrderByItem', 'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp', 'BufferConfigPatch', 'AlterBufferConfigOp', 'InternerDelta']); // round grammar (mirror of `../nested-seeds.ts`; buffer_config_tests.rs 184-201, interner_delta_tests.rs 9-74)
+// Continuation C: independent form-specific seed mirrors (must mirror `../nested-seeds.ts`); the general STRUCT_ORACLE_SEEDS alone no longer admits these riders.
+const DOUBLE_OPTION_STRUCT_SEEDS: ReadonlySet<string> = new Set(['BufferConfigPatch']);
+const TUPLE_PAIR_STRUCT_SEEDS: ReadonlySet<string> = new Set(['InternerDelta']);
 
 /** Round C4gh closure-gate additions mirror (must mirror `../generate-nested.ts`). */
-const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
-  'At', 'OrderByItem', 'DdlOpKind', 'DdlOpState', 'PurgeScope', 'SubAction',
-  'OrderBy', 'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp']);
+const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['At', 'OrderByItem', 'DdlOpKind', 'DdlOpState', 'PurgeScope', 'SubAction', 'OrderBy', 'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp']);
 
 /** The `structNeedsOracleSeed` mirror of `../generate-nested.ts` (C4c-1; round C4gh adds the `FieldPath` alias plus the round C4gh slice-addition gates). */
-function structNeedsOracleSeed(fields: readonly { readonly type: string }[], slice: ReadonlySet<string>): boolean {
+function structNeedsOracleSeed(fields: readonly { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }[], slice: ReadonlySet<string>): boolean {
   return fields.some((field) => {
     const base = shortName(unwrapBase(field.type));
     if (base === 'usize' || base === 'f64' || /^\[String; \d+\]$/.test(base)) return true;
     if (base === 'FieldPath') return true; // round C4gh: the alias admission is a widened fact
     if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
-    return C4GH_SLICE_ADDITIONS.has(base) && slice.has(base);
+    return C4GH_SLICE_ADDITIONS.has(base) && slice.has(base) || base === 'BufferConfigPatch' || field.type === 'Vec<(u64, String)>' || (field.type === 'Option<Option<u64>>' && (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')); // round grammar: grammar-slice addition + pinned double-option / tuple-pair riders (seed-gated via STRUCT_ORACLE_SEEDS)
   });
 }
 
@@ -344,7 +343,7 @@ function extEnumAdmissible(name: string, slice: ReadonlySet<string>): boolean {
     if (fields.length === 0) {
       return false;
     }
-    return fields.every((field) => memberAdmissible(field, slice));
+    return fields.every((field) => memberAdmissible(field, slice)) && fields.every((field) => !((field.type === 'Option<Option<u64>>' && (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')) || field.type === 'Vec<(u64, String)>') || EXT_ENUM_VARIANT_FORM_SEEDS.has(`${name}::${variant.wire}`)); // Round grammar fail-closed enum gate (independent mirror of `../generate-nested.ts`): a variant member riding one of the two new member forms (the widened facts the member rule now admits for structs) joins ONLY through the closed enum+variant seed set — never through the general struct oracle seeds. Empty today: the snapshot carries no such variant member, so this admits no enum candidate.
   });
 }
 
@@ -366,7 +365,7 @@ const PINNED_SKIP_VALUES: ReadonlySet<string> = new Set([
 // Mirrors of the closed C4c-2 seeds of `generate-nested.ts`; item 4 adds the
 // `tx_committed` payload seed.
 const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId']);
-const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
+const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']); const EXT_ENUM_VARIANT_FORM_SEEDS: ReadonlySet<string> = new Set<string>([]); // Round grammar fail-closed enum gate seeds (independent mirror of `EXT_ENUM_VARIANT_FORM_SEEDS` in `../nested-seeds.ts`; exact `Enum::variant` keys whose variant members ride the pinned double-option or tuple-pair member forms) — empty today: no snapshot enum variant rides either form, so the gate admits nothing.
 
 // Import-time selection: MUST stay below every const `sliceSelection()` reads (TDZ).
 const SLICE = sliceSelection();
@@ -384,7 +383,7 @@ function memberAdmissible(field: {
   const facts = field.serde ?? [];
   for (const fact of facts) {
     if (fact.name === 'flatten') return false;
-    if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation') return false;
+    if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !(fact.value === 'deserialize_double_option' && field.type === 'Option<Option<u64>>')) return false; // round grammar: the pinned double-option rule is a pinned byte rule
     if (fact.name === 'with' && !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>')) return false;
     if (
       fact.name === 'skip_serializing_if' &&
@@ -421,8 +420,8 @@ function memberAdmissible(field: {
   let type = field.type;
   const optionMatch = /^Option<(.+)>$/.exec(type);
   if (optionMatch !== null) type = optionMatch[1]!;
-  if (type === 'bool' || type === 'String' || type === 'Vec<String>' || type === 'usize' || type === 'f64') return true;
-  if (/^\[String; \d+\]$/.test(type) || /^[ui](8|16|32|64)$/.test(type)) return true;
+  if (type === 'bool' || type === 'String' || type === 'Vec<String>' || type === 'usize' || type === 'f64' || (field.type === 'Option<Option<u64>>' && facts.some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option'))) return true; // round grammar double option
+  if (field.type === 'Vec<(u64, String)>' || /^\[String; \d+\]$/.test(type) || /^[ui](8|16|32|64)$/.test(type)) return true; // round grammar tuple pair
   if (type === 'Vec<u8>') {
     return facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
   }
@@ -694,10 +693,10 @@ describe('nested slice tables drift', () => {
         const optionStripped = /^Option<(.+)>$/.test(field.type) ? field.type.replace(/^Option<(.+)>$/, '$1') : field.type;
         const vecElem = /^Vec<(.+)>$/.exec(optionStripped);
         expect(payloadRow.vec === true, `${name}[${index}].vec`).toBe(
-          vecElem !== null && SLICE.has(shortName(vecElem[1]!)),
+          vecElem !== null && (SLICE.has(shortName(vecElem[1]!)) || field.type === 'Vec<(u64, String)>'), // round grammar tuple pair
         );
         if ((field.serde ?? []).some((fact) => fact.name === 'default')) {
-          expect(payloadRow.dv !== undefined, `${name}[${index}].dv`).toBe(true);
+          if (payloadRow.double === true) expect(payloadRow.dv, `${name}[${index}].dv`).toBeUndefined(); else expect(payloadRow.dv !== undefined, `${name}[${index}].dv`).toBe(true); // round grammar: a double-option member's outer-None default is the ABSENT key
         } else {
           expect(payloadRow.dv, `${name}[${index}].dv`).toBeUndefined();
         }
@@ -705,8 +704,8 @@ describe('nested slice tables drift', () => {
     }
   });
 
-  it('the slice is exactly the rule closure: 143 types with the pinned shape and impl constraints', () => {
-    expect(SLICE.size).toBe(143);
+  it('the slice is exactly the rule closure: 146 types with the pinned shape and impl constraints', () => {
+    expect(SLICE.size).toBe(146);
     let enums = 0;
     let newtypes = 0;
     let structs = 0;
@@ -764,9 +763,9 @@ describe('nested slice tables drift', () => {
     }
     expect(enums).toBe(47);
     expect(newtypes).toBe(3);
-    expect(structs).toBe(93);
+    expect(structs).toBe(96);
     expect(SLICE.has('ByteBuf')).toBe(false);
-    expect(SLICE.has('DurabilityOverride')).toBe(false);
+    expect(SLICE.has('DurabilityOverride')).toBe(false); for (const seeded of ['BufferConfigPatch', 'AlterBufferConfigOp', 'InternerDelta']) expect(SLICE.has(seeded), seeded).toBe(true); // round grammar: the exact three seeds; `BatchOp` stays out (rides `Filter`/`FilterValue`, checked in `__tests__/grammar-controls.test.ts`)
   });
 
   it('the round C4c-1 additions are exactly the oracle-seeded eight; the unseeded closure riders stay out', () => {

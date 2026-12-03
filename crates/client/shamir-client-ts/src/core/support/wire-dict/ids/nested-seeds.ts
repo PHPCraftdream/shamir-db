@@ -236,7 +236,81 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'ChownOp',
   'PurgeHistoryOp',
   'AlterSubscriptionOp',
+  // Round grammar (task #2114): structs whose closure rides one of the two
+  // new member forms; each pinned by its own converted exact-byte oracle.
+  // - `AlterBufferConfigOp` closes over the double-option `BufferConfigPatch`:
+  //   `converted/ddl_side/repo_repl_source_tests/buffer_ops_tests.rs`
+  //   `ALTER_MINIMAL` (lines 48-53, asserted 89-93) and `ALTER_TTL_NULL`
+  //   (lines 57-62, asserted 102-106);
+  // - `BufferConfigPatch` itself rides the double-option member (also a
+  //   widened fact): `buffer_config_tests.rs` `PATCH_EMPTY` 184,
+  //   `PATCH_TTL_NULL` 187, `PATCH_TTL_127` 190, `PATCH_FULL` 193-201;
+  // - `InternerDelta` carries the `Vec<(u64, String)>` tuple-pair member:
+  //   `converted/batch_side/small_ops/interner_delta_tests.rs` `ONE_ENTRY`
+  //   (line 9, asserted 17-18), the empty-entries frame (line 34) and the
+  //   epoch boundary grid (lines 43-74).
+  'BufferConfigPatch',
+  'AlterBufferConfigOp',
+  'InternerDelta',
 ]);
+
+/**
+ * Round grammar (task #2114) closure gate: admitting the DOUBLE-OPTION
+ * member form (`Option<Option<u64>>` with
+ * `deserialize_with = deserialize_double_option`; three wire states — the
+ * omitted member is the outer `None`, `nil` is `Some(None)`, the integer is
+ * `Some(Some(v))`; pinned by
+ * `converted/ddl_side/repo_repl_source_tests/buffer_config_tests.rs`
+ * `PATCH_EMPTY` line 184, `PATCH_TTL_NULL` line 187, `PATCH_TTL_127` line
+ * 190, `PATCH_FULL` lines 193-201, asserted at lines 237-254) is a WIDENED
+ * fact, so a struct whose eligibility rides it joins ONLY through this
+ * closed seed list. The named-form TS representation: the key ABSENT is the
+ * outer `None`, the key `null` is `Some(None)`, the key's number is
+ * `Some(Some(v))` — all three states distinguishable.
+ */
+export const DOUBLE_OPTION_STRUCT_SEEDS: ReadonlySet<string> = new Set([
+  'BufferConfigPatch',
+]);
+
+/**
+ * Round grammar (task #2114) closure gate: admitting the TUPLE-PAIR member
+ * form (`Vec<(u64, String)>` — a msgpack array of 2-element arrays, pinned
+ * by `converted/batch_side/small_ops/interner_delta_tests.rs` `ONE_ENTRY`
+ * line 9 and the empty frame at line 34; derive anchor
+ * interner_delta_tests.rs lines 107-110: tuples as arrays via
+ * `indexed_keys.rs` serialize_tuple → IndexedSeq) is a WIDENED fact, so a
+ * struct whose eligibility rides it joins ONLY through this closed seed
+ * list. The named-form TS representation is an array of
+ * `[bigint-or-number, string]` pairs with the pinned `u64` representation.
+ */
+export const TUPLE_PAIR_STRUCT_SEEDS: ReadonlySet<string> = new Set([
+  'InternerDelta',
+]);
+
+/**
+ * Round grammar (task #2114) slice additions: the seed-gated types the two
+ * new member forms admit. A further struct whose closure rides one of these
+ * needs its own `STRUCT_ORACLE_SEEDS` entry (the same rule as
+ * `C4GH_SLICE_ADDITIONS`).
+ */
+export const GRAMMAR_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
+  'BufferConfigPatch',
+]);
+
+/**
+ * Round grammar (task #2114) fail-closed enum gate: an EXTERNALLY TAGGED enum
+ * variant member carrying one of the two new member forms (the pinned
+ * double-option `Option<Option<u64>>` +
+ * `deserialize_with = deserialize_double_option`, or the tuple-pair
+ * `Vec<(u64, String)>`) is a WIDENED fact — `memberTag` admits it for
+ * structs through the seeded struct gates above, so an enum variant riding
+ * it must be pinned by its OWN closed enum+variant seed here. Keys are the
+ * exact `Enum::variant` pairs (`${enumName}::${variantWire}`); the current
+ * `EXT_ENUM_ORACLE_SEEDS` list adds NO extra candidate through this gate,
+ * and the snapshot carries no externally tagged enum variant with either
+ * form, so the set is empty and admits nothing (fail closed).
+ */
+export const EXT_ENUM_VARIANT_FORM_SEEDS: ReadonlySet<string> = new Set<string>([]);
 
 /** Pinned Rust `#[default]` unit-enum variants (see the module doc). */
 export const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
@@ -311,6 +385,11 @@ export const C4GH_COMPACT_NAMES: ReadonlySet<string> = new Set([
   'OrderByItem',
   'PurgeHistoryOp',
   'AlterSubscriptionOp',
+  // Round grammar (task #2114): keep the generated module within its
+  // 1000-line budget.
+  'BufferConfigPatch',
+  'AlterBufferConfigOp',
+  'InternerDelta',
 ]);
 
 export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([

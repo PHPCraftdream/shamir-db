@@ -81,9 +81,9 @@ const BLOCKED_TYPES = [
   'ByteBuf', // sibling adapter-owned hand-written type
   'CreateRepoOp', // needs `DurabilityOverride` (sibling adapter)
   'AlterRepoOp', // needs `DurabilityOverride` (sibling adapter)
-  'BufferConfigPatch', // `Option<Option<u64>>` double-option grammar not this round
-  'AlterBufferConfigOp', // `Option<Option<u64>>` double-option grammar not this round
-  'InternerDelta', // `Vec<(u64, String)>` tuple-pair grammar not this round
+  // Round grammar (task #2114) admits the three double-option / tuple-pair
+  // types (`BufferConfigPatch`, `AlterBufferConfigOp`, `InternerDelta`);
+  // they left this blocked list.
   'DdlOpStatus', // member `RecordId` with a sibling-owned `with` adapter
 ] as const;
 
@@ -100,7 +100,9 @@ describe('round C4gh slice additions: closed covered set', () => {
       expect(snapshot.types[name]!.kind, name).toBe('struct');
     }
     // No other type joined via the round: the previous ext-enum keys plus
-    // exactly the five seeds, and the struct table grew by exactly seven.
+    // exactly the five seeds, and the struct table grew by exactly seven
+    // (the grammar round adds its own three, pinned in
+    // `__tests__/grammar-controls.test.ts`).
     expect(extKeys).toEqual([
       'ActivityRow',
       'ResourceRef',
@@ -114,7 +116,7 @@ describe('round C4gh slice additions: closed covered set', () => {
       'ListOp',
       'SubAction',
     ]);
-    expect(structKeys.length).toBe(93);
+    expect(structKeys.length).toBe(96);
   });
 
   it('the blocked types stay out of every generated table', () => {
@@ -254,6 +256,32 @@ describe('round C4gh slice additions: mutated-snapshot drift controls', () => {
     mutated.types['AlterSubscriptionOp'] = { ...entry, fields };
     const generated = generateNestedTables(mutated);
     expect(generated.includes("'AlterSubscriptionOp'")).toBe(false);
+  });
+
+  it('the empty grammar variant-form seeds admit no externally tagged enum gain', () => {
+    // Round grammar (task #2114) independent mirror control: the generator's
+    // fail-closed enum gate for the two new member forms (the pinned
+    // double-option `Option<Option<u64>>` +
+    // `deserialize_with = deserialize_double_option`, and the tuple-pair
+    // `Vec<(u64, String)>`) is keyed by exact `Enum::variant` seeds that are
+    // EMPTY today. This control re-derives the premise independently: no
+    // externally tagged enum variant member of the snapshot carries either
+    // form, so the empty seed set pins that NO enum variant gains selection
+    // through the round — the ext enum tables stay exactly the C4gh seeds.
+    const riders: string[] = [];
+    for (const [name, entry] of Object.entries(snapshot.types)) {
+      if (entry.kind !== 'enum' || entry.impl !== 'derived') continue;
+      for (const variant of entry.variants ?? []) {
+        for (const field of variant.fields ?? []) {
+          const ridesDoubleOption =
+            field.type === 'Option<Option<u64>>' &&
+            (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option');
+          if (ridesDoubleOption || field.type === 'Vec<(u64, String)>') riders.push(`${name}::${variant.wire}::${field.wire}`);
+        }
+      }
+    }
+    expect(riders).toEqual([]);
+    expect(generateNestedTables(snapshot)).toBe(committedNested);
   });
 });
 

@@ -49,6 +49,13 @@ export interface RootStructField {
   readonly len?: number;
   /** True for `Option<T>` members: `None` decodes as `null`, encodes as nil. */
   readonly option: boolean;
+  /**
+   * Round grammar: true for the pinned DOUBLE-OPTION member
+   * (`Option<Option<u64>>` with `deserialize_double_option`): the key ABSENT
+   * in the named form is the outer `None` (no `dv` is emitted), the key
+   * `null` is `Some(None)` (wire nil), the key's number is `Some(Some(v))`.
+   */
+  readonly double?: true;
   /** True for `Vec` of a nested slice type. */
   readonly vec?: true;
   /** Pinned Rust `default` value (the decode result when the member is absent). */
@@ -111,6 +118,21 @@ export function readTerminalValue(reader: StrictReader, field: RootStructField):
     }
     return items;
   }
+  if (field.type === 'u64-string') {
+    // Round grammar: the pinned `Vec<(u64, String)>` tuple-pair element
+    // (`converted/batch_side/small_ops/interner_delta_tests.rs` ONE_ENTRY
+    // line 9: a msgpack array of 2-element arrays). A pair of the wrong
+    // length is the `decode` class (oracle line 91: a 1-element pair).
+    const count = reader.readArrayHeader();
+    if (count !== 2) {
+      throw new WireStrictError('decode', `field "${field.wire}" tuple pair must carry exactly 2 elements, got ${count}`);
+    }
+    const value = reader.readU64();
+    if (value < 0n || value > 0xffff_ffff_ffff_ffffn) {
+      throw new WireStrictError('decode', `field "${field.wire}" value ${value} out of range for u64`);
+    }
+    return [normalizeInt(value), reader.readStr()];
+  }
   const bounds = INT_BOUNDS[field.type];
   if (bounds === undefined) {
     throw new TypeError(`root codec slice does not support field type ${String(field.type)}`);
@@ -166,6 +188,22 @@ export function writeTerminalValue(writer: WireWriter, field: RootStructField, r
         requireWellFormedString(item, field.wire);
         writer.writeStr(item);
       }
+      return;
+    }
+    case 'u64-string': {
+      // Round grammar: the pinned `Vec<(u64, String)>` tuple-pair element —
+      // exactly one `[bigint-or-number, string]` pair per entry (oracle
+      // ONE_ENTRY, interner_delta_tests.rs line 9).
+      if (!Array.isArray(raw) || raw.length !== 2 || typeof raw[1] !== 'string') {
+        throw new TypeError(`struct field "${field.wire}" requires a [bigint-or-number, string] pair`);
+      }
+      if (typeof raw[0] !== 'number' && typeof raw[0] !== 'bigint') {
+        throw new TypeError(`struct field "${field.wire}" requires a [bigint-or-number, string] pair`);
+      }
+      writer.writeArrayHeader(2);
+      writeScalar(writer, 'u64', raw[0]);
+      requireWellFormedString(raw[1], field.wire);
+      writer.writeStr(raw[1]);
       return;
     }
     default:

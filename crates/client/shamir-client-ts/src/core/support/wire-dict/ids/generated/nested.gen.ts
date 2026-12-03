@@ -388,6 +388,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 2, wire: 'db', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
+  'InternerDelta': Object.freeze({ deny: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'epoch', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'entries', type: 'u64-string', option: false, vec: true, serde: [] })]) }),
   'BatchLimits': Object.freeze({
     deny: true,
     fields: Object.freeze([
@@ -514,6 +515,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 4, wire: 'flush_batch_size', type: 'u64', option: false, serde: [] }),
     ]),
   }),
+  'BufferConfigPatch': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'max_bytes', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 1, wire: 'max_entries', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 2, wire: 'ttl_ms', type: 'u64', option: true, double: true, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'deserialize_double_option']] }), Object.freeze({ index: 3, wire: 'flush_interval_ms', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 4, wire: 'flush_batch_size', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] })]) }),
   'SetBufferConfigOp': Object.freeze({
     deny: true,
     fields: Object.freeze([
@@ -529,6 +531,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
     ]),
   }),
+  'AlterBufferConfigOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'alter_buffer_config', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }), Object.freeze({ index: 2, wire: 'patch', type: 'BufferConfigPatch', option: false, serde: [] })]) }),
   'Retention': Object.freeze({
     deny: true,
     fields: Object.freeze([

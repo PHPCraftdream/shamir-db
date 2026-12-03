@@ -393,6 +393,19 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         observe_reject::<crate::durability::DurabilityOverride>,
     ),
     ("TransactionInfo", observe_reject::<TransactionInfo>),
+    // Round grammar (task #2114): the oracle-pinned reject classes of the
+    // double-option and tuple-pair types — `BufferConfigPatch` rejects the
+    // unknown member under `deny_unknown_fields`, the string where the
+    // double-option u64 is expected, the trailing bytes and the string
+    // member identifier (`buffer_config_tests.rs` lines 384-409);
+    // `InternerDelta` rejects the wrong epoch type, the pair of the wrong
+    // length and the scalar struct site (`interner_delta_tests.rs` lines
+    // 87-97).
+    (
+        "BufferConfigPatch",
+        observe_reject::<crate::admin::BufferConfigPatch>,
+    ),
+    ("InternerDelta", observe_reject::<InternerDelta>),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {
