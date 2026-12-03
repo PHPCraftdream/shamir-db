@@ -161,8 +161,10 @@ describe('round C4e controls: registry, mirrors and exhaustiveness', () => {
     expect(vectors.length).toBeGreaterThanOrEqual(349);
     expect(vectors.filter((candidate) => candidate.kind === 'accept').length).toBeGreaterThanOrEqual(262);
     expect(vectors.filter((candidate) => candidate.kind === 'reject').length).toBeGreaterThanOrEqual(87);
-    // The C4e block is exactly the tail of the fixture.
-    const tail = vectors.slice(-14);
+    // The C4e block is one contiguous run of 14 vectors (later rounds append after it).
+    const start = vectors.findIndex((candidate) => candidate.name === 'filter-value-null');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const tail = vectors.slice(start, start + 14);
     expect(tail.filter((candidate) => candidate.kind === 'accept').length).toBe(8);
     expect(tail[0]!.name).toBe('filter-value-null');
     expect(tail[13]!.name).toBe('filter-reject-trailing-bytes');
