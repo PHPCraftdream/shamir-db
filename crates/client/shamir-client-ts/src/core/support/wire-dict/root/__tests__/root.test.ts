@@ -125,15 +125,15 @@ describe('root codec slice: accept vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    // 48 root accepts: the 43 of round C3 (including the tx_begin
+    // 49 root accepts (base): the 43 of round C3 (including the tx_begin
     // omitted-isolation canonical frame of task #242 continuation 2) plus the
     // four round C4a frames (wait_for_visibility, tx_commit with None,
     // tx_commit with Some, visibility_observed) and the two round C4c-2
     // adapter-riding frames (get_record, tx_committed) and the round C4d
     // `repl` frame over the `ReplRequest` ext enum; only execute is outside
-    // the slice.
-    // 49 is this round's baseline; later rounds may append handled root accepts.
-    expect(tested).toBeGreaterThanOrEqual(49);
+    // the slice. Round C4f adds 5 DbResponse root accepts
+    // (activity_page ×2, ddl_op_status ×2, status): 49 + 5 C4f = 54.
+    expect(tested).toBe(54);
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {

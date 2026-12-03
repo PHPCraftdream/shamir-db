@@ -95,7 +95,8 @@ const BLOCKED_TYPES = [
   'DeleteOp', // Filter and TableRef members are adapter-owned, but no struct seed is provided for adapter-riding parents (and no parent/oracle admission this round)
   'SubscriptionSource', // Filter and TableRef members are adapter-owned, but no struct seed is provided for adapter-riding parents (and no parent/oracle admission this round)
   'CallOp', // FilterValue field is adapter-owned but parent struct not seeded (empty ADAPTER_MEMBER_STRUCT_SEEDS); optional promotion not reached
-  'CorruptRecordRef', // base58 `RecordId` `with` adapter (sibling)
+  // Round C4f (task #2115) admits `CorruptRecordRef` (base58 `RecordId`
+  // member, seeded); it left this blocked list.
   'ByteBuf', // sibling adapter-owned hand-written type
   'CreateRepoOp', // needs `DurabilityOverride` (sibling adapter)
   'AlterRepoOp', // needs `DurabilityOverride` (sibling adapter)
@@ -103,7 +104,9 @@ const BLOCKED_TYPES = [
   // types (`BufferConfigPatch`, `AlterBufferConfigOp`, `InternerDelta`);
   // they left this blocked list. Round C4hi admits the six adapter-riding
   // structs and the `ByteBuf` adapter; see `C4HI_PROMOTED_TYPES` below.
-  'DdlOpStatus', // member `RecordId` with a sibling-owned `with` adapter
+  // Round C4f (task #2115) admits `DdlOpStatus` (base58 `RecordId` member +
+  // the C4gh-additions closure, both seeded); it left this blocked list.
+  'SchemaMigrationStatusRequest', // audit fix: closes over the round C4f base58 addition `SchemaMigrationTarget`, but NO explicitly pinned standalone golden pins its bytes (only the indirect embedding in the outer admin enum oracle; plan reserves it for a later round) — it stays OUT of the slice and every generated table
 ] as const;
 
 /** Round C4hi promotion list (closed, APPENDED after the blocked list per
@@ -164,6 +167,11 @@ describe('round C4gh slice additions: closed covered set', () => {
       'GroupRef',
       'VisibilityState',
       'VisibilityWait',
+      // Round C4f item 3: `SelectExpr` joins in snapshot key order (index
+      // 79, between `VisibilityWait` and `SelectExprValue`); the recursive
+      // `Box<SelectExpr>` member rides the exact-type rule (see
+      // `../nested-seeds.ts`).
+      'SelectExpr',
       'SelectExprValue',
       'AggregateField',
       ...C4GH_EXT_ENUM_SEEDS.filter((n) => n !== 'SubAction'),
@@ -171,8 +179,12 @@ describe('round C4gh slice additions: closed covered set', () => {
       'ListOp',
       'SubAction',
     ]);
-    // Lower bound per brief: later rounds may append structs.
-    expect(structKeys.length).toBeGreaterThanOrEqual(103); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4hi +6
+    // Round C4f (task #2115) grows the struct table by five seeded rows
+    // (`SchemaMigrationTarget`, `DdlOpStatus`, `DropIndexOp`,
+    // `RenameIndexOp`, `CorruptRecordRef`) plus item 2's `ActivityPage` and
+    // item 4's `StatusRepository`/`OperatorStatus`; the sibling rounds grow
+    // it further, so the shared-file total is a LOWER BOUND of this tree.
+    expect(structKeys.length).toBeGreaterThanOrEqual(111); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4f +5 +ActivityPage +StatusRepository +OperatorStatus (105), round C4hi +6 (111)
   });
 
   it('the DbRequest:repl seed pins the generated payload-enum table exactly (round C4d)', () => {

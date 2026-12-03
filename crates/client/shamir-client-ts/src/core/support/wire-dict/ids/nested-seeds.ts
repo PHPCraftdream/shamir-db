@@ -107,9 +107,11 @@ export const FIXED_BYTE_ARRAY = /^\[u8; (\d+)\]$/;
  * through a table. The ROOT CLOSURE that rides `DurabilityOverride`
  * (`CreateRepoOp` member id 5 `durability`, `CREATE_FULL` lines 44-52, and
  * `AlterRepoOp` member id 1 `durability`) stays OUT of the generic slice
- * tables behind the closed `ADAPTER_MEMBER_STRUCT_SEEDS` gate (an
- * adapter owns a MEMBER type, not its enclosing structs), and neither root
- * variant is wired this round.
+ * tables behind the closed `ADAPTER_MEMBER_STRUCT_SEEDS` gate (an adapter
+ * owns a MEMBER type, not its enclosing structs) unless the enclosing struct
+ * carries its own seed entry: round C4f item 4 seeds `StatusRepository`
+ * (see the gate doc below). Neither root variant of the repo-op REQUEST side
+ * is wired this round.
  *
  * Round C4e adds the Filter strongly connected component's two hand-written
  * enums (both `impl: hand_written`, verdict `named`):
@@ -184,11 +186,24 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
  * Round C4c-2 closure gate: admitting an adapter-owned base type as a struct
  * member is a WIDENED fact of the round, so a struct whose eligibility rides
  * it joins ONLY through this closed oracle-seed list — the same rule as
- * `STRUCT_ORACLE_SEEDS` for the C4c-1 widening. The list is EMPTY in this
- * round: enclosing structs such as `AlterRepoOp` do not join the generic
- * tables merely because their member is adapter-owned (a parent of a
- * `RecordId` member, e.g. `CorruptRecordRef`, is kept out the same way).
- * The generic table selection is unchanged by the widening.
+ * `STRUCT_ORACLE_SEEDS` for the C4c-1 widening. Round C4f item 4 seeds the
+ * FIRST entry, `StatusRepository` (`wire/db_message.rs`, members `db`,
+ * `repo`, `effective: DurabilityOverride`, `stored: Option<DurabilityOverride>`,
+ * `wal: StatusWal`): its exact numeric bytes are the PINNED composition of
+ * (a) the indexed member-map grammar, (b) the `DurabilityOverride` adapter
+ * goldens (`repo_ops_tests.rs` `ALTER_WITH_DEFAULT_DURABILITY` line 70 pins
+ * `DurabilityOverride::default()` = the empty map `80`; `CREATE_FULL` line
+ * 51 pins the same at member id 5), (c) the already-slice `StatusWal` (the
+ * shared JSON vector `status-wal-canonical`, numeric_vectors.json) and
+ * (d) the root-oracle sample `DbResponse::Status { status: operator_status() }
+ * (`converted/roots_side/response_tests.rs` lines 72-107, 353-358), whose
+ * numeric bytes oracle #2/#3/#4 checks against the REAL encoder and whose
+ * nested `StatusRepository` value is EXACTLY the frame below (the sample is
+ * fixed: one repository, `stored: None`, `DurabilityOverride::default()`).
+ * The hand-derived frames join the Rust vector test in round item 5, which
+ * re-encodes them with the REAL `wire_encode` (the vector dispatch and the
+ * shared JSON fixture are item 5's edits, not item 4's). The unseeded
+ * adapter-riding parents (`Cond`, `FilterExpr`) stay OUT of this list.
  *
  * Round C4hi seeds SIX adapter-riding plain structs (the same fail-closed
  * rule; each pinned by its own converted exact-byte oracle, see the list):
@@ -196,6 +211,7 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
  * `AlterRepoOp`. `ByteBuf` joins `ADAPTER_ORACLE_SEEDS` itself.
  */
 export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
+  'StatusRepository',
   // Round C4hi — see the STRUCT_ORACLE_SEEDS doc below for the pinning
   // oracle of each seeded adapter-riding struct.
   'DeleteOp',
@@ -352,7 +368,45 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // `PLAN_NUMERIC` (lines 191-199: predecessor map `82 01 00 02 dc 00 20`
   // + 32 zero bytes at member id 2 of the plan request frame) and
   // `NAMED_APPLY` (lines 133-135: the named `checksum` array16 form).
+  // Round C4f: `DdlOpStatus` closes over the C4gh slice additions
+  // `DdlOpKind`/`DdlOpState` (a widened fact of that round), so it needs this
+  // general oracle seed ON TOP of the round C4f base58-member seed: the
+  // converted strictness oracle `wire/tests/value_types/record_id_string_tests.rs`
+  // `rv_query_types_a984dfed_ddl_op_status_envelope_is_base58_str` (the
+  // field-by-field `fixmap` builder asserted equal against the REAL encoder,
+  // lines 76-104) pins its member set and every member value.
   'SchemaMigrationPredecessor',
+  'DdlOpStatus',
+  // Round C4f item 2: `ActivityPage` (`rows: Vec<ActivityRow>`,
+  // `continuation: Option<String>` skipped when none — activity_page.rs
+  // lines 7-16, every serde fact pinned) rides the C4c-1 addition
+  // `ActivityRow`, so it needs this general oracle seed ON TOP of the
+  // closed form gates: its bytes are the PINNED composition (the indexed
+  // struct member-map grammar, the `Vec` fixarray/array form, the
+  // `skip_serializing_if` omission and the exact `ActivityRow` numeric
+  // goldens `admin_side/activity_row_tests.rs` lines 103-110 / 136-141)
+  // applied to the root-oracle sample `DbResponse::ActivityPage { page:
+  // ActivityPage::new(Vec::new(), None) }`
+  // (`converted/roots_side/response_tests.rs` lines 236-241, variant id 11,
+  // whose numeric bytes oracle #2/#3/#4 checks against the REAL encoder);
+  // the hand-derived frames join the Rust vector test in round item 5,
+  // which re-encodes them with the REAL `wire_encode`.
+  'ActivityPage',
+  // Round C4f item 4: `OperatorStatus` (`wire/db_message.rs`, members
+  // `server_version`, `format_epoch`, `stamp_outcome`, `uptime_ms`, `role`,
+  // `node_id`, `replication`, `repositories`) rides the C4f slice addition
+  // `StatusRepository` (a widened fact of this round — see
+  // `C4F_SLICE_ADDITIONS` below), so it needs this general oracle seed ON
+  // TOP of the addition gate: its bytes are the PINNED composition (the
+  // indexed member-map grammar, the bare unit-variant ids of the
+  // already-slice `StatusStampOutcome`/`StatusRole`, the `Vec` fixarray
+  // form, `Some("node-a")` as the string value) applied to the SAME fixed
+  // root-oracle sample `DbResponse::Status { status: operator_status() }`
+  // (`converted/roots_side/response_tests.rs` lines 72-107, 353-358; the
+  // root `status` variant id 26, whose numeric bytes oracle #2/#3/#4 checks
+  // against the REAL encoder); the hand-derived frame joins the Rust vector
+  // test in round item 5.
+  'OperatorStatus',
   // Round C4hi: the six adapter-riding plain structs (all also seeded in
   // `ADAPTER_MEMBER_STRUCT_SEEDS`), each pinned by its own converted
   // exact-byte oracle:
@@ -405,6 +459,28 @@ export const VEC_FIELD_PATH_MEMBER_SEEDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Round C4f (task #2115) item 4 slice additions: the seed-gated type the
+ * adapter-membership widening admits (`StatusRepository`, see
+ * `ADAPTER_MEMBER_STRUCT_SEEDS`) plus, since the audit fix, the round C4f
+ * base58-member addition `SchemaMigrationTarget` (admitted through its direct
+ * `BASE58_MEMBER_STRUCT_SEEDS` gate): a struct whose closure rides EITHER
+ * entry needs its own `STRUCT_ORACLE_SEEDS` entry (the same rule as
+ * `C4C1_SLICE_ADDITIONS`/`C4GH_SLICE_ADDITIONS`; `OperatorStatus` carries it
+ * above). Without the `SchemaMigrationTarget` entry the snapshot
+ * `SchemaMigrationStatusRequest` (`target: SchemaMigrationTarget` + a
+ * terminal `u16`) silently rides the base58 closure — its bytes have NO
+ * explicitly pinned standalone golden (the request is only indirectly
+ * embedded in the outer admin enum oracle; the plan reserves it for a later
+ * round), so it must stay OUT of the slice and the generated tables (its
+ * sibling riders `SchemaMigrationApplyRequest`/`SchemaMigrationPlanRequest`/
+ * `SchemaMigrationStatusResult` fail closed through the same gate).
+ */
+export const C4F_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
+  'StatusRepository',
+  'SchemaMigrationTarget',
+]);
+
+/**
  * Round grammar (task #2114) closure gate: admitting the DOUBLE-OPTION
  * member form (`Option<Option<u64>>` with
  * `deserialize_with = deserialize_double_option`; three wire states — the
@@ -448,19 +524,170 @@ export const GRAMMAR_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Round grammar (task #2114) fail-closed enum gate: an EXTERNALLY TAGGED enum
- * variant member carrying one of the two new member forms (the pinned
- * double-option `Option<Option<u64>>` +
- * `deserialize_with = deserialize_double_option`, or the tuple-pair
- * `Vec<(u64, String)>`) is a WIDENED fact — `memberTag` admits it for
- * structs through the seeded struct gates above, so an enum variant riding
- * it must be pinned by its OWN closed enum+variant seed here. Keys are the
- * exact `Enum::variant` pairs (`${enumName}::${variantWire}`); the current
- * `EXT_ENUM_ORACLE_SEEDS` list adds NO extra candidate through this gate,
- * and the snapshot carries no externally tagged enum variant with either
- * form, so the set is empty and admits nothing (fail closed).
+ * Round C4f (task #2115) closure gate: admitting the BASE58 `RecordId` MEMBER
+ * form is a WIDENED fact, so a struct whose eligibility rides it joins ONLY
+ * through this closed seed list — the same fail-closed rule as
+ * `DOUBLE_OPTION_STRUCT_SEEDS`/`TUPLE_PAIR_STRUCT_SEEDS`. The member form
+ * (`scalars/record_id_string.rs`): the wire value is a MessagePack STRING of
+ * the canonical base58btc text (`serializer.collect_str`,
+ * record_id_string.rs:7-9; the strict visitor rejects ANY bin payload even
+ * when its bytes are the ASCII of the canonical token, lines 57-77, and the
+ * canonical check `id.to_string() != value` rejects non-canonical text, line
+ * 72); the numeric indexed form carries the SAME string (pinned by exact
+ * numeric goldens in the oracles below), never the 16-byte bin of the
+ * adapter-owned `record_id_wire` form (`adapters/impl/c4c2/record-id.ts`).
+ * The exact `with` fact values the closed form admits:
+ * `crate::wire::record_id_string` on the exact type `RecordId`,
+ * `crate::wire::record_id_string::option` on the exact type
+ * `Option<RecordId>` (the option adapter wraps the same strict visitor,
+ * record_id_string.rs:15-55), and `id_as_base58_string` on the exact type
+ * `RecordId` (`read/core/query_result.rs:89-110`, same collect_str rule).
+ * Seeded (each pinned by its own converted exact-byte oracle):
+ * - `SchemaMigrationTarget`: `converted/admin_side/
+ *   schema_migration_admin_op_tests.rs` `STATUS_NUMERIC` lines 177-185 /
+ *   `PLAN_NUMERIC` lines 192-203 / `APPLY_NUMERIC` lines 207-222 (the target
+ *   payload map `81 00 b0` + 16 ASCII '1' bytes — member id 0 is the base58
+ *   STRING, not a bin) and the unknown-member reject lines 288-296;
+ * - `CorruptRecordRef`: `converted/batch_side/small_ops/
+ *   corrupt_record_ref_tests.rs` `ZERO_ID` lines 13-16 and `PREFIXED_ID`
+ *   lines 29-32 (member id 1 is the base58 string `b0`/`b5` frame; the
+ *   bin-at-site reject is lines 84-90, the invalid-base58 reject lines
+ *   93-98, and the permissive unknown-member IGNORE is lines 59-70);
+ * - `DdlOpStatus` / `DropIndexOp` / `RenameIndexOp`:
+ *   `wire/tests/value_types/record_id_string_tests.rs` pins the member
+ *   values and the member set of each (named-form `fixmap` builders asserted
+ *   byte-equal against the REAL rmp_serde encoder: DdlOpStatus lines 76-104,
+ *   DropIndexOp lines 106-123, RenameIndexOp lines 125-141; the strictness
+ *   cases lines 143-187: non-canonical base58, bin8 at the site through the
+ *   Option adapter — all errors). Their indexed member maps follow the
+ *   derive's declaration-index grammar with the snapshot `skip_serializing_if`
+ *   omissions (`if_exists: false`, `hmac`/`request_id` None), the same rules
+ *   the numeric DropFunctionOp golden pins
+ *   (`schema_migration_op_tests.rs` line 329: `81 0a 81 00 a1 f` — map(1),
+ *   both skipped members absent); the shared JSON vectors of item 5 are the
+ *   hand-derived frames the Rust vector test re-checks against the REAL
+ *   encoder.
+ * A struct riding the base58 member and NOT in this list fails closed and
+ * stays out.
  */
-export const EXT_ENUM_VARIANT_FORM_SEEDS: ReadonlySet<string> = new Set<string>([]);
+export const BASE58_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
+  'SchemaMigrationTarget',
+  'DdlOpStatus',
+  'DropIndexOp',
+  'RenameIndexOp',
+  'CorruptRecordRef',
+]);
+
+/**
+ * Audit hardening of the base58 member rule: the exact parent + FIELD WIRE +
+ * exact `with` fact + exact member type allowlist behind
+ * `BASE58_MEMBER_STRUCT_SEEDS`. A seeded parent whose base58 rider does not
+ * match its entry EXACTLY — an additional base58 member, a renamed or wrong
+ * base58 field, a different member wire, a duplicated `with` fact, or an
+ * unsupported extra `with` fact on the same field — fails closed during
+ * selection (`generate-nested.ts` `base58FieldSeedsMatch` and the two
+ * independent mirrors). Every entry's fact/type pair must agree with
+ * `BASE58_WITH_FACTS` (proved by `base58SeedSetsAgree` below and by the
+ * round controls).
+ */
+export interface Base58MemberSeed {
+  readonly fact: string;
+  readonly type: string;
+}
+
+export const BASE58_MEMBER_FIELD_SEEDS: Readonly<Record<string, Readonly<Record<string, Base58MemberSeed>>>> = {
+  SchemaMigrationTarget: {
+    database_identity: { fact: 'crate::wire::record_id_string', type: 'RecordId' },
+  },
+  DdlOpStatus: {
+    op_id: { fact: 'crate::wire::record_id_string', type: 'RecordId' },
+  },
+  DropIndexOp: {
+    request_id: { fact: 'crate::wire::record_id_string::option', type: 'Option<RecordId>' },
+  },
+  RenameIndexOp: {
+    request_id: { fact: 'crate::wire::record_id_string::option', type: 'Option<RecordId>' },
+  },
+  CorruptRecordRef: {
+    id: { fact: 'id_as_base58_string', type: 'RecordId' },
+  },
+};
+
+/**
+ * The exact BASE58 `RecordId` member forms the closed rule covers (moved
+ * here from `generate-nested.ts` so the seed map below can be checked
+ * against it): the `with` adapters `crate::wire::record_id_string` /
+ * `id_as_base58_string` on the exact type `RecordId`, and
+ * `crate::wire::record_id_string::option` on the exact type
+ * `Option<RecordId>`. Every other type/fact combination fails closed.
+ */
+export const BASE58_WITH_FACTS: Readonly<Record<string, string>> = {
+  'crate::wire::record_id_string': 'RecordId',
+  id_as_base58_string: 'RecordId',
+  'crate::wire::record_id_string::option': 'Option<RecordId>',
+};
+
+/**
+ * Proof that the five-name seed set and the exact field map agree: the same
+ * parent names, and every entry's fact/type pair is a closed
+ * `BASE58_WITH_FACTS` form. Read by the round controls; `true` on this tree.
+ */
+export function base58SeedSetsAgree(): boolean {
+  const names = Object.keys(BASE58_MEMBER_FIELD_SEEDS).sort();
+  const seeded = [...BASE58_MEMBER_STRUCT_SEEDS].sort();
+  if (names.length !== seeded.length) return false;
+  if (names.some((name, index) => name !== seeded[index])) return false;
+  for (const fields of Object.values(BASE58_MEMBER_FIELD_SEEDS)) {
+    for (const seed of Object.values(fields)) {
+      if (BASE58_WITH_FACTS[seed.fact] !== seed.type) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Round grammar (task #2114) fail-closed enum gate: an EXTERNALLY TAGGED enum
+ * variant member carrying one of the widened member forms (the pinned
+ * double-option `Option<Option<u64>>` +
+ * `deserialize_with = deserialize_double_option`, the tuple-pair
+ * `Vec<(u64, String)>`, the round C4f base58 `RecordId` form, or the round
+ * C4f recursive `Box<SelectExpr>` member) is a WIDENED fact — `memberTag`
+ * admits it for structs through the seeded struct gates above, so an enum
+ * variant riding it must be pinned by its OWN closed enum+variant seed here.
+ * Keys are the exact `Enum::variant` pairs (`${enumName}::${variantWire}`).
+ * The ONLY rider today is the recursive `Box<SelectExpr>` member of the
+ * `SelectExpr` Add/Sub/Mul/Div struct variants (round C4f item 3; pinned by
+ * the converted oracle `converted/read_side/tagged/select_expr_tests.rs`
+ * lines 49-113), so the set carries exactly those four `SelectExpr::*` keys:
+ * a mutated enum whose variant carries `Box<SelectExpr>` (e.g. `GroupRef`)
+ * has NO seed key here and fails closed. No snapshot variant rides the
+ * double-option, tuple-pair or base58 forms, and none of those gains a key.
+ */
+export const EXT_ENUM_VARIANT_FORM_SEEDS: ReadonlySet<string> = new Set([
+  'SelectExpr::add',
+  'SelectExpr::sub',
+  'SelectExpr::mul',
+  'SelectExpr::div',
+]);
+
+/**
+ * Audit hardening of the recursive widening (round C4f item 3): the EXACT
+ * enum + variant + field wire + member type set behind the four
+ * `EXT_ENUM_VARIANT_FORM_SEEDS` keys (the keys must agree with the four
+ * names — proved by the round controls). `generate-nested.ts`
+ * `extEnumAdmissible` admits a `Box<SelectExpr>` variant member ONLY on the
+ * seeded variant's pinned field wire with the EXACT raw type
+ * `Box<SelectExpr>`, and a seeded variant carries ONLY those pinned members:
+ * `Option<Box<SelectExpr>>`, `Box<GroupRef>`, any other `Box`, a renamed
+ * field, an extra member or a non-Box widened member on a seeded variant
+ * fails closed (also mirrored independently in both fixed-point mirrors).
+ */
+export const EXT_ENUM_BOX_MEMBER_SEEDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'SelectExpr::add': { left: 'Box<SelectExpr>', right: 'Box<SelectExpr>' },
+  'SelectExpr::sub': { left: 'Box<SelectExpr>', right: 'Box<SelectExpr>' },
+  'SelectExpr::mul': { left: 'Box<SelectExpr>', right: 'Box<SelectExpr>' },
+  'SelectExpr::div': { left: 'Box<SelectExpr>', right: 'Box<SelectExpr>' },
+};
 
 /** Pinned Rust `#[default]` unit-enum variants (see the module doc). */
 export const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
@@ -494,12 +721,15 @@ export const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
  * admits the former brief exclusions `ResourceRef`
  * (fixed `[String; N]` members are now the pinned `string-array` + `len`
  * rule) and `ActivityRow` (`usize` members are now the terminal `u64` tag)),
- * `SelectItem`/`SelectExpr`/`Pagination`/`Temporal` (members
- * outside the slice, `Box<SelectExpr>` recursion, `deserialize_with`
- * `deserialize_aggregate_input`, `with` `opt_record_id_base58`),
  * `ExportPhase`/`ExportFailure`/`ChangeOpKind` (structurally eligible but NO
  * converted oracle pins their exact enum bytes, and none of the three is
- * mentioned in `converted/` at all). Round C4gh: `DdlOpKind`/`DdlOpState`/
+ * mentioned in `converted/` at all). Round C4f item 3 admits `SelectExpr`
+ * (its converted oracle `converted/read_side/tagged/select_expr_tests.rs`
+ * pins every accept and reject frame; the recursive `Box<SelectExpr>`
+ * member joins as the EXACT member type text, bounded by the generated
+ * graph's own `SLICE_DEPTH_BUDGET`); `SelectItem`/`Pagination`/`Temporal`
+ * stay out (members outside the slice, `deserialize_with`
+ * `deserialize_aggregate_input`, `with` `opt_record_id_base58`). Round C4gh: `DdlOpKind`/`DdlOpState`/
  * `PurgeScope` are no longer exclusions — each now has its own converted
  * exact-byte oracle (`ddl_op_kind_tests.rs`, `ddl_op_state_tests.rs`,
  * `purge_tests.rs`; see `EXT_ENUM_ORACLE_SEEDS`). `Temporal` stays out: its
@@ -658,6 +888,25 @@ export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // closes the root variant `repl` of `DbRequest` (a NEWTYPE variant over
   // this enum, admitted at the root ONLY behind `ROOT_ENUM_PAYLOAD_SEEDS`).
   'ReplRequest',
+  // Round C4f item 3: `SelectExpr` (derived, named form `tag = "op"`,
+  // `rename_all = "snake_case"`, `deny_unknown_fields`, `remote = Self` —
+  // the NAMED form only; the NUMERIC form is the id-dispatched external
+  // grammar, variant prefix `81 <id>` over the declaration index). Pinned
+  // by the converted oracle
+  // `converted/read_side/tagged/select_expr_tests.rs`: the Add/Sub/Mul/Div
+  // accept goldens (lines 58-113, each `81 <id> 82 00 <left> 01 <right>`
+  // over the recursive members), Field (lines 114-121: `81 04 81 00 91 a1
+  // 78`), the five Literal goldens (lines 139-223, each over the
+  // already-slice `SelectExprValue`), the Field named-form golden (lines
+  // 124-131) and the typed-error matrix (lines 247-269). The recursive
+  // `Box<SelectExpr>` member of the Add/Sub/Mul/Div variants is admitted as
+  // the EXACT member type text only (`generate-nested.ts` `memberTag`) —
+  // never a general `Box` support — and resolves through the generated
+  // graph itself (the slice tag `SelectExpr`). The recursion bound is the
+  // EXISTING `SLICE_DEPTH_BUDGET` of `root/nested.ts` `readSliceValue`,
+  // computed once from the generated table graph — never from input, and
+  // no new or ad-hoc bound is introduced.
+  'SelectExpr',
 ]);
 
 /**

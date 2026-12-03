@@ -49,7 +49,9 @@ use crate::write::{DeleteOp, InsertedRecord, SetOp, UpdateOp};
 use serde::de::DeserializeOwned;
 // Round C4d: the byte-array struct (a `use` keeps the dispatch arm short;
 // clippy::absolute_paths rejects the long qualified path inline).
-use crate::admin::types::schema_migration::protocol::SchemaMigrationPredecessor;
+use crate::admin::types::schema_migration::protocol::{
+    SchemaMigrationPredecessor, SchemaMigrationTarget,
+};
 
 /// Typed-error classes of the shared contract
 /// (`wire/codec/tests/derive/typed_error_contract.rs`). That module is private
@@ -331,6 +333,35 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         "SchemaMigrationPredecessor",
         roundtrip::<SchemaMigrationPredecessor>,
     ),
+    // Round C4f (task #2115, item 5): the base58-member, response-side and
+    // status-side standalone types; fully qualified paths keep this block the
+    // only edit in this file.
+    // - `SchemaMigrationTarget` (base58 `database_identity` member; the
+    //   STATUS_NUMERIC target payload, `schema_migration_admin_op_tests.rs`
+    //   lines 177-185; the unknown-member reject cites lines 288-296).
+    ("SchemaMigrationTarget", roundtrip::<SchemaMigrationTarget>),
+    // - `DropIndexOp` / `RenameIndexOp` (skipped `hmac`/`if_exists`/absent
+    //   `request_id`; the hand-derived canonical frames are re-encoded by the
+    //   REAL `wire_encode` here).
+    ("DropIndexOp", roundtrip::<crate::admin::DropIndexOp>),
+    ("RenameIndexOp", roundtrip::<crate::admin::RenameIndexOp>),
+    // - `DdlOpStatus` (`read/clause/ddl.rs` lines 12-19: op_id base58, kind
+    //   ext enum, state unit id; `DdlOpKind::Other` = variant id 10,
+    //   `DdlOpState::InProgress` = 0).
+    ("DdlOpStatus", roundtrip::<crate::read::DdlOpStatus>),
+    // - `ActivityPage` (`admin/activity/activity_page.rs` lines 8-14: rows =
+    //   member 0, `continuation` skipped when `None`).
+    ("ActivityPage", roundtrip::<crate::admin::ActivityPage>),
+    // - `SelectExpr` (`converted/read_side/tagged/select_expr_tests.rs`
+    //   lines 49-113 and 137-223: exact numeric literals for every frame).
+    ("SelectExpr", roundtrip::<crate::read::SelectExpr>),
+    // - `StatusRepository` / `OperatorStatus` (the root-oracle sample,
+    //   `converted/roots_side/response_tests.rs` builder lines 72-107).
+    (
+        "StatusRepository",
+        roundtrip::<crate::wire::StatusRepository>,
+    ),
+    ("OperatorStatus", roundtrip::<crate::wire::OperatorStatus>),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -484,6 +515,24 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         "serde_bytes::ByteBuf",
         observe_reject::<serde_bytes::ByteBuf>,
     ),
+    // Round C4f (task #2115, item 5): every reject class is the exact oracle
+    // case. `CorruptRecordRef`: the bin payload where the base58 string is
+    // expected and the non-16-byte base58 text are both `Decode`
+    // (`corrupt_record_ref_tests.rs` lines 84-98). `SchemaMigrationTarget`:
+    // the unknown member id under `deny_unknown_fields` is `Decode`
+    // (`schema_migration_admin_op_tests.rs` lines 288-296) and the
+    // wrong-length base58 text hits the exact-16 bound (`Decode`).
+    // `DropIndexOp`: the bin payload and the invalid base58 text at the
+    // Option `request_id` site are `Decode` (`record_id_string_tests.rs`
+    // lines 165-178). `SelectExpr`: the ten handwritten typed-error cases of
+    // `select_expr_tests.rs` lines 247-262.
+    ("CorruptRecordRef", observe_reject::<CorruptRecordRef>),
+    (
+        "SchemaMigrationTarget",
+        observe_reject::<SchemaMigrationTarget>,
+    ),
+    ("DropIndexOp", observe_reject::<crate::admin::DropIndexOp>),
+    ("SelectExpr", observe_reject::<crate::read::SelectExpr>),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

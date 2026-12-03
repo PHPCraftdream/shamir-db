@@ -139,9 +139,10 @@ describe('shared numeric vectors: fixture integrity', () => {
     expect(accepts.length).toBeGreaterThan(0);
     // Rounds grammar (9), C4e (6) and C4d (7) rejects: 81 + 9 + 6 + 7 = 103;
     // round C4hi adds 19 (DeleteOp 2, CallOp 2, GroupBy 2, CreateRepoOp 3,
-    // AlterRepoOp 2, SubscriptionSource 2, serde_bytes::ByteBuf 3): 122.
-    // Lower bound per brief: later rounds (C4f cheap-union) may append rejects.
-    expect(rejects.length).toBeGreaterThanOrEqual(122);
+    // AlterRepoOp 2, SubscriptionSource 2, serde_bytes::ByteBuf 3) and round
+    // C4f item 5 appends 16 (6 base58-member + 10 SelectExpr):
+    // 103 + 19 + 16 = 138.
+    expect(rejects.length).toBe(138);
   });
 
   it('every vector name is unique', () => {

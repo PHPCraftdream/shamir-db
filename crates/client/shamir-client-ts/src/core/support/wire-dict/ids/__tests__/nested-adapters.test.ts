@@ -78,9 +78,10 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     // The enclosing structs: round C4c-2 kept them OUT behind the then-EMPTY
     // parent seed gate; round C4hi SEEDED `CreateRepoOp` (id 5) and
     // `AlterRepoOp` (id 1) (each with its own converted exact-byte oracle,
-    // `repo_ops_tests.rs`), so they joined `SLICE_STRUCTS`. An UNSEEDED
-    // adapter-riding struct stays out (`StatusRepository`).
-    for (const rider of ['StatusRepository']) {
+    // `repo_ops_tests.rs`) and round C4f item 4 seeded `StatusRepository`, so
+    // they joined `SLICE_STRUCTS`. The adapter-riding parents that carry NO
+    // seed entry (`Cond`, `FilterExpr`) stay out.
+    for (const rider of ['Cond', 'FilterExpr']) {
       expect(Object.hasOwn(SLICE_STRUCTS, rider), rider).toBe(false);
       expect(ADAPTER_ORACLE_SEEDS.has(rider), rider).toBe(false);
       expect(sliceSelection(snapshot).has(rider), rider).toBe(false);
@@ -105,15 +106,21 @@ describe('adapter-owned family drift (round C4c-2)', () => {
   });
 
   it('no UNSEEDED struct or externally tagged member row names an adapter-owned type', () => {
-    // Round C4c-2 closed control, narrowed by round C4hi: the six seeded
-    // adapter-riding structs (`ADAPTER_MEMBER_STRUCT_SEEDS`) legitimately
-    // carry adapter-owned member rows now; every UNSEEDED table stays clean.
+    // Round C4c-2 closed control, narrowed by round C4hi (the six seeded
+    // adapter-riding structs) and widened by round C4f item 4 (the seeded
+    // `StatusRepository`, whose members `effective`/`stored` resolve through
+    // the runtime registry): a member row may name an adapter-owned type ONLY
+    // when its enclosing struct carries an `ADAPTER_MEMBER_STRUCT_SEEDS`
+    // entry; every UNSEEDED table stays clean.
     const c4hiSeeded = new Set(['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']);
+    const seeded = ['StatusRepository'];
     for (const [name, table] of Object.entries(SLICE_STRUCTS)) {
       if (c4hiSeeded.has(name)) continue;
       for (const field of table.fields) {
         const row = field as unknown as MemberRow;
-        expect(ADAPTER_ORACLE_SEEDS.has(row.type), `${name}.${row.type}`).toBe(false);
+        if (ADAPTER_ORACLE_SEEDS.has(row.type)) {
+          expect(seeded, `${name}.${row.type}`).toContain(name);
+        }
       }
     }
     for (const [name, table] of Object.entries(SLICE_EXT_ENUMS)) {
@@ -151,9 +158,14 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     expect(Object.keys(SLICE_EXT_ENUMS)).toEqual(extEnums);
     expect(Object.keys(SLICE_NEWTYPES)).toEqual(newtypes);
     expect(Object.keys(SLICE_STRUCTS)).toEqual(structs);
-    // Repo ops: round C4hi seeded `CreateRepoOp`/`AlterRepoOp` IN; the
-    // base58 RecordId riders and the other unseeded structs stay out.
-    for (const rider of ['StatusRepository', 'SchemaMigrationTarget', 'CorruptRecordRef', 'DdlOpStatus']) {
+    // Repo ops and the status helper: round C4hi seeded `CreateRepoOp`/
+    // `AlterRepoOp` IN; round C4f admitted the base58-`RecordId` riders
+    // `SchemaMigrationTarget`, `CorruptRecordRef` and `DdlOpStatus` through
+    // the closed `BASE58_MEMBER_STRUCT_SEEDS` gate (their members resolve
+    // through the `record-id-base58` member tag) and item 4 admitted
+    // `StatusRepository` through the seeded `ADAPTER_MEMBER_STRUCT_SEEDS`
+    // gate. The unseeded adapter-riding parents stay out.
+    for (const rider of ['Cond', 'FilterExpr']) {
       expect(structs.includes(rider), rider).toBe(false);
     }
   });
@@ -164,7 +176,8 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     // admissible). Round C4hi: the parent IS seeded in the COMMITTED seed
     // list, so it joined the slice tables (SLICE check below); the positive
     // control still passes (explicit seeds are a superset of the committed
-    // ones), and a synthetic UNSEEDED holder stays out.
+    // ones), and a synthetic UNSEEDED holder stays out. Round C4f item 4
+    // seeds `StatusRepository` as well.
     expect(sliceSelection(snapshot, new Set(['AlterRepoOp'])).has('AlterRepoOp')).toBe(true);
     expect(memberAdmissible({ type: 'TableRef', serde: [] as const }, SLICE)).toBe(true);
     const candidate: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;

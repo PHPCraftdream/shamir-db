@@ -53,6 +53,10 @@ import {
   ROOT_ENUM_PAYLOAD_SEEDS,
   selectSliceTypes,
 } from './generate-nested.js';
+// Round C4f: the closed base58 `with` fact map lives in the leaf seed module
+// (`generate-nested.ts` imports it but does not re-export), so the boundary
+// is preserved by importing the seed directly.
+import { BASE58_WITH_FACTS } from './nested-seeds.js';
 
 export { ROOT_ENUM_PAYLOAD_SEEDS };
 
@@ -342,6 +346,24 @@ function payloadFieldRows(
   // Round C4d: a seeded NEWTYPE-over-slice-ENUM variant is NOT a member-map
   // payload; it emits into `<ROOT>_PAYLOAD_ENUMS` (see `emitPayloadEnums`).
   if (payloadEnumType(root, variant, sliceTypes, snapshotTypes) !== undefined) {
+    return undefined;
+  }
+  // Round C4f root-generator gap: a STRUCT payload variant whose OWN direct
+  // fields carry any C4f base58 `with` fact (any key of
+  // `BASE58_WITH_FACTS`: `crate::wire::record_id_string` /
+  // `id_as_base58_string` / `crate::wire::record_id_string::option`) stays
+  // OUTSIDE the payload tables — no explicitly closed root seed for a base58
+  // member exists (none exists now), and the `get_record` adapter seed pins
+  // ONLY `with: record_id_wire` on `RecordId`, never a mutated base58 form.
+  // The check is over the variant's DIRECT members only: a NEWTYPE whose
+  // single inner type is itself a slice struct is untouched (its members are
+  // the inner struct's, already governed by the slice seed rules).
+  if (
+    variant.shape !== 'newtype' &&
+    variant.fields.some((field) =>
+      (field.serde ?? []).some((fact) => fact.name === 'with' && fact.value !== undefined && Object.hasOwn(BASE58_WITH_FACTS, fact.value)),
+    )
+  ) {
     return undefined;
   }
   // Round C4c-2 adapter gate: a STRUCT variant whose eligibility rides an

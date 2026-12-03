@@ -203,24 +203,29 @@ describe('round C4a: exhaustiveness control', () => {
     // Round C4c-2 item 2 adds the seeded adapter-riding `get_record`; round
     // C4d adds the seeded `repl` frame over the `ReplRequest` ext enum.
     expect(SLICE_PAYLOAD_VARIANTS.DbRequest.size).toBe(18);
-    // Round C4c-2 item 4 adds the seeded adapter-riding `tx_committed`.
+    // Round C4c-2 item 4 adds the seeded adapter-riding `tx_committed`;
+    // round C4f item 2 adds the slice-backed `activity_page` (over the
+    // seeded `ActivityPage`) and the slice-backed `ddl_op_status` (over the
+    // seeded base58-member `DdlOpStatus`); round C4f item 4 adds the
+    // slice-backed `status` (over the seeded `OperatorStatus`).
     expect([...SLICE_PAYLOAD_VARIANTS.DbResponse].sort()).toEqual(
-      ['api_token_created', 'api_tokens_listed', 'api_user_tokens_revoked', 'as_of_visibility_timeout',
-        'cancel_outcome', 'change_password_challenge', 'cursor_closed', 'error', 'replicator_set',
-        'shape_stats_page', 'superuser_set', 'tx_committed', 'tx_opened', 'tx_rolled_back', 'user_created',
+      ['activity_page', 'api_token_created', 'api_tokens_listed', 'api_user_tokens_revoked', 'as_of_visibility_timeout',
+        'cancel_outcome', 'change_password_challenge', 'cursor_closed', 'ddl_op_status', 'error', 'replicator_set',
+        'shape_stats_page', 'status', 'superuser_set', 'tx_committed', 'tx_opened', 'tx_rolled_back', 'user_created',
         'visibility_observed'].sort(),
     );
-    expect(SLICE_PAYLOAD_VARIANTS.DbResponse.size).toBe(16);
+    expect(SLICE_PAYLOAD_VARIANTS.DbResponse.size).toBe(19);
   });
 
   it('every root accept vector is handled or in the explicit count-checked outside list', () => {
     const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant));
     expect(outside.map((vector) => vector.name)).toEqual(['dbrequest-execute-frame-a']);
     // 43 C3 root accepts + 4 round C4a frames + the 2 round C4c-2
-    // adapter-riding frames + the round C4d `repl` frame = 50 total, of
-    // which all but the execute frame (49) are handled. Lower bound:
-    // later rounds may append additional handled root accepts.
-    expect(rootAccepts.length - outside.length).toBeGreaterThanOrEqual(49);
+    // adapter-riding frames + the round C4d `repl` frame + the 5 round C4f
+    // item-5 DbResponse frames (`activity_page` ×2, `ddl_op_status` ×2,
+    // `status`) = 55 total, of which all but the execute frame (54) are
+    // handled.
+    expect(rootAccepts.length - outside.length).toBe(54);
   });
 
   it('every new root reject vector keeps its named class through the root codec', () => {

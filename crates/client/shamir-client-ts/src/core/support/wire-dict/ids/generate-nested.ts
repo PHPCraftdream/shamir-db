@@ -95,9 +95,10 @@
  * stays out entirely. `Option`/`Vec` wrappers are transparent for membership;
  * round C4c-2 additionally admits an ADAPTER-OWNED base type as a struct
  * member (resolving through the runtime registry), and a struct whose
- * eligibility rides that widening joins only through the closed (currently
- * EMPTY) `ADAPTER_MEMBER_STRUCT_SEEDS` list, so the selection is unchanged by
- * that widening. `SecretString` is seeded in (see the oracle above).
+ * eligibility rides that widening joins only through the closed (round C4f
+ * item 4 seeds `StatusRepository` into it) `ADAPTER_MEMBER_STRUCT_SEEDS`
+ * list, so the selection changes ONLY by that closed seeding. `SecretString`
+ * is seeded in (see the oracle above).
  *
  * The function FAILS CLOSED: an unpinned `skip_serializing_if` value (only
  * `Option::is_none`, `is_false`, `Vec::is_empty`,
@@ -130,12 +131,17 @@ import {
   ADAPTER_MEMBER_STRUCT_SEEDS,
   ADAPTER_MODULE_NAMES,
   ADAPTER_ORACLE_SEEDS,
+  BASE58_MEMBER_FIELD_SEEDS,
+  BASE58_WITH_FACTS,
   C4C1_SLICE_ADDITIONS,
   C4GH_COMPACT_NAMES,
   C4GH_SLICE_ADDITIONS,
   DEFAULT_FNS,
+  BASE58_MEMBER_STRUCT_SEEDS,
+  C4F_SLICE_ADDITIONS,
   DOUBLE_OPTION_STRUCT_SEEDS,
   ENUM_DEFAULTS,
+  EXT_ENUM_BOX_MEMBER_SEEDS,
   EXT_ENUM_ORACLE_SEEDS,
   EXT_ENUM_VARIANT_FORM_SEEDS,
   FIXED_BYTE_ARRAY,
@@ -152,13 +158,11 @@ import {
 
 export { ROOT_ADAPTER_PAYLOAD_SEEDS };
 export { ROOT_ENUM_PAYLOAD_SEEDS };
-
 /** Serde fact of a snapshot field or type. */
 export interface SnapshotSerdeFact {
   readonly name: string;
   readonly value?: string;
 }
-
 /** Snapshot type entry (only the members the generator reads). */
 interface SnapshotType {
   readonly kind?: string;
@@ -172,29 +176,23 @@ interface SnapshotType {
   }[];
   readonly fields?: readonly SnapshotField[];
 }
-
 /** Snapshot field (only the members the generator reads). */
 export interface SnapshotField {
   readonly wire: string;
   readonly type: string;
   readonly serde?: readonly SnapshotSerdeFact[];
 }
-
 interface Snapshot {
   readonly types: SnapshotTypes;
 }
-
 /** The `types` record of the parsed snapshot, keyed by Rust type name. */
 export type SnapshotTypes = Readonly<Record<string, SnapshotType>>;
-
 /** The closed list of terminal tags, mirrored from `generate-ids.ts`. */
 const TERMINAL_TAGS = new Set([
   'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'f64', 'bool', 'string', 'bytes', 'string-array',
 ]);
-
 /** `skip_serializing_if` values the byte rule can pin (see the module doc). */
 const SKIP_VALUES = new Set(['Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action']);
-
 /** The exact double-option member type the pinned rule covers (round grammar). */
 const DOUBLE_OPTION_TYPE = 'Option<Option<u64>>';
 /** The exact tuple-pair member type the pinned rule covers (round grammar). */
@@ -216,8 +214,73 @@ function structRidesDoubleOption(fields: readonly SnapshotField[]): boolean {
 function structRidesTuplePair(fields: readonly SnapshotField[]): boolean {
   return fields.some((field) => field.type === TUPLE_PAIR_TYPE);
 }
+/**
+ * Round C4f: the closed base58 `RecordId` member seed map — see
+ * `BASE58_WITH_FACTS` / `BASE58_MEMBER_FIELD_SEEDS` in `./nested-seeds.ts`.
+ */
+function fieldRidesBase58Member(field: SnapshotField): boolean {
+  // Audit hardening: exactly ONE `with` fact must ride the field; a duplicated or
+  // extra `with` fact makes it a non-rider and the struct loop then fails closed.
+  const facts = (field.serde ?? []).filter((candidate) => candidate.name === 'with');
+  if (facts.length !== 1) return false;
+  return BASE58_WITH_FACTS[facts[0]!.value ?? ''] === field.type;
+}
 
+function structRidesBase58Member(fields: readonly SnapshotField[]): boolean {
+  return fields.some(fieldRidesBase58Member);
+}
 
+/**
+ * Round C4f audit fix (edge case 1): the GENERIC closed
+ * `EXT_ENUM_BOX_MEMBER_SEEDS` key completeness for one enum — every seed key
+ * of THIS enum must have exactly one struct-shape variant (missing,
+ * duplicated, or to unit/newtype mutated seeded arithmetic variant fails).
+ * It is enforced BEFORE the generic all-unit enum selection branch in
+ * `selectSliceTypes`, so a `SelectExpr` mutation from named to all-unit can
+ * no longer bypass Box-variant completeness into `SLICE_ENUMS` (and the
+ * same gate inside `extEnumAdmissible` keeps the named form excluded).
+ */
+function boxEnumSeedsComplete(
+  name: string,
+  variants: readonly { readonly wire: string; readonly shape: string }[],
+): boolean {
+  for (const key of Object.keys(EXT_ENUM_BOX_MEMBER_SEEDS)) {
+    if (!key.startsWith(`${name}::`)) continue;
+    const matches = variants.filter((variant) => variant.wire === key.slice(name.length + 2));
+    if (matches.length !== 1 || matches[0]!.shape !== 'struct') return false;
+  }
+  return true;
+}
+
+/**
+ * Audit hardening: the exact parent + field wire + `with` fact + member type
+ * allowlist behind `BASE58_MEMBER_STRUCT_SEEDS` (see
+ * `BASE58_MEMBER_FIELD_SEEDS` in `./nested-seeds.ts`). A seeded parent
+ * carrying ANY base58 rider other than its single pinned field — an extra
+ * base58 member, a renamed field, a different member wire, a duplicate or
+ * unsupported `with` fact — fails closed.
+ */
+function base58FieldSeedsMatch(name: string, fields: readonly SnapshotField[]): boolean {
+  const seeds = BASE58_MEMBER_FIELD_SEEDS[name];
+  if (seeds === undefined) return false;
+  const riders = fields.filter(fieldRidesBase58Member);
+  if (riders.length !== 1) return false;
+  const rider = riders[0]!;
+  const seed = seeds[rider.wire];
+  if (seed === undefined) return false;
+  // Audit hardening: each pinned wire of the seed must occur EXACTLY ONCE in the
+  // parent's ENTIRE fields list and that sole field must carry the pinned member type
+  // and the single allowed `with` fact (a non-base58 duplicate fails closed).
+  for (const wire of Object.keys(seeds)) {
+    const matches = fields.filter((field) => field.wire === wire);
+    if (matches.length !== 1) return false;
+    const sole = matches[0]!;
+    const withFacts = (sole.serde ?? []).filter((fact) => fact.name === 'with');
+    if (sole.type !== seed.type || withFacts.length !== 1 || withFacts[0]!.value !== seed.fact) return false;
+  }
+  return rider.type === seed.type &&
+    (rider.serde ?? []).filter((fact) => fact.name === 'with').every((fact) => fact.value === seed.fact);
+}
 
 /**
  * Round C4c-1 closure gate (extended round C4gh): does this struct's
@@ -242,6 +305,10 @@ function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: Readonly
     if (FIXED_BYTE_ARRAY.test(base)) return true;
     if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
     if (C4GH_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
+    // Round C4f item 4: the adapter-membership slice addition `StatusRepository` is a
+    // widened fact of its own round: a struct closing over it must be oracle-seeded
+    // (`STRUCT_ORACLE_SEEDS`), like the two addition sets above.
+    if (C4F_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
     return GRAMMAR_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
 }
@@ -253,9 +320,13 @@ function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: Readonly
  * the widened closure.
  */
 function structRidesAdapterMembership(fields: readonly SnapshotField[]): boolean {
-  return fields.some((field) => ADAPTER_ORACLE_SEEDS.has(shortName(unwrap(field.type).inner)));
+  // Round C4f: a member riding the closed base58 form resolves through the
+  // new member tag (`memberTag` below), NOT through the runtime registry —
+  // it is not an adapter-membership ride.
+  return fields.some(
+    (field) => ADAPTER_ORACLE_SEEDS.has(shortName(unwrap(field.type).inner)) && !fieldRidesBase58Member(field),
+  );
 }
-
 
 /** Unwrap one `Option`/`Vec` wrapper; returns the flags and the inner text. */
 function unwrap(
@@ -378,16 +449,19 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
     for (const name of Object.keys(types)) {
       if (slice.has(name)) continue;
       const entry = types[name]!;
-      // Round C4a: an externally tagged enum whose enum-level metadata is only
-      // the NAMED-form `tag` may be verdict `named`; its NUMERIC bytes are
-      // derived by the WireCodec derive, so an oracle-seeded enum candidate
-      // bypasses the `indexed` gate.
+      // Round C4a: an externally tagged enum whose enum-level metadata is only the
+      // NAMED-form `tag` may be verdict `named`; its NUMERIC bytes come from the WireCodec
+      // derive, so an oracle-seeded enum candidate bypasses the `indexed` gate.
       const extCandidate =
         entry.kind === 'enum' && entry.impl === 'derived' && EXT_ENUM_ORACLE_SEEDS.has(name);
       if (entry.verdict !== 'indexed' && !extCandidate) continue;
       if (entry.kind === 'enum') {
         const variants = entry.variants ?? [];
-        if (variants.length > 0 && variants.every((variant) => variant.shape === 'unit')) {
+        // Round C4f audit fix: the all-unit branch is gated by the closed
+        // `EXT_ENUM_BOX_MEMBER_SEEDS` completeness FIRST, so a seeded ext enum whose pinned
+        // variants are missing, duplicated or unit-shaped never becomes an all-unit entry.
+        if (variants.length > 0 && variants.every((variant) => variant.shape === 'unit') &&
+            boxEnumSeedsComplete(name, variants)) {
           slice.add(name);
           changed = true;
         } else if (extCandidate && extEnumAdmissible(name, entry, slice)) {
@@ -421,7 +495,13 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
                 fact.value === 'deserialize_double_option' && field.type === DOUBLE_OPTION_TYPE;
               if (fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption) ok = false;
             }
-            if (fact.name === 'with' && !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>')) ok = false;
+            // Round C4f: the closed base58 `RecordId` member forms (see the
+            // seed doc) are pinned byte rules too.
+            if (fact.name === 'with' &&
+                !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>') &&
+                !fieldRidesBase58Member(field)) {
+              ok = false;
+            }
           }
           // `Vec<u8>` is terminal `bytes` ONLY under `with: serde_bytes`; an
           // unannotated `Vec<u8>` is not admissible.
@@ -441,6 +521,14 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
         if (ok && structRidesTuplePair(fields) && !TUPLE_PAIR_STRUCT_SEEDS.has(name)) {
           continue;
         }
+        // Round C4f base58 gate (audit fix): a parent seeded in `BASE58_MEMBER_STRUCT_SEEDS`
+        // ALWAYS invokes its exact map check, even with ZERO recognized base58 riders, so a
+        // deleted or retyped seeded member fails closed instead of riding `STRUCT_ORACLE_SEEDS`.
+        if (ok && (BASE58_MEMBER_STRUCT_SEEDS.has(name)
+          ? !base58FieldSeedsMatch(name, fields)
+          : structRidesBase58Member(fields))) {
+          continue;
+        }
         // Round C4c-1 oracle gate: a struct whose closure rides a widened
         // terminal or one of the round's own slice additions must be pinned
         // by a converted exact-byte oracle (`STRUCT_ORACLE_SEEDS`); an
@@ -453,12 +541,9 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
         if (ok && structRidesAdapterMembership(fields) && !ADAPTER_MEMBER_STRUCT_SEEDS.has(name)) {
           continue;
         }
-        // Round C4hi MEMBER-LEVEL pair gate: a struct riding the exact
-        // `Vec<FieldPath>` widening joins ONLY when every such member's exact
-        // `${typeName}.${field.wire}` pair is seeded
-        // (`VEC_FIELD_PATH_MEMBER_SEEDS`, currently exactly `GroupBy.fields`)
-        // — the type-wide `STRUCT_ORACLE_SEEDS` and adapter-member gates stay
-        // independent; renaming the member wire evicts the struct.
+        // Round C4hi MEMBER-LEVEL pair gate: a struct riding the exact `Vec<FieldPath>`
+        // widening joins ONLY when every such member's `${typeName}.${field.wire}` pair is
+        // seeded (`VEC_FIELD_PATH_MEMBER_SEEDS`, `GroupBy.fields`); renaming the wire evicts it.
         if (
           ok &&
           fields.some((field) => field.type === 'Vec<FieldPath>') &&
@@ -514,39 +599,54 @@ function extEnumAdmissible(name: string, entry: SnapshotType, slice: ReadonlySet
   }
   const variants = entry.variants ?? [];
   if (variants.length === 0) return false;
+  // Round C4f item 3 audit hardening (enum completeness): every `EXT_ENUM_BOX_MEMBER_SEEDS`
+  // key of THIS enum must have exactly one struct-shape variant; a missing, duplicated
+  // or mutated seeded arithmetic variant fails closed.
+  if (!boxEnumSeedsComplete(name, variants)) return false;
   return variants.every((variant) => {
     if (variant.shape === 'unit') return true;
     if (variant.shape !== 'struct' && variant.shape !== 'newtype') return false;
     const fields = variant.fields ?? [];
     if (fields.length === 0) return false;
     try {
+      // Zero-trust completeness: a seeded variant carries the EXACT complete member
+      // set (one field per pinned wire, exact raw type, no other members); a deleted,
+      // duplicated, renamed or extra member fails closed.
+      const seedKey = `${name}::${variant.wire}`;
+      const boxSeeds = EXT_ENUM_BOX_MEMBER_SEEDS[seedKey];
+      if (boxSeeds !== undefined) {
+        const seedWires = Object.keys(boxSeeds);
+        if (fields.length !== seedWires.length) return false;
+        for (const wire of seedWires) {
+          const matches = fields.filter((field) => field.wire === wire);
+          if (matches.length !== 1 || matches[0]!.type !== boxSeeds[wire]) return false;
+        }
+      }
       for (const field of fields) {
         for (const fact of field.serde ?? []) {
           if (fact.name === 'flatten') return false;
         }
         memberTag(field, slice);
-        // Round grammar fail-closed enum gate: a variant member riding one of
-        // the two new member forms (the widened facts `memberTag` now admits
-        // for structs) joins ONLY through the closed enum+variant seed set —
-        // never through the general struct oracle seeds (see
-        // `EXT_ENUM_VARIANT_FORM_SEEDS`). Empty today: the snapshot carries
-        // no such variant member, so this admits no enum candidate.
+        // Round grammar fail-closed enum gate: a variant member riding a widened member
+        // form (double-option, tuple-pair, round C4f base58 `RecordId`, or the recursive
+        // `Box<SelectExpr>`) joins ONLY through the closed enum+variant seed set
+        // (`EXT_ENUM_VARIANT_FORM_SEEDS`; the Box member: the EXACT `EXT_ENUM_BOX_MEMBER_SEEDS`
+        // map, the pinned wire and raw type only; any other `Box<...>` fails closed).
         const ridesDoubleOption =
           field.type === DOUBLE_OPTION_TYPE &&
           (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option');
-        if ((ridesDoubleOption || field.type === TUPLE_PAIR_TYPE)
-          && !EXT_ENUM_VARIANT_FORM_SEEDS.has(`${name}::${variant.wire}`)) {
+        if (field.type === 'Box<SelectExpr>') {
+          if (boxSeeds === undefined || boxSeeds[field.wire] !== field.type) return false;
+        } else if (boxSeeds !== undefined) {
+          return false;
+        } else if ((ridesDoubleOption || field.type === TUPLE_PAIR_TYPE || fieldRidesBase58Member(field))
+          && !EXT_ENUM_VARIANT_FORM_SEEDS.has(seedKey)) {
           return false;
         }
         // Round C4hi fail-closed enum gate: a variant member riding the exact
-        // `Vec<FieldPath>` widening is admitted by `memberTag` too, so it
-        // joins ONLY through its own owner/member pair seed — the key
-        // `${enumName}::${variant.wire}.${field.wire}` in the SAME closed
-        // seed set as the plain-struct pair gate
-        // (`VEC_FIELD_PATH_MEMBER_SEEDS`, which carries exactly
-        // `GroupBy.fields` today). No enum-variant member is seeded, so this
-        // rejects every such member (fail closed); the plain-struct pair
-        // gate stays independent.
+        // `Vec<FieldPath>` widening joins ONLY through its own owner/member pair seed
+        // `${enumName}::${variant.wire}.${field.wire}` in `VEC_FIELD_PATH_MEMBER_SEEDS`
+        // (none exists today, so every such member is rejected; fail closed).
         if (
           field.type === 'Vec<FieldPath>' &&
           !VEC_FIELD_PATH_MEMBER_SEEDS.has(`${name}::${variant.wire}.${field.wire}`)
@@ -616,7 +716,12 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
         // Round C4c-2 continuation: the pinned `record_id_wire` codec on the
         // `RecordId` member (db_message.rs lines 385, 404-420 — fixed 16-byte
         // bin) is a pinned byte rule too.
-        !(fact.value === 'record_id_wire' && shortName(field.type) === 'RecordId')) {
+        !(fact.value === 'record_id_wire' && shortName(field.type) === 'RecordId') &&
+        // Round C4f: the closed base58 `RecordId` member forms (`BASE58_MEMBER_FIELD_SEEDS`
+        // in `./nested-seeds.ts`) are pinned byte rules too (`scalars/record_id_string.rs`).
+        // The WHOLE field must be an exact single-fact rider: a duplicated or extra `with`
+        // fact fails even when a valid first fact is present.
+        !fieldRidesBase58Member(field)) {
       fail(`unsupported with on field "${field.wire}"`);
     }
   }
@@ -647,18 +752,18 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   if (fixedBytes !== null) {
     return { option, vec: false, tag: 'byte-array', len: Number(fixedBytes[1]) };
   }
-  // Round C4hi: the closed `Vec<FieldPath>` widening — the ALIAS element
-  // form of the `string-array` terminal (`FieldPath = Vec<String>`,
-  // read/core/field_path.rs:2), so the member is a msgpack array of string
-  // arrays. Admitted ONLY as the exact `Vec<FieldPath>` type text and only
-  // for the pair-seeded members (`VEC_FIELD_PATH_MEMBER_SEEDS` in
-  // `./nested-seeds.ts`, exactly `GroupBy.fields`, additionally riding
-  // `STRUCT_ORACLE_SEEDS` and the adapter-member gate; pinned by the
-  // `GroupBy` goldens: `group_by_tests.rs` GROUP_TEAM line 21 = `91 91 a4
-  // "team"`, GROUP_EMPTY line 17 = `90`), never for the bare alias (which
-  // keeps its plain non-vec rule above).
+  // Round C4hi: the closed `Vec<FieldPath>` widening (the ALIAS element form of the
+  // `string-array` terminal: a msgpack array of string arrays), admitted ONLY as the
+  // exact type text for the pair-seeded members (`VEC_FIELD_PATH_MEMBER_SEEDS`;
   if (type === 'Vec<FieldPath>') {
     return { option, vec: true, tag: 'string-array' };
+  }
+  // Round C4f: the closed base58 `RecordId` member form — the wire value is
+  // a msgpack STRING of the canonical base58btc text (see the seed doc); the
+  // named-form TS value is the base58 string itself. The `Option<RecordId>`
+  // form keeps the `option` flag (None = nil, like every option member).
+  if (fieldRidesBase58Member(field)) {
+    return { option, vec: false, tag: 'record-id-base58' };
   }
   if (type === 'Vec<u8>') {
     // `bytes` is the serde_bytes bin form: an unannotated `Vec<u8>` is not
@@ -690,6 +795,11 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   // inherited `Object.prototype` member.
   const alias = Object.hasOwn(MEMBER_TYPE_ALIASES, base) ? MEMBER_TYPE_ALIASES[base] : undefined;
   if (alias !== undefined) return { option, vec: false, tag: alias };
+  // Round C4f item 3: the EXACT recursive member of the `SelectExpr` Add/Sub/Mul/Div
+  // struct variants (`select_expr_tests.rs` lines 58-113), checked on the RAW member
+  // type text (`Option<Box<SelectExpr>>` falls through to the fail-closed check below);
+  // never a general `Box`. The recursion is bounded by `SLICE_DEPTH_BUDGET`.
+  if (field.type === 'Box<SelectExpr>') return { option: false, vec: false, tag: 'SelectExpr' };
   // Round C4c-2: an adapter-owned member resolves through the registry; the
   // emitted row carries the type name as the tag.
   if (ADAPTER_ORACLE_SEEDS.has(base)) return { option, vec: false, tag: base };
@@ -760,10 +870,9 @@ export function generateNestedTables(snapshot: unknown): string {
   const out: string[] = [MODULE_HEADER, '\n'];
   out.push('export const SLICE_ENUMS = Object.freeze({\n');
   for (const name of Object.keys(types)) {
-    // ALL-UNIT enums only: a mixed unit/struct enum in the slice belongs in
-    // `SLICE_EXT_ENUMS` below (emitting it here would double-classify it in
-    // `root/nested.ts`, which checks `ENUMS` before `EXT_ENUMS` and would
-    // route it to the numeric unit-variant codec).
+    // ALL-UNIT enums only: a mixed unit/struct enum belongs in `SLICE_EXT_ENUMS`
+    // below (emitting it here would route it to the numeric unit-variant codec in
+    // `root/nested.ts`, which checks `ENUMS` before `EXT_ENUMS`).
     if (!slice.has(name) || types[name]!.kind !== 'enum') continue;
     const variants = types[name]!.variants ?? [];
     if (!(variants.length > 0 && variants.every((variant) => variant.shape === 'unit'))) continue;
@@ -774,10 +883,8 @@ export function generateNestedTables(snapshot: unknown): string {
   out.push('export const SLICE_EXT_ENUMS = Object.freeze({\n');
   for (const name of Object.keys(types)) {
     // The externally tagged table is exactly the MIXED-shape enum selection:
-    // every slice enum that is not all-unit (i.e. has at least one newtype
-    // or struct variant among unit/newtype/struct variants). The all-unit
-    // enums were already
-    // emitted into `SLICE_ENUMS` above, so no enum is classified twice.
+    // every slice enum that is not all-unit (the all-unit enums were already
+    // emitted into `SLICE_ENUMS` above, so no enum is classified twice).
     if (!slice.has(name) || types[name]!.kind !== 'enum') continue;
     const entry = types[name]!;
     const variants = entry.variants ?? [];
