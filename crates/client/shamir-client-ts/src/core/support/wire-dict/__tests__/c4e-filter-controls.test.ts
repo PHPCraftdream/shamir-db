@@ -156,9 +156,11 @@ describe('round C4e controls: registry, mirrors and exhaustiveness', () => {
     // it remains covered by the Filter adapter-local oracle test instead.
     // The `positional-struct` class stays test-only: the Rust harness
     // `expected_from_name` maps only the four shared contract classes.
-    expect(vectors.length).toBe(349);
-    expect(vectors.filter((candidate) => candidate.kind === 'accept').length).toBe(262);
-    expect(vectors.filter((candidate) => candidate.kind === 'reject').length).toBe(87);
+    // Lower bounds only: later rounds append their own blocks (the exact merged
+    // totals are pinned once, in `vectors.test.ts` and `root-nested-standalone.test.ts`).
+    expect(vectors.length).toBeGreaterThanOrEqual(349);
+    expect(vectors.filter((candidate) => candidate.kind === 'accept').length).toBeGreaterThanOrEqual(262);
+    expect(vectors.filter((candidate) => candidate.kind === 'reject').length).toBeGreaterThanOrEqual(87);
     // The C4e block is exactly the tail of the fixture.
     const tail = vectors.slice(-14);
     expect(tail.filter((candidate) => candidate.kind === 'accept').length).toBe(8);

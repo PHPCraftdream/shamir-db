@@ -153,8 +153,10 @@ describe('grammar round: closed covered set', () => {
   });
 
   it('the shared vector totals of the round hold', () => {
-    expect(vectors.length).toBe(360);
-    expect(vectors.filter((candidate) => candidate.kind === 'reject').length).toBe(90);
+    // Lower bounds only: later rounds append their own blocks (the exact merged
+    // totals are pinned once, in `vectors.test.ts` and `root-nested-standalone.test.ts`).
+    expect(vectors.length).toBeGreaterThanOrEqual(360);
+    expect(vectors.filter((candidate) => candidate.kind === 'reject').length).toBeGreaterThanOrEqual(90);
   });
 
   it('no externally tagged enum variant rides the new member forms (empty variant-form seeds)', () => {
