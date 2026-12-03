@@ -20,7 +20,17 @@ import { isSliceAdapter, SLICE_CODEC } from '../../root/nested.js';
 
 describe('adapter registry (round C4c-2)', () => {
   it('the registry is closed and frozen and holds exactly the implemented adapters', () => {
-    expect(Object.keys(ADAPTERS)).toEqual(['DurabilityOverride', 'TableRef', 'RecordId', 'TransactionInfo', 'Filter', 'FilterValue']);
+    expect(Object.keys(ADAPTERS)).toEqual([
+      'DurabilityOverride',
+      'TableRef',
+      'RecordId',
+      'TransactionInfo',
+      'Filter',
+      'FilterValue',
+      'ListActivityReq',
+      'ListShapeStatsReq',
+      'ResetShapeStatsReq',
+    ]);
     expect(Object.isFrozen(ADAPTERS)).toBe(true);
     expect(getAdapter('DurabilityOverride')).toBe(DURABILITY_OVERRIDE_ADAPTER);
     expect(getAdapter('TableRef')).toBe(TABLE_REF_ADAPTER);

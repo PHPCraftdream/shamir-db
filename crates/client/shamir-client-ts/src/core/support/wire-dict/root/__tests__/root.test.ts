@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { UnsupportedRootVariantError, WireStrictError, type WireStrictErrorKind } from '../../primitives/errors.js';
 import {
   DB_REQUEST_IDS,
+  DB_REQUEST_PAYLOAD_ENUMS,
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_IDS,
   DB_RESPONSE_PAYLOAD_FIELDS,
@@ -38,7 +39,9 @@ const REQUEST_TABLE = DB_REQUEST_IDS as unknown as Readonly<Record<string, RootV
 const RESPONSE_TABLE = DB_RESPONSE_IDS as unknown as Readonly<Record<string, RootVariantEntry>>;
 
 const SLICE_PAYLOAD_VARIANTS: Readonly<Record<string, ReadonlySet<string>>> = {
-  DbRequest: new Set<string>(Object.keys(DB_REQUEST_PAYLOAD_FIELDS)),
+  // Round C4d: the seeded NEWTYPE-over-slice-enum variants ride
+  // `DB_REQUEST_PAYLOAD_ENUMS` and count as supported payload variants.
+  DbRequest: new Set<string>([...Object.keys(DB_REQUEST_PAYLOAD_FIELDS), ...Object.keys(DB_REQUEST_PAYLOAD_ENUMS)]),
   DbResponse: new Set<string>(Object.keys(DB_RESPONSE_PAYLOAD_FIELDS)),
 };
 
@@ -126,9 +129,10 @@ describe('root codec slice: accept vectors', () => {
     // omitted-isolation canonical frame of task #242 continuation 2) plus the
     // four round C4a frames (wait_for_visibility, tx_commit with None,
     // tx_commit with Some, visibility_observed) and the two round C4c-2
-    // adapter-riding frames (get_record, tx_committed); only execute is
-    // outside the slice.
-    expect(tested).toBe(48);
+    // adapter-riding frames (get_record, tx_committed) and the round C4d
+    // `repl` frame over the `ReplRequest` ext enum; only execute is outside
+    // the slice.
+    expect(tested).toBe(49);
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {

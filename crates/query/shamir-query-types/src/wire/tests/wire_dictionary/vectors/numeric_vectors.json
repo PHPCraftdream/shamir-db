@@ -2762,5 +2762,97 @@
     "kind": "reject",
     "hex": "8100820091a178018105a179ff",
     "error": "decode"
+  },
+  {
+    "name": "list-activity-with-options",
+    "family": "ListActivityReq",
+    "type": "ListActivityReq",
+    "kind": "accept",
+    "hex": "8400010101020a03a163"
+  },
+  {
+    "name": "list-activity-without-options",
+    "family": "ListActivityReq",
+    "type": "ListActivityReq",
+    "kind": "accept",
+    "hex": "8200010101"
+  },
+  {
+    "name": "list-activity-scope-all-kind-all",
+    "family": "ListActivityReq",
+    "type": "ListActivityReq",
+    "kind": "accept",
+    "hex": "8200000104"
+  },
+  {
+    "name": "schema-migration-predecessor-zero",
+    "family": "SchemaMigrationPredecessor",
+    "type": "SchemaMigrationPredecessor",
+    "kind": "accept",
+    "hex": "82010002dc00200000000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+    "name": "dbrequest-repl-frame-hello",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "variant": "repl",
+    "hex": "8108810082000101a16e"
+  },
+  {
+    "name": "reject-list-activity-unknown-id",
+    "family": "ListActivityReq",
+    "type": "ListActivityReq",
+    "kind": "reject",
+    "hex": "830000010004c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-list-activity-signed-identifier",
+    "family": "ListActivityReq",
+    "type": "ListActivityReq",
+    "kind": "reject",
+    "hex": "81d000c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-list-activity-nil",
+    "family": "ListActivityReq",
+    "type": "ListActivityReq",
+    "kind": "reject",
+    "hex": "c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-list-shape-stats-unknown-id",
+    "family": "ListShapeStatsReq",
+    "type": "ListShapeStatsReq",
+    "kind": "reject",
+    "hex": "8200a46d61696e02c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-list-shape-stats-string-identifier",
+    "family": "ListShapeStatsReq",
+    "type": "ListShapeStatsReq",
+    "kind": "reject",
+    "hex": "81a178c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-reset-shape-stats-unknown-id",
+    "family": "ResetShapeStatsReq",
+    "type": "ResetShapeStatsReq",
+    "kind": "reject",
+    "hex": "8200a46d61696e01c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-reset-shape-stats-string-identifier",
+    "family": "ResetShapeStatsReq",
+    "type": "ResetShapeStatsReq",
+    "kind": "reject",
+    "hex": "81a178c0",
+    "error": "invalid-identifier"
   }
 ]

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { generateNestedTables, memberTag } from '../generate-nested.js';
+import { DB_REQUEST_PAYLOAD_ENUMS } from '../generated/ids.gen.js';
 import {
   SLICE_ADAPTERS,
   SLICE_ENUMS,
@@ -14,8 +15,10 @@ import {
 import {
   ADAPTER_MODULE_NAMES,
   ADAPTER_ORACLE_SEEDS,
+  ROOT_ENUM_PAYLOAD_SEEDS_MIRROR,
   SLICE,
   memberAdmissible,
+  payloadEnumInnerAdmissible,
   sliceSelection,
   snapshot,
   structMemberAdmissible,
@@ -35,6 +38,11 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     const expected = Object.keys(snapshot.types).filter((name) => ADAPTER_ORACLE_SEEDS.has(name));
     expect(Object.keys(SLICE_ADAPTERS)).toEqual(expected);
     expect(Object.keys(SLICE_ADAPTERS)).toEqual([
+      // Round C4d: the three admin request adapters join FIRST (snapshot
+      // key order: indices 19/25/26 against 38/42/52/222).
+      'ListActivityReq',
+      'ListShapeStatsReq',
+      'ResetShapeStatsReq',
       'DurabilityOverride',
       'TableRef',
       'TransactionInfo',
@@ -213,6 +221,28 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     const generated = generateNestedTables(mutated);
     expect(generated).not.toBe(committedNested);
     expect(generated).toContain("'TableRef': Object.freeze({ adapter: 'table-ref', members: 3 })");
+  });
+
+  it('the DbRequest:repl seed mirror pins the generated payload-enum table exactly (round C4d)', () => {
+    // Independent root-qualified mirror: only `DbRequest:repl` is seeded; the
+    // same-named `DbResponse` variant exists in the snapshot but stays OUT
+    // (no DbResponse enum table is generated at all).
+    const seeded = [...ROOT_ENUM_PAYLOAD_SEEDS_MIRROR];
+    expect(seeded).toEqual(['DbRequest:repl']);
+    expect({ ...DB_REQUEST_PAYLOAD_ENUMS }).toEqual(
+      Object.fromEntries(
+        seeded
+          .filter((key) => key.startsWith('DbRequest:'))
+          .map((key) => [key.slice('DbRequest:'.length), 'ReplRequest']),
+      ),
+    );
+    expect(seeded.some((key) => key.startsWith('DbResponse:'))).toBe(false);
+    expect(snapshot.types['DbResponse']!.variants!.some((variant) => variant.wire === 'repl')).toBe(true);
+    // Mirror of the external-not-all-unit gate: the seeded inner type is an
+    // externally tagged enum with a non-unit variant; the same wire name on
+    // the OTHER root is not a valid key (root qualification).
+    expect(payloadEnumInnerAdmissible('DbRequest', 'repl', 'ReplRequest', SLICE)).toBe(true);
+    expect(payloadEnumInnerAdmissible('DbResponse', 'repl', 'ReplRequest', SLICE)).toBe(false);
   });
 
   it('the rows are read from the snapshot: a missing or demoted seed fails closed', () => {

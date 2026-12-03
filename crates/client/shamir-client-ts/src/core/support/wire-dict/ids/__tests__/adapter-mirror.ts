@@ -44,9 +44,44 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   // in `../nested-seeds.ts`).
   Filter: 'filter',
   FilterValue: 'filter-value',
+  // Round C4d: the three hand-written admin request adapters
+  // (`adapters/impl/c4d/requests.ts`), pinned by the converted oracles under
+  // `converted/admin_side/requests/`.
+  ListActivityReq: 'list-activity-req',
+  ListShapeStatsReq: 'list-shape-stats-req',
+  ResetShapeStatsReq: 'reset-shape-stats-req',
 };
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADAPTER_MODULE_NAMES));
 export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([]);
+
+/** Round C4d INDEPENDENT root-qualified enum-payload seed mirror (must mirror
+ * `ROOT_ENUM_PAYLOAD_SEEDS` in `../nested-seeds.ts`): keys are `<root>:<wire>`
+ * because the same-named `repl` variant exists on BOTH roots; only the
+ * `DbRequest` one joins the `<ROOT>_PAYLOAD_ENUMS` table. */
+export const ROOT_ENUM_PAYLOAD_SEEDS_MIRROR: ReadonlySet<string> = new Set(['DbRequest:repl']);
+
+/**
+ * Mirror of the generator's `payloadEnumType` inner-type gate (round C4d):
+ * the seeded NEWTYPE variant `<root>:${wire}` is an enum payload ONLY when
+ * its inner type is a slice EXTERNALLY TAGGED enum (no enum-level
+ * `flatten`) with at least one non-unit variant — an already-selected
+ * ALL-UNIT enum is never admitted; the key stays the exact root-qualified
+ * `${root}:${wire}` (mirror of `ROOT_ENUM_PAYLOAD_SEEDS` in
+ * `../nested-seeds.ts`).
+ */
+export function payloadEnumInnerAdmissible(
+  root: string,
+  wire: string,
+  inner: string,
+  slice: ReadonlySet<string>,
+): boolean {
+  if (!ROOT_ENUM_PAYLOAD_SEEDS_MIRROR.has(`${root}:${wire}`)) return false;
+  if (!EXT_ENUM_ORACLE_SEEDS.has(inner) || !slice.has(inner)) return false;
+  const entry = snapshot.types[inner];
+  if (entry === undefined || entry.kind !== 'enum') return false;
+  if ((entry.serde ?? []).some((fact) => fact.name === 'flatten')) return false;
+  return (entry.variants ?? []).some((variant) => variant.shape !== 'unit');
+}
 
 /** Strip one `Option`/`Vec` wrapper. */
 function unwrapBase(type: string): string {
@@ -75,12 +110,16 @@ function baseIsTerminal(base: string): boolean {
     base === 'usize' ||
     base === 'f64' ||
     /^\[String; \d+\]$/.test(base) ||
+    /^\[u8; \d+\]$/.test(base) || // round C4d: the fixed byte-array terminal
     /^[ui](8|16|32|64)$/.test(base)
   );
 }
 
 function newtypeTerminal(type: string): boolean {
-  return type !== 'Vec<u8>' && !/^\[String; \d+\]$/.test(type) && baseIsTerminal(type);
+  // Round C4d review fix: a `[u8; N]` inner type is NOT a newtype terminal —
+  // the generator's `terminalTag` has no byte-array tag (byte arrays are a
+  // MEMBER grammar only, `memberTag`), so the mirror excludes it here too.
+  return type !== 'Vec<u8>' && !/^\[String; \d+\]$/.test(type) && !/^\[u8; \d+\]$/.test(type) && baseIsTerminal(type);
 }
 
 /** Independent fixed-point mirror of `sliceSelection` (C4c-2 shape); member eligibility mirrors `memberTag`. */
@@ -159,7 +198,7 @@ export function sliceSelection(
 function structNeedsC4C1Seed(fields: readonly { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }[], slice: ReadonlySet<string>): boolean {
   return fields.some((field) => {
     const base = shortName(unwrapBase(field.type));
-    if (base === 'usize' || base === 'f64' || /^\[String; \d+\]$/.test(base)) return true;
+    if (base === 'usize' || base === 'f64' || /^\[String; \d+\]$/.test(base) || /^\[u8; \d+\]$/.test(base)) return true;
     // Round C4gh: the `FieldPath` alias admission is a widened fact too.
     if (base === 'FieldPath') return true;
     if (structRidesDoubleOption([field]) || structRidesTuplePair([field])) return true; // round grammar
@@ -230,6 +269,8 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'DdlOpState',
   'PurgeScope',
   'SubAction',
+  // Round C4d mirror: `admin_side/repl_request_tests.rs` pins the bytes.
+  'ReplRequest',
 ]);
 
 const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
@@ -249,6 +290,7 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // Round grammar (mirror of `../nested-seeds.ts`; buffer_config_tests.rs
   // 184-201, buffer_ops_tests.rs 48-62, interner_delta_tests.rs 9-74).
   'BufferConfigPatch', 'AlterBufferConfigOp', 'InternerDelta',
+  'SchemaMigrationPredecessor', // round C4d: the [u8; 32] widening rider
 ]);
 // Round grammar seeds (mirror of `../nested-seeds.ts`).
 const DOUBLE_OPTION_STRUCT_SEEDS: ReadonlySet<string> = new Set(['BufferConfigPatch']);
@@ -329,7 +371,7 @@ export function memberAdmissible<F extends {
   const optionMatch = /^Option<(.+)>$/.exec(type);
   if (optionMatch !== null) type = optionMatch[1]!;
   if (field.type === 'Option<Option<u64>>' && facts.some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')) return true;
-  if (newtypeTerminal(type) || /^\[String; \d+\]$/.test(type)) return true;
+  if (newtypeTerminal(type) || /^\[String; \d+\]$/.test(type) || /^\[u8; \d+\]$/.test(type)) return true;
   if (type === 'Vec<u8>') return facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
   if (field.type === 'Vec<(u64, String)>') return true; // round grammar
   const vecMatch = /^Vec<(.+)>$/.exec(type);

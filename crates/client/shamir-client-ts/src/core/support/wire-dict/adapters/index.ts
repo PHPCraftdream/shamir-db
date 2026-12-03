@@ -12,3 +12,9 @@ export { DURABILITY_OVERRIDE_ADAPTER } from './impl/durability-override.js';
 export { TRANSACTION_INFO_ADAPTER } from './impl/transaction-info.js';
 export { FILTER_ADAPTER } from './impl/c4e/filter.js';
 export { FILTER_VALUE_ADAPTER } from './impl/c4e/filter-value.js';
+// Round C4d: the three hand-written admin request adapters.
+export {
+  LIST_ACTIVITY_REQ_ADAPTER,
+  LIST_SHAPE_STATS_REQ_ADAPTER,
+  RESET_SHAPE_STATS_REQ_ADAPTER,
+} from './impl/c4d/requests.js';

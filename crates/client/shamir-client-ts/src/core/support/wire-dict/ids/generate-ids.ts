@@ -23,6 +23,17 @@
  * pinned byte rule (`wire/db_message.rs` lines 385, 404-420, the fixed
  * 16-byte bin form).
  *
+ * Round C4d: a NEWTYPE variant whose single inner type is a slice
+ * EXTERNALLY TAGGED ENUM carries the enum value itself as the variant
+ * payload (the wire frame is `{root_id: <enum bytes>}`); the payload rows
+ * of such a variant are emitted into the separate `<ROOT>_PAYLOAD_ENUMS`
+ * table (variant wire name → inner enum type), NOT the member-map payload
+ * field tables. The widening is a round fact, so the variant joins ONLY
+ * behind the closed, ROOT-QUALIFIED `ROOT_ENUM_PAYLOAD_SEEDS` list in
+ * `./nested-seeds.ts` (seeded: `DbRequest:repl`, DbRequest over
+ * `ReplRequest`, pinned by the
+ * `converted/admin_side/repl_request_tests.rs` accept frames).
+ *
  * The function is pure: it throws a clear error on a missing root, a
  * non-enum root, a duplicate variant name or an unsupported serde fact on a
  * terminal field, and never mutates its input.
@@ -39,8 +50,11 @@ import {
   isAdapterOwnedBase,
   memberTag,
   ROOT_ADAPTER_PAYLOAD_SEEDS,
+  ROOT_ENUM_PAYLOAD_SEEDS,
   selectSliceTypes,
 } from './generate-nested.js';
+
+export { ROOT_ENUM_PAYLOAD_SEEDS };
 
 const ROOT_NAMES = ['DbRequest', 'DbResponse'] as const;
 
@@ -82,6 +96,13 @@ const PAYLOAD_CONST: Record<(typeof ROOT_NAMES)[number], string> = {
   DbResponse: 'DB_RESPONSE_PAYLOAD_FIELDS',
 };
 
+/** Generated constant name of the seeded NEWTYPE-over-slice-enum payload
+ * tables of a root (round C4d). */
+const PAYLOAD_ENUM_CONST: Record<(typeof ROOT_NAMES)[number], string> = {
+  DbRequest: 'DB_REQUEST_PAYLOAD_ENUMS',
+  DbResponse: 'DB_RESPONSE_PAYLOAD_ENUMS',
+};
+
 /** Header of the generated module: no type declarations, tables and counts only. */
 const MODULE_HEADER = `/**
  * GENERATED FILE - do not edit by hand.
@@ -93,7 +114,9 @@ const MODULE_HEADER = `/**
  * drift test \`ids/__tests__/ids-drift.test.ts\` regenerates this text and
  * asserts equality with the committed file. Payload rows may carry a \`vec\`
  * flag (\`Vec\` of a nested slice type) and a pinned default value \`dv\` (the
- * Rust \`default\`), and a member type may name a nested slice type.
+ * Rust \`default\`), and a member type may name a nested slice type. The
+ * seeded NEWTYPE-over-slice-enum payload variants (round C4d) carry their
+ * enum type in \`<ROOT>_PAYLOAD_ENUMS\`.
  */
 `;
 
@@ -285,12 +308,40 @@ function shortName(type: string): string {
  * `wire/db_message.rs`), `with` only for `serde_bytes` on `Vec<u8>` and
  * (round C4c-2 continuation) `record_id_wire` on `RecordId`.
  */
+function payloadEnumType(
+  root: (typeof ROOT_NAMES)[number],
+  variant: SnapshotVariant,
+  sliceTypes: ReadonlySet<string>,
+  snapshotTypes: SnapshotTypes,
+): string | undefined {
+  if (variant.shape !== 'newtype' || variant.fields.length !== 1) return undefined;
+  const inner = variant.fields[0]!.type;
+  const base = inner.includes('::') ? inner.slice(inner.lastIndexOf('::') + 2) : inner;
+  // Round C4d: the ROOT-QUALIFIED seed key (`DbRequest:repl`) — a variant
+  // wire name alone is ambiguous across the two roots (root variant ids are
+  // per-root declarations).
+  if (!sliceTypes.has(base) || !ROOT_ENUM_PAYLOAD_SEEDS.has(`${root}:${variant.wire}`)) return undefined;
+  const entry = snapshotTypes[base];
+  if (entry === undefined || entry.kind !== 'enum') return undefined;
+  // Round C4d: the inner enum must be EXTERNALLY TAGGED (no enum-level
+  // `flatten`) and NOT an already-selected ALL-UNIT enum (at least one
+  // non-unit variant) — an all-unit enum carries no enum payload grammar.
+  if ((entry.serde ?? []).some((fact) => fact.name === 'flatten')) return undefined;
+  return (entry.variants ?? []).some((variant) => variant.shape !== 'unit') ? base : undefined;
+}
+
 function payloadFieldRows(
+  root: (typeof ROOT_NAMES)[number],
   variant: SnapshotVariant,
   sliceTypes: ReadonlySet<string>,
   snapshotTypes: SnapshotTypes,
 ): readonly PayloadFieldRow[] | undefined {
   if (variant.shape === 'unit' || variant.fields.length === 0) {
+    return undefined;
+  }
+  // Round C4d: a seeded NEWTYPE-over-slice-ENUM variant is NOT a member-map
+  // payload; it emits into `<ROOT>_PAYLOAD_ENUMS` (see `emitPayloadEnums`).
+  if (payloadEnumType(root, variant, sliceTypes, snapshotTypes) !== undefined) {
     return undefined;
   }
   // Round C4c-2 adapter gate: a STRUCT variant whose eligibility rides an
@@ -370,7 +421,7 @@ function emitPayloadFields(
 ): string {
   const entries: string[] = [];
   for (const variant of variants) {
-    const rows = payloadFieldRows(variant, sliceTypes, snapshotTypes);
+    const rows = payloadFieldRows(root, variant, sliceTypes, snapshotTypes);
     if (rows === undefined) {
       continue;
     }
@@ -401,6 +452,30 @@ ${entries.join('\n')}
 });`;
 }
 
+/** The seeded NEWTYPE-over-slice-ENUM payload table of a root (round C4d):
+ * variant wire name → inner enum type; empty for a root without seeds. */
+function emitPayloadEnums(
+  root: (typeof ROOT_NAMES)[number],
+  variants: readonly SnapshotVariant[],
+  sliceTypes: ReadonlySet<string>,
+  snapshotTypes: SnapshotTypes,
+): string {
+  const entries: string[] = [];
+  for (const variant of variants) {
+    const type = payloadEnumType(root, variant, sliceTypes, snapshotTypes);
+    if (type === undefined) {
+      continue;
+    }
+    entries.push(`  '${variant.wire}': '${type}',`);
+  }
+  if (entries.length === 0) {
+    return '';
+  }
+  return `export const ${PAYLOAD_ENUM_CONST[root]} = Object.freeze({
+${entries.join('\n')}
+});`;
+}
+
 /**
  * Validate the parsed wire dictionary snapshot and return the exact text of
  * the generated id table module `ids.gen.ts` (LF line endings, two-space
@@ -414,7 +489,8 @@ export function generateIdTables(snapshot: unknown): string {
   const sections = [
     ...ROOT_NAMES.map((root) => emitRoot(root, roots.get(root)!)),
     ...ROOT_NAMES.map((root) => emitPayloadFields(root, roots.get(root)!, sliceTypes, snapshotTypes)),
-  ];
+    ...ROOT_NAMES.map((root) => emitPayloadEnums(root, roots.get(root)!, sliceTypes, snapshotTypes)),
+  ].filter((section) => section.length > 0);
   return `${MODULE_HEADER}
 ${sections.join('\n\n')}
 `;

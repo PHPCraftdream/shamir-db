@@ -23,6 +23,7 @@ import { describe, expect, it } from 'vitest';
 import { UnsupportedRootVariantError, WireStrictError } from '../../primitives/errors.js';
 import {
   DB_REQUEST_IDS,
+  DB_REQUEST_PAYLOAD_ENUMS,
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_IDS,
   DB_RESPONSE_PAYLOAD_FIELDS,
@@ -81,6 +82,19 @@ const PAYLOAD_TABLES = {
   DbResponse: DB_RESPONSE_PAYLOAD_FIELDS as unknown as Readonly<Record<string, readonly RootStructField[]>>,
 } as const;
 
+// Round C4d: the seeded NEWTYPE-over-slice-enum payload variants (the
+// payload IS the enum value) — supported at the root like a payload variant,
+// but carried in `DB_REQUEST_PAYLOAD_ENUMS`, not the member-map tables.
+const PAYLOAD_ENUM_TABLES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  DbRequest: DB_REQUEST_PAYLOAD_ENUMS as unknown as Readonly<Record<string, string>>,
+  DbResponse: {},
+};
+
+/** True when the root variant payload is supported (member-map or enum table). */
+function supportsPayload(type: string, variant: string): boolean {
+  return variant in PAYLOAD_TABLES[type as keyof typeof PAYLOAD_TABLES] || variant in PAYLOAD_ENUM_TABLES[type]!;
+}
+
 interface IdEntry {
   readonly id: number;
   readonly unit: boolean;
@@ -138,7 +152,7 @@ function inSlice(type: string, variant: string | undefined): boolean {
   if (entry === undefined) {
     return false;
   }
-  return entry.unit || variant in PAYLOAD_TABLES[type as keyof typeof PAYLOAD_TABLES];
+  return entry.unit || supportsPayload(type, variant);
 }
 
 function decodeOf(type: string): (bytes: Uint8Array) => Record<string, unknown> {
@@ -161,6 +175,99 @@ function shortName(type: string): string {
   return at === -1 ? type : type.slice(at + 2);
 }
 
+interface LocalSerde {
+  readonly name: string;
+  readonly value?: string;
+}
+interface LocalField {
+  readonly wire: string;
+  readonly type: string;
+  readonly serde?: readonly LocalSerde[];
+}
+
+function unwrap(type: string): string {
+  const option = /^Option<(.+)>$/.exec(type);
+  let inner = option !== null ? option[1]! : type;
+  const vec = /^Vec<(.+)>$/.exec(inner);
+  if (vec !== null) {
+    inner = vec[1]!;
+  }
+  return inner;
+}
+
+function terminal(base: string): boolean {
+  return (
+    base === 'bool' ||
+    base === 'String' ||
+    base === 'Vec<u8>' ||
+    base === 'Vec<String>' ||
+    /^[ui](8|16|32|64)$/.test(base)
+  );
+}
+
+const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId']);
+
+/**
+ * Supported-field membership: no `flatten`, no `deserialize_with`, no
+ * `with` beyond `serde_bytes` on exact `Vec<u8>` or the pinned
+ * `record_id_wire` on exactly `RecordId` (the C4c-2 continuation rule of
+ * `memberTag` in `ids/generate-ids.ts`), and `Vec<u8>` is
+ * terminal `bytes` ONLY under `with: serde_bytes` (an unannotated
+ * `Vec<u8>` is not admissible). A member is admissible when it is
+ * supported and its unwrapped base is terminal, in `slice`, or one of
+ * the closed adapter seeds (an adapter-owned member resolves through the
+ * registry, never through a table). Shared at MODULE level (correctly
+ * ordered before every caller) so `sliceSelection` and
+ * `selectedPayloadVariants` read the ONE declaration — a scoped const
+ * here would be a use-before-init (TDZ) hazard for the later caller.
+ */
+function memberSupported(field: LocalField, slice: ReadonlySet<string>): boolean {
+  const facts = field.serde ?? [];
+  if (
+    !facts.every(
+      (fact) =>
+        fact.name !== 'flatten' &&
+        // `deserialize_tx_isolation` is bytes-neutral (it validates the
+        // already-decoded declaration index), so it does not change the
+        // wire rule: tx_begin stays covered. Every OTHER
+        // `deserialize_with` still excludes the member.
+        (fact.name !== 'deserialize_with' || fact.value === 'deserialize_tx_isolation') &&
+        // Round C4c-2: `serde_bytes` on exact `Vec<u8>` AND the pinned
+        // `record_id_wire` on EXACTLY `RecordId` (shortName of the RAW
+        // type, mirroring `memberTag`); every other `with` excludes.
+        (fact.name !== 'with' ||
+          (fact.value === 'serde_bytes' && field.type === 'Vec<u8>') ||
+          (fact.value === 'record_id_wire' && shortName(field.type) === 'RecordId')),
+    )
+  ) {
+    return false;
+  }
+  if (field.type === 'Vec<u8>' && !facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes')) {
+    return false;
+  }
+  const base = shortName(unwrap(field.type));
+  return terminal(base) || slice.has(base) || ADAPTER_SEEDS.has(base);
+}
+
+// Round C4d: the INDEPENDENT root-qualified enum-payload seed (the mirror of
+// `ROOT_ENUM_PAYLOAD_SEEDS` in `ids/nested-seeds.ts`). The keys are
+// ROOT-QUALIFIED (`<root>:<wire>`, e.g. `DbRequest:repl`) — a bare variant
+// wire name is ambiguous across the two roots, whose variant id spaces are
+// independent declarations; the root qualification is what keeps another
+// root carrying the SAME wire name out.
+const ROOT_ENUM_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['DbRequest:repl']);
+
+// Round C4a: the externally tagged enums whose unit/struct-variant numeric
+// bytes a converted oracle pins with exact goldens (`visibility_tests.rs`
+// lines 43-113, `tagged/list_op_tests.rs` lines 44-112 and
+// `untagged/group_ref_tests.rs` lines 14-87); the seed list mirrors
+// `EXT_ENUM_ORACLE_SEEDS` in `ids/generate-nested.ts`.
+const EXT_ENUM_SEEDS: ReadonlySet<string> = new Set([
+  'VisibilityWait', 'VisibilityState', 'ListOp', 'GroupRef',
+  // Round C4d: `ReplRequest` (mirrors `EXT_ENUM_ORACLE_SEEDS`).
+  'ReplRequest',
+]);
+
 /**
  * The INDEPENDENT slice-variant rule over the snapshot (the oracle): the
  * fixed-point selection of round C3 (verdict `indexed` plain unit enums,
@@ -172,16 +279,7 @@ function shortName(type: string): string {
  * `Vec<u8>` only under `with: serde_bytes` — or slice types) or a newtype
  * over a slice STRUCT.
  */
-function selectedPayloadVariants(root: string): readonly string[] {
-  interface LocalSerde {
-    readonly name: string;
-    readonly value?: string;
-  }
-  interface LocalField {
-    readonly wire: string;
-    readonly type: string;
-    readonly serde?: readonly LocalSerde[];
-  }
+function sliceSelection(): ReadonlySet<string> {
   const types = snapshot.types as Record<
     string,
     {
@@ -193,74 +291,9 @@ function selectedPayloadVariants(root: string): readonly string[] {
       readonly fields?: readonly LocalField[];
     }
   >;
-  const terminal = (base: string): boolean =>
-    base === 'bool' ||
-    base === 'String' ||
-    base === 'Vec<u8>' ||
-    base === 'Vec<String>' ||
-    /^[ui](8|16|32|64)$/.test(base);
-  const unwrap = (type: string): string => {
-    const option = /^Option<(.+)>$/.exec(type);
-    let inner = option !== null ? option[1]! : type;
-    const vec = /^Vec<(.+)>$/.exec(inner);
-    if (vec !== null) {
-      inner = vec[1]!;
-    }
-    return inner;
-  };
   const slice = new Set<string>(['SecretString']);
-  // Round C4c-2: the adapter-owned family and the seeded root payload
-  // variants, mirroring `ADAPTER_ORACLE_SEEDS` / `ROOT_ADAPTER_PAYLOAD_SEEDS`
-  // in `ids/generate-nested.ts` (item 2 `get_record`, item 4 `tx_committed`).
-  const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId']);
-  const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
-  // Round C4a: the externally tagged enums whose unit/struct-variant numeric
-  // bytes a converted oracle pins with exact goldens (`visibility_tests.rs`
-  // lines 43-113, `tagged/list_op_tests.rs` lines 44-112 and
-  // `untagged/group_ref_tests.rs` lines 14-87); the seed list
-  // mirrors `EXT_ENUM_ORACLE_SEEDS` in `ids/generate-nested.ts`.
-  const EXT_ENUM_SEEDS: ReadonlySet<string> = new Set([
-    'VisibilityWait',
-    'VisibilityState',
-    'ListOp',
-    'GroupRef',
-  ]);
-  // Supported-field membership: no `flatten`, no `deserialize_with`, no
-  // `with` beyond `serde_bytes` on exact `Vec<u8>` or the pinned
-  // `record_id_wire` on exactly `RecordId` (the C4c-2 continuation rule of
-  // `memberTag` in `ids/generate-ids.ts`), and `Vec<u8>` is
-  // terminal `bytes` ONLY under `with: serde_bytes` (an unannotated
-  // `Vec<u8>` is not admissible). A member is admissible when it is
-  // supported and its unwrapped base is terminal, in the slice, or one of
-  // the closed adapter seeds (an adapter-owned member resolves through the
-  // registry, never through a table).
-  const memberSupported = (field: LocalField): boolean => {
-    const facts = field.serde ?? [];
-    if (
-      !facts.every(
-        (fact) =>
-          fact.name !== 'flatten' &&
-          // `deserialize_tx_isolation` is bytes-neutral (it validates the
-          // already-decoded declaration index), so it does not change the
-          // wire rule: tx_begin stays covered. Every OTHER
-          // `deserialize_with` still excludes the member.
-          (fact.name !== 'deserialize_with' || fact.value === 'deserialize_tx_isolation') &&
-          // Round C4c-2: `serde_bytes` on exact `Vec<u8>` AND the pinned
-          // `record_id_wire` on EXACTLY `RecordId` (shortName of the RAW
-          // type, mirroring `memberTag`); every other `with` excludes.
-          (fact.name !== 'with' ||
-            (fact.value === 'serde_bytes' && field.type === 'Vec<u8>') ||
-            (fact.value === 'record_id_wire' && shortName(field.type) === 'RecordId')),
-      )
-    ) {
-      return false;
-    }
-    if (field.type === 'Vec<u8>' && !facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes')) {
-      return false;
-    }
-    const base = shortName(unwrap(field.type));
-    return terminal(base) || slice.has(base) || ADAPTER_SEEDS.has(base);
-  };
+  // Supported-field membership and the closed adapter seeds live at the
+  // module level (see `memberSupported` above).
   let changed = true;
   while (changed) {
     changed = false;
@@ -295,7 +328,7 @@ function selectedPayloadVariants(root: string): readonly string[] {
         if (entry.impl !== 'derived') continue;
         const fields = entry.fields ?? [];
         if (fields.length === 0) continue;
-        const supported = fields.every(memberSupported);
+        const supported = fields.every((field) => memberSupported(field, slice));
         const allIn =
           supported &&
           fields.every((field) => {
@@ -309,6 +342,61 @@ function selectedPayloadVariants(root: string): readonly string[] {
       }
     }
   }
+  return slice;
+}
+
+/**
+ * Round C4d: the INDEPENDENT selector for the `<ROOT>_PAYLOAD_ENUMS` tables
+ * (the oracle the generated enum-payload table is held against): a NEWTYPE
+ * root variant carrying EXACTLY one member whose inner type is a slice
+ * EXTERNALLY TAGGED ENUM, admitted ONLY behind the root-qualified seed key
+ * `${root}:${wire}` — so another root reusing the wire name `repl` (or any
+ * other seeded name) cannot join, and a newtype over a slice STRUCT or a
+ * transparent newtype is never admitted here.
+ */
+function selectedEnumPayloadVariants(root: string, slice: ReadonlySet<string>): readonly string[] {
+  const selected: string[] = [];
+  const types = snapshot.types as Record<
+    string,
+    {
+      readonly kind?: string;
+      readonly serde?: readonly { readonly name: string }[];
+      readonly variants?: readonly { readonly shape: string }[];
+    }
+  >;
+  for (const variant of snapshot.types[root]!.variants) {
+    if (variant.shape !== 'newtype') continue;
+    const fields = variant.fields ?? [];
+    if (fields.length !== 1) continue;
+    const base = shortName(fields[0]!.type);
+    const entry = types[base];
+    if (
+      ROOT_ENUM_PAYLOAD_SEEDS.has(`${root}:${variant.wire}`) &&
+      EXT_ENUM_SEEDS.has(base) &&
+      slice.has(base) &&
+      entry !== undefined &&
+      entry.kind === 'enum' &&
+      // Externally tagged (no enum-level `flatten`) and NOT an all-unit
+      // enum: at least one non-unit variant (mirrors `payloadEnumType`).
+      !(entry.serde ?? []).some((fact) => fact.name === 'flatten') &&
+      (entry.variants ?? []).some((candidate) => candidate.shape !== 'unit')
+    ) {
+      selected.push(variant.wire);
+    }
+  }
+  return selected;
+}
+
+/** The INDEPENDENT root payload selection (member map): the C3 variant rule
+ * plus the C4c-2 seeded adapter gate, over `sliceSelection()`. */
+function selectedPayloadVariants(root: string): readonly string[] {
+  interface LocalField {
+    readonly wire: string;
+    readonly type: string;
+  }
+  const types = snapshot.types as Record<string, { readonly kind?: string }>;
+  const slice = sliceSelection();
+  const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
   const selected: string[] = [];
   for (const variant of snapshot.types[root]!.variants) {
     if (variant.shape === 'unit' || !variant.fields || variant.fields.length === 0) {
@@ -317,6 +405,11 @@ function selectedPayloadVariants(root: string): readonly string[] {
     if (variant.shape === 'newtype') {
       const base = shortName(variant.fields[0]!.type);
       const structEntry = types[base];
+      // Round C4d: a NEWTYPE over a slice EXTERNALLY TAGGED ENUM carries the
+      // enum value itself, admitted ONLY behind the root-qualified seed key
+      // `DbRequest:repl` (mirrors `ROOT_ENUM_PAYLOAD_SEEDS` in
+      // `ids/nested-seeds.ts`) — into `DB_REQUEST_PAYLOAD_ENUMS`, so the
+      // member-map payload selection here EXCLUDES the seeded enum variant.
       if (slice.has(base) && structEntry !== undefined && structEntry.kind === 'struct') {
         selected.push(variant.wire);
       }
@@ -327,7 +420,7 @@ function selectedPayloadVariants(root: string): readonly string[] {
     if (ridesAdapter && !PAYLOAD_ADAPTER_SEEDS.has(variant.wire)) {
       continue;
     }
-    const allIn = (variant.fields as readonly LocalField[]).every(memberSupported);
+    const allIn = (variant.fields as readonly LocalField[]).every((field) => memberSupported(field, slice));
     if (allIn) {
       selected.push(variant.wire);
     }
@@ -548,6 +641,15 @@ describe('round C2 terminal payload variants: vectors', () => {
   it('the supported payload variants equal the independently recomputed slice selection, per root', () => {
     expect(Object.keys(PAYLOAD_TABLES.DbRequest)).toEqual(selectedPayloadVariants('DbRequest'));
     expect(Object.keys(PAYLOAD_TABLES.DbResponse)).toEqual(selectedPayloadVariants('DbResponse'));
+    // Round C4d: each generated per-root enum-payload table is compared
+    // against the INDEPENDENT root-qualified selector (never a hardcoded
+    // table key list), and the seeded variant stays OUT of the member-map
+    // payload selection (it lives in the enum table only).
+    const slice = sliceSelection();
+    expect(Object.keys(PAYLOAD_ENUM_TABLES.DbRequest)).toEqual(selectedEnumPayloadVariants('DbRequest', slice));
+    expect(Object.keys(PAYLOAD_ENUM_TABLES.DbResponse)).toEqual(selectedEnumPayloadVariants('DbResponse', slice));
+    expect(selectedPayloadVariants('DbRequest')).not.toContain('repl');
+    expect(selectedPayloadVariants('DbResponse')).not.toContain('repl');
   });
 
   it('the codec behaviourally supports exactly the generated selection, probed in both directions over the full inventory', () => {
@@ -562,7 +664,7 @@ describe('round C2 terminal payload variants: vectors', () => {
     for (const type of ['DbRequest', 'DbResponse'] as const) {
       const table = ID_TABLES[type]!;
       for (const [wire, entry] of Object.entries(table)) {
-        const supported = entry.unit || wire in PAYLOAD_TABLES[type];
+        const supported = entry.unit || supportsPayload(type, wire);
         expect(
           throwsUnsupported(() => encodeOf(type)({ [tagOf(type)]: wire })),
           `${type}.${wire} encode`,

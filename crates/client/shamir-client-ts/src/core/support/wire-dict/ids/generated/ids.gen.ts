@@ -8,7 +8,9 @@
  * drift test `ids/__tests__/ids-drift.test.ts` regenerates this text and
  * asserts equality with the committed file. Payload rows may carry a `vec`
  * flag (`Vec` of a nested slice type) and a pinned default value `dv` (the
- * Rust `default`), and a member type may name a nested slice type.
+ * Rust `default`), and a member type may name a nested slice type. The
+ * seeded NEWTYPE-over-slice-enum payload variants (round C4d) carry their
+ * enum type in `<ROOT>_PAYLOAD_ENUMS`.
  */
 
 export const DB_REQUEST_IDS = Object.freeze({
@@ -236,4 +238,8 @@ export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
   'cancel_outcome': Object.freeze([
     Object.freeze({ index: 0, wire: 'outcome', type: 'CancelOutcome', option: false, serde: [] }),
   ]),
+});
+
+export const DB_REQUEST_PAYLOAD_ENUMS = Object.freeze({
+  'repl': 'ReplRequest',
 });

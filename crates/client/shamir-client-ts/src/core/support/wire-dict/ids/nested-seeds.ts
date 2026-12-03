@@ -52,6 +52,18 @@ export const MEMBER_TYPE_ALIASES: Readonly<Record<string, string>> = {
 export const FIXED_STRING_ARRAY = /^\[String; (\d+)\]$/;
 
 /**
+ * Round C4d: fixed-size BYTE array `[u8; N]` — the member grammar is a
+ * msgpack ARRAY of N unsigned 0..255 integers (NOT a bin frame), pinned by
+ * the `SchemaMigrationPredecessor` checksum goldens
+ * (`schema_migration_admin_op_tests.rs` `PLAN_NUMERIC` lines 191-199:
+ * `02 dc 00 20` + 32 zero bytes, and `NAMED_APPLY` lines 133-135: the
+ * named `dc 00 20` array16 form). The tag is `byte-array` with the pinned
+ * `len`; a struct whose membership rides it joins ONLY behind
+ * `STRUCT_ORACLE_SEEDS`.
+ */
+export const FIXED_BYTE_ARRAY = /^\[u8; (\d+)\]$/;
+
+/**
  * Round C4c-2: the CLOSED list of ADAPTER-OWNED types — hand-written types
  * whose exact numeric bytes a converted oracle pins with golden literals but
  * whose byte rule is bespoke (the table grammar is never bent to fit them):
@@ -145,6 +157,19 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // pinning oracles (`converted/read_side/filter/`).
   'Filter',
   'FilterValue',
+  // Round C4d: the three hand-written admin requests, each pinned by exact
+  // golden literals in its converted oracle —
+  // `converted/admin_side/requests/list_activity_req_tests.rs`
+  // (NUMERIC line 15, NUMERIC_WITHOUT_OPTIONS line 16,
+  // NUMERIC_WITHOUT_LIMIT line 17, NUMERIC_WITHOUT_CONTINUATION line 18 and
+  // the declaration-index grid at lines 106-110),
+  // `list_shape_stats_req_tests.rs` (NUMERIC_WITH_LIMIT line 13,
+  // NUMERIC_WITHOUT_LIMIT line 14) and `reset_shape_stats_req_tests.rs`
+  // (NUMERIC line 12). Wire mode is a derived `Wire` struct with
+  // `deny_unknown_fields` (list_activity_req.rs lines 88-100).
+  'ListActivityReq',
+  'ListShapeStatsReq',
+  'ResetShapeStatsReq',
 ]);
 
 /**
@@ -187,6 +212,11 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   // `wire-dict/adapters/impl/c4e/`).
   Filter: 'filter',
   FilterValue: 'filter-value',
+  // Round C4d: kebab-case of the Rust type name; one round file
+  // `adapters/impl/c4d/requests.ts` owns all three adapters.
+  ListActivityReq: 'list-activity-req',
+  ListShapeStatsReq: 'list-shape-stats-req',
+  ResetShapeStatsReq: 'reset-shape-stats-req',
 };
 
 /**
@@ -290,6 +320,14 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'BufferConfigPatch',
   'AlterBufferConfigOp',
   'InternerDelta',
+  // Round C4d: `SchemaMigrationPredecessor` — its membership rides the C4d
+  // fixed-length byte-array widening (`[u8; 32]`), so the fail-closed gate
+  // demands its own converted exact-byte oracle:
+  // `converted/admin_side/schema_migration_admin_op_tests.rs`
+  // `PLAN_NUMERIC` (lines 191-199: predecessor map `82 01 00 02 dc 00 20`
+  // + 32 zero bytes at member id 2 of the plan request frame) and
+  // `NAMED_APPLY` (lines 133-135: the named `checksum` array16 form).
+  'SchemaMigrationPredecessor',
 ]);
 
 /**
@@ -370,8 +408,10 @@ export const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
  * Rust oracle under `wire/codec/tests/derive/converted/` pins with exact
  * golden literals. Enum `tag`/`content`/`untagged` metadata describes the
  * NAMED form and does not by itself exclude. Candidates that stay OUT:
- * `ReplRequest`/`ReplResponse` (explicitly forbidden by the committed round
- * brief; round C4c-1 admits the former brief exclusions `ResourceRef`
+ * `ReplResponse` (the C4d brief keeps the RESPONSE side out: its
+ * `ReplRepoInfo` boundary is roundtrip-only, see `repl_response_tests.rs`);
+ * round C4d admits `ReplRequest` (see `EXT_ENUM_ORACLE_SEEDS`); round C4c-1
+ * admits the former brief exclusions `ResourceRef`
  * (fixed `[String; N]` members are now the pinned `string-array` + `len`
  * rule) and `ActivityRow` (`usize` members are now the terminal `u64` tag)),
  * `SelectItem`/`SelectExpr`/`Pagination`/`Temporal` (members
@@ -428,6 +468,10 @@ export const C4GH_COMPACT_NAMES: ReadonlySet<string> = new Set([
   'BufferConfigPatch',
   'AlterBufferConfigOp',
   'InternerDelta',
+  // Round C4d: `ReplRequest` joins in the COMPACT emission form (two
+  // single-line variant rows) to keep the generated module small; the row
+  // text is still the exact `memberRowText` output.
+  'ReplRequest',
 ]);
 
 export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
@@ -518,4 +562,26 @@ export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   //   `SUB_ACTION_PAUSE`/`SUB_ACTION_RESUME`/`SUB_ACTION_SET_PROFILE`
   //   (lines 37-43, asserted 78-90; rejections 263-292).
   'SubAction',
+  // Round C4d: `ReplRequest` (derived, named form `remote = Self`,
+  // `tag = repl_op` — the NAMED form only). Its numeric bytes are pinned by
+  // the converted oracle `converted/admin_side/repl_request_tests.rs`
+  // (hello/pull accept frames lines 50-216, the typed-error matrix lines
+  // 220-257 and the unknown variant / positional cases lines 260-278); it
+  // closes the root variant `repl` of `DbRequest` (a NEWTYPE variant over
+  // this enum, admitted at the root ONLY behind `ROOT_ENUM_PAYLOAD_SEEDS`).
+  'ReplRequest',
 ]);
+
+/**
+ * Round C4d: the CLOSED seed list of root NEWTYPE payload variants whose
+ * single inner type is a slice EXTERNALLY TAGGED ENUM (`generate-ids.ts`
+ * reads it): the widening is a round fact, so the variant joins ONLY
+ * through this list — the same fail-closed rule as
+ * `ROOT_ADAPTER_PAYLOAD_SEEDS`. The keys are ROOT-QUALIFIED (`<root>:<wire>`,
+ * e.g. `DbRequest:repl`) — a bare variant wire name is ambiguous across the
+ * two roots, whose variant id spaces are independent declarations. Seeded:
+ * `DbRequest:repl` (DbRequest over
+ * `ReplRequest`, pinned by the `repl_request_tests.rs` accept frames and
+ * the shared admin-family vectors).
+ */
+export const ROOT_ENUM_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['DbRequest:repl']);

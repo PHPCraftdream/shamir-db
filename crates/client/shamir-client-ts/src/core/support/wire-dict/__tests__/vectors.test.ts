@@ -137,8 +137,8 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    // Rounds grammar (9 rejects) and C4e (6 rejects): 81 + 9 + 6 = 96.
-    expect(rejects.length).toBe(96);
+    // Rounds grammar (9), C4e (6) and C4d (7) rejects: 81 + 9 + 6 + 7 = 103.
+    expect(rejects.length).toBe(103);
   });
 
   it('every vector name is unique', () => {
@@ -227,7 +227,16 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'filter-value-query-ref',
       'filter-value-string-x',
       'filter-vector-similarity',
+      // Round C4d: the three hand-derived `ListActivityReq` goldens.
+      'list-activity-scope-all-kind-all',
+      'list-activity-with-options',
+      'list-activity-without-options',
+      // Round C4d: the shared `admin`-family goldens of the other two
+      // request adapters.
+      'list-shape-stats-req-with-limit',
+      'list-shape-stats-req-without-limit',
       'record-id-bin16',
+      'reset-shape-stats-req',
       'table-ref-main',
       'table-ref-pair',
       'transaction-info-committed-pending',

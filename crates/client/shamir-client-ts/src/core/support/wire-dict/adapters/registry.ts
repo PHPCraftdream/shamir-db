@@ -17,6 +17,11 @@ import { TABLE_REF_ADAPTER } from './impl/table-ref.js';
 import { TRANSACTION_INFO_ADAPTER } from './impl/transaction-info.js';
 import { FILTER_ADAPTER } from './impl/c4e/filter.js';
 import { FILTER_VALUE_ADAPTER } from './impl/c4e/filter-value.js';
+import {
+  LIST_ACTIVITY_REQ_ADAPTER,
+  LIST_SHAPE_STATS_REQ_ADAPTER,
+  RESET_SHAPE_STATS_REQ_ADAPTER,
+} from './impl/c4d/requests.js';
 
 const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,
@@ -26,6 +31,11 @@ const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   // Round C4e: the Filter strongly connected component adapters.
   [FILTER_ADAPTER.typeName]: FILTER_ADAPTER,
   [FILTER_VALUE_ADAPTER.typeName]: FILTER_VALUE_ADAPTER,
+  // Round C4d: the three hand-written admin request adapters (the round
+  // subfolder `impl/c4d/`).
+  [LIST_ACTIVITY_REQ_ADAPTER.typeName]: LIST_ACTIVITY_REQ_ADAPTER,
+  [LIST_SHAPE_STATS_REQ_ADAPTER.typeName]: LIST_SHAPE_STATS_REQ_ADAPTER,
+  [RESET_SHAPE_STATS_REQ_ADAPTER.typeName]: RESET_SHAPE_STATS_REQ_ADAPTER,
 };
 
 /**
