@@ -15,12 +15,17 @@ import { DURABILITY_OVERRIDE_ADAPTER } from './impl/durability-override.js';
 import { RECORD_ID_ADAPTER } from './impl/record-id.js';
 import { TABLE_REF_ADAPTER } from './impl/table-ref.js';
 import { TRANSACTION_INFO_ADAPTER } from './impl/transaction-info.js';
+import { FILTER_ADAPTER } from './impl/c4e/filter.js';
+import { FILTER_VALUE_ADAPTER } from './impl/c4e/filter-value.js';
 
 const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,
   [TABLE_REF_ADAPTER.typeName]: TABLE_REF_ADAPTER,
   [RECORD_ID_ADAPTER.typeName]: RECORD_ID_ADAPTER,
   [TRANSACTION_INFO_ADAPTER.typeName]: TRANSACTION_INFO_ADAPTER,
+  // Round C4e: the Filter strongly connected component adapters.
+  [FILTER_ADAPTER.typeName]: FILTER_ADAPTER,
+  [FILTER_VALUE_ADAPTER.typeName]: FILTER_VALUE_ADAPTER,
 };
 
 /**

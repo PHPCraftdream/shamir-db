@@ -2658,5 +2658,109 @@
     "kind": "reject",
     "hex": "01",
     "error": "decode"
+  },
+  {
+    "name": "filter-value-null",
+    "family": "FilterValue",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "filter-is-null",
+    "family": "Filter",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "8109810091a178"
+  },
+  {
+    "name": "filter-like",
+    "family": "Filter",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "8106820091a17801a170"
+  },
+  {
+    "name": "filter-in",
+    "family": "Filter",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "810b820091a1780191810201"
+  },
+  {
+    "name": "filter-not",
+    "family": "Filter",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "811581008109810091a178"
+  },
+  {
+    "name": "filter-or",
+    "family": "Filter",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "81148100918109810091a178"
+  },
+  {
+    "name": "filter-value-compare",
+    "family": "Filter",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "81178300810201010002810202"
+  },
+  {
+    "name": "filter-vector-similarity",
+    "family": "Filter",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "8119830091a1780191ca3f8000000202"
+  },
+  {
+    "name": "filter-value-reject-binary-int-array",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "8104920102",
+    "error": "decode"
+  },
+  {
+    "name": "filter-value-reject-unknown-id",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "810dc0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "filter-reject-signed-identifier",
+    "family": "read",
+    "type": "Filter",
+    "kind": "reject",
+    "hex": "81d000820091a178018105a179",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "filter-reject-missing-required-value",
+    "family": "read",
+    "type": "Filter",
+    "kind": "reject",
+    "hex": "81018100a178",
+    "error": "decode"
+  },
+  {
+    "name": "filter-reject-multiple-entries",
+    "family": "read",
+    "type": "Filter",
+    "kind": "reject",
+    "hex": "8200820091a178018105a17901c0",
+    "error": "multiple-entries"
+  },
+  {
+    "name": "filter-reject-trailing-bytes",
+    "family": "read",
+    "type": "Filter",
+    "kind": "reject",
+    "hex": "8100820091a178018105a179ff",
+    "error": "decode"
   }
 ]

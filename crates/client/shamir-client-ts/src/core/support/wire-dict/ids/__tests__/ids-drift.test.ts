@@ -364,7 +364,7 @@ const PINNED_SKIP_VALUES: ReadonlySet<string> = new Set([
 
 // Mirrors of the closed C4c-2 seeds of `generate-nested.ts`; item 4 adds the
 // `tx_committed` payload seed.
-const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId']);
+const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'Filter', 'FilterValue']);
 const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']); const EXT_ENUM_VARIANT_FORM_SEEDS: ReadonlySet<string> = new Set<string>([]); // Round grammar fail-closed enum gate seeds (independent mirror of `EXT_ENUM_VARIANT_FORM_SEEDS` in `../nested-seeds.ts`; exact `Enum::variant` keys whose variant members ride the pinned double-option or tuple-pair member forms) — empty today: no snapshot enum variant rides either form, so the gate admits nothing.
 
 // Import-time selection: MUST stay below every const `sliceSelection()` reads (TDZ).

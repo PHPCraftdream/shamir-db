@@ -137,9 +137,8 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    // Round grammar (task #2114): 9 oracle-pinned rejects for the
-    // double-option and tuple-pair types (81 + 9 = 90).
-    expect(rejects.length).toBe(90);
+    // Rounds grammar (9 rejects) and C4e (6 rejects): 81 + 9 + 6 = 96.
+    expect(rejects.length).toBe(96);
   });
 
   it('every vector name is unique', () => {
@@ -199,6 +198,35 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'durability-override-empty',
       'durability-override-full',
       'durability-override-retention-u64max',
+      // Round C4e: the Filter component is adapter-owned. The list is the 18
+      // pre-existing component accept vectors (12 `FilterValue` + 6 `Filter`)
+      // plus 8 new C4e vectors whose family is now `Filter`/`FilterValue`.
+      'filter-and-or-not-is-null',
+      'filter-between-ints',
+      'filter-computed-lower-eq',
+      'filter-contains-param',
+      'filter-eq-string',
+      'filter-fts-and-mode',
+      'filter-in',
+      'filter-is-null',
+      'filter-like',
+      'filter-not',
+      'filter-or',
+      'filter-value-array-null',
+      'filter-value-binary',
+      'filter-value-bool-true',
+      'filter-value-compare',
+      'filter-value-cond-is-null',
+      'filter-value-expr-add',
+      'filter-value-field-ref',
+      'filter-value-float-1-5',
+      'filter-value-fn-call-now',
+      'filter-value-int-7',
+      'filter-value-null',
+      'filter-value-param',
+      'filter-value-query-ref',
+      'filter-value-string-x',
+      'filter-vector-similarity',
       'record-id-bin16',
       'table-ref-main',
       'table-ref-pair',

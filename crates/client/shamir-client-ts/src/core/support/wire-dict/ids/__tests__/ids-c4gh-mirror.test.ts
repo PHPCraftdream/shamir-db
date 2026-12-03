@@ -73,10 +73,10 @@ const C4GH_STRUCT_SEEDS = [
 /** Types that must stay OUT of every generated table (blocked, report-only). */
 const BLOCKED_TYPES = [
   'Temporal', // AsOf/History variants have no exact-byte oracle (`temporal_tests.rs` 67-69)
-  'GroupBy', // needs `Filter` (a later round)
-  'DeleteOp', // needs `TableRef` (sibling adapter) and `Filter`
-  'SubscriptionSource', // needs `TableRef` and `Filter`
-  'CallOp', // needs `FilterValue`
+  'GroupBy', // `Vec<FieldPath>` member has no admissible seeded generator rule / exact GroupBy oracle (brief #2113: optional GroupBy only after items 1-4 with exact oracle)
+  'DeleteOp', // Filter and TableRef members are adapter-owned, but no struct seed is provided for adapter-riding parents (and no parent/oracle admission this round)
+  'SubscriptionSource', // Filter and TableRef members are adapter-owned, but no struct seed is provided for adapter-riding parents (and no parent/oracle admission this round)
+  'CallOp', // FilterValue field is adapter-owned but parent struct not seeded (empty ADAPTER_MEMBER_STRUCT_SEEDS); optional promotion not reached
   'CorruptRecordRef', // base58 `RecordId` `with` adapter (sibling)
   'ByteBuf', // sibling adapter-owned hand-written type
   'CreateRepoOp', // needs `DurabilityOverride` (sibling adapter)

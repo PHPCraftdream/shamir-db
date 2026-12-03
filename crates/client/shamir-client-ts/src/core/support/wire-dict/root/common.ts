@@ -83,8 +83,10 @@ const INT_BOUNDS: Readonly<Record<string, readonly [bigint, bigint]>> = Object.f
   i64: [-0x8000_0000_0000_0000n, 0x7fff_ffff_ffff_ffffn],
 });
 
-/** Narrow an integer to `number` when it fits the safe range, else `bigint`. */
-function normalizeInt(value: bigint): number | bigint {
+/** Narrow an integer to `number` when it fits the safe range, else `bigint`.
+ * Exported for the hand-written adapters (round C4e `FilterValue::Int` uses
+ * the same number-or-bigint semantics as the generated tables). */
+export function normalizeInt(value: bigint): number | bigint {
   return value <= MAX_SAFE_BIGINT && value >= -MAX_SAFE_BIGINT ? Number(value) : value;
 }
 

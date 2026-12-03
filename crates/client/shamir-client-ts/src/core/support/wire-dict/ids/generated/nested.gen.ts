@@ -996,5 +996,7 @@ export const SLICE_ADAPTERS = Object.freeze({
   'DurabilityOverride': Object.freeze({ adapter: 'durability-override', members: 4 }),
   'TableRef': Object.freeze({ adapter: 'table-ref', members: 2 }),
   'TransactionInfo': Object.freeze({ adapter: 'transaction-info', members: 9 }),
+  'Filter': Object.freeze({ adapter: 'filter', members: 0 }),
+  'FilterValue': Object.freeze({ adapter: 'filter-value', members: 0 }),
   'RecordId': Object.freeze({ adapter: 'record-id', members: 1 }),
 });
