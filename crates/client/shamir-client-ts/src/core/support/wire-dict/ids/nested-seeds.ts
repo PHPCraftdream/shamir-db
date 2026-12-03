@@ -107,7 +107,7 @@ export const FIXED_BYTE_ARRAY = /^\[u8; (\d+)\]$/;
  * through a table. The ROOT CLOSURE that rides `DurabilityOverride`
  * (`CreateRepoOp` member id 5 `durability`, `CREATE_FULL` lines 44-52, and
  * `AlterRepoOp` member id 1 `durability`) stays OUT of the generic slice
- * tables behind the closed, EMPTY `ADAPTER_MEMBER_STRUCT_SEEDS` gate (an
+ * tables behind the closed `ADAPTER_MEMBER_STRUCT_SEEDS` gate (an
  * adapter owns a MEMBER type, not its enclosing structs), and neither root
  * variant is wired this round.
  *
@@ -170,6 +170,14 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'ListActivityReq',
   'ListShapeStatsReq',
   'ResetShapeStatsReq',
+  // Round C4hi: the external serde_bytes `ByteBuf` hand-written struct —
+  // its wire form is the RAW msgpack `bin` frame (no keys), pinned by the
+  // exact golden literals of
+  // `converted/batch_side/small_ops/byte_buf_tests.rs` (`BIN8_TWO` line 14,
+  // the empty/255/256 boundary grid lines 27-52 and the JSON-vector pin
+  // lines 56-72; rejections lines 75-89). The adapter owns ONLY the bin
+  // form (`impl/c4hi/byte-buf.ts`).
+  'ByteBuf',
 ]);
 
 /**
@@ -181,8 +189,22 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
  * tables merely because their member is adapter-owned (a parent of a
  * `RecordId` member, e.g. `CorruptRecordRef`, is kept out the same way).
  * The generic table selection is unchanged by the widening.
+ *
+ * Round C4hi seeds SIX adapter-riding plain structs (the same fail-closed
+ * rule; each pinned by its own converted exact-byte oracle, see the list):
+ * `DeleteOp`, `CallOp`, `SubscriptionSource`, `GroupBy`, `CreateRepoOp` and
+ * `AlterRepoOp`. `ByteBuf` joins `ADAPTER_ORACLE_SEEDS` itself.
  */
-export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([]);
+export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
+  // Round C4hi — see the STRUCT_ORACLE_SEEDS doc below for the pinning
+  // oracle of each seeded adapter-riding struct.
+  'DeleteOp',
+  'CallOp',
+  'SubscriptionSource',
+  'GroupBy',
+  'CreateRepoOp',
+  'AlterRepoOp',
+]);
 
 /**
  * The CLOSED seed list of the root payload variants that may carry an
@@ -217,6 +239,9 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   ListActivityReq: 'list-activity-req',
   ListShapeStatsReq: 'list-shape-stats-req',
   ResetShapeStatsReq: 'reset-shape-stats-req',
+  // Round C4hi: the raw-bin `ByteBuf` adapter (module file
+  // `adapters/impl/c4hi/byte-buf.ts`).
+  ByteBuf: 'byte-buf',
 };
 
 /**
@@ -328,6 +353,55 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // + 32 zero bytes at member id 2 of the plan request frame) and
   // `NAMED_APPLY` (lines 133-135: the named `checksum` array16 form).
   'SchemaMigrationPredecessor',
+  // Round C4hi: the six adapter-riding plain structs (all also seeded in
+  // `ADAPTER_MEMBER_STRUCT_SEEDS`), each pinned by its own converted
+  // exact-byte oracle:
+  // - `DeleteOp`: `converted/batch_side/small_ops/delete_call_ops_tests/
+  //   delete_op_tests.rs` `DELETE_FULL` (lines 21-24), the skipped-member
+  //   grid (lines 106-201: both-skipped, hand frames with defaults, the
+  //   empty-`select` map) and the reject classes (lines 205-244);
+  // - `CallOp`: `delete_call_ops_tests/call_op_tests.rs` `CALL_FULL`
+  //   (lines 12-14), the skip/default holes (lines 34-57) and the rejects
+  //   (lines 61-85);
+  // - `SubscriptionSource`:
+  //   `converted/ddl_side/repo_repl_source_tests/subscription_tests.rs`
+  //   `SOURCE_MINIMAL`/`SOURCE_EVENTS_PUT`/`SOURCE_WITH_FILTER` (lines
+  //   59-75, asserted 183-217) and the reject classes (lines 339-403);
+  // - `GroupBy`: `converted/read_side/clause/group_by_tests.rs`
+  //   `GROUP_EMPTY`/`GROUP_TEAM`/`GROUP_TEAM_HAVING_EQ` (lines 16-29,
+  //   asserted 42-78) and the rejects (lines 89-96) — the oracle that pins
+  //   the `Vec<FieldPath>` member form (a msgpack array of string arrays,
+  //   the `FieldPath = Vec<String>` alias of `read/core/field_path.rs:2`).
+  // - `CreateRepoOp`/`AlterRepoOp`:
+  //   `converted/ddl_side/repo_repl_source_tests/repo_ops_tests.rs`
+  //   (`CREATE_MINIMAL` line 36 through `CREATE_DURABILITY_FULL` lines
+  //   59-67, `ALTER_WITH_DEFAULT_DURABILITY` line 70,
+  //   `ALTER_DURABILITY_U64_MAX` lines 75-81, asserted 94-185; rejects
+  //   lines 230-301).
+  'DeleteOp',
+  'CallOp',
+  'SubscriptionSource',
+  'GroupBy',
+  'CreateRepoOp',
+  'AlterRepoOp',
+]);
+
+/**
+ * Round C4hi MEMBER-LEVEL closure gate: the CLOSED list of exact
+ * `${typeName}.${field.wire}` owner/member pairs whose membership rides the
+ * new `Vec<FieldPath>` widening (the member TYPE is exactly `Vec<FieldPath>`;
+ * `FieldPath = Vec<String>` per `read/core/field_path.rs:2`). A type-wide
+ * `STRUCT_ORACLE_SEEDS` entry alone is insufficient: a struct that uses the
+ * exact `Vec<FieldPath>` form joins ONLY when its exact pair is seeded HERE,
+ * IN ADDITION to `STRUCT_ORACLE_SEEDS` and the `ADAPTER_MEMBER_STRUCT_SEEDS`
+ * adapter-member gate — all three stay independent gates. The Rust oracle
+ * pins the representation at `GroupBy.fields`
+ * (`converted/read_side/clause/group_by_tests.rs` `GROUP_EMPTY` line 17,
+ * `GROUP_TEAM` line 21, `GROUP_TEAM_HAVING_EQ` lines 26-29 and the rejects
+ * lines 94-96: a msgpack array of string arrays).
+ */
+export const VEC_FIELD_PATH_MEMBER_SEEDS: ReadonlySet<string> = new Set([
+  'GroupBy.fields',
 ]);
 
 /**
@@ -399,6 +473,12 @@ export const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
   // and `ITEM_ABSENT` lines 26, 75-86: the omitted direction decodes to
   // index 0 and re-encodes at key 1 as `0x01 0x00`).
   OrderDirection: "'asc'",
+  // Round C4hi: `#[default] All` of `EventMask` (the bare unit index 0),
+  // pinned byte for byte by the `SubscriptionSource` decode hole
+  // (`converted/ddl_side/repo_repl_source_tests/subscription_tests.rs`
+  // lines 103-107: the id-2-less frame decodes `events = EventMask::All`
+  // and re-encodes as SOURCE_MINIMAL with id 2 = `00`).
+  EventMask: "'all'",
 };
 
 /**
@@ -472,6 +552,14 @@ export const C4GH_COMPACT_NAMES: ReadonlySet<string> = new Set([
   // single-line variant rows) to keep the generated module small; the row
   // text is still the exact `memberRowText` output.
   'ReplRequest',
+  // Round C4hi: the six seeded structs join in the COMPACT emission form
+  // (same reason; each row is still the exact `memberRowText` output).
+  'DeleteOp',
+  'CallOp',
+  'SubscriptionSource',
+  'GroupBy',
+  'CreateRepoOp',
+  'AlterRepoOp',
 ]);
 
 export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([

@@ -20,6 +20,7 @@ import { C4_NESTED_ACCEPT_VECTORS, type NestedAcceptRow } from '../../ids/__test
 import { GRAMMAR_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/grammar/grammar-standalone.js';
 import { C4E_ACCEPT_GOLDENS } from '../../__tests__/rounds/c4e/c4e-standalone-vectors.js';
 import { C4D_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/c4d/c4d-standalone-vectors.js';
+import { C4HI_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/c4hi/c4hi-standalone-vectors.js';
 import {
   isSliceAdapter,
   isSliceEnum,
@@ -593,6 +594,7 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   ...GRAMMAR_NESTED_ACCEPT_VECTORS,
   ...C4E_ACCEPT_GOLDENS,
   ...C4D_NESTED_ACCEPT_VECTORS,
+  ...C4HI_NESTED_ACCEPT_VECTORS,
 ];
 
 /** Structural deep equality: Uint8Array members compare element-wise. */
@@ -645,7 +647,13 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       }
     }
     expect(failures, `${NESTED_ACCEPT_VECTORS.length} nested vectors`).toEqual([]);
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(158);
+    // Round C4hi: 158 + 6 newly slice-owned existing goldens (delete-op-canonical,
+    // call-op-canonical, group-by-empty, create-repo-op-minimal,
+    // alter-repo-op-durability-default, subscription-source-minimal) + 16 new
+    // oracle-pinned accepts (8 DeleteOp/CallOp/GroupBy, 6 repo ops, 2
+    // subscription) = 180.
+    // Lower bound per brief: later rounds may append vectors.
+    expect(NESTED_ACCEPT_VECTORS.length).toBeGreaterThanOrEqual(180);
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -792,10 +800,12 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // adapter-owned goldens (116 standalone rows in total) and appends 17
     // adapter rejects plus 2 root frames (335 vectors in total).
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
-    expect(rootAccepts.length).toBe(50); // round C4d adds the `repl` frame
+    // Lower bounds per brief: later rounds may append root rows/vectors.
+    expect(rootAccepts.length).toBeGreaterThanOrEqual(50); // round C4d adds the `repl` frame
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
-    expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(386);
+    expect(rootRejects.length).toBeGreaterThanOrEqual(30);
+    // Round C4hi: 386 + 35 appended vectors (16 accepts + 19 rejects) = 421.
+    expect(vectors.length).toBeGreaterThanOrEqual(421);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

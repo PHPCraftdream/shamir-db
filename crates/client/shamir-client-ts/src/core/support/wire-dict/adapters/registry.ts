@@ -22,6 +22,7 @@ import {
   LIST_SHAPE_STATS_REQ_ADAPTER,
   RESET_SHAPE_STATS_REQ_ADAPTER,
 } from './impl/c4d/requests.js';
+import { BYTE_BUF_ADAPTER } from './impl/c4hi/byte-buf.js';
 
 const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,
@@ -36,6 +37,9 @@ const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [LIST_ACTIVITY_REQ_ADAPTER.typeName]: LIST_ACTIVITY_REQ_ADAPTER,
   [LIST_SHAPE_STATS_REQ_ADAPTER.typeName]: LIST_SHAPE_STATS_REQ_ADAPTER,
   [RESET_SHAPE_STATS_REQ_ADAPTER.typeName]: RESET_SHAPE_STATS_REQ_ADAPTER,
+  // Round C4hi: the raw-bin serde_bytes `ByteBuf` adapter (the round
+  // subfolder `impl/c4hi/`).
+  [BYTE_BUF_ADAPTER.typeName]: BYTE_BUF_ADAPTER,
 };
 
 /**

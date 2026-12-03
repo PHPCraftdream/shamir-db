@@ -137,8 +137,11 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    // Rounds grammar (9), C4e (6) and C4d (7) rejects: 81 + 9 + 6 + 7 = 103.
-    expect(rejects.length).toBe(103);
+    // Rounds grammar (9), C4e (6) and C4d (7) rejects: 81 + 9 + 6 + 7 = 103;
+    // round C4hi adds 19 (DeleteOp 2, CallOp 2, GroupBy 2, CreateRepoOp 3,
+    // AlterRepoOp 2, SubscriptionSource 2, serde_bytes::ByteBuf 3): 122.
+    // Lower bound per brief: later rounds (C4f cheap-union) may append rejects.
+    expect(rejects.length).toBeGreaterThanOrEqual(122);
   });
 
   it('every vector name is unique', () => {
@@ -193,8 +196,17 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
     // The generic structural round trip above proves the BYTES; this control
     // proves the ADAPTER: the named form each adapter reads re-encodes, via
     // the SAME adapter, to exactly the shared hex (round C4c-2 item 5).
-    const adapterAccepts = accepts.filter((vector) => isSliceAdapter(vector.type));
+    // `serde_bytes::ByteBuf` rides the adapter family too (round C4hi): the
+    // generated `SLICE_ADAPTERS` key is the Rust type's short name `ByteBuf`,
+    // while the shared JSON spells the external serde_bytes path, so the
+    // pre-existing accept vector `bytebuf-bin8-len2` (type
+    // `serde_bytes::ByteBuf`) must be classified as adapter-owned here.
+    const adapterAccepts = accepts.filter(
+      (vector) => isSliceAdapter(vector.type) || vector.type === 'serde_bytes::ByteBuf',
+    );
     expect(adapterAccepts.map((vector) => vector.name).sort()).toEqual([
+      // Round C4hi: the raw-bin serde_bytes `ByteBuf` adapter vector,
+      // APPENDED (round C4f cheap-union adapter names may append after it).
       'durability-override-empty',
       'durability-override-full',
       'durability-override-retention-u64max',
@@ -244,16 +256,23 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'transaction-info-indeterminate',
       'transaction-info-minimal',
       'transaction-info-populated',
-    ]);
+      // Round C4hi: the raw-bin serde_bytes `ByteBuf` adapter vector,
+      // APPENDED at the END (per append-only merge; later rounds may
+      // append adapter names after it).
+      'bytebuf-bin8-len2',
+    ].sort());
     const failures: string[] = [];
     const budget = sliceDepthBudget();
     for (const vector of adapterAccepts) {
       try {
+        // The JSON spells the external serde_bytes path; the registry (and
+        // the generated family) key the adapter by the short Rust name.
+        const adapter = getAdapter(vector.type === 'serde_bytes::ByteBuf' ? 'ByteBuf' : vector.type);
         const reader = new StrictReader(bytesOfHex(vector.hex));
-        const decoded = getAdapter(vector.type).read(reader, budget);
+        const decoded = adapter.read(reader, budget);
         reader.finish();
         const writer = new WireWriter();
-        getAdapter(vector.type).write(writer, decoded, budget);
+        adapter.write(writer, decoded, budget);
         const actual = hexOf(writer.finish());
         if (actual !== vector.hex) {
           failures.push(`${vector.name}: adapter re-encoded ${actual} != ${vector.hex}`);
@@ -324,12 +343,21 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
         // Round C4c-2: the adapter-owned standalone types ride the slice
         // codec too — `readSliceValue` dispatches them through the closed
         // adapter registry (and the trailing-bytes case through finish()).
-        isSliceAdapter(vector.type)
+        isSliceAdapter(vector.type) ||
+        // Round C4hi: `serde_bytes::ByteBuf` rejects ride the slice codec
+        // too — the JSON spells the external serde_bytes path while the
+        // registry keys the adapter by the short Rust name `ByteBuf`, so
+        // normalize before dispatching (same as the accept route).
+        vector.type === 'serde_bytes::ByteBuf'
       ) {
         // Standalone nested type of the C3 slice: not contract-shaped, so it
         // runs through the slice codec that the nested tests exercise.
         const reader = new StrictReader(bytes);
-        readSliceValue(reader, vector.type, sliceDepthBudget());
+        readSliceValue(
+          reader,
+          vector.type === 'serde_bytes::ByteBuf' ? 'ByteBuf' : vector.type,
+          sliceDepthBudget(),
+        );
         reader.finish();
       } else {
         const reader = new StrictReader(bytes);

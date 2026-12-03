@@ -455,6 +455,35 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         "ResetShapeStatsReq",
         observe_reject::<crate::admin::ResetShapeStatsReq>,
     ),
+    // Round C4hi: the rejects of the six newly TypeScript-owned standalone
+    // structs and the serde_bytes ByteBuf adapter — every class is the exact
+    // converted-oracle case: `DeleteOp` rejects the undeclared member id 5
+    // as Decode and the nil `TableRef` member as InvalidShape
+    // (`delete_op_tests.rs` lines 213-233); `CallOp` the undeclared id 3 and
+    // the wrong `call` member type as Decode (`call_op_tests.rs` lines
+    // 69-81); `GroupBy` the undeclared id 2 and the scalar struct site as
+    // Decode (`group_by_tests.rs` lines 90-96); `CreateRepoOp` the undeclared
+    // id 6, the wrong `create_repo` type and the NESTED unknown
+    // `DurabilityOverride` member as Decode (`repo_ops_tests.rs` lines
+    // 231-250); `AlterRepoOp` the undeclared id 2 and the wrong durability
+    // type as Decode (`repo_ops_tests.rs` lines 268-295);
+    // `SubscriptionSource` the undeclared id 3 and the nil `events` member
+    // as Decode (`subscription_tests.rs` lines 339-370); `ByteBuf` the map
+    // and scalar sites and the trailing bytes as Decode
+    // (`byte_buf_tests.rs` lines 75-89).
+    ("DeleteOp", observe_reject::<DeleteOp>),
+    ("CallOp", observe_reject::<CallOp>),
+    ("GroupBy", observe_reject::<GroupBy>),
+    ("CreateRepoOp", observe_reject::<crate::admin::CreateRepoOp>),
+    ("AlterRepoOp", observe_reject::<crate::admin::AlterRepoOp>),
+    (
+        "SubscriptionSource",
+        observe_reject::<crate::subscribe::SubscriptionSource>,
+    ),
+    (
+        "serde_bytes::ByteBuf",
+        observe_reject::<serde_bytes::ByteBuf>,
+    ),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

@@ -50,9 +50,21 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   ListActivityReq: 'list-activity-req',
   ListShapeStatsReq: 'list-shape-stats-req',
   ResetShapeStatsReq: 'reset-shape-stats-req',
+  // Round C4hi: the raw-bin `ByteBuf` adapter (mirror of `ADAPTER_MODULE_NAMES`).
+  ByteBuf: 'byte-buf',
 };
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADAPTER_MODULE_NAMES));
-export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([]);
+// Round C4hi: the six adapter-riding plain structs (mirror of
+// `ADAPTER_MEMBER_STRUCT_SEEDS` in `../nested-seeds.ts`).
+export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
+  'DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp',
+]);
+// Round C4hi MEMBER-LEVEL pair gate (independent mirror of
+// `VEC_FIELD_PATH_MEMBER_SEEDS` in `../nested-seeds.ts`): exact
+// `${typeName}.${field.wire}` pairs whose membership rides the exact
+// `Vec<FieldPath>` widening, on TOP of `STRUCT_ORACLE_SEEDS` and the
+// adapter-member gate (`group_by_tests.rs` 17, 21, 26-29, 94-96).
+export const VEC_FIELD_PATH_MEMBER_SEEDS: ReadonlySet<string> = new Set(['GroupBy.fields']);
 
 /** Round C4d INDEPENDENT root-qualified enum-payload seed mirror (must mirror
  * `ROOT_ENUM_PAYLOAD_SEEDS` in `../nested-seeds.ts`): keys are `<root>:<wire>`
@@ -181,7 +193,14 @@ export function sliceSelection(
           (!structRidesAdapterMembership(fields) || adapterStructSeeds.has(name)) &&
           // Round grammar: the two new member forms are seeded closures.
           (!structRidesDoubleOption(fields) || DOUBLE_OPTION_STRUCT_SEEDS.has(name)) &&
-          (!structRidesTuplePair(fields) || TUPLE_PAIR_STRUCT_SEEDS.has(name));
+          (!structRidesTuplePair(fields) || TUPLE_PAIR_STRUCT_SEEDS.has(name)) &&
+          // Round C4hi MEMBER-LEVEL pair gate (mirror of `../generate-nested.ts`):
+          // every exact `Vec<FieldPath>` member must be pair-seeded.
+          fields.every(
+            (field) =>
+              field.type !== 'Vec<FieldPath>' ||
+              VEC_FIELD_PATH_MEMBER_SEEDS.has(`${name}.${field.wire}`),
+          );
         if (allIn) {
           slice.add(name);
           changed = true;
@@ -249,6 +268,9 @@ export function structMemberAdmissible(
   if (base === 'u8') {
     return field.type === 'Vec<u8>' && (field.serde ?? []).some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
   }
+  // Round C4hi: the exact `Vec<FieldPath>` alias-element form (the seeded
+  // `GroupBy` widening; memberTag parity).
+  if (field.type === 'Vec<FieldPath>') return true;
   return base === 'String' || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
 }
 
@@ -291,6 +313,11 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // 184-201, buffer_ops_tests.rs 48-62, interner_delta_tests.rs 9-74).
   'BufferConfigPatch', 'AlterBufferConfigOp', 'InternerDelta',
   'SchemaMigrationPredecessor', // round C4d: the [u8; 32] widening rider
+  // Round C4hi: the six adapter-riding plain structs (mirror of
+  // `../nested-seeds.ts`; delete_op_tests.rs 21-24/106-244,
+  // call_op_tests.rs 12-14/34-85, subscription_tests.rs 59-75/183-403,
+  // group_by_tests.rs 16-29/42-96, repo_ops_tests.rs 36-81/94-301).
+  'DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp',
 ]);
 // Round grammar seeds (mirror of `../nested-seeds.ts`).
 const DOUBLE_OPTION_STRUCT_SEEDS: ReadonlySet<string> = new Set(['BufferConfigPatch']);
@@ -328,6 +355,18 @@ function extEnumAdmissible(name: string, entry: SnapshotType, slice: ReadonlySet
               (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')) ||
             field.type === 'Vec<(u64, String)>'
           ) || EXT_ENUM_VARIANT_FORM_SEEDS.has(`${name}::${variant.wire}`),
+      ) &&
+      // Round C4hi fail-closed enum gate (independent mirror of
+      // `../generate-nested.ts`): a variant member riding the exact
+      // `Vec<FieldPath>` widening joins ONLY through its own owner/member
+      // pair seed — the key `${enumName}::${variant.wire}.${field.wire}` in
+      // the SAME closed seed set as the plain-struct pair gate above
+      // (`VEC_FIELD_PATH_MEMBER_SEEDS`, exactly `GroupBy.fields` today, so
+      // no enum-variant member is seeded and this admits nothing).
+      fields.every(
+        (field) =>
+          field.type !== 'Vec<FieldPath>' ||
+          VEC_FIELD_PATH_MEMBER_SEEDS.has(`${name}::${variant.wire}.${field.wire}`),
       )
     );
   });
@@ -376,6 +415,8 @@ export function memberAdmissible<F extends {
   if (field.type === 'Vec<(u64, String)>') return true; // round grammar
   const vecMatch = /^Vec<(.+)>$/.exec(type);
   const base = shortName(vecMatch === null ? type : vecMatch[1]!);
+  // Round C4hi: the exact `Vec<FieldPath>` alias-element form (memberTag parity).
+  if (field.type === 'Vec<FieldPath>') return true;
   return (vecMatch === null && base === 'FieldPath') || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
 }
 

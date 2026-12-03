@@ -20,17 +20,23 @@ import { isSliceAdapter, SLICE_CODEC } from '../../root/nested.js';
 
 describe('adapter registry (round C4c-2)', () => {
   it('the registry is closed and frozen and holds exactly the implemented adapters', () => {
-    expect(Object.keys(ADAPTERS)).toEqual([
-      'DurabilityOverride',
-      'TableRef',
-      'RecordId',
-      'TransactionInfo',
-      'Filter',
-      'FilterValue',
-      'ListActivityReq',
-      'ListShapeStatsReq',
-      'ResetShapeStatsReq',
-    ]);
+    // Append-only union: require every current name (same list) while
+    // permitting sibling-round additions (e.g. C4f) after manual union.
+    expect(Object.keys(ADAPTERS)).toEqual(
+      expect.arrayContaining([
+        'DurabilityOverride',
+        'TableRef',
+        'RecordId',
+        'TransactionInfo',
+        'Filter',
+        'FilterValue',
+        'ListActivityReq',
+        'ListShapeStatsReq',
+        'ResetShapeStatsReq',
+        // Round C4hi: the raw-bin serde_bytes `ByteBuf` adapter.
+        'ByteBuf',
+      ]),
+    );
     expect(Object.isFrozen(ADAPTERS)).toBe(true);
     expect(getAdapter('DurabilityOverride')).toBe(DURABILITY_OVERRIDE_ADAPTER);
     expect(getAdapter('TableRef')).toBe(TABLE_REF_ADAPTER);

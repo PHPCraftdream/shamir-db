@@ -2854,5 +2854,269 @@
     "kind": "reject",
     "hex": "81a178c0",
     "error": "invalid-identifier"
+  },
+  {
+    "name": "delete-op-both-skipped",
+    "family": "DeleteOp",
+    "type": "DeleteOp",
+    "kind": "accept",
+    "hex": "8200a57573657273018100820091a178018105a179"
+  },
+  {
+    "name": "delete-op-version-128",
+    "family": "DeleteOp",
+    "type": "DeleteOp",
+    "kind": "accept",
+    "hex": "8300a57573657273018100820091a178018105a17903cc80"
+  },
+  {
+    "name": "delete-op-select-empty-map",
+    "family": "DeleteOp",
+    "type": "DeleteOp",
+    "kind": "accept",
+    "hex": "8400a57573657273018100820091a178018105a17902800307"
+  },
+  {
+    "name": "call-op-params-skipped",
+    "family": "CallOp",
+    "type": "CallOp",
+    "kind": "accept",
+    "hex": "8200a2666e02a46d61696e"
+  },
+  {
+    "name": "call-op-repo-explicit",
+    "family": "CallOp",
+    "type": "CallOp",
+    "kind": "accept",
+    "hex": "8200a2666e02a761726368697665"
+  },
+  {
+    "name": "group-by-team",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "accept",
+    "hex": "81009191a47465616d"
+  },
+  {
+    "name": "group-by-team-having-eq",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "accept",
+    "hex": "82009191a47465616d018100820091a178018105a179"
+  },
+  {
+    "name": "create-repo-op-tables",
+    "family": "CreateRepoOp",
+    "type": "CreateRepoOp",
+    "kind": "accept",
+    "hex": "8200a1720391a174"
+  },
+  {
+    "name": "create-repo-op-full",
+    "family": "CreateRepoOp",
+    "type": "CreateRepoOp",
+    "kind": "accept",
+    "hex": "8600a17201a36d656d02a1700391a17404c30580"
+  },
+  {
+    "name": "create-repo-op-durability-full",
+    "family": "CreateRepoOp",
+    "type": "CreateRepoOp",
+    "kind": "accept",
+    "hex": "8200a1720584000101a43130323402010301"
+  },
+  {
+    "name": "alter-repo-op-minimal",
+    "family": "AlterRepoOp",
+    "type": "AlterRepoOp",
+    "kind": "accept",
+    "hex": "8100a172"
+  },
+  {
+    "name": "alter-repo-op-u64max",
+    "family": "AlterRepoOp",
+    "type": "AlterRepoOp",
+    "kind": "accept",
+    "hex": "8200a172018101b43138343436373434303733373039353531363135"
+  },
+  {
+    "name": "subscription-source-events-put",
+    "family": "SubscriptionSource",
+    "type": "SubscriptionSource",
+    "kind": "accept",
+    "hex": "8200a575736572730201"
+  },
+  {
+    "name": "subscription-source-with-filter",
+    "family": "SubscriptionSource",
+    "type": "SubscriptionSource",
+    "kind": "accept",
+    "hex": "8300a57573657273018100820091a178018105a1790200"
+  },
+  {
+    "name": "delete-op-select-present-version-skipped",
+    "family": "DeleteOp",
+    "type": "DeleteOp",
+    "kind": "accept",
+    "hex": "8300a57573657273018100820091a178018105a17902810091a161"
+  },
+  {
+    "name": "create-repo-op-if-not-exists",
+    "family": "CreateRepoOp",
+    "type": "CreateRepoOp",
+    "kind": "accept",
+    "hex": "8200a17204c3"
+  },
+  {
+    "name": "reject-delete-op-unknown-member",
+    "family": "DeleteOp",
+    "type": "DeleteOp",
+    "kind": "reject",
+    "hex": "8500a57573657273018100820091a178018105a17902810091a16103070500",
+    "error": "decode"
+  },
+  {
+    "name": "reject-delete-op-nil-table-ref",
+    "family": "DeleteOp",
+    "type": "DeleteOp",
+    "kind": "reject",
+    "hex": "8400c0018100820091a178018105a17902810091a1610307",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-call-op-unknown-member",
+    "family": "CallOp",
+    "type": "CallOp",
+    "kind": "reject",
+    "hex": "8400a2666e019181020702a46d61696e0300",
+    "error": "decode"
+  },
+  {
+    "name": "reject-call-op-wrong-call-type",
+    "family": "CallOp",
+    "type": "CallOp",
+    "kind": "reject",
+    "hex": "82000102a46d61696e",
+    "error": "decode"
+  },
+  {
+    "name": "reject-group-by-unknown-member",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "reject",
+    "hex": "82009002c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-group-by-scalar",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "reject",
+    "hex": "c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-create-repo-op-unknown-member",
+    "family": "CreateRepoOp",
+    "type": "CreateRepoOp",
+    "kind": "reject",
+    "hex": "8200a17206c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-create-repo-op-wrong-type",
+    "family": "CreateRepoOp",
+    "type": "CreateRepoOp",
+    "kind": "reject",
+    "hex": "8100c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-create-repo-op-nested-unknown-member",
+    "family": "CreateRepoOp",
+    "type": "CreateRepoOp",
+    "kind": "reject",
+    "hex": "8200a172058109c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-alter-repo-op-unknown-member",
+    "family": "AlterRepoOp",
+    "type": "AlterRepoOp",
+    "kind": "reject",
+    "hex": "8200a17202c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-alter-repo-op-wrong-durability-type",
+    "family": "AlterRepoOp",
+    "type": "AlterRepoOp",
+    "kind": "reject",
+    "hex": "8200a17201a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-subscription-source-unknown-member",
+    "family": "SubscriptionSource",
+    "type": "SubscriptionSource",
+    "kind": "reject",
+    "hex": "8300a57573657273020003c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-subscription-source-events-nil",
+    "family": "SubscriptionSource",
+    "type": "SubscriptionSource",
+    "kind": "reject",
+    "hex": "8200a5757365727302c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-bytebuf-map",
+    "family": "ByteBuf",
+    "type": "serde_bytes::ByteBuf",
+    "kind": "reject",
+    "hex": "810000",
+    "error": "decode"
+  },
+  {
+    "name": "reject-bytebuf-scalar",
+    "family": "ByteBuf",
+    "type": "serde_bytes::ByteBuf",
+    "kind": "reject",
+    "hex": "01",
+    "error": "decode"
+  },
+  {
+    "name": "reject-bytebuf-trailing",
+    "family": "ByteBuf",
+    "type": "serde_bytes::ByteBuf",
+    "kind": "reject",
+    "hex": "c4020a0bff",
+    "error": "decode"
+  },
+  {
+    "name": "reject-call-op-params-filtervalue-bin-wrong-shape",
+    "family": "CallOp",
+    "type": "CallOp",
+    "kind": "reject",
+    "hex": "8200a2666e01918104920102",
+    "error": "decode"
+  },
+  {
+    "name": "reject-group-by-having-filter-bare-payload-id",
+    "family": "GroupBy",
+    "type": "GroupBy",
+    "kind": "reject",
+    "hex": "8200900100",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-subscription-source-table-ref-scalar",
+    "family": "SubscriptionSource",
+    "type": "SubscriptionSource",
+    "kind": "reject",
+    "hex": "8200000200",
+    "error": "invalid-shape"
   }
 ]

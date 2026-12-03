@@ -147,6 +147,7 @@ import {
   ROOT_ENUM_PAYLOAD_SEEDS,
   ROOT_ADAPTER_PAYLOAD_SEEDS,
   TUPLE_PAIR_STRUCT_SEEDS,
+  VEC_FIELD_PATH_MEMBER_SEEDS,
 } from './nested-seeds.js';
 
 export { ROOT_ADAPTER_PAYLOAD_SEEDS };
@@ -336,6 +337,10 @@ function structMemberAdmissible(field: SnapshotField, slice: ReadonlySet<string>
   // Round grammar: the pinned tuple-pair member is a terminal-per-element
   // `Vec` form (`u64-string`); see `memberTag`.
   if (field.type === TUPLE_PAIR_TYPE) return true;
+  // Round C4hi: the exact `Vec<FieldPath>` alias-element form (the seeded
+  // `GroupBy` widening; memberTag parity — see the mirror in
+  // `adapter-mirror.ts`).
+  if (field.type === 'Vec<FieldPath>') return true;
   // Round grammar: the exact double-option member only with its exact pinned
   // fact (memberTag parity; see the mirror in `adapter-mirror.ts`).
   if (
@@ -448,6 +453,23 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
         if (ok && structRidesAdapterMembership(fields) && !ADAPTER_MEMBER_STRUCT_SEEDS.has(name)) {
           continue;
         }
+        // Round C4hi MEMBER-LEVEL pair gate: a struct riding the exact
+        // `Vec<FieldPath>` widening joins ONLY when every such member's exact
+        // `${typeName}.${field.wire}` pair is seeded
+        // (`VEC_FIELD_PATH_MEMBER_SEEDS`, currently exactly `GroupBy.fields`)
+        // — the type-wide `STRUCT_ORACLE_SEEDS` and adapter-member gates stay
+        // independent; renaming the member wire evicts the struct.
+        if (
+          ok &&
+          fields.some((field) => field.type === 'Vec<FieldPath>') &&
+          !fields.every(
+            (field) =>
+              field.type !== 'Vec<FieldPath>' ||
+              VEC_FIELD_PATH_MEMBER_SEEDS.has(`${name}.${field.wire}`),
+          )
+        ) {
+          continue;
+        }
         if (ok) {
           slice.add(name);
           changed = true;
@@ -514,6 +536,21 @@ function extEnumAdmissible(name: string, entry: SnapshotType, slice: ReadonlySet
           (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option');
         if ((ridesDoubleOption || field.type === TUPLE_PAIR_TYPE)
           && !EXT_ENUM_VARIANT_FORM_SEEDS.has(`${name}::${variant.wire}`)) {
+          return false;
+        }
+        // Round C4hi fail-closed enum gate: a variant member riding the exact
+        // `Vec<FieldPath>` widening is admitted by `memberTag` too, so it
+        // joins ONLY through its own owner/member pair seed — the key
+        // `${enumName}::${variant.wire}.${field.wire}` in the SAME closed
+        // seed set as the plain-struct pair gate
+        // (`VEC_FIELD_PATH_MEMBER_SEEDS`, which carries exactly
+        // `GroupBy.fields` today). No enum-variant member is seeded, so this
+        // rejects every such member (fail closed); the plain-struct pair
+        // gate stays independent.
+        if (
+          field.type === 'Vec<FieldPath>' &&
+          !VEC_FIELD_PATH_MEMBER_SEEDS.has(`${name}::${variant.wire}.${field.wire}`)
+        ) {
           return false;
         }
       }
@@ -609,6 +646,19 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   const fixedBytes = FIXED_BYTE_ARRAY.exec(type);
   if (fixedBytes !== null) {
     return { option, vec: false, tag: 'byte-array', len: Number(fixedBytes[1]) };
+  }
+  // Round C4hi: the closed `Vec<FieldPath>` widening — the ALIAS element
+  // form of the `string-array` terminal (`FieldPath = Vec<String>`,
+  // read/core/field_path.rs:2), so the member is a msgpack array of string
+  // arrays. Admitted ONLY as the exact `Vec<FieldPath>` type text and only
+  // for the pair-seeded members (`VEC_FIELD_PATH_MEMBER_SEEDS` in
+  // `./nested-seeds.ts`, exactly `GroupBy.fields`, additionally riding
+  // `STRUCT_ORACLE_SEEDS` and the adapter-member gate; pinned by the
+  // `GroupBy` goldens: `group_by_tests.rs` GROUP_TEAM line 21 = `91 91 a4
+  // "team"`, GROUP_EMPTY line 17 = `90`), never for the bare alias (which
+  // keeps its plain non-vec rule above).
+  if (type === 'Vec<FieldPath>') {
+    return { option, vec: true, tag: 'string-array' };
   }
   if (type === 'Vec<u8>') {
     // `bytes` is the serde_bytes bin form: an unannotated `Vec<u8>` is not

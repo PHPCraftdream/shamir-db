@@ -18,3 +18,5 @@ export {
   LIST_SHAPE_STATS_REQ_ADAPTER,
   RESET_SHAPE_STATS_REQ_ADAPTER,
 } from './impl/c4d/requests.js';
+// Round C4hi: the raw-bin serde_bytes `ByteBuf` adapter.
+export { BYTE_BUF_ADAPTER } from './impl/c4hi/byte-buf.js';

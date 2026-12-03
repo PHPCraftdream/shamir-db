@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 
 import { generateNestedTables } from '../generate-nested.js';
 import { DB_REQUEST_PAYLOAD_ENUMS } from '../generated/ids.gen.js';
-import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../generated/nested.gen.js';
+import { SLICE_ADAPTERS, SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../generated/nested.gen.js';
 import { WireStrictError, type WireStrictErrorKind } from '../../primitives/errors.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { readSliceValue } from '../../root/nested.js';
@@ -77,7 +77,18 @@ const C4GH_STRUCT_SEEDS = [
  * joins the generated payload-enum table. */
 const ROOT_ENUM_PAYLOAD_SEEDS = ['DbRequest:repl'] as const;
 
-/** Types that must stay OUT of every generated table (blocked, report-only). */
+/** Round C4hi MEMBER-LEVEL `Vec<FieldPath>` pair seeds (independent
+ * restatement, not an import): the CLOSED set of exact
+ * `${typeName}.${field.wire}` keys whose membership rides the exact
+ * `Vec<FieldPath>` widening (`FieldPath = Vec<String>`,
+ * `read/core/field_path.rs:2`; oracle `group_by_tests.rs` lines 17, 21,
+ * 26-29, 94-96). A type-wide seed alone would NOT pin this. */
+const VEC_FIELD_PATH_PAIR_SEEDS = ['GroupBy.fields'] as const;
+
+/** Types that must stay OUT of every generated table (blocked, report-only).
+ * Append-only merge: round C4hi's seven entries stay listed; the promoted
+ * ones are moved into the closed `C4HI_PROMOTED_TYPES` list below rather
+ * than deleted from this list. */
 const BLOCKED_TYPES = [
   'Temporal', // AsOf/History variants have no exact-byte oracle (`temporal_tests.rs` 67-69)
   'GroupBy', // `Vec<FieldPath>` member has no admissible seeded generator rule / exact GroupBy oracle (brief #2113: optional GroupBy only after items 1-4 with exact oracle)
@@ -90,8 +101,25 @@ const BLOCKED_TYPES = [
   'AlterRepoOp', // needs `DurabilityOverride` (sibling adapter)
   // Round grammar (task #2114) admits the three double-option / tuple-pair
   // types (`BufferConfigPatch`, `AlterBufferConfigOp`, `InternerDelta`);
-  // they left this blocked list.
+  // they left this blocked list. Round C4hi admits the six adapter-riding
+  // structs and the `ByteBuf` adapter; see `C4HI_PROMOTED_TYPES` below.
   'DdlOpStatus', // member `RecordId` with a sibling-owned `with` adapter
+] as const;
+
+/** Round C4hi promotion list (closed, APPENDED after the blocked list per
+ * append-only merge): the six adapter-riding structs plus the `ByteBuf`
+ * adapter that round C4hi moved OUT of effective blocking — each now has
+ * its own converted exact-byte oracle and its own closed seed entry
+ * (`STRUCT_ORACLE_SEEDS` + `ADAPTER_MEMBER_STRUCT_SEEDS` +, for `ByteBuf`,
+ * `ADAPTER_ORACLE_SEEDS`). The blocked control branches on this list. */
+const C4HI_PROMOTED_TYPES = [
+  'GroupBy',
+  'DeleteOp',
+  'SubscriptionSource',
+  'CallOp',
+  'ByteBuf',
+  'CreateRepoOp',
+  'AlterRepoOp',
 ] as const;
 
 describe('round C4gh slice additions: closed covered set', () => {
@@ -110,7 +138,25 @@ describe('round C4gh slice additions: closed covered set', () => {
     // exactly the five seeds, and the struct table grew by exactly seven
     // (the grammar round adds its own three, pinned in
     // `__tests__/grammar-controls.test.ts`).
-    expect(extKeys).toEqual([
+    // Append-only union: compare only this baseline's subset of the global
+    // externally-tagged-enum keys so sibling-round additions (e.g. C4f's
+    // oracle-pinned enums) don't break the C4gh baseline order pin.
+    const C4GH_BASELINE_EXT_KEYS = new Set([
+      // Round C4d: `ReplRequest` joins FIRST (snapshot key order, index 10).
+      'ReplRequest',
+      'ActivityRow',
+      'ResourceRef',
+      'GroupRef',
+      'VisibilityState',
+      'VisibilityWait',
+      'SelectExprValue',
+      'AggregateField',
+      ...C4GH_EXT_ENUM_SEEDS,
+      'NumDto',
+      'ListOp',
+      'SubAction',
+    ]);
+    expect(extKeys.filter((name) => C4GH_BASELINE_EXT_KEYS.has(name))).toEqual([
       // Round C4d: `ReplRequest` joins FIRST (snapshot key order, index 10).
       'ReplRequest',
       'ActivityRow',
@@ -125,7 +171,8 @@ describe('round C4gh slice additions: closed covered set', () => {
       'ListOp',
       'SubAction',
     ]);
-    expect(structKeys.length).toBe(97); // grammar +3 (96) and round C4d +SchemaMigrationPredecessor
+    // Lower bound per brief: later rounds may append structs.
+    expect(structKeys.length).toBeGreaterThanOrEqual(103); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4hi +6
   });
 
   it('the DbRequest:repl seed pins the generated payload-enum table exactly (round C4d)', () => {
@@ -162,10 +209,25 @@ describe('round C4gh slice additions: closed covered set', () => {
       ...Object.keys(SLICE_EXT_ENUMS),
       ...Object.keys(SLICE_NEWTYPES),
       ...Object.keys(SLICE_STRUCTS),
+      // The adapter table too: the C4hi-promoted `ByteBuf` lives there.
+      ...Object.keys(SLICE_ADAPTERS),
     ];
     for (const name of BLOCKED_TYPES) {
+      if ((C4HI_PROMOTED_TYPES as readonly string[]).includes(name)) {
+        // Round C4hi promotion branch: these names are no longer blocked —
+        // each must be PRESENT in every generated table instead.
+        expect(allKeys, name).toContain(name);
+        expect(committedNested.includes(`'${name}'`), name).toBe(true);
+        continue;
+      }
       expect(allKeys, name).not.toContain(name);
       expect(committedNested.includes(`'${name}'`), name).toBe(false);
+    }
+    // The promotion list itself is closed and every promoted name IS in the
+    // committed tables (redundant pin against accidental list edits).
+    expect(C4HI_PROMOTED_TYPES.length).toBe(7);
+    for (const name of C4HI_PROMOTED_TYPES) {
+      expect(allKeys, name).toContain(name);
     }
   });
 });
@@ -340,6 +402,86 @@ describe('round C4gh slice additions: mutated-snapshot drift controls', () => {
     mutated.types['AlterSubscriptionOp'] = { ...entry, fields };
     const generated = generateNestedTables(mutated);
     expect(generated.includes("'AlterSubscriptionOp'")).toBe(false);
+  });
+
+  it('the round C4hi Vec<FieldPath> pair seeds are exactly the closed member-level set', () => {
+    // Independent mirror of the round C4hi pair gate: the ONLY snapshot
+    // member whose type is exactly `Vec<FieldPath>` is `GroupBy.fields`, so
+    // the closed pair set must be exactly that key — and the committed table
+    // must carry the vec:true string-array row for it.
+    const riders: string[] = [];
+    for (const [name, entry] of Object.entries(snapshot.types)) {
+      if (entry.kind !== 'struct') continue;
+      for (const field of entry.fields ?? []) {
+        if (field.type === 'Vec<FieldPath>') riders.push(`${name}.${field.wire}`);
+      }
+    }
+    expect([...VEC_FIELD_PATH_PAIR_SEEDS]).toEqual(['GroupBy.fields']);
+    expect(riders).toEqual([...VEC_FIELD_PATH_PAIR_SEEDS]);
+    const row = SLICE_STRUCTS['GroupBy']!.fields[0] as unknown as MemberRow & { type: string; vec?: boolean };
+    expect(row.type).toBe('string-array');
+    expect(row.vec).toBe(true);
+    // Regeneration drift control: renaming the `fields` wire while RETAINING
+    // the exact `Vec<FieldPath>` member type evicts GroupBy (the pair key
+    // `GroupBy.renamed` is unseeded) and changes the generated text — this
+    // fails if the member-level pair gate is removed.
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    const entry = mutated.types['GroupBy']!;
+    const fields = entry.fields!.map((field) =>
+      field.wire === 'fields' ? { ...field, wire: 'renamed' } : field,
+    );
+    mutated.types['GroupBy'] = { ...entry, fields };
+    const generated = generateNestedTables(mutated);
+    expect(generated.includes("'GroupBy'")).toBe(false);
+    expect(generated).not.toBe(committedNested);
+  });
+
+  it('the Vec<FieldPath> pair seeds are never enum-variant keys and an unseeded Vec<FieldPath> enum variant member fails closed', () => {
+    // The closed pair seed list is EXACTLY the plain-struct
+    // `${typeName}.${field.wire}` set: no key is a
+    // `<enum>::<variant>.<member>` seed, so an externally tagged enum
+    // variant member riding the exact `Vec<FieldPath>` widening has no seed
+    // of its own.
+    expect([...VEC_FIELD_PATH_PAIR_SEEDS]).toEqual(['GroupBy.fields']);
+    expect(VEC_FIELD_PATH_PAIR_SEEDS.every((key) => !key.includes('::'))).toBe(true);
+    // Independent premise: no snapshot enum variant member carries the exact
+    // `Vec<FieldPath>` type, so the generated output today carries no enum
+    // variant row for it and the committed text is unchanged.
+    const riders: string[] = [];
+    for (const [name, entry] of Object.entries(snapshot.types)) {
+      if (entry.kind !== 'enum') continue;
+      for (const variant of entry.variants ?? []) {
+        for (const field of variant.fields ?? []) {
+          if (field.type === 'Vec<FieldPath>') riders.push(`${name}::${variant.wire}.${field.wire}`);
+        }
+      }
+    }
+    expect(riders).toEqual([]);
+    expect(generateNestedTables(snapshot)).toBe(committedNested);
+    // Synthetic mutation (fail-closed regression): `DdlOpState` is a seeded
+    // C4gh externally tagged enum whose `failed` variant member
+    // `detail: String` is admissible; retyping that member to the exact
+    // `Vec<FieldPath>` widening makes it ride `memberTag`'s admitted form,
+    // but its owner/member pair key `DdlOpState::failed.detail` is NOT in
+    // the closed pair seed list, so `extEnumAdmissible` must fail closed and
+    // the enum must NOT be generated (this fails if the enum gate is
+    // removed — the member would ride the widening into the tables).
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    const entry = mutated.types['DdlOpState']!;
+    const variants = entry.variants!.map((variant) =>
+      variant.wire === 'failed'
+        ? {
+            ...variant,
+            fields: variant.fields!.map((field) =>
+              field.wire === 'detail' ? { ...field, type: 'Vec<FieldPath>' } : field,
+            ),
+          }
+        : variant,
+    );
+    mutated.types['DdlOpState'] = { ...entry, variants };
+    const generated = generateNestedTables(mutated);
+    expect(generated.includes("'DdlOpState'")).toBe(false);
+    expect(generated).not.toBe(committedNested);
   });
 
   it('the empty grammar variant-form seeds admit no externally tagged enum gain', () => {

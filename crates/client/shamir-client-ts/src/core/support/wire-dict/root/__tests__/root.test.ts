@@ -132,7 +132,8 @@ describe('root codec slice: accept vectors', () => {
     // adapter-riding frames (get_record, tx_committed) and the round C4d
     // `repl` frame over the `ReplRequest` ext enum; only execute is outside
     // the slice.
-    expect(tested).toBe(49);
+    // 49 is this round's baseline; later rounds may append handled root accepts.
+    expect(tested).toBeGreaterThanOrEqual(49);
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {
@@ -274,7 +275,8 @@ describe('root codec slice: reject vectors', () => {
       }
     }
     expect(failures).toEqual([]);
-    expect(rootRejects.length).toBe(30);
+    // Later rounds may append additional root reject vectors.
+    expect(rootRejects.length).toBeGreaterThanOrEqual(30);
   });
 });
 

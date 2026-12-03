@@ -49,6 +49,9 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       'Filter',
       'FilterValue',
       'RecordId',
+      // Round C4hi: the raw-bin `ByteBuf` adapter (snapshot key order — the
+      // type sits at the very end of the snapshot).
+      'ByteBuf',
     ]);
     expect(expected.length).toBe(ADAPTER_ORACLE_SEEDS.size);
     // Round C4c-2 continuation: the `record_id_wire` fixed 16-byte bin form
@@ -72,13 +75,19 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     expect(Object.hasOwn(snapshot.types, 'DurabilityOverride')).toBe(true);
     expect(snapshot.types['DurabilityOverride']!.impl).toBe('hand_written');
     expect(SLICE_ADAPTERS['DurabilityOverride']).toEqual({ adapter: 'durability-override', members: 4 });
-    // The enclosing structs stay OUT behind the EMPTY parent seed gate:
-    // an adapter owns the MEMBER type, not `CreateRepoOp` (id 5) or
-    // `AlterRepoOp` (id 1), and neither has its own seed entry.
-    for (const rider of ['AlterRepoOp', 'CreateRepoOp', 'StatusRepository']) {
+    // The enclosing structs: round C4c-2 kept them OUT behind the then-EMPTY
+    // parent seed gate; round C4hi SEEDED `CreateRepoOp` (id 5) and
+    // `AlterRepoOp` (id 1) (each with its own converted exact-byte oracle,
+    // `repo_ops_tests.rs`), so they joined `SLICE_STRUCTS`. An UNSEEDED
+    // adapter-riding struct stays out (`StatusRepository`).
+    for (const rider of ['StatusRepository']) {
       expect(Object.hasOwn(SLICE_STRUCTS, rider), rider).toBe(false);
       expect(ADAPTER_ORACLE_SEEDS.has(rider), rider).toBe(false);
       expect(sliceSelection(snapshot).has(rider), rider).toBe(false);
+    }
+    // Round C4hi: the two seeded repo-op riders are IN, behind the seeds.
+    for (const seeded of ['CreateRepoOp', 'AlterRepoOp']) {
+      expect(Object.hasOwn(SLICE_STRUCTS, seeded), seeded).toBe(true);
     }
   });
 
@@ -95,8 +104,13 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     }
   });
 
-  it('no committed struct or externally tagged member row names an adapter-owned type', () => {
+  it('no UNSEEDED struct or externally tagged member row names an adapter-owned type', () => {
+    // Round C4c-2 closed control, narrowed by round C4hi: the six seeded
+    // adapter-riding structs (`ADAPTER_MEMBER_STRUCT_SEEDS`) legitimately
+    // carry adapter-owned member rows now; every UNSEEDED table stays clean.
+    const c4hiSeeded = new Set(['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']);
     for (const [name, table] of Object.entries(SLICE_STRUCTS)) {
+      if (c4hiSeeded.has(name)) continue;
       for (const field of table.fields) {
         const row = field as unknown as MemberRow;
         expect(ADAPTER_ORACLE_SEEDS.has(row.type), `${name}.${row.type}`).toBe(false);
@@ -137,9 +151,9 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     expect(Object.keys(SLICE_EXT_ENUMS)).toEqual(extEnums);
     expect(Object.keys(SLICE_NEWTYPES)).toEqual(newtypes);
     expect(Object.keys(SLICE_STRUCTS)).toEqual(structs);
-    // Repo ops stay out behind the empty struct seed gate; the base58
-    // RecordId riders stay out the same way.
-    for (const rider of ['AlterRepoOp', 'CreateRepoOp', 'StatusRepository', 'SchemaMigrationTarget', 'CorruptRecordRef', 'DdlOpStatus']) {
+    // Repo ops: round C4hi seeded `CreateRepoOp`/`AlterRepoOp` IN; the
+    // base58 RecordId riders and the other unseeded structs stay out.
+    for (const rider of ['StatusRepository', 'SchemaMigrationTarget', 'CorruptRecordRef', 'DdlOpStatus']) {
       expect(structs.includes(rider), rider).toBe(false);
     }
   });
@@ -147,10 +161,10 @@ describe('adapter-owned family drift (round C4c-2)', () => {
   it('admits an adapter member only if its enclosing struct is seeded', () => {
     // Positive gate control: seeding the parent admits it (`AlterRepoOp`'s
     // only member, `durability: Option<DurabilityOverride>`, is membership-
-    // admissible now that `DurabilityOverride` is adapter-owned). Negative:
-    // the parent itself is unseeded in the COMMITTED (EMPTY) seed list, so
-    // the `ADAPTER_MEMBER_STRUCT_SEEDS` gate keeps it OUT (SLICE check below
-    // and the rider list in the fixed-point test above).
+    // admissible). Round C4hi: the parent IS seeded in the COMMITTED seed
+    // list, so it joined the slice tables (SLICE check below); the positive
+    // control still passes (explicit seeds are a superset of the committed
+    // ones), and a synthetic UNSEEDED holder stays out.
     expect(sliceSelection(snapshot, new Set(['AlterRepoOp'])).has('AlterRepoOp')).toBe(true);
     expect(memberAdmissible({ type: 'TableRef', serde: [] as const }, SLICE)).toBe(true);
     const candidate: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
@@ -160,7 +174,10 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     };
     expect(sliceSelection(candidate).has('SyntheticTableRefHolder')).toBe(false);
     expect(sliceSelection(candidate, new Set(['SyntheticTableRefHolder'])).has('SyntheticTableRefHolder')).toBe(true);
-    expect(SLICE.has('AlterRepoOp')).toBe(false);
+    // Round C4hi: the committed seeds admit the six adapter-riding structs.
+    for (const seeded of ['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
+      expect(SLICE.has(seeded), seeded).toBe(true);
+    }
     expect(generateNestedTables(snapshot)).toBe(committedNested);
   });
 
@@ -178,7 +195,10 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     demotedDurability.types['DurabilityOverride'] = { ...demotedDurability.types['DurabilityOverride']!, impl: 'derived' };
     expect(() => generateNestedTables(demotedDurability)).toThrowError(/DurabilityOverride/);
     // An UNSEEDED hand_written candidate still never joins the family.
-    expect(Object.hasOwn(SLICE_ADAPTERS, 'ByteBuf')).toBe(false);
+    // Round C4hi: `ByteBuf` IS seeded now (its raw-bin oracle
+    // `byte_buf_tests.rs` pins the exact literals) — flip of the old
+    // negative control.
+    expect(Object.hasOwn(SLICE_ADAPTERS, 'ByteBuf')).toBe(true);
   });
 
   it('memberTag admits a Vec of an adapter-owned type (transparent wrapper)', () => {
