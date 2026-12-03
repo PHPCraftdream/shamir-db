@@ -136,14 +136,17 @@ import {
   DEFAULT_FNS,
   ENUM_DEFAULTS,
   EXT_ENUM_ORACLE_SEEDS,
+  FIXED_BYTE_ARRAY,
   FIXED_STRING_ARRAY,
   MEMBER_TYPE_ALIASES,
   PLAIN_SERDE_EXT_ENUMS,
   STRUCT_ORACLE_SEEDS,
+  ROOT_ENUM_PAYLOAD_SEEDS,
   ROOT_ADAPTER_PAYLOAD_SEEDS,
 } from './nested-seeds.js';
 
 export { ROOT_ADAPTER_PAYLOAD_SEEDS };
+export { ROOT_ENUM_PAYLOAD_SEEDS };
 
 /** Serde fact of a snapshot field or type. */
 export interface SnapshotSerdeFact {
@@ -204,6 +207,10 @@ function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: Readonly
     if (base === 'usize' || base === 'f64' || FIXED_STRING_ARRAY.test(base)) return true;
     // Round C4gh: the `FieldPath` alias admission is a widened fact too.
     if (base === 'FieldPath') return true;
+    // Round C4d: the fixed-length BYTE array `[u8; N]` member grammar is a
+    // widened fact (`FIXED_BYTE_ARRAY`, the `SchemaMigrationPredecessor`
+    // checksum goldens) — the struct must be oracle-seeded.
+    if (FIXED_BYTE_ARRAY.test(base)) return true;
     if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
     return C4GH_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
@@ -270,6 +277,9 @@ function baseIsTerminal(base: string): boolean {
     base === 'usize' ||
     base === 'f64' ||
     FIXED_STRING_ARRAY.test(base) ||
+    // Round C4d: the fixed-length BYTE array terminal (`[u8; N]`, the
+    // msgpack array-of-integers grammar pinned by the predecessor goldens).
+    FIXED_BYTE_ARRAY.test(base) ||
     /^[ui](8|16|32|64)$/.test(base)
   );
 }
@@ -520,6 +530,13 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   const fixed = FIXED_STRING_ARRAY.exec(type);
   if (fixed !== null) {
     return { option, vec: false, tag: 'string-array', len: Number(fixed[1]) };
+  }
+  // Round C4d: a fixed-size BYTE array member is the `byte-array` tag with
+  // the pinned length (the `SchemaMigrationPredecessor` checksum, oracle
+  // above). The wire form is an ARRAY of N unsigned integers, never a bin.
+  const fixedBytes = FIXED_BYTE_ARRAY.exec(type);
+  if (fixedBytes !== null) {
+    return { option, vec: false, tag: 'byte-array', len: Number(fixedBytes[1]) };
   }
   if (type === 'Vec<u8>') {
     // `bytes` is the serde_bytes bin form: an unannotated `Vec<u8>` is not

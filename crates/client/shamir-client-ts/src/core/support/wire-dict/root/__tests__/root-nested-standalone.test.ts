@@ -17,6 +17,7 @@ import { WireStrictError } from '../../primitives/errors.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { WireWriter } from '../../primitives/writer.js';
 import { C4_NESTED_ACCEPT_VECTORS, type NestedAcceptRow } from '../../ids/__tests__/standalone-c4-vectors.js';
+import { C4D_NESTED_ACCEPT_VECTORS } from '../../__tests__/c4d-standalone-vectors.js';
 import {
   isSliceAdapter,
   isSliceEnum,
@@ -68,7 +69,7 @@ function hexOf(bytes: Uint8Array): string {
 
 /**
  * The standalone nested-slice accept vectors (round C3 item-4 gap; 93 here
- * plus the 23 of `C4_NESTED_ACCEPT_VECTORS`: 116 in total after rounds C4gh
+ * plus the 23 of `C4_NESTED_ACCEPT_VECTORS` and the 15 of `C4D_NESTED_ACCEPT_VECTORS`: 131 in total after rounds C4gh
  * and C4c-2): one
  * type-specific family per nested unit enum / externally tagged enum /
  * transparent newtype / plain
@@ -587,6 +588,7 @@ const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<{
 const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   ...NESTED_BASE_ACCEPT_VECTORS,
   ...C4_NESTED_ACCEPT_VECTORS,
+  ...C4D_NESTED_ACCEPT_VECTORS,
 ];
 
 /** Structural deep equality: Uint8Array members compare element-wise. */
@@ -639,7 +641,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       }
     }
     expect(failures, `${NESTED_ACCEPT_VECTORS.length} nested vectors`).toEqual([]);
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(116);
+    expect(NESTED_ACCEPT_VECTORS.length).toBe(131);
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -786,10 +788,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // adapter-owned goldens (116 standalone rows in total) and appends 17
     // adapter rejects plus 2 root frames (335 vectors in total).
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
-    expect(rootAccepts.length).toBe(49);
+    expect(rootAccepts.length).toBe(50); // round C4d adds the `repl` frame
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(335);
+    expect(vectors.length).toBe(347);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

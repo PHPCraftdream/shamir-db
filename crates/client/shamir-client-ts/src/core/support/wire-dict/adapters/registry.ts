@@ -15,12 +15,22 @@ import { DURABILITY_OVERRIDE_ADAPTER } from './impl/durability-override.js';
 import { RECORD_ID_ADAPTER } from './impl/record-id.js';
 import { TABLE_REF_ADAPTER } from './impl/table-ref.js';
 import { TRANSACTION_INFO_ADAPTER } from './impl/transaction-info.js';
+import {
+  LIST_ACTIVITY_REQ_ADAPTER,
+  LIST_SHAPE_STATS_REQ_ADAPTER,
+  RESET_SHAPE_STATS_REQ_ADAPTER,
+} from './impl/c4d/requests.js';
 
 const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,
   [TABLE_REF_ADAPTER.typeName]: TABLE_REF_ADAPTER,
   [RECORD_ID_ADAPTER.typeName]: RECORD_ID_ADAPTER,
   [TRANSACTION_INFO_ADAPTER.typeName]: TRANSACTION_INFO_ADAPTER,
+  // Round C4d: the three hand-written admin request adapters (the round
+  // subfolder `impl/c4d/`).
+  [LIST_ACTIVITY_REQ_ADAPTER.typeName]: LIST_ACTIVITY_REQ_ADAPTER,
+  [LIST_SHAPE_STATS_REQ_ADAPTER.typeName]: LIST_SHAPE_STATS_REQ_ADAPTER,
+  [RESET_SHAPE_STATS_REQ_ADAPTER.typeName]: RESET_SHAPE_STATS_REQ_ADAPTER,
 };
 
 /**

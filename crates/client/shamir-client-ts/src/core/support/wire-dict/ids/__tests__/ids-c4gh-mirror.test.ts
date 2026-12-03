@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { generateNestedTables } from '../generate-nested.js';
+import { DB_REQUEST_PAYLOAD_ENUMS } from '../generated/ids.gen.js';
 import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../generated/nested.gen.js';
 import { WireStrictError, type WireStrictErrorKind } from '../../primitives/errors.js';
 import { StrictReader } from '../../primitives/reader.js';
@@ -70,6 +71,12 @@ const C4GH_STRUCT_SEEDS = [
   'AlterSubscriptionOp',
 ] as const;
 
+/** Round C4d INDEPENDENT root-qualified enum-payload seed mirror (an
+ * independent literal, not an import): keys are `<root>:<wire>` because the
+ * same-named `repl` variant exists on BOTH roots; only the `DbRequest` one
+ * joins the generated payload-enum table. */
+const ROOT_ENUM_PAYLOAD_SEEDS = ['DbRequest:repl'] as const;
+
 /** Types that must stay OUT of every generated table (blocked, report-only). */
 const BLOCKED_TYPES = [
   'Temporal', // AsOf/History variants have no exact-byte oracle (`temporal_tests.rs` 67-69)
@@ -102,6 +109,8 @@ describe('round C4gh slice additions: closed covered set', () => {
     // No other type joined via the round: the previous ext-enum keys plus
     // exactly the five seeds, and the struct table grew by exactly seven.
     expect(extKeys).toEqual([
+      // Round C4d: `ReplRequest` joins FIRST (snapshot key order, index 10).
+      'ReplRequest',
       'ActivityRow',
       'ResourceRef',
       'GroupRef',
@@ -114,7 +123,35 @@ describe('round C4gh slice additions: closed covered set', () => {
       'ListOp',
       'SubAction',
     ]);
-    expect(structKeys.length).toBe(93);
+    expect(structKeys.length).toBe(94); // round C4d: +SchemaMigrationPredecessor
+  });
+
+  it('the DbRequest:repl seed pins the generated payload-enum table exactly (round C4d)', () => {
+    // Root-qualified literal (not an import): only `DbRequest:repl` is
+    // seeded; the same-named `DbResponse` variant exists in the snapshot but
+    // stays OUT (no DbResponse enum table is generated at all).
+    expect([...ROOT_ENUM_PAYLOAD_SEEDS]).toEqual(['DbRequest:repl']);
+    expect({ ...DB_REQUEST_PAYLOAD_ENUMS }).toEqual(
+      Object.fromEntries(
+        ROOT_ENUM_PAYLOAD_SEEDS.map((key) => [key.slice('DbRequest:'.length), 'ReplRequest']),
+      ),
+    );
+    expect(ROOT_ENUM_PAYLOAD_SEEDS.some((key) => key.startsWith('DbResponse:'))).toBe(false);
+    expect(snapshot.types['DbResponse']!.variants!.some((variant) => variant.wire === 'repl')).toBe(true);
+    // Mirror of the generator's external-not-all-unit gate: each seeded key
+    // names a NEWTYPE variant whose inner type is a slice enum that is
+    // EXTERNALLY TAGGED (no enum-level `flatten`) and has at least one
+    // non-unit variant — an already-selected ALL-UNIT enum never joins.
+    for (const key of ROOT_ENUM_PAYLOAD_SEEDS) {
+      const root = key.slice(0, key.indexOf(':'));
+      const wire = key.slice(key.indexOf(':') + 1);
+      const variant = snapshot.types[root]!.variants!.find((candidate) => candidate.wire === wire)!;
+      expect(variant.shape, key).toBe('newtype');
+      const inner = snapshot.types[variant.fields![0]!.type]!;
+      expect(inner.kind, key).toBe('enum');
+      expect((inner.serde ?? []).some((fact) => fact.name === 'flatten'), key).toBe(false);
+      expect((inner.variants ?? []).some((candidate) => candidate.shape !== 'unit'), key).toBe(true);
+    }
   });
 
   it('the blocked types stay out of every generated table', () => {
@@ -177,6 +214,53 @@ describe('round C4gh slice additions: contiguous rows read from the snapshot', (
     const field = SLICE_STRUCTS['OrderByItem']!.fields[0] as unknown as MemberRow & { type: string };
     expect(snapshot.types['OrderByItem']!.fields![0]!.type).toBe('FieldPath');
     expect(field.type).toBe('string-array');
+  });
+});
+
+describe('round C4d byte-array members versus newtype terminals (independent mirror)', () => {
+  // The generated `SLICE_NEWTYPES` table must be EXACTLY this closed key set:
+  // the two `u64` newtypes plus the seeded `SecretString`. A new newtype key
+  // here would mean the generator admitted something beyond the C3 rule.
+  it('SLICE_NEWTYPES has the exact closed key set CursorId/RequestExecId/SecretString', () => {
+    expect(Object.keys(SLICE_NEWTYPES)).toEqual(['CursorId', 'RequestExecId', 'SecretString']);
+  });
+
+  it('SchemaMigrationPredecessor.checksum is the byte-array tag, len 32, from [u8; 32]', () => {
+    const snapshotField = snapshot.types['SchemaMigrationPredecessor']!.fields!.find(
+      (field) => field.wire === 'checksum',
+    )!;
+    expect(snapshotField.type).toBe('[u8; 32]');
+    const row = SLICE_STRUCTS['SchemaMigrationPredecessor']!.fields.find(
+      (field) => field.wire === 'checksum',
+    ) as unknown as MemberRow & { type: string; len?: number };
+    // The EXACT generated-table row: byte arrays are a MEMBER grammar only
+    // (the `byte-array` tag with the fixed `len`); the generator's `terminalTag`
+    // has no byte-array tag, so a newtype over `[u8; N]` can never join.
+    expect(JSON.stringify(row)).toBe(
+      JSON.stringify({ index: 2, wire: 'checksum', type: 'byte-array', len: 32, option: false, serde: [] }),
+    );
+    expect((SLICE_NEWTYPES as Readonly<Record<string, unknown>>)['SchemaMigrationPredecessor']).toBeUndefined();
+  });
+
+  it('a transparent newtype over [u8; 16] stays out of the regenerated tables', () => {
+    // Mutated-snapshot control: a snapshot copy gains a transparent newtype
+    // over `[u8; 16]`; the C3 newtype terminal rule has no byte-array tag, so
+    // the type must NOT join `SLICE_NEWTYPES` (or any other generated table).
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    mutated.types['ByteFingerprint'] = {
+      kind: 'newtype',
+      verdict: 'indexed',
+      impl: 'derived',
+      serde: [{ name: 'transparent' }],
+      fields: [{ wire: '0', type: '[u8; 16]' }],
+    };
+    const generated = generateNestedTables(mutated);
+    expect(generated.includes("'ByteFingerprint'")).toBe(false);
+    expect(generated.includes("'ByteFingerprint': Object.freeze({")).toBe(false);
+    // The mutated snapshot is otherwise identical to the parsed snapshot, so
+    // with no table row emitted the regenerated text stays byte-for-byte
+    // identical to the committed `nested.gen.ts`.
+    expect(generated).toBe(committedNested);
   });
 });
 

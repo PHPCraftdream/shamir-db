@@ -47,6 +47,9 @@ use crate::wire::{
 };
 use crate::write::{DeleteOp, InsertedRecord, SetOp, UpdateOp};
 use serde::de::DeserializeOwned;
+// Round C4d: the byte-array struct (a `use` keeps the dispatch arm short;
+// clippy::absolute_paths rejects the long qualified path inline).
+use crate::admin::types::schema_migration::protocol::SchemaMigrationPredecessor;
 
 /// Typed-error classes of the shared contract
 /// (`wire/codec/tests/derive/typed_error_contract.rs`). That module is private
@@ -312,6 +315,22 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     //   lines 5-32 and 190-246: minimal/populated/indeterminate and the two
     //   committed-with-visibility frames).
     ("TransactionInfo", roundtrip::<TransactionInfo>),
+    // Round C4d: the hand-written admin requests and the byte-array struct,
+    // each pinned byte for byte by its converted oracle.
+    // - `ListActivityReq` (`converted/admin_side/requests/
+    //   list_activity_req_tests.rs` NUMERIC lines 15-18 and the
+    //   declaration-index grid lines 106-110).
+    (
+        "ListActivityReq",
+        roundtrip::<crate::admin::ListActivityReq>,
+    ),
+    // - `SchemaMigrationPredecessor` (`converted/admin_side/
+    //   schema_migration_admin_op_tests.rs` `PLAN_NUMERIC` lines 191-199:
+    //   the checksum is a msgpack ARRAY16 of 32 integers, `dc 00 20 ...`).
+    (
+        "SchemaMigrationPredecessor",
+        roundtrip::<SchemaMigrationPredecessor>,
+    ),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -393,6 +412,28 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         observe_reject::<crate::durability::DurabilityOverride>,
     ),
     ("TransactionInfo", observe_reject::<TransactionInfo>),
+    // Round C4d: the three request adapters — every class is the exact
+    // oracle case: an unknown member id under the wire-mode
+    // `deny_unknown_fields` `Wire` struct is `Decode`
+    // (`list_activity_req_tests.rs` lines 133-137,
+    // `list_shape_stats_req_tests.rs` lines 73-76,
+    // `reset_shape_stats_req_tests.rs` lines 64-67), a string or signed
+    // identifier is `InvalidIdentifier` (`list_activity_req_tests.rs`
+    // lines 140-145, `list_shape_stats_req_tests.rs` lines 82-90,
+    // `reset_shape_stats_req_tests.rs` lines 68-70) and nil at the struct
+    // site is `Decode` (`list_activity_req_tests.rs` line 146).
+    (
+        "ListActivityReq",
+        observe_reject::<crate::admin::ListActivityReq>,
+    ),
+    (
+        "ListShapeStatsReq",
+        observe_reject::<crate::admin::ListShapeStatsReq>,
+    ),
+    (
+        "ResetShapeStatsReq",
+        observe_reject::<crate::admin::ResetShapeStatsReq>,
+    ),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

@@ -34,7 +34,13 @@ export type TerminalFieldType =
   | 'bool'
   | 'string'
   | 'bytes'
-  | 'string-array';
+  | 'string-array'
+  // Round C4d: the fixed-length BYTE array member (`[u8; N]`, pinned `len`):
+  // a msgpack ARRAY of N unsigned 0..255 integers, NOT a bin frame (the
+  // `SchemaMigrationPredecessor` checksum goldens,
+  // `schema_migration_admin_op_tests.rs` `PLAN_NUMERIC` lines 191-199 and
+  // `NAMED_APPLY` lines 133-135: `dc 00 20` + 32 bytes).
+  | 'byte-array';
 
 export interface RootStructField {
   readonly index: number;
@@ -111,6 +117,28 @@ export function readTerminalValue(reader: StrictReader, field: RootStructField):
     }
     return items;
   }
+  if (field.type === 'byte-array') {
+    // Round C4d: a msgpack ARRAY of N unsigned 0..255 integers (see the
+    // type doc). serde's `[u8; N]` derive rejects a wrong element count as
+    // an invalid-length error and an out-of-range byte as an invalid-value
+    // error — both the `decode` class.
+    if (field.len === undefined) {
+      throw new TypeError(`field "${field.wire}" is a byte-array without a pinned length`);
+    }
+    const count = reader.readArrayHeader();
+    if (count !== field.len) {
+      throw new WireStrictError('decode', `field "${field.wire}" must carry exactly ${field.len} bytes, got ${count}`);
+    }
+    const out = new Uint8Array(field.len);
+    for (let i = 0; i < field.len; i += 1) {
+      const byte = reader.readU64();
+      if (byte < 0n || byte > 0xffn) {
+        throw new WireStrictError('decode', `field "${field.wire}" byte ${i} out of the unsigned byte range`);
+      }
+      out[i] = Number(byte);
+    }
+    return out;
+  }
   const bounds = INT_BOUNDS[field.type];
   if (bounds === undefined) {
     throw new TypeError(`root codec slice does not support field type ${String(field.type)}`);
@@ -165,6 +193,24 @@ export function writeTerminalValue(writer: WireWriter, field: RootStructField, r
       for (const item of raw) {
         requireWellFormedString(item, field.wire);
         writer.writeStr(item);
+      }
+      return;
+    }
+    case 'byte-array': {
+      // Round C4d: a msgpack ARRAY of N unsigned 0..255 integers (see the
+      // type doc); the pinned `len` is mandatory on the write side too.
+      if (field.len === undefined) {
+        throw new TypeError(`struct field "${field.wire}" is a byte-array without a pinned length`);
+      }
+      if (!(raw instanceof Uint8Array)) {
+        throw new TypeError(`struct field "${field.wire}" requires a Uint8Array`);
+      }
+      if (raw.length !== field.len) {
+        throw new TypeError(`struct field "${field.wire}" requires exactly ${field.len} bytes`);
+      }
+      writer.writeArrayHeader(field.len);
+      for (const byte of raw) {
+        writer.writeUnsigned(byte);
       }
       return;
     }

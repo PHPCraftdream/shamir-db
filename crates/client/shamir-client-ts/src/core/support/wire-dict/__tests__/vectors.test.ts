@@ -137,7 +137,7 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    expect(rejects.length).toBe(81);
+    expect(rejects.length).toBe(88);
   });
 
   it('every vector name is unique', () => {
@@ -197,7 +197,16 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'durability-override-empty',
       'durability-override-full',
       'durability-override-retention-u64max',
+      // Round C4d: the three hand-derived `ListActivityReq` goldens.
+      'list-activity-scope-all-kind-all',
+      'list-activity-with-options',
+      'list-activity-without-options',
+      // Round C4d: the shared `admin`-family goldens of the other two
+      // request adapters.
+      'list-shape-stats-req-with-limit',
+      'list-shape-stats-req-without-limit',
       'record-id-bin16',
+      'reset-shape-stats-req',
       'table-ref-main',
       'table-ref-pair',
       'transaction-info-committed-pending',

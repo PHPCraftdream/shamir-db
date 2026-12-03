@@ -281,3 +281,39 @@ export function payloadEncodersFromTables(
   return encoders;
 }
 
+/**
+ * The payload readers of a root's seeded NEWTYPE-over-slice-enum variants
+ * (round C4d, `DB_REQUEST_PAYLOAD_ENUMS`): the variant payload IS the slice
+ * enum value — the one-entry root map is `{root_id: <enum bytes>}`, with NO
+ * synthetic member wrapper — and its named form is the enum's
+ * `{ variant, ...members }` discriminated object, exactly what
+ * `readSliceValue`/`writeSliceValue` produce for an externally tagged enum.
+ */
+export function payloadEnumReadersFromTables(
+  tables: Readonly<Record<string, string>>,
+  codec: SliceCodec,
+  depth = SLICE_DEPTH_BUDGET,
+): RootPayloadReaders {
+  const readers: Record<string, RootPayloadReader> = {};
+  for (const [wire, type] of Object.entries(tables)) {
+    readers[wire] = (reader: StrictReader) => codec.read(reader, type, depth) as Record<string, unknown>;
+  }
+  return readers;
+}
+
+/** The payload encoders of the seeded NEWTYPE-over-slice-enum variants
+ * (round C4d): the named-form value (minus the root tag) is the enum's
+ * discriminated object, written through the slice codec. */
+export function payloadEnumEncodersFromTables(
+  tables: Readonly<Record<string, string>>,
+  codec: SliceCodec,
+  depth?: number,
+): RootPayloadEncoders {
+  const encoders: Record<string, RootPayloadEncoder> = {};
+  for (const [wire, type] of Object.entries(tables)) {
+    encoders[wire] = (writer: WireWriter, value: Record<string, unknown>) =>
+      codec.write(writer, type, value, depth ?? Number.MAX_SAFE_INTEGER);
+  }
+  return encoders;
+}
+

@@ -1,20 +1,17 @@
 /**
  * Drift test for the generated wire dictionary id tables, payload tables and
- * nested slice tables (acceptance items 1 and 4, rounds B2/C2/C3, C4a and
- * C4c-1).
+ * nested slice tables (acceptance items 1 and 4, rounds B2/C2/C3, C4a,
+ * C4c-1 and C4d).
  *
  * Reads the wire dictionary snapshot by a path relative to THIS test file,
  * regenerates both generated modules with the pure functions
  * `generateIdTables` / `generateNestedTables` and asserts byte equality with
- * the committed `ids.gen.ts` / `nested.gen.ts`; on mismatch the failure
- * message names the regeneration function. It also pins the generators'
+ * the committed `ids.gen.ts` / `nested.gen.ts`. It also pins the generators'
  * semantics against the snapshot itself, recomputed INDEPENDENTLY here: the
- * variant counts, the contiguous `0..n-1` ids in declaration order, the
- * `Ping` / `Status` anchors, every `unit` flag, the payload-variant
- * selection (C3 slice rule: terminal members or nested slice types, plus a
- * newtype over a slice struct), the nested slice tables (unit-enum variant
- * tables, newtype inner tags, struct member tables with `deny_unknown_fields`,
- * indices, flags and pinned serde facts), and the mutated-snapshot controls.
+ * variant counts, the contiguous `0..n-1` ids, the `Ping`/`Status` anchors,
+ * every `unit` flag, the payload-variant selection (C3 slice rule plus the
+ * C4d root-qualified seeded newtype-over-slice-enum rule), the nested slice
+ * tables and the mutated-snapshot controls.
  */
 
 import { readFileSync } from 'node:fs';
@@ -24,7 +21,7 @@ import { generateIdTables } from '../generate-ids.js';
 import { generateNestedTables } from '../generate-nested.js';
 import {
   DB_REQUEST_COUNT,
-  DB_REQUEST_IDS,
+  DB_REQUEST_IDS, DB_REQUEST_PAYLOAD_ENUMS,
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_COUNT,
   DB_RESPONSE_IDS, DB_RESPONSE_PAYLOAD_FIELDS,
@@ -100,10 +97,9 @@ interface PayloadFieldRow {
 }
 
 /** Rust-level terminal membership of an unwrapped base type (C2 parity;
- * round C4c-1 adds `usize` (the `u64` tag), `f64` and fixed-size
- * `[String; N]` string arrays — mirroring `generate-nested.ts`, where this
- * stays terminal-only; the C4gh plain-struct check admits ONLY the closed
- * `FieldPath` alias, under the C4gh oracle-seeded struct gate). */
+ * round C4c-1 adds `usize` (the `u64` tag), `f64` and fixed `[String; N]`
+ * string arrays; the C4d byte-array terminal is MEMBER-grammar-only, and the
+ * C4gh plain-struct check admits ONLY the closed `FieldPath` alias). */
 function baseIsTerminal(base: string): boolean {
   return (
     base === 'bool' ||
@@ -113,6 +109,7 @@ function baseIsTerminal(base: string): boolean {
     base === 'usize' ||
     base === 'f64' ||
     /^\[String; \d+\]$/.test(base) ||
+    /^\[u8; \d+\]$/.test(base) || // round C4d byte-array terminal
     /^[ui](8|16|32|64)$/.test(base)
   );
 }
@@ -137,24 +134,17 @@ function shortName(type: string): string {
 /**
  * The INDEPENDENT slice selection (the oracle the generated nested tables are
  * held against): the C3 fixed point over verdict-indexed types — plain unit
- * enums, transparent newtypes over a terminal, DERIVED plain structs (impl
- * `derived`, no `deserialize_with`, no `with` beyond `serde_bytes` on
- * `Vec<u8>`) whose unwrapped member bases are terminal or in the slice —
- * seeded with `SecretString`
- * (hand-written transparent pass-through over a plain string, pinned by
- * `crates/foundation/shamir-types/src/entries/secret.rs`) and, since round
- * C4a, with the externally tagged enums whose unit/struct-variant numeric
- * bytes a converted oracle pins with exact goldens: `VisibilityWait`,
- * `VisibilityState` (`converted/read_side/visibility_tests.rs` lines 43-113),
- * `ListOp` (`converted/read_side/tagged/list_op_tests.rs` lines 44-112) and
- * `GroupRef` (`converted/read_side/untagged/group_ref_tests.rs` lines 14-87;
- * enum-level `tag`/`content`/`untagged` metadata describes
- * the NAMED form and does not exclude; only a `flatten` representation does).
- * Adding `GroupRef`/`ListOp` closes the four group-op structs
- * `DropGroupOp`/`RenameGroupOp`/`AddGroupMemberOp`/`RemoveGroupMemberOp`
- * (their only non-terminal member is `GroupRef`). Hand-written
- * `indexed` types (`ByteBuf`, `DurabilityOverride`) are NOT derived plain structs and stay
- * out of the generic tables (`DurabilityOverride` is adapter-owned since the C4c-2 re-evaluation: see `nested-adapters.test.ts`).
+ * enums, transparent newtypes over a terminal, DERIVED plain structs whose
+ * unwrapped member bases are terminal or in the slice — seeded with
+ * `SecretString` and, since round C4a, with the externally tagged enums whose
+ * unit/struct-variant numeric bytes a converted oracle pins with exact
+ * goldens: `VisibilityWait`/`VisibilityState` (`visibility_tests.rs` 43-113),
+ * `ListOp` (`tagged/list_op_tests.rs` 44-112), `GroupRef` (`group_ref_tests.rs`
+ * 14-87; enum-level `tag`/`content`/`untagged` metadata describes the NAMED
+ * form and does not exclude; only a `flatten` representation does). Adding
+ * `GroupRef`/`ListOp` closes the four group-op structs. Hand-written `indexed`
+ * types (`ByteBuf`, `DurabilityOverride`) stay out of the generic tables
+ * (`DurabilityOverride` is adapter-owned since C4c-2: see `nested-adapters.test.ts`).
  */
 function sliceSelection(input: Snapshot = snapshot): ReadonlySet<string> {
   const slice = new Set<string>(['SecretString']);
@@ -165,9 +155,9 @@ function sliceSelection(input: Snapshot = snapshot): ReadonlySet<string> {
       const entry = input.types[name]!;
       if (slice.has(name)) continue;
       // Round C4a mirror: an externally tagged enum candidate whose enum-level
-      // metadata is only the NAMED form may be verdict `named`; its NUMERIC
-      // bytes are derived by the WireCodec derive, so an oracle-seeded enum
-      // candidate bypasses the `indexed` gate (as in `generate-nested.ts`).
+      // metadata is only the NAMED form may be verdict `named`; its NUMERIC bytes
+      // are derived by the WireCodec derive, so an oracle-seeded enum candidate
+      // bypasses the `indexed` gate (as in `generate-nested.ts`).
       const extCandidate =
         entry.kind === 'enum' && entry.impl === 'derived' && EXT_ENUM_ORACLE_SEEDS.has(name);
       if (entry.verdict !== 'indexed' && !extCandidate) continue;
@@ -182,16 +172,14 @@ function sliceSelection(input: Snapshot = snapshot): ReadonlySet<string> {
         }
       } else if (entry.kind === 'newtype') {
         const fields = entry.fields ?? [];
-        // Only TRANSPARENT newtypes over a terminal are eligible (the
-        // top-level `serde` facts must carry the `transparent` attribute).
+        // Only TRANSPARENT newtypes over a terminal are eligible (the top-level `serde` facts must carry `transparent`); round C4d: a `[u8; N]` inner type is NOT a newtype terminal (the generator's `terminalTag` has no byte-array tag — byte arrays are a MEMBER grammar only), so the mirror excludes it here.
         if (!(entry.serde ?? []).some((fact) => fact.name === 'transparent')) continue;
-        if (fields.length === 1 && baseIsTerminal(fields[0]!.type)) {
+        if (fields.length === 1 && baseIsTerminal(fields[0]!.type) && !/^\[u8; \d+\]$/.test(fields[0]!.type)) {
           slice.add(name);
           changed = true;
         }
       } else if (entry.kind === 'struct') {
-        // DERIVED plain structs only: a missing `impl` is not proof of
-        // `#[derive(Serialize, Deserialize)]`, so require it.
+      // DERIVED plain structs only: a missing `impl` is not proof of `#[derive(Serialize, Deserialize)]`, so require it.
         if (entry.impl !== 'derived') continue;
         const fields = entry.fields ?? [];
         if (fields.length === 0) continue;
@@ -231,9 +219,8 @@ function sliceSelection(input: Snapshot = snapshot): ReadonlySet<string> {
  * The CLOSED seed of externally tagged enums whose numeric bytes a converted
  * oracle pins (round C4a). Must mirror `EXT_ENUM_ORACLE_SEEDS` in
  * `../generate-nested.ts`. DECLARED BEFORE `sliceSelection()` is CALLED:
- * import-time evaluation order matters because `sliceSelection()` (and the
- * fixed point it drives through `extEnumAdmissible`) reads this const, so a
- * later declaration would be a TDZ error.
+ * import-time evaluation order matters (TDZ — `sliceSelection()` reads this
+ * const through `extEnumAdmissible`).
  */
 const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'VisibilityWait',
@@ -242,8 +229,7 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // numeric goldens of every `ListOp` variant.
   'ListOp',
   // `converted/read_side/untagged/group_ref_tests.rs` lines 14-87 pin the
-  // exact numeric goldens of both `GroupRef` variants (`untagged` describes
-  // the NAMED form only).
+  // exact numeric goldens of both `GroupRef` variants (`untagged` describes the NAMED form only).
   'GroupRef',
   // Round C4c-1 (mirrors `EXT_ENUM_ORACLE_SEEDS` in `../generate-nested.ts`):
   // exact goldens: `ActivityRow` (`admin_side/activity_row_tests.rs` 103-110,
@@ -260,6 +246,7 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'DdlOpState',
   'PurgeScope',
   'SubAction',
+  'ReplRequest', // round C4d mirror: admin_side/repl_request_tests.rs 50-278
 ]);
 
 /**
@@ -282,6 +269,7 @@ const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
 const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'BufferConfigDto', 'SetBufferConfigOp', 'BatchLimits', 'OrderBy', 'OrderByItem',
   'ChgrpOp', 'ChmodOp', 'ChownOp', 'PurgeHistoryOp', 'AlterSubscriptionOp',
+  'SchemaMigrationPredecessor', // round C4d: the [u8; 32] rider (PLAN_NUMERIC 191-199)
 ]);
 
 /** Round C4gh closure-gate additions mirror (must mirror `../generate-nested.ts`). */
@@ -293,27 +281,18 @@ const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
 function structNeedsOracleSeed(fields: readonly { readonly type: string }[], slice: ReadonlySet<string>): boolean {
   return fields.some((field) => {
     const base = shortName(unwrapBase(field.type));
-    if (base === 'usize' || base === 'f64' || /^\[String; \d+\]$/.test(base)) return true;
+    if (base === 'usize' || base === 'f64' || /^\[String; \d+\]$/.test(base) || /^\[u8; \d+\]$/.test(base)) return true;
     if (base === 'FieldPath') return true; // round C4gh: the alias admission is a widened fact
     if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
     return C4GH_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
 }
 
-/**
- * Structural admissibility of an externally tagged enum candidate (C4a;
- * round C4c-1 adds the NEWTYPE variant): seeded, derived, unit/newtype/struct
- * variants only, and NO `flatten` representation
- * at the enum level. Enum-level `tag`/`content`/`untagged` metadata describes
- * the NAMED form and does NOT exclude: only `flatten` changes the byte
- * grammar at the enum level (member-level `with`/`deserialize_with` byte
- * rules are checked below; `impl: derived` keeps hand-written numeric serde
- * out). A `flatten` on a struct-variant MEMBER is equally excluded: it
- * changes the member's wire grammar too. The in-progress slice set is passed in (`slice`) rather than read
- * from the module-level `SLICE`: `SLICE` is initialized by calling
- * `sliceSelection()` at import time, so reading `SLICE` here would be a TDZ
- * error while that initialization is still running.
- */
+/** Structural admissibility of an externally tagged enum candidate (C4a; C4c-1
+ * adds the NEWTYPE variant): seeded, derived, unit/newtype/struct variants only,
+ * NO `flatten` (enum level OR struct-variant MEMBER); `tag`/`content`/`untagged`
+ * describe the NAMED form and do not exclude; `impl: derived` keeps hand-written
+ * numeric serde out. `slice` is passed in, not read from module-level `SLICE` (TDZ). */
 function extEnumAdmissible(name: string, slice: ReadonlySet<string>): boolean {
   if (!EXT_ENUM_ORACLE_SEEDS.has(name)) {
     return false;
@@ -335,8 +314,7 @@ function extEnumAdmissible(name: string, slice: ReadonlySet<string>): boolean {
     if (variant.shape === 'unit') {
       return true;
     }
-    // Round C4c-1: a NEWTYPE variant carries EXACTLY one member, classified
-    // by the same member rule.
+    // Round C4c-1: a NEWTYPE variant carries EXACTLY one member, classified by the same member rule.
     if (variant.shape !== 'struct' && variant.shape !== 'newtype') {
       return false;
     }
@@ -348,9 +326,7 @@ function extEnumAdmissible(name: string, slice: ReadonlySet<string>): boolean {
   });
 }
 
-/** The pinned default-fn values of `../generate-nested.ts` (round C4c-1
- * adds the ten `BatchLimits` functions of `src/ops/batch/req/batch_limits.rs`,
- * pinned by `converted/roots_side/execute_oracle_tests.rs` 200-220/618-632). */
+/** The pinned default-fn values of `../generate-nested.ts` (round C4c-1 adds the ten `BatchLimits` functions of `src/ops/batch/req/batch_limits.rs`, pinned by `execute_oracle_tests.rs` 200-220/618-632). */
 const PINNED_DEFAULT_FNS: ReadonlySet<string> = new Set([
   'default_repo', 'default_query_version',
   'default_max_queries', 'default_max_dependency_depth', 'default_max_execution_time_secs',
@@ -363,20 +339,43 @@ const PINNED_SKIP_VALUES: ReadonlySet<string> = new Set([
   'Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action',
 ]);
 
-// Mirrors of the closed C4c-2 seeds of `generate-nested.ts`; item 4 adds the
-// `tx_committed` payload seed.
-const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId']);
+// Mirror of the closed C4c-2 adapter seeds; round C4d adds the three request adapters.
+const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'ListActivityReq', 'ListShapeStatsReq', 'ResetShapeStatsReq']);
 const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
+
+/** Round C4d INDEPENDENT root-qualified enum-payload seed mirror of
+ * `ROOT_ENUM_PAYLOAD_SEEDS` in `../nested-seeds.ts`: keys are `<root>:<wire>`. */
+const ROOT_ENUM_PAYLOAD_SEEDS_MIRROR: ReadonlySet<string> = new Set(['DbRequest:repl']);
+
+/** Round C4d INDEPENDENT selector for the `<ROOT>_PAYLOAD_ENUMS` tables: a NEWTYPE root
+ * variant whose inner is a slice EXTERNALLY TAGGED ENUM (never ALL-UNIT), ONLY behind the root-qualified seed key. */
+function selectedEnumPayloadVariants(root: string): readonly string[] {
+  const selected: string[] = [];
+  for (const variant of snapshotVariants(root)) {
+    if (variant.shape !== 'newtype') continue;
+    const fields = variant.fields ?? [];
+    if (fields.length !== 1) continue;
+    const base = shortName(fields[0]!.type);
+    const entry = snapshot.types[base];
+    if (
+      ROOT_ENUM_PAYLOAD_SEEDS_MIRROR.has(`${root}:${variant.wire}`) &&
+      EXT_ENUM_ORACLE_SEEDS.has(base) && SLICE.has(base) &&
+      entry !== undefined && entry.kind === 'enum' &&
+      // Externally tagged (no `flatten`) with a non-unit variant: never an all-unit enum.
+      !(entry.serde ?? []).some((fact) => fact.name === 'flatten') &&
+      (entry.variants ?? []).some((candidate) => candidate.shape !== 'unit')
+    ) {
+      selected.push(variant.wire);
+    }
+  }
+  return selected;
+}
 
 // Import-time selection: MUST stay below every const `sliceSelection()` reads (TDZ).
 const SLICE = sliceSelection();
 
-/**
- * The `memberTag` mirror of `../generate-nested.ts` (round C4c-1 shape):
- * every serde fact pinned, then terminal (`usize`/`f64` included), fixed
- * `[String; N]`, `Vec<u8>` under `serde_bytes`, `Vec<slice>`, the closed
- * `FieldPath` alias, or a slice type; everything else fails closed.
- */
+/** The `memberTag` mirror of `../generate-nested.ts` (round C4c-1 shape): every serde fact pinned,
+ * then terminal (`usize`/`f64` included), fixed `[String; N]`, `Vec<u8>` under `serde_bytes`, `Vec<slice>`, `FieldPath`, or a slice type. */
 function memberAdmissible(field: {
   readonly type: string;
   readonly serde?: readonly { readonly name: string; readonly value?: string }[];
@@ -395,9 +394,8 @@ function memberAdmissible(field: {
     if (fact.name === 'default' && fact.value !== undefined && !PINNED_DEFAULT_FNS.has(fact.value)) {
       return false;
     }
-    // A BARE `default` is pinned exactly when `defaultLiteral` pins it:
-    // `Option` (null), `Vec` ([]), `bool` (false), an integer or `usize`
-    // (0) or `String` (''), or a `#[default]` enum of the pinned list.
+    // A BARE `default` is pinned exactly when `defaultLiteral` pins it: `Option` (null),
+    // `Vec` ([]), `bool` (false), an integer or `usize` (0), `String` (''), or a pinned `#[default]` enum.
     if (fact.name === 'default' && fact.value === undefined) {
       const bare = unwrapBase(field.type);
       const isVec = /^Vec<(.+)>$/.exec(bare) !== null;
@@ -422,7 +420,7 @@ function memberAdmissible(field: {
   const optionMatch = /^Option<(.+)>$/.exec(type);
   if (optionMatch !== null) type = optionMatch[1]!;
   if (type === 'bool' || type === 'String' || type === 'Vec<String>' || type === 'usize' || type === 'f64') return true;
-  if (/^\[String; \d+\]$/.test(type) || /^[ui](8|16|32|64)$/.test(type)) return true;
+  if (/^\[String; \d+\]$/.test(type) || /^\[u8; \d+\]$/.test(type) || /^[ui](8|16|32|64)$/.test(type)) return true;
   if (type === 'Vec<u8>') {
     return facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
   }
@@ -442,15 +440,17 @@ function selectedPayloadVariants(root: string): readonly string[] {
     }
     if (variant.shape === 'newtype') {
       const base = shortName(variant.fields[0]!.type);
+      // Round C4d: a NEWTYPE over a slice EXTERNALLY TAGGED ENUM carries the enum value itself into `DB_REQUEST_PAYLOAD_ENUMS` (NOT the member-map payload table), admitted ONLY behind the root-qualified seed key `DbRequest:repl` (the mirror of `ROOT_ENUM_PAYLOAD_SEEDS` in `../nested-seeds.ts`).
       const entry = snapshot.types[base];
       if (SLICE.has(base) && entry !== undefined && entry.kind === 'struct') selected.push(variant.wire);
       continue;
     }
     const ridesAdapter = variant.fields.some((field) => ADAPTER_SEEDS.has(shortName(unwrapBase(field.type))));
     if (ridesAdapter && !PAYLOAD_ADAPTER_SEEDS.has(variant.wire)) continue;
+    // Round C4d: a `[u8; N]` root-payload member is NOT admissible (the generator's `memberSupported` and the no-`len` payload row column both exclude it); the mirror matches.
     const allIn = variant.fields.every((field) => {
       const base = shortName(unwrapBase(field.type));
-      return baseIsTerminal(base) || SLICE.has(base) || ADAPTER_SEEDS.has(base);
+      return (baseIsTerminal(base) && !/^\[u8; \d+\]$/.test(base)) || SLICE.has(base) || ADAPTER_SEEDS.has(base);
     });
     if (allIn) selected.push(variant.wire);
   }
@@ -503,8 +503,7 @@ describe('wire dictionary id tables drift', () => {
   });
 
   it('the generated output of a mutated snapshot copy differs from the committed file', () => {
-    // A genuine deep copy: nested variant objects must not stay shared with
-    // `snapshot`, so the mutation below cannot touch the parsed original.
+    // A genuine deep copy: nested variant objects must not stay shared with `snapshot`, so the mutation below cannot touch the parsed original.
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const requestVariants = mutated.types['DbRequest']!.variants ?? [];
     mutated.types['DbRequest'] = { ...mutated.types['DbRequest']!, variants: requestVariants.slice(1) };
@@ -527,13 +526,10 @@ describe('wire dictionary id tables drift', () => {
   });
 
   it('serde facts on fields of an excluded MIXED variant do not trigger or change the output', () => {
-    // Control: `execute` is a mixed variant (member `batch` of type
-    // `BatchRequest`, which is outside the slice), so it is excluded from the
-    // payload table before any serde validation. (Round C4a moved `tx_commit`
-    // INTO the slice via `VisibilityWait`, so it no longer serves as the
-    // mixed example.)
-    // Adding the facts the generator fail-closes on to its TERMINAL field
-    // must neither throw nor alter the generated text.
+    // Control: `execute` is a mixed variant (member `batch` of type `BatchRequest`, outside the
+    // slice), so it is excluded from the payload table BEFORE any serde validation. Adding the
+    // facts the generator fail-closes on to its TERMINAL field must neither throw nor alter the
+    // generated text. (Round C4a moved `tx_commit` INTO the slice via `VisibilityWait`.)
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const variant = (mutated.types['DbRequest']!.variants ?? []).find((v) => v.wire === 'execute')!;
     expect(variant.shape).toBe('struct');
@@ -588,20 +584,27 @@ describe('wire dictionary id tables drift', () => {
 
   for (const { root, payload } of ROOTS) {
     const variants = snapshotVariants(root);
+    const enumVariants = selectedEnumPayloadVariants(root);
 
     it(`the ${root} payload table covers exactly the C3 slice selection, in declaration order`, () => {
       expect(Object.keys(payload)).toEqual(selectedPayloadVariants(root));
+      // The enum table is checked against the INDEPENDENT root-qualified selector; the seeded variant stays OUT of the member map.
+      const enums = root === 'DbRequest' ? DB_REQUEST_PAYLOAD_ENUMS : {};
+      expect(Object.keys(enums)).toEqual(enumVariants);
+      const memberVariants = selectedPayloadVariants(root);
+      for (const wire of enumVariants) expect(memberVariants).not.toContain(wire);
     });
 
     it(`every ${root} payload table row has index 0..n-1, the snapshot wire name and the Option flag`, () => {
       for (const [wire, rows] of Object.entries(payload)) {
         const variant = variants.find((candidate) => candidate.wire === wire)!;
         expect(variant).toBeDefined();
-        // A newtype-over-slice-struct variant emits the INNER struct's member
-        // table (its declaration indices and wire names).
+        // A newtype-over-slice-struct variant emits the INNER struct's member table; round C4d: the seeded NEWTYPE-over-slice-ENUM variant (`DbRequest:repl`) moved to `DB_REQUEST_PAYLOAD_ENUMS`, so no synthetic member row exists here.
+        const innerType = variant.shape === 'newtype' ? shortName(variant.fields![0]!.type) : undefined;
+        const innerEntry = innerType === undefined ? undefined : snapshot.types[innerType];
         const fields =
           variant.shape === 'newtype'
-            ? snapshot.types[shortName(variant.fields![0]!.type)]!.fields ?? []
+            ? (innerEntry !== undefined && innerEntry.kind === 'enum' ? [{ wire: '0', type: innerType!, serde: [] }] : innerEntry?.fields ?? [])
             : variant.fields ?? [];
         expect(rows.length, wire).toBe(fields.length);
         (rows as unknown as readonly PayloadFieldRow[]).forEach((row, index) => {
@@ -616,6 +619,16 @@ describe('wire dictionary id tables drift', () => {
       }
     });
   }
+
+  it('a seeded variant re-pointed at an ALL-UNIT slice enum emits NO enum payload table', () => {
+    // The external-not-all-unit gate: `DbRequest:repl` re-pointed at an ALL-UNIT slice enum loses the enum table.
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    mutated.types['ReplRequest'] = JSON.parse(JSON.stringify(mutated.types['ActivityScope']!)) as (typeof mutated.types)[string];
+    const generated = generateIdTables(mutated);
+    expect(generated.includes('export const DB_REQUEST_PAYLOAD_ENUMS')).toBe(false);
+    expect(generated.includes("'repl': Object.freeze({ id: 8")).toBe(true);
+    expect(generated).not.toBe(committedIds);
+  });
 });
 
 describe('nested slice tables drift', () => {
@@ -625,10 +638,9 @@ describe('nested slice tables drift', () => {
       const entry = snapshot.types[name]!;
       if (!SLICE.has(name) || entry.kind !== 'enum') continue;
       const variants = entry.variants ?? [];
-      // ALL-UNIT enums only: the mixed unit/struct enums of the slice are
-      // external enums and belong to `SLICE_EXT_ENUMS` (checked below); the
-      // generator must not emit them here (root/nested.ts checks ENUMS before
-      // EXT_ENUMS, so a duplicate would break the numeric codec).
+      // The ALL-UNIT enums of the slice only: the mixed unit/struct enums are external enums in
+      // `SLICE_EXT_ENUMS` (below); the generator must not emit them here (root/nested.ts checks
+      // ENUMS before EXT_ENUMS, so a duplicate would break the numeric codec).
       if (!(variants.length > 0 && variants.every((variant) => variant.shape === 'unit'))) continue;
       expected[name] = variants.map((variant) => variant.wire);
     }
@@ -641,13 +653,11 @@ describe('nested slice tables drift', () => {
       const entry = snapshot.types[name]!;
       if (!SLICE.has(name) || entry.kind !== 'newtype') continue;
       const inner = entry.fields![0]!.type;
-      // The generated tag is the normalized terminal tag of the inner type
-      // (round C4c-1: `usize` normalizes to `u64`, `f64` stays `f64`).
+      // The generated tag is the normalized terminal tag of the inner type (round C4c-1: `usize` → `u64`, `f64` stays `f64`).
       const tag =
         inner === 'bool' ? 'bool' : inner === 'String' ? 'string' : inner === 'Vec<String>' ? 'string-array' : inner === 'usize' ? 'u64' : inner;
       expect(baseIsTerminal(inner), `${name} inner`).toBe(true);
-      // The top-level snapshot facts must pin the `transparent` attribute
-      // (except the seeded hand-written `SecretString`).
+      // The top-level snapshot facts must pin the `transparent` attribute (except the seeded hand-written `SecretString`).
       if (name !== 'SecretString') {
         expect(entry.impl, name).toBe('derived');
         expect(
@@ -686,8 +696,8 @@ describe('nested slice tables drift', () => {
           fact.value === undefined ? [fact.name] : [fact.name, fact.value],
         );
         expect(payloadRow.serde, `${name}[${index}].serde`).toEqual(expectedSerde);
-        // Round C4c-1: a `[String; N]` member pins the fixed length `len`.
-        const fixedLen = /^\[String; (\d+)\]$/.exec(field.type);
+        // Round C4c-1/C4d: a fixed `[String; N]`/`[u8; N]` member pins `len`.
+        const fixedLen = /^\[(?:String|u8); (\d+)\]$/.exec(field.type);
         expect(payloadRow.len, `${name}[${index}].len`).toBe(
           fixedLen === null ? undefined : Number(fixedLen[1]),
         );
@@ -705,16 +715,16 @@ describe('nested slice tables drift', () => {
     }
   });
 
-  it('the slice is exactly the rule closure: 143 types with the pinned shape and impl constraints', () => {
-    expect(SLICE.size).toBe(143);
+  it('the slice is exactly the rule closure: 145 types, pinned shape/impl constraints', () => {
+    expect(SLICE.size).toBe(145); // round C4d: +ReplRequest +SchemaMigrationPredecessor
     let enums = 0;
     let newtypes = 0;
     let structs = 0;
     for (const name of SLICE) {
       const entry = snapshot.types[name]!;
       if (name === 'SecretString') {
-        // The only seeded exception: hand_written transparent newtype over a
-        // plain string (crates/foundation/shamir-types/src/entries/secret.rs).
+        // The only seeded exception: hand_written transparent newtype over a plain string
+        // (crates/foundation/shamir-types/src/entries/secret.rs).
         expect(entry.kind, name).toBe('newtype');
         expect(entry.verdict, name).toBe('named');
         expect(entry.impl, name).toBe('hand_written');
@@ -728,15 +738,12 @@ describe('nested slice tables drift', () => {
         name === 'ActivityRow' || name === 'ResourceRef' ||
         name === 'SelectExprValue' || name === 'AggregateField' || name === 'NumDto' ||
         name === 'At' || name === 'DdlOpKind' || name === 'DdlOpState' || // round C4gh seeds
-        name === 'PurgeScope' || name === 'SubAction'
+        name === 'PurgeScope' || name === 'SubAction' || name === 'ReplRequest'
       ) {
         // Round C4a: the externally tagged enums are verdict `named` (their
-        // NAMED form is internally tagged or untagged); their NUMERIC bytes
-        // are derived
-        // by the WireCodec derive and pinned by
-        // `converted/read_side/visibility_tests.rs` lines 43-113,
-        // `tagged/list_op_tests.rs` lines 44-112 and
-        // `untagged/group_ref_tests.rs` lines 14-87.
+        // NAMED form is internally tagged or untagged); their NUMERIC bytes are
+        // derived by the WireCodec derive and pinned by the converted oracles cited
+        // in the `EXT_ENUM_ORACLE_SEEDS` doc above.
         expect(entry.kind, name).toBe('enum');
         expect(entry.verdict === 'named' || entry.verdict === 'indexed', name).toBe(true);
         expect(entry.impl, name).toBe('derived');
@@ -762,25 +769,23 @@ describe('nested slice tables drift', () => {
         throw new Error(`unexpected slice kind ${String(entry.kind)} on ${name}`);
       }
     }
-    expect(enums).toBe(47);
+    expect(enums).toBe(48); // round C4d: +ReplRequest
     expect(newtypes).toBe(3);
-    expect(structs).toBe(93);
+    expect(structs).toBe(94); // round C4d: +SchemaMigrationPredecessor
     expect(SLICE.has('ByteBuf')).toBe(false);
     expect(SLICE.has('DurabilityOverride')).toBe(false);
   });
 
   it('the round C4c-1 additions are exactly the oracle-seeded eight; the unseeded closure riders stay out', () => {
-    // The exact selected set of the round: the six direct oracle-pinned
-    // types plus the two seeded buffer closure structs; the unseeded riders
-    // WITHOUT an exact-byte oracle stay out (plan §1.3).
+    // The exact selected set of the round: the six direct oracle-pinned types plus the two
+    // seeded buffer closure structs; the unseeded riders WITHOUT an exact-byte oracle stay out (plan §1.3).
     const additions = [...SLICE].filter((name) => C4C1_SLICE_ADDITIONS.has(name)).sort();
     expect(additions).toEqual([...C4C1_SLICE_ADDITIONS].sort());
     for (const outside of ['ActivityPage']) {
       expect(SLICE.has(outside), outside).toBe(false);
     }
     // The exact round C4gh covered set is pinned in `ids-c4gh-mirror.test.ts`.
-    // Mutated-snapshot control: invalidating `BufferConfigDto`'s oracle
-    // eligibility evicts it AND its dependent `SetBufferConfigOp`.
+    // Mutated-snapshot control: invalidating `BufferConfigDto`'s oracle eligibility evicts it AND its dependent `SetBufferConfigOp`.
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const entry = mutated.types['BufferConfigDto']!;
     const fields = entry.fields!.map((field) =>
@@ -811,9 +816,8 @@ describe('nested slice tables drift', () => {
   });
 
   it('a snapshot copy whose bytes member loses serde_bytes drifts the nested tables', () => {
-    // `Vec<u8>` is terminal `bytes` ONLY under `with: serde_bytes`: removing
-    // the attribute from a selected member must exclude the struct (fixed
-    // point) and change the generated text.
+    // `Vec<u8>` is terminal `bytes` ONLY under `with: serde_bytes`: removing the attribute from a
+    // selected member must exclude the struct (fixed point) and change the generated text.
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const struct = mutated.types['ChangePasswordSecrets']!;
     expect(struct.impl).toBe('derived');
@@ -842,7 +846,8 @@ describe('nested slice tables drift', () => {
 describe('externally tagged enum tables drift (round C4a)', () => {
   it('SLICE_EXT_ENUMS holds exactly the externally tagged (oracle-seeded) enums of the slice selection', () => {
     // The externals are audited ONLY here, against the CLOSED seed set: a
-    // slice enum is external iff it is oracle-seeded (the mixed-shape enums).
+    // slice enum is external iff it is oracle-seeded (the mixed-shape enums);
+    // the full key-order list lives in `ids-c4gh-mirror.test.ts`.
     const expected: string[] = [];
     for (const name of Object.keys(snapshot.types)) {
       const entry = snapshot.types[name]!;
@@ -855,10 +860,10 @@ describe('externally tagged enum tables drift (round C4a)', () => {
   });
 
   it('a mutated NAMED-form enum-level fact alone does not evict an oracle seed', () => {
-    // Control: adding enum-level `tag` / `content` / `untagged` metadata (the
-    // NAMED form) to an oracle-seeded enum does NOT change the selection or
-    // the generated tables — only `flatten` would. (The seed stays closed;
-    // adding such a fact to a NON-seeded enum admits nothing either.)
+    // Control: adding enum-level `tag`/`content`/`untagged` metadata (the
+    // NAMED form) does NOT change the selection or the generated tables —
+    // only `flatten` would. The seed stays closed; adding such a fact to a
+    // NON-seeded enum admits nothing either.
     for (const fact of [
       { name: 'tag', value: 'type' },
       { name: 'content', value: 'value' },
@@ -896,9 +901,7 @@ describe('externally tagged enum tables drift (round C4a)', () => {
             fact.value === undefined ? [fact.name] : [fact.name, fact.value],
           );
           expect(payloadRow.serde).toEqual(expectedSerde);
-          // Round C4c-1: a `[String; N]` member pins the fixed length `len`;
-          // a NEWTYPE-variant row carries exactly the one member with
-          // `newtype: true` (checked in the dedicated control below).
+          // Round C4c-1: a `[String; N]` member pins the fixed length `len`; a NEWTYPE-variant row carries exactly the one member with `newtype: true` (checked below).
           const fixedLen = /^\[String; (\d+)\]$/.exec(field.type);
           expect(payloadRow.len).toBe(fixedLen === null ? undefined : Number(fixedLen[1]));
         });
@@ -907,12 +910,10 @@ describe('externally tagged enum tables drift (round C4a)', () => {
   });
 
   it('a flattened struct-variant member evicts the externally tagged enum', () => {
-    // Control: the clarified rule excludes ANY `flatten`, including on a
-    // struct-variant FIELD (its serde facts change the member wire grammar).
-    // Adding `flatten` to a VisibilityState variant member must make the enum
-    // inadmissible in the fixed point, so it is no longer selected/emitted
-    // (the generation does NOT abort: `extEnumAdmissible` returns false
-    // fail-closed and the seed is simply left out of the tables).
+    // Control: the clarified rule excludes ANY `flatten`, including on a struct-variant FIELD
+    // (its serde facts change the member wire grammar). Adding `flatten` to a VisibilityState
+    // variant member must make the enum inadmissible in the fixed point, so it is no longer
+    // selected/emitted (generation does NOT abort: `extEnumAdmissible` fails closed).
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const entry = mutated.types['VisibilityState']!;
     const pending = entry.variants!.find((variant) => variant.wire === 'pending')!;
@@ -939,13 +940,12 @@ describe('externally tagged enum tables drift (round C4a)', () => {
     expect(JSON.stringify(mutated)).not.toBe(JSON.stringify(snapshot));
   });
 
-  // The mutated externally tagged enum VARIANT LIST drift control moved to
-  // `ids-c4gh-mirror.test.ts`.
+  // The mutated externally tagged enum VARIANT LIST drift control moved to `ids-c4gh-mirror.test.ts`.
 
   it('the NEWTYPE-variant rows are read from the snapshot, not hard-coded (round C4c-1)', () => {
     // The committed NumDto table derives BOTH the newtype flag and the inner
-    // member row from the snapshot: the variant wire name, the single member
-    // with wire '0' and the terminal tag of the inner type.
+    // member row from the snapshot (variant wire name, single member wire
+    // '0', terminal tag of the inner type).
     const committed = committedNested;
     const numDtoEntry = snapshot.types['NumDto']!;
     const intVariant = numDtoEntry.variants!.find((variant) => variant.wire === 'Int')!;
