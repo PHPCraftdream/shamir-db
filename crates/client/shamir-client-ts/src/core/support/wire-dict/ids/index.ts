@@ -6,4 +6,4 @@ export {
   DB_RESPONSE_COUNT,
   DB_RESPONSE_IDS,
   DB_RESPONSE_PAYLOAD_FIELDS,
-} from './ids.gen.js';
+} from './generated/ids.gen.js';

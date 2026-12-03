@@ -1,4 +1,4 @@
-import { DB_REQUEST_IDS, DB_REQUEST_PAYLOAD_FIELDS } from '../ids/ids.gen.js';
+import { DB_REQUEST_IDS, DB_REQUEST_PAYLOAD_FIELDS } from '../ids/generated/ids.gen.js';
 import {
   decodeRootValue,
   encodeRootValue,

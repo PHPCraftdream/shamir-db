@@ -10,7 +10,7 @@ import {
   SLICE_EXT_ENUMS,
   SLICE_NEWTYPES,
   SLICE_STRUCTS,
-} from '../nested.gen.js';
+} from '../generated/nested.gen.js';
 import {
   ADAPTER_MODULE_NAMES,
   ADAPTER_ORACLE_SEEDS,
@@ -22,7 +22,7 @@ import {
 } from './adapter-mirror.js';
 import type { Snapshot } from './adapter-mirror.js';
 
-const committedNestedUrl = new URL('../nested.gen.ts', import.meta.url);
+const committedNestedUrl = new URL('../generated/nested.gen.ts', import.meta.url);
 const committedNested = readFileSync(committedNestedUrl, 'utf8');
 
 /** One emitted member row, narrowed to the facts these controls read. */

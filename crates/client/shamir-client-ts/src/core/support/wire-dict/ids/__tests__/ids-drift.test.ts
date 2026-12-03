@@ -28,8 +28,8 @@ import {
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_COUNT,
   DB_RESPONSE_IDS, DB_RESPONSE_PAYLOAD_FIELDS,
-} from '../ids.gen.js';
-import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../nested.gen.js';
+} from '../generated/ids.gen.js';
+import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../generated/nested.gen.js';
 
 /** The part of the snapshot the generator reads. */
 interface SnapshotVariant {
@@ -65,8 +65,8 @@ const snapshotUrl = new URL(
   '../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
   import.meta.url,
 );
-const committedIdsUrl = new URL('../ids.gen.ts', import.meta.url);
-const committedNestedUrl = new URL('../nested.gen.ts', import.meta.url);
+const committedIdsUrl = new URL('../generated/ids.gen.ts', import.meta.url);
+const committedNestedUrl = new URL('../generated/nested.gen.ts', import.meta.url);
 
 const snapshot = JSON.parse(readFileSync(snapshotUrl, 'utf8')) as Snapshot;
 const committedIds = readFileSync(committedIdsUrl, 'utf8');

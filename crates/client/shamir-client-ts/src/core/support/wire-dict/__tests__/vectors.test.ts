@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { WireStrictError, type WireStrictErrorKind } from '../primitives/errors.js';
-import { DB_REQUEST_IDS, DB_RESPONSE_IDS } from '../ids/ids.gen.js';
+import { DB_REQUEST_IDS, DB_RESPONSE_IDS } from '../ids/generated/ids.gen.js';
 import { decodeDbRequest } from '../root/request.js';
 import { decodeDbResponse } from '../root/response.js';
 import {

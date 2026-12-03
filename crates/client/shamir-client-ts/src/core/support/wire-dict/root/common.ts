@@ -19,7 +19,7 @@ export type RootVariantTable = Readonly<Record<string, RootVariantEntry>>;
  * list the generator defines (`TERMINAL_TYPE_TAGS` in `ids/generate-ids.ts`).
  * `bytes` is the serde_bytes bin form of `Vec<u8>`. A member whose `type`
  * names none of these tags carries a nested slice type (see `./nested.ts`
- * and the generated `ids/nested.gen.ts` tables).
+ * and the generated `ids/generated/nested.gen.ts` tables).
  */
 export type TerminalFieldType =
   | 'u8'

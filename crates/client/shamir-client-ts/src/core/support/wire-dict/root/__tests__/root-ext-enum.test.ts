@@ -20,7 +20,7 @@ import {
   DB_REQUEST_IDS,
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_IDS,
-} from '../../ids/ids.gen.js';
+} from '../../ids/generated/ids.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
 import { decodeDbResponse } from '../response.js';
 

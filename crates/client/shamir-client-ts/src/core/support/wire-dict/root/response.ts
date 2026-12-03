@@ -1,4 +1,4 @@
-import { DB_RESPONSE_IDS, DB_RESPONSE_PAYLOAD_FIELDS } from '../ids/ids.gen.js';
+import { DB_RESPONSE_IDS, DB_RESPONSE_PAYLOAD_FIELDS } from '../ids/generated/ids.gen.js';
 import {
   decodeRootValue,
   encodeRootValue,

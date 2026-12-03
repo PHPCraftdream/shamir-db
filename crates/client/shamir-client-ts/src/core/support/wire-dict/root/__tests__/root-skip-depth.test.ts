@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { WireStrictError } from '../../primitives/errors.js';
-import { DB_REQUEST_IDS, DB_REQUEST_PAYLOAD_FIELDS, DB_RESPONSE_IDS, DB_RESPONSE_PAYLOAD_FIELDS } from '../../ids/ids.gen.js';
+import { DB_REQUEST_IDS, DB_REQUEST_PAYLOAD_FIELDS, DB_RESPONSE_IDS, DB_RESPONSE_PAYLOAD_FIELDS } from '../../ids/generated/ids.gen.js';
 import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, StrictReader } from '../../primitives/reader.js';
-import { SLICE_STRUCTS } from '../../ids/nested.gen.js';
+import { SLICE_STRUCTS } from '../../ids/generated/nested.gen.js';
 import { readSliceValue, SLICE_CODEC } from '../nested.js';
 import { readStructPayload } from '../payload.js';
 import { decodeDbRequest } from '../request.js';

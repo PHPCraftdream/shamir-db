@@ -23,7 +23,7 @@ import { describe, expect, it } from 'vitest';
 import { WireStrictError } from '../../primitives/errors.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { WireWriter } from '../../primitives/writer.js';
-import { DB_REQUEST_PAYLOAD_FIELDS, DB_RESPONSE_PAYLOAD_FIELDS } from '../../ids/ids.gen.js';
+import { DB_REQUEST_PAYLOAD_FIELDS, DB_RESPONSE_PAYLOAD_FIELDS } from '../../ids/generated/ids.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
 import { decodeDbResponse, encodeDbResponse } from '../response.js';
 import { readSliceValue, writeSliceValue, sliceDepthBudget, sliceEnumVariants } from '../nested.js';

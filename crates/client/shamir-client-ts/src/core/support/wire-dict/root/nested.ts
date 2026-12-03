@@ -2,7 +2,7 @@
  * The nested slice codec of the wire dictionary (round C3; round C4a adds the
  * externally tagged enum family): reads and writes
  * the value of any member whose type names a slice type, driven by the
- * generated tables of `../ids/nested.gen.ts` and the Rust byte rules they
+ * generated tables of `../ids/generated/nested.gen.ts` and the Rust byte rules they
  * pin; adapter-owned types dispatch through the closed registry:
  * - a plain unit enum is the bare unsigned variant index in declaration
  *   order (`indexed_keys.rs` `serialize_unit_variant` → `serialize_u32`);
@@ -43,7 +43,7 @@ import { type RootStructField, readTerminalValue, writeTerminalValue } from './c
 import { type StrictReader, readExternalEnum, SLICE_DEPTH_BUDGET, type ExternalEnumVariant } from '../primitives/reader.js';
 import { type WireWriter } from '../primitives/writer.js';
 import { type SliceCodec, readFieldValue, readStructPayload, writeBaseValue, writeStructPayload } from './payload.js';
-import { SLICE_ADAPTERS, SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/nested.gen.js';
+import { SLICE_ADAPTERS, SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../ids/generated/nested.gen.js';
 import { getAdapter } from '../adapters/index.js';
 import { publishSliceCodec } from '../adapters/slice-codec.js';
 

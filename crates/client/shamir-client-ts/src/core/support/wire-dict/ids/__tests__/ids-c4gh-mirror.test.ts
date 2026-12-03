@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { generateNestedTables } from '../generate-nested.js';
-import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../nested.gen.js';
+import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STRUCTS } from '../generated/nested.gen.js';
 import { WireStrictError, type WireStrictErrorKind } from '../../primitives/errors.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { readSliceValue } from '../../root/nested.js';
@@ -44,7 +44,7 @@ const snapshotUrl = new URL(
   '../../../../../../../../../docs/guide-docs/client-server-protocol-spec/wire-dictionary.json',
   import.meta.url,
 );
-const committedNestedUrl = new URL('../nested.gen.ts', import.meta.url);
+const committedNestedUrl = new URL('../generated/nested.gen.ts', import.meta.url);
 
 const snapshot = JSON.parse(readFileSync(snapshotUrl, 'utf8')) as Snapshot;
 const committedNested = readFileSync(committedNestedUrl, 'utf8');

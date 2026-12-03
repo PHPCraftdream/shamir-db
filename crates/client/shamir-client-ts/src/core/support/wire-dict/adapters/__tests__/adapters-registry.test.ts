@@ -13,7 +13,7 @@ import { ADAPTERS, getAdapter } from '../registry.js';
 import { TABLE_REF_ADAPTER } from '../impl/table-ref.js';
 import { TRANSACTION_INFO_ADAPTER } from '../impl/transaction-info.js';
 import type { WireDictAdapter } from '../adapter.js';
-import { SLICE_ADAPTERS } from '../../ids/nested.gen.js';
+import { SLICE_ADAPTERS } from '../../ids/generated/nested.gen.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { WireWriter } from '../../primitives/writer.js';
 import { isSliceAdapter, SLICE_CODEC } from '../../root/nested.js';

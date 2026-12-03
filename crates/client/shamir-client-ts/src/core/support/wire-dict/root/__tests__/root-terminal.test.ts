@@ -26,8 +26,8 @@ import {
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_IDS,
   DB_RESPONSE_PAYLOAD_FIELDS,
-} from '../../ids/ids.gen.js';
-import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES } from '../../ids/nested.gen.js';
+} from '../../ids/generated/ids.gen.js';
+import { SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES } from '../../ids/generated/nested.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
 import { decodeDbResponse, encodeDbResponse } from '../response.js';
 import type { RootStructField } from '../common.js';

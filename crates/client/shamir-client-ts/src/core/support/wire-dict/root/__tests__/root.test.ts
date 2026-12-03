@@ -7,7 +7,7 @@ import {
   DB_REQUEST_PAYLOAD_FIELDS,
   DB_RESPONSE_IDS,
   DB_RESPONSE_PAYLOAD_FIELDS,
-} from '../../ids/ids.gen.js';
+} from '../../ids/generated/ids.gen.js';
 import { decodeDbRequest, encodeDbRequest } from '../request.js';
 import { decodeDbResponse, encodeDbResponse } from '../response.js';
 import { WireWriter } from '../../primitives/writer.js';

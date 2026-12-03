@@ -92,7 +92,7 @@ checked against it: `generate-ids.ts` validates the parsed snapshot and
 emits `{ wire name → { id, unit, rust } }`
 (`crates/client/shamir-client-ts/src/core/support/wire-dict/ids/generate-ids.ts`),
 the committed tables live in
-`crates/client/shamir-client-ts/src/core/support/wire-dict/ids/ids.gen.ts`,
+`crates/client/shamir-client-ts/src/core/support/wire-dict/ids/generated/ids.gen.ts`,
 and `ids/__tests__/ids-drift.test.ts` regenerates and asserts equality.
 
 ## 3. How the codec of a request is decided

@@ -5,7 +5,7 @@
  * item 2 registers `TableRef` and `RecordId`; item 3 adds
  * `DurabilityOverride`; item 4 adds `TransactionInfo`. The registration set
  * must always equal the generated `SLICE_ADAPTERS` family
- * (`ids/nested.gen.ts`) once every adapter exists — never exceed it, never
+ * (`ids/generated/nested.gen.ts`) once every adapter exists — never exceed it, never
  * fall short of it silently for an adapter-owned type a caller can reach
  * (`getAdapter` fails closed on a missing entry).
  */

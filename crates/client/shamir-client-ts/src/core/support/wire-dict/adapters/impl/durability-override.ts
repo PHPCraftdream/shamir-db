@@ -61,7 +61,7 @@
 
 import { WireStrictError } from '../../primitives/errors.js';
 import { MAX_SKIP_DEPTH, type StrictReader } from '../../primitives/reader.js';
-import { SLICE_ENUMS } from '../../ids/nested.gen.js';
+import { SLICE_ENUMS } from '../../ids/generated/nested.gen.js';
 import type { WireWriter } from '../../primitives/writer.js';
 import type { WireDictAdapter } from '../adapter.js';
 
