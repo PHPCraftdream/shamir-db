@@ -260,6 +260,13 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       // APPENDED at the END (per append-only merge; later rounds may
       // append adapter names after it).
       'bytebuf-bin8-len2',
+      // The four pre-existing `scalar` boundary vectors of the same
+      // `serde_bytes::ByteBuf` type (bin8/bin16 length grid) are classified
+      // adapter-owned by the same filter.
+      'scalar-bin-len-0',
+      'scalar-bin-len-1',
+      'scalar-bin-len-255',
+      'scalar-bin-len-256',
     ].sort());
     const failures: string[] = [];
     const budget = sliceDepthBudget();
