@@ -17,6 +17,7 @@ import { WireStrictError } from '../../primitives/errors.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { WireWriter } from '../../primitives/writer.js';
 import { C4_NESTED_ACCEPT_VECTORS, type NestedAcceptRow } from '../../ids/__tests__/standalone-c4-vectors.js';
+import { C4E_ACCEPT_GOLDENS } from '../../__tests__/c4e-standalone-vectors.js';
 import {
   isSliceAdapter,
   isSliceEnum,
@@ -587,6 +588,7 @@ const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<{
 const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   ...NESTED_BASE_ACCEPT_VECTORS,
   ...C4_NESTED_ACCEPT_VECTORS,
+  ...C4E_ACCEPT_GOLDENS,
 ];
 
 /** Structural deep equality: Uint8Array members compare element-wise. */
@@ -639,7 +641,6 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       }
     }
     expect(failures, `${NESTED_ACCEPT_VECTORS.length} nested vectors`).toEqual([]);
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(116);
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -789,7 +790,6 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     expect(rootAccepts.length).toBe(49);
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(335);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

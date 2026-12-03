@@ -38,6 +38,8 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       'DurabilityOverride',
       'TableRef',
       'TransactionInfo',
+      'Filter',
+      'FilterValue',
       'RecordId',
     ]);
     expect(expected.length).toBe(ADAPTER_ORACLE_SEEDS.size);

@@ -40,6 +40,10 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   TransactionInfo: 'transaction-info',
   // Round C4c-2 continuation: the `record_id_wire` fixed 16-byte bin form.
   RecordId: 'record-id',
+  // Round C4e: the Filter component adapters (mirror of `ADAPTER_MODULE_NAMES`
+  // in `../nested-seeds.ts`).
+  Filter: 'filter',
+  FilterValue: 'filter-value',
 };
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADAPTER_MODULE_NAMES));
 export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([]);

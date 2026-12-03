@@ -365,7 +365,7 @@ const PINNED_SKIP_VALUES: ReadonlySet<string> = new Set([
 
 // Mirrors of the closed C4c-2 seeds of `generate-nested.ts`; item 4 adds the
 // `tx_committed` payload seed.
-const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId']);
+const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'Filter', 'FilterValue']);
 const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
 
 // Import-time selection: MUST stay below every const `sliceSelection()` reads (TDZ).

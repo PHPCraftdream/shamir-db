@@ -98,6 +98,35 @@ export const FIXED_STRING_ARRAY = /^\[String; (\d+)\]$/;
  * tables behind the closed, EMPTY `ADAPTER_MEMBER_STRUCT_SEEDS` gate (an
  * adapter owns a MEMBER type, not its enclosing structs), and neither root
  * variant is wired this round.
+ *
+ * Round C4e adds the Filter strongly connected component's two hand-written
+ * enums (both `impl: hand_written`, verdict `named`):
+ * - `Filter` (27 struct variants, `tag = "op"` remote = Self — the NAMED
+ *   form only; the NUMERIC form is the id-dispatched external grammar,
+ *   variant prefix `81 <id>`, pinned by
+ *   `converted/read_side/filter/filter_tests.rs` lines 218 and 342-357 —
+ *   the six full-frame goldens at lines 249-309);
+ * - `FilterValue` (13 FIXED ids `0..=12`, `Null` = bare `00`, the `Binary`
+ *   bin rule — `filter_value_tests.rs` lines 6-40, 128-131: a bin payload
+ *   is the accepted form and a msgpack ARRAY of integers at id 4 is
+ *   rejected — and the permissive `Single<T>` payload maps of
+ *   `src/read/filter_value_decoder.rs` lines 223-262).
+ * Their derived companions `Cond`/`FilterExpr`/`FnCall` stay OUT of the
+ * generic tables this round (see the C4e round report): `Cond`/`FilterExpr`
+ * ride adapter membership behind the still-EMPTY
+ * `ADAPTER_MEMBER_STRUCT_SEEDS` gate (and `Cond`'s `Box<Filter>` member is
+ * outside `unwrap`'s grammar), and `FnCall`'s `Complex.args` is a
+ * `Vec<FilterValue>` that the closed C4c-2 control
+ * (`nested-adapters.test.ts` "no committed struct or externally tagged
+ * member row names an adapter-owned type") keeps out of the ext-enum
+ * tables. The oracle-pinned portion — the grammar INSIDE `FilterValue`
+ * (and the `Filter`/`Cond`/`FilterExpr` forms whose leaves reduce to
+ * `FilterValue`-contained grammar) — is implemented INSIDE the two
+ * adapters; `FnCall`'s nonempty `Complex.args` remain source-understood
+ * but their exact bytes are NOT pinned by an oracle
+ * (`converted/read_side/untagged/fn_call_tests.rs:43` explicitly omits
+ * the nonempty-args golden), so they are not claimed as
+ * oracle-conformant.
  */
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // Keep the oracle list in snapshot key order for readability.
@@ -111,6 +140,11 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // (`crates/query/shamir-query-types/src/wire/db_message.rs` lines 375-420)
   // — see the exclusion note above for the superseded decision.
   'RecordId',
+  // Round C4e: the Filter strongly connected component's two hand-written
+  // enums — see the seed-rule notes in the doc comment above for the
+  // pinning oracles (`converted/read_side/filter/`).
+  'Filter',
+  'FilterValue',
 ]);
 
 /**
@@ -149,6 +183,10 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   TableRef: 'table-ref',
   TransactionInfo: 'transaction-info',
   RecordId: 'record-id',
+  // Round C4e: the Filter component adapters (kebab-case module files under
+  // `wire-dict/adapters/impl/c4e/`).
+  Filter: 'filter',
+  FilterValue: 'filter-value',
 };
 
 /**

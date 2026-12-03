@@ -393,6 +393,14 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         observe_reject::<crate::durability::DurabilityOverride>,
     ),
     ("TransactionInfo", observe_reject::<TransactionInfo>),
+    // Round C4e: the `Filter` typed-error contract
+    // (`converted/read_side/filter/filter_tests.rs` lines 327-360): the
+    // signed identifier is `InvalidIdentifier`, the scalar payload / wrong
+    // member type / trailing bytes are `Decode`, and the second map entry is
+    // `MultipleEntries` (the identifier/shape cases shared with the
+    // pre-existing `FilterValue` rejects stay pinned there; only unique,
+    // oracle-exact rejects live in the C4e JSON block).
+    ("Filter", observe_reject::<Filter>),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

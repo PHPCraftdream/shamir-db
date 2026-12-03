@@ -10,3 +10,5 @@ export { TABLE_REF_ADAPTER } from './impl/table-ref.js';
 export { RECORD_ID_ADAPTER } from './impl/record-id.js';
 export { DURABILITY_OVERRIDE_ADAPTER } from './impl/durability-override.js';
 export { TRANSACTION_INFO_ADAPTER } from './impl/transaction-info.js';
+export { FILTER_ADAPTER } from './impl/c4e/filter.js';
+export { FILTER_VALUE_ADAPTER } from './impl/c4e/filter-value.js';
