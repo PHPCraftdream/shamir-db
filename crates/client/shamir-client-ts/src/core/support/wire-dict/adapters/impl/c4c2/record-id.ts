@@ -35,10 +35,10 @@
  * Named-form TS value: the raw 16-byte id as a `Uint8Array`.
  */
 
-import { WireStrictError } from '../../primitives/errors.js';
-import type { StrictReader } from '../../primitives/reader.js';
-import type { WireWriter } from '../../primitives/writer.js';
-import type { WireDictAdapter } from '../adapter.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import type { StrictReader } from '../../../primitives/reader.js';
+import type { WireWriter } from '../../../primitives/writer.js';
+import type { WireDictAdapter } from '../../adapter.js';
 
 /** The fixed wire width (`db_message.rs` lines 394-399). */
 const RECORD_ID_BYTES = 16;

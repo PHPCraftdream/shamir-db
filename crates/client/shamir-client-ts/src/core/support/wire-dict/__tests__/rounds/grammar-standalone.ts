@@ -7,7 +7,7 @@
  * round controls live in `./grammar-controls.test.ts`.
  */
 
-import { type NestedAcceptRow } from '../ids/__tests__/standalone-c4-vectors.js';
+import { type NestedAcceptRow } from '../../ids/__tests__/standalone-c4-vectors.js';
 
 /**
  * The grammar-round standalone accept vectors. Every `expected` is the

@@ -23,10 +23,10 @@
  * adapter writes the canonical numeric form (bare string for `main`).
  */
 
-import { WireStrictError } from '../../primitives/errors.js';
-import { MAX_SKIP_DEPTH, type StrictReader } from '../../primitives/reader.js';
-import type { WireWriter } from '../../primitives/writer.js';
-import type { WireDictAdapter } from '../adapter.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { MAX_SKIP_DEPTH, type StrictReader } from '../../../primitives/reader.js';
+import type { WireWriter } from '../../../primitives/writer.js';
+import type { WireDictAdapter } from '../../adapter.js';
 
 /** The Rust `DEFAULT_REPO` (`table_ref.rs` line 13). */
 const DEFAULT_REPO = 'main';

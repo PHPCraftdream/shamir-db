@@ -63,11 +63,11 @@
  * `null` for them).
  */
 
-import { WireStrictError } from '../../primitives/errors.js';
-import { MAX_SKIP_DEPTH, type StrictReader } from '../../primitives/reader.js';
-import { type WireWriter } from '../../primitives/writer.js';
-import { sliceCodec } from '../slice-codec.js';
-import type { WireDictAdapter } from '../adapter.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { MAX_SKIP_DEPTH, type StrictReader } from '../../../primitives/reader.js';
+import { type WireWriter } from '../../../primitives/writer.js';
+import { sliceCodec } from '../../slice-codec.js';
+import type { WireDictAdapter } from '../../adapter.js';
 
 /** The member count the generated `SLICE_ADAPTERS` row pins (`members: 9`). */
 const MEMBER_COUNT = 9;

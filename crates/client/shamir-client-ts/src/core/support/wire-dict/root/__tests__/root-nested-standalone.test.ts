@@ -17,9 +17,9 @@ import { WireStrictError } from '../../primitives/errors.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { WireWriter } from '../../primitives/writer.js';
 import { C4_NESTED_ACCEPT_VECTORS, type NestedAcceptRow } from '../../ids/__tests__/standalone-c4-vectors.js';
-import { GRAMMAR_NESTED_ACCEPT_VECTORS } from '../../__tests__/grammar-standalone.js';
-import { C4E_ACCEPT_GOLDENS } from '../../__tests__/c4e-standalone-vectors.js';
-import { C4D_NESTED_ACCEPT_VECTORS } from '../../__tests__/c4d-standalone-vectors.js';
+import { GRAMMAR_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/grammar-standalone.js';
+import { C4E_ACCEPT_GOLDENS } from '../../__tests__/rounds/c4e-standalone-vectors.js';
+import { C4D_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/c4d-standalone-vectors.js';
 import {
   isSliceAdapter,
   isSliceEnum,

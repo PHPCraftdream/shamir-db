@@ -7,11 +7,11 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { DURABILITY_OVERRIDE_ADAPTER } from '../impl/durability-override.js';
-import { RECORD_ID_ADAPTER } from '../impl/record-id.js';
+import { DURABILITY_OVERRIDE_ADAPTER } from '../impl/c4c2/durability-override.js';
+import { RECORD_ID_ADAPTER } from '../impl/c4c2/record-id.js';
 import { ADAPTERS, getAdapter } from '../registry.js';
-import { TABLE_REF_ADAPTER } from '../impl/table-ref.js';
-import { TRANSACTION_INFO_ADAPTER } from '../impl/transaction-info.js';
+import { TABLE_REF_ADAPTER } from '../impl/c4c2/table-ref.js';
+import { TRANSACTION_INFO_ADAPTER } from '../impl/c4c2/transaction-info.js';
 import type { WireDictAdapter } from '../adapter.js';
 import { SLICE_ADAPTERS } from '../../ids/generated/nested.gen.js';
 import { StrictReader } from '../../primitives/reader.js';

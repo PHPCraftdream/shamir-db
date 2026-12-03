@@ -10,7 +10,7 @@
  * test file cannot leak a `describe`/`it` into the importing test context.
  */
 
-import type { NestedAcceptRow } from '../ids/__tests__/standalone-c4-vectors.js';
+import type { NestedAcceptRow } from '../../ids/__tests__/standalone-c4-vectors.js';
 
 /**
  * The eight new C4e accept vectors, in shared-fixture (snapshot-key) order.

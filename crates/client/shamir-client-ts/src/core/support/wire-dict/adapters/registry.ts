@@ -11,10 +11,10 @@
  */
 
 import type { WireDictAdapter } from './adapter.js';
-import { DURABILITY_OVERRIDE_ADAPTER } from './impl/durability-override.js';
-import { RECORD_ID_ADAPTER } from './impl/record-id.js';
-import { TABLE_REF_ADAPTER } from './impl/table-ref.js';
-import { TRANSACTION_INFO_ADAPTER } from './impl/transaction-info.js';
+import { DURABILITY_OVERRIDE_ADAPTER } from './impl/c4c2/durability-override.js';
+import { RECORD_ID_ADAPTER } from './impl/c4c2/record-id.js';
+import { TABLE_REF_ADAPTER } from './impl/c4c2/table-ref.js';
+import { TRANSACTION_INFO_ADAPTER } from './impl/c4c2/transaction-info.js';
 import { FILTER_ADAPTER } from './impl/c4e/filter.js';
 import { FILTER_VALUE_ADAPTER } from './impl/c4e/filter-value.js';
 import {

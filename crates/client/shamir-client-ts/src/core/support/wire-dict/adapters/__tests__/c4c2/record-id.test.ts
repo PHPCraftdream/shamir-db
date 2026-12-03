@@ -10,12 +10,12 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { RECORD_ID_ADAPTER } from '../impl/record-id.js';
-import { getAdapter } from '../registry.js';
-import { WireStrictError } from '../../primitives/errors.js';
-import { StrictReader } from '../../primitives/reader.js';
-import { WireWriter } from '../../primitives/writer.js';
-import { SLICE_CODEC } from '../../root/nested.js';
+import { RECORD_ID_ADAPTER } from '../../impl/c4c2/record-id.js';
+import { getAdapter } from '../../registry.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { StrictReader } from '../../../primitives/reader.js';
+import { WireWriter } from '../../../primitives/writer.js';
+import { SLICE_CODEC } from '../../../root/nested.js';
 
 function bytesOf(hex: string): Uint8Array {
   expect(hex.length % 2).toBe(0);

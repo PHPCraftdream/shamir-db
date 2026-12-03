@@ -59,11 +59,11 @@
  * omits every `None` (null or absent) field.
  */
 
-import { WireStrictError } from '../../primitives/errors.js';
-import { MAX_SKIP_DEPTH, type StrictReader } from '../../primitives/reader.js';
-import { SLICE_ENUMS } from '../../ids/generated/nested.gen.js';
-import type { WireWriter } from '../../primitives/writer.js';
-import type { WireDictAdapter } from '../adapter.js';
+import { WireStrictError } from '../../../primitives/errors.js';
+import { MAX_SKIP_DEPTH, type StrictReader } from '../../../primitives/reader.js';
+import { SLICE_ENUMS } from '../../../ids/generated/nested.gen.js';
+import type { WireWriter } from '../../../primitives/writer.js';
+import type { WireDictAdapter } from '../../adapter.js';
 
 /** The declaration-order variant tables of the three nested enums. */
 const WAL_COMMIT_TIERS: readonly string[] = SLICE_ENUMS['WalCommitTier']!;

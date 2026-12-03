@@ -22,7 +22,7 @@ import {
   LIST_ACTIVITY_REQ_ADAPTER,
   LIST_SHAPE_STATS_REQ_ADAPTER,
   RESET_SHAPE_STATS_REQ_ADAPTER,
-} from '../../../adapters/index.js';
+} from '../../index.js';
 import { isSliceAdapter, readSliceValue, sliceDepthBudget } from '../../../root/nested.js';
 import { SLICE_ADAPTERS } from '../../../ids/generated/nested.gen.js';
 

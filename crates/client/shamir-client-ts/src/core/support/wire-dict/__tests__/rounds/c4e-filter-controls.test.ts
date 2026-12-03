@@ -9,14 +9,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { WireStrictError } from '../primitives/errors.js';
-import { StrictReader } from '../primitives/reader.js';
-import { WireWriter } from '../primitives/writer.js';
-import { ADAPTERS, FILTER_ADAPTER, FILTER_VALUE_ADAPTER } from '../adapters/index.js';
-import { SLICE_ADAPTERS } from '../ids/generated/nested.gen.js';
-import { ADAPTER_ORACLE_SEEDS, ADAPTER_MODULE_NAMES } from '../ids/nested-seeds.js';
+import { WireStrictError } from '../../primitives/errors.js';
+import { StrictReader } from '../../primitives/reader.js';
+import { WireWriter } from '../../primitives/writer.js';
+import { ADAPTERS, FILTER_ADAPTER, FILTER_VALUE_ADAPTER } from '../../adapters/index.js';
+import { SLICE_ADAPTERS } from '../../ids/generated/nested.gen.js';
+import { ADAPTER_ORACLE_SEEDS, ADAPTER_MODULE_NAMES } from '../../ids/nested-seeds.js';
 import { C4E_ACCEPT_GOLDENS } from './c4e-standalone-vectors.js';
-import { isSliceAdapter, readSliceValue, sliceDepthBudget, writeSliceValue } from '../root/nested.js';
+import { isSliceAdapter, readSliceValue, sliceDepthBudget, writeSliceValue } from '../../root/nested.js';
 
 interface VectorRecord {
   readonly name: string;
@@ -28,7 +28,7 @@ interface VectorRecord {
 }
 
 const vectors = JSON.parse(readFileSync(new URL(
-  '../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  '../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
   import.meta.url,
 ), 'utf8')) as readonly VectorRecord[];
 
