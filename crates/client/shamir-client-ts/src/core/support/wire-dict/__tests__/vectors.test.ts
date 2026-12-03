@@ -137,8 +137,10 @@ describe('shared numeric vectors: fixture integrity', () => {
   it('loads the shared JSON and finds vectors on both sides', () => {
     expect(vectors.length).toBeGreaterThan(0);
     expect(accepts.length).toBeGreaterThan(0);
-    // Rounds grammar (9), C4e (6) and C4d (7) rejects: 81 + 9 + 6 + 7 = 103.
-    expect(rejects.length).toBe(103);
+    // Rounds grammar (9), C4e (6) and C4d (7) rejects: 81 + 9 + 6 + 7 = 103;
+    // round C4f item 5 appends 16 more (6 base58-member + 10 SelectExpr):
+    // 103 + 16 = 119.
+    expect(rejects.length).toBe(119);
   });
 
   it('every vector name is unique', () => {

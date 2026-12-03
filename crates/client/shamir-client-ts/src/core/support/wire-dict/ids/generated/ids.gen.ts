@@ -206,6 +206,9 @@ export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
   'api_user_tokens_revoked': Object.freeze([
     Object.freeze({ index: 0, wire: 'count', type: 'u64', option: false, serde: [] }),
   ]),
+  'activity_page': Object.freeze([
+    Object.freeze({ index: 0, wire: 'page', type: 'ActivityPage', option: false, serde: [] }),
+  ]),
   'shape_stats_page': Object.freeze([
     Object.freeze({ index: 0, wire: 'page', type: 'ShapeStatsPage', option: false, serde: [] }),
   ]),
@@ -235,8 +238,14 @@ export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
   'cursor_closed': Object.freeze([
     Object.freeze({ index: 0, wire: 'cursor_id', type: 'CursorId', option: false, serde: [] }),
   ]),
+  'ddl_op_status': Object.freeze([
+    Object.freeze({ index: 0, wire: 'status', type: 'DdlOpStatus', option: true, serde: [] }),
+  ]),
   'cancel_outcome': Object.freeze([
     Object.freeze({ index: 0, wire: 'outcome', type: 'CancelOutcome', option: false, serde: [] }),
+  ]),
+  'status': Object.freeze([
+    Object.freeze({ index: 0, wire: 'status', type: 'OperatorStatus', option: false, serde: [] }),
   ]),
 });
 

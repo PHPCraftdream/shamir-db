@@ -20,6 +20,9 @@ import { C4_NESTED_ACCEPT_VECTORS, type NestedAcceptRow } from '../../ids/__test
 import { GRAMMAR_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/grammar/grammar-standalone.js';
 import { C4E_ACCEPT_GOLDENS } from '../../__tests__/rounds/c4e/c4e-standalone-vectors.js';
 import { C4D_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/c4d/c4d-standalone-vectors.js';
+// Round C4f: the JSON-backed base58-member standalone rows (the local-hex
+// frames of the round live in `__tests__/rounds/c4f/`).
+import { C4F_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/c4f/c4f-standalone-vectors.js';
 import {
   isSliceAdapter,
   isSliceEnum,
@@ -71,9 +74,10 @@ function hexOf(bytes: Uint8Array): string {
 
 /**
  * The standalone nested-slice accept vectors (round C3 item-4 gap; 93 here
- * plus the 23 of `C4_NESTED_ACCEPT_VECTORS` and the 15 of `C4D_NESTED_ACCEPT_VECTORS`: 131 in total after rounds C4gh
- * and C4c-2): one
- * type-specific family per nested unit enum / externally tagged enum /
+ * plus the 23 of `C4_NESTED_ACCEPT_VECTORS`, the 19 grammar rows, the 8 C4e
+ * goldens and the 15 of `C4D_NESTED_ACCEPT_VECTORS`: 158 pre-C4f rows in
+ * total, and the 23-row C4f table brings the spread to a lower bound of 181):
+ * one type-specific family per nested unit enum / externally tagged enum /
  * transparent newtype / plain
  * struct whose canonical value and encoding a converted Rust oracle pins
  * (`wire/codec/tests/derive/converted/`). `expected` is the named form the
@@ -593,6 +597,7 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   ...GRAMMAR_NESTED_ACCEPT_VECTORS,
   ...C4E_ACCEPT_GOLDENS,
   ...C4D_NESTED_ACCEPT_VECTORS,
+  ...C4F_NESTED_ACCEPT_VECTORS,
 ];
 
 /** Structural deep equality: Uint8Array members compare element-wise. */
@@ -645,7 +650,16 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       }
     }
     expect(failures, `${NESTED_ACCEPT_VECTORS.length} nested vectors`).toEqual([]);
-    expect(NESTED_ACCEPT_VECTORS.length).toBe(158);
+    // Round C4f item 5: the pre-C4f combined standalone table was exactly
+    // 158 rows and did NOT include `CorruptRecordRef` (it was outside the
+    // slice); `C4F_NESTED_ACCEPT_VECTORS` carries 23 rows (8 item-1 rows
+    // including the zero-id accept, 2 `ActivityPage`, 11 `SelectExpr`, 2
+    // status-side), of which 22 are new JSON accepts and the pre-existing
+    // `CorruptRecordRef` row becomes newly owned — so the combined table is
+    // exactly 158 + 23 = 181 rows (no double-count: the pre-existing JSON
+    // vector was not part of the previous TS standalone table). Sibling
+    // rounds grow the same table, so the shared-file total is a LOWER BOUND.
+    expect(NESTED_ACCEPT_VECTORS.length).toBeGreaterThanOrEqual(181);
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -790,12 +804,17 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // C4gh routes 12 plain-type goldens through the table (105 rows) and
     // appends 11 oracle-pinned rejects (305); round C4c-2 routes 11
     // adapter-owned goldens (116 standalone rows in total) and appends 17
-    // adapter rejects plus 2 root frames (335 vectors in total).
+    // adapter rejects plus 2 root frames (335 vectors in total); round C4d
+    // adds the `repl` root frame and the C4d/C4f items bring the tree to
+    // round C4f item 5: +27 accept vectors (22 slice standalones, 5 root
+    // frames) and +16 rejects = 429 vectors (310 accept / 119 reject),
+    // 55 root accepts and 181 standalone rows (158 base + the 23-row C4f
+    // table, none of whose rows were in the base).
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
-    expect(rootAccepts.length).toBe(50); // round C4d adds the `repl` frame
+    expect(rootAccepts.length).toBe(55); // round C4f item 5 adds the 5 DbResponse frames
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(386);
+    expect(vectors.length).toBe(429);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

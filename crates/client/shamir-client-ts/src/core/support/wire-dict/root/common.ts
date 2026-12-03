@@ -40,7 +40,12 @@ export type TerminalFieldType =
   // `SchemaMigrationPredecessor` checksum goldens,
   // `schema_migration_admin_op_tests.rs` `PLAN_NUMERIC` lines 191-199 and
   // `NAMED_APPLY` lines 133-135: `dc 00 20` + 32 bytes).
-  | 'byte-array';
+  | 'byte-array'
+  // Round C4f: the closed base58 `RecordId` MEMBER form (`with =
+  // record_id_string` / `::option` / `id_as_base58_string`, `scalars/
+  // record_id_string.rs`): a msgpack STRING of the canonical base58btc text
+  // of the 16 raw id bytes — the named-form TS value is the string itself.
+  | 'record-id-base58';
 
 export interface RootStructField {
   readonly index: number;
@@ -75,6 +80,190 @@ export type RootPayloadFieldTables = Readonly<Record<string, readonly RootStruct
 
 /** The msgpack nil marker, shared with the payload engine (`./payload.ts`). */
 export const NIL = 0xc0;
+
+// ── Round C4f: the base58 `RecordId` member form ─────────────────────────
+// The wire rule of `wire/scalars/record_id_string.rs`: the member value is a
+// msgpack STRING of the canonical base58btc text of the 16 raw bytes
+// (`serializer.collect_str`, lines 7-9); the strict visitor (lines 57-77)
+// rejects every bin payload (even the ASCII of the canonical token) and
+// every text that does not decode back to exactly 16 bytes or is not the
+// canonical re-encoding of them (`RecordId::from_str` + the explicit
+// `id.to_string() != value` canonical check at line 72) — all of these are
+// serde `custom` errors, i.e. the `decode` class. Alphabet:
+// `shamir-types/src/types/basic/base.rs:6` (base58btc). Pinned by the exact
+// numeric goldens of `converted/admin_side/schema_migration_admin_op_tests.rs`
+// (STATUS_NUMERIC lines 177-185: `b0` + 16 ASCII '1') and
+// `converted/batch_side/small_ops/corrupt_record_ref_tests.rs` (ZERO_ID
+// lines 13-16, PREFIXED_ID lines 29-32).
+//
+// The `CorruptRecordRef.id` member (`with = id_as_base58_string`,
+// `query_result.rs` lines 98-109) is NOT the strict visitor: its Rust
+// implementation calls `String::deserialize(deserializer)` + `RecordId::
+// from_str`, and serde's String visitor (cached serde_core `de/impls.rs`
+// 585-627) accepts BOTH `visit_str` and UTF-8 `visit_bytes` — rmp-serde 1.3.1
+// (`src/decode.rs` 592-605) deserializes a MessagePack bin into `visit_bytes`
+// for `deserialize_string`. So that member also accepts a bin payload of the
+// canonical base58 ASCII (re-encoded canonically as a string, exactly what
+// Rust's `collect_str` writes back), while `record_id_string` /
+// `record_id_string::option` stay str-only (the Rust oracle strict rejection
+// is explicit at record_id_string_tests.rs lines 165-178).
+const BASE58_RECORD_ID_BYTES = 16;
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+/** Canonical base58btc encoding of exactly 16 bytes (base58btc, one '1' per
+ * leading zero byte). */
+function base58Encode16(bytes: Uint8Array): string {
+  let rest = 0n;
+  for (const byte of bytes) rest = (rest << 8n) | BigInt(byte);
+  let digits: number[] = [];
+  while (rest > 0n) {
+    digits.unshift(Number(rest % 58n));
+    rest /= 58n;
+  }
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros += 1;
+  return '1'.repeat(zeros) + digits.map((digit) => BASE58_ALPHABET[digit]).join('');
+}
+
+/** The largest canonical base58 text of 16 bytes: 2^128 - 1 encodes to 22
+ * characters (128 * log(2) / log(58) = 21.85 → 22); the leading-'1' form of
+ * the all-zero id is only 16. Anything longer is impossible, so it is
+ * rejected BEFORE any bigint accumulation. Declared before
+ * `base58DecodeCanonical16` so the length guard at the top of that function
+ * can reference it. */
+const BASE58_16_MAX_CHARS = 22;
+
+/** Strict canonical base58 decode to EXACTLY `BASE58_RECORD_ID_BYTES` bytes:
+ * every rejection is the Rust adapter's `custom` error, the `decode` class. */
+function base58DecodeCanonical16(text: string): Uint8Array {
+  if (text.length > BASE58_16_MAX_CHARS) {
+    throw new WireStrictError('decode', `record id text is longer than the ${BASE58_16_MAX_CHARS}-character maximum of a 16-byte base58 id`);
+  }
+  let zeros = 0;
+  while (zeros < text.length && text[zeros] === '1') zeros += 1;
+  let rest = 0n;
+  for (const character of text) {
+    const digit = BASE58_ALPHABET.indexOf(character);
+    if (digit < 0) {
+      throw new WireStrictError('decode', `record id text is not canonical base58 (character "${character}")`);
+    }
+    rest = rest * 58n + BigInt(digit);
+  }
+  const body: number[] = [];
+  while (rest > 0n) {
+    body.unshift(Number(rest % 256n));
+    rest /= 256n;
+  }
+  if (zeros + body.length !== BASE58_RECORD_ID_BYTES) {
+    throw new WireStrictError('decode', `record id text must decode to exactly ${BASE58_RECORD_ID_BYTES} bytes, got ${zeros + body.length}`);
+  }
+  const out = new Uint8Array(BASE58_RECORD_ID_BYTES);
+  out.set(body, zeros);
+  // The Rust canonical check (`record_id_string.rs` line 72): the text must
+  // be EXACTLY the canonical re-encoding of the decoded bytes.
+  if (base58Encode16(out) !== text) {
+    throw new WireStrictError('decode', 'record id text is not the canonical base58 form of its bytes');
+  }
+  return out;
+}
+
+/** Read one base58 `RecordId` member: a strict str (never bin — the reader
+ * only accepts the value where `readStr` does), canonical-checked. */
+function readBase58RecordId(reader: StrictReader): string {
+  const text = reader.readStr();
+  base58DecodeCanonical16(text);
+  return text;
+}
+
+/**
+ * Round C4f: `CorruptRecordRef.id` (`with = id_as_base58_string`) — serde
+ * `String` deserialization, NOT the strict `record_id_string` visitor, so a
+ * MessagePack BIN payload of valid UTF-8 canonical base58 text is accepted
+ * (rmp-serde routes it to the String visitor's `visit_bytes`). Everything
+ * else keeps the strict facts: a str payload, canonical and 16-byte; any
+ * other marker (or malformed UTF-8 / non-canonical text in the bin) is the
+ * `decode` class. Rust serializes through `collect_str`, so the named form
+ * is always the canonical string — matching the strict member's write rule.
+ */
+function isIdAsBase58String(field: RootStructField): boolean {
+  return field.serde.some(([name, value]) => name === 'with' && value === 'id_as_base58_string');
+}
+
+/**
+ * Round C4f: an ordinary serde `String` member (the plain `String::deserialize`
+ * path — e.g. `CorruptRecordRef.table`, `query_result.rs` lines 98-109). The
+ * cached serde String visitor accepts BOTH `visit_str` and UTF-8 `visit_bytes`,
+ * and rmp-serde routes a MessagePack bin into `visit_bytes` for
+ * `deserialize_string`, so a bin payload of valid UTF-8 text is accepted and
+ * decodes to the same string. A str reads through the strict reader as before;
+ * malformed UTF-8 in the bin (or any other marker) is the `decode` class. The
+ * BOM is preserved (`ignoreBOM: true` — a leading U+FEFF is member text, not a
+ * byte-order mark to strip, matching Rust's `String::from_utf8`). Rust
+ * serializes a `String` through its own string visitor, so the canonical write
+ * is always the msgpack STRING — the write half keeps `writer.writeStr`.
+ */
+function readStringField(reader: StrictReader, field: RootStructField): string {
+  const marker = reader.peekByte();
+  const isStr = marker !== undefined && ((marker >= 0xa0 && marker <= 0xbf) || marker === 0xd9 || marker === 0xda || marker === 0xdb);
+  const isBin = marker === 0xc4 || marker === 0xc5 || marker === 0xc6;
+  if (!isStr && !isBin) {
+    // Neither visit_str nor visit_bytes: the serde String visitor's
+    // invalid-type error — the `decode` class (never `reader.readStr`'s path,
+    // which would give the same class but for the wrong reason).
+    throw new WireStrictError('decode', `field "${field.wire}" requires a string or a UTF-8 bin, got marker ${marker === undefined ? 'end of input' : '0x' + marker.toString(16)}`);
+  }
+  if (isStr) {
+    return reader.readStr();
+  }
+  const raw = reader.readBin();
+  try {
+    // The serde String visitor only accepts UTF-8 `visit_bytes` payloads
+    // (serde_core `de/impls.rs` 585-627): malformed UTF-8 is the `decode` class.
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+  } catch {
+    throw new WireStrictError('decode', `field "${field.wire}" bin payload is not valid UTF-8`);
+  }
+}
+
+function readBase58RecordIdAsString(reader: StrictReader): string {
+  const marker = reader.peekByte();
+  const isStr = marker !== undefined && ((marker >= 0xa0 && marker <= 0xbf) || marker === 0xd9 || marker === 0xda || marker === 0xdb);
+  const isBin = marker === 0xc4 || marker === 0xc5 || marker === 0xc6;
+  if (!isStr && !isBin) {
+    // Neither visit_str nor visit_bytes: the serde String visitor's
+    // invalid-type error — the `decode` class (never `reader.readStr`'s path,
+    // which would give the same class but for the wrong reason).
+    throw new WireStrictError('decode', `record id member requires a string or a UTF-8 bin, got marker ${marker === undefined ? 'end of input' : '0x' + marker.toString(16)}`);
+  }
+  if (isStr) {
+    const text = reader.readStr();
+    base58DecodeCanonical16(text);
+    return text;
+  }
+  const raw = reader.readBin();
+  let text: string;
+  try {
+    // The serde String visitor only accepts UTF-8 `visit_bytes` payloads
+    // (serde_core `de/impls.rs` 585-627): malformed UTF-8 is the `decode` class.
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+  } catch {
+    throw new WireStrictError('decode', 'record id bin payload is not valid UTF-8');
+  }
+  base58DecodeCanonical16(text);
+  return text;
+}
+
+/** Write one base58 `RecordId` member: the named-form value is the canonical
+ * base58 string; the same canonical check as the read side (the accept
+ * vectors are canonical by construction). */
+function writeBase58RecordId(field: RootStructField, raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new TypeError(`struct field "${field.wire}" requires a canonical base58 record-id string`);
+  }
+  requireWellFormedString(raw, field.wire);
+  base58DecodeCanonical16(raw);
+  return raw;
+}
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 /** Declared integer ranges, as bigint bounds (decode-side range parity). */
@@ -102,7 +291,7 @@ export function readTerminalValue(reader: StrictReader, field: RootStructField):
     return reader.readBool();
   }
   if (field.type === 'string') {
-    return reader.readStr();
+    return readStringField(reader, field);
   }
   if (field.type === 'bytes') {
     return reader.readBin();
@@ -162,6 +351,15 @@ export function readTerminalValue(reader: StrictReader, field: RootStructField):
       out[i] = Number(byte);
     }
     return out;
+  }
+  if (field.type === 'record-id-base58') {
+    // Round C4f: a strict msgpack STRING of the canonical base58 text (see
+    // the block comment above); every other marker `readStr` rejects, and a
+    // non-canonical / wrong-length text is the `decode` class. The one
+    // member with the `id_as_base58_string` adapter (`CorruptRecordRef.id`,
+    // a plain serde `String` read) ALSO accepts a UTF-8 bin of the same
+    // canonical text.
+    return isIdAsBase58String(field) ? readBase58RecordIdAsString(reader) : readBase58RecordId(reader);
   }
   const bounds = INT_BOUNDS[field.type];
   if (bounds === undefined) {
@@ -252,6 +450,12 @@ export function writeTerminalValue(writer: WireWriter, field: RootStructField, r
       for (const byte of raw) {
         writer.writeUnsigned(byte);
       }
+      return;
+    }
+    case 'record-id-base58': {
+      // Round C4f: the canonical base58 string (see the block comment in the
+      // read half); the strict canonical check runs on the write side too.
+      writer.writeStr(writeBase58RecordId(field, raw));
       return;
     }
     default:

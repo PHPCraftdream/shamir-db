@@ -72,10 +72,13 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     expect(Object.hasOwn(snapshot.types, 'DurabilityOverride')).toBe(true);
     expect(snapshot.types['DurabilityOverride']!.impl).toBe('hand_written');
     expect(SLICE_ADAPTERS['DurabilityOverride']).toEqual({ adapter: 'durability-override', members: 4 });
-    // The enclosing structs stay OUT behind the EMPTY parent seed gate:
+    // The other enclosing structs stay OUT behind the parent seed gate:
     // an adapter owns the MEMBER type, not `CreateRepoOp` (id 5) or
-    // `AlterRepoOp` (id 1), and neither has its own seed entry.
-    for (const rider of ['AlterRepoOp', 'CreateRepoOp', 'StatusRepository']) {
+    // `AlterRepoOp` (id 1), and neither has its own seed entry. Round C4f
+    // item 4 seeds `StatusRepository` (the response-side status helper) so
+    // it LEFT this negative list — it now carries the first
+    // `ADAPTER_MEMBER_STRUCT_SEEDS` entry (see `../nested-seeds.ts`).
+    for (const rider of ['AlterRepoOp', 'CreateRepoOp']) {
       expect(Object.hasOwn(SLICE_STRUCTS, rider), rider).toBe(false);
       expect(ADAPTER_ORACLE_SEEDS.has(rider), rider).toBe(false);
       expect(sliceSelection(snapshot).has(rider), rider).toBe(false);
@@ -95,11 +98,20 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     }
   });
 
-  it('no committed struct or externally tagged member row names an adapter-owned type', () => {
+  it('only the SEEDED adapter-membership parent names an adapter-owned type in a member row', () => {
+    // Round C4c-2 ratchet, widened by round C4f item 4: a struct/variant
+    // member row may name an adapter-owned type ONLY when its enclosing
+    // struct carries an `ADAPTER_MEMBER_STRUCT_SEEDS` entry (`StatusRepository`
+    // — members `effective`/`stored` resolve through the runtime registry,
+    // exactly the resolution `root/nested.ts` `readSliceValue` already owns).
+    // Every UNSEEDED naming stays forbidden.
+    const seeded = ['StatusRepository'];
     for (const [name, table] of Object.entries(SLICE_STRUCTS)) {
       for (const field of table.fields) {
         const row = field as unknown as MemberRow;
-        expect(ADAPTER_ORACLE_SEEDS.has(row.type), `${name}.${row.type}`).toBe(false);
+        if (ADAPTER_ORACLE_SEEDS.has(row.type)) {
+          expect(seeded, `${name}.${row.type}`).toContain(name);
+        }
       }
     }
     for (const [name, table] of Object.entries(SLICE_EXT_ENUMS)) {
@@ -137,9 +149,14 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     expect(Object.keys(SLICE_EXT_ENUMS)).toEqual(extEnums);
     expect(Object.keys(SLICE_NEWTYPES)).toEqual(newtypes);
     expect(Object.keys(SLICE_STRUCTS)).toEqual(structs);
-    // Repo ops stay out behind the empty struct seed gate; the base58
-    // RecordId riders stay out the same way.
-    for (const rider of ['AlterRepoOp', 'CreateRepoOp', 'StatusRepository', 'SchemaMigrationTarget', 'CorruptRecordRef', 'DdlOpStatus']) {
+    // Repo ops stay out behind the empty struct seed gate. Round C4f
+    // (task #2115) admits the base58-`RecordId` riders `SchemaMigrationTarget`,
+    // `CorruptRecordRef` and `DdlOpStatus` through the closed
+    // `BASE58_MEMBER_STRUCT_SEEDS` gate (their members resolve through the
+    // `record-id-base58` member tag, not the adapter registry) and item 4
+    // admits `StatusRepository` through the seeded
+    // `ADAPTER_MEMBER_STRUCT_SEEDS` gate; they left this negative list.
+    for (const rider of ['AlterRepoOp', 'CreateRepoOp']) {
       expect(structs.includes(rider), rider).toBe(false);
     }
   });
@@ -148,8 +165,9 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     // Positive gate control: seeding the parent admits it (`AlterRepoOp`'s
     // only member, `durability: Option<DurabilityOverride>`, is membership-
     // admissible now that `DurabilityOverride` is adapter-owned). Negative:
-    // the parent itself is unseeded in the COMMITTED (EMPTY) seed list, so
-    // the `ADAPTER_MEMBER_STRUCT_SEEDS` gate keeps it OUT (SLICE check below
+    // the parent itself is unseeded in the COMMITTED seed list (round C4f
+    // item 4 seeds only `StatusRepository`), so the
+    // `ADAPTER_MEMBER_STRUCT_SEEDS` gate keeps it OUT (SLICE check below
     // and the rider list in the fixed-point test above).
     expect(sliceSelection(snapshot, new Set(['AlterRepoOp'])).has('AlterRepoOp')).toBe(true);
     expect(memberAdmissible({ type: 'TableRef', serde: [] as const }, SLICE)).toBe(true);
