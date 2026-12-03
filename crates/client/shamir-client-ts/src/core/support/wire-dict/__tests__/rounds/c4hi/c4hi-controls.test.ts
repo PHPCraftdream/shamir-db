@@ -137,7 +137,10 @@ describe('round C4hi slice additions: closed covered set and generated tables', 
       ],
     };
     for (const [name, rows] of Object.entries(expectedRows)) {
-      const table = SLICE_STRUCTS[name] as unknown as { deny: boolean; fields: readonly MemberRow[] };
+      const table = (SLICE_STRUCTS as unknown as Readonly<Record<string, unknown>>)[name] as {
+        deny: boolean;
+        fields: readonly MemberRow[];
+      };
       expect(table.deny, `${name}.deny`).toBe(true);
       expect(table.fields.map((row) => ({ wire: row.wire, type: row.type, vec: row.vec === true ? true : undefined, dv: row.dv }))).toEqual(rows);
     }
