@@ -227,6 +227,25 @@ class DeclaredEdgeAndPathRuleTest(unittest.TestCase):
         unit_widened = select(["crates/server/shamir-server/src/boot/config/diagnostics/logical/export_online/tests/registry_tests.rs"], packages, config)
         self.assertEqual({item["name"] for item in unit_widened["crates"]}, {"shamir-server", "shamir-db"})
 
+    def test_wire_dictionary_selects_rust_and_ts_but_neighboring_protocol_docs_do_not(self):
+        config = load_edges(open(os.path.join(os.path.dirname(__file__),
+                                              "../../matrix/edges.toml"),
+                                  encoding="utf-8").read())
+        dictionary = select(["docs/guide-docs/client-server-protocol-spec/wire-dictionary.json"],
+                           [pkg("shamir-query-types", directory="crates/query/shamir-query-types")],
+                           config)
+        self.assertEqual(dictionary["scope"], "bounded")
+        self.assertEqual([item["name"] for item in dictionary["crates"]], ["shamir-query-types"])
+        self.assertTrue(crate(dictionary, "shamir-query-types")["lib"])
+        self.assertTrue(dictionary["flags"]["ts"])
+
+        prose = select(["docs/guide-docs/client-server-protocol-spec/README.md"],
+                       [pkg("shamir-query-types", directory="crates/query/shamir-query-types")],
+                       config)
+        self.assertEqual(prose["scope"], "none")
+        self.assertEqual(prose["crates"], [])
+        self.assertFalse(prose["flags"]["ts"])
+
     def test_migration_fixture_sets_ts_flag_but_builder_source_does_not(self):
         # A schema_migration_canonical_vectors.json change must set the ts flag
         # (so the TS parity suite cannot be skipped) while staying bounded, and

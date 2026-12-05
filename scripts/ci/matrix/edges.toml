@@ -15,6 +15,13 @@ propagate = "prod"
 reason = "wasm-host's guest build workspace includes the sibling SDK macro crate by path"
 
 [[edge]]
+paths = ["docs/guide-docs/client-server-protocol-spec/wire-dictionary.json"]
+crates = ["shamir-query-types"]
+propagate = "tests"
+flags = ["ts"]
+reason = "Rust query-types tests and TypeScript wire-dictionary tests read the shared protocol dictionary"
+
+[[edge]]
 paths = ["crates/query/shamir-query-builder/tests/fixtures/wire_ops_matrix.json"]
 crates = []
 propagate = "tests"
