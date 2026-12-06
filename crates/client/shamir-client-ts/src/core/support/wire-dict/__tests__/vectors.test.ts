@@ -142,8 +142,11 @@ describe('shared numeric vectors: fixture integrity', () => {
     // AlterRepoOp 2, SubscriptionSource 2, serde_bytes::ByteBuf 3) and round
     // C4f item 5 appends 16 (6 base58-member + 10 SelectExpr):
     // 103 + 19 + 16 = 138; round C4j appends 10 (4 SetOp, 5 UpdateOp, 1
-    // SchemaMigrationStatusRequest) = 148.
-    expect(rejects.length).toBe(148);
+    // SchemaMigrationStatusRequest) = 148; round C4j2 appends 15 (8
+    // Pagination, 5 SelectItem, 2 CreateIndexOp: the unknown member and the
+    // unknown `fts_tokenizer` of `create_index_op_rejects_unknown_tokenizer`)
+    // = 163.
+    expect(rejects.length).toBe(163);
   });
 
   it('every vector name is unique', () => {

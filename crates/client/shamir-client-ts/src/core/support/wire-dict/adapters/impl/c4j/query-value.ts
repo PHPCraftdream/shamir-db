@@ -18,9 +18,22 @@
  * - decode: a raw `uint64` above `i64::MAX` promotes to `Big`
  *   (`visit_u64`, value.rs 186-195), whose encode is its DECIMAL STRING.
  * - rejects (all the `decode` class: serde `invalid_type`, unmapped by
- *   `entry.rs`): a msgpack ext value (no `visit_ext`), a float32 marker
- *   (no `visit_f32`), an integer/bin/other non-string MAP KEY (the map
- *   visitor decodes `Key = String`, value.rs 285-315).
+ *   `entry.rs`): a msgpack ext value (no `visit_ext`), an integer/other
+ *   non-string MAP KEY, and a bin key whose bytes are NOT valid UTF-8.
+ * - decoder parity (round C4j2, D1: accept exactly what the Rust decoder
+ *   accepts, pinned by `query_value_parity_tests.rs`): an `f32` marker is
+ *   accepted and widened to the `F64` named form (`visit_f32` is not
+ *   overridden, serde forwards to `visit_f64`), and a `bin` map KEY whose
+ *   bytes are valid UTF-8 is accepted as the string key (serde's string
+ *   visitor accepts `visit_bytes` on valid UTF-8). Both forms are
+ *   NON-CANONICAL (the Rust encoder never emits them), so they never
+ *   re-encode to their input bytes and stay out of `numeric_vectors.json`.
+ *
+ * D2 (round C4j2): operand markers (`$query`, `$fn`, `$cond`, `$expr`, a
+ * `$query` with `path`) in write slots are classified by the Rust PLANNER
+ * after decoding (engine query crate `planner.rs` ~381-397 and ~469-535),
+ * NOT by the wire codec: this adapter preserves those maps as `QueryValue`
+ * data and never classifies them.
  *
  * Named-form TS value: the generic `WireValue` tree (null / boolean /
  * number / bigint / string / Uint8Array / arrays / boxed `{ f64 }`),
@@ -35,6 +48,13 @@ import type { WireWriter } from '../../../primitives/writer.js';
 import type { WireDictAdapter } from '../../adapter.js';
 
 const I64_MAX = 9223372036854775807n;
+
+/**
+ * UTF-8 decoder with fatal errors, BOM-preserving (D1: invalid UTF-8 in a
+ * bin key is rejected). `ignoreBOM: true` matches `StrictReader.readStr`
+ * (reader.ts 486): a leading U+FEFF is member text, never stripped.
+ */
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function decodeError(message: string): WireStrictError {
   return new WireStrictError('decode', `QueryValue: ${message}`);
@@ -68,7 +88,11 @@ function readScalar(reader: StrictReader): WireValue {
       throw decodeError('a msgpack ext value is not a QueryValue');
     }
     if ('f32' in value) {
-      throw decodeError('a float32 marker is not a QueryValue');
+      // D1 decoder parity (`query_value_parity_tests.rs`
+      // `query_value_decodes_f32_marker_as_f64`): serde's default forwards
+      // the f32 marker to `visit_f64`; the value decodes as `F64` (the boxed
+      // `{ f64 }` named form). The encoder below never emits f32.
+      return { f64: value.f32 };
     }
   }
   if (typeof value === 'bigint' && value > I64_MAX) {
@@ -97,10 +121,31 @@ export function readQueryValueTree(reader: StrictReader, depth: number): WireVal
       if (keyMarker === undefined) {
         throw decodeError('MessagePack input ended early');
       }
-      // A bin key is not a str: the Rust `Key = String` map decode rejects
-      // it as serde invalid_type (`decode`).
+      // D1 decoder parity (`query_value_parity_tests.rs`
+      // `query_value_accepts_bin_marker_as_map_key`): a bin map KEY whose
+      // bytes are valid UTF-8 becomes the plain string key (serde's string
+      // visitor accepts `visit_bytes` on valid UTF-8); invalid UTF-8 in such
+      // a key is REJECTED. A leading U+FEFF is preserved (`ignoreBOM:
+      // true`, the same rule as `StrictReader.readStr`, reader.ts 486). The
+      // Rust encoder never emits a bin key, so the form is decode-only and
+      // non-canonical.
       if (keyMarker === 0xc4 || keyMarker === 0xc5 || keyMarker === 0xc6) {
-        throw decodeError('a bin map key is not a QueryValue map key');
+        const bin = reader.readBin();
+        let text: string;
+        try {
+          text = UTF8.decode(bin);
+        } catch {
+          throw decodeError('invalid UTF-8 in a bin map key is not a QueryValue map key');
+        }
+        const value = readQueryValueTree(reader, depth - 1);
+        const existing = positions.get(text);
+        if (existing !== undefined) {
+          entries[existing]!.value = value;
+        } else {
+          positions.set(text, entries.length);
+          entries.push({ key: text, value });
+        }
+        continue;
       }
       const key = reader.readKey();
       if (typeof key !== 'string') {

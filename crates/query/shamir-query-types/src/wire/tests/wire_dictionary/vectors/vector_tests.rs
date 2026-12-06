@@ -21,9 +21,9 @@ use crate::admin::types::validator_ops::{
 use crate::admin::types::{DropTableOp, RemoveSchemaRuleOp, RenameTableOp, Retention};
 use crate::admin::{
     ActivityKind, ActivityRequestState, ActivityRow, ActivityScope, ActivityTxState, CancelOutcome,
-    ChgrpOp, ChmodOp, ChownOp, CompareDto, FkAction, ForeignKeyDto, GroupRef, ListOp,
-    ListShapeStatsReq, PurgeHistoryOp, PurgeScope, RequestExecId, ResetShapeStatsReq, ResourceRef,
-    ShapeStatsPage, ShapeStatsTotals,
+    ChgrpOp, ChmodOp, ChownOp, CompareDto, ConstraintsDto, CreateIndexOp, FkAction, ForeignKeyDto,
+    GroupRef, ListOp, ListShapeStatsReq, PurgeHistoryOp, PurgeScope, RequestExecId,
+    ResetShapeStatsReq, ResourceRef, ShapeStatsPage, ShapeStatsTotals,
 };
 use crate::admin::{CreateDbOp, DropDbOp, GetBufferConfigOp};
 use crate::auth::SecretString;
@@ -35,7 +35,7 @@ use crate::call::CallOp;
 use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
 use crate::read::{
     AggFunc, At, CorruptRecordRef, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem,
-    OrderDirection,
+    OrderDirection, Pagination, SelectItem,
 };
 use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
@@ -389,6 +389,24 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         "SchemaMigrationStatusRequest",
         roundtrip::<SchemaMigrationStatusRequest>,
     ),
+    // Round C4j-2 (task #2140): the read-chain enums and the DDL DTOs, each
+    // pinned byte for byte by its converted oracle.
+    // - `Pagination` (all four variants; `pagination_tests.rs` lines 65-380:
+    //   numeric and named twin bytes, rejects; the `After` members are the
+    //   `Vec<QueryValue>` key and the base58 `after_id`).
+    ("Pagination", roundtrip::<Pagination>),
+    // - `SelectItem` (`select_item_tests.rs` lines 109-617: exact bytes per
+    //   variant, rejects; the numeric null of an `input` FilterValue is the
+    //   unit index `00`).
+    ("SelectItem", roundtrip::<SelectItem>),
+    // - `ConstraintsDto` (`constraints_dto_wire_tests.rs` lines 92-347: the
+    //   default, each member alone, all members; no `deny_unknown_fields`).
+    ("ConstraintsDto", roundtrip::<ConstraintsDto>),
+    // - `CreateIndexOp` (`create_index_op_tests.rs` lines 92-302: `unique`
+    //   and `sorted` are ALWAYS written, the minimal op is fixmap6, and the
+    //   FTS tokenizer validator accepts plain names, bare `ngram`, a positive
+    //   ngram width and a stemmed language).
+    ("CreateIndexOp", roundtrip::<CreateIndexOp>),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -579,6 +597,19 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     ),
     ("SetOp", observe_reject::<SetOp>),
     ("UpdateOp", observe_reject::<UpdateOp>),
+    // Round C4j-2 (task #2140): every class is the exact converted-oracle
+    // case. `Pagination`: the unknown After/Page member ids are Decode
+    // (`pagination_tests.rs` lines 311-380), the string/signed identifiers
+    // are InvalidIdentifier, the empty map is InvalidShape and the
+    // multi-entry map is MultipleEntries (lines 348-361).
+    // `SelectItem`: the unknown Field/Aggregate/AggregateFn/Function member
+    // ids are Decode (lines 258-272, 563-580) and the bare nil `c0` in the
+    // `input` slot is InvalidShape (lines 593-617). `CreateIndexOp`: the
+    // unknown member id 16 under `deny_unknown_fields` is Decode
+    // (`create_index_op_tests.rs` lines 284-301).
+    ("Pagination", observe_reject::<Pagination>),
+    ("SelectItem", observe_reject::<SelectItem>),
+    ("CreateIndexOp", observe_reject::<CreateIndexOp>),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

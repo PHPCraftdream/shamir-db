@@ -74,6 +74,27 @@ function readBaseValue(reader: StrictReader, field: RootStructField, codec: Slic
   return readTerminalValue(reader, field);
 }
 
+/**
+ * The pinned members carrying the `deserialize_fts_tokenizer` Rust value
+ * validator (`admin/types/ddl/index_ops.rs` lines 147-161):
+ * `valid_fts_tokenizer` rejects every string outside this closed list at
+ * DECODE time with a `custom` serde error (the wire `decode` class), pinned
+ * by the oracle `create_index_op_rejects_unknown_tokenizer`
+ * (`converted/ddl_side/create_index_op_tests.rs` lines 269-282). Round C4j2:
+ * the ONLY value-validating `deserialize_with` fact implemented by the
+ * codec — the other pinned facts stay byte-neutral. Serialization has no
+ * validator (the Rust encoder accepts any string), so the write side stays
+ * permissive and the accepted forms stay canonical accept vectors.
+ */
+const PINNED_FTS_TOKENIZERS: ReadonlySet<string> = new Set([
+  'whitespace', 'unicode', 'ngram', 'ngram3', 'stemmed_en',
+]);
+
+/** True when the field carries the pinned `deserialize_fts_tokenizer` fact. */
+function pinsFtsTokenizer(field: RootStructField): boolean {
+  return field.serde.some((fact) => fact[0] === 'deserialize_with' && fact[1] === 'deserialize_fts_tokenizer');
+}
+
 /** Read one field value: an option may be nil (`null`), a required member may not.
  * Exported for the NEWTYPE-variant payload engine of `./nested.ts` (round
  * C4c-1): a newtype variant's `{id: payload}` payload is exactly one such
@@ -83,7 +104,16 @@ export function readFieldValue(reader: StrictReader, field: RootStructField, cod
     reader.readNil();
     return null;
   }
-  return readBaseValue(reader, field, codec, depth);
+  const value = readBaseValue(reader, field, codec, depth);
+  // Round C4j2 decode-time parity: `deserialize_fts_tokenizer` rejects an
+  // unknown tokenizer string with the `decode` class
+  // (`create_index_op_rejects_unknown_tokenizer`, oracle lines 269-282;
+  // `valid_fts_tokenizer`, index_ops.rs 147-161). Nil (the `None`) was
+  // returned above, so only the present string form is validated.
+  if (pinsFtsTokenizer(field) && typeof value === 'string' && !PINNED_FTS_TOKENIZERS.has(value)) {
+    throw new WireStrictError('decode', `fts_tokenizer: unknown value '${value}'`);
+  }
+  return value;
 }
 
 export function readStructPayload(

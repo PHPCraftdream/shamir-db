@@ -70,6 +70,9 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   // 17-19, update_op_tests.rs 15-82, execute_oracle_tests.rs 330-333).
   'SetOp', 'UpdateOp', 'InsertOp',
   'DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp',
+  // Round C4j2: the two structs riding the adapter-owned `QueryValue`/`FilterValue`
+  // members (constraints_dto_wire_tests.rs 92-347, create_index_op_tests.rs 92-302).
+  'ConstraintsDto', 'CreateIndexOp',
 ]);
 // Round C4hi MEMBER-LEVEL pair gate (independent mirror of
 // `VEC_FIELD_PATH_MEMBER_SEEDS` in `../nested-seeds.ts`): exact
@@ -77,6 +80,18 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
 // `Vec<FieldPath>` widening, on TOP of `STRUCT_ORACLE_SEEDS` and the
 // adapter-member gate (`group_by_tests.rs` 17, 21, 26-29, 94-96).
 export const VEC_FIELD_PATH_MEMBER_SEEDS: ReadonlySet<string> = new Set(['GroupBy.fields']);
+// Round C4j2 MEMBER-LEVEL pair-gate mirror: exact `${typeName}.${field.wire}` pairs
+// whose membership rides the exact `Vec<Vec<String>>` widening
+// (create_index_op_tests.rs MINIMAL_NUMERIC 92-103, FULL_NUMERIC 139-162).
+export const VEC_VEC_STRING_MEMBER_SEEDS: ReadonlySet<string> = new Set(['CreateIndexOp.fields', 'CreateIndexOp.include']);
+// Round C4j2 mirrors: the decode-only `deserialize_with` validators whose numeric bytes
+// are pinned (`select_item_tests.rs` 7-12/594-617; `create_index_op_tests.rs` 204-282)
+// and the path-qualified `is_false` skip alias (constraints_dto_wire_tests.rs 61-64).
+export const PINNED_DESERIALIZE_WITH: Readonly<Record<string, string>> = {
+  deserialize_aggregate_input: 'Option<FilterValue>', deserialize_fts_tokenizer: 'Option<String>',
+  deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>',
+};
+export const QUALIFIED_SKIP_VALUES: ReadonlySet<string> = new Set(['crate::admin::types::schema_ops::is_false']);
 
 /** Round C4d INDEPENDENT root-qualified enum-payload seed mirror (must mirror
  * `ROOT_ENUM_PAYLOAD_SEEDS` in `../nested-seeds.ts`): keys are `<root>:<wire>`
@@ -194,10 +209,13 @@ export function sliceSelection(
               (fact) =>
                 // Round grammar: each `deserialize_with` fact is checked on
                 // its OWN value — no unpinned extra deserializer rides a
-                // pinned double-option fact.
+                // pinned double-option fact. Round C4j2: the closed
+                // decode-only validators are pinned byte rules on their
+                // exact member types.
                 (fact.name !== 'deserialize_with' ||
                   fact.value === 'deserialize_tx_isolation' ||
-                  (fact.value === 'deserialize_double_option' && field.type === 'Option<Option<u64>>')) &&
+                  (fact.value === 'deserialize_double_option' && field.type === 'Option<Option<u64>>') ||
+                  PINNED_DESERIALIZE_WITH[fact.value ?? ''] === field.type) &&
                 (fact.name !== 'with' || (fact.value === 'serde_bytes' && field.type === 'Vec<u8>') ||
                   // Round C4f: the closed base58 `RecordId` member forms are
                   // pinned byte rules (scalars/record_id_string.rs and the
@@ -232,6 +250,13 @@ export function sliceSelection(
             (field) =>
               field.type !== 'Vec<FieldPath>' ||
               VEC_FIELD_PATH_MEMBER_SEEDS.has(`${name}.${field.wire}`),
+          ) &&
+          // Round C4j2 MEMBER-LEVEL pair gate (mirror of `../generate-nested.ts`):
+          // every exact `Vec<Vec<String>>` member must be pair-seeded.
+          fields.every(
+            (field) =>
+              field.type !== 'Vec<Vec<String>>' ||
+              VEC_VEC_STRING_MEMBER_SEEDS.has(`${name}.${field.wire}`),
           );
         if (allIn) {
           slice.add(name);
@@ -252,6 +277,8 @@ function structNeedsC4C1Seed(fields: readonly { readonly type: string; readonly 
     if (base === 'usize' || base === 'f64' || /^\[String; \d+\]$/.test(base) || /^\[u8; \d+\]$/.test(base)) return true;
     // Round C4gh: the `FieldPath` alias admission is a widened fact too.
     if (base === 'FieldPath') return true;
+    // Round C4j2: the exact `Vec<Vec<String>>` member form is a widened fact too.
+    if (field.type === 'Vec<Vec<String>>') return true;
     if (structRidesDoubleOption([field]) || structRidesTuplePair([field])) return true; // round grammar
     if (C4C1_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
     if (C4GH_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
@@ -306,8 +333,8 @@ export function structMemberAdmissible(
     return field.type === 'Vec<u8>' && (field.serde ?? []).some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
   }
   // Round C4hi: the exact `Vec<FieldPath>` alias-element form (the seeded
-  // `GroupBy` widening; memberTag parity).
-  if (field.type === 'Vec<FieldPath>') return true;
+  // `GroupBy` widening; memberTag parity); round C4j2: `Vec<Vec<String>>` too.
+  if (field.type === 'Vec<FieldPath>' || field.type === 'Vec<Vec<String>>') return true;
   return base === 'String' || slice.has(base) || ADAPTER_ORACLE_SEEDS.has(base);
 }
 
@@ -335,6 +362,10 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // rides the exact-type rule in `memberAdmissible` below (the generated
   // graph's `SLICE_DEPTH_BUDGET` bounds the recursion).
   'SelectExpr',
+  // Round C4j2 mirrors: `pagination_tests.rs` 65-380 and
+  // `select_item_tests.rs` 109-617 pin every accept and reject frame.
+  'Pagination',
+  'SelectItem',
 ]);
 
 const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
@@ -379,6 +410,10 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // STATUS_NUMERIC payload, schema_migration_admin_op_tests.rs 158-163,
   // pins its bytes).
   'SchemaMigrationStatusRequest',
+  // Round C4j2: `ConstraintsDto` closes over the C4c-1 addition `NumDto`;
+  // `CreateIndexOp` carries the exact `Vec<Vec<String>>` member form
+  // (create_index_op_tests.rs MINIMAL_NUMERIC 92-103, FULL_NUMERIC 139-162).
+  'ConstraintsDto', 'CreateIndexOp',
 ]);
 // Round C4f item 4 addition-gate mirror (of `C4F_SLICE_ADDITIONS` in
 // `../nested-seeds.ts`): a struct closing over `StatusRepository` OR the
@@ -402,6 +437,9 @@ const BASE58_WITH_FACTS: Readonly<Record<string, string>> = {
   'crate::wire::record_id_string': 'RecordId',
   id_as_base58_string: 'RecordId',
   'crate::wire::record_id_string::option': 'Option<RecordId>',
+  // Round C4j2: the `Pagination::After` after_id option base58 `with` fact
+  // (pagination_tests.rs 25-63), pinned by the After goldens.
+  opt_record_id_base58: 'Option<RecordId>',
 };
 // Audit hardening mirror (of `BASE58_MEMBER_FIELD_SEEDS` in
 // `../nested-seeds.ts`): the exact parent + field wire + `with` fact +
@@ -450,6 +488,9 @@ function base58FieldSeedsMatch(name: string, fields: readonly { readonly wire: s
 // `Box<SelectExpr>` members (round C4f item 3, audit-hardened).
 const EXT_ENUM_VARIANT_FORM_SEEDS: ReadonlySet<string> = new Set([
   'SelectExpr::add', 'SelectExpr::sub', 'SelectExpr::mul', 'SelectExpr::div',
+  // Round C4j2: the `Pagination::After` variant rides the closed base58
+  // `opt_record_id_base58` member form.
+  'Pagination::After',
 ]);
 const EXT_ENUM_BOX_MEMBER_SEEDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'SelectExpr::add': { left: 'Box<SelectExpr>', right: 'Box<SelectExpr>' },
@@ -473,7 +514,7 @@ function boxEnumSeedsComplete(name: string, variants: readonly { readonly wire: 
   }
   return true;
 }
-const PINNED_SKIP_VALUES = new Set(['Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action']);
+const PINNED_SKIP_VALUES = new Set(['Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action', ...QUALIFIED_SKIP_VALUES]);
 
 /** Structural admissibility of an externally tagged enum candidate (mirror). */
 function extEnumAdmissible(name: string, entry: SnapshotType, slice: ReadonlySet<string>): boolean {
@@ -558,7 +599,9 @@ export function memberAdmissible<F extends {
     if (
       fact.name === 'deserialize_with' &&
       fact.value !== 'deserialize_tx_isolation' &&
-      !pinnedDoubleOption
+      !pinnedDoubleOption &&
+      // Round C4j2: the closed decode-only validators are pinned byte rules.
+      PINNED_DESERIALIZE_WITH[fact.value ?? ''] !== field.type
     ) {
       return false;
     }

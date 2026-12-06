@@ -155,13 +155,15 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     expect(write('InsertOp', decoded)).toBe('8200a575736572730190');
   });
 
-  it('QueryValue rejects the ext, float32, integer-key and bin-key forms as decode', () => {
+  it('QueryValue rejects the ext and integer-key forms as decode (round C4j2 D1 moved the f32 and UTF-8 bin-key forms to ACCEPT)', () => {
     // Every class follows from the hand-written visitor (shamir-types
-    // `value.rs` lines 165-318): there is NO `visit_ext` and NO
-    // `visit_f32`, so both markers are serde `invalid_type` → `decode`; the
-    // map visitor decodes `Key = String` (lines 285-315), so an integer key
-    // (`81 00 01`) and a bin key (`81 c4 01 01 01`) are `decode` too.
-    for (const hex of ['d40001', 'ca3f800000', '810001', '81c4010101']) {
+    // `value.rs` lines 165-318): there is NO `visit_ext`, so the ext marker
+    // is serde `invalid_type` → `decode`; the map visitor decodes
+    // `Key = String` (lines 285-315), so an integer key (`81 00 01`) is
+    // `decode`. The float32 marker and the valid-UTF-8 bin key are ACCEPTED
+    // since round C4j2 (D1 decoder parity, `query_value_parity_tests.rs`);
+    // they are pinned in `c4j2-controls.test.ts`.
+    for (const hex of ['d40001', '810001']) {
       expect(() => read(hex, 'QueryValue'), hex).toThrowError(expect.objectContaining({ kind: 'decode' }));
       expect(() => read(hex, 'InsertedRecord'), hex).toThrowError(expect.objectContaining({ kind: 'decode' }));
     }

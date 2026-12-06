@@ -242,6 +242,10 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   'SetOp',
   'UpdateOp',
   'InsertOp',
+  // Round C4j2: the two structs riding the adapter-owned `QueryValue`/`FilterValue` members:
+  // `ConstraintsDto` (one_of/default; constraints_dto_wire_tests.rs 92-347) and
+  // `CreateIndexOp` (functional_args; create_index_op_tests.rs 92-302).
+  'ConstraintsDto', 'CreateIndexOp',
 ]);
 
 /**
@@ -470,6 +474,11 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // lines 158-163, asserted 184-190) with the deny_unknown_fields reject
   // literals at lines 279-296.
   'SchemaMigrationStatusRequest',
+  // Round C4j2: both structs above ALSO ride widened member facts (`ConstraintsDto` closes
+  // over `NumDto`; `CreateIndexOp` carries `Vec<Vec<String>>`, MINIMAL_NUMERIC 92-103 /
+  // FULL_NUMERIC 139-162) — each needs this seed on top of its adapter seed.
+  'ConstraintsDto',
+  'CreateIndexOp',
 ]);
 
 /**
@@ -489,6 +498,25 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
 export const VEC_FIELD_PATH_MEMBER_SEEDS: ReadonlySet<string> = new Set([
   'GroupBy.fields',
 ]);
+
+// Round C4j2 MEMBER-LEVEL closure gate: the CLOSED `${typeName}.${field.wire}` pairs whose
+// membership rides the exact `Vec<Vec<String>>` widening, the same rule as `VEC_FIELD_PATH_MEMBER_SEEDS`;
+// riders: `CreateIndexOp.fields`/`.include` (create_index_op_tests.rs MINIMAL 92-103, FULL 139-162).
+export const VEC_VEC_STRING_MEMBER_SEEDS: ReadonlySet<string> = new Set(['CreateIndexOp.fields', 'CreateIndexOp.include']);
+
+// Round C4j2: the CLOSED decode-only `deserialize_with` validators whose NUMERIC bytes are
+// pinned and whose decode rule adds no byte form: `deserialize_aggregate_input` on
+// `Option<FilterValue>` (select_item_tests.rs 7-12 and 594-617) and `deserialize_fts_tokenizer`/
+// `deserialize_vector_metric`/`deserialize_vector_quantization` on `Option<String>`
+// (create_index_op_tests.rs 204-282: Rust-decode-only validators, no byte rule).
+export const PINNED_DESERIALIZE_WITH: Readonly<Record<string, string>> = {
+  deserialize_aggregate_input: 'Option<FilterValue>', deserialize_fts_tokenizer: 'Option<String>',
+  deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>',
+};
+
+// Round C4j2: the path-qualified `is_false` skip alias (ConstraintsDto auto_now/auto_now_add,
+// constraints_dto_wire_tests.rs 61-64 + DEFAULT line 100; rule = bare `is_false`).
+export const QUALIFIED_SKIP_VALUES: ReadonlySet<string> = new Set(['crate::admin::types::schema_ops::is_false']);
 
 /**
  * Round C4f (task #2115) item 4 slice additions: the seed-gated type the
@@ -658,6 +686,10 @@ export const BASE58_WITH_FACTS: Readonly<Record<string, string>> = {
   'crate::wire::record_id_string': 'RecordId',
   id_as_base58_string: 'RecordId',
   'crate::wire::record_id_string::option': 'Option<RecordId>',
+  // Round C4j2: the `Pagination::After` after_id option base58 `with` fact (the twin's
+  // `opt_record_id_base58`, pagination_tests.rs 25-63: a STRING of the canonical base58
+  // text, None skipped), pinned by the After goldens.
+  opt_record_id_base58: 'Option<RecordId>',
 };
 
 /**
@@ -701,6 +733,9 @@ export const EXT_ENUM_VARIANT_FORM_SEEDS: ReadonlySet<string> = new Set([
   'SelectExpr::sub',
   'SelectExpr::mul',
   'SelectExpr::div',
+  // Round C4j2: `Pagination::After` rides the closed base58 `opt_record_id_base58` form
+  // (see `BASE58_WITH_FACTS`; pagination_tests.rs After goldens).
+  'Pagination::After',
 ]);
 
 /**
@@ -823,6 +858,8 @@ export const C4GH_COMPACT_NAMES: ReadonlySet<string> = new Set([
   'GroupBy',
   'CreateRepoOp',
   'AlterRepoOp',
+  // Round C4j2: COMPACT emission (exact `memberRowText`) keeps the module within budget.
+  'Pagination', 'SelectItem', 'ConstraintsDto', 'CreateIndexOp',
 ]);
 
 export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
@@ -940,6 +977,12 @@ export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // computed once from the generated table graph — never from input, and
   // no new or ad-hoc bound is introduced.
   'SelectExpr',
+  // Round C4j2: `Pagination` by `converted/read_side/tagged/pagination_tests.rs` (lines
+  // 65-380: numeric + named twin bytes and rejects; `After` over the `QueryValue` and
+  // base58 `after_id` members) and `SelectItem` by `converted/read_side/tagged/
+  // select_item_tests.rs` (109-617: exact bytes per variant and rejects; the numeric
+  // null of an `input` FilterValue is `00`, a bare nil `c0` is refused).
+  'Pagination', 'SelectItem',
 ]);
 
 /**

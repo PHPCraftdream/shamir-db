@@ -119,11 +119,23 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     // when its enclosing struct carries an `ADAPTER_MEMBER_STRUCT_SEEDS`
     // entry; every UNSEEDED table stays clean.
     const c4hiSeeded = new Set(['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']);
+    // Round C4j2: the two oracle-seeded externally tagged enums whose members
+    // resolve through the runtime registry (`Pagination.After.key` is a
+    // `Vec<QueryValue>`, `SelectItem` aggregate/function members are
+    // `FilterValue`/`Option<FilterValue>` and `Pagination.After.after_id` the
+    // base58 member tag): pinned by pagination_tests.rs 65-380 and
+    // select_item_tests.rs 109-617.
+    const extEnumAdapterSeeds = new Set(['Pagination', 'SelectItem']);
     const seeded = ['StatusRepository',
       // Round C4j: the operand-bearing write ops (members `TableRef`,
       // `QueryValue`, `Filter` and `ByteBuf` resolve through the registry
       // behind their `ADAPTER_MEMBER_STRUCT_SEEDS` entries).
-      'SetOp', 'UpdateOp', 'InsertOp'];
+      'SetOp', 'UpdateOp', 'InsertOp',
+      // Round C4j2: the two adapter-riding structs (`one_of`/`default`/
+      // `functional_args` resolve through the registry; pinned by
+      // constraints_dto_wire_tests.rs 92-347 and create_index_op_tests.rs
+      // 92-302).
+      'ConstraintsDto', 'CreateIndexOp'];
     for (const [name, table] of Object.entries(SLICE_STRUCTS)) {
       if (c4hiSeeded.has(name)) continue;
       for (const field of table.fields) {
@@ -134,6 +146,7 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       }
     }
     for (const [name, table] of Object.entries(SLICE_EXT_ENUMS)) {
+      if (extEnumAdapterSeeds.has(name)) continue;
       for (const variant of table.variants) {
         for (const field of variant.fields) {
           const row = field as unknown as MemberRow;

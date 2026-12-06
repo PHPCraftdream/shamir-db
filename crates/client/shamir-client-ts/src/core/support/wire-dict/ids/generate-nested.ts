@@ -155,6 +155,7 @@ import {
   TUPLE_PAIR_STRUCT_SEEDS,
   VEC_FIELD_PATH_MEMBER_SEEDS,
 } from './nested-seeds.js';
+import { PINNED_DESERIALIZE_WITH, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS } from './pinned-member-facts.js';
 
 export { ROOT_ADAPTER_PAYLOAD_SEEDS };
 export { ROOT_ENUM_PAYLOAD_SEEDS };
@@ -192,7 +193,7 @@ const TERMINAL_TAGS = new Set([
   'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'f64', 'bool', 'string', 'bytes', 'string-array',
 ]);
 /** `skip_serializing_if` values the byte rule can pin (see the module doc). */
-const SKIP_VALUES = new Set(['Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action']);
+const SKIP_VALUES = new Set(['Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action', ...QUALIFIED_SKIP_VALUES]); // round C4j2: the path-qualified `is_false` alias (ConstraintsDto)
 /** The exact double-option member type the pinned rule covers (round grammar). */
 const DOUBLE_OPTION_TYPE = 'Option<Option<u64>>';
 /** The exact tuple-pair member type the pinned rule covers (round grammar). */
@@ -295,8 +296,9 @@ function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: Readonly
     const { inner } = unwrap(field.type);
     const base = shortName(inner);
     if (base === 'usize' || base === 'f64' || FIXED_STRING_ARRAY.test(base)) return true;
-    // Round C4gh: the `FieldPath` alias admission is a widened fact too.
+    // Round C4gh: the `FieldPath` alias admission is a widened fact too; round C4j2: the exact `Vec<Vec<String>>` form.
     if (base === 'FieldPath') return true;
+    if (field.type === 'Vec<Vec<String>>') return true;
     // Round grammar: the two new member forms are widened facts themselves.
     if (structRidesDoubleOption([field]) || structRidesTuplePair([field])) return true;
     // Round C4d: the fixed-length BYTE array `[u8; N]` member grammar is a
@@ -410,8 +412,8 @@ function structMemberAdmissible(field: SnapshotField, slice: ReadonlySet<string>
   if (field.type === TUPLE_PAIR_TYPE) return true;
   // Round C4hi: the exact `Vec<FieldPath>` alias-element form (the seeded
   // `GroupBy` widening; memberTag parity — see the mirror in
-  // `adapter-mirror.ts`).
-  if (field.type === 'Vec<FieldPath>') return true;
+  // `adapter-mirror.ts`); round C4j2: the exact `Vec<Vec<String>>` form too.
+  if (field.type === 'Vec<FieldPath>' || field.type === 'Vec<Vec<String>>') return true;
   // Round grammar: the exact double-option member only with its exact pinned
   // fact (memberTag parity; see the mirror in `adapter-mirror.ts`).
   if (
@@ -493,7 +495,7 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
             if (fact.name === 'deserialize_with') {
               const pinnedDoubleOption =
                 fact.value === 'deserialize_double_option' && field.type === DOUBLE_OPTION_TYPE;
-              if (fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption) ok = false;
+              if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption && PINNED_DESERIALIZE_WITH[fact.value ?? ''] !== field.type) ok = false; // round C4j2: the closed decode-only validators are pinned byte rules (the fts_tokenizer fact additionally carries the decode value rule of payload.ts PINNED_FTS_TOKENIZERS)
             }
             // Round C4f: the closed base58 `RecordId` member forms (see the
             // seed doc) are pinned byte rules too.
@@ -546,11 +548,12 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
         // seeded (`VEC_FIELD_PATH_MEMBER_SEEDS`, `GroupBy.fields`); renaming the wire evicts it.
         if (
           ok &&
-          fields.some((field) => field.type === 'Vec<FieldPath>') &&
+          fields.some((field) => field.type === 'Vec<FieldPath>' || field.type === 'Vec<Vec<String>>') &&
           !fields.every(
             (field) =>
-              field.type !== 'Vec<FieldPath>' ||
-              VEC_FIELD_PATH_MEMBER_SEEDS.has(`${name}.${field.wire}`),
+              (field.type !== 'Vec<FieldPath>' && field.type !== 'Vec<Vec<String>>') ||
+              (field.type === 'Vec<FieldPath>' ? VEC_FIELD_PATH_MEMBER_SEEDS : VEC_VEC_STRING_MEMBER_SEEDS)
+                .has(`${name}.${field.wire}`),
           )
         ) {
           continue;
@@ -708,7 +711,7 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
     // on the exact `Option<Option<u64>>`) is a pinned byte rule.
     const pinnedDoubleOption =
       fact.value === 'deserialize_double_option' && field.type === DOUBLE_OPTION_TYPE;
-    if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption) {
+    if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption && PINNED_DESERIALIZE_WITH[fact.value ?? ''] !== field.type) { // round C4j2: the closed decode-only validators are pinned byte rules (the fts_tokenizer fact additionally carries the decode value rule of payload.ts PINNED_FTS_TOKENIZERS)
       fail(`deserialize_with on nested field "${field.wire}"`);
     }
     if (fact.name === 'with' &&
@@ -755,7 +758,7 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
   // Round C4hi: the closed `Vec<FieldPath>` widening (the ALIAS element form of the
   // `string-array` terminal: a msgpack array of string arrays), admitted ONLY as the
   // exact type text for the pair-seeded members (`VEC_FIELD_PATH_MEMBER_SEEDS`;
-  if (type === 'Vec<FieldPath>') {
+  if (type === 'Vec<FieldPath>' || type === 'Vec<Vec<String>>') {
     return { option, vec: true, tag: 'string-array' };
   }
   // Round C4f: the closed base58 `RecordId` member form — the wire value is
