@@ -1397,41 +1397,50 @@ See [detailed first-release boundaries](guide/first-release-boundaries.md).
 ## 11. Scale and performance envelope
 
 No comparative benchmarks have been published; the numbers below are internal
-measurements on one development host and are a floor, not a promise.
+measurements (hosted-Linux CI runner, 2026-12-06, the `scale_envelope` bench,
+each a single unrepeated run) and are a floor, not a promise.
 
-- `CREATE INDEX` on the unique / sorted / FTS / functional / vector families
-  blocks all writers for the whole backfill (§3): ~150 ms at 5k rows,
-  ~140–160 s at 100k rows (`f78_writer_latency`); the scan is superlinear
-  (measured at 1M rows below). Only regular/hash builds online.
-- Measured at 1,000,000 rows (one hosted-Linux CI run on 2026-12-06 of the
-  `scale_envelope` bench, a single unrepeated run, not a promise): loading
-  took 43 s (about 23,000 rows/s); the process resident-memory high-water mark
-  was 1.7 GB after the load and 2.7 GB at the end of the run. The same indexes
-  build in 1.0–2.8 s on a 20,000-row table (the online regular index in
-  2.3 s). At 1,000,000 rows the regular (online), FTS, functional and vector
-  builds each failed to complete within the 30-minute bound of their phase,
-  so the real duration is unknown and at least 650× to 1,750× the 20,000-row
-  figure for 50× the rows; unique and sorted were not run at that size (the
-  run skips dependent phases after a timeout). The blocking families kept
-  writers blocked for the whole 30 minutes; the online regular build kept
-  writers running (longest single-write delay 27 ms).
-- Measured at 1,000,000 rows with the indexes created BEFORE the load (the
-  `indexed` mode of the same bench, one hosted-Linux CI run on 2026-12-06, a
-  single unrepeated run, not a promise). The index is created on the empty
-  table (about 10 ms), then the rows are loaded: 50 s with a regular index
-  (20,100 rows/s), 65 s unique (15,500 rows/s), 51 s sorted (19,800 rows/s),
-  57 s FTS (17,500 rows/s), 48 s functional (20,700 rows/s), 359 s vector
-  (dimension 64, 2,800 rows/s) and 653 s with all six families together
-  (1,530 rows/s). Process resident-memory high-water mark: 1.8–2.2 GiB for the
-  scalar families, 4.0 GiB with the vector index, 4.5 GiB with all six.
-  Restart (close, reopen, first read, row count equal, every index ready):
-  4.5 s regular, 4.8 s unique, 5.1 s sorted, 2.2 s FTS, 4.4 s functional,
-  7.3 s vector, 8.8 s all six. So the slow operation at this size is the
-  backfill of `CREATE INDEX` on an already loaded table, not the maintenance of
-  an existing index: for large tables create the indexes before loading the
-  data.
+- Loading through the production batch path (client chunks of 1,000 rows, one
+  implicit transaction per chunk, file WAL with buffered commits, background
+  drainer): 1,000,000 rows in 27 s (about 37,000 rows/s); 400,000 rows in 5.2 s.
+  Load time grows linearly with the row count (fitted exponent 1.06 over
+  50,000 to 400,000 rows). After the load at most about 1,000 entries remained
+  undrained in memory at 400,000 and 1,000,000 rows, and the drain finished in
+  42 ms at 1,000,000 rows.
+- A full scan of 1,000,000 rows takes 0.66 s straight after the load, 0.61 s
+  after the drain and 0.65 s after a restart (about 1.5 million rows/s); 0.32 s
+  at 400,000 rows. Scan time grows linearly (fitted exponent 1.0 to 1.3 over
+  50,000 to 400,000 rows). Restart (close, reopen, first read, row count
+  equal) takes 0.75 s at 1,000,000 rows and 0.97 s at 400,000 rows for a table
+  without secondary indexes.
+- `CREATE INDEX` on an already loaded table: the regular (online) build takes
+  21.0 s and the sorted build 20.6 s at 1,000,000 rows (9.3 s and 7.2 s at
+  400,000 rows), growing linearly (exponent 1.1 to 1.2). The process
+  resident-memory high-water mark was 0.8 GB (heap peak 0.41 GB) for the whole
+  1,000,000-row run. The unique, FTS, functional and vector families were not
+  re-measured at this size.
+- The unique / sorted / FTS / functional / vector families block all writers
+  for the whole backfill (§3): about 150 ms at 5,000 rows and 140 to 160 s at
+  100,000 rows (`f78_writer_latency`, measured before the overlay fixes of
+  2026-12-06 and not repeated). Only regular/hash builds online.
+- The embedded table handle returned by `ShamirDb::get_table` writes rows
+  directly: no WAL, no drainer. Such rows stay in the in-memory overlay until the
+  table is flushed or reopened, so for bulk loads use the batch path above.
+  Scans stay linear with a full overlay (143 ms for 80,000 such rows, fitted
+  exponent 1.0); clearing a full overlay of 80,000 entries takes 71 ms.
+- Measured earlier at 1,000,000 rows with the indexes created BEFORE the load
+  (the `indexed` mode of the same bench, direct loader, one run on
+  2026-12-06): the index is created on the empty table (about 10 ms), then the
+  rows are loaded: 50 s with a regular index (20,100 rows/s), 65 s unique
+  (15,500 rows/s), 51 s sorted (19,800 rows/s), 57 s FTS (17,500 rows/s), 48 s
+  functional (20,700 rows/s), 359 s vector (dimension 64, 2,800 rows/s) and
+  653 s with all six families together (1,530 rows/s). Process resident-memory
+  high-water mark: 1.8 to 2.2 GiB for the scalar families, 4.0 GiB with the
+  vector index, 4.5 GiB with all six. Restart (close, reopen, first read, row
+  count equal, every index ready): 4.5 s regular, 4.8 s unique, 5.1 s sorted,
+  2.2 s FTS, 4.4 s functional, 7.3 s vector, 8.8 s all six.
 - FTS and functional indexes are rebuilt from data on every table open (every
-  restart): O(rows × indexes); the measured restart above (2.2–8.8 s at
+  restart): O(rows × indexes); the measured restart above (2.2 to 8.8 s at
   1,000,000 rows) is the cost of that on the bench's row shape. Vector indexes
   restore from their snapshot.
 - Non-keyset cursor pages re-scan the pinned snapshot in full (§6).
@@ -1439,8 +1448,10 @@ measurements on one development host and are a floor, not a promise.
   server-side before the first page.
 - `$cond` / `$expr` are ~29×–190× slower than a flat comparison
   (`crates/engine/shamir-engine/benches/cond_expr_eval.rs`).
-- Benchmarks in the repository go up to 100k rows per table; larger tables
-  have no published measurements (`docs/dev-artifacts/ops/CAPACITY_PLANNING.md`).
+- The `scale_envelope` bench (manual CI dispatch) measures up to 1,000,000 rows
+  per table; the other benchmarks in the repository go up to 100,000 rows;
+  larger tables have no published measurements
+  (`docs/dev-artifacts/ops/CAPACITY_PLANNING.md`).
 
 ## Token API
 
