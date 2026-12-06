@@ -1,0 +1,224 @@
+/**
+ * Hostile-input tests for `core/support/interner-ops.ts` (task #2148):
+ * `encodeRecordIdMsgpack` output as fuzz seed, `deinternResponse`'s
+ * hand-written id-keyed map reader (`decodeIdKeyedRecord`,
+ * `readMapLen`, `skipMsgpackValue`) as decoder under test.
+ *
+ * Oracle: the decoder either returns normally or throws the module's own
+ * `de-intern:` Error — never RangeError/TypeError or a leaked library error.
+ * Deliberately red cases (suspected production defects, see report) must
+ * NOT be weakened.
+ */
+
+import { describe, it, expect } from 'vitest';
+import { InternerCacheRegistry } from '../../field-map.js';
+import { deinternResponse, encodeRecordIdMsgpack } from '../../interner-ops.js';
+import {
+  XorShift128,
+  diag,
+  hexDump,
+  prefixes,
+  replacements,
+  inflations,
+  randomInputs,
+  timed,
+  type MutCase,
+} from './prng.js';
+import type { BatchResponse, QueryResult } from '../../../types/write/batch.js';
+import type { WireValue } from '../../../types/write/write.js';
+
+const DB = 'db';
+const REPOS = ['repo'];
+const FIELDS = ['a', 'b', 'c'] as const;
+
+// ── producers ───────────────────────────────────────────────────────────────
+
+function makeRegistry(): InternerCacheRegistry {
+  const reg = new InternerCacheRegistry();
+  const fm = reg.getOrCreate(DB, REPOS[0]);
+  FIELDS.forEach((name, i) => fm.insertEntry(name, BigInt(i + 1)));
+  return reg;
+}
+
+/** Deterministic string-keyed record from the PRNG (small scalars only). */
+function producerRecord(rng: XorShift128): Record<string, WireValue> {
+  const rec: Record<string, WireValue> = {};
+  for (const name of FIELDS) {
+    const pick = rng.below(4);
+    rec[name] =
+      pick === 0 ? rng.below(1000)
+      : pick === 1 ? `s${rng.below(100)}`
+      : pick === 2 ? [rng.below(5), true, null]
+      : true;
+  }
+  return rec;
+}
+
+const SEED_IDS = [0x4444_4444, 0x5555_5555, 0x6666_6666];
+
+/** `encodeRecordIdMsgpack` producer seeds (≤ ~60 bytes). */
+const SEEDS: Uint8Array[] = SEED_IDS.map((s) =>
+  encodeRecordIdMsgpack(producerRecord(new XorShift128(s)), makeRegistry().getOrCreate(DB, REPOS[0])),
+);
+
+/**
+ * Rewrite the REAL bin8 key header of a producer seed (offset 1:
+ * `0xc4 <len>`) into a bin32 header with a declared 2^32-1 length.
+ */
+function bin32KeyU32max(seed: Uint8Array): MutCase {
+  expect(seed[1], `seed without bin8 key header: ${hexDump(seed)}`).toBe(0xc4);
+  const head = new Uint8Array([0xc6, 0xff, 0xff, 0xff, 0xff]);
+  // The bin8 header is the marker at offset 1 and its length byte at offset 2.
+  const bytes = new Uint8Array(1 + head.length + (seed.length - 3));
+  bytes.set(seed.subarray(0, 1), 0);
+  bytes.set(head, 1);
+  bytes.set(seed.subarray(3), 1 + head.length);
+  return { label: 'key-bin8->bin32-u32max', bytes, offset: 1, byte: 0xc6 };
+}
+
+/** First u32max inflation case of a seed (its real header, rewritten). */
+function u32maxInflation(seed: Uint8Array): MutCase {
+  const c = inflations(seed).find((x) => x.label.endsWith('u32max'));
+  expect(c !== undefined, `no u32max inflation for ${hexDump(seed)}`).toBe(true);
+  return c!;
+}
+
+// ── decoder harness ─────────────────────────────────────────────────────────
+
+/** Drive the private decode path through the public `deinternResponse`. */
+function run(bytes: Uint8Array): string {
+  const result: QueryResult = {
+    records: [bytes as unknown as Record<string, WireValue>],
+  };
+  const response: BatchResponse = {
+    id: 0,
+    results: { r: result },
+    execution_plan: [],
+    execution_time_us: 0,
+  };
+  try {
+    deinternResponse(makeRegistry(), DB, response, REPOS);
+    return 'ok';
+  } catch (e) {
+    if (e instanceof Error && e.message.startsWith('de-intern:')) return 'typed';
+    return `UNTYPED:${(e as Error).name}: ${(e as Error).message}`;
+  }
+}
+
+/** Full contract: normal return or the module's `de-intern:` Error only. */
+function expectSafe(c: MutCase, outcome: string): void {
+  expect(
+    outcome === 'ok' || outcome === 'typed',
+    diag(c, outcome),
+  ).toBe(true);
+}
+
+// ── properties ──────────────────────────────────────────────────────────────
+
+describe('deinternResponse hostile record bytes', () => {
+  it('empty and every proper prefix of producer seeds: ok or de-intern Error', () => {
+    SEEDS.forEach((s, i) =>
+      prefixes(s).forEach((c) =>
+        expectSafe({ ...c, label: `seed${i}/${c.label}` }, timed(c, run)),
+      ),
+    );
+  }, 2000);
+
+  it('0x00/0xff/0x7f/0x80 replacement at every offset: ok or de-intern Error', () => {
+    SEEDS.forEach((s, i) =>
+      replacements(s).forEach((c) =>
+        expectSafe({ ...c, label: `seed${i}/${c.label}` }, timed(c, run)),
+      ),
+    );
+  }, 2000);
+
+  it('inflated declared lengths/counts (own max, max+1, u32max): ok or de-intern Error', () => {
+    SEEDS.forEach((s, i) =>
+      inflations(s).forEach((c) =>
+        expectSafe({ ...c, label: `seed${i}/${c.label}` }, timed(c, run)),
+      ),
+    );
+  }, 2000);
+
+  it('200 pseudo-random byte strings: ok or de-intern Error', () => {
+    randomInputs(new XorShift128(0x0def_aced), 200, 256).forEach((c) =>
+      expectSafe(c, timed(c, run)),
+    );
+  }, 2000);
+
+  it('producer bin8 key rewritten to bin32/u32max refused WITHOUT proportional allocation', () => {
+    // Parsed from the REAL producer header (bin8 key at offset 1).
+    const c = bin32KeyU32max(SEEDS[0]);
+    const outcome = run(c.bytes);
+    expect(outcome, diag(c, outcome)).toBe('typed');
+    const before = process.memoryUsage();
+    for (let i = 0; i < 2000; i++) run(c.bytes);
+    const after = process.memoryUsage();
+    const heapGrowth = after.heapUsed - before.heapUsed;
+    const abGrowth = after.arrayBuffers - before.arrayBuffers;
+    expect(heapGrowth, `heapUsed grew ${heapGrowth} over 2000 bin32-u32max refusals`)
+      .toBeLessThan(8 * 1024 * 1024);
+    // heapUsed does not cover ArrayBuffer/Buffer allocations.
+    expect(abGrowth, `arrayBuffers grew ${abGrowth} over 2000 bin32-u32max refusals`)
+      .toBeLessThan(8 * 1024 * 1024);
+  }, 2000);
+
+  it('producer fixmap count rewritten to 2^32-1 is REFUSED with a typed error', () => {
+    // Deliberately red oracle (see report): readMapLen parses the four
+    // bytes with signed shifts, so 0xffffffff becomes count -1 and the
+    // loop is skipped — production may currently return an empty map ('ok').
+    // The contract requires refusal via the module's `de-intern:` Error.
+    const c = u32maxInflation(SEEDS[0]);
+    const outcome = run(c.bytes);
+    expect(outcome, diag(c, outcome)).toBe('typed');
+  }, 2000);
+
+  it('producer-encoded deep nesting (2000) stays ok-or-typed', () => {
+    // Built iteratively and encoded by the real producer. Deeper synthetic
+    // seeds (40k+) were removed: encodeRecordIdMsgpack itself recurses per
+    // level and exhausts the stack long before such depth, so they cannot
+    // be producer-generated and must not be hand-assembled.
+    let v: Record<string, WireValue> = { a: 0 };
+    for (let i = 0; i < 2000; i++) v = { a: v as unknown as WireValue };
+    const bytes = encodeRecordIdMsgpack(v, makeRegistry().getOrCreate(DB, REPOS[0]));
+    const c: MutCase = { label: 'producer-nest-2000', bytes, offset: 0, byte: bytes[0] };
+    expectSafe(c, timed(c, run));
+  }, 2000);
+});
+
+describe('encodeRecordIdMsgpack round-trip', () => {
+  it('accepted producer seeds round-trip as DECODED VALUES', () => {
+    for (let i = 0; i < SEEDS.length; i++) {
+      const expected = producerRecord(new XorShift128(SEED_IDS[i]));
+      const result: QueryResult = {
+        records: [SEEDS[i] as unknown as Record<string, WireValue>],
+      };
+      const response: BatchResponse = {
+        id: 0,
+        results: { r: result },
+        execution_plan: [],
+        execution_time_us: 0,
+      };
+      const out = deinternResponse(makeRegistry(), DB, response, REPOS);
+      const got = out.results.r.records[0];
+      expect(deepEq(got, expected), `seed${i}: got=${JSON.stringify(got)}`).toBe(true);
+    }
+  }, 2000);
+});
+
+/** Structural equality over the small scalar/array shapes produced here. */
+function deepEq(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => deepEq(v, b[i]));
+  }
+  if (a !== null && b !== null && typeof a === 'object' && typeof b === 'object') {
+    const ka = Object.keys(a as object);
+    const kb = Object.keys(b as object);
+    return (
+      ka.length === kb.length &&
+      ka.every((k) => deepEq((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+    );
+  }
+  return false;
+}
