@@ -68,6 +68,11 @@ on:
         type: string
         required: false
         default: '1800'
+      scale_mode:
+        description: SCALE-ENVELOPE harness mode
+        type: choice
+        options: [all, indexed]
+        default: all
 
 env:
   CARGO_TERM_COLOR: always
@@ -108,6 +113,7 @@ jobs:
       SHAMIR_SCALE_ENVELOPE: '1'
       SHAMIR_SCALE_ENVELOPE_ROWS: ${{ inputs.scale_rows }}
       SHAMIR_SCALE_ENVELOPE_PHASE_SECS: ${{ inputs.scale_phase_secs }}
+      SHAMIR_SCALE_ENVELOPE_MODE: ${{ inputs.scale_mode }}
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
     steps:

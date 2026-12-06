@@ -97,7 +97,28 @@ pub async fn reopen_config(
         drop(fixture);
         return;
     }
-    // Reopen phase: deadline established here, covering EVERY await below.
+    // Reopen phase: shared driver (also used by indexed mode's
+    // `reopen_indexed:<cfg>`); the ONE absolute deadline inside covers
+    // EVERY await below.
+    reopen_existing(run, &format!("reopen:{cfg}"), fixture, &expected).await;
+}
+
+/// The reopen phase driver, shared by the all-mode `reopen:<cfg>`
+/// configurations and the indexed `reopen_indexed:<cfg>`: `phase` is the
+/// full phase label used in the record AND the SCALE_ERROR/SCALE_NOTE
+/// lines, `fixture` is an already-built fixture (fresh-loaded with the
+/// configuration's DDLs applied), `expected` the family tokens whose index
+/// must be present and usable after the reopen.
+///
+/// The ONE absolute deadline covers EVERY await below: the
+/// pre-shutdown cardinality sample (`count_before`), the journal-writer
+/// termination via BOTH public seams — `RepoInstance::shutdown_clean`
+/// (remaining budget) AND `RepoInstance::seed_stop_journal_writer`, awaited
+/// before drop — the drop/reopen, the real table read, the count, and the
+/// index verification. `count_after` must equal `count_before`,
+/// `count_after` must be > 0, and the real read must be non-empty. A
+/// shutdown failure/timeout means no reuse.
+pub async fn reopen_existing(run: &mut Run, phase: &str, fixture: Fixture, expected: &[&str]) {
     let deadline = Instant::now() + super::model::phase_bound();
     let _ = shamir_bench_utils::peak_mem::reset();
     let started = StdInstant::now();
@@ -107,17 +128,17 @@ pub async fn reopen_config(
         // Cardinality at reopen start (`count_before`); a fetch failure
         // FAILS the phase, no default.
         let mgr0 = repo.get_table(TABLE).await.map_err(|e| {
-            println!("SCALE_ERROR phase=reopen:{cfg} error=get_table {e}");
+            println!("SCALE_ERROR phase={phase} error=get_table {e}");
             "get_table_failed"
         })?;
         let count_before = current_rows(&mgr0).await.map_err(|e| {
-            println!("SCALE_ERROR phase=reopen:{cfg} error={e}");
+            println!("SCALE_ERROR phase={phase} error={e}");
             "cardinality_read_failed"
         })?;
         // The direct inserts only bump the in-memory counter: persist it so
         // the count after reopen is comparable (the seed path does the same).
         mgr0.counter().persist().await.map_err(|e| {
-            println!("SCALE_ERROR phase=reopen:{cfg} error=counter_persist {e}");
+            println!("SCALE_ERROR phase={phase} error=counter_persist {e}");
             "counter_persist_failed"
         })?;
         drop(mgr0);
@@ -126,67 +147,76 @@ pub async fn reopen_config(
         // await the journal writer; `seed_stop_journal_writer` does.
         let budget = deadline.saturating_duration_since(Instant::now());
         if let Err(e) = repo.shutdown_clean(budget).await {
-            println!("SCALE_ERROR phase=reopen:{cfg} error=shutdown_clean {e}");
+            println!("SCALE_ERROR phase={phase} error=shutdown_clean {e}");
             return Err("shutdown_clean_failed");
         }
         if let Err(e) = repo.seed_stop_journal_writer().await {
-            println!("SCALE_ERROR phase=reopen:{cfg} error=seed_stop_journal_writer {e}");
+            println!("SCALE_ERROR phase={phase} error=seed_stop_journal_writer {e}");
             return Err("journal_writer_stop_failed");
         }
         drop(repo);
         let repo = super::fixture::open(path).await.map_err(|e| {
-            println!("SCALE_ERROR phase=reopen:{cfg} error={e}");
+            println!("SCALE_ERROR phase={phase} error={e}");
             "reopen_failed"
         })?;
         // Readiness proof: a REAL table read AND a count.
         let mgr = repo.get_table(TABLE).await.map_err(|e| {
-            println!("SCALE_ERROR phase=reopen:{cfg} error=get_table {e}");
+            println!("SCALE_ERROR phase={phase} error=get_table {e}");
             "get_table_failed"
         })?;
         let read_count = readiness_read(&mgr).await.map_err(|e| {
-            println!("SCALE_ERROR phase=reopen:{cfg} error={e}");
+            println!("SCALE_ERROR phase={phase} error={e}");
             "read_failed"
         })?;
         let count_after = current_rows(&mgr).await.map_err(|e| {
-            println!("SCALE_ERROR phase=reopen:{cfg} error={e}");
+            println!("SCALE_ERROR phase={phase} error={e}");
             "count_read_failed"
         })?;
         if count_after != count_before {
             println!(
-                "SCALE_ERROR phase=reopen:{cfg} error=count_mismatch \
+                "SCALE_ERROR phase={phase} error=count_mismatch \
                  count_before={count_before} count_after={count_after}"
             );
             return Err("count_mismatch");
         }
         if count_after == 0 {
             println!(
-                "SCALE_ERROR phase=reopen:{cfg} error=empty_after_reopen \
+                "SCALE_ERROR phase={phase} error=empty_after_reopen \
                  count_before={count_before}"
             );
             return Err("empty_after_reopen");
         }
         if read_count == 0 {
             println!(
-                "SCALE_ERROR phase=reopen:{cfg} error=empty_read_on_nonempty_table \
+                "SCALE_ERROR phase={phase} error=empty_read_on_nonempty_table \
                  count={count_after}"
             );
             return Err("empty_read");
         }
         // Verify every expected index of THIS configuration is present,
-        // `Ready`, not degraded `Failed`, in the index2 registry.
+        // `Ready`, not degraded `Failed`. Index2 families go through the
+        // index2 registry; classic (regular/unique/sorted) indexes have
+        // their own dedicated public existence checks (they never enter
+        // the index2 registry).
         let descs = mgr.index2_registry().all_descriptors().await;
-        for f in &expected {
-            if !descs.iter().any(|d| expect_ready(d, f)) {
+        for f in expected {
+            let present = match *f {
+                "regular" => mgr.index_exists("by_city").await,
+                "unique" => mgr.unique_index_exists("by_id").await,
+                "sorted" => mgr.sorted_index_exists("by_qty_sorted").await,
+                _ => descs.iter().any(|d| expect_ready(d, f)),
+            };
+            if !present {
                 let name_present = descs.iter().any(|d| d.name == index_name(f));
                 println!(
-                    "SCALE_ERROR phase=reopen:{cfg} error=index_not_ready \
+                    "SCALE_ERROR phase={phase} error=index_not_ready \
                      family={f} name_present={name_present}"
                 );
                 return Err("index_not_ready");
             }
         }
         println!(
-            "SCALE_NOTE phase=reopen:{cfg} note=ready count={count_after} \
+            "SCALE_NOTE phase={phase} note=ready count={count_after} \
              read_records={read_count}"
         );
         Ok((repo, count_before))
@@ -214,7 +244,7 @@ pub async fn reopen_config(
         ),
     };
     run.record(PhaseRecord {
-        phase: &format!("reopen:{cfg}"),
+        phase,
         family: "-",
         status,
         rows: reopen_rows,

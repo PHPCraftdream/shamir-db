@@ -83,6 +83,47 @@
 //! when the DDL itself succeeded and the writer task had no errors the
 //! fixture stays valid and dependent DDL/reopen phases proceed normally.
 //!
+//! Indexed mode (env `SHAMIR_SCALE_ENVELOPE_MODE`, default `all`; strict:
+//! any other value prints a `SCALE_ERROR` and exits nonzero BEFORE any
+//! phase — no phase lines, no config note). The startup `SCALE_NOTE
+//! note=config` gains the `mode` key. For each configuration in the order
+//! `regular`, `unique`, `sorted`, `fts`, `functional`, `vector`,
+//! `all_families` (all six together) a FRESH fixture runs, in order:
+//!   create_index_empty:<cfg> — the configuration's index(es) built on the
+//!                              EMPTY table via a dedicated bounded helper:
+//!                              NO concurrent writer (the normal
+//!                              `build_family` requires writer readiness
+//!                              and an in-window stall sample and would not
+//!                              work on an empty table), NO stall measured
+//!                              (`writer_rows=0`, `stall_max_ms=0`), real
+//!                              DDL, real time; the fixture open AND every
+//!                              DDL share ONE absolute phase deadline; the
+//!                              phase line still carries all standard
+//!                              fields and counts as a successful
+//!                              lifecycle step when `status=ok`.
+//!   load_indexed:<cfg>       — N rows loaded through the SAME loader into
+//!                              the indexed fixture; rows/sec, peak allocator
+//!                              bytes and peak RSS; at the phase bound
+//!                              `status=timeout` with `rows` = rows loaded
+//!                              so far (the loader reports the partial
+//!                              count) and the fixture is discarded.
+//!   reopen_indexed:<cfg>     — the existing robust reopen logic (both public
+//!                              shutdown seams, drop, reopen, real table
+//!                              read, `count_after == count_before`, every
+//!                              expected index `Ready`: classic
+//!                              regular/unique/sorted via their dedicated
+//!                              public existence checks, index2 families via
+//!                              the registry).
+//! A failed/timed-out phase discards the fixture and the dependent phases
+//! of THAT configuration emit `skipped reason=prior_phase_failed` (also
+//! after a failed load); every other configuration still executes
+//! independently on its own fresh fixture.
+//! The vector cutoff uses the target N before any DDL (the table is empty
+//! at decision time): the `vector` configuration emits create/load/reopen
+//! skipped lines (`reason=rows_above_vector_envelope`); `all_families`
+//! still creates/loads/reopens the other five families and reports the
+//! vector skip line (create + reopen expectation).
+//!
 //! Every phase is bounded by ONE absolute deadline
 //! `SHAMIR_SCALE_ENVELOPE_PHASE_SECS` (default 1800) shared across EVERY
 //! await in the phase (setup, writer-ready wait, cardinality sample, DDL,
@@ -123,6 +164,7 @@
 
 mod build;
 mod fixture;
+mod indexed;
 mod model;
 mod reopen;
 mod writer;
@@ -147,8 +189,30 @@ pub async fn run() {
     }
     let rows = env_u64("SHAMIR_SCALE_ENVELOPE_ROWS", DEFAULT_ROWS);
     let pace: WriterPace = pace_from_env();
+    // Strict mode parsing: only ABSENCE defaults to `all`; any present but
+    // invalid value (including non-Unicode, never printed) fails BEFORE any
+    // phase runs.
+    let mode = match std::env::var("SHAMIR_SCALE_ENVELOPE_MODE") {
+        Ok(ref m) if m == "all" => "all",
+        Ok(ref m) if m == "indexed" => "indexed",
+        Ok(other) => {
+            println!(
+                "SCALE_ERROR error=invalid_mode value={other} \
+                 accepted=all,indexed env=SHAMIR_SCALE_ENVELOPE_MODE"
+            );
+            std::process::exit(1);
+        }
+        Err(std::env::VarError::NotPresent) => "all",
+        Err(_) => {
+            println!(
+                "SCALE_ERROR error=invalid_mode value=<non_unicode> \
+                 accepted=all,indexed env=SHAMIR_SCALE_ENVELOPE_MODE"
+            );
+            std::process::exit(1);
+        }
+    };
     println!(
-        "SCALE_NOTE note=config rows={rows} phase_secs={} \
+        "SCALE_NOTE note=config mode={mode} rows={rows} phase_secs={} \
          write_interval_ms={} writer_max_rows={} vector_max_rows={VECTOR_MAX_ROWS} \
          vector_dim={VECTOR_DIM}",
         phase_bound().as_secs(),
@@ -156,71 +220,74 @@ pub async fn run() {
         pace.max_rows,
     );
     let mut run = Run::new();
-
-    // Main fixture: load once, then all six DDL families. After the FIRST
-    // failed (errored/timed-out/writer-broken) family the fixture is dirty
-    // and never reused: remaining families emit skipped records and the
-    // fixture is dropped. `no_stall_sample` is a failed MEASUREMENT (nonzero
-    // exit) but a successful BUILD — the fixture stays usable.
-    let families = ["regular", "unique", "sorted", "fts", "functional", "vector"];
-    let fixture = load_fixture(&mut run, "load", rows).await;
-    let id_seq = Arc::new(AtomicU64::new(1_000_000_000));
-    match &fixture {
-        Some(fixture) => {
-            let repo = &fixture.repo;
-            let mut fixture_usable = true;
-            for f in families {
-                if !fixture_usable {
-                    skipped_line(&mut run, "create_index", f, "prior_ddl_failed", 0);
-                    continue;
+    if mode == "indexed" {
+        indexed::run_indexed(&mut run, rows).await;
+    } else {
+        // Main fixture: load once, then all six DDL families. After the FIRST
+        // failed (errored/timed-out/writer-broken) family the fixture is dirty
+        // and never reused: remaining families emit skipped records and the
+        // fixture is dropped. `no_stall_sample` is a failed MEASUREMENT (nonzero
+        // exit) but a successful BUILD — the fixture stays usable.
+        let families = ["regular", "unique", "sorted", "fts", "functional", "vector"];
+        let fixture = load_fixture(&mut run, "load", rows).await;
+        let id_seq = Arc::new(AtomicU64::new(1_000_000_000));
+        match &fixture {
+            Some(fixture) => {
+                let repo = &fixture.repo;
+                let mut fixture_usable = true;
+                for f in families {
+                    if !fixture_usable {
+                        skipped_line(&mut run, "create_index", f, "prior_ddl_failed", 0);
+                        continue;
+                    }
+                    // The vector cutoff is decided INSIDE build_family, from the
+                    // cardinality sampled AFTER writer readiness.
+                    let outcome = build_family(
+                        &mut run,
+                        repo,
+                        "create_index",
+                        f,
+                        Some(build_for(f)),
+                        Arc::clone(&id_seq),
+                        pace.clone(),
+                    )
+                    .await;
+                    if outcome == BuildOutcome::Failed {
+                        fixture_usable = false;
+                    }
                 }
-                // The vector cutoff is decided INSIDE build_family, from the
-                // cardinality sampled AFTER writer readiness.
-                let outcome = build_family(
-                    &mut run,
-                    repo,
-                    "create_index",
-                    f,
-                    Some(build_for(f)),
-                    Arc::clone(&id_seq),
-                    pace.clone(),
-                )
-                .await;
-                if outcome == BuildOutcome::Failed {
-                    fixture_usable = false;
+            }
+            None => {
+                // Dirty after partial work — never reused; dependents become
+                // machine-readable skipped records.
+                for f in families {
+                    skipped_line(&mut run, "create_index", f, "load_failed", 0);
                 }
             }
         }
-        None => {
-            // Dirty after partial work — never reused; dependents become
-            // machine-readable skipped records.
-            for f in families {
-                skipped_line(&mut run, "create_index", f, "load_failed", 0);
-            }
-        }
-    }
-    drop(fixture);
+        drop(fixture);
 
-    // Reopen configurations: fresh fixture each, separately reported;
-    // failures never poison the others.
-    reopen::reopen_config(&mut run, "fts_only", &["fts"], rows, pace.clone()).await;
-    reopen::reopen_config(
-        &mut run,
-        "functional_only",
-        &["functional"],
-        rows,
-        pace.clone(),
-    )
-    .await;
-    reopen::reopen_config(&mut run, "vector_only", &["vector"], rows, pace.clone()).await;
-    reopen::reopen_config(
-        &mut run,
-        "fts_functional_vector",
-        &["fts", "functional", "vector"],
-        rows,
-        pace.clone(),
-    )
-    .await;
+        // Reopen configurations: fresh fixture each, separately reported;
+        // failures never poison the others.
+        reopen::reopen_config(&mut run, "fts_only", &["fts"], rows, pace.clone()).await;
+        reopen::reopen_config(
+            &mut run,
+            "functional_only",
+            &["functional"],
+            rows,
+            pace.clone(),
+        )
+        .await;
+        reopen::reopen_config(&mut run, "vector_only", &["vector"], rows, pace.clone()).await;
+        reopen::reopen_config(
+            &mut run,
+            "fts_functional_vector",
+            &["fts", "functional", "vector"],
+            rows,
+            pace.clone(),
+        )
+        .await;
+    } // mode == "all"
 
     // Aggregate: max per-phase allocator watermark; RSS is the process
     // high-water mark Linux tracks across the whole run. The aggregate

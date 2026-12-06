@@ -121,11 +121,77 @@ pub fn expect_ready(desc: &shamir_index::model::descriptor::IndexDescriptor, fam
 /// Registry index name per family token (for precise error reporting).
 pub fn index_name(family: &str) -> &'static str {
     match family {
+        "regular" => "by_city",
+        "unique" => "by_id",
+        "sorted" => "by_qty_sorted",
         "fts" => "title_fts",
         "functional" => "city_lower",
         "vector" => "vec_ann",
         _ => "-",
     }
+}
+
+/// Create one configured index on an EMPTY table (indexed mode,
+/// `create_index_empty:<cfg>` phase). NO concurrent writer, NO stall
+/// measurement (`writer_rows=0`, `stall_max_ms=0`): the normal
+/// `build_family` requires writer readiness and an in-window stall sample
+/// and would not work correctly (or meaningfully) on an empty table. Real
+/// DDL, real timing; the ONE absolute `deadline` is shared with the whole
+/// `create_index_empty:<cfg>` phase (fixture open + every DDL). Returns
+/// true iff the DDL succeeded (`status=ok`); failure/timeout poisons the
+/// fixture (dependent phases skip).
+pub async fn build_index_empty(
+    run: &mut Run,
+    repo: &RepoInstance,
+    phase: &str,
+    family: &str,
+    deadline: Instant,
+) -> bool {
+    let started = StdInstant::now();
+    let mgr = match timeout_at(deadline, repo.get_table(TABLE)).await {
+        Ok(Ok(m)) => m,
+        Ok(Err(e)) => {
+            println!("SCALE_ERROR phase={phase} family={family} error=get_table {e}");
+            rec_zero(run, phase, family, "error", "get_table_failed");
+            return false;
+        }
+        Err(_) => {
+            rec_zero(run, phase, family, "timeout", "get_table_timeout");
+            return false;
+        }
+    };
+    let build = build_for(family);
+    let outcome = timeout_at(deadline, async move {
+        match build {
+            BuildKind::Regular(name, fields) => mgr.create_index(name, fields).await,
+            BuildKind::Unique(name, fields) => mgr.create_unique_index(name, fields).await,
+            BuildKind::Sorted(name, fields) => mgr.create_sorted_index(name, fields).await,
+            BuildKind::Index2(op) => mgr.create_index_v2(&op).await,
+        }
+    })
+    .await;
+    let elapsed = started.elapsed();
+    let (status, reason) = match outcome {
+        Ok(Ok(())) => ("ok", "-"),
+        Ok(Err(e)) => {
+            println!("SCALE_ERROR phase={phase} family={family} error={e}");
+            ("error", "ddl_failed")
+        }
+        Err(_) => ("timeout", "ddl_timeout"),
+    };
+    run.record(PhaseRecord {
+        phase,
+        family,
+        status,
+        rows: 0,
+        writer_rows: 0,
+        writer_total_rows: 0,
+        elapsed,
+        rows_per_sec: 0.0,
+        stall_max_ms: 0.0,
+        reason,
+    });
+    status == "ok"
 }
 
 /// Stop the writer and join it, bounded by the phase's ONE absolute

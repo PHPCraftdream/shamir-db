@@ -1,6 +1,13 @@
 //! Fixture lifecycle for the SCALE-ENVELOPE-1M bench: realistic row shape,
 //! fixture open/create, live cardinality, the readiness read, and the
 //! bounded load phase.
+//!
+//! Fixture setup/seeding is SPLIT so every mode shares one loader: a fresh
+//! fixture is opened under an externally supplied absolute deadline
+//! (`create_fixture`), and the setup + insertion loop + phase record live in
+//! one `load_rows` used by `load_fixture` (all mode: `load`, `load:<cfg>`)
+//! and `load_indexed` (indexed mode: `load_indexed:<cfg>` on an
+//! already-indexed fixture).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -18,7 +25,7 @@ use tokio::time::timeout_at;
 // Deadlines use Tokio's `Instant` (required by `timeout_at`); StdInstant = std.
 use tokio::time::Instant;
 
-use super::model::{Run, TABLE, VECTOR_DIM};
+use super::model::{phase_bound, PhaseRecord, Run, TABLE, VECTOR_DIM};
 
 /// Retries when opening an existing (fjall) store path; a fresh tempdir
 /// normally opens first try.
@@ -111,6 +118,23 @@ async fn make_fixture() -> Result<Fixture, String> {
     Ok(Fixture { _dir: dir, repo })
 }
 
+/// Fresh fixture under an EXTERNAL absolute deadline (shared with the phase
+/// it belongs to, e.g. the whole `create_index_empty:<cfg>` phase). Prints
+/// the same SCALE_ERROR on open failure as the previous inline path.
+pub async fn create_fixture(
+    phase: &str,
+    deadline: Instant,
+) -> Result<Fixture, (&'static str, &'static str)> {
+    match timeout_at(deadline, make_fixture()).await {
+        Ok(Ok(f)) => Ok(f),
+        Ok(Err(e)) => {
+            println!("SCALE_ERROR phase={phase} error={e}");
+            Err(("error", "fixture_open_failed"))
+        }
+        Err(_) => Err(("timeout", "fixture_open_timeout")),
+    }
+}
+
 /// Current table cardinality (live count, not the stale load N); errors propagate.
 pub async fn current_rows(mgr: &TableManager) -> Result<u64, String> {
     mgr.counter()
@@ -137,51 +161,54 @@ pub async fn readiness_read(mgr: &TableManager) -> Result<usize, String> {
     Ok(result.records.len())
 }
 
-/// Load N rows into a fresh fixture under ONE absolute deadline covering
-/// open, setup and the insertion loop (timeout result inspected). Returns
-/// None on timeout/error (fixture dirty; never reused). `status=ok` always
-/// carries `reason=-`; incomplete/error loads are failed phases.
-pub async fn load_fixture(run: &mut Run, phase: &str, rows: u64) -> Option<Fixture> {
-    let deadline = Instant::now() + super::model::phase_bound();
-    let _ = shamir_bench_utils::peak_mem::reset();
-    let started = StdInstant::now();
-    let fail = |run: &mut Run, status: &str, reason: &str, elapsed: Duration, loaded: u64| {
-        if status != "ok" {
-            println!(
-                "SCALE_ERROR phase={phase} status={status} inserted={loaded} \
-                 target_rows={rows} reason={reason}"
-            );
-        }
-        run.record(super::model::PhaseRecord {
-            phase,
-            family: "-",
-            status,
-            rows: loaded,
-            writer_rows: 0,
-            writer_total_rows: 0,
-            elapsed,
-            rows_per_sec: if status == "ok" {
-                loaded as f64 / elapsed.as_secs_f64().max(1e-9)
-            } else {
-                0.0
-            },
-            stall_max_ms: 0.0,
-            reason,
-        });
-    };
-    let fixture = match timeout_at(deadline, make_fixture()).await {
-        Ok(Ok(f)) => f,
-        Ok(Err(e)) => {
-            println!("SCALE_ERROR phase={phase} error={e}");
-            fail(run, "error", "fixture_open_failed", started.elapsed(), 0);
-            return None;
-        }
-        Err(_) => {
-            fail(run, "timeout", "fixture_open_timeout", started.elapsed(), 0);
-            return None;
-        }
-    };
-    // Setup (get_table + interner keys) inside the SAME load deadline.
+/// One load phase record (and its SCALE_ERROR on failure): shared by the
+/// all-mode `load` / `load:<cfg>` phases and the indexed `load_indexed:<cfg>`.
+/// `status=ok` always carries `reason=-`.
+fn record_load(
+    run: &mut Run,
+    phase: &str,
+    target_rows: u64,
+    status: &str,
+    reason: &str,
+    elapsed: Duration,
+    loaded: u64,
+) {
+    if status != "ok" {
+        println!(
+            "SCALE_ERROR phase={phase} status={status} inserted={loaded} \
+             target_rows={target_rows} reason={reason}"
+        );
+    }
+    run.record(PhaseRecord {
+        phase,
+        family: "-",
+        status,
+        rows: loaded,
+        writer_rows: 0,
+        writer_total_rows: 0,
+        elapsed,
+        rows_per_sec: if status == "ok" {
+            loaded as f64 / elapsed.as_secs_f64().max(1e-9)
+        } else {
+            0.0
+        },
+        stall_max_ms: 0.0,
+        reason,
+    });
+}
+
+/// THE loader logic, shared by every load phase: setup (get_table + interner
+/// keys) and the insertion loop under ONE fresh absolute deadline (timeout
+/// result inspected). Returns true iff `status=ok`; the fixture is dirty
+/// otherwise and never reused by the caller.
+async fn load_rows(
+    run: &mut Run,
+    phase: &str,
+    fixture: &Fixture,
+    deadline: Instant,
+    started: StdInstant,
+    rows: u64,
+) -> bool {
     let setup = timeout_at(deadline, async {
         let mgr = fixture.repo.get_table(TABLE).await.ok()?;
         let keys = key_ids(&mgr).await;
@@ -191,12 +218,28 @@ pub async fn load_fixture(run: &mut Run, phase: &str, rows: u64) -> Option<Fixtu
     let (mgr, keys) = match setup {
         Ok(Some(pair)) => pair,
         Ok(None) => {
-            fail(run, "error", "table_setup_failed", started.elapsed(), 0);
-            return None;
+            record_load(
+                run,
+                phase,
+                rows,
+                "error",
+                "table_setup_failed",
+                started.elapsed(),
+                0,
+            );
+            return false;
         }
         Err(_) => {
-            fail(run, "timeout", "table_setup_timeout", started.elapsed(), 0);
-            return None;
+            record_load(
+                run,
+                phase,
+                rows,
+                "timeout",
+                "table_setup_timeout",
+                started.elapsed(),
+                0,
+            );
+            return false;
         }
     };
     let [id_key, city_key, title_key, qty_key, vec_key] = keys;
@@ -239,10 +282,39 @@ pub async fn load_fixture(run: &mut Run, phase: &str, rows: u64) -> Option<Fixtu
     } else {
         "load_incomplete"
     };
-    fail(run, status, reason, started.elapsed(), loaded);
-    if status == "ok" {
+    record_load(run, phase, rows, status, reason, started.elapsed(), loaded);
+    status == "ok"
+}
+
+/// Load N rows into a fresh fixture under ONE absolute deadline covering
+/// open, setup and the insertion loop. Returns None on timeout/error
+/// (fixture dirty; never reused). `status=ok` always carries `reason=-`;
+/// incomplete/error loads are failed phases.
+pub async fn load_fixture(run: &mut Run, phase: &str, rows: u64) -> Option<Fixture> {
+    let deadline = Instant::now() + phase_bound();
+    let _ = shamir_bench_utils::peak_mem::reset();
+    let started = StdInstant::now();
+    let fixture = match create_fixture(phase, deadline).await {
+        Ok(f) => f,
+        Err((status, reason)) => {
+            record_load(run, phase, rows, status, reason, started.elapsed(), 0);
+            return None;
+        }
+    };
+    if load_rows(run, phase, &fixture, deadline, started, rows).await {
         Some(fixture)
     } else {
         None
     }
+}
+
+/// Indexed mode: load N rows into an EXISTING (already-indexed) fixture with
+/// the SAME loader logic, its own ONE absolute deadline (started HERE, at
+/// load-phase entry) and ONE allocator peak reset. Returns true iff
+/// `status=ok`.
+pub async fn load_indexed(run: &mut Run, phase: &str, fixture: &Fixture, rows: u64) -> bool {
+    let deadline = Instant::now() + phase_bound();
+    let _ = shamir_bench_utils::peak_mem::reset();
+    let started = StdInstant::now();
+    load_rows(run, phase, fixture, deadline, started, rows).await
 }
