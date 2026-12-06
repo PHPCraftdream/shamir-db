@@ -285,9 +285,21 @@ function structNeedsC4C1Seed(fields: readonly { readonly type: string; readonly 
     // Round C4f item 4: the adapter-membership slice addition is a widened
     // fact of its own round (mirror of `generate-nested.ts`).
     if (C4F_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
+    // Round C4j2: the round's OWN additions are widened facts too (mirror of
+    // `C4J2_SLICE_ADDITIONS` below / `../pinned-member-facts.ts`).
+    if (C4J2_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
     return GRAMMAR_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
 }
+
+/**
+ * Round C4j2 closure-gate mirror (of `C4J2_SLICE_ADDITIONS` in
+ * `../pinned-member-facts.ts`): `Select` closes over the seeded `SelectItem`
+ * ext enum and `ReadQuery` over `Pagination`; neither carries a converted
+ * exact-byte struct oracle, so both fail closed and stay OUT of the
+ * generated tables (the +308/42064 drift of task #2140).
+ */
+const C4J2_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['Pagination', 'SelectItem']);
 
 /** Round grammar gates (mirror of `generate-nested.ts`): the seeded double-option and tuple-pair member forms. */
 function structRidesDoubleOption(fields: readonly { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }[]): boolean {
@@ -515,6 +527,15 @@ function boxEnumSeedsComplete(name: string, variants: readonly { readonly wire: 
   return true;
 }
 const PINNED_SKIP_VALUES = new Set(['Option::is_none', 'is_false', 'Vec::is_empty', 'FkAction::is_no_action', ...QUALIFIED_SKIP_VALUES]);
+// Round C4j2: the pinned named-default functions (mirror of `DEFAULT_FNS` in
+// `../nested-seeds.ts` and of `PINNED_DEFAULT_FNS` in `./ids-drift.test.ts`;
+// the ten `BatchLimits` functions of `src/ops/batch/req/batch_limits.rs` are
+// pinned by `execute_oracle_tests.rs` 200-220/618-632).
+const PINNED_DEFAULT_FNS: ReadonlySet<string> = new Set([
+  'default_repo', 'default_query_version', 'default_max_queries', 'default_max_dependency_depth',
+  'default_max_execution_time_secs', 'default_max_result_size', 'default_max_nesting_depth', 'default_max_iterations',
+  'default_max_total_queries', 'default_max_total_work', 'default_max_page_size', 'default_max_offset',
+]);
 
 /** Structural admissibility of an externally tagged enum candidate (mirror). */
 function extEnumAdmissible(name: string, entry: SnapshotType, slice: ReadonlySet<string>): boolean {
@@ -606,6 +627,39 @@ export function memberAdmissible<F extends {
       return false;
     }
     if (fact.name === 'skip_serializing_if' && (fact.value === undefined || !PINNED_SKIP_VALUES.has(fact.value))) return false;
+    // Round C4j2: the pinned named-default functions (mirror of `DEFAULT_FNS`
+    // in `../nested-seeds.ts`; the bare-default pinning below mirrors
+    // `defaultLiteral` there — see `PINNED_DEFAULT_FNS`).
+    if (fact.name === 'default' && fact.value !== undefined && !PINNED_DEFAULT_FNS.has(fact.value)) return false;
+    // Round C4j2: a BARE `default` is pinned exactly when `defaultLiteral`
+    // pins it — `Option` (null), `Vec` ([]), `bool`/integer/`usize` (0),
+    // `String` (''), or a pinned `#[default]` enum. The `Vec` wrapper is
+    // detected on the OPTION-STRIPPED type (mirror of `unwrap` in
+    // `../generate-nested.ts`: one `Option` strip, then ONE `Vec` test), so a
+    // bare default on a `Vec<FilterValue>` member is recognized as pinned `[]`
+    // and `SelectItem` stays in the mirror slice, matching the generator.
+    if (fact.name === 'default' && fact.value === undefined) {
+      const optionMatch = /^Option<(.+)>$/.exec(field.type);
+      const optionStripped = optionMatch !== null ? optionMatch[1]! : field.type;
+      const vecMatch = /^Vec<(.+)>$/.exec(optionStripped);
+      const isVec = vecMatch !== null;
+      const inner = isVec ? vecMatch[1]! : optionStripped;
+      const isOption = /^Option<(.+)>$/.test(field.type);
+      const pinnedBare =
+        isOption ||
+        isVec ||
+        inner === 'bool' ||
+        inner === 'String' ||
+        inner === 'usize' ||
+        /^[ui](8|16|32|64)$/.test(inner) ||
+        inner === 'FkAction' ||
+        inner === 'UpdateReturnMode' ||
+        inner === 'ReplDirection' ||
+        inner === 'ReplMode' ||
+        inner === 'OrderDirection' || // round C4gh: `#[default] asc`, `order_by_tests.rs` 23/26/75-86
+        inner === 'EventMask'; // round C4hi: `#[default] All`, `subscription_tests.rs` 103-107
+      if (!pinnedBare) return false;
+    }
     // Mirror of `memberTag`'s pinned `with` rules: serde_bytes on the exact
     // `Vec<u8>`, and (C4c-2 continuation) `record_id_wire` on `RecordId`.
     if (

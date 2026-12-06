@@ -145,8 +145,13 @@ describe('shared numeric vectors: fixture integrity', () => {
     // SchemaMigrationStatusRequest) = 148; round C4j2 appends 15 (8
     // Pagination, 5 SelectItem, 2 CreateIndexOp: the unknown member and the
     // unknown `fts_tokenizer` of `create_index_op_rejects_unknown_tokenizer`)
-    // = 163.
-    expect(rejects.length).toBe(163);
+    // = 163, plus the correction pass's appended
+    // `reject-pagination-page-wrong-type-string` (the exact oracle frame
+    // `81 01 a1 78` = Page {1: "x"}, a string where the `page_size` u64
+    // member grammar wants an unsigned — `pagination_tests.rs`
+    // `pagination_has_handwritten_typed_error_cases`,
+    // `assert_error(&[0x81, 0x01, 0xa1, b'x'], Expected::Decode)`) = 164.
+    expect(rejects.length).toBe(164);
   });
 
   it('every vector name is unique', () => {

@@ -219,8 +219,10 @@ export function writeQueryValueTree(writer: WireWriter, value: unknown, depth: n
       writer.writeValue(value as { readonly f64: number });
       return;
     }
-    // A boxed ext or float32 value has no QueryValue named form (they are
-    // decode rejects on the read side too: no `visit_ext` / no `visit_f32`).
+    // A boxed ext value has no QueryValue named form (a float32 value is
+    // accepted on decode, widened to the `{ f64 }` named form, so the only
+    // way `{ f64 }` appears is post-decode; the canonical writer below then
+    // emits `cb`).
     throw new TypeError('QueryValue requires a scalar, array or { entries } map tree');
   }
   if (typeof value === 'bigint' && value > I64_MAX) {

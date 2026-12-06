@@ -3692,5 +3692,6 @@
   {"name": "create-index-op-fts-ngram3", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07a66e6772616d33"},
   {"name": "create-index-op-fts-stemmed-en", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07aa7374656d6d65645f656e"},
   {"name": "reject-create-index-op-unknown-member", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "reject", "hex": "8500a2697801a174029191a16105a46d61696e10c0", "error": "decode"},
-  {"name": "reject-create-index-op-unknown-tokenizer", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "reject", "hex": "8500a2697801a174029191a16105a46d61696e07a5626f677573", "error": "decode"}
+  {"name": "reject-create-index-op-unknown-tokenizer", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "reject", "hex": "8500a2697801a174029191a16105a46d61696e07a5626f677573", "error": "decode"},
+  {"name": "reject-pagination-page-wrong-type-string", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "8101a178", "error": "decode"}
 ]

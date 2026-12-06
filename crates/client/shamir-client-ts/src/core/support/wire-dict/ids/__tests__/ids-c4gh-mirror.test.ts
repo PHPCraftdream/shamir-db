@@ -85,6 +85,14 @@ const ROOT_ENUM_PAYLOAD_SEEDS = ['DbRequest:repl'] as const;
  * 26-29, 94-96). A type-wide seed alone would NOT pin this. */
 const VEC_FIELD_PATH_PAIR_SEEDS = ['GroupBy.fields'] as const;
 
+/** Round C4j2 MEMBER-LEVEL `Vec<Vec<String>>` pair seeds (independent
+ * restatement, not an import): the CLOSED set of exact
+ * `${typeName}.${field.wire}` keys whose membership rides the exact
+ * `Vec<Vec<String>>` widening (`create_index_op_tests.rs` MINIMAL_NUMERIC
+ * 92-103 pins the `fields` grammar `02 91 91 a1 61`, FULL_NUMERIC 139-162
+ * pins `include`). A type-wide seed alone would NOT pin this. */
+const VEC_VEC_STRING_PAIR_SEEDS = ['CreateIndexOp.fields', 'CreateIndexOp.include'] as const;
+
 /** Types that must stay OUT of every generated table (blocked, report-only).
  * Append-only merge: round C4hi's seven entries stay listed; the promoted
  * ones are moved into the closed `C4HI_PROMOTED_TYPES` list below rather
@@ -110,6 +118,14 @@ const BLOCKED_TYPES = [
   // bytes are the STATUS_NUMERIC payload, bytes 2..,
   // `schema_migration_admin_op_tests.rs` lines 158-163, asserted 184-190;
   // seeded in `STRUCT_ORACLE_SEEDS`); it left this blocked list.
+  // Round C4j2 (task #2140): `Select` closes over the newly seeded
+  // `SelectItem` ext enum and `ReadQuery` over `Pagination` — the round's
+  // own slice additions are widened facts (`C4J2_SLICE_ADDITIONS` in
+  // `../pinned-member-facts.ts`), so an unseeded rider fails closed: no
+  // converted exact-byte struct oracle pins either, and both stay OUT of
+  // every generated table (the +308/42064 drift).
+  'Select',
+  'ReadQuery',
 ] as const;
 
 /** Round C4hi promotion list (closed, APPENDED after the blocked list per
@@ -155,9 +171,15 @@ describe('round C4gh slice additions: closed covered set', () => {
       'GroupRef',
       'VisibilityState',
       'VisibilityWait',
+      // Round C4j2: `SelectItem` joins in snapshot key order (snapshot
+      // index 165, between `VisibilityWait` and `SelectExpr`).
+      'SelectItem',
       'SelectExpr', // round C4f item 3
       'SelectExprValue',
       'AggregateField',
+      // Round C4j2: `Pagination` joins in snapshot key order (snapshot
+      // index 231, between `AggregateField` and `At`).
+      'Pagination',
       ...C4GH_EXT_ENUM_SEEDS,
       'NumDto',
       'ListOp',
@@ -171,6 +193,10 @@ describe('round C4gh slice additions: closed covered set', () => {
       'GroupRef',
       'VisibilityState',
       'VisibilityWait',
+      // Round C4j2 (task #2140): `SelectItem` joins in snapshot key order
+      // (index 165, between `VisibilityWait` (156) and `SelectExpr` (177);
+      // `pagination_tests.rs` 65-380 / `select_item_tests.rs` 109-617).
+      'SelectItem',
       // Round C4f item 3: `SelectExpr` joins in snapshot key order (index
       // 79, between `VisibilityWait` and `SelectExprValue`); the recursive
       // `Box<SelectExpr>` member rides the exact-type rule (see
@@ -178,6 +204,9 @@ describe('round C4gh slice additions: closed covered set', () => {
       'SelectExpr',
       'SelectExprValue',
       'AggregateField',
+      // Round C4j2 (task #2140): `Pagination` joins in snapshot key order
+      // (index 231, between `AggregateField` (222) and `At` (240)).
+      'Pagination',
       ...C4GH_EXT_ENUM_SEEDS.filter((n) => n !== 'SubAction'),
       'NumDto',
       'ListOp',
@@ -524,6 +553,59 @@ describe('round C4gh slice additions: mutated-snapshot drift controls', () => {
     }
     expect(riders).toEqual([]);
     expect(generateNestedTables(snapshot)).toBe(committedNested);
+  });
+
+  it('the round C4j2 Vec<Vec<String>> pair seeds are exactly the closed member-level set (CreateIndexOp.fields/include)', () => {
+    // Independent mirror of the round C4j2 pair gate (NOT an import of
+    // `generate-nested.ts`): the ONLY snapshot members whose type is EXACTLY
+    // `Vec<Vec<String>>` are `CreateIndexOp.fields`, `CreateIndexOp.include`
+    // and `BatchResponse.execution_plan`. The first two join ONLY through
+    // their closed `${typeName}.${field.wire}` pair seeds
+    // (create_index_op_tests.rs MINIMAL_NUMERIC 92-103 pins `02 91 91 a1 61`
+    // — the msgpack array-of-string-arrays `fields` grammar — and
+    // FULL_NUMERIC 139-162 pins `include`); `BatchResponse` carries NO seed
+    // and must stay OUT of every generated table.
+    const riders: string[] = [];
+    for (const [name, entry] of Object.entries(snapshot.types)) {
+      if (entry.kind !== 'struct') continue;
+      for (const field of entry.fields ?? []) {
+        if (field.type === 'Vec<Vec<String>>') riders.push(`${name}.${field.wire}`);
+      }
+    }
+    expect(riders.sort()).toEqual(['BatchResponse.execution_plan', 'CreateIndexOp.fields', 'CreateIndexOp.include']);
+    // The closed pair set admits ONLY the two seeded CreateIndexOp members:
+    // it is exactly those two keys (and never the unseeded BatchResponse).
+    expect([...VEC_VEC_STRING_PAIR_SEEDS]).toEqual(['CreateIndexOp.fields', 'CreateIndexOp.include']);
+    expect(VEC_VEC_STRING_PAIR_SEEDS.every((key) => riders.includes(key))).toBe(true);
+    // The unseeded rider stays OUT of every generated table (fail-closed).
+    expect(Object.hasOwn(SLICE_STRUCTS, 'BatchResponse')).toBe(false);
+    expect(committedNested.includes(`'BatchResponse'`)).toBe(false);
+    // The seeded members carry the exact generated rows: the string-array
+    // tag with `vec: true` (an array of `FieldPath`-shaped string arrays),
+    // `include` additionally with its pinned bare-Vec default `dv: []`.
+    const fieldsRow = SLICE_STRUCTS['CreateIndexOp']!.fields[2] as unknown as MemberRow & { vec?: boolean };
+    expect(fieldsRow.wire).toBe('fields');
+    expect(fieldsRow.type).toBe('string-array');
+    expect(fieldsRow.vec).toBe(true);
+    const includeRow = SLICE_STRUCTS['CreateIndexOp']!.fields[14] as unknown as MemberRow & { vec?: boolean; dv?: unknown };
+    expect(includeRow.wire).toBe('include');
+    expect(includeRow.type).toBe('string-array');
+    expect(includeRow.vec).toBe(true);
+    expect(includeRow.dv).toEqual([]);
+    // Regeneration drift control: renaming the `include` wire while
+    // RETAINING the exact `Vec<Vec<String>>` member type evicts
+    // CreateIndexOp (the pair key `CreateIndexOp.renamed` is unseeded) and
+    // changes the generated text — this fails if the member-level pair gate
+    // is removed.
+    const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    const entry = mutated.types['CreateIndexOp']!;
+    const fields = entry.fields!.map((field) =>
+      field.wire === 'include' ? { ...field, wire: 'renamed' } : field,
+    );
+    mutated.types['CreateIndexOp'] = { ...entry, fields };
+    const generated = generateNestedTables(mutated);
+    expect(generated.includes("'CreateIndexOp'")).toBe(false);
+    expect(generated).not.toBe(committedNested);
   });
 });
 

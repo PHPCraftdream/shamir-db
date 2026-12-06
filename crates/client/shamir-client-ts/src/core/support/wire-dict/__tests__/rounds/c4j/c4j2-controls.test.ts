@@ -48,6 +48,13 @@ describe('round C4j2: the Pagination controls', () => {
     rejects('8101830000010002c0', 'Pagination', 'decode');
   });
 
+  // Intentionally no unpinned-Page-missing-page_size (`8101810000`) or
+  // After-limit-wrong-type (`810282009001a178`) assertions: no exact Rust
+  // golden pins those frames, so only Rust-oracle-pinned reject cases are
+  // kept. The oracle-backed shared vector
+  // `reject-pagination-page-wrong-type-string` (`8101a178`) stays in the
+  // shared-vector suite.
+
   it('the scalar struct site class follows the readExternalEnum plainness', () => {
     // The scalar struct site (`c0`) class differs by mechanism: the generated
     // `Pagination`/`SelectItem` external-enum tables have NO `plain: true`, so
@@ -95,6 +102,54 @@ describe('round C4j2: the SelectItem controls', () => {
     // Serialization has no validator, so the accepted tokenizer forms of the
     // shared vectors still re-encode byte for byte.
     rejects('8500a2697801a174029191a16105a46d61696e07a5626f677573', 'CreateIndexOp', 'decode');
+  });
+
+  it('CreateIndexOp custom-validator accept/reject controls hold (index_ops.rs 98-197, hand-derived frames)', () => {
+    // Every frame below reuses the EXACT oracle frame skeleton of
+    // `create_index_op_rejects_unknown_tokenizer` (lines 269-282):
+    // fixmap5 {0:"ix", 1:"t", 2:[["a"]], 5:"main"} =
+    // 85 00 a2 69 78 01 a1 74 02 91 91 a1 61 05 a4 6d 61 69 6e, plus ONE
+    // validator member. All substituted strings are pure ASCII, so the byte
+    // derivation from the oracle frame is exact (no executed project code).
+    const base = '8500a2697801a174029191a16105a46d61696e';
+    // fts_tokenizer (member 7): the closed literals, a positive `ngram`
+    // width (Rust `parse::<u8>` admits ONE optional leading `+`, so
+    // `ngram+4` is valid too) and a stemmed snowball language are accepted
+    // (`valid_fts_tokenizer`, index_ops.rs 98-146); `ngram4` and
+    // `stemmed_fr` decode. `ngram0` (parse::<u8> == 0) and a non-language
+    // `stemmed_xx` are rejected as `decode` — serde `custom` error.
+    const decodes = (hex: string): void => {
+      const reader = new StrictReader(
+        new Uint8Array((hex.match(/../g) ?? []).map((byte) => Number.parseInt(byte, 16))),
+      );
+      readSliceValue(reader, 'CreateIndexOp', DEPTH);
+      reader.finish();
+    };
+    decodes(`${base}07a66e6772616d34`); // {07: "ngram4"}
+    decodes(`${base}07a76e6772616d2b34`); // {07: "ngram+4"} — Rust `parse::<u8>` accepts a single leading `+`; the TS `validFtsTokenizer` now matches (value 4, in 1..=255)
+    decodes(`${base}07a97374656d6d65645f6672`); // {07: "stemmed_fr"}
+    rejects(`${base}07a66e6772616d30`, 'CreateIndexOp', 'decode'); // {07: "ngram0"}
+    rejects(`${base}07a97374656d6d65645f7878`, 'CreateIndexOp', 'decode'); // {07: "stemmed_xx"}
+    // vector_metric (member 12, index_ops.rs 163-178): exactly l2/dot/cosine.
+    decodes(`${base}0ca26c32`); // {12: "l2"}
+    decodes(`${base}0ca3646f74`); // {12: "dot"}
+    decodes(`${base}0ca6636f73696e65`); // {12: "cosine"}
+    rejects(`${base}0ca26c31`, 'CreateIndexOp', 'decode'); // {12: "l1"}
+    // vector_quantization (member 13, index_ops.rs 180-197): Rust
+    // `eq_ignore_ascii_case("sq8")` folds ONLY ASCII letter case, so all
+    // four case spellings sq8/SQ8/sQ8/Sq8 decode; a disallowed value does not.
+    decodes(`${base}0da3737138`); // {13: "sq8"}
+    decodes(`${base}0da3535138`); // {13: "SQ8"}
+    decodes(`${base}0da373353138`); // {13: "sQ8"}
+    decodes(`${base}0da353373138`); // {13: "Sq8"}
+    rejects(`${base}0da3737134`, 'CreateIndexOp', 'decode'); // {13: "sq4"}
+    // Manually checked Rust divergence, RESOLVED (round C4j2 correction):
+    // `valid_fts_tokenizer` uses `strip_prefix("ngram")` + `parse::<u8>`, and
+    // Rust `parse::<u8>` ACCEPTS a leading `+` (so Rust admits `ngram+4`);
+    // the TS `validFtsTokenizer` now accepts exactly one optional leading
+    // `+` before ASCII digits (asserted above), while still rejecting `-`,
+    // whitespace, an empty suffix, `ngram0`/overflow and non-numeric
+    // suffixes. Every other named form matches.
   });
 });
 

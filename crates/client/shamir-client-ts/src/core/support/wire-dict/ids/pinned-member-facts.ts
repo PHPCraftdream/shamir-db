@@ -5,3 +5,17 @@
  * restate these closed lists on purpose and must agree line by line.
  */
 export { PINNED_DESERIALIZE_WITH, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS } from './nested-seeds.js';
+
+/**
+ * Round C4j2 closure-gate: the CLOSED list of the round's OWN slice
+ * additions. A plain struct whose membership closes over one of these types
+ * is a widened-fact rider (the same rule as `C4C1_SLICE_ADDITIONS` /
+ * `C4GH_SLICE_ADDITIONS` / `C4F_SLICE_ADDITIONS`): it joins the slice ONLY
+ * through its own `STRUCT_ORACLE_SEEDS` entry, and an unpinned rider fails
+ * closed and stays out. Riders today: `Select` closes over the newly seeded
+ * ext enum `SelectItem` and `ReadQuery` closes over `Pagination` — neither
+ * has a converted exact-byte struct oracle, so both stay OUT (their
+ * unseeded closure must not ride the C4j2 enum admissions into the
+ * generated tables; this is exactly the +308/42064 drift of task #2140).
+ */
+export const C4J2_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['Pagination', 'SelectItem']);

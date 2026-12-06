@@ -155,9 +155,8 @@ import {
   TUPLE_PAIR_STRUCT_SEEDS,
   VEC_FIELD_PATH_MEMBER_SEEDS,
 } from './nested-seeds.js';
-import { PINNED_DESERIALIZE_WITH, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS } from './pinned-member-facts.js';
-
-export { ROOT_ADAPTER_PAYLOAD_SEEDS };
+import { C4J2_SLICE_ADDITIONS, PINNED_DESERIALIZE_WITH, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS } from './pinned-member-facts.js';
+export { ROOT_ADAPTER_PAYLOAD_SEEDS }; // round C4j2: the closure-gate additions set lives in ./pinned-member-facts.js (C4J2_SLICE_ADDITIONS)
 export { ROOT_ENUM_PAYLOAD_SEEDS };
 /** Serde fact of a snapshot field or type. */
 export interface SnapshotSerdeFact {
@@ -297,8 +296,7 @@ function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: Readonly
     const base = shortName(inner);
     if (base === 'usize' || base === 'f64' || FIXED_STRING_ARRAY.test(base)) return true;
     // Round C4gh: the `FieldPath` alias admission is a widened fact too; round C4j2: the exact `Vec<Vec<String>>` form.
-    if (base === 'FieldPath') return true;
-    if (field.type === 'Vec<Vec<String>>') return true;
+    if (base === 'FieldPath' || field.type === 'Vec<Vec<String>>') return true; // round C4gh alias; round C4j2 exact Vec<Vec<String>>
     // Round grammar: the two new member forms are widened facts themselves.
     if (structRidesDoubleOption([field]) || structRidesTuplePair([field])) return true;
     // Round C4d: the fixed-length BYTE array `[u8; N]` member grammar is a
@@ -311,7 +309,9 @@ function structNeedsOracleSeed(fields: readonly SnapshotField[], slice: Readonly
     // widened fact of its own round: a struct closing over it must be oracle-seeded
     // (`STRUCT_ORACLE_SEEDS`), like the two addition sets above.
     if (C4F_SLICE_ADDITIONS.has(base) && slice.has(base)) return true;
-    return GRAMMAR_SLICE_ADDITIONS.has(base) && slice.has(base);
+    // Round C4j2: the round's OWN additions (`C4J2_SLICE_ADDITIONS`, ./pinned-member-facts.js)
+    // are widened facts — `Select` closes over the seeded `SelectItem`, `ReadQuery` over `Pagination`; unseeded riders fail closed.
+    return GRAMMAR_SLICE_ADDITIONS.has(base) && slice.has(base) || C4J2_SLICE_ADDITIONS.has(base) && slice.has(base);
   });
 }
 
@@ -495,7 +495,7 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
             if (fact.name === 'deserialize_with') {
               const pinnedDoubleOption =
                 fact.value === 'deserialize_double_option' && field.type === DOUBLE_OPTION_TYPE;
-              if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption && PINNED_DESERIALIZE_WITH[fact.value ?? ''] !== field.type) ok = false; // round C4j2: the closed decode-only validators are pinned byte rules (the fts_tokenizer fact additionally carries the decode value rule of payload.ts PINNED_FTS_TOKENIZERS)
+              if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption && PINNED_DESERIALIZE_WITH[fact.value ?? ''] !== field.type) ok = false; // round C4j2: the closed decode-only validators are pinned byte rules (the fts_tokenizer fact additionally carries the decode value rule of payload.ts PINNED_VALUE_VALIDATORS)
             }
             // Round C4f: the closed base58 `RecordId` member forms (see the
             // seed doc) are pinned byte rules too.
@@ -711,7 +711,7 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
     // on the exact `Option<Option<u64>>`) is a pinned byte rule.
     const pinnedDoubleOption =
       fact.value === 'deserialize_double_option' && field.type === DOUBLE_OPTION_TYPE;
-    if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption && PINNED_DESERIALIZE_WITH[fact.value ?? ''] !== field.type) { // round C4j2: the closed decode-only validators are pinned byte rules (the fts_tokenizer fact additionally carries the decode value rule of payload.ts PINNED_FTS_TOKENIZERS)
+    if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption && PINNED_DESERIALIZE_WITH[fact.value ?? ''] !== field.type) { // round C4j2: the closed decode-only validators are pinned byte rules (the fts_tokenizer fact additionally carries the decode value rule of payload.ts PINNED_VALUE_VALIDATORS)
       fail(`deserialize_with on nested field "${field.wire}"`);
     }
     if (fact.name === 'with' &&

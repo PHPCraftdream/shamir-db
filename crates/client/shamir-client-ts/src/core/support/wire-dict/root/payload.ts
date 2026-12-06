@@ -75,25 +75,68 @@ function readBaseValue(reader: StrictReader, field: RootStructField, codec: Slic
 }
 
 /**
- * The pinned members carrying the `deserialize_fts_tokenizer` Rust value
- * validator (`admin/types/ddl/index_ops.rs` lines 147-161):
- * `valid_fts_tokenizer` rejects every string outside this closed list at
- * DECODE time with a `custom` serde error (the wire `decode` class), pinned
- * by the oracle `create_index_op_rejects_unknown_tokenizer`
- * (`converted/ddl_side/create_index_op_tests.rs` lines 269-282). Round C4j2:
- * the ONLY value-validating `deserialize_with` fact implemented by the
- * codec — the other pinned facts stay byte-neutral. Serialization has no
- * validator (the Rust encoder accepts any string), so the write side stays
- * permissive and the accepted forms stay canonical accept vectors.
+ * The pinned Rust `valid_fts_tokenizer` predicate (`admin/types/ddl/
+ * index_ops.rs` lines 98-146), matched exactly:
+ * - the closed literals `whitespace`, `unicode`, `ngram`;
+ * - `ngram` + a suffix that parses as a `u8` GREATER THAN ZERO (so
+ *   `ngram1`..`ngram255`, with Rust's `parse::<u8>` semantics: ASCII digits
+ *   only, ONE optional leading `+` sign accepted (so `ngram+4` is valid),
+ *   leading zeros allowed, no `-` sign, no whitespace, no empty suffix,
+ *   `ngram0` and `ngram256` (overflow) rejected);
+ * - `stemmed_` + one of the eighteen snowball languages, each in its long
+ *   or short form (english/en, russian/ru, arabic/ar, danish/da, dutch/nl,
+ *   finnish/fi, french/fr, german/de, greek/el, hungarian/hu, italian/it,
+ *   norwegian/no, portuguese/pt, romanian/ro, spanish/es, swedish/sv,
+ *   tamil/ta, turkish/tr).
  */
-const PINNED_FTS_TOKENIZERS: ReadonlySet<string> = new Set([
-  'whitespace', 'unicode', 'ngram', 'ngram3', 'stemmed_en',
+const PINNED_FTS_LANGUAGES: ReadonlySet<string> = new Set([
+  'english', 'en', 'russian', 'ru', 'arabic', 'ar', 'danish', 'da',
+  'dutch', 'nl', 'finnish', 'fi', 'french', 'fr', 'german', 'de',
+  'greek', 'el', 'hungarian', 'hu', 'italian', 'it', 'norwegian', 'no',
+  'portuguese', 'pt', 'romanian', 'ro', 'spanish', 'es', 'swedish', 'sv',
+  'tamil', 'ta', 'turkish', 'tr',
 ]);
 
-/** True when the field carries the pinned `deserialize_fts_tokenizer` fact. */
-function pinsFtsTokenizer(field: RootStructField): boolean {
-  return field.serde.some((fact) => fact[0] === 'deserialize_with' && fact[1] === 'deserialize_fts_tokenizer');
+function validFtsTokenizer(value: string): boolean {
+  if (value === 'whitespace' || value === 'unicode' || value === 'ngram') return true;
+  // Rust `parse::<u8>`: at most ONE optional leading `+` (never `-`), then
+  // ASCII digits only, leading zeros allowed, value in 1..=255; an empty
+  // digit run, whitespace, a second sign or overflow fails closed.
+  const ngram = /^ngram(\+?)([0-9]+)$/.exec(value);
+  if (ngram !== null) {
+    const digits = ngram[2];
+    const significant = digits.replace(/^0+/, '');
+    return significant.length > 0 && significant.length <= 3 && Number(significant) <= 255;
+  }
+  const stemmed = /^stemmed_([a-z]+)$/.exec(value);
+  return stemmed !== null && PINNED_FTS_LANGUAGES.has(stemmed[1]);
 }
+
+/** The pinned `deserialize_vector_metric` accepted set (index_ops.rs 163-178). */
+function validVectorMetric(value: string): boolean {
+  return value === 'l2' || value === 'dot' || value === 'cosine';
+}
+
+/** Rust `eq_ignore_ascii_case("sq8")` (index_ops.rs 180-197): ONLY ASCII
+ * letter case is folded — byte for byte `sq8`, `SQ8`, `sQ8`, `Sq8`. */
+function validVectorQuantization(value: string): boolean {
+  if (value.length !== 3) return false;
+  const target = 'sq8';
+  for (let i = 0; i < 3; i += 1) {
+    const low = value.charCodeAt(i);
+    const high = target.charCodeAt(i);
+    if (low !== high && !(low >= 65 && low <= 90 && low + 32 === high)) return false; // fold ONLY ASCII uppercase letters, exactly eq_ignore_ascii_case
+  }
+  return true;
+}
+
+/** The decode-only `deserialize_with` VALUE validators pinned in Rust, as
+ * `[fact value, validator, error label]` (round C4j2, task #2140). */
+const PINNED_VALUE_VALIDATORS: Readonly<Record<string, { readonly check: (value: string) => boolean; readonly label: string }>> = {
+  deserialize_fts_tokenizer: { check: validFtsTokenizer, label: 'fts_tokenizer' },
+  deserialize_vector_metric: { check: validVectorMetric, label: 'vector_metric' },
+  deserialize_vector_quantization: { check: validVectorQuantization, label: 'vector_quantization' },
+};
 
 /** Read one field value: an option may be nil (`null`), a required member may not.
  * Exported for the NEWTYPE-variant payload engine of `./nested.ts` (round
@@ -101,17 +144,42 @@ function pinsFtsTokenizer(field: RootStructField): boolean {
  * field value. */
 export function readFieldValue(reader: StrictReader, field: RootStructField, codec: SliceCodec | undefined, depth: number): unknown {
   if (field.option && reader.peekByte() === NIL) {
+    // Round C4j2 (task #2140): the `deserialize_aggregate_input` member
+    // (`SelectItem.aggregate.input` / `SelectItem.aggregate_fn.input`,
+    // `read/core/select.rs` 12-15) does NOT deserialize an `Option` — it
+    // forwards the slot to `FilterValue::deserialize` and wraps it in
+    // `Some` (`select_item_tests.rs` 7-12). A BARE MessagePack nil in the
+    // slot is therefore not the `None` of an option: `FilterValue`'s
+    // externally tagged enum visitor refuses the scalar and the oracle
+    // pins `StrictIdsError::InvalidShape`
+    // (`select_item_aggregate_input_nil_is_the_unit_index_not_a_bare_nil`,
+    // select_item_tests.rs 594-617: the NUMERIC null of `FilterValue` is
+    // the unit index `00`, never `c0`). Every OTHER option member keeps the
+    // normal nil semantics below.
+    for (const fact of field.serde) {
+      if (fact[0] === 'deserialize_with' && fact[1] === 'deserialize_aggregate_input') {
+        throw new WireStrictError('invalid-shape', `${field.wire}: bare nil is not a FilterValue aggregate input`);
+      }
+    }
     reader.readNil();
     return null;
   }
   const value = readBaseValue(reader, field, codec, depth);
-  // Round C4j2 decode-time parity: `deserialize_fts_tokenizer` rejects an
-  // unknown tokenizer string with the `decode` class
-  // (`create_index_op_rejects_unknown_tokenizer`, oracle lines 269-282;
-  // `valid_fts_tokenizer`, index_ops.rs 147-161). Nil (the `None`) was
-  // returned above, so only the present string form is validated.
-  if (pinsFtsTokenizer(field) && typeof value === 'string' && !PINNED_FTS_TOKENIZERS.has(value)) {
-    throw new WireStrictError('decode', `fts_tokenizer: unknown value '${value}'`);
+  // Round C4j2 decode-time parity: the pinned decode-only VALUE validators
+  // (`deserialize_fts_tokenizer` — `create_index_op_rejects_unknown_tokenizer`,
+  // oracle lines 269-282, `valid_fts_tokenizer` index_ops.rs 98-146;
+  // `deserialize_vector_metric`/`deserialize_vector_quantization`,
+  // index_ops.rs 163-197) reject an unknown present string with the `decode`
+  // class. Nil (the `None`) was returned above, so only the present string
+  // form is validated; serialization has no validator (the Rust encoder
+  // accepts any string), so the write side stays permissive.
+  for (const fact of field.serde) {
+    if (fact[0] !== 'deserialize_with') continue;
+    const validator = PINNED_VALUE_VALIDATORS[fact[1] ?? ''];
+    if (validator === undefined) continue;
+    if (typeof value === 'string' && !validator.check(value)) {
+      throw new WireStrictError('decode', `${validator.label}: unknown value '${value}'`);
+    }
   }
   return value;
 }
@@ -203,6 +271,16 @@ function skippedMember(field: RootStructField, raw: unknown): boolean {
       return raw === null || raw === undefined;
     }
     if (predicate === 'is_false') {
+      return raw === false;
+    }
+    // Round C4j2 (task #2140): the EXACT path-qualified `is_false` alias on
+    // the `ConstraintsDto` auto_now/auto_now_add members
+    // (`crate::admin::types::schema_ops::is_false`, pinned by
+    // constraints_dto_wire_tests.rs 61-64 + DEFAULT line 100): the rule is
+    // byte for byte the bare `is_false` one — the member is omitted iff the
+    // raw value is `false`. The qualified path must match EXACTLY; any other
+    // qualified predicate stays unpinned (the TypeError below).
+    if (predicate === 'crate::admin::types::schema_ops::is_false') {
       return raw === false;
     }
     if (predicate === 'Vec::is_empty') {

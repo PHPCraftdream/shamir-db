@@ -473,10 +473,15 @@ describe('round C4f item 3 controls: the SelectExpr recursion widening', () => {
 describe('round C4f item 4 controls: the status-side admission', () => {
   it('the adapter-membership parent seed is exactly StatusRepository and the addition gate is closed', () => {
     // Round C4hi (merged) seeds six more adapter-riding structs next to the
-    // first entry `StatusRepository`.
+    // first entry `StatusRepository`. Round C4j adds `SetOp`/`UpdateOp`/
+    // `InsertOp`; round C4j2 adds the two closed-value-validator structs
+    // `ConstraintsDto`/`CreateIndexOp` (constraints_dto_wire_tests.rs,
+    // create_index_op_tests.rs 204-282) — 12 seeds in total.
     expect([...ADAPTER_MEMBER_STRUCT_SEEDS].sort()).toEqual([
       'AlterRepoOp',
       'CallOp',
+      'ConstraintsDto',
+      'CreateIndexOp',
       'CreateRepoOp',
       'DeleteOp',
       'GroupBy',

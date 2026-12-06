@@ -76,11 +76,25 @@ describe('round C4j: the QueryValue data-terminal adapter', () => {
     expect(roundTrip(QUERY_VALUE_ADAPTER, '81a16d81a16e01')).toBe('81a16d81a16e01');
   });
 
+  it('accepts the D1 parity forms with canonical re-encode (query_value_parity_tests.rs)', () => {
+    // D1 decoder parity (query_value_parity_tests.rs
+    // query_value_decodes_f32_marker_as_f64): an f32 marker widens to F64;
+    // the encoder never emits f32, so the canonical re-encode is the cb
+    // float64 (f32 1.0 -> cb 3f f0 00 00 00 00 00 00).
+    expect(roundTrip(QUERY_VALUE_ADAPTER, 'ca3f800000')).toBe('cb3ff0000000000000');
+    // D1 decoder parity (query_value_parity_tests.rs
+    // query_value_accepts_bin_marker_as_map_key): a valid-UTF-8 bin map key
+    // becomes the string key; the encoder writes keys as strings, so
+    // {bin([0x01]): 1} re-encodes canonically as 81 a1 01 01.
+    expect(roundTrip(QUERY_VALUE_ADAPTER, '81c4010101')).toBe('81a10101');
+  });
+
   it('rejects the out-of-contract forms as decode', () => {
-    // ext d4 00 01, float32 ca .., integer map key 81 00 01, bin map key
-    // 81 c4 01 01 01 — no visit_ext / visit_f32, Key = String (value.rs
-    // 165-318).
-    for (const hex of ['d40001', 'ca3f800000', '810001', '81c4010101']) {
+    // ext d4 00 01 (no visit_ext) and integer map key 81 00 01 (Key =
+    // String, value.rs 165-318) stay rejects, as is invalid UTF-8 in a bin
+    // map key (query_value_parity_tests.rs query_value_accepts_bin_marker_
+    // as_map_key, line 55).
+    for (const hex of ['d40001', '810001', '81c402fffe07']) {
       expect(() => roundTrip(QUERY_VALUE_ADAPTER, hex), hex).toThrowError(expect.objectContaining({ kind: 'decode' }));
     }
   });
