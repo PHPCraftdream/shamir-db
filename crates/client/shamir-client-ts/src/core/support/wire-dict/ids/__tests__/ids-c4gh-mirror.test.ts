@@ -106,7 +106,10 @@ const BLOCKED_TYPES = [
   // structs and the `ByteBuf` adapter; see `C4HI_PROMOTED_TYPES` below.
   // Round C4f (task #2115) admits `DdlOpStatus` (base58 `RecordId` member +
   // the C4gh-additions closure, both seeded); it left this blocked list.
-  'SchemaMigrationStatusRequest', // audit fix: closes over the round C4f base58 addition `SchemaMigrationTarget`, but NO explicitly pinned standalone golden pins its bytes (only the indirect embedding in the outer admin enum oracle; plan reserves it for a later round) — it stays OUT of the slice and every generated table
+  // Round C4j (task #2137) admits `SchemaMigrationStatusRequest` (its exact
+  // bytes are the STATUS_NUMERIC payload, bytes 2..,
+  // `schema_migration_admin_op_tests.rs` lines 158-163, asserted 184-190;
+  // seeded in `STRUCT_ORACLE_SEEDS`); it left this blocked list.
 ] as const;
 
 /** Round C4hi promotion list (closed, APPENDED after the blocked list per
@@ -185,7 +188,7 @@ describe('round C4gh slice additions: closed covered set', () => {
     // `RenameIndexOp`, `CorruptRecordRef`) plus item 2's `ActivityPage` and
     // item 4's `StatusRepository`/`OperatorStatus`; the sibling rounds grow
     // it further, so the shared-file total is a LOWER BOUND of this tree.
-    expect(structKeys.length).toBeGreaterThanOrEqual(111); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4f +5 +ActivityPage +StatusRepository +OperatorStatus (105), round C4hi +6 (111)
+    expect(structKeys.length).toBeGreaterThanOrEqual(115); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4f +5 +ActivityPage +StatusRepository +OperatorStatus (105), round C4hi +6 (111), round C4j +InsertOp +UpdateOp +UpdateSelect +SchemaMigrationStatusRequest (115)
   });
 
   it('the DbRequest:repl seed pins the generated payload-enum table exactly (round C4d)', () => {

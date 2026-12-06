@@ -141,8 +141,9 @@ describe('shared numeric vectors: fixture integrity', () => {
     // round C4hi adds 19 (DeleteOp 2, CallOp 2, GroupBy 2, CreateRepoOp 3,
     // AlterRepoOp 2, SubscriptionSource 2, serde_bytes::ByteBuf 3) and round
     // C4f item 5 appends 16 (6 base58-member + 10 SelectExpr):
-    // 103 + 19 + 16 = 138.
-    expect(rejects.length).toBe(138);
+    // 103 + 19 + 16 = 138; round C4j appends 10 (4 SetOp, 5 UpdateOp, 1
+    // SchemaMigrationStatusRequest) = 148.
+    expect(rejects.length).toBe(148);
   });
 
   it('every vector name is unique', () => {
@@ -268,6 +269,19 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'scalar-bin-len-1',
       'scalar-bin-len-255',
       'scalar-bin-len-256',
+      // Round C4j: the two data-terminal adapters — the eight adapter-owned
+      // accept vectors (6 QueryValue — the 4 pre-existing goldens plus the 2
+      // appended C4j numeric vectors `query-value-bin-010203` and
+      // `query-value-f64-1-5` — and the 2 pre-existing InsertedRecord
+      // goldens the round makes TypeScript-owned), APPENDED at the END.
+      'insertedrecord-map',
+      'insertedrecord-scalar',
+      'query-value-bin-010203',
+      'query-value-f64-1-5',
+      'query-value-int-one',
+      'query-value-map-qty',
+      'query-value-null',
+      'query-value-str-k',
     ].sort());
     const failures: string[] = [];
     const budget = sliceDepthBudget();

@@ -46,9 +46,15 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       'DurabilityOverride',
       'TableRef',
       'TransactionInfo',
+      // Round C4j: `InsertedRecord` (snapshot index 60) slots in after
+      // `TransactionInfo` (52).
+      'InsertedRecord',
       'Filter',
       'FilterValue',
       'RecordId',
+      // Round C4j: `QueryValue` (snapshot index 224) between `RecordId`
+      // (222) and `ByteBuf` (227).
+      'QueryValue',
       // Round C4hi: the raw-bin `ByteBuf` adapter (snapshot key order — the
       // type sits at the very end of the snapshot).
       'ByteBuf',
@@ -113,7 +119,11 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     // when its enclosing struct carries an `ADAPTER_MEMBER_STRUCT_SEEDS`
     // entry; every UNSEEDED table stays clean.
     const c4hiSeeded = new Set(['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']);
-    const seeded = ['StatusRepository'];
+    const seeded = ['StatusRepository',
+      // Round C4j: the operand-bearing write ops (members `TableRef`,
+      // `QueryValue`, `Filter` and `ByteBuf` resolve through the registry
+      // behind their `ADAPTER_MEMBER_STRUCT_SEEDS` entries).
+      'SetOp', 'UpdateOp', 'InsertOp'];
     for (const [name, table] of Object.entries(SLICE_STRUCTS)) {
       if (c4hiSeeded.has(name)) continue;
       for (const field of table.fields) {

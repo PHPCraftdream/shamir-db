@@ -20,3 +20,6 @@ export {
 } from './impl/c4d/requests.js';
 // Round C4hi: the raw-bin serde_bytes `ByteBuf` adapter.
 export { BYTE_BUF_ADAPTER } from './impl/c4hi/byte-buf.js';
+// Round C4j: the two data-terminal adapters.
+export { INSERTED_RECORD_ADAPTER } from './impl/c4j/inserted-record.js';
+export { QUERY_VALUE_ADAPTER } from './impl/c4j/query-value.js';

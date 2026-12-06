@@ -23,6 +23,9 @@ import {
   RESET_SHAPE_STATS_REQ_ADAPTER,
 } from './impl/c4d/requests.js';
 import { BYTE_BUF_ADAPTER } from './impl/c4hi/byte-buf.js';
+// Round C4j: the two data-terminal adapters (the round subfolder `impl/c4j/`).
+import { INSERTED_RECORD_ADAPTER } from './impl/c4j/inserted-record.js';
+import { QUERY_VALUE_ADAPTER } from './impl/c4j/query-value.js';
 
 const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,
@@ -40,6 +43,9 @@ const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   // Round C4hi: the raw-bin serde_bytes `ByteBuf` adapter (the round
   // subfolder `impl/c4hi/`).
   [BYTE_BUF_ADAPTER.typeName]: BYTE_BUF_ADAPTER,
+  // Round C4j: the two data-terminal adapters.
+  [INSERTED_RECORD_ADAPTER.typeName]: INSERTED_RECORD_ADAPTER,
+  [QUERY_VALUE_ADAPTER.typeName]: QUERY_VALUE_ADAPTER,
 };
 
 /**

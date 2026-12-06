@@ -487,6 +487,33 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 0, wire: 'fields', type: 'string-array', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
+  'InsertOp': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'insert_into', type: 'TableRef', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'values', type: 'QueryValue', option: false, vec: true, serde: [] }),
+      Object.freeze({ index: 2, wire: 'records_idmsgpack', type: 'ByteBuf', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }),
+      Object.freeze({ index: 3, wire: 'select', type: 'InsertSelect', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+    ]),
+  }),
+  'UpdateOp': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'update', type: 'TableRef', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'where', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['rename', 'where']] }),
+      Object.freeze({ index: 2, wire: 'set', type: 'QueryValue', option: false, serde: [] }),
+      Object.freeze({ index: 3, wire: 'select', type: 'UpdateSelect', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 4, wire: 'expected_version', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+    ]),
+  }),
+  'SetOp': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'set', type: 'TableRef', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'key', type: 'QueryValue', option: false, serde: [] }),
+      Object.freeze({ index: 2, wire: 'value', type: 'QueryValue', option: false, serde: [] }),
+    ]),
+  }),
   'DeleteOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'delete_from', type: 'TableRef', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'where', type: 'Filter', option: false, serde: [['rename', 'where']] }), Object.freeze({ index: 2, wire: 'select', type: 'DeleteSelect', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 3, wire: 'expected_version', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] })]) }),
   'CallOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'call', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'params', type: 'FilterValue', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }), Object.freeze({ index: 2, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] })]) }),
   'SubscriptionSource': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'table', type: 'TableRef', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'filter', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 2, wire: 'events', type: 'EventMask', option: false, dv: 'all', serde: [['default']] })]) }),
@@ -1033,6 +1060,13 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 2, wire: 'checksum', type: 'byte-array', len: 32, option: false, serde: [] }),
     ]),
   }),
+  'SchemaMigrationStatusRequest': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'protocol_version', type: 'u16', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'target', type: 'SchemaMigrationTarget', option: false, serde: [] }),
+    ]),
+  }),
   'SchemaMigrationMetadata': Object.freeze({
     deny: true,
     fields: Object.freeze([
@@ -1120,8 +1154,10 @@ export const SLICE_ADAPTERS = Object.freeze({
   'DurabilityOverride': Object.freeze({ adapter: 'durability-override', members: 4 }),
   'TableRef': Object.freeze({ adapter: 'table-ref', members: 2 }),
   'TransactionInfo': Object.freeze({ adapter: 'transaction-info', members: 9 }),
+  'InsertedRecord': Object.freeze({ adapter: 'inserted-record', members: 2 }),
   'Filter': Object.freeze({ adapter: 'filter', members: 0 }),
   'FilterValue': Object.freeze({ adapter: 'filter-value', members: 0 }),
   'RecordId': Object.freeze({ adapter: 'record-id', members: 1 }),
+  'QueryValue': Object.freeze({ adapter: 'query-value', members: 0 }),
   'ByteBuf': Object.freeze({ adapter: 'byte-buf', members: 1 }),
 });

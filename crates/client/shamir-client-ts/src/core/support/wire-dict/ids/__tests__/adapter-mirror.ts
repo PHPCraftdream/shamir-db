@@ -52,6 +52,11 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   ResetShapeStatsReq: 'reset-shape-stats-req',
   // Round C4hi: the raw-bin `ByteBuf` adapter (mirror of `ADAPTER_MODULE_NAMES`).
   ByteBuf: 'byte-buf',
+  // Round C4j: the two data-terminal adapters (mirror of
+  // `ADAPTER_MODULE_NAMES` in `../nested-seeds.ts`; the oracles are cited
+  // there — inserted_record_tests.rs 22-59, value.rs 60-95).
+  InsertedRecord: 'inserted-record',
+  QueryValue: 'query-value',
 };
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADAPTER_MODULE_NAMES));
 // Round C4f item 4: the FIRST adapter-membership parent seed (mirror of
@@ -60,6 +65,10 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADA
 // the six adapter-riding plain structs (same mirror rule).
 export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   'StatusRepository',
+  // Round C4j: the operand-bearing write ops (mirror of
+  // `ADAPTER_MEMBER_STRUCT_SEEDS` in `../nested-seeds.ts`; set_op_tests.rs
+  // 17-19, update_op_tests.rs 15-82, execute_oracle_tests.rs 330-333).
+  'SetOp', 'UpdateOp', 'InsertOp',
   'DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp',
 ]);
 // Round C4hi MEMBER-LEVEL pair gate (independent mirror of
@@ -365,6 +374,11 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // call_op_tests.rs 12-14/34-85, subscription_tests.rs 59-75/183-403,
   // group_by_tests.rs 16-29/42-96, repo_ops_tests.rs 36-81/94-301).
   'DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp',
+  // Round C4j: the struct closing over the C4F base58 addition
+  // `SchemaMigrationTarget` (mirror of `../nested-seeds.ts`; the
+  // STATUS_NUMERIC payload, schema_migration_admin_op_tests.rs 158-163,
+  // pins its bytes).
+  'SchemaMigrationStatusRequest',
 ]);
 // Round C4f item 4 addition-gate mirror (of `C4F_SLICE_ADDITIONS` in
 // `../nested-seeds.ts`): a struct closing over `StatusRepository` OR the

@@ -246,11 +246,10 @@ function isDirectBase58Fact(value: string | undefined): boolean {
 }
 
 /**
- * Round C4f base58-seed exactness (the mirror of the `BASE58_MEMBER_FIELD_SEEDS`
- * audit in `ids/nested-seeds.ts`): the seeded struct carries EXACTLY ONE base58
- * rider — the pinned `op_id: RecordId` member with the single
- * `with: crate::wire::record_id_string` fact — and no other member rides the
- * base58 form. A mutated or additional rider fails the seed closed.
+ * Round C4f base58-seed exactness (mirror of the `BASE58_MEMBER_FIELD_SEEDS`
+ * audit in `ids/nested-seeds.ts`): the seeded struct carries EXACTLY ONE
+ * base58 rider — the pinned `op_id: RecordId` member with the single
+ * `with: crate::wire::record_id_string` fact; a mutated/extra rider fails closed.
  */
 function base58SeedExact(fields: readonly LocalField[]): boolean {
   // Exactly ONE `op_id` field, raw type EXACTLY `RecordId`, carrying EXACTLY
@@ -269,33 +268,30 @@ function base58SeedExact(fields: readonly LocalField[]): boolean {
 // Round C4f: the ADAPTER-MEMBER seed — the only slice struct allowed to close
 // over a bare adapter-seed member base in the struct `allIn` check (the
 // `StatusRepository` gate: `DurabilityOverride` members plus the `StatusWal`
-// closure, feeding the `OperatorStatus` closure of the `status` payload).
+// closure feeding the `OperatorStatus` closure of the `status` payload).
 const ADAPTER_MEMBER_SEEDS: ReadonlySet<string> = new Set(['StatusRepository']);
 
 // Round C4f: the WIDENED-PARENT oracle seed — the only plain structs allowed
 // to close over the widened `usize` terminal (converted exact-byte `usize`
-// oracles, mirroring `STRUCT_ORACLE_SEEDS` in `ids/nested-seeds.ts`). They
-// stay in the computed slice; every UNSEEDED widened parent fails closed —
-// this also keeps the unseeded schema-migration closure out, and `QueryResult`
-// stays out through its unpinned base58 `::option` fact and the non-slice
-// `QueryRecord` member (no direct-root base58 seed exists).
+// oracles, mirroring `STRUCT_ORACLE_SEEDS` in `ids/nested-seeds.ts`). Every
+// UNSEEDED widened parent fails closed, keeping the unseeded schema-migration
+// closure out too (`QueryResult` stays out: unpinned base58 `::option` fact).
 const WIDENED_PARENT_SEEDS: ReadonlySet<string> = new Set([
   'BatchLimits',
   'BufferConfigDto',
   'SetBufferConfigOp',
 ]);
 
-// Round C4f hardening: the CLOSED unseeded-parent reject set for the schema
-// migration request closure. `SchemaMigrationTarget` carries an unseeded
-// direct base58 `with`; should it ever become selected (e.g. via a snapshot
-// mutation), these UNSEEDED request parents must NOT ride in through the
-// fixed-point closure (`SchemaMigrationStatusResult` needs no entry: already
-// out via its `named` verdict).
+// Round C4f hardening: the CLOSED unseeded-parent reject set — unseeded
+// request parents never ride in via the closure (C4j seeds SMSR below).
 const C4F_UNSEEDED_SCHEMA_MIGRATION_REQUESTS: ReadonlySet<string> = new Set([
-  'SchemaMigrationStatusRequest',
-  'SchemaMigrationPlanRequest',
-  'SchemaMigrationApplyRequest',
+  'SchemaMigrationPlanRequest', 'SchemaMigrationApplyRequest',
 ]);
+
+// Round C4j (task #2137): direct oracle seed — exact bytes = STATUS_NUMERIC
+// payload (bytes 2.., schema_migration_admin_op_tests.rs 158-163, asserted
+// 184-190) plus deny_unknown_fields reject frames (payload 2.. of 279-287).
+const C4J_ORACLE_SEEDS: ReadonlySet<string> = new Set(['SchemaMigrationStatusRequest']);
 
 /**
  * Supported-field membership: no `flatten`, no `deserialize_with` beyond the
@@ -304,9 +300,8 @@ const C4F_UNSEEDED_SCHEMA_MIGRATION_REQUESTS: ReadonlySet<string> = new Set([
  * caller seeded in `BASE58_MEMBER_SEEDS` — the C4f base58
  * `crate::wire::record_id_string` on `RecordId`. A member is admissible when
  * supported and its unwrapped base is terminal, in `slice`, or a closed
- * adapter seed. Shared at MODULE level (ordered before every caller) so
- * `sliceSelection` and `selectedPayloadVariants` read the ONE declaration —
- * a scoped const here would be a use-before-init (TDZ) hazard.
+ * adapter seed. Shared at MODULE level (ordered before every caller) so both
+ * selectors read the ONE declaration (a scoped const would be a TDZ hazard).
  */
 function memberSupported(field: LocalField, slice: ReadonlySet<string>, allowBase58Seed = false, usizeAsTerminal = false): boolean {
   const facts = field.serde ?? [];
@@ -345,8 +340,8 @@ function memberSupported(field: LocalField, slice: ReadonlySet<string>, allowBas
 }
 
 // Round C4d: the INDEPENDENT root-qualified enum-payload seed (mirror of
-// `ROOT_ENUM_PAYLOAD_SEEDS` in `ids/nested-seeds.ts`). Keys are ROOT-QUALIFIED
-// (`<root>:<wire>`) — a bare wire name is ambiguous across the two roots,
+// `ROOT_ENUM_PAYLOAD_SEEDS` in `ids/nested-seeds.ts`); keys are ROOT-QUALIFIED
+// (`<root>:<wire>`) — a bare wire name is ambiguous across the two roots.
 const ROOT_ENUM_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['DbRequest:repl']);
 
 // Round C4a: the externally tagged enums whose unit/struct-variant numeric
@@ -373,13 +368,11 @@ const INTERNALLY_TAGGED_SEEDS: ReadonlySet<string> = new Set(['ActivityRow']);
  * TRANSPARENT newtypes over a terminal, and DERIVED plain structs whose
  * unwrapped member bases are terminal or in the slice), then a root variant
  * is in the payload slice when it is a non-empty struct whose members are
- * all supported or a newtype over a slice STRUCT.
- *
- * Round C4f closures: the seeded externally tagged `DdlOpKind` / `DdlOpState`
- * (behind `DdlOpStatus`, itself closing through `BASE58_MEMBER_SEEDS`), the
- * seeded internally tagged `ActivityRow` closure, the seeded adapter-member
- * `StatusRepository` gate, and the widened-parent oracle gate. All seeds are
- * CLOSED — unseeded riders stay out.
+ * all supported or a newtype over a slice STRUCT. Round C4f closures: the
+ * seeded ext enums (behind `DdlOpStatus`/`BASE58_MEMBER_SEEDS`), the seeded
+ * internally tagged `ActivityRow` closure, the `StatusRepository` gate and
+ * the widened-parent oracle gate. All seeds are CLOSED — unseeded riders
+ * stay out.
  */
 function sliceSelection(): ReadonlySet<string> {
   return sliceSelectionOf(snapshot);
@@ -462,13 +455,16 @@ function sliceSelectionOf(snap: typeof snapshot): ReadonlySet<string> {
         }
       } else if (entry.kind === 'struct') {
         // Round C4f hardening: the unseeded schema migration request parents
-        // are rejected EXPLICITLY (exact name); without this gate a snapshot
-        // where `SchemaMigrationTarget` is (mutated to be) selected would
-        // drag all three in through the closure.
+        // fail closed EXPLICITLY (exact name) even when Target is selectable.
         if (C4F_UNSEEDED_SCHEMA_MIGRATION_REQUESTS.has(name)) continue;
-        // The slice rule admits DERIVED plain structs only: the snapshot's
-        // `impl` must be `derived` (a missing `impl` is not proof of
-        // `#[derive(Serialize, Deserialize)]`).
+        if (C4J_ORACLE_SEEDS.has(name)) {
+          // Round C4j: joins WITHOUT its `SchemaMigrationTarget` base selected.
+          if (entry.impl === 'derived' && (entry.fields ?? []).length > 0) {
+            slice.add(name);
+            changed = true;
+          }
+          continue;
+        }
         if (entry.impl !== 'derived') continue;
         const fields = entry.fields ?? [];
         if (fields.length === 0) continue;
@@ -573,8 +569,8 @@ function selectedPayloadVariantsOf(root: string, snap: typeof snapshot): readonl
       const structEntry = types[base];
       // Round C4d: a NEWTYPE over a slice EXTERNALLY TAGGED ENUM carries the
       // enum value itself, admitted ONLY behind the root-qualified seed key
-      // `DbRequest:repl` — into `DB_REQUEST_PAYLOAD_ENUMS`, so the member-map
-      // payload selection here EXCLUDES the seeded enum variant.
+      // `DbRequest:repl` (into `DB_REQUEST_PAYLOAD_ENUMS`), so the member-map
+      // payload selection EXCLUDES the seeded enum variant.
       if (slice.has(base) && structEntry !== undefined && structEntry.kind === 'struct') {
         selected.push(variant.wire);
       }
@@ -913,23 +909,27 @@ describe('round C2 terminal payload variants: vectors', () => {
     expect(sliceSelectionOf(dupFact).has('DdlOpStatus')).toBe(false);
   });
 
-  it('C4f control: even when SchemaMigrationTarget is made selectable, its unseeded request parents stay excluded', () => {
+  it('C4f control: even when SchemaMigrationTarget is made selectable, its unseeded request parents stay excluded (C4j updates the status request)', () => {
     const migrationRequests = [
-      'SchemaMigrationStatusRequest', 'SchemaMigrationPlanRequest', 'SchemaMigrationApplyRequest',
+      'SchemaMigrationPlanRequest', 'SchemaMigrationApplyRequest',
     ];
-    // Baseline: all three are out of the current slice; `SchemaMigrationStatusResult`
-    // is already out via its `named` verdict (asserted, not assumed).
+    // Round C4j (task #2137) seeded `SchemaMigrationStatusRequest` directly
+    // (its STATUS_NUMERIC payload bytes are pinned): baseline = request IN,
+    // the two unseeded siblings out.
+    expect(sliceSelectionOf(snapshot).has('SchemaMigrationStatusRequest')).toBe(true);
     for (const name of migrationRequests) expect(sliceSelectionOf(snapshot).has(name)).toBe(false);
     expect(snapshot.types.SchemaMigrationStatusResult!.verdict).toBe('named');
     expect(sliceSelectionOf(snapshot).has('SchemaMigrationStatusResult')).toBe(false);
     // MUTATION: neutralize the unseeded base58 rider so `SchemaMigrationTarget`
-    // becomes selectable; STRUCTURAL clone — no readonly mutation of the snapshot.
+    // becomes selectable; STRUCTURAL clone — no readonly mutation.
     const mutated = JSON.parse(JSON.stringify(snapshot)) as typeof snapshot;
     const oldTarget = mutated.types.SchemaMigrationTarget!;
     const newFields: { wire: string; type: string; serde: { name: string; value?: string }[] }[] = (oldTarget.fields ?? []).map((field) => ({ wire: field.wire, type: field.type, serde: (field.serde ?? []).map((fact) => ({ ...fact })) }));
     newFields[0] = { ...newFields[0]!, type: 'String', serde: [] };
     mutated.types.SchemaMigrationTarget = { ...oldTarget, fields: newFields };
     expect(sliceSelectionOf(mutated).has('SchemaMigrationTarget')).toBe(true);
+    // The C4j direct seed keeps the status request in; the siblings fail closed.
+    expect(sliceSelectionOf(mutated).has('SchemaMigrationStatusRequest')).toBe(true);
     for (const name of migrationRequests) expect(sliceSelectionOf(mutated).has(name)).toBe(false);
     // The gate rejects the EXACT names only — unrelated structs still close.
     expect(sliceSelectionOf(mutated).has('DdlOpStatus')).toBe(true);

@@ -451,16 +451,19 @@ describe('round C4f item 3 controls: the SelectExpr recursion widening', () => {
     expect(sliceSelection(mutated).has('SelectExpr')).toBe(false);
   });
 
-  it('SchemaMigrationStatusRequest stays out of the generator output and the mirror selection (audit fix)', () => {
-    // Item 1 closure: `SchemaMigrationTarget` enters the C4F addition gate,
-    // so the request (whose bytes have NO explicitly pinned standalone
-    // golden; the plan reserves it for a later round) fails closed —
-    // together with its sibling riders of the same addition.
+  it('SchemaMigrationTarget stays the only C4F addition; SchemaMigrationStatusRequest rides it from round C4j', () => {
+    // Item 1 closure: `SchemaMigrationTarget` enters the C4F addition gate.
+    // Round C4j (task #2137) then admits the snapshot request
+    // `SchemaMigrationStatusRequest` itself, whose exact standalone bytes
+    // are now explicitly pinned: the `STATUS_NUMERIC` payload (bytes 2..
+    // of `schema_migration_admin_op_tests.rs` lines 158-163, asserted
+    // 184-190) plus the direct deny_unknown_fields reject frames
+    // (payload bytes 2.. of lines 279-287).
     expect([...C4F_SLICE_ADDITIONS].sort()).toEqual(['SchemaMigrationTarget', 'StatusRepository']);
     expect(generateNestedTables(snapshot)).toBe(committedNested);
-    expect(committedNested.includes(`'SchemaMigrationStatusRequest'`)).toBe(false);
-    expect(SLICE.has('SchemaMigrationStatusRequest')).toBe(false);
-    expect(sliceSelection(snapshot).has('SchemaMigrationStatusRequest')).toBe(false);
+    expect(committedNested.includes(`'SchemaMigrationStatusRequest'`)).toBe(true);
+    expect(SLICE.has('SchemaMigrationStatusRequest')).toBe(true);
+    expect(sliceSelection(snapshot).has('SchemaMigrationStatusRequest')).toBe(true);
     for (const rider of ['SchemaMigrationApplyRequest', 'SchemaMigrationPlanRequest', 'SchemaMigrationStatusResult']) {
       expect(SLICE.has(rider), rider).toBe(false);
     }

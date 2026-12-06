@@ -3440,5 +3440,183 @@
     "kind": "reject",
     "hex": "810482009001c0",
     "error": "decode"
+  },
+  {
+    "name": "query-value-null",
+    "family": "QueryValue",
+    "type": "QueryValue",
+    "kind": "accept",
+    "hex": "c0"
+  },
+  {
+    "name": "query-value-int-one",
+    "family": "QueryValue",
+    "type": "QueryValue",
+    "kind": "accept",
+    "hex": "01"
+  },
+  {
+    "name": "query-value-str-k",
+    "family": "QueryValue",
+    "type": "QueryValue",
+    "kind": "accept",
+    "hex": "a16b"
+  },
+  {
+    "name": "query-value-map-qty",
+    "family": "QueryValue",
+    "type": "QueryValue",
+    "kind": "accept",
+    "hex": "81a371747901"
+  },
+  {
+    "name": "query-value-bin-010203",
+    "family": "QueryValue",
+    "type": "QueryValue",
+    "kind": "accept",
+    "hex": "c403010203"
+  },
+  {
+    "name": "query-value-f64-1-5",
+    "family": "QueryValue",
+    "type": "QueryValue",
+    "kind": "accept",
+    "hex": "cb3ff8000000000000"
+  },
+  {
+    "name": "insertop-values",
+    "family": "InsertOp",
+    "type": "InsertOp",
+    "kind": "accept",
+    "hex": "8200a57573657273019181a371747901"
+  },
+  {
+    "name": "update-select-changed-fields",
+    "family": "UpdateSelect",
+    "type": "UpdateSelect",
+    "kind": "accept",
+    "hex": "8200010191a161"
+  },
+  {
+    "name": "update-select-all-mode",
+    "family": "UpdateSelect",
+    "type": "UpdateSelect",
+    "kind": "accept",
+    "hex": "810000"
+  },
+  {
+    "name": "update-select-unchanged-mode",
+    "family": "UpdateSelect",
+    "type": "UpdateSelect",
+    "kind": "accept",
+    "hex": "810002"
+  },
+  {
+    "name": "update-return-mode-all",
+    "family": "UpdateReturnMode",
+    "type": "UpdateReturnMode",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "update-return-mode-changed",
+    "family": "UpdateReturnMode",
+    "type": "UpdateReturnMode",
+    "kind": "accept",
+    "hex": "01"
+  },
+  {
+    "name": "update-return-mode-unchanged",
+    "family": "UpdateReturnMode",
+    "type": "UpdateReturnMode",
+    "kind": "accept",
+    "hex": "02"
+  },
+  {
+    "name": "schema-migration-status-request-canonical",
+    "family": "SchemaMigrationStatusRequest",
+    "type": "SchemaMigrationStatusRequest",
+    "kind": "accept",
+    "hex": "820001018100b03131313131313131313131313131313131"
+  },
+  {
+    "name": "reject-schema-migration-status-request-unknown-member",
+    "family": "SchemaMigrationStatusRequest",
+    "type": "SchemaMigrationStatusRequest",
+    "kind": "reject",
+    "hex": "830001018100b0313131313131313131313131313102c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-setop-unknown-member",
+    "family": "SetOp",
+    "type": "SetOp",
+    "kind": "reject",
+    "hex": "8400a5757365727301a16b0281a37174790103c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-setop-wrong-table-ref-type",
+    "family": "SetOp",
+    "type": "SetOp",
+    "kind": "reject",
+    "hex": "8301a16b0281a37174790100c3",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-setop-trailing-bytes",
+    "family": "SetOp",
+    "type": "SetOp",
+    "kind": "reject",
+    "hex": "8300a5757365727301a16b0281a371747901ff",
+    "error": "decode"
+  },
+  {
+    "name": "reject-setop-scalar-nil",
+    "family": "SetOp",
+    "type": "SetOp",
+    "kind": "reject",
+    "hex": "c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-updateop-unknown-member",
+    "family": "UpdateOp",
+    "type": "UpdateOp",
+    "kind": "reject",
+    "hex": "8300a5757365727302a17605c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-updateop-wrong-expected-version-type",
+    "family": "UpdateOp",
+    "type": "UpdateOp",
+    "kind": "reject",
+    "hex": "8300a5757365727302a17604a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-updateop-wrong-table-ref-type",
+    "family": "UpdateOp",
+    "type": "UpdateOp",
+    "kind": "reject",
+    "hex": "8302a176040700c3",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-updateop-trailing-bytes",
+    "family": "UpdateOp",
+    "type": "UpdateOp",
+    "kind": "reject",
+    "hex": "8200a5757365727302a176ff",
+    "error": "decode"
+  },
+  {
+    "name": "reject-updateop-scalar-nil",
+    "family": "UpdateOp",
+    "type": "UpdateOp",
+    "kind": "reject",
+    "hex": "c0",
+    "error": "decode"
   }
 ]

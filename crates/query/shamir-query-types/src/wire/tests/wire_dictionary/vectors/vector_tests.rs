@@ -45,8 +45,13 @@ use crate::wire::{
     DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
     StatusWal,
 };
-use crate::write::{DeleteOp, InsertedRecord, SetOp, UpdateOp};
+use crate::write::{
+    DeleteOp, InsertOp, InsertedRecord, SetOp, UpdateOp, UpdateReturnMode, UpdateSelect,
+};
 use serde::de::DeserializeOwned;
+// Round C4j: the QueryValue data terminal and the status request payload.
+use crate::admin::types::schema_migration::protocol::SchemaMigrationStatusRequest;
+use shamir_types::types::value::QueryValue;
 // Round C4d: the byte-array struct (a `use` keeps the dispatch arm short;
 // clippy::absolute_paths rejects the long qualified path inline).
 use crate::admin::types::schema_migration::protocol::{
@@ -362,6 +367,28 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         roundtrip::<crate::wire::StatusRepository>,
     ),
     ("OperatorStatus", roundtrip::<crate::wire::OperatorStatus>),
+    // Round C4j (task #2137): the operand-bearing write ops and the data
+    // terminals, each pinned byte for byte by its converted oracle.
+    // - `QueryValue` (shamir-types `value.rs` serialize lines 60-95, the
+    //   deserialize_any visitor lines 165-318; golden slots:
+    //   `set_op_tests.rs` SET_PLAIN lines 17-19, `inserted_record_tests.rs`
+    //   lines 28/45/54, `execute_oracle_tests.rs` line 511).
+    ("QueryValue", roundtrip::<QueryValue>),
+    // - `InsertOp` (the `execute_oracle_tests.rs` ENTRY_I_NUMERIC values
+    //   slot, lines 330-333, asserted inside frame A lines 618-632).
+    ("InsertOp", roundtrip::<InsertOp>),
+    // - `UpdateSelect` / `UpdateReturnMode` (`update_op_tests.rs`
+    //   UPDATE_SELECT lines 49-56, UPDATE_DEFAULTS lines 60-72,
+    //   UPDATE_UNCHANGED lines 74-81).
+    ("UpdateSelect", roundtrip::<UpdateSelect>),
+    ("UpdateReturnMode", roundtrip::<UpdateReturnMode>),
+    // - `SchemaMigrationStatusRequest` (the STATUS_NUMERIC payload, bytes
+    //   2.., `schema_migration_admin_op_tests.rs` lines 158-163, asserted
+    //   184-190).
+    (
+        "SchemaMigrationStatusRequest",
+        roundtrip::<SchemaMigrationStatusRequest>,
+    ),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -533,6 +560,25 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     ),
     ("DropIndexOp", observe_reject::<crate::admin::DropIndexOp>),
     ("SelectExpr", observe_reject::<crate::read::SelectExpr>),
+    // Round C4j (task #2137): every class is the exact converted-oracle
+    // case. `SchemaMigrationStatusRequest`: the extra request field under
+    // `deny_unknown_fields` is Decode — the direct bare-struct frame, i.e.
+    // the payload bytes 2.. of the enum-prefixed oracle case
+    // (`schema_migration_admin_op_tests.rs` lines 279-287, prefix `81 00`
+    // stripped because the shared JSON decodes the bare struct directly). `SetOp`: the undeclared member id 3 is Decode, the
+    // bool at the TableRef site is InvalidShape (the wire TableRef visitor,
+    // ops/table_ref.rs lines 177-179), the trailing bytes and the scalar
+    // struct site are Decode (`set_op_tests.rs` lines 117-149).
+    // `UpdateOp`: the undeclared id 5 and the string at the u64
+    // `expected_version` site are Decode, the bool at the TableRef site is
+    // InvalidShape, the trailing bytes and the scalar site are Decode
+    // (`update_op_tests.rs` lines 231-273).
+    (
+        "SchemaMigrationStatusRequest",
+        observe_reject::<SchemaMigrationStatusRequest>,
+    ),
+    ("SetOp", observe_reject::<SetOp>),
+    ("UpdateOp", observe_reject::<UpdateOp>),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

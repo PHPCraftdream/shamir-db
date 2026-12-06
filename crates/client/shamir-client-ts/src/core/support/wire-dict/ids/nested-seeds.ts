@@ -180,6 +180,18 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // lines 56-72; rejections lines 75-89). The adapter owns ONLY the bin
   // form (`impl/c4hi/byte-buf.ts`).
   'ByteBuf',
+  // Round C4j: the raw self-describing `QueryValue` data terminal
+  // (`Value<String>`, shamir-types/src/types/value.rs serialize lines 60-95
+  // and the deserialize_any visitor lines 165-318; exact golden slots in
+  // `converted/roots_side/write_ops/set_op_tests.rs` SET_PLAIN lines 17-19,
+  // `inserted_record_tests.rs` lines 28/45/54 and
+  // `converted/roots_side/execute_oracle_tests.rs` line 511) and the
+  // hand-written `InsertedRecord` data terminal
+  // (`src/ops/write/inserted_record.rs`; its bytes are the SAME in both
+  // modes, pinned by `inserted_record_tests.rs` lines 22-59). The adapter
+  // modules live in `adapters/impl/c4j/`.
+  'InsertedRecord',
+  'QueryValue',
 ]);
 
 /**
@@ -220,6 +232,16 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   'GroupBy',
   'CreateRepoOp',
   'AlterRepoOp',
+  // Round C4j: the operand-bearing write ops, each pinned by its converted
+  // exact-byte oracle — `SetOp`/`UpdateOp` by
+  // `converted/roots_side/write_ops/` (set_op_tests.rs SET_PLAIN lines
+  // 17-19; update_op_tests.rs UPDATE_MIN/UPDATE_SET_PLAIN/
+  // UPDATE_WHERE_DOLLAR/UPDATE_SELECT/UPDATE_DEFAULTS/UPDATE_UNCHANGED
+  // lines 15-82), `InsertOp` by the `execute_oracle_tests.rs`
+  // ENTRY_I_NUMERIC values slot (lines 330-333, asserted inside frame A).
+  'SetOp',
+  'UpdateOp',
+  'InsertOp',
 ]);
 
 /**
@@ -258,6 +280,10 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   // Round C4hi: the raw-bin `ByteBuf` adapter (module file
   // `adapters/impl/c4hi/byte-buf.ts`).
   ByteBuf: 'byte-buf',
+  // Round C4j: the two data-terminal adapters (module files under
+  // `adapters/impl/c4j/`).
+  InsertedRecord: 'inserted-record',
+  QueryValue: 'query-value',
 };
 
 /**
@@ -438,6 +464,12 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'GroupBy',
   'CreateRepoOp',
   'AlterRepoOp',
+  // Round C4j: the plain struct that closes over the round C4f base58
+  // addition `SchemaMigrationTarget` — its exact bytes are the
+  // `STATUS_NUMERIC` payload (bytes 2.., `schema_migration_admin_op_tests.rs`
+  // lines 158-163, asserted 184-190) with the deny_unknown_fields reject
+  // literals at lines 279-296.
+  'SchemaMigrationStatusRequest',
 ]);
 
 /**
@@ -466,14 +498,15 @@ export const VEC_FIELD_PATH_MEMBER_SEEDS: ReadonlySet<string> = new Set([
  * `BASE58_MEMBER_STRUCT_SEEDS` gate): a struct whose closure rides EITHER
  * entry needs its own `STRUCT_ORACLE_SEEDS` entry (the same rule as
  * `C4C1_SLICE_ADDITIONS`/`C4GH_SLICE_ADDITIONS`; `OperatorStatus` carries it
- * above). Without the `SchemaMigrationTarget` entry the snapshot
- * `SchemaMigrationStatusRequest` (`target: SchemaMigrationTarget` + a
- * terminal `u16`) silently rides the base58 closure — its bytes have NO
- * explicitly pinned standalone golden (the request is only indirectly
- * embedded in the outer admin enum oracle; the plan reserves it for a later
- * round), so it must stay OUT of the slice and the generated tables (its
- * sibling riders `SchemaMigrationApplyRequest`/`SchemaMigrationPlanRequest`/
- * `SchemaMigrationStatusResult` fail closed through the same gate).
+ * above). The snapshot `SchemaMigrationStatusRequest` (`target:
+ * SchemaMigrationTarget` + a terminal `u16`) rides the base58 closure and
+ * round C4j (task #2137) seeded it in `STRUCT_ORACLE_SEEDS`: its exact
+ * standalone bytes are now explicitly pinned — the `STATUS_NUMERIC` payload
+ * (bytes 2.. of `schema_migration_admin_op_tests.rs` lines 158-163,
+ * asserted 184-190) with the direct deny_unknown_fields reject frames
+ * (payload bytes 2.. of lines 279-287). Its sibling riders
+ * `SchemaMigrationApplyRequest`/`SchemaMigrationPlanRequest`/
+ * `SchemaMigrationStatusResult` still fail closed through the same gate.
  */
 export const C4F_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
   'StatusRepository',
