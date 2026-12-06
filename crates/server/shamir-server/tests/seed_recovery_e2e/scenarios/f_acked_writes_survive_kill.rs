@@ -187,13 +187,13 @@ fn poll_once<
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
     match fut.poll(&mut cx) {
-        Poll::Ready(Ok(response)) => BurstOutcomePoll::ReadyOk(response),
+        Poll::Ready(Ok(response)) => BurstOutcomePoll::ReadyOk(Box::new(response)),
         _ => BurstOutcomePoll::Started,
     }
 }
 
 enum BurstOutcomePoll {
-    ReadyOk(shamir_query_types::batch::BatchResponse),
+    ReadyOk(Box<shamir_query_types::batch::BatchResponse>),
     Started,
 }
 
@@ -501,23 +501,27 @@ async fn run_cycles(
                 // Poll the pair-write future exactly once; on `Pending`
                 // drop it unobserved (request canceled, response never
                 // read); on `Ready(Ok)` classify by the transaction ack.
-                let mut fut = std::pin::pin!(client.execute(wire::DB, wire::pair_batch(&key, v)));
-                let outcome = match poll_once(fut.as_mut()) {
-                    BurstOutcomePoll::ReadyOk(response) => {
-                        let committed = !response.results.contains_key("__error")
-                            && response
-                                .transaction
-                                .as_ref()
-                                .is_some_and(|tx| tx.is_committed() && tx.error.is_none());
-                        if committed {
-                            BurstOutcome::Committed(key, v)
-                        } else {
-                            BurstOutcome::OutcomeUnknown(key, v)
+                // The future lives only inside this block: it is dropped (the
+                // request canceled) BEFORE the signal below is sent.
+                let outcome = {
+                    let mut fut =
+                        std::pin::pin!(client.execute(wire::DB, wire::pair_batch(&key, v)));
+                    match poll_once(fut.as_mut()) {
+                        BurstOutcomePoll::ReadyOk(response) => {
+                            let committed = !response.results.contains_key("__error")
+                                && response
+                                    .transaction
+                                    .as_ref()
+                                    .is_some_and(|tx| tx.is_committed() && tx.error.is_none());
+                            if committed {
+                                BurstOutcome::Committed(key, v)
+                            } else {
+                                BurstOutcome::OutcomeUnknown(key, v)
+                            }
                         }
+                        BurstOutcomePoll::Started => BurstOutcome::OutcomeUnknown(key, v),
                     }
-                    BurstOutcomePoll::Started => BurstOutcome::OutcomeUnknown(key, v),
                 };
-                drop(fut);
                 let _ = tx.send(outcome).await;
             });
             burst_tasks.push(task);
