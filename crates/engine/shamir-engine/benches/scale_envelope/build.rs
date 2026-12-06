@@ -297,14 +297,14 @@ pub async fn build_family(
         }
         reason = r;
     }
-    if status == "ok" && tracker.window_completions() == 0 {
+    if status == "ok" && tracker.overlap() == 0 {
         // No successful completion INSIDE the DDL window: not a stall
         // measurement. Failed measurement, but a successful BUILD — the
         // fixture stays valid for dependent phases.
         status = "no_stall_sample";
         println!(
             "SCALE_NOTE phase={phase} family={family} \
-             note=no_inwindow_successful_write overlap_ok={} \
+             note=no_overlapping_successful_write overlap_ok={} \
              writer_total_rows={}",
             tracker.overlap(),
             tracker.total(),

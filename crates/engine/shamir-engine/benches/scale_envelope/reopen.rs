@@ -114,6 +114,12 @@ pub async fn reopen_config(
             println!("SCALE_ERROR phase=reopen:{cfg} error={e}");
             "cardinality_read_failed"
         })?;
+        // The direct inserts only bump the in-memory counter: persist it so
+        // the count after reopen is comparable (the seed path does the same).
+        mgr0.counter().persist().await.map_err(|e| {
+            println!("SCALE_ERROR phase=reopen:{cfg} error=counter_persist {e}");
+            "counter_persist_failed"
+        })?;
         drop(mgr0);
         // Await journal-writer termination via BOTH public seams, budgeted
         // by the SAME absolute deadline. `shutdown_clean` alone does not

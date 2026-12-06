@@ -107,7 +107,7 @@ impl OverlapTracker {
                 self.overlap_ok.fetch_add(1, Ordering::Relaxed);
                 self.overlap_stall_ns
                     .fetch_max(latency.as_nanos() as u64, Ordering::Relaxed);
-                if end.is_some_and(|e| completed <= e) {
+                if end.is_none_or(|e| completed <= e) {
                     self.window_ok.fetch_add(1, Ordering::Relaxed);
                 }
             }
