@@ -3676,7 +3676,7 @@
   {"name": "constraints-dto-one-of-null", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810891c0"},
   {"name": "constraints-dto-default-int42", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810981022a"},
   {"name": "constraints-dto-array-of", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810aa3696e74"},
-  {"name": "constraints-dto-scalar", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810ba171"},
+  {"name": "constraints-dto-scalar", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810ba173"},
   {"name": "constraints-dto-format", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810ca475756964"},
   {"name": "constraints-dto-compare", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810d820091a16201a13e"},
   {"name": "constraints-dto-foreign-key", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810e8300a17401a1630201"},

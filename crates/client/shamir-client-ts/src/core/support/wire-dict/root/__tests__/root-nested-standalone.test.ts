@@ -318,16 +318,16 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // SetOp/UpdateOp/InsertedRecord goldens through the table: 203 + 12
     // + 6 + 2 = 223 standalone rows. Round C4j2 appends 58 accepts (12
     // Pagination, 19 SelectItem, 20 ConstraintsDto, 7 CreateIndexOp) and
-    // 15 rejects (8 Pagination, 5 SelectItem, 2 CreateIndexOp: the unknown
+    // 16 rejects (9 Pagination, 5 SelectItem, 2 CreateIndexOp: the unknown
     // member and the unknown `fts_tokenizer` of
-    // `create_index_op_rejects_unknown_tokenizer`) = 561
-    // vectors (398 accept / 163 reject), root counts unchanged, and
+    // `create_index_op_rejects_unknown_tokenizer`) = 562
+    // vectors (398 accept / 164 reject), root counts unchanged, and
     // routes the table to 281 standalone rows.
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
     expect(rootAccepts.length).toBe(55); // round C4f item 5 adds the 5 DbResponse frames
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(561); // 488 (round C4j) + 73 appended by round C4j2 (58 accepts + 15 rejects)
+    expect(vectors.length).toBe(562); // 488 (round C4j) + 74 appended by round C4j2 (58 accepts + 16 rejects)
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

@@ -127,9 +127,9 @@ describe('round C4j2: the SelectItem controls', () => {
     };
     decodes(`${base}07a66e6772616d34`); // {07: "ngram4"}
     decodes(`${base}07a76e6772616d2b34`); // {07: "ngram+4"} — Rust `parse::<u8>` accepts a single leading `+`; the TS `validFtsTokenizer` now matches (value 4, in 1..=255)
-    decodes(`${base}07a97374656d6d65645f6672`); // {07: "stemmed_fr"}
+    decodes(`${base}07aa7374656d6d65645f6672`); // {07: "stemmed_fr"}
     rejects(`${base}07a66e6772616d30`, 'CreateIndexOp', 'decode'); // {07: "ngram0"}
-    rejects(`${base}07a97374656d6d65645f7878`, 'CreateIndexOp', 'decode'); // {07: "stemmed_xx"}
+    rejects(`${base}07aa7374656d6d65645f7878`, 'CreateIndexOp', 'decode'); // {07: "stemmed_xx"}
     // vector_metric (member 12, index_ops.rs 163-178): exactly l2/dot/cosine.
     decodes(`${base}0ca26c32`); // {12: "l2"}
     decodes(`${base}0ca3646f74`); // {12: "dot"}
@@ -140,8 +140,8 @@ describe('round C4j2: the SelectItem controls', () => {
     // four case spellings sq8/SQ8/sQ8/Sq8 decode; a disallowed value does not.
     decodes(`${base}0da3737138`); // {13: "sq8"}
     decodes(`${base}0da3535138`); // {13: "SQ8"}
-    decodes(`${base}0da373353138`); // {13: "sQ8"}
-    decodes(`${base}0da353373138`); // {13: "Sq8"}
+    decodes(`${base}0da3735138`); // {13: "sQ8"}
+    decodes(`${base}0da3537138`); // {13: "Sq8"}
     rejects(`${base}0da3737134`, 'CreateIndexOp', 'decode'); // {13: "sq4"}
     // Manually checked Rust divergence, RESOLVED (round C4j2 correction):
     // `valid_fts_tokenizer` uses `strip_prefix("ngram")` + `parse::<u8>`, and
