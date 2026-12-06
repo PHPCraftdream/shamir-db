@@ -237,14 +237,17 @@ describe('framing.decode hostile inputs', () => {
     }
   }, 2000);
 
-  it('moderately deep nesting (producer-encoded) stays value-or-DecodeError', () => {
-    // Built iteratively and encoded by the real producer. Deeper synthetic
-    // seeds (60k+) were removed: encode() itself recurses per level and
-    // exhausts the stack long before such depth, so they cannot be
-    // producer-generated and must not be hand-assembled.
-    let v: unknown = 0;
-    for (let i = 0; i < 2000; i++) v = [v];
-    const c: MutCase = { label: 'producer-nest-2000', bytes: encode(v), offset: 0, byte: 0x91 };
+  it('deep nesting (header byte from the producer, repeated) stays value-or-DecodeError', () => {
+    // `encode()` refuses nesting beyond 100 levels itself (observed in CI:
+    // "Too deep objects in depth 101"), so deeper input is built by repeating
+    // the producer's own one-element array header byte.
+    const header = encode([0])[0]!;
+    const leaf = encode(0)[0]!;
+    const levels = 2000;
+    const bytes = new Uint8Array(levels + 1);
+    bytes.fill(header, 0, levels);
+    bytes[levels] = leaf;
+    const c: MutCase = { label: `repeated-header-nest-${levels}`, bytes, offset: 0, byte: header };
     expectSafe(c, timed(c, decodeOutcome));
   }, 2000);
 });
