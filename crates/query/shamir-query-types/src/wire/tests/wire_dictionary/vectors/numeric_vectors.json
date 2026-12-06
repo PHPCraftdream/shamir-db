@@ -3537,7 +3537,7 @@
     "family": "SchemaMigrationStatusRequest",
     "type": "SchemaMigrationStatusRequest",
     "kind": "accept",
-    "hex": "820001018100b03131313131313131313131313131313131"
+    "hex": "820001018100b031313131313131313131313131313131"
   },
   {
     "name": "reject-schema-migration-status-request-unknown-member",

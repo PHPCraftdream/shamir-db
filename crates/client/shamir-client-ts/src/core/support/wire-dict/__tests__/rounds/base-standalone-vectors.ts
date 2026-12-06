@@ -24,7 +24,7 @@ import type { NestedAcceptRow } from '../../ids/__tests__/standalone-c4-vectors.
  * encoding the Rust `wire_encode` produces for it (canonical, every member
  * present, no `skip_serializing_if` omission fires).
  */
-const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
+export const NESTED_BASE_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'activity-kind-canonical', type: 'ActivityKind', expected: 'sessions' },
   { name: 'activity-request-state-canonical', type: 'ActivityRequestState', expected: 'running' },
   { name: 'activity-scope-canonical', type: 'ActivityScope', expected: 'all' },

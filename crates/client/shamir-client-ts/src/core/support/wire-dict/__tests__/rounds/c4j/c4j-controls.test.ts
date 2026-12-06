@@ -24,7 +24,7 @@ interface VectorRecord {
 }
 
 const vectors = JSON.parse(readFileSync(new URL(
-  '../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  '../../../../../../../../../../crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
   import.meta.url,
 ), 'utf8')) as readonly VectorRecord[];
 
