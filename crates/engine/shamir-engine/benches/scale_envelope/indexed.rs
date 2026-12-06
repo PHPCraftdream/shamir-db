@@ -5,7 +5,8 @@
 //! (`create_index_empty:<cfg>`: no concurrent writer, no stall window, DDL
 //! time only; the fixture open and every DDL share ONE absolute phase
 //! deadline), then N rows are loaded into the SAME indexed fixture through
-//! the shared loader (`load_indexed:<cfg>`), then the existing robust
+//! the shared loader (`load_indexed:<cfg>`, route-tagged `@batch`/`@batch_tx`
+//! when `SHAMIR_SCALE_ENVELOPE_LOADER` selects a batch route), then the existing robust
 //! reopen logic runs (`reopen_indexed:<cfg>`). Indexes exist BEFORE the
 //! load: this is the operator's "create indexes first" maintenance
 //! measurement.
@@ -26,7 +27,7 @@ use tokio::time::Instant;
 
 use super::build::build_index_empty;
 use super::fixture::{create_fixture, load_indexed};
-use super::model::{phase_bound, rec_zero, skipped_line, Run, VECTOR_MAX_ROWS};
+use super::model::{loader_suffix, phase_bound, rec_zero, skipped_line, Run, VECTOR_MAX_ROWS};
 use super::reopen;
 
 /// Configuration order of the indexed mode: family tokens per configuration.
@@ -47,7 +48,9 @@ const CONFIGS: &[(&str, &[&str])] = &[
 /// never poison the other configurations.
 async fn indexed_config(run: &mut Run, cfg: &str, families: &[&str], rows: u64) {
     let empty_phase = format!("create_index_empty:{cfg}");
-    let load_phase = format!("load_indexed:{cfg}");
+    // The load phase is ROUTE-TAGGED by the selected loader (`@batch` /
+    // `@batch_tx`); the empty-first DDL and reopen phase names are unchanged.
+    let load_phase = format!("load_indexed:{cfg}{}", loader_suffix());
     let reopen_phase = format!("reopen_indexed:{cfg}");
     // Vector cutoff from the CONFIGURED rows (the table is empty here).
     let cut = families.contains(&"vector") && rows > VECTOR_MAX_ROWS;

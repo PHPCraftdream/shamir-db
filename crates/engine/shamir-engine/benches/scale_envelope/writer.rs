@@ -17,6 +17,28 @@
 //! before it began. Successful completions INSIDE the window are counted
 //! separately (`window_ok`): the phase needs at least one for `status=ok`.
 
+//! The BATCH loader routes for the SCALE-ENVELOPE-1M bench (`writer.rs`
+//! also hosts the loader's chunk executor because both are "rows into the
+//! fixture" code and the folder/file line caps forbid a new file): the
+//! bench-only always-allow `AccessGate`, the `BatchResolver` over the
+//! fixture's `RepoInstance` (public `RepoInstance::core()`), the
+//! builder-typed 1000-row batch requests (NO hand-built JSON), and the
+//! per-chunk executor selecting the production batch execute route
+//! (`batch`) or the interactive-transaction route (`batch_tx`, one
+//! transaction per 1000 rows). The `table` loader never touches this code.
+
+use shamir_engine::query::batch::{
+    commit_interactive_tx, execute_batch as execute_batch_route, execute_in_open_tx,
+    open_interactive_tx, AccessGate, Authorized, BatchLimits, BatchRequest, BatchResolver,
+    TableResolver,
+};
+use shamir_engine::repo::RepoInstance;
+use shamir_engine::tx::IsolationLevel;
+use shamir_query_builder::batch::Batch;
+use shamir_query_builder::write::{self, doc};
+use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
+use shamir_types::types::value::QueryValue;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant as StdInstant};
@@ -164,4 +186,134 @@ pub async fn run_writer(
         tokio::time::sleep(pace.interval).await;
     }
     Ok(())
+}
+
+/// Bench-only always-allow [`AccessGate`]: the batch loaders measure the
+/// production EXECUTION route, not the authorization seam (the server's own
+/// policy gate sits above `execute_batch`); the bypass is an explicit, named
+/// choice, mirroring `benches/query_writes` fixtures.
+struct BenchAllowAll;
+
+#[async_trait::async_trait]
+impl AccessGate for BenchAllowAll {
+    async fn check(
+        &self,
+        _actor: &Actor,
+        _path: &ResourcePath,
+        _action: Action,
+    ) -> Result<(), AccessError> {
+        Ok(())
+    }
+}
+
+/// [`BatchResolver`] over a clone of the fixture's `RepoInstance` — the same
+/// public trait the production `DbTableResolver` implements (the server's
+/// `ShamirDb` resolver lives in another crate and is not reachable from this
+/// bench; the trait methods here resolve the SAME table/repo the server
+/// resolver would: `get_table` and the public `RepoInstance::core()`).
+pub struct BenchResolver {
+    pub repo: RepoInstance,
+}
+
+#[async_trait::async_trait]
+impl TableResolver for BenchResolver {
+    async fn resolve(
+        &self,
+        table_ref: &shamir_engine::query::TableRef,
+    ) -> shamir_storage::error::DbResult<TableManager> {
+        self.repo.get_table(&table_ref.table).await
+    }
+}
+
+#[async_trait::async_trait]
+impl BatchResolver for BenchResolver {
+    async fn resolve_repo(
+        &self,
+        _repo_name: &str,
+    ) -> shamir_storage::error::DbResult<shamir_engine::tx::RepoCore> {
+        Ok(self.repo.core().clone())
+    }
+}
+
+/// One builder-typed batch request with the loader's 1000-row chunk (rows
+/// `start..end`, SAME row shape as the table loader: id/city/title/qty/vec).
+/// NO hand-built JSON: the `shamir-query-builder` `Batch`/`insert`/`doc`
+/// builders produce the typed ops. One insert OP per chunk.
+fn batch_request(start: u64, end: u64) -> Result<BatchRequest, String> {
+    let mut b = Batch::new();
+    b.id(start as i64);
+    // One insert op with `end - start` record values; a generous cooperative
+    // wall-clock budget (the loader phase has its own external absolute
+    // deadline; the default 30 s budget could clip a slow chunk).
+    let mut op = write::insert(super::model::TABLE);
+    for i in start..end {
+        let embedding: Vec<QueryValue> = (0..super::model::VECTOR_DIM)
+            .map(|d| QueryValue::F64((i as f64 + f64::from(d)).sin()))
+            .collect();
+        let d = doc()
+            .set("id", i as i64)
+            .map_err(|e| format!("doc id {e}"))?
+            .set("city", format!("city{}", i % 100))
+            .map_err(|e| format!("doc city {e}"))?
+            .set("title", format!("document about topic {}", i % 1000))
+            .map_err(|e| format!("doc title {e}"))?
+            .set("qty", (i % 1000) as i64)
+            .map_err(|e| format!("doc qty {e}"))?
+            .set_value("vec", QueryValue::List(embedding));
+        op = op.row(d);
+    }
+    b.insert("load", op);
+    b.limits(BatchLimits {
+        max_execution_time_secs: 3600,
+        ..BatchLimits::default()
+    });
+    Ok(b.build())
+}
+
+/// Execute ONE chunk through the selected loader route, awaiting the full
+/// response before the next chunk. `batch`: the production batch execute
+/// route (`Authorized` token via the always-allow gate + `execute_batch` —
+/// the engine seam under `DbRequest::Execute` → `execute_with_rid` →
+/// `execute_with_policy_and_repo_observer_and_cancel`). `batch_tx`: the SAME
+/// chunk inside ONE interactive transaction (`open_interactive_tx` at
+/// `IsolationLevel::Snapshot` → `execute_in_open_tx` →
+/// `commit_interactive_tx` — the engine seam under the server's
+/// `TxBegin/TxExecute/TxCommit` route); on any execute error the `TxContext`
+/// is dropped = interactive-transaction rollback. ONE batch / ONE
+/// transaction per 1000 rows.
+pub async fn insert_chunk(resolver: &BenchResolver, start: u64, end: u64) -> Result<(), String> {
+    let request = batch_request(start, end)?;
+    match super::model::loader() {
+        super::model::Loader::Batch => {
+            let auth =
+                Authorized::authorize(&request, Actor::System, "scale_envelope", &BenchAllowAll)
+                    .await
+                    .map_err(|e| format!("authorize {e}"))?;
+            let _resp = execute_batch_route(auth, resolver, None, None)
+                .await
+                .map_err(|e| format!("execute_batch {e}"))?;
+            Ok(())
+        }
+        super::model::Loader::BatchTx => {
+            let core = resolver.repo.core();
+            let (mut tx, _guard) = open_interactive_tx(core, IsolationLevel::Snapshot)
+                .await
+                .map_err(|e| format!("tx_begin {e}"))?;
+            let auth =
+                Authorized::authorize(&request, Actor::System, "scale_envelope", &BenchAllowAll)
+                    .await
+                    .map_err(|e| format!("authorize {e}"))?;
+            let _resp = execute_in_open_tx(auth, resolver, None, None, &mut tx)
+                .await
+                .map_err(|e| {
+                    // Drop of the TxContext rolls the open transaction back.
+                    format!("tx_execute {e}")
+                })?;
+            commit_interactive_tx(core, tx)
+                .await
+                .map_err(|e| format!("tx_commit {e}"))?;
+            Ok(())
+        }
+        super::model::Loader::Table => unreachable!("table loader never chunks"),
+    }
 }

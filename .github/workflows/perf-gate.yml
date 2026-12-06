@@ -88,6 +88,11 @@ on:
         type: string
         required: false
         default: ''
+      scale_loader:
+        description: SCALE-ENVELOPE load route (empty = table; batch / batch_tx use the production batch routes)
+        type: choice
+        options: ['', table, batch, batch_tx]
+        default: ''
 
 env:
   CARGO_TERM_COLOR: always
@@ -132,6 +137,7 @@ jobs:
       SHAMIR_SCALE_ENVELOPE_SCALING_ROWS: ${{ inputs.scale_scaling_rows }}
       SHAMIR_SCALE_ENVELOPE_SCALING_GC: ${{ inputs.scale_scaling_gc }}
       SHAMIR_SCALE_ENVELOPE_SCALING_GC_MAX_ROWS: ${{ inputs.scale_scaling_gc_max_rows }}
+      SHAMIR_SCALE_ENVELOPE_LOADER: ${{ inputs.scale_loader }}
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
     steps:

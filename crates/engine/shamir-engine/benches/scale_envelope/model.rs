@@ -28,18 +28,103 @@ pub const VECTOR_DIM: u32 = 64;
 /// comma-separated strict u64 list, default below.
 pub const DEFAULT_SCALING_ROWS: &[u64] = &[50_000, 100_000, 200_000, 400_000];
 
+/// Loader selection (env `SHAMIR_SCALE_ENVELOPE_LOADER`, STRICT: absence or
+/// `table` = the historical per-row `TableManager::insert` loader (names and
+/// behavior unchanged); `batch` = builder-typed 1000-row inserts per chunk
+/// through the PRODUCTION batch execute route (`DbRequest::Execute` →
+/// `execute_with_rid` → `ShamirDb::execute_with_policy_and_repo_observer_and_cancel`
+/// → `shamir_engine::query::batch::execute_batch` — `BatchRequest.transactional`
+/// is false, but the single insert op's non-tx arm (`run_insert_arm`) opens an
+/// IMPLICIT batch tx via `begin_implicit_batch_tx` (which explicitly picks
+/// `IsolationLevel::Snapshot`) and commits once per insert op/chunk, so request
+/// isolation is NOT request-level on a nontransactional batch. Fixture repo:
+/// `BoxRepoFactory::fjall_raw` → `from_factory` (wal_dir `Some`) →
+/// `DurabilityPolicy::default()` ⇒ `WalCommitTier::Buffered` (file-WAL ⇒
+/// effective tier Buffered));
+/// `batch_tx` = the SAME chunks, each 1000-row batch inside ONE interactive
+/// transaction (`open_interactive_tx` → `execute_in_open_tx` →
+/// `commit_interactive_tx`, ONE explicit Snapshot transaction per chunk —
+/// under the server's `TxBegin/TxExecute/TxCommit` route; IS reachable via
+/// public `shamir_engine::query::batch` re-exports plus the public
+/// `RepoInstance::core()`, no private access or visibility change).
+/// Any other value is a `SCALE_ERROR` and exits nonzero BEFORE any phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loader {
+    Table,
+    Batch,
+    BatchTx,
+}
+
+impl Loader {
+    /// Name printed on the startup config note.
+    pub fn name(self) -> &'static str {
+        match self {
+            Loader::Table => "table",
+            Loader::Batch => "batch",
+            Loader::BatchTx => "batch_tx",
+        }
+    }
+}
+
+/// Strict parse: only absence / `table` / `batch` / `batch_tx` accepted
+/// (non-Unicode also fails; an empty or whitespace-only value selects
+/// `Table`). The caller prints the `SCALE_ERROR` and exits
+/// before the config note / any phase.
+pub fn parse_loader() -> Result<Loader, String> {
+    match std::env::var("SHAMIR_SCALE_ENVELOPE_LOADER") {
+        Ok(ref v) if v.trim().is_empty() => Ok(Loader::Table),
+        Ok(ref v) if v == "table" => Ok(Loader::Table),
+        Ok(ref v) if v == "batch" => Ok(Loader::Batch),
+        Ok(ref v) if v == "batch_tx" => Ok(Loader::BatchTx),
+        Ok(other) => Err(format!(
+            "error=invalid_loader value={other} accepted=table,batch,batch_tx \
+             env=SHAMIR_SCALE_ENVELOPE_LOADER"
+        )),
+        Err(std::env::VarError::NotPresent) => Ok(Loader::Table),
+        Err(_) => Err("error=invalid_loader value=<non_unicode> \
+                       accepted=table,batch,batch_tx env=SHAMIR_SCALE_ENVELOPE_LOADER"
+            .to_string()),
+    }
+}
+
+static LOADER: std::sync::OnceLock<Loader> = std::sync::OnceLock::new();
+
+/// Install the validated loader (called once from `run()` before any phase).
+pub fn init_loader(l: Loader) {
+    let _ = LOADER.set(l);
+}
+
+/// The installed loader (`Table` as a safe fallback if never installed).
+pub fn loader() -> Loader {
+    *LOADER.get().unwrap_or(&Loader::Table)
+}
+
+/// Route tag appended to loader-affected phase names: table keeps the
+/// historical names (empty suffix); batch/batch_tx append `@batch` /
+/// `@batch_tx` AFTER the row count (e.g. `scaling_load:50000@batch`).
+pub fn loader_suffix() -> &'static str {
+    match loader() {
+        Loader::Table => "",
+        Loader::Batch => "@batch",
+        Loader::BatchTx => "@batch_tx",
+    }
+}
+
+/// Rows per batch/transaction chunk of the batch loaders.
+pub const BATCH_ROWS: u64 = 1_000;
+
 /// Strict parse of `SHAMIR_SCALE_ENVELOPE_SCALING_ROWS`: comma-separated
-/// positive u64 tokens; empty, malformed, zero or empty-token lists are
+/// positive u64 tokens; malformed, zero or empty-token lists are
 /// errors (caller prints SCALE_ERROR and exits before any phase). Absence
-/// defaults to `DEFAULT_SCALING_ROWS`.
+/// or an empty / whitespace-only value defaults to `DEFAULT_SCALING_ROWS`.
 pub fn parse_scaling_rows() -> Result<Vec<u64>, String> {
     let raw = match std::env::var("SHAMIR_SCALE_ENVELOPE_SCALING_ROWS") {
         Ok(v) => v,
         Err(std::env::VarError::NotPresent) => return Ok(DEFAULT_SCALING_ROWS.to_vec()),
         Err(_) => return Err("reason=non_unicode".to_string()),
     };
-    if raw.is_empty() {
-        return Err("reason=empty".to_string());
+    if raw.trim().is_empty() {
+        return Ok(DEFAULT_SCALING_ROWS.to_vec());
     }
     let mut out = Vec::new();
     for tok in raw.split(',') {

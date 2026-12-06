@@ -14,8 +14,9 @@
 
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
-use std::time::Instant as StdInstant;
+use std::time::{Duration, Instant as StdInstant};
 
+use shamir_engine::repo::RepoInstance;
 use tokio::time::timeout_at;
 // Deadlines use Tokio's `Instant` (required by `timeout_at`); StdInstant = std.
 use tokio::time::Instant;
@@ -23,7 +24,7 @@ use tokio::time::Instant;
 use super::build::{build_family, build_for, expect_ready, index_name, BuildOutcome};
 use super::fixture::{current_rows, load_fixture, readiness_read, Fixture};
 use super::model::TABLE;
-use super::model::{skipped_line, PhaseRecord, Run};
+use super::model::{phase_bound, skipped_line, PhaseRecord, Run};
 use super::writer::WriterPace;
 
 /// One reopen configuration end-to-end. Failures never poison the other
@@ -255,4 +256,377 @@ pub async fn reopen_existing(run: &mut Run, phase: &str, fixture: Fixture, expec
         stall_max_ms: 0.0,
         reason,
     });
+}
+
+/// Snapshot of the drain-progress observable state, read via PUBLIC seams
+/// only: `TableManager::mvcc_store().overlay_len()` plus the repo tx gate's
+/// `durable_watermark()`/`last_committed()`.
+#[derive(Debug, Clone, Copy)]
+pub struct DrainState {
+    pub overlay_len: usize,
+    pub durable_watermark: u64,
+    pub last_committed: u64,
+}
+
+impl DrainState {
+    /// The drain-complete criterion: an empty MVCC overlay OR the durable
+    /// watermark having caught up with the last committed version. The
+    /// `drain_all` return value is NEVER the oracle (it may be Ok(0) with a
+    /// pending tail).
+    fn complete(&self) -> bool {
+        self.overlay_len == 0 || self.durable_watermark == self.last_committed
+    }
+}
+
+/// Print the drain-progress note
+/// `SCALE_NOTE note=overlay_len phase=<p> overlay_len=<m> durable_watermark=<d> last_committed=<v> stage=<s>`.
+fn drain_state_note(phase: &str, s: &DrainState, stage: &str) {
+    println!(
+        "SCALE_NOTE note=overlay_len phase={phase} overlay_len={} \
+         durable_watermark={} last_committed={} stage={stage}",
+        s.overlay_len, s.durable_watermark, s.last_committed
+    );
+}
+
+/// Observe the drain state via PUBLIC seams only. `None` (with a
+/// `SCALE_ERROR`) iff a seam is inaccessible — that is a FAILED phase for
+/// the caller. Suitable as the post-drain scan opportunity for `main.rs`.
+/// Never wraps `drain_all`; the reads are plain state probes.
+pub async fn observe_drain_state(repo: &RepoInstance) -> Option<DrainState> {
+    let mgr = match repo.get_table(TABLE).await {
+        Ok(m) => m,
+        Err(e) => {
+            println!("SCALE_ERROR error=observe_drain_state get_table {e}");
+            return None;
+        }
+    };
+    let Some(mvcc) = mgr.mvcc_store() else {
+        println!("SCALE_ERROR error=observe_drain_state mvcc_store_unavailable");
+        return None;
+    };
+    let gate = match repo.tx_gate().await {
+        Ok(g) => g,
+        Err(e) => {
+            println!("SCALE_ERROR error=observe_drain_state tx_gate {e}");
+            return None;
+        }
+    };
+    Some(DrainState {
+        overlay_len: mvcc.overlay_len(),
+        durable_watermark: gate.durable_watermark(),
+        last_committed: gate.last_committed(),
+    })
+}
+
+/// Internal public bench result of a SUCCESSFUL drain phase: the exact
+/// phase elapsed ms and the drain phase's OWN overlay measurements — the
+/// exact pre-drain overlay length (observed before `quiesce_commits`,
+/// never inferred from the hot scan) and the FINAL post-drain overlay
+/// length after the last `drain_all` call.
+#[derive(Debug, Clone, Copy)]
+pub struct DrainScalingOutcome {
+    pub elapsed_ms: f64,
+    pub pre_overlay_len: usize,
+    pub post_overlay_len: usize,
+}
+
+/// Safety cap on whole `drain_all` calls per phase (each call may replay a
+/// large batch; the loop re-checks state BETWEEN calls only).
+const DRAIN_MAX_CALLS: usize = 1_000;
+
+/// Scaling drain phase (`scaling_drain:<n>@batch` / `@batch_tx`, caller
+/// supplies the exact phase label): the public seed route's bounded portion
+/// — `quiesce_commits` (30 s), the public
+/// `repo.drainer().drain_all(repo.core())` replay, and `flush_all_history`.
+///
+/// NO cancellable `timeout_at`/`timeout` wraps `drain_all`: dropping it
+/// mid-replay is unsafe. Instead the phase uses an iteration cap and ONE
+/// total wall bound captured ONCE at phase start (the pre-state observation,
+/// quiesce, every `drain_all` call, every post-call state observation and
+/// the final flush are all part of the phase wall bound), checked AFTER each
+/// COMPLETE non-cancellable operation/call — never cancelling or dropping a
+/// started `drain_all`; an over-bound call that eventually completes is
+/// still reported as `status=timeout reason=drain_incomplete` with the final
+/// measured overlay/durable/committed numbers.
+///
+/// Completion is judged from MEASURED state after each call
+/// (`observe_drain_state`): `overlay_len == 0` OR
+/// `durable_watermark == last_committed` — never from the `drain_all`
+/// return value (it can be Ok(0) despite a pending tail). Prints
+/// `SCALE_NOTE note=overlay_len ... stage=pre_drain` / `stage=post_drain`
+/// around the loop and `SCALE_NOTE note=drain ... drained=<k>` on success.
+/// On bound/cap expiry: `status=timeout reason=drain_incomplete` with the
+/// final overlay/durable/committed numbers in a `SCALE_ERROR` line and the
+/// exact `drain_incomplete` PhaseRecord reason. On success returns a
+/// [`DrainScalingOutcome`] with the exact phase ms and the drain's OWN
+/// pre-drain and final post-drain overlay lengths; a failing/timeout record
+/// is emitted on any failure (fixture never reused).
+pub async fn drain_scaling(
+    run: &mut Run,
+    phase: &str,
+    repo: &RepoInstance,
+) -> Option<DrainScalingOutcome> {
+    let _ = shamir_bench_utils::peak_mem::reset();
+    let started = StdInstant::now();
+    // ONE total wall bound captured ONCE at phase start; every await below
+    // (pre-state observation, quiesce, drain_all calls, state observations,
+    // final flush) is inside the phase wall bound, checked after each
+    // COMPLETE non-cancellable operation.
+    let deadline = Instant::now() + phase_bound();
+    let expired = || Instant::now() >= deadline;
+    let ms = || started.elapsed().as_secs_f64() * 1e3;
+    let record_err = |run: &mut Run, reason: &str| {
+        run.record(PhaseRecord {
+            phase,
+            family: "-",
+            status: "error",
+            rows: 0,
+            writer_rows: 0,
+            writer_total_rows: 0,
+            elapsed: started.elapsed(),
+            rows_per_sec: 0.0,
+            stall_max_ms: 0.0,
+            reason,
+        });
+    };
+    // Pre-drain state note (part of the phase wall bound).
+    let Some(pre) = observe_drain_state(repo).await else {
+        record_err(run, "drain_state_unavailable");
+        return None;
+    };
+    drain_state_note(phase, &pre, "pre_drain");
+    if expired() {
+        println!(
+            "SCALE_ERROR phase={phase} reason=drain_incomplete bound_expired_after=pre_state \
+             overlay_len={} durable_watermark={} last_committed={}",
+            pre.overlay_len, pre.durable_watermark, pre.last_committed
+        );
+        run.record(PhaseRecord {
+            phase,
+            family: "-",
+            status: "timeout",
+            rows: 0,
+            writer_rows: 0,
+            writer_total_rows: 0,
+            elapsed: started.elapsed(),
+            rows_per_sec: 0.0,
+            stall_max_ms: 0.0,
+            reason: "drain_incomplete",
+        });
+        return None;
+    }
+    if let Err(e) = repo.quiesce_commits(Duration::from_secs(30)).await {
+        // A quiesce error that returns BEFORE the deadline is a real failure;
+        // one that returns AFTER the deadline falls through to the strict
+        // timeout report below (the stage was never cancelled).
+        if !expired() {
+            println!("SCALE_ERROR phase={phase} error=quiesce_commits {e}");
+            record_err(run, "drain_failed");
+            return None;
+        }
+    }
+    // Quiesce completed (possibly after the wall bound, success or error):
+    // report timeout with the final measured numbers — the drain is never
+    // cancelled.
+    if expired() {
+        // Report the final measured numbers after expiry, not the stale
+        // pre-drain snapshot; if observation fails, the numbers are reported
+        // as unavailable.
+        match observe_drain_state(repo).await {
+            Some(final_state) => {
+                println!(
+                    "SCALE_ERROR phase={phase} reason=drain_incomplete bound_expired_after=quiesce \
+                     overlay_len={} durable_watermark={} last_committed={}",
+                    final_state.overlay_len, final_state.durable_watermark, final_state.last_committed
+                );
+                drain_state_note(phase, &final_state, "final_timeout");
+            }
+            None => {
+                println!(
+                    "SCALE_ERROR phase={phase} reason=drain_incomplete bound_expired_after=quiesce \
+                     overlay_len=unavailable durable_watermark=unavailable last_committed=unavailable"
+                );
+            }
+        }
+        run.record(PhaseRecord {
+            phase,
+            family: "-",
+            status: "timeout",
+            rows: 0,
+            writer_rows: 0,
+            writer_total_rows: 0,
+            elapsed: started.elapsed(),
+            rows_per_sec: 0.0,
+            stall_max_ms: 0.0,
+            reason: "drain_incomplete",
+        });
+        return None;
+    }
+    let mut drained_total: u64 = 0;
+    let mut last_state = pre;
+    let mut incomplete = false;
+    for _ in 0..DRAIN_MAX_CALLS {
+        // Whole-call loop: the previous drain_all is complete before any
+        // bound check; never cancelled mid-replay.
+        let n = match repo.drainer().drain_all(repo.core()).await {
+            Ok(n) => n,
+            Err(e) => {
+                // A drain_all error that returns BEFORE the deadline is a
+                // real failure; one that returns AFTER the deadline is a
+                // strict timeout (the call was never cancelled).
+                if !expired() {
+                    println!("SCALE_ERROR phase={phase} error=drain_all {e}");
+                    record_err(run, "drain_failed");
+                    return None;
+                }
+                incomplete = true;
+                break;
+            }
+        };
+        // `drain_all` replays at most u64-sized row counts in practice; a
+        // usize that does NOT fit u64 is a drain failure (no panic, no
+        // silent truncation).
+        let n = match u64::try_from(n) {
+            Ok(n) => n,
+            Err(e) => {
+                println!("SCALE_ERROR phase={phase} error=drain_all count {e}");
+                record_err(run, "drain_failed");
+                return None;
+            }
+        };
+        drained_total = drained_total.saturating_add(n);
+        let Some(state) = observe_drain_state(repo).await else {
+            // A state-read failure that returns BEFORE the deadline is
+            // `state_unavailable`; after the deadline it is a strict timeout
+            // with unavailable numbers (reported below).
+            if !expired() {
+                record_err(run, "drain_state_unavailable");
+                return None;
+            }
+            incomplete = true;
+            break;
+        };
+        drain_state_note(phase, &state, "post_drain");
+        last_state = state;
+        // Bound checked AFTER each complete non-cancellable call and its
+        // state observation: the deadline is strict, so expiry wins EVEN
+        // over measured completion (`state.complete()`); the overshoot is
+        // observed and reported as a timeout below. `drain_all` is never
+        // cancelled mid-replay.
+        if expired() {
+            incomplete = true;
+            break;
+        }
+        // Completion from measured state, not the drain_all return value.
+        if state.complete() {
+            break;
+        }
+    }
+    if !incomplete && !last_state.complete() {
+        incomplete = true;
+    }
+    if incomplete {
+        // Final measured state for the timeout report: one extra
+        // observation after the last await (never cancels any call), so the
+        // numbers are not the stale pre-drain snapshot. If that observation
+        // fails, the numbers are reported as unavailable.
+        match observe_drain_state(repo).await {
+            Some(state) => {
+                drain_state_note(phase, &state, "final_timeout");
+                last_state = state;
+                println!(
+                    "SCALE_ERROR phase={phase} reason=drain_incomplete \
+                     overlay_len={} durable_watermark={} last_committed={}",
+                    last_state.overlay_len, last_state.durable_watermark, last_state.last_committed
+                );
+            }
+            None => {
+                println!(
+                    "SCALE_ERROR phase={phase} reason=drain_incomplete \
+                     overlay_len=unavailable durable_watermark=unavailable last_committed=unavailable"
+                );
+            }
+        }
+        run.record(PhaseRecord {
+            phase,
+            family: "-",
+            status: "timeout",
+            rows: drained_total,
+            writer_rows: 0,
+            writer_total_rows: 0,
+            elapsed: started.elapsed(),
+            rows_per_sec: 0.0,
+            stall_max_ms: 0.0,
+            reason: "drain_incomplete",
+        });
+        return None;
+    }
+    let flush_result = repo.flush_all_history().await;
+    // The final flush is part of the phase wall bound: if it completed after
+    // the bound expired — successfully OR with an error — the phase is a
+    // strict timeout with the final measured numbers (the flush itself is
+    // never cancelled).
+    if expired() {
+        // The flush is never cancelled, but the reported numbers must be
+        // freshly observed AFTER the flush, not `last_state` from before
+        // it; if observation fails, the numbers are reported as
+        // unavailable. The final observation may extend past the deadline —
+        // acceptable, as it is never cancelled.
+        match observe_drain_state(repo).await {
+            Some(final_state) => {
+                println!(
+                    "SCALE_ERROR phase={phase} reason=drain_incomplete \
+                     bound_expired_after=flush_all_history \
+                     overlay_len={} durable_watermark={} last_committed={}",
+                    final_state.overlay_len,
+                    final_state.durable_watermark,
+                    final_state.last_committed
+                );
+                drain_state_note(phase, &final_state, "final_timeout");
+            }
+            None => {
+                println!(
+                    "SCALE_ERROR phase={phase} reason=drain_incomplete \
+                     bound_expired_after=flush_all_history \
+                     overlay_len=unavailable durable_watermark=unavailable last_committed=unavailable"
+                );
+            }
+        }
+        run.record(PhaseRecord {
+            phase,
+            family: "-",
+            status: "timeout",
+            rows: drained_total,
+            writer_rows: 0,
+            writer_total_rows: 0,
+            elapsed: started.elapsed(),
+            rows_per_sec: 0.0,
+            stall_max_ms: 0.0,
+            reason: "drain_incomplete",
+        });
+        return None;
+    }
+    if let Err(e) = flush_result {
+        println!("SCALE_ERROR phase={phase} error=flush_all_history {e}");
+        record_err(run, "drain_failed");
+        return None;
+    }
+    println!("SCALE_NOTE note=drain phase={phase} drained={drained_total}");
+    run.record(PhaseRecord {
+        phase,
+        family: "-",
+        status: "ok",
+        rows: drained_total,
+        writer_rows: 0,
+        writer_total_rows: 0,
+        elapsed: started.elapsed(),
+        rows_per_sec: 0.0,
+        stall_max_ms: 0.0,
+        reason: "-",
+    });
+    Some(DrainScalingOutcome {
+        elapsed_ms: ms(),
+        pre_overlay_len: pre.overlay_len,
+        post_overlay_len: last_state.overlay_len,
+    })
 }

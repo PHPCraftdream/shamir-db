@@ -6,8 +6,11 @@
 //! fixture is opened under an externally supplied absolute deadline
 //! (`create_fixture`), and the setup + insertion loop + phase record live in
 //! one `load_rows` used by `load_fixture` (all mode: `load`, `load:<cfg>`)
-//! and `load_indexed` (indexed mode: `load_indexed:<cfg>` on an
-//! already-indexed fixture).
+//! and `load_indexed` (indexed mode: `load_indexed:<cfg>@batch[_tx]` on an
+//! already-indexed fixture). The loader route is selected by
+//! `SHAMIR_SCALE_ENVELOPE_LOADER` (see `model::Loader`): `table` keeps the
+//! per-row `TableManager::insert` loop; `batch`/`batch_tx` chunk 1000 rows
+//! per batch through the production batch routes (executor in `writer.rs`).
 //!
 //! Scan paths are DISTINCT and documented as such: the list scans
 //! (`scan_all_rows`) enumerate through `TableManager::list_stream(1000)` —
@@ -49,6 +52,7 @@ use tokio::time::timeout_at;
 use tokio::time::Instant;
 
 use super::model::{phase_bound, PhaseRecord, Run, TABLE, VECTOR_DIM};
+use super::writer::{insert_chunk, BenchResolver};
 
 /// Retries when opening an existing (fjall) store path; a fresh tempdir
 /// normally opens first try.
@@ -252,22 +256,49 @@ async fn load_rows(
             return (false, ms(e));
         }
     };
-    let [id_key, city_key, title_key, qty_key, vec_key] = keys;
     let inserted = Arc::new(AtomicU64::new(0));
     let load_errors = Arc::new(AtomicU64::new(0));
+    // The batch loaders go through the production batch route over a
+    // BenchResolver of this fixture's repo (the table loader keeps the
+    // historical per-row `TableManager::insert` loop unchanged).
+    let resolver = BenchResolver {
+        repo: fixture.repo.clone(),
+    };
     let insertion_done = timeout_at(deadline, async {
-        for i in 0..rows {
-            match mgr
-                .insert(&row(i, id_key, city_key, title_key, qty_key, vec_key))
-                .await
-            {
-                Ok(_) => {
-                    inserted.fetch_add(1, Ordering::Relaxed);
+        match super::model::loader() {
+            super::model::Loader::Table => {
+                let [id_key, city_key, title_key, qty_key, vec_key] = keys;
+                for i in 0..rows {
+                    match mgr
+                        .insert(&row(i, id_key, city_key, title_key, qty_key, vec_key))
+                        .await
+                    {
+                        Ok(_) => {
+                            inserted.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(e) => {
+                            load_errors.fetch_add(1, Ordering::Relaxed);
+                            println!("SCALE_ERROR phase={phase} row={i} error={e}");
+                            break;
+                        }
+                    }
                 }
-                Err(e) => {
-                    load_errors.fetch_add(1, Ordering::Relaxed);
-                    println!("SCALE_ERROR phase={phase} row={i} error={e}");
-                    break;
+            }
+            super::model::Loader::Batch | super::model::Loader::BatchTx => {
+                let mut i = 0u64;
+                while i < rows {
+                    let end = (i + super::model::BATCH_ROWS).min(rows);
+                    match insert_chunk(&resolver, i, end).await {
+                        Ok(()) => {
+                            inserted.fetch_add(end - i, Ordering::Relaxed);
+                            i = end;
+                        }
+                        Err(e) => {
+                            load_errors.fetch_add(1, Ordering::Relaxed);
+                            println!("SCALE_ERROR phase={phase} chunk_start={i} error={e}");
+                            break;
+                        }
+                    }
                 }
             }
         }
