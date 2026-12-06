@@ -131,36 +131,40 @@ pub fn index_name(family: &str) -> &'static str {
     }
 }
 
-/// Create one configured index on an EMPTY table (indexed mode,
-/// `create_index_empty:<cfg>` phase). NO concurrent writer, NO stall
+/// Create one configured index on a table WITHOUT a concurrent writer
+/// (indexed mode's empty-table `create_index_empty:<cfg>`, and the scaling
+/// mode's post-quiesce `scaling_create_index_*:<n>` DDL phases). NO stall
 /// measurement (`writer_rows=0`, `stall_max_ms=0`): the normal
 /// `build_family` requires writer readiness and an in-window stall sample
-/// and would not work correctly (or meaningfully) on an empty table. Real
-/// DDL, real timing; the ONE absolute `deadline` is shared with the whole
-/// `create_index_empty:<cfg>` phase (fixture open + every DDL). Returns
-/// true iff the DDL succeeded (`status=ok`); failure/timeout poisons the
-/// fixture (dependent phases skip).
+/// and would not work correctly (or meaningfully) here. Real DDL, real
+/// timing; `rows` is the phase's starting cardinality (0 when empty). The
+/// ONE absolute `deadline` is shared with the caller's phase. The measured
+/// window is the DDL ITSELF only: the timer starts at the ACTUAL DDL call
+/// (after `get_table` and the build dispatch), not at phase entry. Returns
+/// `Some(elapsed_ms)` (fractional) iff the DDL succeeded (`status=ok`);
+/// failure/timeout (None) poisons the fixture (dependent phases skip).
 pub async fn build_index_empty(
     run: &mut Run,
     repo: &RepoInstance,
     phase: &str,
     family: &str,
+    rows: u64,
     deadline: Instant,
-) -> bool {
-    let started = StdInstant::now();
+) -> Option<f64> {
     let mgr = match timeout_at(deadline, repo.get_table(TABLE)).await {
         Ok(Ok(m)) => m,
         Ok(Err(e)) => {
             println!("SCALE_ERROR phase={phase} family={family} error=get_table {e}");
             rec_zero(run, phase, family, "error", "get_table_failed");
-            return false;
+            return None;
         }
         Err(_) => {
             rec_zero(run, phase, family, "timeout", "get_table_timeout");
-            return false;
+            return None;
         }
     };
     let build = build_for(family);
+    let started = StdInstant::now();
     let outcome = timeout_at(deadline, async move {
         match build {
             BuildKind::Regular(name, fields) => mgr.create_index(name, fields).await,
@@ -183,7 +187,7 @@ pub async fn build_index_empty(
         phase,
         family,
         status,
-        rows: 0,
+        rows,
         writer_rows: 0,
         writer_total_rows: 0,
         elapsed,
@@ -191,7 +195,11 @@ pub async fn build_index_empty(
         stall_max_ms: 0.0,
         reason,
     });
-    status == "ok"
+    if status == "ok" {
+        Some(elapsed.as_secs_f64() * 1e3)
+    } else {
+        None
+    }
 }
 
 /// Stop the writer and join it, bounded by the phase's ONE absolute

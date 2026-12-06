@@ -124,6 +124,75 @@
 //! still creates/loads/reopens the other five families and reports the
 //! vector skip line (create + reopen expectation).
 //!
+//! Scaling mode (`SHAMIR_SCALE_ENVELOPE_MODE=scaling`): separates the two
+//! hypotheses of the index-build recon (H-A: the MVCC overlay-winner merge
+//! is superlinear at scan open; H-B: per-row backfill commits). Row counts
+//! come from `SHAMIR_SCALE_ENVELOPE_SCALING_ROWS`, a STRICT comma-separated
+//! u64 list (default `50000,100000,200000,400000`; empty, malformed, zero
+//! or trailing/empty tokens print a `SCALE_ERROR` and exit nonzero BEFORE
+//! any phase / the config note). For EACH row count n, on a FRESH fixture
+//! (same shared loader, same row shape), in order, each as a standard
+//! `SCALE_PHASE` line with `phase=scaling_<name>:<n>`:
+//!   scaling_load:<n>                  — the shared loader (rows/sec; the
+//!       summary point is the load phase record's own duration, no separate
+//!       outer timer).
+//!   scaling_scan_hot:<n>              — EVERY row enumerated through the
+//!       PUBLIC streaming read `TableManager::list_stream(1000)` — the read
+//!       path of the SORTED/INDEX2 backfills and the update/delete fallback
+//!       (NOT claimed to be the regular online build's path). Counts rows
+//!       AND bytes (`SCALE_NOTE note=scan_bytes`); only the enumeration is
+//!       timed; counted rows must equal n. Immediately BEFORE the scan a
+//!       true overlay measurement prints
+//!       `SCALE_NOTE note=overlay_len phase=<p> n=<n> overlay_len=<m>` via
+//!       the public `TableManager::mvcc_store()` / `overlay_len()` seam;
+//!       MVCC absence/errors are a failed phase.
+//!   scaling_scan_snapshot_hot:<n>     — SAME hot state enumerated through
+//!       the PUBLIC `TableManager::mvcc_snapshot_stream(1000, v)` — the
+//!       exact API the REGULAR online index build's phase-A backfill reads
+//!       (`write_domain_online_index.rs`); `v` is the attached store's
+//!       `current_committed_version()` (gate `last_committed`, NOT the
+//!       durable watermark). Items are raw `(Bytes, Bytes)`; value `Bytes`
+//!       lengths are summed as bytes. Rows must equal n.
+//!   scaling_quiesce:<n>               — the write path drained WITHOUT any
+//!       concurrent writer: counter persist + `RepoInstance::shutdown_clean`
+//!       (flush / clean-horizon checkpoint) +
+//!       `RepoInstance::seed_stop_journal_writer`, THEN — still under the
+//!       SAME one-phase deadline — the repo gate's actual durable watermark
+//!       (`RepoInstance::tx_gate()` → `RepoTxGate::durable_watermark()`) and
+//!       a synchronous `MvccStore::gc_overlay_to(watermark)`. Overlay_len is
+//!       reported before (`stage=pre_gc`) and after (`stage=post_gc`) the
+//!       GC; a post-GC length > 0 additionally prints
+//!       `SCALE_NOTE note=overlay_not_drained ...` and the cold scans STILL
+//!       run.
+//!   scaling_scan_cold:<n>             — the same `list_stream(1000)` full
+//!       enumeration after the quiesce (overlay drained), overlay_len noted
+//!       immediately before.
+//!   scaling_scan_snapshot_cold:<n>    — the same `mvcc_snapshot_stream`
+//!       enumeration in the cold state.
+//!   scaling_create_index_regular:<n> / scaling_create_index_sorted:<n>
+//!       — ONE `CREATE INDEX` each via the no-writer build helper, one
+//!       deadline each, DDL time measured from the ACTUAL DDL call (after
+//!       `get_table` and build dispatch). A failed regular build skips the
+//!       sorted build. NO concurrent writer, NO stall measurement.
+//! A failed/timed-out phase emits `status=skipped reason=prior_phase_failed`
+//! for the remaining phases of THAT n; the next n still runs on its own
+//! fresh fixture. After the last n, ONE `SCALE_SUMMARY mode=scaling` line
+//! per phase family lists the successful `n:ms` pairs (ms with 3 decimals,
+//! fractional/untruncated) and the exponent fit between the first and last
+//! successful point computed from the untruncated positive floating times
+//! (`ln(t_last/t_first) / ln(n_last/n_first)`, two decimals, `unavailable`
+//! only when fewer than two points, a degenerate endpoint or a time <= 0).
+//! The FOUR scan-family summaries (`scaling_scan_hot`,
+//! `scaling_scan_snapshot_hot`, `scaling_scan_cold`,
+//! `scaling_scan_snapshot_cold`) each additionally carry
+//! `overlay_len=n:m,...` — per row count n, the overlay_len measured
+//! immediately before that scan state (the hot scans carry the hot
+//! value, the cold scans the post-quiesce value) so the before-scan
+//! overlay depth is unambiguous for both read paths; all other families
+//! print `overlay_len=-`. The snapshot scans are timed from BEFORE the
+//! stream is opened, because opening collects the overlay winners. Modes `all` and `indexed` are unchanged except their
+//! docs no longer overclaim the scan path.
+//!
 //! Every phase is bounded by ONE absolute deadline
 //! `SHAMIR_SCALE_ENVELOPE_PHASE_SECS` (default 1800) shared across EVERY
 //! await in the phase (setup, writer-ready wait, cardinality sample, DDL,
@@ -172,12 +241,16 @@ mod writer;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
-use self::build::{build_family, build_for, BuildOutcome};
-use self::fixture::load_fixture;
+use self::build::{build_family, build_for, build_index_empty, BuildOutcome};
+use self::fixture::{
+    load_fixture, load_fixture_timed, overlay_len_note, quiesce_repo, scan_all_rows,
+    scan_snapshot_rows,
+};
 use self::model::{
     env_u64, phase_bound, skipped_line, Run, DEFAULT_ROWS, VECTOR_DIM, VECTOR_MAX_ROWS,
 };
 use self::writer::{pace_from_env, WriterPace};
+use tokio::time::Instant;
 
 /// Real bench entry point: the tracked wrapper
 /// `benches/durability/scale_envelope.rs` owns `fn main` and the peak
@@ -195,10 +268,11 @@ pub async fn run() {
     let mode = match std::env::var("SHAMIR_SCALE_ENVELOPE_MODE") {
         Ok(ref m) if m == "all" => "all",
         Ok(ref m) if m == "indexed" => "indexed",
+        Ok(ref m) if m == "scaling" => "scaling",
         Ok(other) => {
             println!(
                 "SCALE_ERROR error=invalid_mode value={other} \
-                 accepted=all,indexed env=SHAMIR_SCALE_ENVELOPE_MODE"
+                 accepted=all,indexed,scaling env=SHAMIR_SCALE_ENVELOPE_MODE"
             );
             std::process::exit(1);
         }
@@ -206,10 +280,27 @@ pub async fn run() {
         Err(_) => {
             println!(
                 "SCALE_ERROR error=invalid_mode value=<non_unicode> \
-                 accepted=all,indexed env=SHAMIR_SCALE_ENVELOPE_MODE"
+                 accepted=all,indexed,scaling env=SHAMIR_SCALE_ENVELOPE_MODE"
             );
             std::process::exit(1);
         }
+    };
+    // Strict scaling-rows parsing BEFORE the config note (and before any
+    // phase): empty, malformed, zero or empty-token lists fail here.
+    let scaling_rows = if mode == "scaling" {
+        match model::parse_scaling_rows() {
+            Ok(v) => v,
+            Err(e) => {
+                println!(
+                    "SCALE_ERROR error=invalid_scaling_rows {e} \
+                     env=SHAMIR_SCALE_ENVELOPE_SCALING_ROWS \
+                     default=50000,100000,200000,400000"
+                );
+                std::process::exit(1);
+            }
+        }
+    } else {
+        Vec::new()
     };
     println!(
         "SCALE_NOTE note=config mode={mode} rows={rows} phase_secs={} \
@@ -222,6 +313,8 @@ pub async fn run() {
     let mut run = Run::new();
     if mode == "indexed" {
         indexed::run_indexed(&mut run, rows).await;
+    } else if mode == "scaling" {
+        run_scaling(&mut run, &scaling_rows).await;
     } else {
         // Main fixture: load once, then all six DDL families. After the FIRST
         // failed (errored/timed-out/writer-broken) family the fixture is dirty
@@ -315,4 +408,267 @@ pub async fn run() {
     if run.failed() {
         std::process::exit(1);
     }
+}
+
+/// Scaling-mode phase families, in execution order per row count. The
+/// snapshot scans sit ADJACENT to the list scans (hot snapshot right after
+/// the hot list scan, cold snapshot right after the cold list scan).
+const SCALING_FAMILIES: &[&str] = &[
+    "scaling_load",
+    "scaling_scan_hot",
+    "scaling_scan_snapshot_hot",
+    "scaling_quiesce",
+    "scaling_scan_cold",
+    "scaling_scan_snapshot_cold",
+    "scaling_create_index_regular",
+    "scaling_create_index_sorted",
+];
+
+/// Per-row-count overlay observations: the `overlay_len` measured
+/// immediately before the hot list scan and immediately before the cold
+/// list scan (`None` when that measurement never succeeded).
+struct OverlayObs {
+    hot: Option<usize>,
+    cold: Option<usize>,
+}
+
+/// Endpoint-only exponent fit over successful `n:ms` points, computed from
+/// the UNTRUNCATED positive floating times:
+/// `ln(t_last/t_first) / ln(n_last/n_first)`, two decimals; `unavailable`
+/// with fewer than two points, a degenerate endpoint or a time <= 0.
+fn fit_exponent(points: &[(u64, f64)]) -> String {
+    if points.len() < 2 {
+        return "unavailable".to_string();
+    }
+    let (n0, t0) = points[0];
+    let (n1, t1) = points[points.len() - 1];
+    if n1 == n0 || t0 <= 0.0 || t1 <= 0.0 {
+        return "unavailable".to_string();
+    }
+    format!(
+        "{:.2}",
+        (t1.ln() - t0.ln()) / ((n1 as f64).ln() - (n0 as f64).ln())
+    )
+}
+
+/// `n:m,...` token list of one overlay side per row count (`-` when empty).
+fn overlay_field(ns: &[u64], obs: &[OverlayObs], hot: bool) -> String {
+    let mut s = String::new();
+    for (n, o) in ns.iter().zip(obs.iter()) {
+        let v = if hot { o.hot } else { o.cold };
+        if let Some(v) = v {
+            if !s.is_empty() {
+                s.push(',');
+            }
+            s.push_str(&format!("{n}:{v}"));
+        }
+    }
+    if s.is_empty() {
+        "-".to_string()
+    } else {
+        s
+    }
+}
+
+/// Print ONE `SCALE_SUMMARY mode=scaling` line per phase family: the
+/// measured `n:ms` pairs of the SUCCESSFUL phases (ms with 3 decimals), the
+/// endpoint-only exponent fit, and — on ALL FOUR scan families (list AND
+/// snapshot, hot AND cold) — the same `overlay_len=n:hot/cold,...` field
+/// (see `OverlayObs`): per row count n, the overlay_len measured
+/// immediately before the hot scans (`hot`) and immediately before the
+/// cold scans (`cold`), so the orchestrator can read the before-scan
+/// overlay depth for BOTH scan paths unambiguously; every other family
+/// carries `overlay_len=-`.
+fn print_scaling_summaries(ns: &[u64], points: &[Vec<(u64, f64)>], obs: &[OverlayObs]) {
+    for (fam, pts) in SCALING_FAMILIES.iter().zip(points.iter()) {
+        let pairs = pts
+            .iter()
+            .map(|(n, ms)| format!("{n}:{ms:.3}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let pairs = if pairs.is_empty() {
+            "-".to_string()
+        } else {
+            pairs
+        };
+        let overlay = match *fam {
+            "scaling_scan_hot" | "scaling_scan_snapshot_hot" => overlay_field(ns, obs, true),
+            "scaling_scan_cold" | "scaling_scan_snapshot_cold" => overlay_field(ns, obs, false),
+            _ => "-".to_string(),
+        };
+        println!(
+            "SCALE_SUMMARY mode=scaling phase={fam} points={pairs} exponent={} \
+             overlay_len={overlay}",
+            fit_exponent(pts)
+        );
+    }
+}
+
+/// One row count's scaling phases on a FRESH fixture. A failed/timed-out
+/// phase emits `status=skipped reason=prior_phase_failed` for the remaining
+/// phases of THIS count; the next count still runs on its own fixture.
+/// Successful phase timings land in `points[family_index]` as `(n, ms: f64)`.
+async fn scaling_count(
+    run: &mut Run,
+    n: u64,
+    points: &mut [Vec<(u64, f64)>],
+    overlay: &mut OverlayObs,
+) {
+    // The load summary point is the load phase RECORD's duration — no
+    // separate outer timer around `load_fixture_timed`.
+    let load_phase = format!("scaling_load:{n}");
+    let (loaded, load_ms) = load_fixture_timed(run, &load_phase, n).await;
+    let Some(fixture) = loaded else {
+        for f in &SCALING_FAMILIES[1..] {
+            skipped_line(run, &format!("{f}:{n}"), "-", "prior_phase_failed", 0);
+        }
+        return;
+    };
+    points[0].push((n, load_ms));
+
+    // Hot scan: immediately after the load, MVCC overlay winners pending.
+    // True overlay depth measured via `mvcc_store().overlay_len()` first.
+    let hot_phase = format!("scaling_scan_hot:{n}");
+    // ONE absolute deadline shared by the note lookup and the scan phase:
+    // the note's `get_table` is bounded and the scan is never an unbounded
+    // inter-phase await.
+    let hot_deadline = Instant::now() + phase_bound();
+    let Some(hot_overlay) = overlay_len_note(run, &fixture.repo, &hot_phase, n, hot_deadline).await
+    else {
+        for f in &SCALING_FAMILIES[2..] {
+            skipped_line(run, &format!("{f}:{n}"), "-", "prior_phase_failed", 0);
+        }
+        return;
+    };
+    let hot = scan_all_rows(run, &hot_phase, &fixture.repo, n, hot_deadline).await;
+    // Stored IMMEDIATELY after the pre-scan measurement (before the scan
+    // itself), so the summary records the true pre-scan overlay even when a
+    // later phase of this count fails.
+    overlay.hot = Some(hot_overlay);
+    let Some(hot_ms) = hot else {
+        for f in &SCALING_FAMILIES[2..] {
+            skipped_line(run, &format!("{f}:{n}"), "-", "prior_phase_failed", 0);
+        }
+        return;
+    };
+    points[1].push((n, hot_ms));
+    let snap_hot = scan_snapshot_rows(
+        run,
+        &format!("scaling_scan_snapshot_hot:{n}"),
+        &fixture.repo,
+        n,
+    )
+    .await;
+    let Some(snap_hot_ms) = snap_hot else {
+        for f in &SCALING_FAMILIES[3..] {
+            skipped_line(run, &format!("{f}:{n}"), "-", "prior_phase_failed", 0);
+        }
+        return;
+    };
+    points[2].push((n, snap_hot_ms));
+
+    // Quiesce: counter persist + flush/clean-horizon checkpoint + journal
+    // writer termination via BOTH public shutdown seams, then the REAL
+    // overlay drain (`gc_overlay_to` at the repo gate's durable watermark),
+    // all under ONE deadline. Overlay_len reported before and after.
+    let quiesced = quiesce_repo(run, &format!("scaling_quiesce:{n}"), &fixture.repo, n).await;
+    let Some(quiet_ms) = quiesced.map(|(ms, _)| ms) else {
+        for f in &SCALING_FAMILIES[4..] {
+            skipped_line(run, &format!("{f}:{n}"), "-", "prior_phase_failed", 0);
+        }
+        return;
+    };
+    points[3].push((n, quiet_ms));
+
+    // Cold scans: same enumerations after the overlay has been drained
+    // (even when the post-GC length was non-zero and reported
+    // `overlay_not_drained`, the cold scans still run).
+    let cold_phase = format!("scaling_scan_cold:{n}");
+    // Same single shared per-phase deadline as the hot side.
+    let cold_deadline = Instant::now() + phase_bound();
+    let Some(cold_overlay) =
+        overlay_len_note(run, &fixture.repo, &cold_phase, n, cold_deadline).await
+    else {
+        for f in &SCALING_FAMILIES[5..] {
+            skipped_line(run, &format!("{f}:{n}"), "-", "prior_phase_failed", 0);
+        }
+        return;
+    };
+    let cold = scan_all_rows(run, &cold_phase, &fixture.repo, n, cold_deadline).await;
+    // As above: recorded before the scan, not after the whole group.
+    overlay.cold = Some(cold_overlay);
+    let Some(cold_ms) = cold else {
+        for f in &SCALING_FAMILIES[5..] {
+            skipped_line(run, &format!("{f}:{n}"), "-", "prior_phase_failed", 0);
+        }
+        return;
+    };
+    points[4].push((n, cold_ms));
+    let snap_cold = scan_snapshot_rows(
+        run,
+        &format!("scaling_scan_snapshot_cold:{n}"),
+        &fixture.repo,
+        n,
+    )
+    .await;
+    let Some(snap_cold_ms) = snap_cold else {
+        for f in &SCALING_FAMILIES[6..] {
+            skipped_line(run, &format!("{f}:{n}"), "-", "prior_phase_failed", 0);
+        }
+        return;
+    };
+    points[5].push((n, snap_cold_ms));
+
+    // DDL WITHOUT any concurrent writer: one absolute deadline each, DDL
+    // time measured from the actual DDL call; the sorted build is skipped
+    // after a failed regular build.
+    let regular = build_index_empty(
+        run,
+        &fixture.repo,
+        &format!("scaling_create_index_regular:{n}"),
+        "regular",
+        n,
+        Instant::now() + phase_bound(),
+    )
+    .await;
+    let Some(reg_ms) = regular else {
+        skipped_line(
+            run,
+            &format!("scaling_create_index_sorted:{n}"),
+            "-",
+            "prior_phase_failed",
+            0,
+        );
+        return;
+    };
+    points[6].push((n, reg_ms));
+    let sorted = build_index_empty(
+        run,
+        &fixture.repo,
+        &format!("scaling_create_index_sorted:{n}"),
+        "sorted",
+        n,
+        Instant::now() + phase_bound(),
+    )
+    .await;
+    if let Some(sorted_ms) = sorted {
+        points[7].push((n, sorted_ms));
+    }
+}
+
+/// The scaling mode: for EACH configured row count a fresh fixture runs the
+/// eight phase families; afterwards ONE SCALE_SUMMARY per family.
+pub async fn run_scaling(run: &mut Run, ns: &[u64]) {
+    let mut points: Vec<Vec<(u64, f64)>> = vec![Vec::new(); SCALING_FAMILIES.len()];
+    let mut obs: Vec<OverlayObs> = ns
+        .iter()
+        .map(|_| OverlayObs {
+            hot: None,
+            cold: None,
+        })
+        .collect();
+    for (i, n) in ns.iter().enumerate() {
+        scaling_count(run, *n, &mut points, &mut obs[i]).await;
+    }
+    print_scaling_summaries(ns, &points, &obs);
 }

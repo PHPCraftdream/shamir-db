@@ -76,7 +76,10 @@ async fn indexed_config(run: &mut Run, cfg: &str, families: &[&str], rows: u64) 
             skipped_line(run, &empty_phase, f, "prior_phase_failed", 0);
             continue;
         }
-        if build_index_empty(run, &fixture.repo, &empty_phase, f, deadline).await {
+        if build_index_empty(run, &fixture.repo, &empty_phase, f, 0, deadline)
+            .await
+            .is_some()
+        {
             expected.push(f);
         } else {
             usable = false;

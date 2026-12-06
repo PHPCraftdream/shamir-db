@@ -24,6 +24,40 @@ pub const DEFAULT_WRITER_MAX_ROWS: u64 = 2_000;
 pub const VECTOR_MAX_ROWS: u64 = 4_000_000;
 pub const VECTOR_DIM: u32 = 64;
 
+/// Scaling mode row counts (env `SHAMIR_SCALE_ENVELOPE_SCALING_ROWS`),
+/// comma-separated strict u64 list, default below.
+pub const DEFAULT_SCALING_ROWS: &[u64] = &[50_000, 100_000, 200_000, 400_000];
+
+/// Strict parse of `SHAMIR_SCALE_ENVELOPE_SCALING_ROWS`: comma-separated
+/// positive u64 tokens; empty, malformed, zero or empty-token lists are
+/// errors (caller prints SCALE_ERROR and exits before any phase). Absence
+/// defaults to `DEFAULT_SCALING_ROWS`.
+pub fn parse_scaling_rows() -> Result<Vec<u64>, String> {
+    let raw = match std::env::var("SHAMIR_SCALE_ENVELOPE_SCALING_ROWS") {
+        Ok(v) => v,
+        Err(std::env::VarError::NotPresent) => return Ok(DEFAULT_SCALING_ROWS.to_vec()),
+        Err(_) => return Err("reason=non_unicode".to_string()),
+    };
+    if raw.is_empty() {
+        return Err("reason=empty".to_string());
+    }
+    let mut out = Vec::new();
+    for tok in raw.split(',') {
+        if tok.trim().is_empty() {
+            return Err(format!("reason=empty_token raw={raw}"));
+        }
+        let v: u64 = tok
+            .trim()
+            .parse()
+            .map_err(|_| format!("reason=malformed raw={raw} token={tok}"))?;
+        if v == 0 {
+            return Err(format!("reason=zero raw={raw} token={tok}"));
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
 pub fn env_u64(name: &str, default: u64) -> u64 {
     std::env::var(name)
         .ok()
