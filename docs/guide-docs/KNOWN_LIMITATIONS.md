@@ -30,6 +30,7 @@ Once a rename attempt ends in doubt, the rename fence stays raised and there is 
 - **Upgrade requires stopping the service** for backup and format migration ([operations guide](guide/07-operations.md#штамп-формата-и-обновление-версии-format-epoch)).
 - **Data compatibility from the first-release epoch is `PROPOSED, owner decision pending`** ([compatibility policy](COMPATIBILITY_POLICY.md)).
 - **Procedures are not wholly transactional:** individual `db_*` calls and ordinary batches do not undo completed operations; only a transactional `db_execute` batch is atomic ([release requirement](../dev-artifacts/release-1/06-deferred-and-non-goals.md#4-что-записать-в-руководство-к-первому-релизу)).
+- **No long-running memory test and no full-volume test.** Resident memory has been measured in one-shot runs only (up to 4.7 GiB after loading 1,000,000 rows with all six index families), not over a long soak, so unbounded growth over days is not ruled out. Failure of the disk is covered by injected errors (WAL, checkpoint, online backup) and one real I/O failure, but no test fills a real volume: the behaviour of the server on `ENOSPC` is not verified. Keep free disk space and monitor memory.
 
 See [detailed first-release boundaries](guide/first-release-boundaries.md).
 
