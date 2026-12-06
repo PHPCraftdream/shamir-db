@@ -67,8 +67,15 @@ describe('round C4k: the FieldRuleDto adapter', () => {
   });
 
   it('an unknown member id is the decode class (deny_unknown_fields, FieldRuleWire)', () => {
-    // fixmap(1) {21: nil} — the first id past `auto_now_add` (20).
-    expect(() => read('8115c0', 'FieldRuleDto')).toThrowError(expect.objectContaining({ kind: 'decode' }));
+    // TS-only probe (field_rule_tests.rs lines 559-562): fixmap(3) with the
+    // two REQUIRED members present and valid — {0: ["a"], 1: "int",
+    // 21: nil} — the unknown trailing id 21 (the first id past
+    // `auto_now_add` 20) is `decode`, ISOLATED from the missing-required-
+    // member case (a one-member {21: nil} frame without path/type would
+    // conflate the two classes).
+    expect(() => read('830091a16101a3696e7415c0', 'FieldRuleDto')).toThrowError(
+      expect.objectContaining({ kind: 'decode' }),
+    );
   });
 
   it('a string identifier is the invalid-identifier class at the struct site', () => {

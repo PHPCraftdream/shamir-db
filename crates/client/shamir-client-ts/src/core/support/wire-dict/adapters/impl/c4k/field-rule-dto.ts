@@ -7,10 +7,11 @@
  * header above 15 entries) — never the flattened named object; the adapter
  * owns ONLY that numeric form.
  *
- * Exact golden literals (`converted/ddl_side/field_rule_tests.rs`, each
- * enforced against the REAL encoder by `wire_encode` in
- * `field_rule_numeric_simple_oracles_round_trips` lines 290-353 and
- * `field_rule_numeric_full_round_trip_and_absence` lines 357-446):
+ * Exact golden literals (`converted/ddl_side/field_rule_tests.rs`;
+ * `SIMPLE`/`KEYSET_MIN`/`FULL` are enforced against the REAL encoder by
+ * `wire_encode` in `field_rule_numeric_simple_oracles_round_trip` lines
+ * 290-353 and `field_rule_numeric_full_round_trip_and_absence` lines
+ * 357-446, while `MINIMAL_NUMERIC` is DECODER coverage only):
  * - `MINIMAL_NUMERIC` lines 117-121: `82 00 91 a1 61 01 a3 "int"` (10
  *   bytes, only ids 0 and 1);
  * - `SIMPLE_NUMERIC` lines 94-100: ids 0, 1, 3, 10 (20 bytes);
@@ -90,6 +91,18 @@ const FLAG_IDS: ReadonlySet<number> = new Set([KEYSET_SAFE, AUTO_NOW, AUTO_NOW_A
 
 function decodeError(message: string): WireStrictError {
   return new WireStrictError('decode', `FieldRuleDto: ${message}`);
+}
+
+/** Remap a scalar-at-struct-site header error to the `decode` class. */
+function readWireStructHeader(reader: StrictReader, what: string): number {
+  try {
+    return reader.readStructHeader();
+  } catch (error) {
+    if (error instanceof WireStrictError && error.kind === 'invalid-shape') {
+      throw new WireStrictError('decode', `${what}: wire struct must be a keyed map, not a scalar`);
+    }
+    throw error;
+  }
 }
 
 function requireString(value: unknown, wire: string): string {
@@ -184,7 +197,7 @@ export const FIELD_RULE_DTO_ADAPTER: WireDictAdapter = {
 
   read(reader: StrictReader, budget: number): unknown {
     if (budget <= 0) throw decodeError('nested slice depth budget exceeded');
-    const count = reader.readStructHeader();
+    const count = readWireStructHeader(reader, 'FieldRuleDto');
     const seen = new Set<number>();
     const values = new Map<number, unknown>();
     for (let i = 0; i < count; i += 1) {

@@ -1,17 +1,17 @@
 /**
  * Round C4k (task #2030, prompt 277) standalone accept vectors: the flat
- * 21-field `FieldRuleDto` adapter and the `Select` struct, DATA ONLY. Every
+ * 21-field `FieldRuleDto` adapter, DATA ONLY. Every
  * hex lives in the shared `numeric_vectors.json`; every `expected` is the
  * exact named form `readSliceValue` produces and the ONLY form
  * `writeSliceValue` re-encodes canonically. Rust goldens:
  * - `field-rule-*`: `converted/ddl_side/field_rule_tests.rs`
  *   (`MINIMAL_NUMERIC` lines 117-121, `SIMPLE_NUMERIC` lines 94-100,
- *   `KEYSET_MIN_NUMERIC` lines 106-112, `FULL_NUMERIC` lines 175-199, each
- *   asserted against the REAL `wire_encode` at lines 290-446);
- * - `select-empty-all`: bytes 10-15 of the ReadQuery golden
- *   (`converted/read_side/filter/read_query_tests.rs` NUMERIC, asserted
- *   line 56 against the REAL encoder).
- * `QueryRecord` is NOT admitted this round: no converted oracle pins its
+ *   `KEYSET_MIN_NUMERIC` lines 106-112, `FULL_NUMERIC` lines 175-199;
+ *   SIMPLE/KEYSET_MIN/FULL are encoder-asserted at lines 290-446,
+ *   `MINIMAL_NUMERIC` is decoder coverage only).
+ * `Select` is NOT admitted this round (blocked: its closure would push the
+ * slice graph longest path / SLICE_DEPTH_BUDGET to 5 — owner budget
+ * decision required). `QueryRecord` is NOT admitted this round: no converted oracle pins its
  * exact numeric bytes with golden literals (`response_tests.rs` variant 27
  * asserts against `wire_encode` and prefix/roundtrip only), so it has no
  * vectors, no adapter and no generated row.
@@ -31,7 +31,7 @@ function rule(overrides: Readonly<Record<string, unknown>>): Readonly<Record<str
   };
 }
 
-/** The 5 round-C4k standalone frames. */
+/** The 4 round-C4k standalone frames. */
 export const C4K_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // field-rule-minimal (10 bytes): fixmap(2) {0: ["a"], 1: "int"}. Recount:
   // 1 + (1 + 3) + (1 + 4) = 10. Second recount: 20 hex digits, even.
@@ -55,8 +55,4 @@ export const C4K_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       format: 'uuid', compare: { other: ['b'], op: '>' },
       foreign_key: { ref_table: 't', ref_field: 'c', on_delete: 'restrict', on_update: 'no_action' },
       unique: true, auto_now: true, auto_now_add: true }) },
-  // select-empty-all (6 bytes): fixmap(2) {0: [All = 00], 1: false}. The
-  // Select::all() sub-frame. Recount: 1 + (1 + 2) + 2 = 6. Second recount:
-  // 12 hex digits, even.
-  { name: 'select-empty-all', type: 'Select', expected: { items: ['all'], distinct: false } },
 ];

@@ -150,8 +150,10 @@ describe('shared numeric vectors: fixture integrity', () => {
     // `81 01 a1 78` = Page {1: "x"}, a string where the `page_size` u64
     // member grammar wants an unsigned — `pagination_tests.rs`
     // `pagination_has_handwritten_typed_error_cases`,
-    // `assert_error(&[0x81, 0x01, 0xa1, b'x'], Expected::Decode)`) = 164.
-    expect(rejects.length).toBe(164);
+    // `assert_error(&[0x81, 0x01, 0xa1, b'x'], Expected::Decode)`) = 164;
+    // round C4k (task #2030) appends 2 FieldRuleDto rejects (the scalar
+    // struct frames `c0`/`00`, both `decode`) = 166.
+    expect(rejects.length).toBe(166);
   });
 
   it('every vector name is unique', () => {

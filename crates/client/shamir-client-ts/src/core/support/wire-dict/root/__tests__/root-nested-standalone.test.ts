@@ -32,7 +32,7 @@ import { NESTED_BASE_ACCEPT_VECTORS } from '../../__tests__/rounds/base-standalo
 import { C4J_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/c4j/c4j-standalone-vectors.js';
 // Round C4j2: the read-chain enums and the DDL constraint/index DTOs.
 import { C4J2_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/c4j/c4j2-standalone-vectors.js';
-// Round C4k: the FieldRuleDto adapter and the Select struct.
+// Round C4k: the FieldRuleDto adapter.
 import { C4K_NESTED_ACCEPT_VECTORS } from '../../__tests__/rounds/c4j/c4k-standalone-vectors.js';
 import {
   isSliceAdapter,
@@ -156,14 +156,14 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // exactly 158 + 23 = 181 rows (no double-count: the pre-existing JSON
     // vector was not part of the previous TS standalone table). Sibling
     // rounds grow the same table, so the shared-file total is a LOWER BOUND.
-    expect(NESTED_ACCEPT_VECTORS.length).toBeGreaterThanOrEqual(286); // round C4k: +5 rows (4 FieldRuleDto, 1 Select)
+    expect(NESTED_ACCEPT_VECTORS.length).toBeGreaterThanOrEqual(285); // round C4k: +4 rows (FieldRuleDto only)
     // Round C4hi adds 22 rows (6 newly slice-owned existing goldens + 16 new
     // oracle-pinned accepts) to the same table: 158 + 23 + 22 = 203. Round
     // C4j adds the 12-row C4J table and routes the 6 newly slice-owned
     // SetOp/UpdateOp/InsertedRecord goldens: 203 + 18 = 221; the two
     // `query-value-bin-*`/`query-value-f64-*` rows bring it to 223; round
     // C4j2 appends its 58-row table: 223 + 58 = 281; round C4k appends its
-    // 5-row table (4 FieldRuleDto, 1 Select): 281 + 5 = 286.
+    // 4-row table (FieldRuleDto): 281 + 4 = 285.
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -326,15 +326,17 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // member and the unknown `fts_tokenizer` of
     // `create_index_op_rejects_unknown_tokenizer`) = 562
     // vectors (398 accept / 164 reject), root counts unchanged, and
-    // routes the table to 281 standalone rows. Round C4k appends 5 accepts
-    // (4 FieldRuleDto, 1 Select; `QueryRecord` and the `record` root frame
-    // stay OUT — no converted exact-byte oracle) = 567 vectors (403 accept
-    // / 164 reject), root counts unchanged.
+    // routes the table to 281 standalone rows. Round C4k appends 4 accepts
+    // (FieldRuleDto; `Select` is BLOCKED this round — its closure would
+    // push the graph longest path past SLICE_DEPTH_BUDGET) and 2 rejects
+    // (the scalar `FieldRuleDto` struct frames `c0`/`00`; `QueryRecord` and
+    // the `record` root frame stay OUT — no converted exact-byte oracle)
+    // = 568 vectors (402 accept / 166 reject), root counts unchanged.
     const rootAccepts = vectors.filter((candidate) => candidate.kind === 'accept' && candidate.family === 'root');
     expect(rootAccepts.length).toBe(55); // round C4f item 5 adds the 5 DbResponse frames
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(30);
-    expect(vectors.length).toBe(567); // 488 (round C4j) + 74 (round C4j2: 58 accepts + 16 rejects) + 5 (round C4k: 4 FieldRuleDto + 1 Select accepts)
+    expect(vectors.length).toBe(568); // 488 (round C4j) + 74 (round C4j2: 58 accepts + 16 rejects) + 6 (round C4k: 4 FieldRuleDto accepts + 2 FieldRuleDto rejects)
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

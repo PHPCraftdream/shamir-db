@@ -544,7 +544,6 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 0, wire: 'unsubscribe', type: 'u64', option: false, serde: [] }),
     ]),
   }),
-  'Select': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'items', type: 'SelectItem', option: false, vec: true, serde: [] }), Object.freeze({ index: 1, wire: 'distinct', type: 'bool', option: false, dv: false, serde: [['default']] })]) }),
   'GroupBy': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'fields', type: 'string-array', option: false, vec: true, serde: [] }), Object.freeze({ index: 1, wire: 'having', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] })]) }),
   'PaginationInfo': Object.freeze({
     deny: false,

@@ -13,10 +13,12 @@ export { PINNED_DESERIALIZE_WITH, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_S
  * `C4GH_SLICE_ADDITIONS` / `C4F_SLICE_ADDITIONS`): it joins the slice ONLY
  * through its own `STRUCT_ORACLE_SEEDS` entry, and an unpinned rider fails
  * closed and stays out. Riders today: `Select` closes over the newly seeded
- * ext enum `SelectItem` — round C4k (task #2030, prompt 277) SEEDED it in
- * `STRUCT_ORACLE_SEEDS` (the `Select::all()` sub-frame of
- * `read_query_tests.rs` NUMERIC bytes 10-15) and it joined the slice —
- * while `ReadQuery` closes over `Pagination` AND the still-unpinned
+ * ext enum `SelectItem` (the `Select::all()` sub-frame of
+ * `read_query_tests.rs` NUMERIC bytes 10-15) but round C4k (task #2030,
+ * prompt 277) BLOCKED it — its closure would push the slice graph longest
+ * path / `SLICE_DEPTH_BUDGET` to 5, an owner budget decision — so it stays
+ * OUT (`C4K_BLOCKED_TYPES` in `../c4k-seeds.ts`), while `ReadQuery` closes
+ * over `Pagination` AND the still-unpinned
  * `Temporal` plus the unpinned skip predicates `Pagination::is_none` /
  * `Temporal::is_latest` and the unpinned default fn `default_select`, so it
  * stays OUT (its unseeded closure must not ride the C4j2 enum admissions

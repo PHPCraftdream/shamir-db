@@ -3698,5 +3698,6 @@
   {"name": "field-rule-simple", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "840091a46e616d6501a6737472696e6703c30a02"},
   {"name": "field-rule-keyset-min", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "840091a46e616d6501a6737472696e6702c306810005"},
   {"name": "field-rule-full", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "de00150091a16101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa47575696410820091a16201a13e118300a17401a163020112c313c314c3"},
-  {"name": "select-empty-all", "family": "Select", "type": "Select", "kind": "accept", "hex": "8200910001c2"}
+  {"name": "reject-field-rule-nil", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "reject", "hex": "c0", "error": "decode"},
+  {"name": "reject-field-rule-bare-int", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "reject", "hex": "00", "error": "decode"}
 ]

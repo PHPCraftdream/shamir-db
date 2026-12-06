@@ -432,11 +432,9 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // `CreateIndexOp` carries the exact `Vec<Vec<String>>` member form
   // (create_index_op_tests.rs MINIMAL_NUMERIC 92-103, FULL_NUMERIC 139-162).
   'ConstraintsDto', 'CreateIndexOp',
-  // Round C4k: `Select` closes over the C4j2 addition `SelectItem`; its
-  // exact bytes are the `Select::all()` sub-frame of the ReadQuery golden
-  // (`read_query_tests.rs` NUMERIC bytes 10-15 `82 00 91 00 01 c2`,
-  // asserted line 56 against the REAL encoder).
-  'Select',
+  // Round C4k: `Select` is BLOCKED (see `../../c4k-seeds.ts`): its closure
+  // would push the slice graph longest path / `SLICE_DEPTH_BUDGET` to 5 —
+  // an owner budget decision is required first, so it is NOT seeded here.
 ]);
 // Round C4f item 4 addition-gate mirror (of `C4F_SLICE_ADDITIONS` in
 // `../nested-seeds.ts`): a struct closing over `StatusRepository` OR the

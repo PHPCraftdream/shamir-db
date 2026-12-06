@@ -124,13 +124,20 @@ const BLOCKED_TYPES = [
   // `../pinned-member-facts.ts`), so an unseeded rider fails closed: no
   // converted exact-byte struct oracle pins either, and both stay OUT of
   // every generated table (the +308/42064 drift). Round C4k (task #2030,
-  // prompt 277) SEEDED `Select` (`STRUCT_ORACLE_SEEDS`: its exact bytes are
-  // the `Select::all()` sub-frame of the ReadQuery golden,
-  // `read_query_tests.rs` NUMERIC bytes 10-15) — it left this blocked list;
-  // `ReadQuery` stays OUT (`Temporal` unpinned, the skip predicates
-  // `Pagination::is_none` / `Temporal::is_latest` unpinned, the default fn
-  // `default_select` unpinned).
+  // prompt 277) first SEEDED `Select` (`STRUCT_ORACLE_SEEDS`: its exact
+  // bytes are the `Select::all()` sub-frame of the ReadQuery golden,
+  // `read_query_tests.rs` NUMERIC bytes 10-15) but then RE-BLOCKED it: its
+  // closure would push the slice graph longest path / `SLICE_DEPTH_BUDGET`
+  // to 5 — an owner budget decision is required first (see `C4K_BLOCKED_TYPES`
+  // in `../../c4k-seeds.ts` and the `c4k-mirror.test.ts` mirror). The other
+  // C4j2 blocked comments are unchanged; `ReadQuery` stays OUT (`Temporal`
+  // unpinned, the skip predicates `Pagination::is_none` /
+  // `Temporal::is_latest` unpinned, the default fn `default_select`
+  // unpinned).
   'ReadQuery',
+  // Round C4k re-block: see the comment above — the budget decision is the
+  // only unblock path.
+  'Select',
 ] as const;
 
 /** Round C4hi promotion list (closed, APPENDED after the blocked list per

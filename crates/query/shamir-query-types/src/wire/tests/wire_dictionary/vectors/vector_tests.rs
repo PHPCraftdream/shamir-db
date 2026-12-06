@@ -35,7 +35,7 @@ use crate::call::CallOp;
 use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
 use crate::read::{
     AggFunc, At, CorruptRecordRef, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem,
-    OrderDirection, Pagination, Select, SelectItem,
+    OrderDirection, Pagination, SelectItem,
 };
 use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
@@ -411,14 +411,15 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // mode-aware serde pair (`converted/ddl_side/field_rule_tests.rs`
     // `MINIMAL_NUMERIC` lines 117-121, `SIMPLE_NUMERIC` lines 94-100,
     // `KEYSET_MIN_NUMERIC` lines 106-112 and `FULL_NUMERIC` lines 175-199:
-    // exact goldens asserted against the REAL `wire_encode` at lines
-    // 290-446) and the `Select` struct (`Select::all()` sub-frame, bytes
-    // 10-15 of the `read_query_tests.rs` NUMERIC golden). `QueryRecord`
+    // `SIMPLE`/`KEYSET_MIN`/`FULL` are exact encoder-asserted goldens
+    // (`field_rule_numeric_simple_oracles_round_trip` and
+    // `field_rule_numeric_full_round_trip_and_absence`, lines 290-446);
+    // `MINIMAL_NUMERIC` lines 117-121 is DECODER coverage only.
+    // `QueryRecord`
     // stays OUT: no converted oracle pins its exact numeric bytes with
     // golden literals (`response_tests.rs` variant 27 asserts against
     // `wire_encode` and prefix/roundtrip only).
     ("FieldRuleDto", roundtrip::<crate::admin::FieldRuleDto>),
-    ("Select", roundtrip::<Select>),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -622,6 +623,13 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     ("Pagination", observe_reject::<Pagination>),
     ("SelectItem", observe_reject::<SelectItem>),
     ("CreateIndexOp", observe_reject::<CreateIndexOp>),
+    // Round C4k (task #2030, prompt 277): `FieldRuleDto` rejects the scalar
+    // struct frame — the bare nil `c0` and the bare fixint `00` both arrive
+    // at the struct header site as the serde `invalid_shape` -> `decode`
+    // mapping (`field_rule_tests.rs` lines 505-514: scalar map keys ->
+    // `InvalidIdentifier`; the scalar-at-struct-site cases follow the same
+    // handwritten typed-error contract).
+    ("FieldRuleDto", observe_reject::<crate::admin::FieldRuleDto>),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

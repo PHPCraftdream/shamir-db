@@ -129,8 +129,6 @@
 
 import {
   ADAPTER_MEMBER_STRUCT_SEEDS,
-  ADAPTER_MODULE_NAMES,
-  ADAPTER_ORACLE_SEEDS,
   BASE58_MEMBER_FIELD_SEEDS,
   BASE58_WITH_FACTS,
   C4C1_SLICE_ADDITIONS,
@@ -155,6 +153,8 @@ import {
   TUPLE_PAIR_STRUCT_SEEDS,
   VEC_FIELD_PATH_MEMBER_SEEDS,
 } from './nested-seeds.js';
+// Round C4k: the round's own seed file AUGMENTS these two lists with `FieldRuleDto`.
+import { C4K_ADAPTER_MODULE_NAMES as ADAPTER_MODULE_NAMES, C4K_ADAPTER_ORACLE_SEEDS as ADAPTER_ORACLE_SEEDS } from '../c4k-seeds.js';
 import { C4J2_SLICE_ADDITIONS, PINNED_DESERIALIZE_WITH, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS } from './pinned-member-facts.js';
 export { ROOT_ADAPTER_PAYLOAD_SEEDS }; // round C4j2: the closure-gate additions set lives in ./pinned-member-facts.js (C4J2_SLICE_ADDITIONS)
 export { ROOT_ENUM_PAYLOAD_SEEDS };
