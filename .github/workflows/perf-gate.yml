@@ -78,6 +78,16 @@ on:
         type: string
         required: false
         default: '50000,100000,200000,400000'
+      scale_scaling_gc:
+        description: SCALE-ENVELOPE scaling-mode opt-in MVCC overlay GC (only exact '1' enables)
+        type: string
+        required: false
+        default: ''
+      scale_scaling_gc_max_rows:
+        description: SCALE-ENVELOPE scaling-mode GC row-count cutoff (empty = harness default 100000)
+        type: string
+        required: false
+        default: ''
 
 env:
   CARGO_TERM_COLOR: always
@@ -120,6 +130,8 @@ jobs:
       SHAMIR_SCALE_ENVELOPE_PHASE_SECS: ${{ inputs.scale_phase_secs }}
       SHAMIR_SCALE_ENVELOPE_MODE: ${{ inputs.scale_mode }}
       SHAMIR_SCALE_ENVELOPE_SCALING_ROWS: ${{ inputs.scale_scaling_rows }}
+      SHAMIR_SCALE_ENVELOPE_SCALING_GC: ${{ inputs.scale_scaling_gc }}
+      SHAMIR_SCALE_ENVELOPE_SCALING_GC_MAX_ROWS: ${{ inputs.scale_scaling_gc_max_rows }}
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
     steps:

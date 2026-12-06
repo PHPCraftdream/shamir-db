@@ -72,6 +72,26 @@ pub fn phase_bound() -> Duration {
     ))
 }
 
+/// Opt-in scaling-mode MVCC overlay GC (env
+/// `SHAMIR_SCALE_ENVELOPE_SCALING_GC`): ONLY the exact value `1` enables it
+/// (default OFF — the cold state comes from close+reopen instead).
+pub fn scaling_gc_enabled() -> bool {
+    std::env::var("SHAMIR_SCALE_ENVELOPE_SCALING_GC").as_deref() == Ok("1")
+}
+
+/// Scaling-mode GC row-count cutoff (env
+/// `SHAMIR_SCALE_ENVELOPE_SCALING_GC_MAX_ROWS`): the opt-in GC fixture is
+/// loaded and measured only at or below this many rows; above it the GC
+/// phases are skipped with `reason=gc_above_max_rows`.
+pub const DEFAULT_SCALING_GC_MAX_ROWS: u64 = 100_000;
+
+pub fn scaling_gc_max_rows() -> u64 {
+    env_u64(
+        "SHAMIR_SCALE_ENVELOPE_SCALING_GC_MAX_ROWS",
+        DEFAULT_SCALING_GC_MAX_ROWS,
+    )
+}
+
 /// Linux process high-water RSS in KiB from `/proc/self/status` (`VmHWM`).
 /// `None` (printed as `unavailable`) on non-Linux or unreadable status.
 pub fn peak_rss_kib() -> Option<u64> {

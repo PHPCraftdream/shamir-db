@@ -19,6 +19,16 @@
 //! REGULAR online index build reads directly (phase-A backfill,
 //! `write_domain_online_index.rs`). `list_stream` is NOT claimed to be the
 //! regular online-build path.
+//!
+//! The scaling COLD state is produced by CLOSE + REOPEN
+//! (`reopen_scaling`: both public shutdown seams, drop, reopen, real table
+//! read, count parity — the same robust routine the all/indexed reopen
+//! phases use, but returning the reopened fixture so the cold scans and DDL
+//! phases run on it). The MVCC overlay GC (`gc_overlay_to`) is ONLY used by
+//! the opt-in `SHAMIR_SCALE_ENVELOPE_SCALING_GC=1` path on an independent
+//! fresh fixture (`flush_repo` times the two shutdown seams separately,
+//! `gc_overlay_phase` times ONLY the GC loop itself); it is never part of
+//! the default cold-state path.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -343,7 +353,9 @@ pub async fn load_indexed(run: &mut Run, phase: &str, fixture: &Fixture, rows: u
 /// a machine-readable `SCALE_NOTE note=scan_bytes` line (the standard
 /// `SCALE_PHASE` line stays authoritative for rows/elapsed). ONLY the
 /// enumeration is timed (the timer starts after `get_table`); on success the
-/// fractional milliseconds are returned.
+/// fractional milliseconds are returned. On the phase deadline the timeout
+/// record reports the ACTUAL rows enumerated so far (a shared counter),
+/// never zero.
 pub async fn scan_all_rows(
     run: &mut Run,
     phase: &str,
@@ -371,9 +383,12 @@ pub async fn scan_all_rows(
         }
     };
     let started = StdInstant::now();
+    // Shared so the timeout branch can report the ACTUAL rows counted so
+    // far, not zero.
+    let rows_so_far = Arc::new(AtomicU64::new(0));
+    let scan_counter = Arc::clone(&rows_so_far);
     let scan = timeout_at(deadline, async {
         let mut stream = mgr.list_stream(1000);
-        let mut rows = 0u64;
         let mut bytes = 0u64;
         while let Some(batch) = stream.next().await {
             let batch = batch.map_err(|e| format!("stream batch {e}"))?;
@@ -385,35 +400,36 @@ pub async fn scan_all_rows(
                     }
                 };
                 bytes += n;
-                rows += 1;
+                scan_counter.fetch_add(1, Ordering::Relaxed);
             }
         }
-        Ok::<(u64, u64), String>((rows, bytes))
+        Ok::<u64, String>(bytes)
     })
     .await;
     let elapsed = started.elapsed();
     let ms = elapsed.as_secs_f64() * 1e3;
+    let counted = rows_so_far.load(Ordering::Relaxed);
     match scan {
-        Ok(Ok((rows, bytes))) if rows == expected => {
-            println!("SCALE_NOTE note=scan_bytes phase={phase} rows={rows} bytes={bytes}");
-            record_scan(run, phase, "ok", "-", rows, ms);
+        Ok(Ok(bytes)) if counted == expected => {
+            println!("SCALE_NOTE note=scan_bytes phase={phase} rows={counted} bytes={bytes}");
+            record_scan(run, phase, "ok", "-", counted, ms);
             Some(ms)
         }
-        Ok(Ok((rows, bytes))) => {
+        Ok(Ok(bytes)) => {
             println!(
                 "SCALE_ERROR phase={phase} error=row_count_mismatch \
-                 counted={rows} expected={expected} bytes={bytes}"
+                 counted={counted} expected={expected} bytes={bytes}"
             );
-            record_scan(run, phase, "error", "row_count_mismatch", rows, ms);
+            record_scan(run, phase, "error", "row_count_mismatch", counted, ms);
             None
         }
         Ok(Err(e)) => {
             println!("SCALE_ERROR phase={phase} error={e}");
-            record_scan(run, phase, "error", "scan_failed", 0, ms);
+            record_scan(run, phase, "error", "scan_failed", counted, ms);
             None
         }
         Err(_) => {
-            record_scan(run, phase, "timeout", "scan_timeout", 0, ms);
+            record_scan(run, phase, "timeout", "scan_timeout", counted, ms);
             None
         }
     }
@@ -427,7 +443,9 @@ pub async fn scan_all_rows(
 /// (the gate's `last_committed`, NOT the durable watermark); batch = 1000.
 /// Each stream item is raw `(Bytes, Bytes)` — the value `Bytes` length is
 /// summed as bytes; one row per item. The row count MUST equal `expected`.
-/// Only the enumeration is timed. `None` on failure.
+/// Only the enumeration is timed (ONE fresh absolute deadline per call).
+/// On the deadline the timeout record reports the ACTUAL rows enumerated so
+/// far (a shared counter), never zero. `None` on failure.
 pub async fn scan_snapshot_rows(
     run: &mut Run,
     phase: &str,
@@ -472,46 +490,49 @@ pub async fn scan_snapshot_rows(
             return None;
         }
     };
+    // Shared so the timeout branch reports the ACTUAL rows counted so far.
+    let rows_so_far = Arc::new(AtomicU64::new(0));
+    let scan_counter = Arc::clone(&rows_so_far);
     let scan = timeout_at(deadline, async {
         let mut stream = std::pin::pin!(stream);
-        let mut rows = 0u64;
         let mut bytes = 0u64;
         while let Some(batch) = stream.next().await {
             let batch = batch.map_err(|e| format!("snapshot batch {e}"))?;
             for (_id, value) in batch {
                 bytes += value.len() as u64;
-                rows += 1;
+                scan_counter.fetch_add(1, Ordering::Relaxed);
             }
         }
-        Ok::<(u64, u64), String>((rows, bytes))
+        Ok::<u64, String>(bytes)
     })
     .await;
     let elapsed = started.elapsed();
     let ms = elapsed.as_secs_f64() * 1e3;
+    let counted = rows_so_far.load(Ordering::Relaxed);
     match scan {
-        Ok(Ok((rows, bytes))) if rows == expected => {
+        Ok(Ok(bytes)) if counted == expected => {
             println!(
-                "SCALE_NOTE note=scan_bytes phase={phase} rows={rows} bytes={bytes} \
+                "SCALE_NOTE note=scan_bytes phase={phase} rows={counted} bytes={bytes} \
                  at_version={version} source=mvcc_snapshot_stream"
             );
-            record_scan(run, phase, "ok", "-", rows, ms);
+            record_scan(run, phase, "ok", "-", counted, ms);
             Some(ms)
         }
-        Ok(Ok((rows, bytes))) => {
+        Ok(Ok(bytes)) => {
             println!(
                 "SCALE_ERROR phase={phase} error=row_count_mismatch \
-                 counted={rows} expected={expected} bytes={bytes} at_version={version}"
+                 counted={counted} expected={expected} bytes={bytes} at_version={version}"
             );
-            record_scan(run, phase, "error", "row_count_mismatch", rows, ms);
+            record_scan(run, phase, "error", "row_count_mismatch", counted, ms);
             None
         }
         Ok(Err(e)) => {
             println!("SCALE_ERROR phase={phase} error={e}");
-            record_scan(run, phase, "error", "snapshot_scan_failed", 0, ms);
+            record_scan(run, phase, "error", "snapshot_scan_failed", counted, ms);
             None
         }
         Err(_) => {
-            record_scan(run, phase, "timeout", "snapshot_scan_timeout", 0, ms);
+            record_scan(run, phase, "timeout", "snapshot_scan_timeout", counted, ms);
             None
         }
     }
@@ -584,37 +605,154 @@ fn record_scan(run: &mut Run, phase: &str, status: &str, reason: &str, rows: u64
     });
 }
 
-/// Quiesce the write path of a fixture WITHOUT a concurrent writer: the
-/// direct inserts only bump the in-memory counter, so persist it, then
-/// await journal-writer termination via BOTH public seams the reopen phase
-/// already uses — `RepoInstance::shutdown_clean` (remaining budget of the
-/// ONE absolute deadline: flush + clean-horizon checkpoint) and
-/// `RepoInstance::seed_stop_journal_writer` (`shutdown_and_wait` on the
-/// changefeed journal writer). THEN, still under the SAME one-phase
-/// deadline, the overlay is truly drained: the repo gate's ACTUAL durable
-/// watermark is obtained via the public `RepoInstance::tx_gate()` /
-/// `RepoTxGate::durable_watermark()` (NOT
-/// `MvccStore::current_committed_version()`, which is the gate's
-/// `last_committed`), and `MvccStore::gc_overlay_to(watermark)` is called
-/// (a sync call). The overlay length is reported BEFORE and AFTER the GC
-/// via the public `TableManager::mvcc_store()` / `overlay_len()` seam on
-/// `SCALE_NOTE note=overlay_len ... stage=pre_gc|post_gc` lines; a
-/// non-zero post-GC length additionally prints
-/// `SCALE_NOTE note=overlay_not_drained ...` and the caller STILL runs the
-/// cold scan. The repository stays usable after the flush window (the
-/// cold-open close latch is lifted at window end), so the fixture remains
-/// valid for the cold scan, the snapshot scans and the DDL phases.
-/// Returns `(fractional ms, post-gc overlay_len)` on success.
-pub async fn quiesce_repo(
+/// Scaling COLD state: CLOSE + REOPEN of an already-loaded fixture via the
+/// SAME robust routine the all/indexed reopen phases use — the pre-shutdown
+/// cardinality sample (`count_before`), counter persist, journal-writer
+/// termination via BOTH public seams (`RepoInstance::shutdown_clean` with
+/// the remaining budget, then `RepoInstance::seed_stop_journal_writer`),
+/// drop, reopen via the shared `open` (with its retries), a REAL table read
+/// and a count; `count_after` must equal `count_before`, be > 0, and the
+/// read must be non-empty. The ONE absolute phase deadline covers EVERY
+/// await. Unlike `reopen_existing` this RETURNS the reopened fixture so the
+/// cold scans and the DDL phases run on it. Returns the reopened fixture
+/// AND the fractional phase duration in ms (the scaling summary point);
+/// `None` (failed/timeout record emitted, fixture never reused) on any
+/// failure.
+pub async fn reopen_scaling(
     run: &mut Run,
     phase: &str,
-    repo: &RepoInstance,
-    n: u64,
-) -> Option<(f64, usize)> {
+    fixture: Fixture,
+) -> Option<(Fixture, f64)> {
     let deadline = Instant::now() + phase_bound();
     let _ = shamir_bench_utils::peak_mem::reset();
     let started = StdInstant::now();
-    let drained = timeout_at(deadline, async {
+    let Fixture { _dir, repo } = fixture;
+    let path = _dir.path().to_path_buf();
+    let reopened = timeout_at(deadline, async {
+        let mgr0 = repo.get_table(TABLE).await.map_err(|e| {
+            println!("SCALE_ERROR phase={phase} error=get_table {e}");
+            "get_table_failed"
+        })?;
+        let count_before = current_rows(&mgr0).await.map_err(|e| {
+            println!("SCALE_ERROR phase={phase} error={e}");
+            "cardinality_read_failed"
+        })?;
+        mgr0.counter().persist().await.map_err(|e| {
+            println!("SCALE_ERROR phase={phase} error=counter_persist {e}");
+            "counter_persist_failed"
+        })?;
+        drop(mgr0);
+        let budget = deadline.saturating_duration_since(Instant::now());
+        if let Err(e) = repo.shutdown_clean(budget).await {
+            println!("SCALE_ERROR phase={phase} error=shutdown_clean {e}");
+            return Err("shutdown_clean_failed");
+        }
+        if let Err(e) = repo.seed_stop_journal_writer().await {
+            println!("SCALE_ERROR phase={phase} error=seed_stop_journal_writer {e}");
+            return Err("journal_writer_stop_failed");
+        }
+        drop(repo);
+        let repo = open(path).await.map_err(|e| {
+            println!("SCALE_ERROR phase={phase} error={e}");
+            "reopen_failed"
+        })?;
+        let mgr = repo.get_table(TABLE).await.map_err(|e| {
+            println!("SCALE_ERROR phase={phase} error=get_table {e}");
+            "get_table_failed"
+        })?;
+        let read_count = readiness_read(&mgr).await.map_err(|e| {
+            println!("SCALE_ERROR phase={phase} error={e}");
+            "read_failed"
+        })?;
+        let count_after = current_rows(&mgr).await.map_err(|e| {
+            println!("SCALE_ERROR phase={phase} error={e}");
+            "count_read_failed"
+        })?;
+        if count_after != count_before {
+            println!(
+                "SCALE_ERROR phase={phase} error=count_mismatch \
+                 count_before={count_before} count_after={count_after}"
+            );
+            return Err("count_mismatch");
+        }
+        if count_after == 0 {
+            println!(
+                "SCALE_ERROR phase={phase} error=empty_after_reopen \
+                 count_before={count_before}"
+            );
+            return Err("empty_after_reopen");
+        }
+        if read_count == 0 {
+            println!(
+                "SCALE_ERROR phase={phase} error=empty_read_on_nonempty_table \
+                 count={count_after}"
+            );
+            return Err("empty_read");
+        }
+        println!(
+            "SCALE_NOTE phase={phase} note=ready count={count_after} \
+             read_records={read_count}"
+        );
+        Ok((repo, count_before))
+    })
+    .await;
+    let reopened = match reopened {
+        Ok(p) => p,
+        Err(_) => Err("reopen_timeout"),
+    };
+    let elapsed = started.elapsed();
+    let ms = elapsed.as_secs_f64() * 1e3;
+    match reopened {
+        Ok((repo, count)) => {
+            run.record(PhaseRecord {
+                phase,
+                family: "-",
+                status: "ok",
+                rows: count,
+                writer_rows: 0,
+                writer_total_rows: 0,
+                elapsed,
+                rows_per_sec: 0.0,
+                stall_max_ms: 0.0,
+                reason: "-",
+            });
+            Some((Fixture { _dir, repo }, ms))
+        }
+        Err(reason) => {
+            run.record(PhaseRecord {
+                phase,
+                family: "-",
+                status: if reason == "reopen_timeout" {
+                    "timeout"
+                } else {
+                    "error"
+                },
+                rows: 0,
+                writer_rows: 0,
+                writer_total_rows: 0,
+                elapsed,
+                rows_per_sec: 0.0,
+                stall_max_ms: 0.0,
+                reason,
+            });
+            None
+        }
+    }
+}
+
+/// GC-path flush phase (`scaling_flush:<n>`, opt-in GC fixture ONLY — never
+/// the default cold-state path): counter persist, then the TWO public
+/// shutdown seams each TIMED ON THEIR OWN under ONE phase deadline —
+/// `RepoInstance::shutdown_clean` (remaining budget) and
+/// `RepoInstance::seed_stop_journal_writer`. Each duration is printed on its
+/// own machine-readable note (`SCALE_NOTE note=shutdown_clean phase=<p>
+/// elapsed_ms=<f>` and `SCALE_NOTE note=journal_stop phase=<p>
+/// elapsed_ms=<f>`); the phase record's total is the SUM of the two (the
+/// persist is setup, not measured). Returns the fractional total ms.
+pub async fn flush_repo(run: &mut Run, phase: &str, repo: &RepoInstance) -> Option<f64> {
+    let deadline = Instant::now() + phase_bound();
+    let _ = shamir_bench_utils::peak_mem::reset();
+    let flushed = timeout_at(deadline, async {
         let mgr = repo
             .get_table(TABLE)
             .await
@@ -625,14 +763,70 @@ pub async fn quiesce_repo(
             .map_err(|e| format!("counter_persist {e}"))?;
         drop(mgr);
         let budget = deadline.saturating_duration_since(Instant::now());
+        let t0 = StdInstant::now();
         repo.shutdown_clean(budget)
             .await
             .map_err(|e| format!("shutdown_clean {e}"))?;
+        let clean_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let t1 = StdInstant::now();
         repo.seed_stop_journal_writer()
             .await
             .map_err(|e| format!("seed_stop_journal_writer {e}"))?;
-        // Actual durable watermark from the repo's transaction gate, then
-        // the synchronous overlay GC (same deadline scope).
+        let journal_ms = t1.elapsed().as_secs_f64() * 1e3;
+        println!("SCALE_NOTE note=shutdown_clean phase={phase} elapsed_ms={clean_ms:.3}");
+        println!("SCALE_NOTE note=journal_stop phase={phase} elapsed_ms={journal_ms:.3}");
+        Ok::<f64, String>(clean_ms + journal_ms)
+    })
+    .await;
+    // Destructure ONCE: the outcome is consumed exactly once (E0382).
+    let (elapsed, status, reason, result) = match flushed {
+        Ok(Ok(total_ms)) => (
+            Duration::from_secs_f64(total_ms / 1e3),
+            "ok",
+            "-",
+            Some(total_ms),
+        ),
+        Ok(Err(e)) => {
+            println!("SCALE_ERROR phase={phase} error={e}");
+            (Duration::ZERO, "error", "flush_failed", None)
+        }
+        Err(_) => (Duration::ZERO, "timeout", "flush_timeout", None),
+    };
+    run.record(PhaseRecord {
+        phase,
+        family: "-",
+        status,
+        rows: 0,
+        writer_rows: 0,
+        writer_total_rows: 0,
+        elapsed,
+        rows_per_sec: 0.0,
+        stall_max_ms: 0.0,
+        reason,
+    });
+    result
+}
+
+/// GC-path overlay phase (`scaling_gc_overlay:<n>`, opt-in GC fixture ONLY):
+/// the repo gate's ACTUAL durable watermark via the public
+/// `RepoInstance::tx_gate()` / `RepoTxGate::durable_watermark()` (NOT
+/// `current_committed_version()`), overlay_len noted before (`stage=pre_gc`)
+/// — all UNTIMED — then the timer starts IMMEDIATELY before the synchronous
+/// `MvccStore::gc_overlay_to(watermark)` and stops right after it (the GC
+/// loop alone; watermark lookup, table lookup and record printing excluded),
+/// then overlay_len noted after (`stage=post_gc`). A non-zero post-GC
+/// length additionally prints `SCALE_NOTE note=overlay_not_drained ...`.
+/// The phase record's elapsed is the GC-loop-only duration. One absolute
+/// phase deadline covers every await. Returns the fractional GC ms.
+pub async fn gc_overlay_phase(
+    run: &mut Run,
+    phase: &str,
+    repo: &RepoInstance,
+    n: u64,
+) -> Option<f64> {
+    let deadline = Instant::now() + phase_bound();
+    let _ = shamir_bench_utils::peak_mem::reset();
+    let outcome = timeout_at(deadline, async {
         let watermark = repo
             .tx_gate()
             .await
@@ -647,7 +841,10 @@ pub async fn quiesce_repo(
             .ok_or_else(|| "mvcc_store_unavailable".to_string())?;
         let pre = mvcc.overlay_len();
         println!("SCALE_NOTE note=overlay_len phase={phase} n={n} overlay_len={pre} stage=pre_gc");
+        // The ONLY timed statement: the GC loop alone.
+        let t0 = StdInstant::now();
         mvcc.gc_overlay_to(watermark);
+        let gc_ms = t0.elapsed().as_secs_f64() * 1e3;
         let post = mvcc.overlay_len();
         println!(
             "SCALE_NOTE note=overlay_len phase={phase} n={n} overlay_len={post} \
@@ -659,18 +856,17 @@ pub async fn quiesce_repo(
                  overlay_len={post} durable_watermark={watermark}"
             );
         }
-        Ok::<usize, String>(post)
+        Ok::<f64, String>(gc_ms)
     })
     .await;
-    let elapsed = started.elapsed();
-    let ms = elapsed.as_secs_f64() * 1e3;
-    let (status, reason, post_gc) = match drained {
-        Ok(Ok(post)) => ("ok", "-", post),
+    // Destructure ONCE: the outcome is consumed exactly once (E0382).
+    let (elapsed, status, reason, result) = match outcome {
+        Ok(Ok(ms)) => (Duration::from_secs_f64(ms / 1e3), "ok", "-", Some(ms)),
         Ok(Err(e)) => {
             println!("SCALE_ERROR phase={phase} error={e}");
-            ("error", "quiesce_failed", 0)
+            (Duration::ZERO, "error", "gc_failed", None)
         }
-        Err(_) => ("timeout", "quiesce_timeout", 0),
+        Err(_) => (Duration::ZERO, "timeout", "gc_timeout", None),
     };
     run.record(PhaseRecord {
         phase,
@@ -679,14 +875,10 @@ pub async fn quiesce_repo(
         rows: 0,
         writer_rows: 0,
         writer_total_rows: 0,
-        elapsed: Duration::from_secs_f64(ms / 1e3),
+        elapsed,
         rows_per_sec: 0.0,
         stall_max_ms: 0.0,
         reason,
     });
-    if status == "ok" {
-        Some((ms, post_gc))
-    } else {
-        None
-    }
+    result
 }

@@ -153,27 +153,48 @@
 //!       `current_committed_version()` (gate `last_committed`, NOT the
 //!       durable watermark). Items are raw `(Bytes, Bytes)`; value `Bytes`
 //!       lengths are summed as bytes. Rows must equal n.
-//!   scaling_quiesce:<n>               — the write path drained WITHOUT any
-//!       concurrent writer: counter persist + `RepoInstance::shutdown_clean`
-//!       (flush / clean-horizon checkpoint) +
-//!       `RepoInstance::seed_stop_journal_writer`, THEN — still under the
-//!       SAME one-phase deadline — the repo gate's actual durable watermark
-//!       (`RepoInstance::tx_gate()` → `RepoTxGate::durable_watermark()`) and
-//!       a synchronous `MvccStore::gc_overlay_to(watermark)`. Overlay_len is
-//!       reported before (`stage=pre_gc`) and after (`stage=post_gc`) the
-//!       GC; a post-GC length > 0 additionally prints
-//!       `SCALE_NOTE note=overlay_not_drained ...` and the cold scans STILL
-//!       run.
+//!   scaling_reopen:<n>                — the COLD state comes from CLOSE +
+//!       REOPEN, NOT gc_overlay_to: the robust shared reopen routine
+//!       (pre-shutdown cardinality sample, counter persist, BOTH public
+//!       shutdown seams — `shutdown_clean` then `seed_stop_journal_writer`
+//!       — drop, reopen, a REAL table read, `count_after == count_before`,
+//!       count > 0), timed as one phase; it RETURNS the reopened fixture
+//!       for the phases below.
 //!   scaling_scan_cold:<n>             — the same `list_stream(1000)` full
-//!       enumeration after the quiesce (overlay drained), overlay_len noted
-//!       immediately before.
+//!       enumeration on the REOPENED fixture, overlay_len noted immediately
+//!       before (a non-zero value is reported as the actual m).
 //!   scaling_scan_snapshot_cold:<n>    — the same `mvcc_snapshot_stream`
 //!       enumeration in the cold state.
 //!   scaling_create_index_regular:<n> / scaling_create_index_sorted:<n>
 //!       — ONE `CREATE INDEX` each via the no-writer build helper, one
 //!       deadline each, DDL time measured from the ACTUAL DDL call (after
-//!       `get_table` and build dispatch). A failed regular build skips the
-//!       sorted build. NO concurrent writer, NO stall measurement.
+//!       `get_table` and build dispatch), on the reopened fixture. A failed
+//!       regular build skips the sorted build. NO concurrent writer, NO
+//!       stall measurement.
+//!   scaling_flush:<n> / scaling_gc_overlay:<n> — OPT-IN (env
+//!       `SHAMIR_SCALE_ENVELOPE_SCALING_GC`, only the exact value `1`;
+//!       default OFF): the MVCC overlay GC runs on an INDEPENDENT fresh
+//!       fixture per n (loaded, load recorded as `scaling_gc_load:<n>`),
+//!       never on the reopen fixture above, and its failure never affects
+//!       the default path. `scaling_flush:<n>` times the two shutdown
+//!       seams EACH ON ITS OWN under one phase deadline —
+//!       `SCALE_NOTE note=shutdown_clean phase=<p> elapsed_ms=<f>` and
+//!       `SCALE_NOTE note=journal_stop phase=<p> elapsed_ms=<f>` — with the
+//!       SUM as the phase record total. `scaling_gc_overlay:<n>` obtains
+//!       the actual durable watermark via `RepoInstance::tx_gate()` /
+//!       `RepoTxGate::durable_watermark()` (untimed), notes overlay_len
+//!       (`stage=pre_gc`), then times ONLY the synchronous
+//!       `MvccStore::gc_overlay_to(watermark)` loop (watermark/table
+//!       lookup and record printing excluded), notes overlay_len after
+//!       (`stage=post_gc`; a non-zero post-GC length also prints
+//!       `SCALE_NOTE note=overlay_not_drained ...`). Both phases have their
+//!       own deadline; the GC only runs for n <=
+//!       `SHAMIR_SCALE_ENVELOPE_SCALING_GC_MAX_ROWS` (default 100000);
+//!       above the cutoff BOTH phases are skipped with
+//!       `reason=gc_above_max_rows` and NO fixture is created. In default
+//!       mode BOTH phases are skipped per n with
+//!       `status=skipped reason=gc_disabled` so every expected phase line
+//!       is still known.
 //! A failed/timed-out phase emits `status=skipped reason=prior_phase_failed`
 //! for the remaining phases of THAT n; the next n still runs on its own
 //! fresh fixture. After the last n, ONE `SCALE_SUMMARY mode=scaling` line
@@ -187,8 +208,8 @@
 //! `scaling_scan_snapshot_cold`) each additionally carry
 //! `overlay_len=n:m,...` — per row count n, the overlay_len measured
 //! immediately before that scan state (the hot scans carry the hot
-//! value, the cold scans the post-quiesce value) so the before-scan
-//! overlay depth is unambiguous for both read paths; all other families
+//! value, the cold scans the value measured on the reopened fixture) so the
+//! before-scan overlay depth is unambiguous for both read paths; all other families
 //! print `overlay_len=-`. The snapshot scans are timed from BEFORE the
 //! stream is opened, because opening collects the overlay winners. Modes `all` and `indexed` are unchanged except their
 //! docs no longer overclaim the scan path.
@@ -227,7 +248,9 @@
 //! the final exit NONZERO, so no phase error can accidentally exit 0. The
 //! process exits NONZERO after printing all results if ANY phase failed,
 //! timed out, lacked an in-window stall sample, or failed readiness; every
-//! expected phase emits a line even after an early stop. Non-phase
+//! expected phase emits a line even after an early stop. A SCAN phase that
+//! hits its phase deadline records the ACTUAL rows enumerated so far (a
+//! counter shared between the scan loop and the record), never zero. Non-phase
 //! diagnostics use the distinct prefixes `SCALE_NOTE` and `SCALE_ERROR`; the
 //! `SCALE_PHASE` line stays authoritative.
 
@@ -243,11 +266,12 @@ use std::sync::Arc;
 
 use self::build::{build_family, build_for, build_index_empty, BuildOutcome};
 use self::fixture::{
-    load_fixture, load_fixture_timed, overlay_len_note, quiesce_repo, scan_all_rows,
-    scan_snapshot_rows,
+    flush_repo, gc_overlay_phase, load_fixture, load_fixture_timed, overlay_len_note,
+    reopen_scaling, scan_all_rows, scan_snapshot_rows,
 };
 use self::model::{
-    env_u64, phase_bound, skipped_line, Run, DEFAULT_ROWS, VECTOR_DIM, VECTOR_MAX_ROWS,
+    env_u64, phase_bound, scaling_gc_enabled, scaling_gc_max_rows, skipped_line, Run, DEFAULT_ROWS,
+    VECTOR_DIM, VECTOR_MAX_ROWS,
 };
 use self::writer::{pace_from_env, WriterPace};
 use tokio::time::Instant;
@@ -305,10 +329,12 @@ pub async fn run() {
     println!(
         "SCALE_NOTE note=config mode={mode} rows={rows} phase_secs={} \
          write_interval_ms={} writer_max_rows={} vector_max_rows={VECTOR_MAX_ROWS} \
-         vector_dim={VECTOR_DIM}",
+         vector_dim={VECTOR_DIM} scaling_gc={} scaling_gc_max_rows={}",
         phase_bound().as_secs(),
         pace.interval_ms,
         pace.max_rows,
+        scaling_gc_enabled(),
+        scaling_gc_max_rows(),
     );
     let mut run = Run::new();
     if mode == "indexed" {
@@ -412,16 +438,22 @@ pub async fn run() {
 
 /// Scaling-mode phase families, in execution order per row count. The
 /// snapshot scans sit ADJACENT to the list scans (hot snapshot right after
-/// the hot list scan, cold snapshot right after the cold list scan).
+/// the hot list scan, cold snapshot right after the cold list scan). The
+/// cold state comes from CLOSE + REOPEN (`scaling_reopen`, the robust
+/// shared reopen routine); `scaling_flush` + `scaling_gc_overlay` run on an
+/// INDEPENDENT fresh fixture only when the opt-in
+/// `SHAMIR_SCALE_ENVELOPE_SCALING_GC=1` is set (skipped per n otherwise).
 const SCALING_FAMILIES: &[&str] = &[
     "scaling_load",
     "scaling_scan_hot",
     "scaling_scan_snapshot_hot",
-    "scaling_quiesce",
+    "scaling_reopen",
     "scaling_scan_cold",
     "scaling_scan_snapshot_cold",
     "scaling_create_index_regular",
     "scaling_create_index_sorted",
+    "scaling_flush",
+    "scaling_gc_overlay",
 ];
 
 /// Per-row-count overlay observations: the `overlay_len` measured
@@ -432,7 +464,8 @@ struct OverlayObs {
     cold: Option<usize>,
 }
 
-/// Endpoint-only exponent fit over successful `n:ms` points, computed from
+/// print_scaling_summaries doc above; the cold value is the overlay_len
+/// measured on the REOPENED fixture). Endpoint-only exponent fit over successful `n:ms` points, computed from
 /// the UNTRUNCATED positive floating times:
 /// `ln(t_last/t_first) / ln(n_last/n_first)`, two decimals; `unavailable`
 /// with fewer than two points, a degenerate endpoint or a time <= 0.
@@ -567,22 +600,23 @@ async fn scaling_count(
     };
     points[2].push((n, snap_hot_ms));
 
-    // Quiesce: counter persist + flush/clean-horizon checkpoint + journal
-    // writer termination via BOTH public shutdown seams, then the REAL
-    // overlay drain (`gc_overlay_to` at the repo gate's durable watermark),
-    // all under ONE deadline. Overlay_len reported before and after.
-    let quiesced = quiesce_repo(run, &format!("scaling_quiesce:{n}"), &fixture.repo, n).await;
-    let Some(quiet_ms) = quiesced.map(|(ms, _)| ms) else {
+    // Cold state via CLOSE + REOPEN (NOT gc_overlay_to): the robust shared
+    // reopen routine — cardinality sample, counter persist, BOTH public
+    // shutdown seams, drop, reopen, real table read, count parity — returns
+    // the reopened fixture for the cold scans and the DDL phases.
+    let Some((fixture, reopen_ms)) =
+        reopen_scaling(run, &format!("scaling_reopen:{n}"), fixture).await
+    else {
         for f in &SCALING_FAMILIES[4..] {
             skipped_line(run, &format!("{f}:{n}"), "-", "prior_phase_failed", 0);
         }
         return;
     };
-    points[3].push((n, quiet_ms));
+    points[3].push((n, reopen_ms));
 
-    // Cold scans: same enumerations after the overlay has been drained
-    // (even when the post-GC length was non-zero and reported
-    // `overlay_not_drained`, the cold scans still run).
+    // Cold scans: same enumerations on the reopened fixture. Overlay noted
+    // immediately before the cold list scan; a NON-ZERO value is reported
+    // as the actual m (it is expected to be small after a clean close).
     let cold_phase = format!("scaling_scan_cold:{n}");
     // Same single shared per-phase deadline as the hot side.
     let cold_deadline = Instant::now() + phase_bound();
@@ -654,10 +688,98 @@ async fn scaling_count(
     if let Some(sorted_ms) = sorted {
         points[7].push((n, sorted_ms));
     }
+    drop(fixture);
+
+    // Opt-in MVCC overlay GC on an INDEPENDENT fresh fixture; failure here
+    // never affects the default reopen fixture above (it was already
+    // measured and dropped). Default mode: both phases skipped per n.
+    scaling_gc(run, n, points).await;
+}
+
+/// The opt-in GC sub-flow for ONE row count (`scaling_flush:<n>` and
+/// `scaling_gc_overlay:<n>` families, indices 8 and 9). OFF by default
+/// (`SHAMIR_SCALE_ENVELOPE_SCALING_GC` != "1"): both phases emit
+/// `status=skipped reason=gc_disabled` phase lines so every expected phase
+/// is known. When enabled, only n <= `SHAMIR_SCALE_ENVELOPE_SCALING_GC_MAX_ROWS`
+/// runs: an independent fresh fixture is loaded, `scaling_flush` times the
+/// two shutdown seams SEPARATELY (notes; total on the phase record), then
+/// `scaling_gc_overlay` times ONLY the `gc_overlay_to` loop at the actual
+/// durable watermark. Above the cutoff both phases are skipped with
+/// `reason=gc_above_max_rows` and no fixture is created.
+async fn scaling_gc(run: &mut Run, n: u64, points: &mut [Vec<(u64, f64)>]) {
+    if !scaling_gc_enabled() {
+        skipped_line(run, &format!("scaling_flush:{n}"), "-", "gc_disabled", 0);
+        skipped_line(
+            run,
+            &format!("scaling_gc_overlay:{n}"),
+            "-",
+            "gc_disabled",
+            0,
+        );
+        return;
+    }
+    let max_rows = scaling_gc_max_rows();
+    if n > max_rows {
+        println!(
+            "SCALE_NOTE note=gc_skipped phase=scaling_gc_overlay:{n} n={n} \
+             max_rows={max_rows} reason=gc_above_max_rows"
+        );
+        skipped_line(
+            run,
+            &format!("scaling_flush:{n}"),
+            "-",
+            "gc_above_max_rows",
+            0,
+        );
+        skipped_line(
+            run,
+            &format!("scaling_gc_overlay:{n}"),
+            "-",
+            "gc_above_max_rows",
+            0,
+        );
+        return;
+    }
+    let (loaded, _load_ms) = load_fixture_timed(run, &format!("scaling_gc_load:{n}"), n).await;
+    let Some(fixture) = loaded else {
+        skipped_line(
+            run,
+            &format!("scaling_flush:{n}"),
+            "-",
+            "prior_phase_failed",
+            0,
+        );
+        skipped_line(
+            run,
+            &format!("scaling_gc_overlay:{n}"),
+            "-",
+            "prior_phase_failed",
+            0,
+        );
+        return;
+    };
+    let Some(flush_ms) = flush_repo(run, &format!("scaling_flush:{n}"), &fixture.repo).await else {
+        skipped_line(
+            run,
+            &format!("scaling_gc_overlay:{n}"),
+            "-",
+            "prior_phase_failed",
+            0,
+        );
+        return;
+    };
+    points[8].push((n, flush_ms));
+    let gc_ms = gc_overlay_phase(run, &format!("scaling_gc_overlay:{n}"), &fixture.repo, n).await;
+    drop(fixture);
+    if let Some(gc_ms) = gc_ms {
+        points[9].push((n, gc_ms));
+    }
 }
 
 /// The scaling mode: for EACH configured row count a fresh fixture runs the
-/// eight phase families; afterwards ONE SCALE_SUMMARY per family.
+/// ten phase families (the last two — the opt-in GC flush/overlay pair —
+/// on their own independent fixture); afterwards ONE SCALE_SUMMARY per
+/// family.
 pub async fn run_scaling(run: &mut Run, ns: &[u64]) {
     let mut points: Vec<Vec<(u64, f64)>> = vec![Vec::new(); SCALING_FAMILIES.len()];
     let mut obs: Vec<OverlayObs> = ns
