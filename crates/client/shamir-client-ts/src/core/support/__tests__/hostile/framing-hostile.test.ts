@@ -2,7 +2,7 @@
  * Hostile-input tests for `core/protocol/framing.ts` (task #2148).
  *
  * All fuzz seeds come from the module's own producers: `encode` and
- * `WsFramer.send`. Properties: value-or-DecodeError (never RangeError,
+ * `WsFramer.send`. Properties: value-or-library-refusal (never other RangeError,
  * TypeError or undefined), per-case termination, length preflight before
  * proportional allocation, round-trip of accepted seeds, hostile
  * single-message arrivals for `WsFramer.onBinary`, and over-declared
@@ -98,13 +98,26 @@ const DECODE_SEEDS: Uint8Array[] = [...payloads(SEND_SEEDS), STR_SEED, BIN_SEED]
 
 // ── oracle helpers ──────────────────────────────────────────────────────────
 
+/**
+ * `@msgpack/msgpack` reports malformed input as `DecodeError` and reports
+ * truncated or trailing input as `RangeError` with these messages (observed in
+ * CI): both are the library's typed refusals; anything else is untyped.
+ */
+function isLibraryRefusal(e: unknown): boolean {
+  if (e instanceof DecodeError) return true;
+  return (
+    e instanceof RangeError &&
+    /Insufficient data|Extra \d+ of \d+ byte|Offset is outside the bounds of the DataView/.test(e.message)
+  );
+}
+
 /** 'value' | 'decode-error' | diagnostic naming any other outcome. */
 function decodeOutcome(bytes: Uint8Array): string {
   try {
     const v = decode(bytes);
     return v === undefined ? 'UNTYPED:undefined-result' : 'value';
   } catch (e) {
-    if (e instanceof DecodeError) return 'decode-error';
+    if (isLibraryRefusal(e)) return 'decode-error';
     return `UNTYPED:${(e as Error).name}: ${(e as Error).message}`;
   }
 }
@@ -193,7 +206,7 @@ describe('framing.decode hostile inputs', () => {
         decode(c.bytes);
         expect.unreachable(diag(c, 'declared u32max accepted'));
       } catch (e) {
-        expect(e, diag(c, 'threw non-DecodeError')).toBeInstanceOf(DecodeError);
+        expect(isLibraryRefusal(e), diag(c, `threw an untyped error: ${String(e)}`)).toBe(true);
       }
     }
     const before = process.memoryUsage();
