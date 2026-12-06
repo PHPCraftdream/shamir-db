@@ -742,7 +742,7 @@ describe('nested slice tables drift', () => {
         name === 'ActivityRow' || name === 'ResourceRef' ||
         name === 'SelectExprValue' || name === 'AggregateField' || name === 'NumDto' ||
         name === 'At' || name === 'DdlOpKind' || name === 'DdlOpState' || // round C4gh seeds
-        name === 'PurgeScope' || name === 'SubAction' || name === 'ReplRequest' || name === 'SelectExpr' || name === 'Pagination' || name === 'SelectItem' || // round C4f item 3 / round C4j2: tagged/select_expr_tests.rs, tagged/pagination_tests.rs 65-380, tagged/select_item_tests.rs 109-617 pin the frames
+        name === 'PurgeScope' || name === 'SubAction' || name === 'ReplRequest' || name === 'SelectExpr' || name === 'Pagination' || name === 'SelectItem' // round C4f item 3 / round C4j2: tagged/select_expr_tests.rs, tagged/pagination_tests.rs 65-380, tagged/select_item_tests.rs 109-617 pin the frames
       ) {
         // Round C4a: the externally tagged enums are verdict `named` (their
         // NAMED form is internally tagged or untagged); their NUMERIC bytes are
