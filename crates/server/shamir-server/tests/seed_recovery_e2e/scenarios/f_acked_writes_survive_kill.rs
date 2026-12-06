@@ -182,7 +182,7 @@ fn poll_once<
         Output = Result<shamir_query_types::batch::BatchResponse, shamir_client::ClientError>,
     >,
 >(
-    mut fut: std::pin::Pin<&mut F>,
+    fut: std::pin::Pin<&mut F>,
 ) -> BurstOutcomePoll {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -419,7 +419,7 @@ async fn run_panic_guarded(tier: WalCommitTier) {
         match tokio::time::timeout(KILL_REAP_DEADLINE, child::kill(leader)).await {
             // Non-panicking on purpose: a panic here (outside the caught
             // region) would mask the ORIGINAL panic payload below.
-            Ok(()) => *leader_slot = None,
+            Ok(()) => drop(leader_slot.take()),
             Err(_) => eprintln!(
                 "panic cleanup: leader SIGKILL+reap did not finish within \
                  {KILL_REAP_DEADLINE:?}; the child may outlive this test",
@@ -471,7 +471,7 @@ async fn run_cycles(
     // login waits between ack and kill.
     let mut cycle: u32 = 0;
     let mut burst = 2 + (cycle % 3);
-    let mut clients = bounded_burst_logins(addr, burst, cycle).await;
+    let mut clients = Some(bounded_burst_logins(addr, burst, cycle).await);
 
     loop {
         // Deterministic acked series; each write awaited to a committed
@@ -490,7 +490,10 @@ async fn run_cycles(
         // leader dies.
         let (attempt_tx, mut attempt_rx) = tokio::sync::mpsc::channel(burst as usize);
         let mut burst_tasks = Vec::with_capacity(burst as usize);
-        for (i, client) in clients.into_iter().enumerate() {
+        let burst_clients = clients
+            .take()
+            .expect("burst sessions logged in before the series");
+        for (i, client) in burst_clients.into_iter().enumerate() {
             let key = attempt_key(cycle, i as u32);
             let v = attempt_value(cycle, i as u32);
             let tx = attempt_tx.clone();
@@ -581,7 +584,7 @@ async fn run_cycles(
         let final_cycle = next >= cycles;
         if !final_cycle {
             burst = 2 + (next % 3);
-            clients = bounded_burst_logins(addr, burst, next).await;
+            clients = Some(bounded_burst_logins(addr, burst, next).await);
         }
         bounded_verify(&admin, tier, &acked, &attempted, cycle).await;
         guard.mark(format!("cycle{cycle} verified"));
