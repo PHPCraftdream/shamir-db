@@ -563,17 +563,19 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
 fn select_item_aggregate_variants_reject_unknown_and_positional_payloads() {
     // Aggregate known ids are 0..4; id 5 is unknown and denied.
     assert!(matches!(
-        wire_decode::<SelectItem>(&[0x81, 0x02, 0x82, 0x00, 0x00, 0x05, 0xc0]),
+        wire_decode::<SelectItem>(&[0x81, 0x02, 0x83, 0x00, 0x00, 0x01, 0x01, 0x05, 0xc0]),
         Err(StrictIdsError::Decode(_))
     ));
     // AggregateFn known ids are 0..5; id 6 is unknown and denied.
     assert!(matches!(
-        wire_decode::<SelectItem>(&[0x81, 0x04, 0x82, 0x00, 0xa1, b'f', 0x06, 0xc0]),
+        wire_decode::<SelectItem>(&[
+            0x81, 0x04, 0x84, 0x00, 0xa1, b'f', 0x01, 0x01, 0x03, 0x90, 0x06, 0xc0
+        ]),
         Err(StrictIdsError::Decode(_))
     ));
     // Function known ids are 0..2; id 3 is unknown and denied.
     assert!(matches!(
-        wire_decode::<SelectItem>(&[0x81, 0x05, 0x82, 0x00, 0xa1, b'f', 0x03, 0xc0]),
+        wire_decode::<SelectItem>(&[0x81, 0x05, 0x83, 0x00, 0xa1, b'f', 0x01, 0x90, 0x03, 0xc0]),
         Err(StrictIdsError::Decode(_))
     ));
     // Positional payloads for Aggregate, AggregateFn and Function.
@@ -589,24 +591,29 @@ fn select_item_aggregate_variants_reject_unknown_and_positional_payloads() {
 }
 
 #[test]
-fn select_item_aggregate_accepts_present_nil_input_on_decode_only() {
-    // The custom deserializer maps a present nil `input` to Some(FilterValue::Null);
-    // the encoder never emits that shape (it writes the Null passthrough 0x00).
-    let bytes = [
+fn select_item_aggregate_input_nil_is_the_unit_index_not_a_bare_nil() {
+    // Numeric `FilterValue::Null` is the unit index `00` (the encoder's own
+    // output); a bare MessagePack nil `c0` in the `input` slot is not a
+    // numeric form and is refused as an invalid enum shape.
+    let with_unit = [
+        0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x01, 0x02, 0x00, 0x04, 0xc2,
+    ];
+    let with_nil = [
         0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x01, 0x02, 0xc0, 0x04, 0xc2,
     ];
-    let decoded = wire_decode::<SelectItem>(&bytes).unwrap();
-    assert_eq!(
-        decoded,
-        SelectItem::Aggregate {
-            func: AggFunc::Count,
-            field: AggregateField::All,
-            input: Some(FilterValue::Null),
-            alias: None,
-            distinct: false,
-        }
-    );
-    assert_ne!(wire_encode(&decoded).unwrap(), bytes.as_slice());
+    let expected = SelectItem::Aggregate {
+        func: AggFunc::Count,
+        field: AggregateField::All,
+        input: Some(FilterValue::Null),
+        alias: None,
+        distinct: false,
+    };
+    assert_eq!(wire_decode::<SelectItem>(&with_unit).unwrap(), expected);
+    assert_eq!(wire_encode(&expected).unwrap(), with_unit);
+    assert!(matches!(
+        wire_decode::<SelectItem>(&with_nil),
+        Err(StrictIdsError::InvalidShape)
+    ));
 }
 
 // Aggregate, AggregateFn and Function now HAVE successful numeric+named

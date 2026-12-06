@@ -28,9 +28,7 @@ struct CreateIndexOpTwin {
     create_index: String,
     table: String,
     fields: Vec<Vec<String>>,
-    #[serde(skip_serializing_if = "is_false")]
     unique: bool,
-    #[serde(skip_serializing_if = "is_false")]
     sorted: bool,
     repo: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,28 +83,35 @@ fn assert_named_matches_twin(op: &CreateIndexOp) {
     );
 }
 
-/// Minimal op: `{0:"ix", 1:"t", 2:[["a"]], 5:"main"}` — ids 3,4,6..15 are
-/// skipped (defaults/None); `repo` (5) is the serde default but always
-/// emitted. The map header carries the WRITTEN count (serde skips shrink
-/// it), so it is fixmap4, not the 16-slot declaration count.
-/// 19 bytes; recount: fixmap4 header (1) + [00 + a2"ix" = 4]
-/// + [01 + a1"t" = 3] + [02 + 91 91 a1"a" = 5] + [05 + a4"main" = 6].
+/// Minimal op: `{0:"ix", 1:"t", 2:[["a"]], 3:false, 4:false, 5:"main"}` —
+/// ids 6..15 are skipped (None / empty / false with a skip rule); `unique`
+/// (3), `sorted` (4) and `repo` (5) carry only `#[serde(default)]`, no skip
+/// rule, so they are always emitted. The map header carries the WRITTEN
+/// count (serde skips shrink it), so it is fixmap6, not the 16-slot
+/// declaration count.
+/// 23 bytes; recount: fixmap6 header (1) + [00 + a2"ix" = 4]
+/// + [01 + a1"t" = 3] + [02 + 91 91 a1"a" = 5] + [03 + c2 = 2]
+/// + [04 + c2 = 2] + [05 + a4"main" = 6].
 const MINIMAL_NUMERIC: &[u8] = &[
-    0x84, //
+    0x86, //
     0x00, 0xa2, b'i', b'x', // create_index: "ix"
     0x01, 0xa1, b't', // table: "t"
     0x02, 0x91, 0x91, 0xa1, b'a', // fields: [["a"]]
+    0x03, 0xc2, // unique: false
+    0x04, 0xc2, // sorted: false
     0x05, 0xa4, b'm', b'a', b'i', b'n', // repo: "main"
 ];
 
-/// Named bytes of the same minimal op (map4: create_index, table, fields,
-/// repo) — 46 bytes; recount: 1 header + [a"create_index"+a2"ix" = 16]
-/// + [a5"table"+a1"t" = 8] + [a6"fields"+91 91 a1"a" = 11]
-/// + [a4"repo"+a4"main" = 10].
+/// Named bytes of the same minimal op (map6: create_index, table, fields,
+/// unique, sorted, repo) — 62 bytes; recount: 1 header
+/// + [ac"create_index"+a2"ix" = 16] + [a5"table"+a1"t" = 8]
+/// + [a6"fields"+91 91 a1"a" = 11] + [a6"unique"+c2 = 8]
+/// + [a6"sorted"+c2 = 8] + [a4"repo"+a4"main" = 10].
 const MINIMAL_NAMED: &[u8] = &[
-    0x84, 0xac, b'c', b'r', b'e', b'a', b't', b'e', b'_', b'i', b'n', b'd', b'e', b'x', 0xa2, b'i',
+    0x86, 0xac, b'c', b'r', b'e', b'a', b't', b'e', b'_', b'i', b'n', b'd', b'e', b'x', 0xa2, b'i',
     b'x', 0xa5, b't', b'a', b'b', b'l', b'e', 0xa1, b't', 0xa6, b'f', b'i', b'e', b'l', b'd', b's',
-    0x91, 0x91, 0xa1, b'a', 0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm', b'a', b'i', b'n',
+    0x91, 0x91, 0xa1, b'a', 0xa6, b'u', b'n', b'i', b'q', b'u', b'e', 0xc2, 0xa6, b's', b'o', b'r',
+    b't', b'e', b'd', 0xc2, 0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm', b'a', b'i', b'n',
 ];
 
 fn minimal_op() -> CreateIndexOp {
@@ -200,48 +205,53 @@ fn create_index_op_has_exact_numeric_and_named_bytes() {
 fn create_index_op_accepts_every_fts_tokenizer_form() {
     // Accepted by `valid_fts_tokenizer`: plain names, "ngram" (bare), a
     // positive ngram width, and a stemmed language. Hand-written exact
-    // numeric goldens: fixmap5 header + the minimal-op entries
-    // [00+a2"ix"=4][01+a1"t"=3][02+91 91 a1"a"=5][05+a4"main"=6]
-    // + [07 + fixstr(tokenizer)]. Totals: whitespace 31, unicode 28,
-    // ngram 26, ngram3 27, stemmed_en 31 bytes.
+    // numeric goldens: fixmap7 header + the minimal-op entries
+    // [00+a2"ix"=4][01+a1"t"=3][02+91 91 a1"a"=5][03+c2=2][04+c2=2]
+    // [05+a4"main"=6] + [07 + fixstr(tokenizer)]. Totals: whitespace 35,
+    // unicode 32, ngram 30, ngram3 31, stemmed_en 35 bytes.
     let cases: [(&str, &[u8]); 5] = [
         (
             "whitespace",
             &[
-                0x85, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x05,
-                0xa4, b'm', b'a', b'i', b'n', // fts_tokenizer: "whitespace"
+                0x87, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x03,
+                0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i',
+                b'n', // fts_tokenizer: "whitespace"
                 0x07, 0xaa, b'w', b'h', b'i', b't', b'e', b's', b'p', b'a', b'c', b'e',
             ],
         ),
         (
             "unicode",
             &[
-                0x85, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x05,
-                0xa4, b'm', b'a', b'i', b'n', // fts_tokenizer: "unicode"
+                0x87, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x03,
+                0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i',
+                b'n', // fts_tokenizer: "unicode"
                 0x07, 0xa7, b'u', b'n', b'i', b'c', b'o', b'd', b'e',
             ],
         ),
         (
             "ngram",
             &[
-                0x85, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x05,
-                0xa4, b'm', b'a', b'i', b'n', // fts_tokenizer: "ngram"
+                0x87, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x03,
+                0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i',
+                b'n', // fts_tokenizer: "ngram"
                 0x07, 0xa5, b'n', b'g', b'r', b'a', b'm',
             ],
         ),
         (
             "ngram3",
             &[
-                0x85, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x05,
-                0xa4, b'm', b'a', b'i', b'n', // fts_tokenizer: "ngram3"
+                0x87, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x03,
+                0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i',
+                b'n', // fts_tokenizer: "ngram3"
                 0x07, 0xa6, b'n', b'g', b'r', b'a', b'm', b'3',
             ],
         ),
         (
             "stemmed_en",
             &[
-                0x85, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x05,
-                0xa4, b'm', b'a', b'i', b'n', // fts_tokenizer: "stemmed_en"
+                0x87, 0x00, 0xa2, b'i', b'x', 0x01, 0xa1, b't', 0x02, 0x91, 0x91, 0xa1, b'a', 0x03,
+                0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i',
+                b'n', // fts_tokenizer: "stemmed_en"
                 0x07, 0xaa, b's', b't', b'e', b'm', b'm', b'e', b'd', b'_', b'e', b'n',
             ],
         ),
