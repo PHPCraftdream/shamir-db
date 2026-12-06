@@ -271,8 +271,350 @@ fn select_item_rejects_unknown_and_positional_field_payloads() {
     ));
 }
 
-// Aggregate is excluded because it contains AggFunc, AggregateField and FilterValue payloads;
-// AggregateFn is excluded because it contains AggregateField and FilterValue; Function is excluded
-// because its args contain FilterValue. Expression/Field and Expression/Literal are covered;
-// remaining closed boundaries are unchanged. No successful named/numeric oracle or round-trip is
-// made through the excluded unconverted payloads.
+#[test]
+fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
+    // Variant ids: Aggregate=2, AggregateFn=4, Function=5.
+    // Aggregate member ids: func=0, field=1, input=2, alias=3, distinct=4.
+    // AggregateFn: name=0, field=1, input=2, args=3, alias=4, distinct=5.
+    // Function: name=0, args=1, alias=2.
+    let count_all = AggregateField::All;
+    let field_x = AggregateField::Field(vec!["x".to_string()]);
+    let cases: [(SelectItem, SelectItemTwin, Vec<u8>); 11] = [
+        // Aggregate minimal: func Count(0), field All(1), distinct false; input/alias skipped.
+        // 9 bytes; recount: 81 02 (2) + 83 (1) + [00+00=2] + [01+01=2] + [04+c2=2].
+        (
+            SelectItem::Aggregate {
+                func: AggFunc::Count,
+                field: count_all.clone(),
+                input: None,
+                alias: None,
+                distinct: false,
+            },
+            SelectItemTwin::Aggregate {
+                func: AggFunc::Count,
+                field: AggregateField::All,
+                input: None,
+                alias: None,
+                distinct: false,
+            },
+            vec![0x81, 0x02, 0x83, 0x00, 0x00, 0x01, 0x01, 0x04, 0xc2],
+        ),
+        // Aggregate + input = FilterValue::Int(7) (wire slot 02 81 02 07).
+        // 13 bytes; recount: 81 02 (2) + 84 (1) + [00+00=2] + [01+01=2]
+        // + [02+81 02 07=5] + [04+c2=2].
+        (
+            SelectItem::Aggregate {
+                func: AggFunc::Count,
+                field: count_all.clone(),
+                input: Some(FilterValue::Int(7)),
+                alias: None,
+                distinct: false,
+            },
+            SelectItemTwin::Aggregate {
+                func: AggFunc::Count,
+                field: AggregateField::All,
+                input: Some(FilterValue::Int(7)),
+                alias: None,
+                distinct: false,
+            },
+            vec![
+                0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x01, 0x02, 0x81, 0x02, 0x07, 0x04, 0xc2,
+            ],
+        ),
+        // Aggregate with AggregateField::Field(["x"]) (numeric {0: ["x"]}).
+        // 13 bytes; recount: 81 02 (2) + 83 (1) + [00+01=2] + [01+81 00 91 a1"x"=6]
+        // + [04+c2=2].
+        (
+            SelectItem::Aggregate {
+                func: AggFunc::Sum,
+                field: field_x.clone(),
+                input: None,
+                alias: None,
+                distinct: false,
+            },
+            SelectItemTwin::Aggregate {
+                func: AggFunc::Sum,
+                field: AggregateField::Field(vec!["x".to_string()]),
+                input: None,
+                alias: None,
+                distinct: false,
+            },
+            vec![
+                0x81, 0x02, 0x83, 0x00, 0x01, 0x01, 0x81, 0x00, 0x91, 0xa1, b'x', 0x04, 0xc2,
+            ],
+        ),
+        // AggregateFn minimal: name "f", field All, args [], distinct false.
+        // 12 bytes; recount: 81 04 (2) + 84 (1) + [00+a1"f"=3] + [01+01=2]
+        // + [03+90=2] + [05+c2=2].
+        (
+            SelectItem::AggregateFn {
+                name: "f".to_string(),
+                field: count_all.clone(),
+                input: None,
+                args: Vec::new(),
+                alias: None,
+                distinct: false,
+            },
+            SelectItemTwin::AggregateFn {
+                name: "f".to_string(),
+                field: AggregateField::All,
+                input: None,
+                args: Vec::new(),
+                alias: None,
+                distinct: false,
+            },
+            vec![
+                0x81, 0x04, 0x84, 0x00, 0xa1, b'f', 0x01, 0x01, 0x03, 0x90, 0x05, 0xc2,
+            ],
+        ),
+        // AggregateFn + input = FilterValue::Null (wire 0x00 — untagged Null passthrough).
+        // 14 bytes; recount: 81 04 (2) + 85 (1) + [00+a1"f"=3] + [01+01=2]
+        // + [02+00=2] + [03+90=2] + [05+c2=2].
+        (
+            SelectItem::AggregateFn {
+                name: "f".to_string(),
+                field: count_all.clone(),
+                input: Some(FilterValue::Null),
+                args: Vec::new(),
+                alias: None,
+                distinct: false,
+            },
+            SelectItemTwin::AggregateFn {
+                name: "f".to_string(),
+                field: AggregateField::All,
+                input: Some(FilterValue::Null),
+                args: Vec::new(),
+                alias: None,
+                distinct: false,
+            },
+            vec![
+                0x81, 0x04, 0x85, 0x00, 0xa1, b'f', 0x01, 0x01, 0x02, 0x00, 0x03, 0x90, 0x05, 0xc2,
+            ],
+        ),
+        // Function minimal: name "f", args []. 8 bytes; recount: 81 05 (2) + 82 (1)
+        // + [00+a1"f"=3] + [01+90=2].
+        (
+            SelectItem::Function {
+                name: "f".to_string(),
+                args: Vec::new(),
+                alias: None,
+            },
+            SelectItemTwin::Function {
+                name: "f".to_string(),
+                args: Vec::new(),
+                alias: None,
+            },
+            vec![0x81, 0x05, 0x82, 0x00, 0xa1, b'f', 0x01, 0x90],
+        ),
+        // Function args: literal Int(7) + field-reference $ref + $query operand forms.
+        // 24 bytes; recount: 81 05 (2) + 82 (1) + [00+a1"f"=3]
+        // + [01+93 + Int FV 81 02 07 + $ref FV 81 07 81 00 91 a1"x" + $query FV 81 08 81 00 a1"q" = 18].
+        (
+            SelectItem::Function {
+                name: "f".to_string(),
+                args: vec![
+                    FilterValue::Int(7),
+                    FilterValue::FieldRef {
+                        path: vec!["x".to_string()],
+                    },
+                    FilterValue::QueryRef {
+                        alias: "q".to_string(),
+                        path: None,
+                    },
+                ],
+                alias: None,
+            },
+            SelectItemTwin::Function {
+                name: "f".to_string(),
+                args: vec![
+                    FilterValue::Int(7),
+                    FilterValue::FieldRef {
+                        path: vec!["x".to_string()],
+                    },
+                    FilterValue::QueryRef {
+                        alias: "q".to_string(),
+                        path: None,
+                    },
+                ],
+                alias: None,
+            },
+            vec![
+                0x81, 0x05, 0x82, 0x00, 0xa1, b'f', 0x01,
+                0x93, // variant + name + args header
+                0x81, 0x02, 0x07, // Int(7)
+                0x81, 0x07, 0x81, 0x00, 0x91, 0xa1, b'x', // $ref ["x"]
+                0x81, 0x08, 0x81, 0x00, 0xa1, b'q', // $query "q"
+            ],
+        ),
+        // Aggregate + alias "t": ids {0,1,3,4} -> fixmap4.
+        // 12 bytes; recount: 81 02 (2) + 84 (1) + [00+00=2] + [01+01=2]
+        // + [03+a1"t"=3] + [04+c2=2].
+        (
+            SelectItem::Aggregate {
+                func: AggFunc::Count,
+                field: count_all.clone(),
+                input: None,
+                alias: Some("t".to_string()),
+                distinct: false,
+            },
+            SelectItemTwin::Aggregate {
+                func: AggFunc::Count,
+                field: AggregateField::All,
+                input: None,
+                alias: Some("t".to_string()),
+                distinct: false,
+            },
+            vec![
+                0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x01, 0x03, 0xa1, b't', 0x04, 0xc2,
+            ],
+        ),
+        // AggregateFn + args [Int(7), $ref["x"]] (literal + field reference):
+        // ids {0,1,3,5} -> fixmap4.
+        // 22 bytes; recount: 81 04 (2) + 84 (1) + [00+a1"f"=3] + [01+01=2]
+        // + [03 + 92 + Int FV 81 02 07 + $ref FV 81 07 81 00 91 a1"x" = 12]
+        // + [05+c2=2].
+        (
+            SelectItem::AggregateFn {
+                name: "f".to_string(),
+                field: count_all.clone(),
+                input: None,
+                args: vec![
+                    FilterValue::Int(7),
+                    FilterValue::FieldRef {
+                        path: vec!["x".to_string()],
+                    },
+                ],
+                alias: None,
+                distinct: false,
+            },
+            SelectItemTwin::AggregateFn {
+                name: "f".to_string(),
+                field: AggregateField::All,
+                input: None,
+                args: vec![
+                    FilterValue::Int(7),
+                    FilterValue::FieldRef {
+                        path: vec!["x".to_string()],
+                    },
+                ],
+                alias: None,
+                distinct: false,
+            },
+            vec![
+                0x81, 0x04, 0x84, 0x00, 0xa1, b'f', 0x01, 0x01, 0x03, 0x92, 0x81, 0x02, 0x07, 0x81,
+                0x07, 0x81, 0x00, 0x91, 0xa1, b'x', 0x05, 0xc2,
+            ],
+        ),
+        // AggregateFn + alias "t": ids {0,1,3,4,5} -> fixmap5.
+        // 15 bytes; recount: 81 04 (2) + 85 (1) + [00+a1"f"=3] + [01+01=2]
+        // + [03+90=2] + [04+a1"t"=3] + [05+c2=2].
+        (
+            SelectItem::AggregateFn {
+                name: "f".to_string(),
+                field: count_all.clone(),
+                input: None,
+                args: Vec::new(),
+                alias: Some("t".to_string()),
+                distinct: false,
+            },
+            SelectItemTwin::AggregateFn {
+                name: "f".to_string(),
+                field: AggregateField::All,
+                input: None,
+                args: Vec::new(),
+                alias: Some("t".to_string()),
+                distinct: false,
+            },
+            vec![
+                0x81, 0x04, 0x85, 0x00, 0xa1, b'f', 0x01, 0x01, 0x03, 0x90, 0x04, 0xa1, b't', 0x05,
+                0xc2,
+            ],
+        ),
+        // Function + alias "t": ids {0,1,2} -> fixmap3.
+        // 11 bytes; recount: 81 05 (2) + 83 (1) + [00+a1"f"=3] + [01+90=2]
+        // + [02+a1"t"=3].
+        (
+            SelectItem::Function {
+                name: "f".to_string(),
+                args: Vec::new(),
+                alias: Some("t".to_string()),
+            },
+            SelectItemTwin::Function {
+                name: "f".to_string(),
+                args: Vec::new(),
+                alias: Some("t".to_string()),
+            },
+            vec![
+                0x81, 0x05, 0x83, 0x00, 0xa1, b'f', 0x01, 0x90, 0x02, 0xa1, b't',
+            ],
+        ),
+    ];
+
+    for (value, twin, golden) in cases {
+        let named = rmp_serde::to_vec_named(&value).unwrap();
+        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
+        assert_eq!(rmp_serde::from_slice::<SelectItem>(&named).unwrap(), value);
+        assert_eq!(wire_encode(&value).unwrap(), golden);
+        assert_eq!(wire_decode::<SelectItem>(&golden).unwrap(), value);
+    }
+}
+
+#[test]
+fn select_item_aggregate_variants_reject_unknown_and_positional_payloads() {
+    // Aggregate known ids are 0..4; id 5 is unknown and denied.
+    assert!(matches!(
+        wire_decode::<SelectItem>(&[0x81, 0x02, 0x82, 0x00, 0x00, 0x05, 0xc0]),
+        Err(StrictIdsError::Decode(_))
+    ));
+    // AggregateFn known ids are 0..5; id 6 is unknown and denied.
+    assert!(matches!(
+        wire_decode::<SelectItem>(&[0x81, 0x04, 0x82, 0x00, 0xa1, b'f', 0x06, 0xc0]),
+        Err(StrictIdsError::Decode(_))
+    ));
+    // Function known ids are 0..2; id 3 is unknown and denied.
+    assert!(matches!(
+        wire_decode::<SelectItem>(&[0x81, 0x05, 0x82, 0x00, 0xa1, b'f', 0x03, 0xc0]),
+        Err(StrictIdsError::Decode(_))
+    ));
+    // Positional payloads for Aggregate, AggregateFn and Function.
+    for variant in [0x02u8, 0x04, 0x05] {
+        assert!(
+            matches!(
+                wire_decode::<SelectItem>(&[0x81, variant, 0x92, 0x00, 0xc0]),
+                Err(StrictIdsError::PositionalStruct)
+            ),
+            "variant {variant}"
+        );
+    }
+}
+
+#[test]
+fn select_item_aggregate_accepts_present_nil_input_on_decode_only() {
+    // The custom deserializer maps a present nil `input` to Some(FilterValue::Null);
+    // the encoder never emits that shape (it writes the Null passthrough 0x00).
+    let bytes = [
+        0x81, 0x02, 0x84, 0x00, 0x00, 0x01, 0x01, 0x02, 0xc0, 0x04, 0xc2,
+    ];
+    let decoded = wire_decode::<SelectItem>(&bytes).unwrap();
+    assert_eq!(
+        decoded,
+        SelectItem::Aggregate {
+            func: AggFunc::Count,
+            field: AggregateField::All,
+            input: Some(FilterValue::Null),
+            alias: None,
+            distinct: false,
+        }
+    );
+    assert_ne!(wire_encode(&decoded).unwrap(), bytes.as_slice());
+}
+
+// Aggregate, AggregateFn and Function now HAVE successful numeric+named
+// oracles (see `select_item_aggregate_variants_have_exact_numeric_and_named_bytes`
+// and the reject/nil-input tests above): AggFunc pins as unit-variant indexes
+// on the wire ("count" strings only in named mode), AggregateField and the
+// literal/`$ref`/`$query` FilterValue forms round-trip through the passthrough.
+// The operand-bearing `$expr`/`$cond` FilterValue forms stay unpinned here —
+// they are already pinned as FilterValue ids 10/11 in
+// `read_side/filter/filter_value_tests.rs`, and no SelectItem-level golden
+// re-pins them.

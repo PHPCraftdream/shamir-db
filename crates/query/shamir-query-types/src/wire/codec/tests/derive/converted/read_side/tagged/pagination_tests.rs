@@ -152,6 +152,177 @@ fn pagination_supported_variants_have_exact_numeric_and_named_bytes() {
 }
 
 #[test]
+fn pagination_after_has_exact_numeric_and_named_bytes() {
+    // Variant id 2 (After); member ids: key=0, limit=1, after_id=2.
+    // after_id encodes as a base58 string (16 zero bytes -> sixteen '1' chars).
+    let after_id = RecordId::try_from_bytes(&[0u8; 16]).unwrap();
+    let cases: [(Pagination, PaginationTwin, Vec<u8>); 6] = [
+        // key=[]; limit/after_id skipped.
+        (
+            Pagination::after(Vec::new(), None),
+            PaginationTwin::After {
+                key: Vec::new(),
+                limit: None,
+                after_id: None,
+            },
+            vec![0x81, 0x02, 0x81, 0x00, 0x90],
+        ),
+        // key=[Int(7), Str("x"), Null] — passthrough keeps string keys.
+        (
+            Pagination::after(
+                vec![
+                    QueryValue::Int(7),
+                    QueryValue::Str("x".to_string()),
+                    QueryValue::Null,
+                ],
+                None,
+            ),
+            PaginationTwin::After {
+                key: vec![
+                    QueryValue::Int(7),
+                    QueryValue::Str("x".to_string()),
+                    QueryValue::Null,
+                ],
+                limit: None,
+                after_id: None,
+            },
+            vec![0x81, 0x02, 0x81, 0x00, 0x93, 0x07, 0xa1, b'x', 0xc0],
+        ),
+        // Same key + limit=Some(5).
+        (
+            Pagination::after(
+                vec![
+                    QueryValue::Int(7),
+                    QueryValue::Str("x".to_string()),
+                    QueryValue::Null,
+                ],
+                Some(5),
+            ),
+            PaginationTwin::After {
+                key: vec![
+                    QueryValue::Int(7),
+                    QueryValue::Str("x".to_string()),
+                    QueryValue::Null,
+                ],
+                limit: Some(5),
+                after_id: None,
+            },
+            vec![
+                0x81, 0x02, 0x82, 0x00, 0x93, 0x07, 0xa1, b'x', 0xc0, 0x01, 0x05,
+            ],
+        ),
+        // The brief-required seek tuple [Int(7), Str("x"), Null] + after_id =
+        // base58 of 16 zero bytes ("1" x 16).
+        // 27 bytes; recount: 81 02 (2) + 82 (1) + [00 + 93 07 a1 x' c0 = 6]
+        // + [02 + b0 + sixteen 0x31 = 18].
+        (
+            Pagination::after_with_id(
+                vec![
+                    QueryValue::Int(7),
+                    QueryValue::Str("x".to_string()),
+                    QueryValue::Null,
+                ],
+                None,
+                Some(after_id),
+            ),
+            PaginationTwin::After {
+                key: vec![
+                    QueryValue::Int(7),
+                    QueryValue::Str("x".to_string()),
+                    QueryValue::Null,
+                ],
+                limit: None,
+                after_id: Some(after_id),
+            },
+            {
+                let mut bytes = vec![
+                    0x81, 0x02, 0x82, 0x00, 0x93, 0x07, 0xa1, b'x', 0xc0, 0x02, 0xb0,
+                ];
+                bytes.extend_from_slice(&[0x31u8; 16]);
+                bytes
+            },
+        ),
+        // Minimal seek tuple [Null] with the same tie-breaker.
+        // 24 bytes; recount: 81 02 (2) + 82 (1) + [00 + 91 c0 = 3]
+        // + [02 + b0 + sixteen 0x31 = 18].
+        (
+            Pagination::after_with_id(vec![QueryValue::Null], None, Some(after_id)),
+            PaginationTwin::After {
+                key: vec![QueryValue::Null],
+                limit: None,
+                after_id: Some(after_id),
+            },
+            {
+                let mut bytes = vec![0x81, 0x02, 0x82, 0x00, 0x91, 0xc0, 0x02, 0xb0];
+                bytes.extend_from_slice(&[0x31u8; 16]);
+                bytes
+            },
+        ),
+        // QueryValue slot variety: F64, Bin, List, Map (string key kept).
+        (
+            Pagination::after(
+                vec![
+                    QueryValue::F64(2.0),
+                    QueryValue::Bin(vec![1, 2]),
+                    QueryValue::List(vec![QueryValue::Null]),
+                    {
+                        let mut map = shamir_collections::TMap::default();
+                        map.insert("a".to_string(), QueryValue::Int(1));
+                        QueryValue::Map(map)
+                    },
+                ],
+                None,
+            ),
+            PaginationTwin::After {
+                key: vec![
+                    QueryValue::F64(2.0),
+                    QueryValue::Bin(vec![1, 2]),
+                    QueryValue::List(vec![QueryValue::Null]),
+                    {
+                        let mut map = shamir_collections::TMap::default();
+                        map.insert("a".to_string(), QueryValue::Int(1));
+                        QueryValue::Map(map)
+                    },
+                ],
+                limit: None,
+                after_id: None,
+            },
+            vec![
+                0x81, 0x02, // After variant: {2: payload}
+                0x81, 0x00, // payload {0: key}, key array header next
+                0x94, // key array of 4 elements
+                0xcb, 0x40, 0, 0, 0, 0, 0, 0, 0, // [0] F64(2.0)
+                0xc4, 0x02, 0x01, 0x02, // [1] Bin([1,2])
+                0x91, 0xc0, // [2] List([Null])
+                0x81, 0xa1, b'a', 0x01, // [3] Map{"a": Int(1)} (string key kept)
+            ],
+        ),
+    ];
+
+    for (value, twin, golden) in cases {
+        let named = rmp_serde::to_vec_named(&value).unwrap();
+        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
+        assert_eq!(rmp_serde::from_slice::<Pagination>(&named).unwrap(), value);
+        assert_eq!(wire_encode(&value).unwrap(), golden);
+        assert_eq!(wire_decode::<Pagination>(&golden).unwrap(), value);
+    }
+}
+
+#[test]
+fn pagination_after_rejects_unknown_member_and_positional_payload() {
+    // Unknown After member id 3 (known ids 0,1,2) is denied.
+    assert_error(
+        &[0x81, 0x02, 0x82, 0x00, 0x90, 0x03, 0xc0],
+        Expected::Decode,
+    );
+    // Positional array payload is rejected for After too.
+    assert!(matches!(
+        wire_decode::<Pagination>(&[0x81, 0x02, 0x92, 0x90, 0xc0]),
+        Err(StrictIdsError::PositionalStruct)
+    ));
+}
+
+#[test]
 fn pagination_default_is_none() {
     assert_eq!(Pagination::default(), Pagination::None);
 }
@@ -189,8 +360,9 @@ fn pagination_has_handwritten_typed_error_cases() {
     assert_error(&[0x81, 0xa1, b'x', 0xc0], Expected::InvalidIdentifier);
     assert_error(&[0x00], Expected::InvalidShape);
 
-    // After is a closed boundary: its Vec<QueryValue> and Option<RecordId> fields are
-    // unconverted/non-scalar, so no named/numeric byte or round-trip oracle goes through it.
+    // After now HAS successful byte oracles: see
+    // `pagination_after_has_exact_numeric_and_named_bytes` (the QueryValue and
+    // base58 after_id members round-trip through the passthrough encoder).
 }
 
 #[test]
