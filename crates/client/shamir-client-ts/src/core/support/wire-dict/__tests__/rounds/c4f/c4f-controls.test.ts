@@ -480,8 +480,11 @@ describe('round C4f item 4 controls: the status-side admission', () => {
       'CreateRepoOp',
       'DeleteOp',
       'GroupBy',
+      'InsertOp',
+      'SetOp',
       'StatusRepository',
       'SubscriptionSource',
+      'UpdateOp',
     ]);
     expect([...C4F_SLICE_ADDITIONS].sort()).toEqual(['SchemaMigrationTarget', 'StatusRepository']);
     // The first entry admits the parent THROUGH the gate; the other

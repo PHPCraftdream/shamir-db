@@ -34,6 +34,9 @@
 
 import type { NestedAcceptRow } from '../../../ids/__tests__/standalone-c4-vectors.js';
 
+/** The default-repo TableRef named form (a bare string on the wire). */
+const USERS = { repo: 'main', table: 'users' } as const;
+
 /** One normalized QueryValue map (the adapter's named form). */
 function qvMap(entries: ReadonlyArray<readonly [string, unknown]>): unknown {
   return {
@@ -68,27 +71,34 @@ export const C4J_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // Members 2 (records_idmsgpack, skip-empty) and 3 (select, skip-None)
   // are ABSENT (holes). 1 + 7 + 8 = 16. Second recount: 32 hex digits.
   { name: 'insertop-values', type: 'InsertOp', expected: {
-      insert_into: 'users',
+      insert_into: USERS,
       values: [qvMap([['qty', 1]])],
+      records_idmsgpack: [],
+      select: null,
     } },
   // Recount (11 bytes): 82 = fixmap(2); [00 + a5 "users" = 7]; [02 + a1 "v"
   // = 3]. Ids 1 (where), 3 (select), 4 (expected_version) skipped.
   // (update_op_tests.rs UPDATE_MIN, lines 15-24.)
   { name: 'updateop-minimal', type: 'UpdateOp', expected: {
-      update: 'users',
+      update: USERS,
+      where: null,
       set: 'v',
+      select: null,
+      expected_version: null,
     } },
   // Recount (19 bytes): 83; [00 + "users" = 7]; [02 + a1 "v" = 3];
   // [03 + 82 00 01 01 91 a1 "a" = 8]. (UPDATE_SELECT, lines 49-56.)
   { name: 'updateop-select', type: 'UpdateOp', expected: {
-      update: 'users',
+      update: USERS,
+      where: null,
       set: 'v',
       select: { return_mode: 'changed', fields: ['a'] },
+      expected_version: null,
     } },
   // Recount (18 bytes): 83; [00 + "users" = 7]; [01 + a1 "k" = 3];
   // [02 + 81 a3 "qty" 01 = 7]. (set_op_tests.rs SET_PLAIN, lines 17-19.)
   { name: 'setop-plain', type: 'SetOp', expected: {
-      set: 'users',
+      set: USERS,
       key: 'k',
       value: qvMap([['qty', 1]]),
     } },
@@ -96,7 +106,7 @@ export const C4J_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // [02 + 81 a2 "$y" 02 = 6]. `$` keys travel verbatim (SET_DOLLAR,
   // set_op_tests.rs lines 31-45).
   { name: 'setop-dollar-slot-map', type: 'SetOp', expected: {
-      set: 'users',
+      set: USERS,
       key: qvMap([['$x', 1]]),
       value: qvMap([['$y', 2]]),
     } },

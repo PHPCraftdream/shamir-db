@@ -90,7 +90,7 @@ describe('round C4hi slice additions: closed covered set and generated tables', 
     // DeleteSelect, InsertSelect, DeleteOp, CallOp, SubscriptionSource,
     // UnsubscribeOp, GroupBy, ..., CreateDbOp, DropDbOp, CreateRepoOp,
     // DropRepoOp, AlterRepoOp, RenameRepoOp).
-    expect(structKeys.indexOf('DeleteOp')).toBe(structKeys.indexOf('InsertSelect') + 1);
+    expect(structKeys.indexOf('DeleteOp')).toBe(structKeys.indexOf('InsertSelect') + 4); // C4j adds InsertOp, UpdateOp, SetOp in between
     expect(structKeys.indexOf('CallOp')).toBe(structKeys.indexOf('DeleteOp') + 1);
     expect(structKeys.indexOf('SubscriptionSource')).toBe(structKeys.indexOf('CallOp') + 1);
     expect(structKeys.indexOf('GroupBy')).toBe(structKeys.indexOf('UnsubscribeOp') + 1);

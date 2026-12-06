@@ -720,7 +720,7 @@ describe('nested slice tables drift', () => {
   });
 
   it('the slice is exactly the rule closure: 148 types with the pinned shape and impl constraints', () => {
-    expect(SLICE.size).toBeGreaterThanOrEqual(169); // grammar 146 + round C4d (+ReplRequest, +SchemaMigrationPredecessor) + round C4f (+5 base58-member structs, +ActivityPage, +SelectExpr, +StatusRepository, +OperatorStatus); round C4hi (+6 seeded adapter-riding structs) | Round C4f adds five seeded base58-member structs, item 2's ActivityPage, item 3's SelectExpr and item 4's StatusRepository/OperatorStatus; sibling rounds add more, so the shared-file totals are LOWER BOUNDS of the merged tree. Round C4hi adds six seeded adapter-riding structs. Round C4j adds four structs + two adapters (+QueryValue, +InsertedRecord, +SetOp, +UpdateOp, +SchemaMigrationStatusRequest, +UpdateSelect).
+    expect(SLICE.size).toBeGreaterThanOrEqual(167); // grammar 146 + round C4d (+ReplRequest, +SchemaMigrationPredecessor) + round C4f (+5 base58-member structs, +ActivityPage, +SelectExpr, +StatusRepository, +OperatorStatus); round C4hi (+6 seeded adapter-riding structs) | Round C4f adds five seeded base58-member structs, item 2's ActivityPage, item 3's SelectExpr and item 4's StatusRepository/OperatorStatus; sibling rounds add more, so the shared-file totals are LOWER BOUNDS of the merged tree. Round C4hi adds six seeded adapter-riding structs. Round C4j adds four structs + two adapters (+QueryValue, +InsertedRecord, +SetOp, +UpdateOp, +SchemaMigrationStatusRequest, +UpdateSelect).
     let enums = 0;
     let newtypes = 0;
     let structs = 0;

@@ -40,7 +40,10 @@ function bytesOfHex(hex: string): Uint8Array {
 }
 
 function read(hex: string, type: string): unknown {
-  return readSliceValue(new StrictReader(bytesOfHex(hex)), type, DEPTH);
+  const reader = new StrictReader(bytesOfHex(hex));
+  const value = readSliceValue(reader, type, DEPTH);
+  reader.finish();
+  return value;
 }
 
 function write(type: string, value: unknown): string {
@@ -128,9 +131,11 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     // 03 81 00 01` = 17 bytes (second recount: 34 hex digits, even).
     const decoded = read('8300a5757365727302 81a17601 0380'.replace(/ /g, ''), 'UpdateOp') as Record<string, unknown>;
     expect(decoded).toEqual({
-      update: 'users',
+      update: { repo: 'main', table: 'users' },
+      where: null,
       set: { entries: [{ key: 'v', value: 1 }] },
       select: { return_mode: 'changed', fields: null },
+      expected_version: null,
     });
     expect(write('UpdateOp', decoded)).toBe('8300a57573657273 02 81a17601 03 810001'.replace(/ /g, ''));
   });
@@ -141,7 +146,12 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     // header counts only the EMITTED members. `82 00 a5 "users" 01 90`
     // = 9 bytes (1 + 7 + 1; second recount: 18 hex digits, even).
     const decoded = read('8200a575736572730190', 'InsertOp') as Record<string, unknown>;
-    expect(decoded).toEqual({ insert_into: 'users', values: [] });
+    expect(decoded).toEqual({
+      insert_into: { repo: 'main', table: 'users' },
+      values: [],
+      records_idmsgpack: [],
+      select: null,
+    });
     expect(write('InsertOp', decoded)).toBe('8200a575736572730190');
   });
 
