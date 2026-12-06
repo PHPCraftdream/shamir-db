@@ -251,7 +251,7 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   'PurgeScope',
   'SubAction',
   'ReplRequest', 'SelectExpr', // round C4d mirror: admin_side/repl_request_tests.rs 50-278; round C4f item 3 mirror: read_side/tagged/select_expr_tests.rs 55-269 pins every accept/reject frame
-  , 'Pagination', 'SelectItem' // round C4j2 mirror: pagination_tests.rs 65-380 and select_item_tests.rs 109-617 pin every accept/reject frame
+  'Pagination', 'SelectItem', // round C4j2 mirror: pagination_tests.rs 65-380 and select_item_tests.rs 109-617 pin every accept/reject frame
 ]);
 
 /**
