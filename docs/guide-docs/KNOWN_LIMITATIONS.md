@@ -1413,11 +1413,26 @@ measurements on one development host and are a floor, not a promise.
   figure for 50× the rows; unique and sorted were not run at that size (the
   run skips dependent phases after a timeout). The blocking families kept
   writers blocked for the whole 30 minutes; the online regular build kept
-  writers running (longest single-write delay 27 ms). Restart time with FTS,
-  functional or vector indexes at 1,000,000 rows was not measured because no
-  build completed.
+  writers running (longest single-write delay 27 ms).
+- Measured at 1,000,000 rows with the indexes created BEFORE the load (the
+  `indexed` mode of the same bench, one hosted-Linux CI run on 2026-12-06, a
+  single unrepeated run, not a promise). The index is created on the empty
+  table (about 10 ms), then the rows are loaded: 50 s with a regular index
+  (20,100 rows/s), 65 s unique (15,500 rows/s), 51 s sorted (19,800 rows/s),
+  57 s FTS (17,500 rows/s), 48 s functional (20,700 rows/s), 359 s vector
+  (dimension 64, 2,800 rows/s) and 653 s with all six families together
+  (1,530 rows/s). Process resident-memory high-water mark: 1.8–2.2 GiB for the
+  scalar families, 4.0 GiB with the vector index, 4.5 GiB with all six.
+  Restart (close, reopen, first read, row count equal, every index ready):
+  4.5 s regular, 4.8 s unique, 5.1 s sorted, 2.2 s FTS, 4.4 s functional,
+  7.3 s vector, 8.8 s all six. So the slow operation at this size is the
+  backfill of `CREATE INDEX` on an already loaded table, not the maintenance of
+  an existing index: for large tables create the indexes before loading the
+  data.
 - FTS and functional indexes are rebuilt from data on every table open (every
-  restart): O(rows × indexes). Vector indexes restore from their snapshot.
+  restart): O(rows × indexes); the measured restart above (2.2–8.8 s at
+  1,000,000 rows) is the cost of that on the bench's row shape. Vector indexes
+  restore from their snapshot.
 - Non-keyset cursor pages re-scan the pinned snapshot in full (§6).
 - `ORDER BY` / `GROUP BY` / `DISTINCT` materialize the full matching set
   server-side before the first page.
