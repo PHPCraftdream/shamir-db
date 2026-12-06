@@ -23,3 +23,6 @@ export { BYTE_BUF_ADAPTER } from './impl/c4hi/byte-buf.js';
 // Round C4j: the two data-terminal adapters.
 export { INSERTED_RECORD_ADAPTER } from './impl/c4j/inserted-record.js';
 export { QUERY_VALUE_ADAPTER } from './impl/c4j/query-value.js';
+// Round C4k: the flat-21-field FieldRuleDto adapter (`QueryRecord` stays
+// OUT: no converted exact-byte oracle pins it on this base).
+export { FIELD_RULE_DTO_ADAPTER } from './impl/c4k/field-rule-dto.js';

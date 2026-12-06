@@ -3693,5 +3693,10 @@
   {"name": "create-index-op-fts-stemmed-en", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07aa7374656d6d65645f656e"},
   {"name": "reject-create-index-op-unknown-member", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "reject", "hex": "8500a2697801a174029191a16105a46d61696e10c0", "error": "decode"},
   {"name": "reject-create-index-op-unknown-tokenizer", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "reject", "hex": "8500a2697801a174029191a16105a46d61696e07a5626f677573", "error": "decode"},
-  {"name": "reject-pagination-page-wrong-type-string", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "8101a178", "error": "decode"}
+  {"name": "reject-pagination-page-wrong-type-string", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "8101a178", "error": "decode"},
+  {"name": "field-rule-minimal", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "820091a16101a3696e74"},
+  {"name": "field-rule-simple", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "840091a46e616d6501a6737472696e6703c30a02"},
+  {"name": "field-rule-keyset-min", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "840091a46e616d6501a6737472696e6702c306810005"},
+  {"name": "field-rule-full", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "de00150091a16101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa47575696410820091a16201a13e118300a17401a163020112c313c314c3"},
+  {"name": "select-empty-all", "family": "Select", "type": "Select", "kind": "accept", "hex": "8200910001c2"}
 ]

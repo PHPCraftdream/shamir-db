@@ -544,6 +544,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 0, wire: 'unsubscribe', type: 'u64', option: false, serde: [] }),
     ]),
   }),
+  'Select': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'items', type: 'SelectItem', option: false, vec: true, serde: [] }), Object.freeze({ index: 1, wire: 'distinct', type: 'bool', option: false, dv: false, serde: [['default']] })]) }),
   'GroupBy': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'fields', type: 'string-array', option: false, vec: true, serde: [] }), Object.freeze({ index: 1, wire: 'having', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] })]) }),
   'PaginationInfo': Object.freeze({
     deny: false,
@@ -1180,6 +1181,7 @@ export const SLICE_ADAPTERS = Object.freeze({
   'InsertedRecord': Object.freeze({ adapter: 'inserted-record', members: 2 }),
   'Filter': Object.freeze({ adapter: 'filter', members: 0 }),
   'FilterValue': Object.freeze({ adapter: 'filter-value', members: 0 }),
+  'FieldRuleDto': Object.freeze({ adapter: 'field-rule-dto', members: 4 }),
   'RecordId': Object.freeze({ adapter: 'record-id', members: 1 }),
   'QueryValue': Object.freeze({ adapter: 'query-value', members: 0 }),
   'ByteBuf': Object.freeze({ adapter: 'byte-buf', members: 1 }),

@@ -290,6 +290,16 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'query-value-map-qty',
       'query-value-null',
       'query-value-str-k',
+      // Round C4k: the four hand-derived `FieldRuleDto` goldens
+      // (`field_rule_tests.rs` MINIMAL/SIMPLE/KEYSET_MIN/FULL_NUMERIC),
+      // APPENDED at the END. `QueryRecord` has NO shared vector: no
+      // converted oracle pins its exact numeric bytes (response_tests.rs
+      // variant 27 asserts against `wire_encode` and prefix/roundtrip only),
+      // so the adapter stays OUT of the slice family.
+      'field-rule-full',
+      'field-rule-keyset-min',
+      'field-rule-minimal',
+      'field-rule-simple',
     ].sort());
     const failures: string[] = [];
     const budget = sliceDepthBudget();

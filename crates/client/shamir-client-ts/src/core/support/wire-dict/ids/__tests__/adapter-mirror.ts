@@ -57,6 +57,12 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   // there — inserted_record_tests.rs 22-59, value.rs 60-95).
   InsertedRecord: 'inserted-record',
   QueryValue: 'query-value',
+  // Round C4k (task #2030, prompt 277): the flat 21-field `FieldRuleDto`
+  // mode-aware pair (exact numeric goldens `field_rule_tests.rs` lines
+  // 94-199/290-446). `QueryRecord` stays OUT: no converted oracle pins its
+  // exact numeric bytes with golden literals (`response_tests.rs` variant
+  // 27 asserts against `wire_encode` and prefix/roundtrip only).
+  FieldRuleDto: 'field-rule-dto',
 };
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADAPTER_MODULE_NAMES));
 // Round C4f item 4: the FIRST adapter-membership parent seed (mirror of
@@ -426,6 +432,11 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // `CreateIndexOp` carries the exact `Vec<Vec<String>>` member form
   // (create_index_op_tests.rs MINIMAL_NUMERIC 92-103, FULL_NUMERIC 139-162).
   'ConstraintsDto', 'CreateIndexOp',
+  // Round C4k: `Select` closes over the C4j2 addition `SelectItem`; its
+  // exact bytes are the `Select::all()` sub-frame of the ReadQuery golden
+  // (`read_query_tests.rs` NUMERIC bytes 10-15 `82 00 91 00 01 c2`,
+  // asserted line 56 against the REAL encoder).
+  'Select',
 ]);
 // Round C4f item 4 addition-gate mirror (of `C4F_SLICE_ADDITIONS` in
 // `../nested-seeds.ts`): a struct closing over `StatusRepository` OR the

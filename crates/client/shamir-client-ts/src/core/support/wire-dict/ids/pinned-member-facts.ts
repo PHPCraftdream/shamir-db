@@ -13,9 +13,14 @@ export { PINNED_DESERIALIZE_WITH, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_S
  * `C4GH_SLICE_ADDITIONS` / `C4F_SLICE_ADDITIONS`): it joins the slice ONLY
  * through its own `STRUCT_ORACLE_SEEDS` entry, and an unpinned rider fails
  * closed and stays out. Riders today: `Select` closes over the newly seeded
- * ext enum `SelectItem` and `ReadQuery` closes over `Pagination` — neither
- * has a converted exact-byte struct oracle, so both stay OUT (their
- * unseeded closure must not ride the C4j2 enum admissions into the
- * generated tables; this is exactly the +308/42064 drift of task #2140).
+ * ext enum `SelectItem` — round C4k (task #2030, prompt 277) SEEDED it in
+ * `STRUCT_ORACLE_SEEDS` (the `Select::all()` sub-frame of
+ * `read_query_tests.rs` NUMERIC bytes 10-15) and it joined the slice —
+ * while `ReadQuery` closes over `Pagination` AND the still-unpinned
+ * `Temporal` plus the unpinned skip predicates `Pagination::is_none` /
+ * `Temporal::is_latest` and the unpinned default fn `default_select`, so it
+ * stays OUT (its unseeded closure must not ride the C4j2 enum admissions
+ * into the generated tables; this is exactly the +308/42064 drift of task
+ * #2140).
  */
 export const C4J2_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['Pagination', 'SelectItem']);

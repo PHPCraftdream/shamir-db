@@ -192,8 +192,8 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // modules live in `adapters/impl/c4j/`.
   'InsertedRecord',
   'QueryValue',
+  'FieldRuleDto', // round C4k: exact numeric goldens `SIMPLE_NUMERIC`/`KEYSET_MIN_NUMERIC`/`MINIMAL_NUMERIC`/`FULL_NUMERIC` (`converted/ddl_side/field_rule_tests.rs` lines 94-199, asserted 290-446). `QueryRecord` STAYS OUT: no converted oracle pins its exact numeric bytes with golden literals (`response_tests.rs` variant 27 asserts against `wire_encode` and prefix/roundtrip only).
 ]);
-
 /**
  * Round C4c-2 closure gate: admitting an adapter-owned base type as a struct
  * member is a WIDENED fact of the round, so a struct whose eligibility rides
@@ -257,7 +257,7 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
  * `DbResponse::TxCommitted { transaction: TransactionInfo::committed(1, 41,
  * 42, true) }`, response_tests.rs lines 283-289).
  */
-export const ROOT_ADAPTER_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
+export const ROOT_ADAPTER_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']); // round C4k: `record` stays OUT (its `QueryRecord` payload has no converted exact-byte oracle) and every other record-reaching type is outside the slice.
 
 /**
  * Round C4c-2: the CLOSED adapter module-name mapping, one entry per
@@ -287,7 +287,7 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   // Round C4j: the two data-terminal adapters (module files under
   // `adapters/impl/c4j/`).
   InsertedRecord: 'inserted-record',
-  QueryValue: 'query-value',
+  QueryValue: 'query-value', FieldRuleDto: 'field-rule-dto', // round C4k: kebab-case of the Rust type name; the round subfolder `impl/c4k/`.
 };
 
 /**
@@ -478,7 +478,7 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // over `NumDto`; `CreateIndexOp` carries `Vec<Vec<String>>`, MINIMAL_NUMERIC 92-103 /
   // FULL_NUMERIC 139-162) — each needs this seed on top of its adapter seed.
   'ConstraintsDto',
-  'CreateIndexOp',
+  'CreateIndexOp', 'Select', // round C4k: closes over the C4j2 addition `SelectItem`; exact bytes are the `Select::all()` sub-frame of the ReadQuery golden (`read_query_tests.rs` NUMERIC bytes 10-15 `82 00 91 00 01 c2`, asserted 56 against the REAL encoder).
 ]);
 
 /**
@@ -859,7 +859,7 @@ export const C4GH_COMPACT_NAMES: ReadonlySet<string> = new Set([
   'CreateRepoOp',
   'AlterRepoOp',
   // Round C4j2: COMPACT emission (exact `memberRowText`) keeps the module within budget.
-  'Pagination', 'SelectItem', 'ConstraintsDto', 'CreateIndexOp',
+  'Pagination', 'SelectItem', 'ConstraintsDto', 'CreateIndexOp', 'Select', // round C4k: COMPACT emission (exact `memberRowText`) keeps the module within budget.
 ]);
 
 export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([

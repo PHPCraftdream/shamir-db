@@ -220,7 +220,7 @@ function terminal(base: string): boolean {
   );
 }
 
-const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId']);
+const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'FieldRuleDto']); // round C4k: the flat-21-field FieldRuleDto adapter (no committed struct rides it unseeded); `QueryRecord` stays OUT (no converted exact-byte oracle).
 
 // Round C4f: the closed BASE58-MEMBER seed — the only slice struct allowed to
 // carry a `crate::wire::record_id_string` `with` on exactly `RecordId` (the
@@ -558,7 +558,7 @@ function selectedPayloadVariants(root: string): readonly string[] {
 function selectedPayloadVariantsOf(root: string, snap: typeof snapshot): readonly string[] {
   const types = snap.types;
   const slice = sliceSelectionOf(snap);
-  const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']);
+  const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']); // round C4k: `record` stays OUT (no converted exact-byte `QueryRecord` oracle).
   const selected: string[] = [];
   for (const variant of rootVariantsOf(root, snap.types)) {
     if (variant.shape === 'unit' || !variant.fields || variant.fields.length === 0) {

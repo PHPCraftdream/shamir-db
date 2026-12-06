@@ -51,6 +51,10 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       'InsertedRecord',
       'Filter',
       'FilterValue',
+      // Round C4k: `FieldRuleDto` (snapshot index 128) slots in after
+      // `FilterValue` (103) and before `RecordId` (222); `QueryRecord`
+      // (snapshot index 92) stays OUT (no converted exact-byte oracle).
+      'FieldRuleDto',
       'RecordId',
       // Round C4j: `QueryValue` (snapshot index 224) between `RecordId`
       // (222) and `ByteBuf` (227).

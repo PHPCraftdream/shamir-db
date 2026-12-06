@@ -35,7 +35,7 @@ use crate::call::CallOp;
 use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
 use crate::read::{
     AggFunc, At, CorruptRecordRef, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem,
-    OrderDirection, Pagination, SelectItem,
+    OrderDirection, Pagination, Select, SelectItem,
 };
 use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
@@ -407,6 +407,18 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     //   FTS tokenizer validator accepts plain names, bare `ngram`, a positive
     //   ngram width and a stemmed language).
     ("CreateIndexOp", roundtrip::<CreateIndexOp>),
+    // Round C4k (task #2030, prompt 277): the flat 21-field `FieldRuleDto`
+    // mode-aware serde pair (`converted/ddl_side/field_rule_tests.rs`
+    // `MINIMAL_NUMERIC` lines 117-121, `SIMPLE_NUMERIC` lines 94-100,
+    // `KEYSET_MIN_NUMERIC` lines 106-112 and `FULL_NUMERIC` lines 175-199:
+    // exact goldens asserted against the REAL `wire_encode` at lines
+    // 290-446) and the `Select` struct (`Select::all()` sub-frame, bytes
+    // 10-15 of the `read_query_tests.rs` NUMERIC golden). `QueryRecord`
+    // stays OUT: no converted oracle pins its exact numeric bytes with
+    // golden literals (`response_tests.rs` variant 27 asserts against
+    // `wire_encode` and prefix/roundtrip only).
+    ("FieldRuleDto", roundtrip::<crate::admin::FieldRuleDto>),
+    ("Select", roundtrip::<Select>),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable

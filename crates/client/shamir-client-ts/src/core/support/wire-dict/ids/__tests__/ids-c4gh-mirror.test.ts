@@ -123,8 +123,13 @@ const BLOCKED_TYPES = [
   // own slice additions are widened facts (`C4J2_SLICE_ADDITIONS` in
   // `../pinned-member-facts.ts`), so an unseeded rider fails closed: no
   // converted exact-byte struct oracle pins either, and both stay OUT of
-  // every generated table (the +308/42064 drift).
-  'Select',
+  // every generated table (the +308/42064 drift). Round C4k (task #2030,
+  // prompt 277) SEEDED `Select` (`STRUCT_ORACLE_SEEDS`: its exact bytes are
+  // the `Select::all()` sub-frame of the ReadQuery golden,
+  // `read_query_tests.rs` NUMERIC bytes 10-15) — it left this blocked list;
+  // `ReadQuery` stays OUT (`Temporal` unpinned, the skip predicates
+  // `Pagination::is_none` / `Temporal::is_latest` unpinned, the default fn
+  // `default_select` unpinned).
   'ReadQuery',
 ] as const;
 
@@ -217,7 +222,7 @@ describe('round C4gh slice additions: closed covered set', () => {
     // `RenameIndexOp`, `CorruptRecordRef`) plus item 2's `ActivityPage` and
     // item 4's `StatusRepository`/`OperatorStatus`; the sibling rounds grow
     // it further, so the shared-file total is a LOWER BOUND of this tree.
-    expect(structKeys.length).toBeGreaterThanOrEqual(115); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4f +5 +ActivityPage +StatusRepository +OperatorStatus (105), round C4hi +6 (111), round C4j +InsertOp +UpdateOp +UpdateSelect +SchemaMigrationStatusRequest (115)
+    expect(structKeys.length).toBeGreaterThanOrEqual(116); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4f +5 +ActivityPage +StatusRepository +OperatorStatus (105), round C4hi +6 (111), round C4j +InsertOp +UpdateOp +UpdateSelect +SchemaMigrationStatusRequest (115), round C4k +Select (116)
   });
 
   it('the DbRequest:repl seed pins the generated payload-enum table exactly (round C4d)', () => {
