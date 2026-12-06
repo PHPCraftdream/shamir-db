@@ -22,6 +22,17 @@ Table catalogue records may contain an optional node-local `store_id`, and table
 
 Once a rename attempt ends in doubt, the rename fence stays raised and there is no "known rolled back" exit from it short of a process restart: a fenced retry that the catalogue answers `NotCommitted` transfers back into doubt (the fence is re-raised), so the pair can never be proven rolled back from inside the running process. Additionally, every fenced retry copies the source table's three stores again, and each failed attempt leaves those copies behind; orphaned store copies accumulate until cleanup runs. Sources: `crates/engine/shamir-engine/src/repo/instance/repo_instance/catalog/rename_attempt.rs`, `crates/engine/shamir-engine/src/repo/instance/repo_instance/catalog/rename_fence.rs`, `crates/engine/shamir-engine/src/repo/instance/repo_instance/catalog/rename_freeze.rs`.
 
+## Границы первого релиза
+
+- **High availability is not provided: there is one write leader, no leader election, quorum, or automatic failover.** This is recovery, not promotion. After a leader crash: stop replication and writes; take offline backups of leader and followers; do not treat `Resume` or a raised bookmark as repair; for full replay export verified authoritative logical data into a new independent lineage with the same schema and load it via ordinary writes; create empty followers with the same schema and no secondary indexes; recreate profiles/subscriptions, rebind them to the new upstream, and start replay; verify the new head before returning writes. The seed path is distinct from this replay repair: install the seed artifact into a NEW follower data directory (the installer refuses an existing ordinary destination), then `Resume` the fresh subscription the installer created on that directory — see `guide/09-seed-recovery.md:28–42`. An alternative matching follower image (data plus its upstream bookmark) requires separate verified tooling. Missing pieces: fencing/isolation of the old leader, promotion, readiness validation of the promoted leader's data, and client/service redirection ([runbook](guide/07-operations.md#after-a-leader-crash); [seed recovery](guide/09-seed-recovery.md)).
+- **No at-rest encryption.** Operators must encrypt data, WAL, backup, and export volumes, restrict access to data and parent directories, and protect seed artifacts ([data protection](security/data-protection.md)).
+- **Rollback restores a verified pre-upgrade backup.**
+- **Upgrade requires stopping the service** for backup and format migration ([operations guide](guide/07-operations.md#штамп-формата-и-обновление-версии-format-epoch)).
+- **Data compatibility from the first-release epoch is `PROPOSED, owner decision pending`** ([compatibility policy](COMPATIBILITY_POLICY.md)).
+- **Procedures are not wholly transactional:** individual `db_*` calls and ordinary batches do not undo completed operations; only a transactional `db_execute` batch is atomic ([release requirement](../dev-artifacts/release-1/06-deferred-and-non-goals.md#4-что-записать-в-руководство-к-первому-релизу)).
+
+See [detailed first-release boundaries](guide/first-release-boundaries.md).
+
 ## 1. Transactions
 
 - **Write acknowledgements wait for contiguous settlement, not just their own
