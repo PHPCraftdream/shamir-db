@@ -1400,8 +1400,22 @@ measurements on one development host and are a floor, not a promise.
 
 - `CREATE INDEX` on the unique / sorted / FTS / functional / vector families
   blocks all writers for the whole backfill (§3): ~150 ms at 5k rows,
-  ~140–160 s at 100k rows (`f78_writer_latency`); the scan is superlinear, so
-  1M rows extrapolates to hours. Only regular/hash builds online.
+  ~140–160 s at 100k rows (`f78_writer_latency`); the scan is superlinear
+  (measured at 1M rows below). Only regular/hash builds online.
+- Measured at 1,000,000 rows (one hosted-Linux CI run on 2026-12-06 of the
+  `scale_envelope` bench, a single unrepeated run, not a promise): loading
+  took 43 s (about 23,000 rows/s); the process resident-memory high-water mark
+  was 1.7 GB after the load and 2.7 GB at the end of the run. The same indexes
+  build in 1.0–2.8 s on a 20,000-row table (the online regular index in
+  2.3 s). At 1,000,000 rows the regular (online), FTS, functional and vector
+  builds each failed to complete within the 30-minute bound of their phase,
+  so the real duration is unknown and at least 650× to 1,750× the 20,000-row
+  figure for 50× the rows; unique and sorted were not run at that size (the
+  run skips dependent phases after a timeout). The blocking families kept
+  writers blocked for the whole 30 minutes; the online regular build kept
+  writers running (longest single-write delay 27 ms). Restart time with FTS,
+  functional or vector indexes at 1,000,000 rows was not measured because no
+  build completed.
 - FTS and functional indexes are rebuilt from data on every table open (every
   restart): O(rows × indexes). Vector indexes restore from their snapshot.
 - Non-keyset cursor pages re-scan the pinned snapshot in full (§6).
