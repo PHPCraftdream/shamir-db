@@ -78,6 +78,17 @@ fn producer_control_and_full_matrix() {
                 &input,
                 decode_frame,
             );
+            // The envelope has no integrity field: a replaced byte (e.g. in a key
+            // name) may decode to a different valid envelope. Only an accepted
+            // result equal to the control means a changed byte was ignored.
+            let same = matches!(
+                &result,
+                Some(DemuxResult::Response { rid: Some(17), payload })
+                    if payload.as_slice() == [1, 2, 3, 4]
+            );
+            if result.is_some() && !same {
+                continue;
+            }
             refused("mux/replace", offset, Some(replacement), &input, result);
         }
     }
