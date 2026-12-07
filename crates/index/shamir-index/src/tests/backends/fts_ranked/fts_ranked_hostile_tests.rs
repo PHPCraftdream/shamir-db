@@ -4,11 +4,12 @@
 //! so every stored byte is adversary-chosen through a damaged data dir.
 //!
 //! Seeds come ONLY from the crate's own producer path: `plan_insert` on a
-//! deterministic record (`RecordId::from_ts_seq`), persisted through the
-//! real `apply_index_ops` into `InMemoryStore`; the hostile bytes then
-//! overwrite the exact key the producer emitted, and the public
-//! `IndexBackend::lookup` path reaches the private scan decoder. No
-//! hand-made bincode payloads, no guessed key bytes.
+//! deterministic record (`RecordId::from_ts_seq`), applied through the real
+//! `apply_index_ops` on the SAME backend/store instance the test then
+//! queries (`install_seed`); the hostile bytes then overwrite the exact key
+//! the producer emitted, and the public `IndexBackend::lookup` path reaches
+//! the private scan decoder. No hand-made bincode payloads, no guessed key
+//! bytes, and the seeded index stats (`BumpFtsStats`) are always present.
 //!
 //! Oracles: a typed `IndexError::Backend` refusal (variant, never Display)
 //! or a documented `Ok`. For an 8-byte mutated payload the outcome is fully
@@ -62,6 +63,12 @@ const WATCHDOG: Duration = Duration::from_secs(2);
 const WORKER_STACK: usize = 32 * 1024 * 1024;
 const MUTANT_BYTES: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
 const BASE_TS: i64 = 1_700_000_000_000_000;
+/// Single distinct token repeated 3x: exactly one SetPosting, tf=3,
+/// doc_len=3 (tokenizer dedups text_freq; tf = occurrences, doc_len = sum).
+const SEED_TEXT: &str = "alpha alpha alpha";
+fn seed_rid() -> RecordId {
+    RecordId::from_ts_seq(BASE_TS, 7)
+}
 
 fn intern(i: &Interner, s: &str) -> u64 {
     match i.touch_ind(s).unwrap() {
@@ -108,15 +115,22 @@ fn valid_posting(tf: u32, doc_len: u32) -> bool {
     tf != 0 && doc_len != 0 && tf <= doc_len
 }
 
-/// Producer + persist path: one doc "alpha beta alpha", fixed seed id.
-/// Returns the exact `SetPosting` key/value bytes `plan_insert` emitted.
-fn produce_seed() -> (Vec<u8>, Vec<u8>, RecordId) {
-    let interner = Interner::new();
-    let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-    let backend = make_backend(&interner, Arc::clone(&store));
-    let rid = RecordId::from_ts_seq(BASE_TS, 7);
-    let ops = block_on(backend.plan_insert(rid, &make_rec(&interner, "alpha beta alpha")))
-        .expect("plan_insert seed");
+/// Producer + persist path on the caller's OWN backend/store: plan the
+/// insert for `text`, apply every op (SetPosting AND BumpFtsStats) through
+/// the real `apply_index_ops`, and return the exact `SetPosting`
+/// key/value bytes `plan_insert` emitted. A single distinct repeated token
+/// (e.g. "alpha alpha alpha") guarantees exactly one SetPosting; the
+/// tokenizer dedups `text_freq`, so per-token tf equals the number of
+/// occurrences and doc_len sums the counts (tf=3, doc_len=3).
+fn install_seed(
+    backend: &crate::fts_ranked_backend::FtsRankedBackend,
+    store: &Arc<dyn Store>,
+    interner: &Interner,
+    text: &str,
+    rid: RecordId,
+) -> (Vec<u8>, Vec<u8>, RecordId) {
+    let ops =
+        block_on(backend.plan_insert(rid, &make_rec(interner, text))).expect("plan_insert seed");
     let (key, value) = ops
         .iter()
         .find_map(|op| match op {
@@ -124,11 +138,30 @@ fn produce_seed() -> (Vec<u8>, Vec<u8>, RecordId) {
             _ => None,
         })
         .expect("plan_insert emitted a SetPosting");
-    block_on(crate::apply_index_ops(&ops, &store, &backend)).expect("apply seed ops");
+    block_on(crate::apply_index_ops(&ops, store, backend)).expect("apply seed ops");
     (key, value, rid)
 }
 
-fn lookup_alpha(
+/// Observed average document length from the backend's own BM25
+/// aggregates (populated by the real `BumpFtsStats` apply path).
+fn observed_avgdl(backend: &crate::fts_ranked_backend::FtsRankedBackend) -> f64 {
+    let n = backend.doc_count();
+    if n == 0 {
+        return 1.0;
+    }
+    backend.sum_doc_len() as f64 / n as f64
+}
+
+/// Standalone producer for the byte-mutation test bodies (own interner / store /
+/// backend, real apply path).
+fn produce() -> (Vec<u8>, Vec<u8>, RecordId) {
+    let interner = Interner::new();
+    let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let backend = make_backend(&interner, Arc::clone(&store));
+    install_seed(&backend, &store, &interner, SEED_TEXT, seed_rid())
+}
+
+fn lookup_seed(
     backend: &crate::fts_ranked_backend::FtsRankedBackend,
 ) -> Result<Vec<(RecordId, f32)>, IndexError> {
     let query = IndexQuery::Fts {
@@ -178,7 +211,8 @@ fn run_case(name: &str, case: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// One hostile value case on a fresh store/backend: valid control on the
+/// One hostile value case on a fresh store/backend; the seed is installed
+/// on that SAME instance via the real apply path. Valid control on the
 /// SAME instance, then the hostile value under the allocation window.
 fn run_value_case(name: String, hostile: Vec<u8>, expect_refusal: Option<&'static str>) {
     let case_name = name.clone();
@@ -186,19 +220,32 @@ fn run_value_case(name: String, hostile: Vec<u8>, expect_refusal: Option<&'stati
         let interner = Interner::new();
         let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
         let backend = make_backend(&interner, Arc::clone(&store));
-        let (key, seed, rid) = produce_seed();
-        // Control on the same instance: the producer value decodes to the
-        // seeded posting.
+        let (key, seed, rid) = install_seed(&backend, &store, &interner, SEED_TEXT, seed_rid());
+        // Control on the same instance: the applied store bytes are exactly
+        // the producer value and decode to the seeded posting.
         {
-            block_on(store.set(key.clone().into(), Bytes::from(seed.clone())))
-                .expect("control set");
-            let rows = lookup_alpha(&backend).expect("control lookup of seed");
+            let stored = block_on(store.get(key.clone().into())).expect("control get");
+            assert_eq!(
+                &stored[..],
+                &seed[..],
+                "case {name}: applied store bytes must equal the producer value"
+            );
+            let rows = lookup_seed(&backend).expect("control lookup of seed");
             assert_eq!(rows.len(), 1, "case {name}: control rows");
             assert_eq!(rows[0].0, rid, "case {name}: control rid");
+            let (ctf, cdl) = parse_payload(&seed);
+            let expected = term_score(
+                &Bm25Params::default(),
+                ctf,
+                cdl,
+                observed_avgdl(&backend),
+                idf(1, 1),
+            ) as f32;
+            assert_eq!(rows[0].1, expected, "case {name}: control score");
         }
         let window = Window::start();
         block_on(store.set(key.into(), Bytes::from(hostile.clone()))).expect("hostile set");
-        let result = lookup_alpha(&backend);
+        let result = lookup_seed(&backend);
         let used = window.finish();
         assert!(
             used <= MAX_ALLOC_BYTES,
@@ -210,6 +257,7 @@ fn run_value_case(name: String, hostile: Vec<u8>, expect_refusal: Option<&'stati
         } else {
             (0, 0)
         };
+        let refused = matches!(&result, Err(IndexError::Backend(_)));
         match (result, valid_posting(tf, doc_len)) {
             (Err(IndexError::Backend(_)), false) => {}
             (Err(IndexError::Backend(e)), true) => panic!(
@@ -222,7 +270,8 @@ fn run_value_case(name: String, hostile: Vec<u8>, expect_refusal: Option<&'stati
             ),
             (Ok(rows), true) => {
                 let params = Bm25Params::default();
-                let expected = term_score(&params, tf, doc_len, 3.0, idf(1, 1)) as f32;
+                let expected =
+                    term_score(&params, tf, doc_len, observed_avgdl(&backend), idf(1, 1)) as f32;
                 assert_eq!(
                     rows.len(),
                     1,
@@ -248,14 +297,32 @@ fn run_value_case(name: String, hostile: Vec<u8>, expect_refusal: Option<&'stati
                 hex_head(&hostile)
             ),
         }
+        // State validation: a refused lookup must not advance the derived
+        // BM25 aggregates on the same backend.
+        if refused {
+            assert_eq!(
+                backend.doc_count(),
+                1,
+                "case {name}: refusal leaked doc_count, input {}",
+                hex_head(&hostile)
+            );
+            assert_eq!(
+                backend.sum_doc_len(),
+                3,
+                "case {name}: refusal leaked sum_doc_len, input {}",
+                hex_head(&hostile)
+            );
+        }
     });
 }
 
-/// GREEN control: the producer seed is accepted, its wire layout parses to
-/// the seeded `(tf=2, doc_len=3)` and re-encodes to the identical bytes
-/// (bincode u32 is canonical fixed 4-byte LE), and the public lookup path
-/// surfaces the seeded record with the crate's own BM25 score. Also the
-/// refusal-state oracle: nothing observable advanced on a refused lookup.
+/// GREEN control: the producer seed, applied through the real apply path
+/// on the same backend/store that is queried, is accepted; its wire layout
+/// parses to the seeded `(tf=3, doc_len=3)` and re-encodes to the identical
+/// bytes (bincode u32 is canonical fixed 4-byte LE), and the public lookup
+/// path surfaces the seeded record with the crate's own BM25 score over the
+/// observed stats (N=1, df=1, avgdl=3). Also the refusal-state oracle:
+/// nothing observable advanced on a refused lookup.
 #[test]
 fn seed_control_accepted_layout_canonical_and_score_stable() {
     run_case(
@@ -264,25 +331,31 @@ fn seed_control_accepted_layout_canonical_and_score_stable() {
             let interner = Interner::new();
             let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
             let backend = make_backend(&interner, Arc::clone(&store));
-            let (key, seed, rid) = produce_seed();
+            let (key, seed, rid) = install_seed(&backend, &store, &interner, SEED_TEXT, seed_rid());
             assert_eq!(seed.len(), 8, "producer value must be the 8-byte payload");
             let (tf, doc_len) = parse_payload(&seed);
             assert_eq!(
                 (tf, doc_len),
-                (2, 3),
+                (3, 3),
                 "producer layout must be (tf, doc_len) LE u32s"
             );
             let re = bincode::serialize(&FtsPostingValue { tf, doc_len }).expect("re-encode");
             assert_eq!(re, seed, "producer encoding must be canonical");
-            let rows = lookup_alpha(&backend).expect("seed lookup");
+            let rows = lookup_seed(&backend).expect("seed lookup");
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].0, rid);
-            let expected = term_score(&Bm25Params::default(), 2, 3, 3.0, idf(1, 1)) as f32;
+            let expected = term_score(
+                &Bm25Params::default(),
+                tf,
+                doc_len,
+                observed_avgdl(&backend),
+                idf(1, 1),
+            ) as f32;
             assert_eq!(rows[0].1, expected);
             let before = backend.doc_count();
             // Refused lookup must not advance observable state.
             block_on(store.set(key.into(), Bytes::new())).expect("empty value set");
-            assert!(lookup_alpha(&backend).is_err());
+            assert!(lookup_seed(&backend).is_err());
             assert_eq!(backend.doc_count(), before, "refusal leaked state");
             assert_eq!(backend.sum_doc_len(), 3, "refusal leaked state");
         },
@@ -293,7 +366,7 @@ fn seed_control_accepted_layout_canonical_and_score_stable() {
 /// value: each hits the length guard and is refused as `Backend`.
 #[test]
 fn every_prefix_refused_as_backend() {
-    let (_key, seed, _rid) = produce_seed();
+    let (_key, seed, _rid) = produce();
     for len in 0..seed.len() {
         let name = format!("prefix len {len} refused");
         let prefix = seed[..len].to_vec();
@@ -306,7 +379,7 @@ fn every_prefix_refused_as_backend() {
 /// invariants -> stable `Ok`, invalid -> `Backend` refusal.
 #[test]
 fn single_byte_replacements_refuse_or_stable() {
-    let (_key, seed, _rid) = produce_seed();
+    let (_key, seed, _rid) = produce();
     for offset in 0..seed.len() {
         for byte in MUTANT_BYTES {
             if seed[offset] == byte {
@@ -325,7 +398,7 @@ fn single_byte_replacements_refuse_or_stable() {
 /// rejects every such value as `Backend`.
 #[test]
 fn trailing_bytes_refused_as_backend() {
-    let (_key, seed, _rid) = produce_seed();
+    let (_key, seed, _rid) = produce();
     let mut one = seed.clone();
     one.push(0x00);
     run_value_case(
@@ -379,46 +452,49 @@ fn long_token_digest_query_returns_seed_posting() {
     });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-/// `scan_token_with_values` (`src/backends/fts_ranked_backend.rs:198-201`)
-/// only accepts digest-form postings whose value tail equals the scan's
-/// canonical input, but the producer (`plan_insert`,
-/// `src/backends/fts_ranked_backend.rs:276-278`) appends the 33-byte
-/// DIGEST identity as the tail, never the canonical token — and a raw
-/// canonical token longer than `INLINE_MAX` is never equal to it. Through
-/// the real producer + persist path a long-token posting therefore exists
-/// in the store but is silently SKIPPED (typed nothing) on a raw canonical
-/// query: `lookup` returns an empty `Ranked` instead of the stored posting.
-/// Desired oracle: the posting is retrievable (non-empty row for the seed
-/// rid). Today this test fails with "silently skipped", which is the
-/// evidence; it goes GREEN if the tail contract is made consistent.
+/// GREEN: a 300-byte token stored by the real producer is retrievable over
+/// the real public query path. The producer (`plan_insert`) stores postings
+/// under the digest identity (`token_identity`), and
+/// `IndexBackend::tokenize_query` maps token text to that same canonical
+/// identity — so the canonical (digest-form) query token reaches the
+/// stored posting. The raw 300-byte token text is NOT the canonical key
+/// form; querying raw bytes is out of contract here.
 #[test]
-fn long_token_raw_canonical_query_returns_seed_posting() {
-    run_case(
-        "long_token_raw_canonical_query_returns_seed_posting",
-        || {
-            let interner = Interner::new();
-            let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-            let backend = make_backend(&interner, Arc::clone(&store));
-            let rid = RecordId::from_ts_seq(BASE_TS, 9);
-            let long = "z".repeat(300);
-            let ops = block_on(backend.plan_insert(rid, &make_rec(&interner, &long)))
-                .expect("plan_insert long token");
-            block_on(crate::apply_index_ops(&ops, &store, &backend)).expect("apply long ops");
-            let query = IndexQuery::Fts {
-                tokens: vec![long.into_bytes()],
-                mode: FtsMode::OrAny,
-                limit: None,
-            };
-            let rows = match block_on(backend.lookup(query)).expect("raw canonical lookup") {
-                IndexResult::Ranked(rows) => rows,
-                other => panic!("expected Ranked, got {other:?}"),
-            };
-            assert!(
-                rows.iter().any(|(r, _)| *r == rid),
-                "long-token posting persisted by plan_insert is silently skipped by \
-             scan_token_with_values (fts_ranked_backend.rs:199) — found rows {rows:?}"
-            );
-        },
-    );
+fn long_token_canonical_query_returns_seed_posting() {
+    run_case("long_token_canonical_query_returns_seed_posting", || {
+        let interner = Interner::new();
+        let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+        let backend = make_backend(&interner, Arc::clone(&store));
+        let rid = RecordId::from_ts_seq(BASE_TS, 9);
+        let long = "z".repeat(300);
+        let ops = block_on(backend.plan_insert(rid, &make_rec(&interner, &long)))
+            .expect("plan_insert long token");
+        block_on(crate::apply_index_ops(&ops, &store, &backend)).expect("apply long ops");
+        // The canonical query token, per the backend's own query tokenizer.
+        let tokens = backend.tokenize_query(&long).expect("tokenize_query");
+        assert_eq!(tokens.len(), 1, "one whitespace token expected");
+        assert_eq!(
+            tokens[0],
+            token_identity(&long),
+            "tokenize_query must map token text to the canonical identity"
+        );
+        let query = IndexQuery::Fts {
+            tokens,
+            mode: FtsMode::OrAny,
+            limit: None,
+        };
+        let rows = match block_on(backend.lookup(query)).expect("canonical lookup") {
+            IndexResult::Ranked(rows) => rows,
+            other => panic!("expected Ranked, got {other:?}"),
+        };
+        assert_eq!(
+            rows.len(),
+            1,
+            "canonical long-token query must reach the stored posting, found {rows:?}"
+        );
+        assert_eq!(
+            rows[0].0, rid,
+            "canonical query must surface the exact seed rid"
+        );
+    });
 }

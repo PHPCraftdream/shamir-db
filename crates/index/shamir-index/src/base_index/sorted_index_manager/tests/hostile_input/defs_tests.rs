@@ -33,7 +33,13 @@ fn hostile_sorted_defs_accepted_seed_roundtrip() {
             1,
             "Building tag not where the encoder puts it"
         );
-        assert_seed_roundtrip("sorted defs", &defs_loader(), &bytes, &value);
+        assert_seed_roundtrip(
+            "sorted defs",
+            &defs_loader(),
+            &bytes,
+            &value,
+            MAX_DEFS_ALLOC_BYTES,
+        );
     });
 }
 
@@ -72,7 +78,7 @@ fn hostile_sorted_defs_proper_prefixes() {
             // contain an older tier's shape (V1 needs 32 B, NoState 57 B of the
             // 69-byte record) — each acceptance is asserted to differ from the
             // seed and to be stable under re-encode, never discarded.
-            run_prefix_cases("sorted defs", &load, &bytes, value);
+            run_prefix_cases("sorted defs", &load, &bytes, value, MAX_DEFS_ALLOC_BYTES);
         },
     );
 }
@@ -85,7 +91,14 @@ fn hostile_sorted_defs_single_byte_replacements() {
         // Stride 2 on the 69-byte seed keeps the per-case manager build
         // inside the ~5 s budget while covering every second offset for all
         // four replacement bytes.
-        run_mutation_matrix("sorted defs replacement", &load, &value, &bytes, 2);
+        run_mutation_matrix(
+            "sorted defs replacement",
+            &load,
+            &value,
+            &bytes,
+            2,
+            MAX_DEFS_ALLOC_BYTES,
+        );
     });
 }
 
@@ -96,9 +109,18 @@ fn hostile_sorted_defs_inflated_declared_lengths() {
         || {
             let (bytes, _) = produce_defs_seed();
             let load = defs_loader();
-            // Real vec header (bytes 0..8): one above the buffer's content,
-            // u32::MAX, u64::MAX.
-            for len in [2u64, u32::MAX as u64, u64::MAX] {
+            // Real vec header (bytes 0..8): one above what the input supports
+            // (the producer seed holds ONE definition, but the valid trailing
+            // handling of the header=2 blob makes bincode consume a SECOND
+            // definition from the existing bytes — so 2 is a valid decode and
+            // not above the buffer; the first attack is len+1, verified to
+            // exceed the producer count of 1).
+            let attack = u64::try_from(bytes.len())
+                .expect("input length fits u64")
+                .checked_add(1)
+                .expect("input length + 1 fits u64");
+            assert!(attack > 1, "attack must exceed the producer def count");
+            for len in [attack, u32::MAX as u64, u64::MAX] {
                 let mutated = set_u64(&bytes, 0, len);
                 assert_codec_refusal(
                     "sorted defs",
@@ -198,7 +220,10 @@ fn red_hostile_sorted_defs_trailing_bytes_accepted() {
             let window = Window::start();
             let result = defs_loader()(&input);
             let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
+            assert!(
+                used <= MAX_DEFS_ALLOC_BYTES,
+                "red oracle allocated {used} B"
+            );
             red_trailing_refusal("sorted defs", "inner.rs:673-702", &input_hex, result, &seed);
         },
     );
@@ -234,7 +259,10 @@ fn red_hostile_sorted_defs_damaged_state_tag_fallback_accepted() {
             let window = Window::start();
             let result = load(&damaged);
             let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
+            assert!(
+                used <= MAX_DEFS_ALLOC_BYTES,
+                "red oracle allocated {used} B"
+            );
             match result {
                 Err(DbError::Codec(_)) => {}
                 Err(other) => {
@@ -293,7 +321,10 @@ fn red_hostile_sorted_defs_covering_len_v1_fallback_drops_included() {
             let window = Window::start();
             let result = load(&damaged);
             let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
+            assert!(
+                used <= MAX_DEFS_ALLOC_BYTES,
+                "red oracle allocated {used} B"
+            );
             match result {
                 Err(DbError::Codec(_)) => {}
                 Err(other) => {

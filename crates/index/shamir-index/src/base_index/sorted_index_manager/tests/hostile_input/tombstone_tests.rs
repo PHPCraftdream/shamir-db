@@ -12,7 +12,13 @@ use super::support::*;
 fn hostile_sorted_drop_accepted_seed_roundtrip() {
     run_case("sorted drop accepted-seed control roundtrip", || {
         let (bytes, value) = produce_drop_seed();
-        assert_seed_roundtrip("sorted drop", &drop_loader(), &bytes, &value);
+        assert_seed_roundtrip(
+            "sorted drop",
+            &drop_loader(),
+            &bytes,
+            &value,
+            MAX_TOMBSTONE_ALLOC_BYTES,
+        );
     });
 }
 
@@ -26,9 +32,22 @@ fn hostile_sorted_drop_empty_and_prefixes() {
             "empty bytes must decode to an empty list"
         );
         let (bytes, value) = produce_drop_seed();
-        run_prefix_cases("sorted drop", &load, &bytes, value.clone());
+        run_prefix_cases(
+            "sorted drop",
+            &load,
+            &bytes,
+            value.clone(),
+            MAX_TOMBSTONE_ALLOC_BYTES,
+        );
         // 9-byte seed: full stride (no stride cap needed below 512 B).
-        run_mutation_matrix("sorted drop replacement", &load, &value, &bytes, 1);
+        run_mutation_matrix(
+            "sorted drop replacement",
+            &load,
+            &value,
+            &bytes,
+            1,
+            MAX_TOMBSTONE_ALLOC_BYTES,
+        );
     });
 }
 
@@ -98,7 +117,13 @@ fn hostile_sorted_drop_refusal_preserves_state() {
 fn hostile_sorted_ren_accepted_seed_roundtrip() {
     run_case("sorted ren accepted-seed control roundtrip", || {
         let (bytes, value) = produce_ren_seed();
-        assert_seed_roundtrip("sorted ren", &ren_loader(), &bytes, &value);
+        assert_seed_roundtrip(
+            "sorted ren",
+            &ren_loader(),
+            &bytes,
+            &value,
+            MAX_TOMBSTONE_ALLOC_BYTES,
+        );
     });
 }
 
@@ -111,9 +136,22 @@ fn hostile_sorted_ren_empty_and_prefixes() {
             "empty bytes must decode to an empty list"
         );
         let (bytes, value) = produce_ren_seed();
-        run_prefix_cases("sorted ren", &load, &bytes, value.clone());
+        run_prefix_cases(
+            "sorted ren",
+            &load,
+            &bytes,
+            value.clone(),
+            MAX_TOMBSTONE_ALLOC_BYTES,
+        );
         // 17-byte seed: full stride.
-        run_mutation_matrix("sorted ren replacement", &load, &value, &bytes, 1);
+        run_mutation_matrix(
+            "sorted ren replacement",
+            &load,
+            &value,
+            &bytes,
+            1,
+            MAX_TOMBSTONE_ALLOC_BYTES,
+        );
     });
 }
 
@@ -202,7 +240,10 @@ fn red_hostile_sorted_drop_trailing_bytes_accepted() {
             let window = Window::start();
             let result = drop_loader()(&input);
             let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
+            assert!(
+                used <= MAX_TOMBSTONE_ALLOC_BYTES,
+                "red oracle allocated {used} B"
+            );
             red_trailing_refusal("sorted drop", "ddl.rs:80", &input_hex, result, &seed);
         },
     );
@@ -227,7 +268,10 @@ fn red_hostile_sorted_ren_trailing_bytes_accepted() {
             let window = Window::start();
             let result = ren_loader()(&input);
             let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
+            assert!(
+                used <= MAX_TOMBSTONE_ALLOC_BYTES,
+                "red oracle allocated {used} B"
+            );
             red_trailing_refusal("sorted ren", "ddl.rs:560", &input_hex, result, &seed);
         },
     );

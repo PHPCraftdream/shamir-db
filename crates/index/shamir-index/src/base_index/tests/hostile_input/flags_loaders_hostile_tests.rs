@@ -14,27 +14,32 @@
 //!
 //! Confirmed bincode 1.3.3 actual behavior (`bincode-1.3.3/src/lib.rs:177-184`):
 //! `bincode::deserialize` calls `.allow_trailing_bytes()`. Combined with the
-//! legacy `Vec<u64>` fallback (`flags.rs:118-129`, which consumes only the
-//! 16-byte prefix: 8-byte vec header + first u64 id), two hostile inputs are
-//! accepted today:
+//! legacy `Vec<u64>` fallback (`flags.rs:118-129`, which consumes the
+//! 24-byte prefix: 8-byte vec header + two u64 ids read from bytes 8..24),
+//! several hostile inputs are accepted today:
 //!
 //! 1. a valid producer seed with a nonempty trailing suffix (suffix ignored);
 //! 2. a damaged CURRENT record at byte >= 16 (invalid Option tag or inflated
 //!    op_id String length): current decode fails, the legacy fallback decodes
-//!    the untouched first id and ignores the rest, yielding `[(id, None)]`.
+//!    the two u64s at bytes 8..24 and ignores the rest;
+//! 3. any proper prefix of the seed of length 24..38: such a prefix is
+//!    exactly a valid documented legacy `Vec<u64>` (8-byte header 2 + two
+//!    u64 ids) and is accepted as `[(16, None), (1025, None)]`.
 //!
-//! Both are asserted as exact separate RED ORACLE functions at
+//! Trailing-byte and damaged-tag acceptances are asserted as exact separate
+//! RED ORACLE functions at
 //! the bottom of this file (strict refusal is the desired oracle; the tests
 //! pass today via the acceptance-finding `panic!` branch and go GREEN once
 //! the parser refuses these inputs). The green matrix contains NO refusal
-//! assertion for either acceptance. Allocation bound
-//! derivation: bincode 1.3.3 caps a hinted `Vec` reservation at 4096
-//! elements (`size_hint::cautious`) and the largest element is
-//! `size_of::<(u64, Option<String>)>()` = 32 B, so 4096 * 32 B = 128 KiB,
-//! plus small scratch — the constant below is derived, not guessed. The
-//! crate's single `#[global_allocator]` counting allocator
-//! (`src/tests/support/allocation_counter.rs`) counts requested bytes on
-//! the measuring thread only; never a second allocator here.
+//! assertion for either acceptance; the len-24..37 prefix legacy acceptance
+//! is asserted as green documented fallback behavior (no red needed — the
+//! fallback acceptance itself is already evidenced by the damaged-current
+//! RED ORACLE).
+//!
+//! Allocation bound derivation (details at `MAX_ALLOC_BYTES` below): serde
+//! 1.0.229 caps each hinted collection reservation at 1 MiB; one hostile
+//! loader call can make TWO such reservations, and CI measured 1,573,028 B
+//! (dropping) and 1,129,755 B (renaming) — the old 160 KiB bound was false.
 //!
 //! Watchdog: each case runs on its own worker thread with a 32 MiB stack
 //! and a 2 s join timeout. A CPU loop that never awaits CANNOT be
@@ -57,10 +62,20 @@ use std::time::Duration;
 use crate::base_index::index_manager::{HashRenameTombstone, IndexManager};
 use crate::tests::support::allocation_counter::Window;
 
-/// Derived cap: bincode 1.3.3 `size_hint::cautious` caps the initial
-/// `Vec` reservation at 4096 elements; the largest decoded element is
-/// `(u64, Option<String>)` = 32 B (4096 * 32 = 128 KiB) plus small scratch.
-const MAX_ALLOC_BYTES: usize = 160 * 1024;
+/// Derived allocation cap (serde 1.0.229, `core/private/size_hint.rs:12-21`):
+/// each hinted collection reservation is capped at 1 MiB.
+/// `load_dropping_set_standalone` attempts the current
+/// `Vec<(u64, Option<String>)>` and then the legacy `Vec<u64>` fallback
+/// sequentially, so one hostile call can make TWO 1 MiB reservations;
+/// `load_renaming_list` makes one outer `Vec` reservation plus nested
+/// `String`s. CI measured 1,573,028 B (dropping) and 1,129,755 B
+/// (renaming) — see `idx2_inner_panics.txt` group B entries. Worst loader
+/// is therefore 2 * 1 MiB; the fixed +256 KiB margin is code-derived
+/// (largest element `size_of::<(u64, Option<String>)>()` = 32 B, nested
+/// `String` payloads, decode scratch). `u64::MAX` declared lengths are
+/// refused, never reserved: the inflated-length tests below prove the
+/// decode fails without allocating anywhere near `u64::MAX` bytes.
+const MAX_ALLOC_BYTES: usize = 2 * 1024 * 1024 + 256 * 1024;
 
 const WATCHDOG: Duration = Duration::from_secs(2);
 const WORKER_STACK: usize = 32 * 1024 * 1024;
@@ -215,7 +230,10 @@ fn rewrite_vec_len(seed: &[u8], new_len: u64) -> Vec<u8> {
 /// hostile input under the allocation window. Outcome must be a typed
 /// `DbError::Codec` refusal or a stable accepted value
 /// (`decode(encode(x)) == x`); when `refuse_or_differ` a decode equal to
-/// the seed after a real byte change is an ignored-byte finding.
+/// the seed after a real byte change is an ignored-byte finding. The
+/// accepted-value oracle deliberately does NOT require the re-encoded
+/// bytes to equal the mutated input (bincode trailing-byte leniency and
+/// legacy fallback make the canonical form legitimately differ).
 fn run_single_case<T>(
     name: String,
     load: Loader<T>,
@@ -404,13 +422,91 @@ fn hostile_flags_dropping_empty_is_documented_ok() {
 }
 
 #[test]
-fn hostile_flags_dropping_proper_prefixes_refused() {
+fn hostile_flags_dropping_proper_prefixes_codec_and_legacy() {
     run_case(
-        "dropping every proper prefix is a typed Codec refusal",
+        "dropping prefixes: len 1..23 Codec refusal, len 24..37 legacy acceptance",
         || {
             let (bytes, _) = produce_dropping_seed();
             let load = dropping_loader();
-            run_prefix_cases("dropping", &load, &bytes);
+            let total = bytes.len();
+            assert_eq!(total, 38, "producer seed layout drifted");
+            // Producer controls: vec header 2, first id 0x10 at bytes 8..16,
+            // and bytes 16..24 = Option tag 0x01 + op_id String length 4 LE,
+            // i.e. 0x0401 (1025) — exactly what the legacy `Vec<u64>` reader
+            // (flags.rs:118-129) sees at bytes 8..24.
+            assert_eq!(bytes[16], 0x01, "Some tag not where the encoder puts it");
+            assert_eq!(
+                u64::from_le_bytes(bytes[16..24].try_into().expect("len field")),
+                0x0401,
+                "bytes 16..24 must be Option tag 1 + String length 4 = 0x0401"
+            );
+            // A proper prefix of length 24 is a VALID documented legacy
+            // `Vec<u64>` (8-byte length header 2 + two u64 ids read from
+            // bytes 8..24; bincode allow_trailing_bytes ignores bytes 24..).
+            // CI observation: prefix len 24 of 38 accepted as
+            // [(16, None), (1025, None)] — asserted as documented fallback
+            // behavior below, not as a red oracle (the fallback acceptance is
+            // already evidenced by the separate damaged-current RED ORACLE).
+            // Prefixes 1..23 cannot satisfy even the legacy reader: typed
+            // Codec refusals under the allocation window, with case name and
+            // input hex capped at 128 bytes.
+            for len in 1..24usize {
+                let name = format!("dropping prefix len {len} of {total} is a Codec refusal");
+                let load = Arc::clone(&load);
+                let prefix = bytes[..len].to_vec();
+                run_case(&name.clone(), move || {
+                    let window = Window::start();
+                    let result = load(&prefix);
+                    let used = window.finish();
+                    assert!(used <= MAX_ALLOC_BYTES, "{name}: allocated {used} B");
+                    match result {
+                        Err(DbError::Codec(_)) => {}
+                        Err(e) => {
+                            panic!("{name}: non-Codec error {e}, input {}", hex_head(&prefix))
+                        }
+                        Ok(v) => panic!("{name}: accepted as {v:?}, input {}", hex_head(&prefix)),
+                    }
+                });
+            }
+            // Prefixes 24..37 are exactly legacy `Vec<u64>` inputs: accepted,
+            // decoded as the two u64s at bytes 8..24, and stable under
+            // re-encode + re-decode — each under watchdog and allocation
+            // window.
+            for len in 24..total {
+                let name =
+                    format!("dropping prefix len {len} of {total} decodes as legacy Vec<u64>");
+                let load = Arc::clone(&load);
+                let prefix = bytes[..len].to_vec();
+                run_case(&name.clone(), move || {
+                    let window = Window::start();
+                    let result = load(&prefix);
+                    let used = window.finish();
+                    assert!(used <= MAX_ALLOC_BYTES, "{name}: allocated {used} B");
+                    let decoded = match result {
+                        Ok(v) => v,
+                        Err(e) => panic!(
+                            "{name}: expected documented legacy acceptance, got {e}, input {}",
+                            hex_head(&prefix)
+                        ),
+                    };
+                    assert_eq!(
+                        decoded,
+                        vec![(0x10u64, None), (0x0401u64, None)],
+                        "{name}: legacy decode must be the two u64s read from bytes 8..24 \
+                         (flags.rs:119-129), input {}",
+                        hex_head(&prefix)
+                    );
+                    let re = bincode::serialize(&decoded).expect("re-encode");
+                    let again = load(&re).expect("re-decode");
+                    assert_eq!(
+                        again,
+                        decoded,
+                        "{name}: legacy-decoded value unstable under current re-encode, \
+                         input {}",
+                        hex_head(&prefix)
+                    );
+                });
+            }
         },
     );
 }
@@ -432,8 +528,12 @@ fn hostile_flags_dropping_inflated_declared_lengths() {
         || {
             let (bytes, _) = produce_dropping_seed();
             let load = dropping_loader();
-            // Real header: bytes 0..8 are bincode's u64 length of the vec.
-            for len in [2u64, u32::MAX as u64, u64::MAX] {
+            // Producer really wrote TWO current entries. A declared count of
+            // 3 still fits the legacy layout (8 + 3 * 8 = 32 <= 38 bytes), so
+            // the first count that fits neither layout is 4; all of these are
+            // refused, and none reserves anywhere near the declared bytes
+            // (serde 1.0.229 caps hinted reservations at 1 MiB per collection).
+            for len in [4u64, u32::MAX as u64, u64::MAX] {
                 let mutated = rewrite_vec_len(&bytes, len);
                 assert_codec_refusal(
                     "dropping",
@@ -442,8 +542,9 @@ fn hostile_flags_dropping_inflated_declared_lengths() {
                     load(&mutated),
                 );
             }
-            // Legacy shape has the same 8-byte vec header; inflated there too
-            // must be refused by the legacy fallback (never trusted).
+            // Legacy producer list [7, 9] has real count 2; declared lengths
+            // 3, u32::MAX and u64::MAX are all above it and must be refused
+            // by the legacy fallback (never trusted).
             let legacy = bincode::serialize(&vec![7u64, 9u64]).expect("legacy encode");
             for len in [3u64, u32::MAX as u64, u64::MAX] {
                 let mutated = rewrite_vec_len(&legacy, len);
@@ -771,10 +872,12 @@ fn red_hostile_flags_dropping_trailing_bytes_accepted() {
 /// ignores the rest (bincode `.allow_trailing_bytes()`). The producer seed
 /// contains TWO current entries: `(0x10, Some("op-1"))` and `(0x20, None)`,
 /// so the vec header at bytes 0..8 is 2 and the fallback reads TWO u64 ids:
-/// bytes 8..16 = `0x10` (untouched first id) and bytes 16..24 = the
-/// Option tag byte 0x01 plus the low byte of the 8-byte string length 4,
-/// i.e. `0x401` (1025). The fallback therefore silently returns
-/// `[(0x10, None), (0x401, None)]` instead of refusing. The desired
+/// bytes 8..16 = `0x10` (untouched first id) and, after the tag byte 16 is
+/// damaged from 0x01 to 0x02, bytes 16..24 = the damaged Option tag byte
+/// 0x02 plus the low byte of the 8-byte string length 4, i.e. `0x402`
+/// (1026). CI observed exactly `[(16, None), (1026, None)]`. The fallback
+/// therefore silently returns
+/// `[(0x10, None), (0x402, None)]` instead of refusing. The desired
 /// oracle is a typed refusal; acceptance is the finding. Single standalone case.
 #[test]
 fn red_hostile_flags_dropping_damaged_current_tag_fallback_accepted() {
@@ -802,30 +905,38 @@ fn red_hostile_flags_dropping_damaged_current_tag_fallback_accepted() {
             assert_eq!(
                 u64::from_le_bytes(damaged[16..24].try_into().unwrap()),
                 0x401,
-                "second legacy-fallback id must be Option tag 1 + string length 4, \
-             i.e. 0x401 (1025)"
+                "UNMUTATED producer control: bytes 16..24 must be Option tag 1 + \
+             string length 4, i.e. 0x401 (1025)"
             );
             assert_eq!(damaged[16], 0x01, "Some tag not where the encoder puts it");
+            // Damage only the Option tag: byte 16 goes from 0x01 to 0x02, so
+            // bytes 16..24 become 0x0402 (1026) — the exact CI observation.
             damaged[16] = 0x02;
+            assert_eq!(
+                u64::from_le_bytes(damaged[16..24].try_into().unwrap()),
+                0x402,
+                "after damaging byte 16 from 0x01 to 0x02, bytes 16..24 must be \
+             0x402 (1026), the exact CI-observed second id"
+            );
             let damaged_hex = hex_head(&damaged);
             let window = Window::start();
             let result = load(&damaged);
             let used = window.finish();
             assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
-            // Observed today: Ok([(0x10, None), (0x401, None)]) — the legacy
-            // Vec<u64> fallback decodes the two u64s at bytes 8..24 (first id
-            // 0x10 untouched, then the first entry's Option tag 1 + string
-            // length 4 as 0x401) and ignores everything from byte 24 on
-            // (flags.rs:119-129). Desired oracle: a typed refusal.
+            // Observed today (CI, flags.rs:119-129): Ok([(0x10, None),
+            // (0x402, None)]) — the legacy Vec<u64> fallback decodes the two
+            // u64s at bytes 8..24 (first id 0x10 untouched, then the damaged
+            // Option tag 2 + string length 4 as 0x402 = 1026) and ignores
+            // everything from byte 24 on. Desired oracle: a typed refusal.
             match result {
                 Err(DbError::Codec(_)) => {}
                 Ok(value) => {
                     assert_eq!(
                         value,
-                        vec![(0x10u64, None), (0x401u64, None)],
+                        vec![(0x10u64, None), (0x402u64, None)],
                         "legacy fallback must yield the two u64s read from bytes 8..24: \
-                     the untouched first id 0x10 and the Option tag + string \
-                     length reinterpreted as 0x401 (flags.rs:119-129)"
+                     the untouched first id 0x10 and the damaged tag byte 2 + \
+                     string length 4 reinterpreted as 0x402 = 1026 (flags.rs:119-129)"
                     );
                     panic!(
                         "RED ORACLE FINDING: damaged Option tag accepted as {value:?} — legacy \

@@ -22,9 +22,51 @@ pub(crate) use crate::base_index::sorted_index_manager::SortedIndexManager;
 pub(crate) use crate::tests::support::allocation_counter::Window;
 pub(crate) use crate::IndexState;
 
-/// Derived cap: 4096 * 104 B (`size_hint::cautious` x the largest decoded
-/// element) + < 64 KiB manager/store scratch. See module doc.
-pub(crate) const MAX_ALLOC_BYTES: usize = 512 * 1024;
+/// Per-loader allocation bounds.
+///
+/// `inner.rs::load` (inner.rs:660-702) attempts the three Vec tiers
+/// SEQUENTIALLY. The pinned bincode's `size_hint::cautious` (serde
+/// 1.0.229 `core/private/size_hint.rs:12-21`) caps each collection's
+/// cautious reservation at 1 MiB per container, so a crafted hostile
+/// input that presents each nested declared count before failing can
+/// drive ONE reserve PER `Vec` DESERIALIZED FIELD, per tier.
+///
+/// Exact `Vec` fields per tier (observed in
+/// `base_index/meta/sorted_index_definition.rs`):
+/// - Tier 1 current `SortedIndexDefinition` (lines 39-55): outer
+///   `Vec<SortedIndexDefinition>`, `field_path: Vec<u64>` (line 44),
+///   `included_fields: Vec<Vec<String>>` (line 49), and each inner
+///   `Vec<String>` — 4 reserves. (`included_fields_interned` is
+///   `#[serde(skip)]` at line 54, so it never reserves.)
+/// - Tier 2 `SortedIndexDefinitionNoState` (lines 257-264): same four
+///   shapes — outer, `field_path` (line 259), `included_fields` outer
+///   (line 261), each inner `Vec<String>` — 4 reserves.
+/// - Tier 3 `SortedIndexDefinitionV1` (lines 225-228): outer plus
+///   `field_path: Vec<u64>` — 2 reserves.
+///
+/// Upper bound across the three sequential attempts: 4 + 4 + 2 = 10 MiB.
+/// The prior 4 MiB bound was under-derived for the fully hostile
+/// nested-count input above.
+///
+/// Margin: +256 KiB is a small CODE-BASED input/scratch allowance, NOT a
+/// measured result — the actual input fixtures are < 100 B and the
+/// manager/store scaffolding is bounded, but we do not claim a measured
+/// allocation total. The tombstone loaders (`ddl.rs:73-88,553-568`)
+/// decode a single `Vec<u64>` / `Vec<(u64, u64)>` (regular/unique hash
+/// flags are handled separately), so they only ever hit ONE such
+/// reserve → 1 x 1 MiB plus the same modest margin → 1.5 MiB.
+///
+/// Large declared counts stay capped by the cautious reservation per tier;
+/// we do NOT derive a larger bound from the whole input (the fixed
+/// production input is only ~70 B).
+///
+/// NOTE on the defs V1 red oracle: the CI-measured allocation of
+/// 2,103,491 B is BELOW this corrected bound (10 MiB + 256 KiB) — it is
+/// therefore NOT an allocation-bound defect. The red finding there remains
+/// the legacy-format data-loss reinterpretation (a V1-tier accept that
+/// silently discards the newer fields), not the allocation window.
+pub(crate) const MAX_DEFS_ALLOC_BYTES: usize = 10 * 1024 * 1024 + 256 * 1024;
+pub(crate) const MAX_TOMBSTONE_ALLOC_BYTES: usize = 3 * 1024 * 1024 / 2;
 
 pub(crate) const WATCHDOG: Duration = Duration::from_secs(2);
 pub(crate) const WORKER_STACK: usize = 32 * 1024 * 1024;
@@ -92,9 +134,25 @@ pub(crate) fn run_case(name: &str, case: impl FnOnce() + Send + 'static) {
         .stack_size(WORKER_STACK)
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case));
+            // Include the inner panic payload so the real cause (e.g. an
+            // allocation-window assertion) is visible, not just the watchdog
+            // wrapper. Test-only; no unsafe, no extra map.
             let _ = tx.send(match result {
                 Ok(()) => String::new(),
-                Err(_) => format!("case {label} panicked"),
+                Err(payload) => {
+                    let inner = if let Some(s) = payload.downcast_ref::<&str>() {
+                        (*s).to_string()
+                    } else if let Some(s) = payload.downcast_ref::<String>() {
+                        s.clone()
+                    } else {
+                        String::new()
+                    };
+                    if inner.is_empty() {
+                        format!("case {label} panicked")
+                    } else {
+                        format!("case {label} panicked: {inner}")
+                    }
+                }
             });
         })
         .expect("spawn watchdog worker");
@@ -201,11 +259,12 @@ pub(crate) fn run_single_case<T>(
     seed_bytes: Vec<u8>,
     seed: Vec<T>,
     hostile: Vec<u8>,
-    offset: usize,
-    byte: u8,
+    at: (usize, u8),
+    max_alloc_bytes: usize,
 ) where
     T: DeserializeOwned + Serialize + Clone + Debug + PartialEq + Send + 'static,
 {
+    let (offset, byte) = at;
     let label = name.clone();
     run_case(&name, move || {
         match load(&seed_bytes) {
@@ -217,7 +276,7 @@ pub(crate) fn run_single_case<T>(
         let result = load(&hostile);
         let used = window.finish();
         assert!(
-            used <= MAX_ALLOC_BYTES,
+            used <= max_alloc_bytes,
             "case {label}: allocated {used} B (offset {offset}, byte {byte:#04x}), input {}",
             hex_head(&hostile)
         );
@@ -253,8 +312,13 @@ pub(crate) fn run_single_case<T>(
 /// accepted value that differs from the seed (strict single-shape loaders
 /// never accept a truncated decode; the legacy fallback tiers legitimately
 /// accept prefixes fully containing an older tier's shape).
-pub(crate) fn run_prefix_cases<T>(label: &str, load: &Loader<T>, seed_bytes: &[u8], seed: Vec<T>)
-where
+pub(crate) fn run_prefix_cases<T>(
+    label: &str,
+    load: &Loader<T>,
+    seed_bytes: &[u8],
+    seed: Vec<T>,
+    max_alloc_bytes: usize,
+) where
     T: DeserializeOwned + Serialize + Clone + Debug + PartialEq + Send + 'static,
 {
     for len in 1..seed_bytes.len() {
@@ -264,8 +328,8 @@ where
             seed_bytes.to_vec(),
             seed.clone(),
             seed_bytes[..len].to_vec(),
-            len,
-            0,
+            (len, 0),
+            max_alloc_bytes,
         );
     }
 }
@@ -278,6 +342,7 @@ pub(crate) fn run_mutation_matrix<T>(
     seed: &[T],
     seed_bytes: &[u8],
     stride: usize,
+    max_alloc_bytes: usize,
 ) where
     T: DeserializeOwned + Serialize + Clone + Debug + PartialEq + Send + 'static,
 {
@@ -294,8 +359,8 @@ pub(crate) fn run_mutation_matrix<T>(
                 seed_bytes.to_vec(),
                 seed.to_vec(),
                 mutated,
-                offset,
-                byte,
+                (offset, byte),
+                max_alloc_bytes,
             );
         }
     }
@@ -388,15 +453,20 @@ pub(crate) fn red_finding<T: Debug>(
 /// allocation window, and re-encoding the decoded value reproduces the
 /// exact producer bytes (canonical encoder; instance_epoch is
 /// `#[serde(skip)]`).
-pub(crate) fn assert_seed_roundtrip<T>(label: &str, load: &Loader<T>, bytes: &[u8], seed: &[T])
-where
+pub(crate) fn assert_seed_roundtrip<T>(
+    label: &str,
+    load: &Loader<T>,
+    bytes: &[u8],
+    seed: &[T],
+    max_alloc_bytes: usize,
+) where
     T: DeserializeOwned + Serialize + Debug + PartialEq + 'static,
 {
     let window = Window::start();
     let decoded = load(bytes).expect("seed decode");
     let used = window.finish();
     assert!(
-        used <= MAX_ALLOC_BYTES,
+        used <= max_alloc_bytes,
         "{label} seed decode allocated {used} B"
     );
     assert_eq!(decoded, seed, "{label} decode(encode(x)) != x");

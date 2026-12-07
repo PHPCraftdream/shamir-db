@@ -61,6 +61,10 @@ const INDEX_NAME: u64 = 601;
 const SORT_FIELD: u64 = 602;
 const INCLUDED_FIELD: u64 = 603;
 const SEED_VERSION: u64 = 42;
+
+/// Versioned-envelope prefix length (8-byte LE u64 version), per the writer
+/// `sorted_index_manager/covering.rs:47-50` (`version.to_le_bytes()`).
+const ENVELOPE_PREFIX: usize = 8;
 const DEEP_DEPTH: usize = 10_000;
 
 /// Replacement bytes for the single-byte mutation matrix.
@@ -183,45 +187,101 @@ fn decoder() -> Decoder {
 }
 
 /// A real MessagePack structural walk of the producer body (after the
-/// 8-byte version prefix): returns the array header offset and each
-/// element's String header. Marker-based, never a byte-pattern scan.
+/// envelope prefix): returns the outer-array header offset/count and, per
+/// element, the tuple-array header and the String headers of the key and the
+/// scalar `QueryValue::Str` leaf. Marker-based, never a byte-pattern scan.
+#[derive(Clone, Copy)]
 struct StrHeader {
     off: usize,
+    hdr_len: usize,
     len: usize,
 }
 
-fn parse_projection_body(body: &[u8]) -> (usize, Vec<StrHeader>) {
-    assert!(!body.is_empty(), "empty body");
-    assert!(
-        (0x90..=0x9f).contains(&body[0]),
-        "expected msgpack array header at offset 0, got {:#04x}",
-        body[0]
-    );
-    let count = (body[0] & 0x0f) as usize;
-    let mut off = 1;
-    let mut headers = Vec::new();
-    for _ in 0..count {
-        let m = body[off];
-        let (len, hdr_len) = match m {
-            0xa0..=0xbf => ((m & 0x1f) as usize, 1),
-            0xd9 => (body[off + 1] as usize, 2),
-            0xda => (
-                u16::from_be_bytes([body[off + 1], body[off + 2]]) as usize,
-                3,
-            ),
-            _ => panic!("expected str marker at offset {off}, got {m:#04x}"),
-        };
-        headers.push(StrHeader { off, len });
-        off += hdr_len + len;
-    }
-    (0, headers)
+struct PairHeader {
+    tuple_off: usize,
+    tuple_count: usize,
+    key: StrHeader,
+    value: StrHeader,
 }
 
-/// The envelope body (bytes 8..) of the producer seed is exactly one
-/// (String, String-scalar) pair per the covering writer's shape.
-fn seed_layout(seed_bytes: &[u8]) -> Vec<StrHeader> {
-    let (_, headers) = parse_projection_body(&seed_bytes[8..]);
-    headers
+struct SeedLayout {
+    outer_off: usize,
+    outer_count: usize,
+    pairs: Vec<PairHeader>,
+}
+
+/// Parse one msgpack String header (fixstr/str8/str16/str32) at `off`.
+fn parse_str_at(body: &[u8], off: usize) -> StrHeader {
+    let m = body[off];
+    let (len, hdr_len) = match m {
+        0xa0..=0xbf => ((m & 0x1f) as usize, 1),
+        0xd9 => (body[off + 1] as usize, 2),
+        0xda => (
+            u16::from_be_bytes([body[off + 1], body[off + 2]]) as usize,
+            3,
+        ),
+        0xdb => (
+            u32::from_be_bytes([body[off + 1], body[off + 2], body[off + 3], body[off + 4]])
+                as usize,
+            5,
+        ),
+        _ => panic!("expected str marker at offset {off}, got {m:#04x}"),
+    };
+    StrHeader { off, hdr_len, len }
+}
+
+/// Parse one msgpack array header (fixarray/array16/array32) at `off`.
+/// Returns (marker offset, element count, offset after the header).
+fn parse_array_at(body: &[u8], off: usize) -> (usize, usize, usize) {
+    let m = body[off];
+    match m {
+        0x90..=0x9f => (off, (m & 0x0f) as usize, off + 1),
+        0xdc => (
+            off,
+            u16::from_be_bytes([body[off + 1], body[off + 2]]) as usize,
+            off + 3,
+        ),
+        0xdd => (
+            off,
+            u32::from_be_bytes([body[off + 1], body[off + 2], body[off + 3], body[off + 4]])
+                as usize,
+            off + 5,
+        ),
+        _ => panic!("expected msgpack array marker at offset {off}, got {m:#04x}"),
+    }
+}
+
+fn parse_projection_body(body: &[u8]) -> SeedLayout {
+    assert!(!body.is_empty(), "empty body");
+    let (outer_off, outer_count, mut off) = parse_array_at(body, 0);
+    let mut pairs = Vec::new();
+    for _ in 0..outer_count {
+        // Each element is a 2-tuple serialized as a msgpack array.
+        let (tuple_off, tuple_count, after) = parse_array_at(body, off);
+        assert_eq!(tuple_count, 2, "projection element is a (key, value) pair");
+        let key = parse_str_at(body, after);
+        // The scalar leaf of the real seed is a `QueryValue::Str`, i.e. a
+        // plain msgpack String; parse/skip it marker-based.
+        let value = parse_str_at(body, key.off + key.hdr_len + key.len);
+        pairs.push(PairHeader {
+            tuple_off,
+            tuple_count,
+            key,
+            value,
+        });
+        off = value.off + value.hdr_len + value.len;
+    }
+    SeedLayout {
+        outer_off,
+        outer_count,
+        pairs,
+    }
+}
+
+/// The envelope body of the producer seed is exactly one (String,
+/// String-scalar) pair per the covering writer's shape.
+fn seed_layout(seed_bytes: &[u8]) -> SeedLayout {
+    parse_projection_body(&seed_bytes[ENVELOPE_PREFIX..])
 }
 
 /// Generic hostile case: valid control on the SAME decoder first, then the
@@ -405,47 +465,64 @@ fn hostile_covering_inflated_declared_lengths() {
         || {
             let (bytes, seed) = produce_seed();
             let decode = decoder();
-            let headers = seed_layout(&bytes);
-            assert_eq!(headers.len(), 1, "one projected pair");
-            // Control: the located regions hold the expected bytes (parsed, not
-            // scanned). "email" = 5 bytes, "plan@test.com" = 13 bytes.
+            let layout = seed_layout(&bytes);
+            assert_eq!(layout.pairs.len(), 1, "one projected pair");
+            // Control: parsed producer header/byte facts, never guessed.
             assert_eq!(
-                headers[0].len,
+                bytes[ENVELOPE_PREFIX + layout.outer_off],
+                0x91,
+                "outer header is fixarray(1)"
+            );
+            assert_eq!(layout.outer_count, 1, "outer array count 1");
+            let pair = &layout.pairs[0];
+            assert_eq!(
+                bytes[ENVELOPE_PREFIX + pair.tuple_off],
+                0x92,
+                "tuple header is fixarray(2)"
+            );
+            assert_eq!(pair.tuple_count, 2, "tuple count 2");
+            assert_eq!(
+                pair.key.len,
                 "email".len(),
                 "str header where encoder puts it"
             );
+            let key_off = ENVELOPE_PREFIX + pair.key.off;
             assert_eq!(
-                &bytes[headers[0].off + 1..headers[0].off + 1 + headers[0].len],
-                "email".as_bytes(),
+                &bytes[key_off..key_off + pair.key.hdr_len + pair.key.len],
+                b"\xa5email",
                 "located region holds the projected key"
             );
-            let val_off = headers[0].off + 1 + headers[0].len;
+            let val_off = ENVELOPE_PREFIX + pair.value.off;
             assert_eq!(
-                &bytes[val_off..val_off + 1 + 13],
+                &bytes[val_off..val_off + pair.value.hdr_len + pair.value.len],
                 b"\xadplan@test.com",
                 "located region holds the projected scalar leaf"
             );
-            // Inflate the fixarray element count (bytes 8, the real header):
-            // every other fixarray count must decode to None or a differing,
-            // stable value (0 elements is a legitimate different value).
+            // Rewrite the OUTER array count via the parsed header offset:
+            // counts >1 read past the real bytes (truncation refusal) while
+            // count 0 is a legal empty projection — acceptance there must be
+            // a valid DIFFERENT (empty) and stable value, which
+            // `run_single_case(.., refuse_or_differ = true)` asserts both of.
+            let count_off = ENVELOPE_PREFIX + layout.outer_off;
+            let real_count = bytes[count_off];
             for count in 0x90u8..=0x9f {
-                if bytes[8] == count {
+                if real_count == count {
                     continue;
                 }
                 let mut m = bytes.clone();
-                m[8] = count;
+                m[count_off] = count;
                 let name = format!("covering inflated array count {count:#04x}");
-                run_single_case(name, &decode, &bytes, &seed, m, (8, count), true);
+                run_single_case(name, &decode, &bytes, &seed, m, (count_off, count), true);
             }
-            // Inflate the projected-key fixstr length beyond the buffer via the
-            // parsed header offset: str8/u8::MAX and str16/u16::MAX forms.
+            // Inflate the projected-key fixstr length beyond the buffer via
+            // the parsed header offset: str8/u8::MAX and str16/u16::MAX forms.
             for header in [vec![0xd9u8, 0xff], vec![0xda, 0xff, 0xff]] {
                 let mut m = bytes.clone();
-                let off = headers[0].off + 8; // body offset -> envelope offset
+                let off = ENVELOPE_PREFIX + pair.key.off;
                 m.splice(off..off + 1, header.iter().copied());
                 let name = format!(
                     "covering inflated str len {:#04x} at body offset {}",
-                    header[0], headers[0].off
+                    header[0], pair.key.off
                 );
                 run_single_case(name, &decode, &bytes, &seed, m, (off, header[0]), true);
             }

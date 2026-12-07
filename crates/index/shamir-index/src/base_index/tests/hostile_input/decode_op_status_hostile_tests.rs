@@ -181,12 +181,19 @@ fn assert_refusal_or_differs(
                  byte {byte:#04x}) — byte ignored, input {}",
                 hex_head(input)
             );
-            // Accepted mutation: stability under re-encoding (same disk bytes).
+            // Accepted mutation: the input may be non-canonical (bincode
+            // allow_trailing_bytes ignores suffixes after the decoded
+            // shape), so the stable oracle is decoded-value stability:
+            // decode(encode(v)) == v — never byte equality with the
+            // hostile input.
             let re = disk_bytes(&v);
+            let re_decoded = decode_op_status(&Bytes::from(re))
+                .expect("case {name}: re-encode must decode cleanly")
+                .expect("case {name}: re-encode must be non-empty");
             assert_eq!(
-                re,
-                input,
-                "case {name}: re-encode of accepted decode differs (offset {offset}, \
+                re_decoded,
+                v,
+                "case {name}: decode(encode(v)) != v (offset {offset}, \
                  byte {byte:#04x}), input {}",
                 hex_head(input)
             );
@@ -326,7 +333,7 @@ fn hostile_ddl_op_status_inflated_declared_lengths() {
     });
 }
 
-/// RED ORACLE — live red today, GREEN once the strict parser is fixed
+/// RED ORACLE (suspected production defect, kept red on purpose)
 ///
 /// `bincode::deserialize` (installed 1.3.3) is configured with
 /// `.allow_trailing_bytes()`, so `decode_op_status` (`ddl_op_log.rs:141`,
