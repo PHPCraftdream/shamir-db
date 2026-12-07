@@ -3,7 +3,7 @@
 //! paths only — no cross-folder `#[path]` declarations.
 
 #[cfg(test)]
-mod reader_tests;
+pub(super) mod reader_tests;
 #[cfg(test)]
 mod receipt_tests;
 #[cfg(test)]
