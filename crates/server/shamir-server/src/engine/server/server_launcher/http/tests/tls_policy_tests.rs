@@ -2,6 +2,7 @@ use super::{certificate_fields, validate_http_tls};
 use crate::boot::config::TlsConfig;
 use std::net::SocketAddr;
 
+#[path = "tls_policy_hostile_tests.rs"]
 mod tls_policy_hostile_tests;
 
 fn write_certificate(pem: &str, key_pem: &str) -> (tempfile::TempDir, TlsConfig) {
