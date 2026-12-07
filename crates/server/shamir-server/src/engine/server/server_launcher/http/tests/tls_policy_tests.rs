@@ -2,6 +2,8 @@ use super::{certificate_fields, validate_http_tls};
 use crate::boot::config::TlsConfig;
 use std::net::SocketAddr;
 
+mod tls_policy_hostile_tests;
+
 fn write_certificate(pem: &str, key_pem: &str) -> (tempfile::TempDir, TlsConfig) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cert.pem");
