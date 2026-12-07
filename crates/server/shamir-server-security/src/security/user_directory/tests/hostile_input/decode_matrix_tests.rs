@@ -195,7 +195,7 @@ fn user_id_payload_mutation_resolves_through_index_keys_red_oracle() {
     let payload_at = header + reader.at;
     assert_eq!(len, 16, "user_id bin payload is a 16-byte id");
     let mut mutated = stored.clone();
-    mutated[payload_at] ^= 0x80;
+    mutated[payload_at] ^= 0x01;
     assert_ne!(
         mutated, stored,
         "user_id payload mutation must change stored bytes"
@@ -205,7 +205,7 @@ fn user_id_payload_mutation_resolves_through_index_keys_red_oracle() {
     run_case(
         "user-id-payload-red-oracle",
         payload_at,
-        0x80,
+        0x01,
         &mutated.clone(),
         move || {
             let path = seeded.dir.path();
