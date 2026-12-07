@@ -251,21 +251,38 @@ pub(crate) fn first_chunk_size_line_span(request: &[u8]) -> (usize, usize) {
     (start, end)
 }
 
-/// Parses the declared framing independently from the actual encoded head:
-/// a parseable `Content-Length` field yields `Fixed`, a `Transfer-Encoding`
-/// field containing `chunked` yields `Chunked`, and a chunked declaration
-/// wins over any Content-Length (matching RFC 9112 message-body rules).
-/// Returns `None` when neither declaration is present or the head does not
-/// parse into CRLF field lines.
-pub(crate) fn parsed_framing(request: &[u8]) -> Option<Framing> {
+/// Parses the declared framing independently from the actual encoded head,
+/// feeding the parsed head-field spans so absent headers are distinguished
+/// from malformed ones. Returns:
+/// - `None` when the head does not parse into CRLF field lines (malformed);
+/// - `Some(None)` when the head parses but the framing is unclassifiable
+///   (for example an unparseable `Content-Length` value);
+/// - `Some(Some(Framing::Chunked))` for a chunked declaration (chunked wins
+///   over any Content-Length, matching RFC 9112 message-body rules);
+/// - `Some(Some(Framing::Fixed(length)))` for a parseable Content-Length;
+/// - `Some(Some(Framing::Fixed(0)))` when neither Content-Length nor
+///   Transfer-Encoding is present: an HTTP/1 request with no framing
+///   declaration has an empty body, the same `Fixed(0)` the scanner
+///   reports (scanner.rs:175).
+pub(crate) fn parsed_framing(request: &[u8]) -> Option<Option<Framing>> {
     let spans = head_field_spans(request)?;
     let mut content_length = None;
     let mut chunked = false;
+    let mut unparseable = false;
     for (name_start, name_end, value_start, value_end) in spans {
         let name = &request[name_start..name_end];
-        let value = std::str::from_utf8(&request[value_start..value_end]).ok()?;
+        let value = match std::str::from_utf8(&request[value_start..value_end]) {
+            Ok(value) => value,
+            Err(_) => {
+                unparseable = true;
+                continue;
+            }
+        };
         if name.eq_ignore_ascii_case(b"Content-Length") {
-            content_length = content_length.or_else(|| value.parse::<u64>().ok());
+            match value.parse::<u64>() {
+                Ok(parsed) => content_length = content_length.or(Some(parsed)),
+                Err(_) => unparseable = true,
+            }
         } else if name.eq_ignore_ascii_case(b"Transfer-Encoding") {
             chunked |= value
                 .split(',')
@@ -273,9 +290,13 @@ pub(crate) fn parsed_framing(request: &[u8]) -> Option<Framing> {
         }
     }
     if chunked {
-        Some(Framing::Chunked)
+        Some(Some(Framing::Chunked))
+    } else if let Some(length) = content_length {
+        Some(Some(Framing::Fixed(length)))
+    } else if unparseable {
+        Some(None)
     } else {
-        content_length.map(Framing::Fixed)
+        Some(Some(Framing::Fixed(0)))
     }
 }
 

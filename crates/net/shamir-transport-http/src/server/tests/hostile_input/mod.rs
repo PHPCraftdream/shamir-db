@@ -18,6 +18,7 @@
 mod support;
 
 mod budget_tests;
+mod continuation_tests;
 mod edge_tests;
 mod matrix_tests;
 mod refusal_tests;

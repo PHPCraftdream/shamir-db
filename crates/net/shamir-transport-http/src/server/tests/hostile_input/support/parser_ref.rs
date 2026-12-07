@@ -5,6 +5,7 @@
 //! (`src/server/service.rs:186-244`) is observable around refusals.
 
 use crate::config::{Endpoint, EndpointSet, HttpLimits, HttpServerConfig};
+use crate::framing::guarded_io::GuardedIo;
 use crate::gate::{
     AuthHeader, ExecOutcome, ExecStatus, GateDecision, PeerInfo, RestExecutor, TokenGate,
 };
@@ -190,16 +191,16 @@ where
 /// new dependency: the read goes through an owned, initialized scratch
 /// buffer (`ReadBuf::new`) stored in the wrapper and is copied into the
 /// caller's buffer.
-struct SegmentCapped {
-    inner: tokio::io::DuplexStream,
+struct SegmentCapped<T> {
+    inner: T,
     /// Remaining byte count of each pending segment, in write order.
     remaining: VecDeque<usize>,
     /// Owned initialized scratch used for the bounded inner read.
     scratch: Vec<u8>,
 }
 
-impl SegmentCapped {
-    fn new(inner: tokio::io::DuplexStream, segments: &[&[u8]]) -> Self {
+impl<T: AsyncRead + AsyncWrite + Unpin> SegmentCapped<T> {
+    fn new(inner: T, segments: &[&[u8]]) -> Self {
         Self {
             inner,
             remaining: segments.iter().map(|segment| segment.len()).collect(),
@@ -208,7 +209,7 @@ impl SegmentCapped {
     }
 }
 
-impl AsyncRead for SegmentCapped {
+impl<T: AsyncRead + Unpin> AsyncRead for SegmentCapped<T> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut TaskContext<'_>,
@@ -241,7 +242,7 @@ impl AsyncRead for SegmentCapped {
     }
 }
 
-impl AsyncWrite for SegmentCapped {
+impl<T: AsyncWrite + Unpin> AsyncWrite for SegmentCapped<T> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut TaskContext<'_>,
@@ -317,27 +318,17 @@ pub(crate) async fn serve_hyper_on(
     });
     let mut builder = Builder::new();
     builder.keep_alive(false).max_headers(MAX_HEADERS_USED);
+    // Production order (accept.rs:279-326): the guarded reader sits between
+    // the connection and Hyper, so a scanner refusal is typed by GuardedIo
+    // before Hyper can observe the head.
+    let (_hold_tx, hold_rx) = mpsc::channel::<Box<dyn Send + Sync>>(1);
+    let guarded = GuardedIo::new(server, 8192, MAX_HEADERS_USED, false, false, hold_rx);
     let connection =
-        builder.serve_connection(TokioIo::new(SegmentCapped::new(server, segments)), service);
+        builder.serve_connection(TokioIo::new(SegmentCapped::new(guarded, segments)), service);
     let (connection_phase, write_phase, read_phase, response) =
         run_hyper_connection(connection, client, segments).await;
     let body_error = harness_error.lock().expect("harness error lock").take();
     let taken = observed.lock().expect("observed lock").take();
-    // An input that was fully written and closed but whose declared body can
-    // never be satisfied leaves Hyper waiting for more bytes until the
-    // connection watchdog expires. That is an incomplete declared body: a
-    // typed parser refusal, never a harness timeout.
-    if taken.is_none()
-        && body_error.is_none()
-        && write_phase.is_none()
-        && connection_phase.as_deref() == Some("connection-timeout")
-        && read_phase.as_deref() == Some("response-read-timeout")
-    {
-        return ParsedOutcome::Refused(String::from(
-            "connection-timeout: input fully written and closed but the declared \
-             body was never satisfied (incomplete declared body)",
-        ));
-    }
     // Actual harness failures first: watchdog expiry, task panic, or a
     // genuine I/O timeout. These are asserted by the tests and can never be
     // classified as acceptance or refusal.
