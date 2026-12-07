@@ -1,11 +1,13 @@
-//! Shared hostile-case harness: watchdog threads, hex rendering, refusal
-//! assertions for the base58 / RecordId grammar lane.
+//! Shared hostile-case harness: watchdog worker threads and hex rendering
+//! for the base58 grammar lane.
 //!
 //! The watchdog cannot preempt a CPU loop that never awaits; it only fails
-//! the test when the worker thread misses the deadline.
+//! the test when the worker thread misses the deadline. On timeout the
+//! worker is detached, never joined: a non-cooperative loop cannot be
+//! killed safely from the harness, so we fail the test immediately instead
+//! of deadlocking on `join`; the detached thread is reaped when the test
+//! process exits.
 
-use crate::types::base::Base58Error;
-use crate::types::record_id::RecordIdError;
 use std::panic;
 use std::sync::mpsc;
 use std::thread;
@@ -28,34 +30,15 @@ pub(crate) fn input_hex(input: &[u8]) -> String {
     out
 }
 
-/// `RecordIdError`'s inner `Base58Error` field is private, so the refusal
-/// class is observed through its Display text.
-pub(crate) fn refusal_class(err: &RecordIdError) -> &'static str {
-    let text = err.to_string();
-    if text.starts_with("Invalid decoded length") {
-        "length"
-    } else if text.starts_with("Invalid base58 string") {
-        "decode"
-    } else {
-        "unknown"
-    }
-}
-
-/// The class `from_str` must report for the same input, given the variant
-/// `decode16` refused it with.
-pub(crate) fn expected_class(e: &Base58Error) -> &'static str {
-    match e {
-        Base58Error::DecodeError(_) => "decode",
-        Base58Error::InvalidLength { .. } => "length",
-    }
-}
-
 /// Runs ONE hostile case on a dedicated large-stack worker thread.
+/// The body must contain exactly one parser entry invocation (one call to
+/// `base::decode`, `base::decode16`, or — in the RecordId lane —
+/// `RecordId::from_str`; never two parsers in one case).
 /// `diag_hex` is the hex of the ACTUAL tested input (truncated at 128 input
-/// bytes by `input_hex`), passed owned so callers can move that same input
-/// into the body without a borrow/move conflict. `body` returns
-/// `Err(detail)` when the case's oracle fails; on watchdog expiry the test
-/// fails naming the case and the input hex.
+/// bytes), passed owned so callers can move that same input into the body.
+/// `body` returns `Err(detail)` when the case's oracle fails; on watchdog
+/// expiry the test fails naming the case and the input hex, and the worker
+/// is detached (see module comment).
 pub(crate) fn run_case(
     name: &str,
     diag_hex: String,
@@ -74,9 +57,12 @@ pub(crate) fn run_case(
     match rx.recv_timeout(WATCHDOG) {
         Ok(Ok(())) => {}
         Ok(Err(detail)) => {
+            let _ = worker.join();
             panic!("hostile case '{name}' failed: {detail}; input hex: {diag_hex}");
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            // Detach: never join a worker that may be spinning in a
+            // non-cooperative CPU loop (join would deadlock the test).
             panic!(
                 "hostile case '{name}' did not terminate within {WATCHDOG:?}; input hex: {diag_hex}",
             );
