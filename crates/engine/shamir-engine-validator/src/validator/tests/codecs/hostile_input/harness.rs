@@ -1,21 +1,35 @@
 //! Shared harness for the hostile-input codec suite.
 //!
-//! Allocation findings: the crate source contains no `#[global_allocator]`,
-//! so allocation behaviour is not observable through allocator hooks here.
-//! All allocation-amplification claims in this suite are derived from
-//! production source constants instead of measured caps:
+//! Allocation findings: the crate source contains no allocation-cap
+//! beyond `SANE_PREALLOC_CAP = 4096`, which caps only the *initial*
+//! reserve of the `QueryValue` deserialization visitors
+//! (`shamir-types/src/types/value.rs:115-120`, applied at
+//! value.rs:236, 259, 274, 288); eventual growth of the decoded
+//! containers is uncapped. `decode_error_list` allocates
+//! `Vec::with_capacity(items.len())` (`codecs/decode.rs:75-79`) and the
+//! field path allocates `Vec::with_capacity(parts.len())`
+//! (`codecs/decode.rs:104-110`), both straight from actual decoded
+//! lengths with no separate count cap.
 //!
-//! - `QueryValue` deserialization caps only the *initial* reserve at
-//!   `SANE_PREALLOC_CAP = 4096` (`shamir-types/src/types/value.rs:115-120`,
-//!   applied at the `visit_seq` / `visit_map` visitors); eventual growth of
-//!   the decoded containers is uncapped.
-//! - `decode_error_list` allocates `Vec::with_capacity(items.len())`
-//!   (`codecs/decode.rs:75-79`) and the field path allocates
-//!   `Vec::with_capacity(parts.len())` (`codecs/decode.rs:104-110`), both
-//!   straight from actual decoded lengths with no separate count cap.
-//! - `decode_validation_result` (`codecs/decode.rs:31`) is a stateless,
-//!   hand-projection entry point: it has no published mutable state or
-//!   reservation API, so no state or reservation assertions are made.
+//! This suite measures allocations with a counting global allocator
+//! (below): a `#[global_allocator]` that forwards to `std::alloc
+//! ::System` and, when armed on the calling thread through a
+//! const-initialized thread-local, records the maximum single request
+//! size (not cumulative growth, not realloc totals) plus the request
+//! count around one synchronous closure. Only this lib-test binary sees
+//! the allocator; production builds do not (the module lives under the
+//! `cfg(test)` tests tree). The allocator is non-reentrant per thread:
+//! arming inside an armed section restarts the measurement.
+//!
+//! Honesty note on allocation oracles: a measured maximum request is
+//! compared only with a ceiling derived from production source
+//! (`4096 * size_of::<QueryValue>()` for the capped initial reserve; the
+//! map hint's initial reserve is capped the same way at value.rs:259 and
+//! 274, and no separate map allocator ceiling is asserted anywhere in
+//! this suite). Any other measured allocator requests are reported
+//! explicitly (`AllocReport`), and there is deliberately NO
+//! total-allocation or realloc-byte threshold anywhere in this suite.
+//! 4096 is a source constant, never described as a measured cap.
 //!
 //! The watchdog runs each hostile case on a dedicated worker thread with a
 //! 2-second timeout and a large (32 MiB) stack so that deep structural
@@ -32,6 +46,8 @@
 //! timeout) reports the case name, the mutation offset and byte when they
 //! exist (offset/byte are N/A for whole-buffer cases), and the input hex
 //! truncated at 128 bytes.
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::process;
 use std::sync::mpsc;
@@ -40,7 +56,9 @@ use std::time::Duration;
 
 use shamir_types::types::value::QueryValue;
 
-use crate::validator::{decode_validation_result, validation_to_query_value, Validation};
+use crate::validator::{
+    decode_validation_result, validation_to_query_value, Validation, ValidatorDecodeError,
+};
 
 /// Per-case watchdog timeout.
 pub const GUARD_TIMEOUT: Duration = Duration::from_secs(2);
@@ -223,42 +241,266 @@ where
     });
 }
 
-/// Every hostile byte input must yield a typed decoder error (from either
-/// the MessagePack decode or the validation decode) or an accepted value
-/// that is stable under decode -> producer encode -> decode. Each branch
-/// of this function is an asserted outcome; the value is accepted only
-/// when the second decode reproduces the first result exactly.
-pub fn check_bytes(bytes: &[u8]) -> Result<(), String> {
-    let qv = match QueryValue::from_bytes(bytes) {
-        Ok(qv) => qv,
-        Err(_) => return Ok(()), // typed msgpack decode error
-    };
-    let outcome = match decode_validation_result(&qv) {
-        Ok(outcome) => outcome,
-        Err(_) => return Ok(()), // typed validator decode error
-    };
+// ---------------------- counting global allocator ---------------------------
+
+thread_local! {
+    /// Armed = `Some((max_request_bytes_so_far, request_count))` for the
+    /// closure currently being measured on THIS thread; `None` = not
+    /// measuring (every other thread of this test binary, and every
+    /// allocation outside a measured closure, records nothing).
+    /// Const-initialized so allocator callbacks can never observe an
+    /// lazily-initialized TLS cell mid-initialization.
+    static MEASURE: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+}
+
+/// Global allocator of the hostile-input test binary: forwards every
+/// operation to [`System`] and, while the calling thread is inside
+/// [`measure_peak_allocation`], records each request's byte size.
+/// Callbacks use `try_with` so thread teardown / TLS re-entrancy can
+/// never panic from inside the allocator.
+struct CountingAlloc;
+
+// SAFETY: every operation delegates to `std::alloc::System` with the
+// caller-supplied `Layout`/pointer pair, so the validity contract of
+// `GlobalAlloc` (valid `Layout` in, unique valid pointer out, matching
+// ptr/layout on dealloc/realloc) is upheld exactly as System upholds it.
+// `record_request` only writes a const-initialized `Cell` thread-local
+// (`MEASURE`, `try_with`-guarded) and performs no allocation, locking or
+// recursion, so the allocator stays reentrancy-safe.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        record_request(layout.size());
+        // SAFETY: forwards the caller-provided layout to the System
+        // allocator; the GlobalAlloc contract (valid layout, unique
+        // pointer on success) is satisfied by System itself.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the ptr/layout pair is handed to us by the caller under
+        // the GlobalAlloc contract and is exactly what System.dealloc
+        // requires (pointer previously allocated with this layout).
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        record_request(new_size);
+        // SAFETY: System.realloc applies the same growth/shrink contract
+        // as GlobalAlloc::realloc (ptr allocated with `layout`, new_size
+        // nonzero); only the new request size is recorded, never summed.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        record_request(layout.size());
+        // SAFETY: forwards the caller-provided layout to the System
+        // zeroing allocator under the identical GlobalAlloc contract.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING_ALLOC: CountingAlloc = CountingAlloc;
+
+fn record_request(size: usize) {
+    let _ = MEASURE.try_with(|m| {
+        if let Some((max, count)) = m.get() {
+            m.set(Some((
+                max.max(u64::try_from(size).unwrap_or(u64::MAX)),
+                count.saturating_add(1),
+            )));
+        }
+    });
+}
+
+/// Maximum single allocator request (bytes) and number of allocator
+/// requests observed during one [`measure_peak_allocation`] closure on
+/// one thread. This is NOT a total-allocation or realloc-byte figure.
+#[derive(Debug, Clone, Copy)]
+pub struct AllocReport {
+    /// Largest single allocation/realloc/alloc_zeroed request, in bytes.
+    pub max_request_bytes: u64,
+    /// Number of allocator requests observed (reported, never thresholded).
+    pub request_count: u64,
+}
+
+/// RAII disarm guard: sets this thread's `MEASURE` cell back to `None`
+/// when dropped, so the thread is never left armed on the unwind path.
+struct DisarmOnDrop;
+
+impl Drop for DisarmOnDrop {
+    fn drop(&mut self) {
+        let _ = MEASURE.try_with(|m| m.set(None));
+    }
+}
+
+/// Run `f` once, synchronously, on the calling thread and report the
+/// maximum single allocator request and the request count observed by
+/// allocations made on this thread while `f` runs. Other threads (the
+/// test runner, previously spawned watchdog workers) record nothing;
+/// nested calls restart the per-thread measurement. If `f` panics, the
+/// RAII guard ([`DisarmOnDrop`]) disarms this thread's TLS during unwind,
+/// so the thread is never left measuring. Arming touches `MEASURE`, a
+/// const-initialized `Cell`, so it neither allocates nor runs lazy
+/// initializers — no warm-up allocation is needed before arming. The
+/// measurement is per-thread by construction (one `Cell` per thread), so
+/// no thread can affect another thread's measurement.
+pub fn measure_peak_allocation<F, T>(f: F) -> (T, AllocReport)
+where
+    F: FnOnce() -> T,
+{
+    MEASURE.with(|m| m.set(Some((0, 0))));
+    // Dropped after the report below is extracted: on both the normal and
+    // the unwind path the thread ends up disarmed.
+    let _guard = DisarmOnDrop;
+    let value = f();
+    let report = MEASURE
+        .try_with(|m| {
+            let (max, count) = m.replace(None).unwrap_or((0, 0));
+            AllocReport {
+                max_request_bytes: max,
+                request_count: count,
+            }
+        })
+        .unwrap_or(AllocReport {
+            max_request_bytes: 0,
+            request_count: 0,
+        });
+    (value, report)
+}
+
+/// Source-derived ceiling (bytes) for ONE capped initial-collection
+/// reserve request: `SANE_PREALLOC_CAP = 4096`
+/// (`shamir-types/src/types/value.rs:120`) caps only the initial
+/// `Vec::with_capacity` reserve (`value.rs:236`), so a hostile array
+/// count hint cannot make the first allocation proportional to the
+/// declared count. Measured maxima are compared with this ceiling; this
+/// is a source constant, never a measured cap.
+pub fn prealloc_ceiling_bytes() -> u64 {
+    4096u64 * u64::try_from(std::mem::size_of::<QueryValue>()).unwrap_or(u64::MAX)
+}
+
+// ------------------------ refusal classification ----------------------------
+
+/// Classified refusal outcome of [`check_bytes`] / a rejected tree.
+///
+/// The MessagePack layer (`QueryValue::from_bytes`) returns
+/// `rmp_serde::decode::Error`, whose pinned 1.3.1 variants are
+/// `InvalidMarkerRead`, `InvalidDataRead`, `TypeMismatch`, `OutOfRange`,
+/// `LengthMismatch`, `Uncategorized`, `Syntax`, `Utf8Error`,
+/// `DepthLimitExceeded` (rmp-serde-1.3.1/src/decode.rs:24-48).
+/// rmp-serde is NOT a direct dependency of this crate (only
+/// `shamir-types` depends on it) and dependency manifests must not be
+/// touched, so those variants cannot be matched by name here. The
+/// classification therefore identifies the MessagePack class exactly and
+/// splits it further using the dependency-free
+/// `std::error::Error::source()` implementation of the pinned source
+/// (decode.rs:51-67), which returns `Some(..)` for exactly
+/// `InvalidMarkerRead`, `InvalidDataRead` and `Utf8Error` and `None` for
+/// exactly `TypeMismatch`, `OutOfRange`, `LengthMismatch`,
+/// `Uncategorized`, `Syntax` and `DepthLimitExceeded`. No `Display`
+/// strings are used anywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectClass {
+    /// `rmp_serde::decode::Error` with a wrapped source error — exactly
+    /// `InvalidMarkerRead` / `InvalidDataRead` / `Utf8Error` in the
+    /// pinned 1.3.1 source.
+    MsgPackDecodeWrapped,
+    /// `rmp_serde::decode::Error` without a wrapped source error —
+    /// exactly `TypeMismatch` / `OutOfRange` / `LengthMismatch` /
+    /// `Uncategorized` / `Syntax` / `DepthLimitExceeded` in the pinned
+    /// 1.3.1 source.
+    MsgPackDecodeDirect,
+    /// `ValidatorDecodeError::UnexpectedRootType`.
+    UnexpectedRootType,
+    /// `ValidatorDecodeError::BadItemType`.
+    BadItemType,
+    /// `ValidatorDecodeError::MissingCode`.
+    MissingCode,
+    /// `ValidatorDecodeError::NonStringCode`.
+    NonStringCode,
+    /// `ValidatorDecodeError::BadFieldType`.
+    BadFieldType,
+    /// `ValidatorDecodeError::BadStopType`.
+    BadStopType,
+}
+
+/// Exhaustive variant match over `ValidatorDecodeError` (all six
+/// variants named; no wildcard).
+fn classify_validator_error(e: ValidatorDecodeError) -> RejectClass {
+    match e {
+        ValidatorDecodeError::UnexpectedRootType => RejectClass::UnexpectedRootType,
+        ValidatorDecodeError::BadItemType => RejectClass::BadItemType,
+        ValidatorDecodeError::MissingCode => RejectClass::MissingCode,
+        ValidatorDecodeError::NonStringCode => RejectClass::NonStringCode,
+        ValidatorDecodeError::BadFieldType => RejectClass::BadFieldType,
+        ValidatorDecodeError::BadStopType => RejectClass::BadStopType,
+    }
+}
+
+/// Outcome of [`check_bytes`] for one hostile byte input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOutcome {
+    /// The input was refused; the class identifies the exact error source
+    /// (see [`RejectClass`]).
+    Refused(RejectClass),
+    /// The input was accepted and is stable under decode -> producer
+    /// encode -> decode with identical `errors` and `stop`.
+    AcceptedStable,
+}
+
+/// Stability oracle for an already-decoded tree: decode -> producer
+/// encode -> decode must reproduce the decoded `errors` and `stop`
+/// exactly.
+pub fn check_tree_stable(tree: &QueryValue) -> Result<(), String> {
+    let outcome =
+        decode_validation_result(tree).map_err(|e| format!("stable-check decode failed: {e}"))?;
     let rebuilt = Validation {
         errors: outcome.errors.clone(),
         stop: outcome.stop,
     };
-    let bytes2 = match validation_to_query_value(&rebuilt).to_bytes() {
-        Ok(b) => b,
-        Err(e) => return Err(format!("re-encode failed: {e}")),
-    };
-    let qv2 = match QueryValue::from_bytes(&bytes2) {
-        Ok(qv2) => qv2,
-        Err(e) => return Err(format!("re-decode bytes failed: {e}")),
-    };
+    let bytes2 = validation_to_query_value(&rebuilt)
+        .to_bytes()
+        .map_err(|e| format!("re-encode failed: {e}"))?;
+    let qv2 =
+        QueryValue::from_bytes(&bytes2).map_err(|e| format!("re-decode bytes failed: {e}"))?;
     match decode_validation_result(&qv2) {
         Ok(outcome2) if outcome2.errors == outcome.errors && outcome2.stop == outcome.stop => {
             Ok(())
         }
         Ok(outcome2) => Err(format!(
             "accepted value is not decode/encode/decode stable: \
-             first pass {} error(s), second pass {} error(s)",
+             first pass {} error(s) stop={}, second pass {} error(s) stop={}",
             outcome.errors.len(),
-            outcome2.errors.len()
+            outcome.stop,
+            outcome2.errors.len(),
+            outcome2.stop
         )),
         Err(e) => Err(format!("accepted value failed to re-decode: {e}")),
     }
+}
+
+/// Every hostile byte input must yield a typed decoder error (from either
+/// the MessagePack decode or the validation decode) or an accepted value
+/// that is stable under decode -> producer encode -> decode. The MessagePack
+/// refusal class is split via `Error::source()` as documented on
+/// [`RejectClass`]; validator refusals are matched exhaustively over all
+/// six `ValidatorDecodeError` variants — no wildcard anywhere.
+pub fn check_bytes(bytes: &[u8]) -> Result<CheckOutcome, String> {
+    let qv = match QueryValue::from_bytes(bytes) {
+        Ok(qv) => qv,
+        Err(e) => {
+            return Ok(if std::error::Error::source(&e).is_some() {
+                CheckOutcome::Refused(RejectClass::MsgPackDecodeWrapped)
+            } else {
+                CheckOutcome::Refused(RejectClass::MsgPackDecodeDirect)
+            });
+        }
+    };
+    match decode_validation_result(&qv) {
+        Ok(_) => {}
+        Err(e) => return Ok(CheckOutcome::Refused(classify_validator_error(e))),
+    }
+    check_tree_stable(&qv)?;
+    Ok(CheckOutcome::AcceptedStable)
 }

@@ -22,7 +22,9 @@ use crate::validator::{
     decode_validation_result, validation_to_query_value, Validation, ValidatorDecodeError,
 };
 
-use super::harness::{check_bytes, guard_case, CaseCtx, XorShift};
+use super::harness::{
+    check_bytes, check_tree_stable, guard_case, CaseCtx, CheckOutcome, RejectClass, XorShift,
+};
 
 use ExpectedErr as E;
 
@@ -67,6 +69,27 @@ const RANDOM_BUFFER_LEN: usize = 64;
 /// Trailing-tail lengths appended to each seed encoding.
 const TAIL_LENGTHS: [usize; 4] = [1, 2, 8, 64];
 
+/// Assert one byte-mutation outcome: the exhaustive `CheckOutcome` match
+/// names `AcceptedStable` and every `RejectClass` variant explicitly (no
+/// wildcard), so a future harness variant is a compile error here rather
+/// than a silently discarded result. Every documented mutation outcome —
+/// a stable accepted value or any classified refusal — is `Ok`.
+fn assert_documented_mutation_outcome(outcome: CheckOutcome) -> Result<(), String> {
+    match outcome {
+        CheckOutcome::AcceptedStable => Ok(()),
+        CheckOutcome::Refused(class) => match class {
+            RejectClass::MsgPackDecodeWrapped => Ok(()),
+            RejectClass::MsgPackDecodeDirect => Ok(()),
+            RejectClass::UnexpectedRootType => Ok(()),
+            RejectClass::BadItemType => Ok(()),
+            RejectClass::MissingCode => Ok(()),
+            RejectClass::NonStringCode => Ok(()),
+            RejectClass::BadFieldType => Ok(()),
+            RejectClass::BadStopType => Ok(()),
+        },
+    }
+}
+
 /// The empty input and every proper prefix of every seed encoding must
 /// yield a typed decoder error or a stable accepted value.
 #[test]
@@ -76,7 +99,9 @@ fn every_proper_prefix_is_typed_error_or_stable() {
         for len in 0..bytes.len() {
             let prefix = bytes[..len].to_vec();
             let ctx = CaseCtx::new(format!("prefix_{seed_name}_{idx}_len_{len}"), &prefix);
-            guard_case(ctx, move || check_bytes(&prefix));
+            guard_case(ctx, move || {
+                check_bytes(&prefix).and_then(assert_documented_mutation_outcome)
+            });
         }
     }
 }
@@ -101,7 +126,9 @@ fn single_byte_replacements_are_typed_error_or_stable() {
                     pos,
                     b,
                 );
-                guard_case(ctx, move || check_bytes(&m));
+                guard_case(ctx, move || {
+                    check_bytes(&m).and_then(assert_documented_mutation_outcome)
+                });
             }
         }
     }
@@ -121,7 +148,9 @@ fn trailing_data_is_typed_error_or_stable() {
             rng.fill_bytes(&mut tail);
             m.extend_from_slice(&tail);
             let ctx = CaseCtx::new(format!("trailing_{seed_name}_{idx}_len_{tail_len}"), &m);
-            guard_case(ctx, move || check_bytes(&m));
+            guard_case(ctx, move || {
+                check_bytes(&m).and_then(assert_documented_mutation_outcome)
+            });
         }
     }
 }
@@ -136,7 +165,9 @@ fn xorshift_random_buffers_are_typed_error_or_stable() {
             let mut buf = vec![0u8; RANDOM_BUFFER_LEN];
             rng.fill_bytes(&mut buf);
             let ctx = CaseCtx::new(format!("random_{seed_name}_{idx}_{i}"), &buf);
-            guard_case(ctx, move || check_bytes(&buf));
+            guard_case(ctx, move || {
+                check_bytes(&buf).and_then(assert_documented_mutation_outcome)
+            });
         }
     }
 }
@@ -229,9 +260,17 @@ where
     C: FnOnce(&crate::validator::ValidationOutcome) -> Result<(), String> + Send + 'static,
 {
     let ctx = CaseCtx::new(name, &tree_bytes(&tree));
-    guard_case(ctx, move || match decode_validation_result(&tree) {
-        Ok(outcome) => check(&outcome),
-        Err(e) => Err(format!("expected acceptance, got typed error: {e}")),
+    guard_case(ctx, move || {
+        let outcome = match decode_validation_result(&tree) {
+            Ok(outcome) => outcome,
+            Err(e) => return Err(format!("expected acceptance, got typed error: {e}")),
+        };
+        // Matrix expectation first (exact contents, no Display oracles).
+        check(&outcome)?;
+        // Every accepted tree must ALSO be stable under decode ->
+        // producer encode -> decode with identical decoded `errors` and
+        // `stop` (shared harness oracle, no duplicated logic).
+        check_tree_stable(&tree)
     });
 }
 
@@ -477,3 +516,9 @@ fn partial_error_list_is_rejected_not_partially_accepted() {
         Err(e) => Err(format!("expected BadItemType, got {e:?}")),
     });
 }
+
+// Allocation probes for this suite live in `structural_tests.rs`, where
+// they can be measured directly against real-producer bytes whose
+// collection headers are parsed (never raw handwritten header literals);
+// this file keeps only producer-derived byte mutations and the structurally
+// built wrong-kind matrix.

@@ -271,34 +271,48 @@ fn unknown_members_in_error_map_are_ignored() {
     );
 }
 
-/// Hostile item types at any root-list position: every non-string,
-/// non-map item is rejected with BadItemType (`decode.rs:120`).
-#[test]
-fn hostile_error_item_types_are_rejected() {
-    let cases: Vec<(QueryValue, &'static str)> = vec![
-        (QueryValue::Null, "null"),
-        (QueryValue::Bool(true), "bool"),
-        (QueryValue::Int(7), "int"),
-        (
-            QueryValue::List(vec![QueryValue::Str("x".into())]),
-            "nested list",
-        ),
-    ];
-    // Representative encoded tree for the diagnostic hex (the first
-    // hostile case's root); each case builds its own root inside the
-    // worker.
-    let sample = QueryValue::List(vec![cases[0].0.clone()]);
-    guard_case(ctx_for("hostile_item_types", &sample), move || {
-        for (item, what) in cases {
-            let root = QueryValue::List(vec![item]);
-            match decode_or_string(root) {
-                Ok(_) => return Err(format!("{what} item was accepted")),
-                Err(ValidatorDecodeError::BadItemType) => {}
-                Err(e) => return Err(format!("{what} item: expected BadItemType, got {e}")),
-            }
+/// One hostile item type in its own root list: rejected with exactly
+/// `BadItemType` (`decode.rs:120`). Each case gets its own root
+/// `QueryValue::List(vec![item])`, its own producer-encoded watchdog
+/// context, and its own guard.
+fn assert_hostile_item_rejected(kind: &'static str, item: QueryValue) {
+    let root = QueryValue::List(vec![item]);
+    let name = format!("hostile_item_type_{kind}");
+    guard_case(ctx_for(&name, &root), move || {
+        match decode_or_string(root) {
+            Ok(_) => Err(format!("{kind} item was accepted")),
+            Err(ValidatorDecodeError::BadItemType) => Ok(()),
+            Err(e) => Err(format!("{kind} item: expected BadItemType, got {e}")),
         }
-        Ok(())
     });
+}
+
+/// Hostile item type Null at the root-list position: `BadItemType`.
+#[test]
+fn hostile_error_item_null_is_rejected() {
+    assert_hostile_item_rejected("null", QueryValue::Null);
+}
+
+/// Hostile item type Bool at the root-list position: `BadItemType`.
+#[test]
+fn hostile_error_item_bool_is_rejected() {
+    assert_hostile_item_rejected("bool", QueryValue::Bool(true));
+}
+
+/// Hostile item type Int at the root-list position: `BadItemType`.
+#[test]
+fn hostile_error_item_int_is_rejected() {
+    assert_hostile_item_rejected("int", QueryValue::Int(7));
+}
+
+/// Hostile item type nested list at the root-list position:
+/// `BadItemType`.
+#[test]
+fn hostile_error_item_nested_list_is_rejected() {
+    assert_hostile_item_rejected(
+        "nested_list",
+        QueryValue::List(vec![QueryValue::Str("x".into())]),
+    );
 }
 
 /// Non-bool "stop" in the decoded tree (nested list) is rejected with
