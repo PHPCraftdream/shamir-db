@@ -326,7 +326,8 @@ fn from_str_typed_refusals_over_hostile_corpus() {
     // variant; a length refusal there would be a mis-classification).
     let mut rng = XorShift64Star::new(0xB1D5_E5E5_2164_0300);
     for index in 0..200 {
-        let len = rng.below(64);
+        // At least one char: the empty string is the typed InvalidLength refusal.
+        let len = 1 + rng.below(63);
         let mut text = String::with_capacity(len);
         for _ in 0..len {
             text.push(match rng.below(3) {
