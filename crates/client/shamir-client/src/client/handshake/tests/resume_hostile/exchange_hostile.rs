@@ -34,6 +34,12 @@ use crate::client::{take_resume_wipes, ProtectedResumeBuffer};
 use crate::error::{ClientError, CloseCause};
 
 const NONCE: [u8; 32] = [0x11_u8; 32];
+
+/// The client's proof-init frame as the peer reads it.
+#[derive(serde::Deserialize)]
+struct ProofInitSeen {
+    client_nonce: Vec<u8>,
+}
 const EXPORTER: [u8; 32] = [0x22_u8; 32];
 const REPLACEMENTS: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
 const RANDOM_CASES: usize = 12;
@@ -292,15 +298,22 @@ fn resume_ok_decode_matrix() {
 #[tokio::test(flavor = "current_thread")]
 async fn accepted_seed_control_bound_exchange() {
     let seed_kp = Ed25519Keypair::from_seed(&[7_u8; 32]);
-    let proof = proof_seed(&seed_kp, &NONCE, &EXPORTER);
     let (ok_bytes, expect) = ok_seed();
 
     let (mut client_reader, mut client_writer, mut c2s, mut s2c) = wire_halves().await;
     let ok_for_peer = ok_bytes.clone();
     let peer = tokio::spawn(async move {
-        let _init = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
+        let proof_init = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("proof init");
+        // The client draws a fresh nonce: the proof must sign THAT nonce.
+        let seen: ProofInitSeen = rmp_serde::from_slice(&proof_init).expect("proof init decodes");
+        let nonce: [u8; 32] = seen
+            .client_nonce
+            .as_slice()
+            .try_into()
+            .expect("32-byte client nonce");
+        let proof = proof_seed(&seed_kp, &nonce, &EXPORTER);
         s2c.write_all(&frame(&proof)).await.expect("send proof");
         let init = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
             .await
