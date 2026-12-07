@@ -1,0 +1,289 @@
+//! Store-level probes: a damaged record written into a real fjall store is
+//! read through the ACTUAL entry points (`lookup_by_name` authentication
+//! surface, `lookup_roles`, `user_id`, `state_by_user_id`,
+//! `resolve_by_principal64`, `list_all`, `invalidate_all_tickets`) after
+//! reopening. Oracles: the damaged record never resolves to or impersonates
+//! the sibling principal, the sibling still reads with its exact stored
+//! bytes, no refused read rewrites the store (beyond the documented
+//! superuser-string migration), and `invalidate_all_tickets` only bumps
+//! valid records.
+
+use super::case_runner::run_case;
+use super::prng::{XorShift64, RANDOM_CASE_SEED};
+use super::seed::{
+    decode, read_blob, reopen, seeded_directory, write_blob, SeededDirectory, DAMAGED_NAME,
+    SIBLING_NAME,
+};
+use shamir_connect::common::error::Error;
+use shamir_connect::server::admin::UserDirectory;
+use shamir_types::access::principal64;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+/// One damaged-blob injection with its case metadata.
+struct Mutation {
+    name: &'static str,
+    offset: usize,
+    byte: u8,
+    bytes: Vec<u8>,
+}
+
+/// Shared per-case assertion set, run on the watchdog worker thread.
+fn assert_store_probes(dir: Arc<TempDir>, seeded_damaged_id: [u8; 16], mutation: Mutation) {
+    let path = dir.path().to_path_buf();
+    let sibling_bytes = read_blob(&path, SIBLING_NAME);
+    let sibling = decode(&sibling_bytes).expect("sibling must still decode");
+    let sibling_user_id = sibling.user_id_array().expect("sibling user id");
+    let directory = reopen(&path);
+
+    // Valid sibling: authentication surface and every resolver intact.
+    let record = directory
+        .lookup_by_name(SIBLING_NAME)
+        .expect("sibling must still authenticate");
+    assert_eq!(&record.salt[..], sibling.salt.as_slice());
+    assert_eq!(&record.stored_key.0[..], sibling.stored_key.as_slice());
+    assert_eq!(record.server_key.as_slice(), sibling.server_key.as_slice());
+    let roles = directory
+        .lookup_roles(SIBLING_NAME)
+        .expect("sibling roles read")
+        .expect("sibling roles present");
+    assert_eq!(roles, sibling.roles);
+    assert_eq!(
+        directory.user_id(SIBLING_NAME),
+        Some(sibling_user_id),
+        "sibling user_id changed by a refused read"
+    );
+    let state = directory
+        .state_by_user_id(&sibling_user_id)
+        .expect("sibling state read");
+    assert_eq!(state.username, SIBLING_NAME);
+    assert_eq!(state.roles, sibling.roles);
+    assert_eq!(state.superuser, sibling.superuser);
+    assert_eq!(
+        state.tickets_invalid_before_ns,
+        sibling.tickets_invalid_before_ns
+    );
+    let resolved = directory
+        .resolve_by_principal64(principal64(sibling_user_id))
+        .expect("sibling principal resolution");
+    assert_eq!(resolved.username, SIBLING_NAME);
+
+    // Damaged record: authentication and role lookup fail closed, even when
+    // the bytes remain syntactically decodable.
+    assert!(
+        directory.lookup_by_name(DAMAGED_NAME).is_none(),
+        "damaged record authenticated: case {} off {} byte {:#04x}",
+        mutation.name,
+        mutation.offset,
+        mutation.byte
+    );
+    match directory.lookup_roles(DAMAGED_NAME) {
+        Err(Error::Encoding(_)) | Ok(None) => {}
+        Ok(Some(roles)) => panic!(
+            "damaged record granted roles {roles:?}: case {} off {} byte {:#04x}",
+            mutation.name, mutation.offset, mutation.byte
+        ),
+        Err(error) => panic!(
+            "unexpected typed error on damaged roles read: {error:?}; case {} off {} byte {:#04x}",
+            mutation.name, mutation.offset, mutation.byte
+        ),
+    }
+    match directory.user_id(DAMAGED_NAME) {
+        None => {}
+        Some(id) => assert_eq!(
+            id, seeded_damaged_id,
+            "damaged record returned a different principal: case {} off {} byte {:#04x}",
+            mutation.name, mutation.offset, mutation.byte
+        ),
+    }
+    let decoded_damaged_id = decode(&read_blob(&path, DAMAGED_NAME))
+        .ok()
+        .and_then(|damaged| damaged.user_id_array());
+    if let Some(decoded_id) = decoded_damaged_id {
+        // Reverse index key versus decoded user_id (production read path:
+        // directory.rs:294-306).
+        if let Some(state) = directory.state_by_user_id(&seeded_damaged_id) {
+            assert_eq!(
+                state.user_id, decoded_id,
+                "indexed damaged id returned a different decoded principal: case {} off {} byte {:#04x}",
+                mutation.name, mutation.offset, mutation.byte
+            );
+        }
+        // Principal64 index key versus decoded user_id (production read
+        // path: directory.rs:422-437).
+        let damaged_projection = principal64(seeded_damaged_id);
+        if let Some(state) = directory.resolve_by_principal64(damaged_projection) {
+            assert_eq!(
+                principal64(state.user_id), principal64(decoded_id),
+                "principal64 index key disagrees with decoded identity: case {} off {} byte {:#04x}",
+                mutation.name, mutation.offset, mutation.byte
+            );
+        }
+        let damaged_state = directory.state_by_user_id(&decoded_id);
+        assert_eq!(
+            damaged_state.map(|state| (state.username, state.user_id)),
+            Some((DAMAGED_NAME.to_string(), decoded_id)),
+            "damaged record resolved under a foreign identity: case {} off {} byte {:#04x}",
+            mutation.name,
+            mutation.offset,
+            mutation.byte
+        );
+    }
+    match directory.resolve_by_principal64(principal64(sibling_user_id)) {
+        Some(state) => {
+            assert_eq!(state.username, SIBLING_NAME);
+            assert_eq!(state.user_id, sibling_user_id);
+        }
+        None => panic!("sibling principal lost after damaged-record read"),
+    }
+
+    // Full scan: the sibling appears exactly once; the damaged record is
+    // either skipped (documented fail-closed) or listed once.
+    let listed = directory.list_all().expect("list_all over damaged store");
+    let sibling_hits = listed
+        .iter()
+        .filter(|(_, state)| state.username == SIBLING_NAME)
+        .count();
+    assert_eq!(
+        sibling_hits, 1,
+        "sibling lost or duplicated by the damaged-record scan"
+    );
+    assert!(
+        listed.len() <= 2,
+        "damaged record duplicated in the full scan"
+    );
+
+    // Nothing was rewritten by the reads above: raw stored bytes on disk
+    // equal what the case injected (allowing ONLY the documented legacy
+    // superuser-string migration rewrite).
+    drop(directory);
+    let damaged_bytes = read_blob(&path, DAMAGED_NAME);
+    if damaged_bytes != mutation.bytes {
+        let rewritten = decode(&damaged_bytes).expect("rewritten damaged blob must be valid");
+        assert!(
+            rewritten.superuser && !rewritten.roles.iter().any(|role| role == "superuser"),
+            "damaged record rewritten by anything but the documented migration"
+        );
+    }
+    assert_eq!(
+        read_blob(&path, SIBLING_NAME),
+        sibling_bytes,
+        "sibling stored bytes changed by a refused read"
+    );
+
+    // invalidate_all_tickets touches only valid records: the sibling bumps,
+    // the damaged record is skipped and its bytes stay untouched.
+    let directory = reopen(&path);
+    let bumped = directory
+        .invalidate_all_tickets(u64::MAX)
+        .expect("invalidate over damaged store");
+    assert!(
+        bumped <= 1,
+        "invalidate_all_tickets claimed more users than exist"
+    );
+    assert_eq!(
+        directory.floor_if_present(&sibling_user_id),
+        Some(u64::MAX),
+        "sibling ticket floor not bumped"
+    );
+    drop(directory);
+    let sibling_after = decode(&read_blob(&path, SIBLING_NAME)).expect("sibling decodes");
+    assert_eq!(
+        sibling_after.tickets_invalid_before_ns,
+        u64::MAX,
+        "sibling floor not persisted"
+    );
+    assert_eq!(sibling_after.roles, sibling.roles);
+    assert_eq!(sibling_after.user_id, sibling.user_id);
+    assert_eq!(
+        read_blob(&path, DAMAGED_NAME),
+        damaged_bytes,
+        "skipped damaged record was rewritten by invalidate_all_tickets"
+    );
+}
+
+/// Write `mutation` into the damaged key and probe the store under the
+/// watchdog.
+fn store_case(seeded: &SeededDirectory, mutation: Mutation) {
+    write_blob(seeded.dir.path(), DAMAGED_NAME, &mutation.bytes);
+    let dir = Arc::clone(&seeded.dir);
+    let seeded_damaged_id = seeded.damaged_user_id;
+    run_case(
+        mutation.name,
+        mutation.offset,
+        mutation.byte,
+        &mutation.bytes.clone(),
+        move || assert_store_probes(dir, seeded_damaged_id, mutation),
+    );
+}
+
+/// Representative mutations exercised at the store level: the decode matrix
+/// covers every offset; here the entry points see the empty blob, edge
+/// offsets for each replacement byte, one inflated header and a sample of
+/// pseudo-random strings.
+#[test]
+fn damaged_records_fail_closed_and_sibling_survives() {
+    let seeded = seeded_directory();
+    let stored = seeded.damaged_bytes.clone();
+    let mid = stored.len() / 2;
+    let last = stored.len() - 1;
+
+    store_case(
+        &seeded,
+        Mutation {
+            name: "store-empty",
+            offset: 0,
+            byte: 0,
+            bytes: Vec::new(),
+        },
+    );
+    for &(offset, label) in &[(0usize, "first"), (mid, "mid"), (last, "last")] {
+        for &byte in &[0x00u8, 0xff, 0x7f, 0x80] {
+            if stored[offset] == byte {
+                continue;
+            }
+            let mut bytes = stored.clone();
+            bytes[offset] = byte;
+            store_case(
+                &seeded,
+                Mutation {
+                    name: label,
+                    offset,
+                    byte,
+                    bytes,
+                },
+            );
+        }
+    }
+    let key_off = stored
+        .windows(b"stored_key".len())
+        .position(|window| window == b"stored_key")
+        .expect("stored_key key present");
+    let bin_off = key_off + "stored_key".len();
+    assert_eq!(stored[bin_off], 0xc4, "stored_key must use a bin8 header");
+    let mut inflated = stored.clone();
+    inflated[bin_off] = 0xc6;
+    inflated.splice(bin_off + 1..bin_off + 2, [0xff, 0xff, 0xff, 0xff]);
+    store_case(
+        &seeded,
+        Mutation {
+            name: "store-bin32-max",
+            offset: bin_off,
+            byte: 0xc6,
+            bytes: inflated,
+        },
+    );
+
+    let mut rng = XorShift64::new(RANDOM_CASE_SEED);
+    for index in 0..6 {
+        store_case(
+            &seeded,
+            Mutation {
+                name: "store-random",
+                offset: index,
+                byte: 0,
+                bytes: rng.random_bytes(96),
+            },
+        );
+    }
+}
