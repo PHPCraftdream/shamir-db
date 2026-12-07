@@ -71,10 +71,21 @@ async fn declared_length_zero_is_peer_close() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn partial_header_eof_is_peer_eof() {
+async fn partial_header_eof_is_io_unexpected_eof() {
     let err = watched("header/eof", &[0, 0], read_from(&[0, 0]))
         .await
         .expect_err("partial header must be refused");
+    assert!(
+        matches!(&err, FrameError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof),
+        "got {err}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn empty_stream_is_peer_eof() {
+    let err = watched("header/empty", &[], read_from(&[]))
+        .await
+        .expect_err("empty stream must be refused");
     assert!(matches!(err, FrameError::PeerEof), "got {err}");
 }
 

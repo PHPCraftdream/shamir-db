@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(test)]
+#[path = "hostile_input.rs"]
 mod hostile_input;
 
 #[cfg(test)]

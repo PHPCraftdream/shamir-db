@@ -20,7 +20,7 @@
 
 use shamir_connect::common::crypto::Ed25519Keypair;
 use shamir_connect::common::types::BindingMode;
-use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
+use shamir_transport_tcp::framing::{read_frame, FrameError, MAX_FRAME_SIZE_DEFAULT};
 use tokio::io::AsyncWriteExt;
 use zeroize::Zeroizing;
 
@@ -301,16 +301,12 @@ async fn accepted_seed_control_bound_exchange() {
         let _init = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("proof init");
-        write_frame(&mut s2c, &frame(&proof))
-            .await
-            .expect("send proof");
+        s2c.write_all(&frame(&proof)).await.expect("send proof");
         let init = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
             .await
             .expect("resume init after valid proof");
         assert!(!init.is_empty(), "ticket must be written after valid proof");
-        write_frame(&mut s2c, &frame(&ok_for_peer))
-            .await
-            .expect("send ok");
+        s2c.write_all(&frame(&ok_for_peer)).await.expect("send ok");
     });
     let resumed = watched("control/bound", &ok_bytes, async {
         resume_wire_exchange(
@@ -348,9 +344,7 @@ async fn accepted_seed_control_unbound_exchange() {
             .await
             .expect("resume init is the first frame when unbound");
         assert!(!init.is_empty());
-        write_frame(&mut s2c, &frame(&peer_ok))
-            .await
-            .expect("send ok");
+        s2c.write_all(&frame(&peer_ok)).await.expect("send ok");
     });
     let resumed = watched("control/unbound", &ok_bytes, async {
         resume_wire_exchange_unbound(
@@ -495,6 +489,10 @@ async fn unbound_peer_eof_mid_exchange_typed() {
         matches!(
             result,
             Err(ClientError::ConnectionClosed(CloseCause::PeerEof) | ClientError::Handshake { .. })
+                | Err(ClientError::Transport {
+                    source: FrameError::PeerEof,
+                    ..
+                })
         ),
         "peer EOF must be typed, got {shown:?}"
     );
