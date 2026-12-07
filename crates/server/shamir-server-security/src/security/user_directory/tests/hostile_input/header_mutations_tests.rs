@@ -14,23 +14,23 @@ const BYTE_FIELDS: [&str; 4] = ["user_id", "salt", "stored_key", "server_key"];
 
 /// A small structural reader for the producer-emitted MessagePack types.
 /// Every span is obtained by parsing its marker and payload, never byte search.
-struct MpReader<'a> {
+pub(crate) struct MpReader<'a> {
     bytes: &'a [u8],
-    at: usize,
+    pub(crate) at: usize,
 }
 
 impl<'a> MpReader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, at: 0 }
     }
 
-    fn byte(&mut self) -> u8 {
+    pub(crate) fn byte(&mut self) -> u8 {
         let byte = self.bytes[self.at];
         self.at += 1;
         byte
     }
 
-    fn number(&mut self, width: usize) -> usize {
+    pub(crate) fn number(&mut self, width: usize) -> usize {
         let mut value = 0usize;
         for _ in 0..width {
             value = (value << 8) | self.byte() as usize;
@@ -104,7 +104,7 @@ impl<'a> MpReader<'a> {
 }
 
 /// Parse map keys in encoded order and return the value header offset.
-fn map_value_header(blob: &[u8], wanted: &str) -> usize {
+pub(crate) fn map_value_header(blob: &[u8], wanted: &str) -> usize {
     let mut reader = MpReader::new(blob);
     let marker = reader.byte();
     let count = reader.collection_count(marker, true);
@@ -126,7 +126,7 @@ fn map_value_header(blob: &[u8], wanted: &str) -> usize {
 }
 
 /// The root value header offset, found by parsing encoded map keys and values.
-fn value_header_offset(blob: &[u8], field: &str) -> usize {
+pub(crate) fn value_header_offset(blob: &[u8], field: &str) -> usize {
     map_value_header(blob, field)
 }
 
@@ -213,20 +213,48 @@ fn inflated_bin_lengths_refuse_before_reservation() {
     for field in BYTE_FIELDS {
         let off = value_header_offset(&stored, field);
         let (declared, data_at) = encoded_bin_len(&stored, off);
-        assert_eq!(stored[off], 0xc4, "{field} must use a bin8 header");
         assert!(
             declared <= stored.len() - data_at,
             "{field} bin payload fits remaining seed"
         );
-        let remaining = stored.len() - data_at;
-        let over = u8::try_from(remaining + 1).expect("seed remaining fits bin8");
-        assert!(declared < 0xff, "{field} length must fit bin8");
+        // One above the bytes remaining AFTER the replacement header is in
+        // place: choose bin16 when the inflated length still fits u16,
+        // otherwise bin32. The payload bytes are never touched.
+        let one_above = |header_width: usize| {
+            let new_len = stored.len() - (data_at - off) + header_width;
+            let remaining = new_len - (off + header_width);
+            (remaining + 1, remaining)
+        };
+        let (header_width, marker): (usize, u8) = {
+            let (candidate, _) = one_above(3);
+            if candidate <= u16::MAX as usize {
+                (3, 0xc5)
+            } else {
+                (5, 0xc6)
+            }
+        };
+        let (inflated, remaining) = one_above(header_width);
+        assert!(
+            inflated > remaining,
+            "{field} declared length must exceed the remaining bytes"
+        );
+        assert_eq!(
+            inflated,
+            remaining + 1,
+            "{field} declared length is exactly one above remaining"
+        );
+        let mut header = vec![marker];
+        if marker == 0xc5 {
+            header.extend_from_slice(&(inflated as u16).to_be_bytes());
+        } else {
+            header.extend_from_slice(&(inflated as u32).to_be_bytes());
+        }
         header_case(
             &stored,
-            spliced(&stored, off, 2, &[0xc4, over]),
+            spliced(&stored, off, data_at - off, &header),
             "bin-one-above",
             off,
-            0xc4,
+            marker,
             true,
         );
         header_case(

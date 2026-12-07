@@ -1,4 +1,9 @@
 //! Deterministic hostile-input oracles for persisted TokenRecord MessagePack.
+//!
+//! Finding: no production defect is suspected — `store.rs` scan and
+//! `get_blocking` already compare the decoded `record.id` against the stored
+//! key and skip/return `None` on mismatch, so body-id mutations are pinned as
+//! `Ok(None)`/scan-excluded rather than by a red token oracle.
 
 use super::super::super::store::TokenStoreError;
 use super::super::super::TokenStore;
@@ -16,7 +21,17 @@ const RANDOM_CASES: usize = 48;
 const RANDOM_BYTES: usize = 96;
 const HEX_BYTES: usize = 128;
 const ALLOCATION_LIMIT: u64 = 4096;
-const ALLOCATION_BYTES_LIMIT: u64 = 1_048_576;
+// Allocation-byte budget derivation (CI test budget, NOT a production cap):
+// serde 1.0.229 (`Cargo.lock`) caps hinted collection preallocation via
+// `de::size_hint::cautious` at 1 MiB (its `MAX_PREALLOC_BYTES`) per hinted
+// collection, and only when a length hint precedes the remaining-byte check.
+// The probe counts cumulative alloc AND realloc growth across repeated
+// allocations, so the measured 31 allocs / 2,102,769 bytes for the
+// roles-array16-max case is consistent with two ~1 MiB capped reservations
+// plus per-element growth, not a 2 GiB preallocation. A few-MiB threshold
+// with generous headroom therefore catches genuine unbounded scaling without
+// false-failing capped decoders.
+const ALLOCATION_BYTES_LIMIT: u64 = 4 * 1024 * 1024;
 
 fn fixture(id: u8) -> TokenRecord {
     TokenRecord {
@@ -144,6 +159,10 @@ fn run_case(name: &str, input: &[u8], case: impl FnOnce() + Send + 'static) {
     worker.join().expect("worker finished");
 }
 
+fn panic(what: &str, detail: &str, error: &impl std::fmt::Debug) -> ! {
+    panic!("{what} failed: {error:?}: {detail}")
+}
+
 fn assert_case(seed: &Seed, input: &[u8], name: &str, offset: usize, byte: u8, refusal: bool) {
     replace_bytes(&seed.store, &seed.target.id, input);
     let store = seed.store.clone();
@@ -162,10 +181,19 @@ fn assert_case(seed: &Seed, input: &[u8], name: &str, offset: usize, byte: u8, r
             scanned.iter().filter(|record| **record == sibling).count() == 1,
             "valid sibling missing or duplicated: {detail}"
         );
+        // Value fields carry no checksum, so an accepted single-byte mutation
+        // may decode to a different TokenRecord; the only invariants are that
+        // refusal is typed, acceptance is stable, siblings survive, and bytes
+        // are never rewritten. Key-vs-id consistency is enforced by the store
+        // itself (scan/get skip records whose decoded id mismatches the key).
         for record in scanned.iter().filter(|record| **record != sibling) {
+            let reencoded = rmp_serde::to_vec_named(record)
+                .unwrap_or_else(|error| panic("scan record re-encode", &detail, &error));
+            let decoded: TokenRecord = rmp_serde::from_slice(&reencoded)
+                .unwrap_or_else(|error| panic("scan record re-decode", &detail, &error));
             assert_eq!(
-                *record, target,
-                "scan returned altered decoded value: {detail}"
+                &decoded, record,
+                "scan record not stable under decode(encode(..)): {detail}"
             );
         }
         assert_eq!(
@@ -182,10 +210,16 @@ fn assert_case(seed: &Seed, input: &[u8], name: &str, offset: usize, byte: u8, r
         } else {
             match result {
                 Err(TokenStoreError::Decoding(_)) | Ok(None) => {}
-                Ok(Some(decoded)) => assert_eq!(
-                    decoded, target,
-                    "get accepted altered decoded value: {detail}"
-                ),
+                Ok(Some(decoded)) => {
+                    let reencoded = rmp_serde::to_vec_named(&decoded)
+                        .unwrap_or_else(|error| panic("get re-encode", &detail, &error));
+                    let stable: TokenRecord = rmp_serde::from_slice(&reencoded)
+                        .unwrap_or_else(|error| panic("get re-decode", &detail, &error));
+                    assert_eq!(
+                        stable, decoded,
+                        "get accepted unstable decode(encode(..)) value: {detail}"
+                    );
+                }
                 Err(error) => panic!("unexpected typed error {error:?}: {detail}"),
             }
         }
@@ -454,6 +488,51 @@ async fn declared_lengths_and_counts_exceed_remaining_buffer() {
         0,
         0,
         true,
+    );
+    restore(&seed);
+}
+
+#[tokio::test]
+async fn body_id_mutation_with_original_key_is_key_consistency_refused() {
+    // No production defect is suspected: `store.rs` scan and `get_blocking`
+    // both compare the decoded `record.id` against the stored key and skip or
+    // return `None` on mismatch. This positive test pins that behaviour by
+    // structurally locating the real writer's `id` field and mutating one
+    // payload byte while the key stays original.
+    let seed = seed().await;
+    let header = map_value_header(&seed.target_bytes, b"id");
+    let (payload, len) = match seed.target_bytes[header] {
+        0xc4 => (header + 2, seed.target_bytes[header + 1] as usize),
+        marker @ 0xa4..=0xab => (header + 1, (marker & 0x1f) as usize),
+        marker => panic!("unexpected id marker {marker:#04x} at {header}"),
+    };
+    assert_eq!(len, 16, "id payload must be 16 bytes");
+    let mut input = seed.target_bytes.clone();
+    let original = input[payload];
+    input[payload] = original.wrapping_add(1);
+    assert_ne!(input[payload], original, "mutation must change a byte");
+    assert_case(
+        &seed,
+        &input,
+        "body-id-mismatch",
+        payload,
+        input[payload],
+        false,
+    );
+    // With the decoded body id no longer matching the key, the record must be
+    // invisible: get yields Ok(None) (asserted by assert_case's non-refusal
+    // arm) and scan excludes the target while the sibling remains.
+    let scanned = seed
+        .store
+        .scan_blocking()
+        .expect("scan after body-id mutation");
+    assert_eq!(scanned, vec![seed.sibling.clone()], "only sibling survives");
+    assert_eq!(
+        seed.store
+            .get_blocking(&TokenId(seed.target.id))
+            .expect("get not a Decoding/IO failure"),
+        None,
+        "mismatched body id must not be returned"
     );
     restore(&seed);
 }

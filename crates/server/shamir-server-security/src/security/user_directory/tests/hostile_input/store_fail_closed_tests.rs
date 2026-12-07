@@ -9,10 +9,10 @@
 //! valid records.
 
 use super::case_runner::run_case;
+use super::header_mutations_tests::{map_value_header, MpReader};
 use super::prng::{XorShift64, RANDOM_CASE_SEED};
 use super::seed::{
-    decode, read_blob, reopen, seeded_directory, write_blob, SeededDirectory, DAMAGED_NAME,
-    SIBLING_NAME,
+    decode, read_blob, reopen, seeded_directory, write_blob, DAMAGED_NAME, SIBLING_NAME,
 };
 use shamir_connect::common::error::Error;
 use shamir_connect::server::admin::UserDirectory;
@@ -20,12 +20,52 @@ use shamir_types::access::principal64;
 use std::sync::Arc;
 use tempfile::TempDir;
 
-/// One damaged-blob injection with its case metadata.
+/// One damaged-blob injection: a descriptor of WHAT to mutate, applied
+/// against each fresh seeded directory's OWN stored bytes (user_id values
+/// are randomly minted per `insert`, so precomputed raw bytes from an
+/// exemplar seed would carry a foreign identity into the fresh indices).
+enum StoreOp {
+    Empty,
+    /// Single-byte replacement at an offset; skipped if the fresh seed's
+    /// byte already equals the replacement or the offset lands inside the
+    /// fresh blob's `user_id` payload (those identity cases are covered by
+    /// the targeted red oracle in `decode_matrix_tests.rs`).
+    Replace {
+        label: &'static str,
+        offset: usize,
+        byte: u8,
+    },
+    /// Inflate the `stored_key` bin header to a bin32 `u32::MAX` length.
+    StoredKeyBin32Max,
+    /// Pseudo-random 96-byte string (deterministic stream index).
+    Random {
+        index: usize,
+        bytes: Vec<u8>,
+    },
+}
+
+/// One damaged-blob injection with its case metadata, built from a fresh
+/// seed's actual bytes.
 struct Mutation {
     name: &'static str,
     offset: usize,
     byte: u8,
     bytes: Vec<u8>,
+}
+
+/// Structurally parse the fresh blob's root map and return the
+/// `(payload_start, len)` span of the `user_id` bin value.
+fn user_id_payload_span(stored: &[u8]) -> (usize, usize) {
+    let header = map_value_header(stored, "user_id");
+    let mut reader = MpReader::new(&stored[header..]);
+    let marker = reader.byte();
+    let len = match marker {
+        0xc4 => reader.number(1),
+        0xc5 => reader.number(2),
+        0xc6 => reader.number(4),
+        _ => panic!("user_id value must be a bin header, got {marker:#04x}"),
+    };
+    (header + reader.at, len)
 }
 
 /// Shared per-case assertion set, run on the watchdog worker thread.
@@ -34,6 +74,9 @@ fn assert_store_probes(dir: Arc<TempDir>, seeded_damaged_id: [u8; 16], mutation:
     let sibling_bytes = read_blob(&path, SIBLING_NAME);
     let sibling = decode(&sibling_bytes).expect("sibling must still decode");
     let sibling_user_id = sibling.user_id_array().expect("sibling user id");
+    // Raw reads need the fjall lock: take every raw read before the directory
+    // is reopened and keeps it.
+    let damaged_blob = read_blob(&path, DAMAGED_NAME);
     let directory = reopen(&path);
 
     // Valid sibling: authentication surface and every resolver intact.
@@ -96,7 +139,7 @@ fn assert_store_probes(dir: Arc<TempDir>, seeded_damaged_id: [u8; 16], mutation:
             mutation.name, mutation.offset, mutation.byte
         ),
     }
-    let decoded_damaged_id = decode(&read_blob(&path, DAMAGED_NAME))
+    let decoded_damaged_id = decode(&damaged_blob)
         .ok()
         .and_then(|damaged| damaged.user_id_array());
     if let Some(decoded_id) = decoded_damaged_id {
@@ -202,9 +245,67 @@ fn assert_store_probes(dir: Arc<TempDir>, seeded_damaged_id: [u8; 16], mutation:
     );
 }
 
-/// Write `mutation` into the damaged key and probe the store under the
-/// watchdog.
-fn store_case(seeded: &SeededDirectory, mutation: Mutation) {
+/// Apply `op` against a FRESH independent seeded directory's own stored
+/// bytes and probe the store under the watchdog. Every invocation gets its
+/// own `seeded_directory()`/TempDir so no fjall path is ever reopened while
+/// a sibling case's handles (or seed directory) may still hold the lock.
+fn store_case(op: StoreOp) {
+    let seeded = seeded_directory();
+    let stored = seeded.damaged_bytes.clone();
+    let mutation = match op {
+        StoreOp::Empty => Mutation {
+            name: "store-empty",
+            offset: 0,
+            byte: 0,
+            bytes: Vec::new(),
+        },
+        StoreOp::Replace {
+            label,
+            offset,
+            byte,
+        } => {
+            let (id_at, id_len) = user_id_payload_span(&stored);
+            if offset >= id_at && offset < id_at + id_len {
+                // Identity payload: covered by the targeted red oracle, not
+                // by these fail-closed probes.
+                return;
+            }
+            if stored[offset] == byte {
+                return;
+            }
+            let mut bytes = stored.clone();
+            bytes[offset] = byte;
+            Mutation {
+                name: label,
+                offset,
+                byte,
+                bytes,
+            }
+        }
+        StoreOp::StoredKeyBin32Max => {
+            let key_off = stored
+                .windows(b"stored_key".len())
+                .position(|window| window == b"stored_key")
+                .expect("stored_key key present");
+            let bin_off = key_off + "stored_key".len();
+            assert_eq!(stored[bin_off], 0xc4, "stored_key must use a bin8 header");
+            let mut bytes = stored;
+            bytes[bin_off] = 0xc6;
+            bytes.splice(bin_off + 1..bin_off + 2, [0xff, 0xff, 0xff, 0xff]);
+            Mutation {
+                name: "store-bin32-max",
+                offset: bin_off,
+                byte: 0xc6,
+                bytes,
+            }
+        }
+        StoreOp::Random { index, bytes } => Mutation {
+            name: "store-random",
+            offset: index,
+            byte: 0,
+            bytes,
+        },
+    };
     write_blob(seeded.dir.path(), DAMAGED_NAME, &mutation.bytes);
     let dir = Arc::clone(&seeded.dir);
     let seeded_damaged_id = seeded.damaged_user_id;
@@ -223,67 +324,30 @@ fn store_case(seeded: &SeededDirectory, mutation: Mutation) {
 /// pseudo-random strings.
 #[test]
 fn damaged_records_fail_closed_and_sibling_survives() {
-    let seeded = seeded_directory();
-    let stored = seeded.damaged_bytes.clone();
+    // Exemplar seed used ONLY for record-length/offset choice; every
+    // store_case() seeds its own fresh directory and derives the actual
+    // mutated bytes from that fresh seed's own stored blob.
+    let exemplar = seeded_directory();
+    let stored = exemplar.damaged_bytes.clone();
     let mid = stored.len() / 2;
     let last = stored.len() - 1;
+    drop(exemplar);
 
-    store_case(
-        &seeded,
-        Mutation {
-            name: "store-empty",
-            offset: 0,
-            byte: 0,
-            bytes: Vec::new(),
-        },
-    );
+    store_case(StoreOp::Empty);
     for &(offset, label) in &[(0usize, "first"), (mid, "mid"), (last, "last")] {
         for &byte in &[0x00u8, 0xff, 0x7f, 0x80] {
-            if stored[offset] == byte {
-                continue;
-            }
-            let mut bytes = stored.clone();
-            bytes[offset] = byte;
-            store_case(
-                &seeded,
-                Mutation {
-                    name: label,
-                    offset,
-                    byte,
-                    bytes,
-                },
-            );
+            store_case(StoreOp::Replace {
+                label,
+                offset,
+                byte,
+            });
         }
     }
-    let key_off = stored
-        .windows(b"stored_key".len())
-        .position(|window| window == b"stored_key")
-        .expect("stored_key key present");
-    let bin_off = key_off + "stored_key".len();
-    assert_eq!(stored[bin_off], 0xc4, "stored_key must use a bin8 header");
-    let mut inflated = stored.clone();
-    inflated[bin_off] = 0xc6;
-    inflated.splice(bin_off + 1..bin_off + 2, [0xff, 0xff, 0xff, 0xff]);
-    store_case(
-        &seeded,
-        Mutation {
-            name: "store-bin32-max",
-            offset: bin_off,
-            byte: 0xc6,
-            bytes: inflated,
-        },
-    );
+    store_case(StoreOp::StoredKeyBin32Max);
 
     let mut rng = XorShift64::new(RANDOM_CASE_SEED);
     for index in 0..6 {
-        store_case(
-            &seeded,
-            Mutation {
-                name: "store-random",
-                offset: index,
-                byte: 0,
-                bytes: rng.random_bytes(96),
-            },
-        );
+        let bytes = rng.random_bytes(96);
+        store_case(StoreOp::Random { index, bytes });
     }
 }
