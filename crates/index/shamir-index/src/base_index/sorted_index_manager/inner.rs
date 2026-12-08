@@ -1,3 +1,4 @@
+use bincode::Options;
 use bytes::Bytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -669,37 +670,46 @@ impl SortedIndexManager {
         // original pre-covering-index shape. A legacy tier's definitions are
         // lifted to `state = Ready` — every pre-`state` persisted index was,
         // by definition, fully built.
-        let defs: Vec<SortedIndexDefinition> =
-            match bincode::deserialize::<Vec<SortedIndexDefinition>>(bytes.as_ref()) {
-                Ok(d) => d,
-                Err(new_err) => {
-                    match bincode::deserialize::<Vec<SortedIndexDefinitionNoState>>(bytes.as_ref())
-                    {
-                        Ok(no_state) => {
-                            log::warn!(
-                                "sorted-index defs: decoded with pre-`state` legacy fallback \
+        let defs: Vec<SortedIndexDefinition> = match bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .reject_trailing_bytes()
+            .deserialize::<Vec<SortedIndexDefinition>>(bytes.as_ref())
+        {
+            Ok(d) => d,
+            Err(new_err) => {
+                match bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes()
+                    .deserialize::<Vec<SortedIndexDefinitionNoState>>(bytes.as_ref())
+                {
+                    Ok(no_state) => {
+                        log::warn!(
+                            "sorted-index defs: decoded with pre-`state` legacy fallback \
                                  ({} definition(s) lifted to state=Ready). New-shape decode \
                                  error: {}",
-                                no_state.len(),
-                                new_err
-                            );
-                            no_state
-                                .into_iter()
-                                .map(SortedIndexDefinition::from)
-                                .collect()
-                        }
-                        Err(_) => {
-                            let v1s: Vec<SortedIndexDefinitionV1> =
-                                bincode::deserialize(bytes.as_ref()).map_err(|e| {
-                                    shamir_storage::error::DbError::Codec(format!(
-                                        "sorted-index defs decode: {e}"
-                                    ))
-                                })?;
-                            v1s.into_iter().map(SortedIndexDefinition::from).collect()
-                        }
+                            no_state.len(),
+                            new_err
+                        );
+                        no_state
+                            .into_iter()
+                            .map(SortedIndexDefinition::from)
+                            .collect()
+                    }
+                    Err(_) => {
+                        let v1s: Vec<SortedIndexDefinitionV1> = bincode::DefaultOptions::new()
+                            .with_fixint_encoding()
+                            .reject_trailing_bytes()
+                            .deserialize(bytes.as_ref())
+                            .map_err(|e| {
+                                shamir_storage::error::DbError::Codec(format!(
+                                    "sorted-index defs decode: {e}"
+                                ))
+                            })?;
+                        v1s.into_iter().map(SortedIndexDefinition::from).collect()
                     }
                 }
-            };
+            }
+        };
         // Last-write-wins dedup by name_interned (matches the previous
         // DashMap::insert loop, on disk Vec is already deduped via
         // persist_defs / iter_indexes but we defensively dedup here too).

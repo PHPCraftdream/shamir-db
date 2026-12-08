@@ -6,12 +6,9 @@
 //! `encode_disk_status` (`[VERSION_BYTE | bincode(DiskDdlOpStatus)]`).
 //!
 //! Oracles: a typed `DbError::Codec` refusal or a documented `Ok`; every
-//! case terminates; never panics. NOTE (observed leniency): the installed
-//! bincode 1.3.3 `deserialize` config calls `.allow_trailing_bytes()`, so a
-//! seed plus a nonempty trailing suffix is ACCEPTED by `decode_op_status`
-//! (`ddl_op_log.rs:141`); this suite does not claim bincode rejects
-//! trailing bytes. One intentionally red test documents this.
-//! Allocation bound derivation: bincode's
+//! case terminates; never panics. The persisted decoder uses strict
+//! bincode options, so a seed plus a nonempty trailing suffix is refused —
+//! asserted as an ordinary test below. Allocation bound derivation: bincode's
 //! slice reader is bounded by the input buffer itself
 //! (`bincode::deserialize(&bytes[1..])`, `ddl_op_log.rs`), and a decoded
 //! record is at most the seed record (~80 B), so a decode window over an
@@ -181,9 +178,9 @@ fn assert_refusal_or_differs(
                  byte {byte:#04x}) — byte ignored, input {}",
                 hex_head(input)
             );
-            // Accepted mutation: the input may be non-canonical (bincode
-            // allow_trailing_bytes ignores suffixes after the decoded
-            // shape), so the stable oracle is decoded-value stability:
+            // Accepted mutation: the mutated input may be non-canonical
+            // (a replaced byte can encode to a different canonical form),
+            // so the stable oracle is decoded-value stability:
             // decode(encode(v)) == v — never byte equality with the
             // hostile input.
             let re = disk_bytes(&v);
@@ -333,64 +330,33 @@ fn hostile_ddl_op_status_inflated_declared_lengths() {
     });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// `bincode::deserialize` (installed 1.3.3) is configured with
-/// `.allow_trailing_bytes()`, so `decode_op_status` (`ddl_op_log.rs:141`,
-/// the `bincode::deserialize::<DiskDdlOpStatus>(&bytes[1..])` call) accepts
-/// a producer seed with a nonempty trailing suffix appended, silently
-/// ignoring the suffix. The desired strict-full-consumption oracle is that
-/// such an input is refused; today the leniency is observed live, and this
-/// test is GREEN only once the strict parser is fixed.
+/// Strict full consumption: `decode_op_status` refuses a producer seed
+/// with exactly one nonempty trailing byte appended (strict bincode
+/// options; no silent suffix ignoring).
 ///
 /// Structure (single decode call — never re-decodes after a refusal):
-/// `Err(DbError::Codec(_))` => return (GREEN: strict parser);
-/// `Ok(Some(v))` => assert `v == seed`, then panic with the exact finding
-/// (file:line and input hex) proving the observed leniency;
-/// anything else => panic. Controls prove the input's base is
-/// encoder-produced (`encode_disk_status`) and the suffix is exactly one
-/// nonempty byte. Case runs separately via its own `run_case`.
+/// controls prove the input's base is encoder-produced
+/// (`encode_disk_status`) and the suffix is exactly one nonempty byte.
+/// Case runs separately via its own `run_case`.
 #[test]
-fn red_hostile_ddl_op_status_trailing_bytes_accepted() {
-    run_case(
-        "red oracle: seed + nonempty trailing byte must be refused",
-        || {
-            let seed = seed_in_progress();
-            let producer_bytes = disk_bytes(&seed); // control: encoder-produced bytes
-            let mut input = producer_bytes.clone();
-            input.push(0xa5); // control: exactly one nonempty trailing byte
-            assert_eq!(input.len(), producer_bytes.len() + 1);
-            assert!(!producer_bytes.is_empty() && input.ends_with(&[0xa5]));
-            let input_hex = hex_head(&input);
-            let window = Window::start();
-            let result = decode_op_status(&Bytes::from(input));
-            let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
-            match result {
-                // GREEN path: strict full-consumption parser refuses.
-                Err(DbError::Codec(_)) => {}
-                Err(e) => panic!("red oracle: non-Codec error {e}, input {input_hex}"),
-                Ok(None) => {
-                    panic!("red oracle: non-empty input decoded to None, input {input_hex}")
-                }
-                Ok(Some(value)) => {
-                    // Observed leniency today: the appended byte is ignored
-                    // (bincode `.allow_trailing_bytes()`, ddl_op_log.rs:141);
-                    // the accepted value is exactly the producer seed.
-                    assert_eq!(
-                        value, seed,
-                        "red oracle: accepted value != producer seed — bincode \
-                     allow_trailing_bytes leniency at ddl_op_log.rs:141"
-                    );
-                    panic!(
-                        "RED ORACLE FINDING: trailing byte accepted by decode_op_status \
-                     (crates/index/shamir-index/src/base_index/infra/ddl_op_log.rs:141) \
-                     — bincode allow_trailing_bytes leniency, input {input_hex}"
-                    );
-                }
-            }
-        },
-    );
+fn hostile_ddl_op_status_trailing_bytes_refused() {
+    run_case("seed + nonempty trailing byte must be refused", || {
+        let seed = seed_in_progress();
+        let producer_bytes = disk_bytes(&seed); // control: encoder-produced bytes
+        let mut input = producer_bytes.clone();
+        input.push(0xa5); // control: exactly one nonempty trailing byte
+        assert_eq!(input.len(), producer_bytes.len() + 1);
+        assert!(!producer_bytes.is_empty() && input.ends_with(&[0xa5]));
+        let input_hex = hex_head(&input);
+        let window = Window::start();
+        let result = decode_op_status(&Bytes::from(input));
+        let used = window.finish();
+        assert!(used <= MAX_ALLOC_BYTES, "trailing byte allocated {used} B");
+        assert!(
+            matches!(result, Err(DbError::Codec(_))),
+            "trailing byte must be refused with DbError::Codec, input {input_hex}"
+        );
+    });
 }
 
 #[test]

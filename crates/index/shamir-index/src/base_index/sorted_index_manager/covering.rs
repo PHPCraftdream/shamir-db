@@ -129,6 +129,11 @@ pub fn decode_covering_projection(value: &[u8]) -> Option<(u64, Vec<(String, Inn
         return None;
     }
     let version = u64::from_le_bytes(value[..8].try_into().ok()?);
+    let body_len = value.len() - 8;
+    let scanned_len = crate::msgpack_scan::scan_first_value(&value[8..]).ok()?;
+    if scanned_len != body_len {
+        return None;
+    }
     let projection: Vec<(String, InnerValue)> = rmp_serde::from_slice(&value[8..]).ok()?;
     Some((version, projection))
 }

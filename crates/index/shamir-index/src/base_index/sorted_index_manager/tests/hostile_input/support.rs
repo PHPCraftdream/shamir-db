@@ -60,11 +60,12 @@ pub(crate) use crate::IndexState;
 /// we do NOT derive a larger bound from the whole input (the fixed
 /// production input is only ~70 B).
 ///
-/// NOTE on the defs V1 red oracle: the CI-measured allocation of
+/// NOTE on the defs V1 fixture: the CI-measured allocation of
 /// 2,103,491 B is BELOW this corrected bound (10 MiB + 256 KiB) — it is
-/// therefore NOT an allocation-bound defect. The red finding there remains
-/// the legacy-format data-loss reinterpretation (a V1-tier accept that
-/// silently discards the newer fields), not the allocation window.
+/// therefore NOT an allocation-bound concern. The hostile input there is
+/// asserted to be refused (no legacy-format data-loss reinterpretation: a
+/// legacy-tier accept that silently discards newer fields is a defect),
+/// not measured against the allocation window.
 pub(crate) const MAX_DEFS_ALLOC_BYTES: usize = 10 * 1024 * 1024 + 256 * 1024;
 pub(crate) const MAX_TOMBSTONE_ALLOC_BYTES: usize = 3 * 1024 * 1024 / 2;
 
@@ -411,44 +412,6 @@ where
     }
     assert_codec_refusal(label, "nesting bomb", &bomb, load(&bomb));
 }
-/// A refused red oracle: typed `DbError::Codec` refusal is the desired
-/// (strict) outcome; anything else is the finding.
-pub(crate) fn red_trailing_refusal<T: Debug + PartialEq>(
-    label: &str,
-    cite: &str,
-    hex: &str,
-    result: DbResult<Vec<T>>,
-    seed: &[T],
-) {
-    match result {
-        Err(DbError::Codec(_)) => {}
-        Err(other) => panic!("red oracle {label}: non-Codec error {other}, input {hex}"),
-        Ok(value) => {
-            assert_eq!(
-                value, seed,
-                "red oracle {label}: accepted value must equal the producer seed ({cite})"
-            );
-            panic!(
-                "RED ORACLE FINDING: trailing byte accepted as {value:?} — bincode \
-                 allow_trailing_bytes leniency, {cite}, input {hex}"
-            );
-        }
-    }
-}
-
-/// An accepted red oracle: run the caller's acceptance-confirmation
-/// asserts, then panic with the finding (never reached when refused).
-pub(crate) fn red_finding<T: Debug>(
-    confirm: impl FnOnce(&[T]),
-    finding: &str,
-    cite: &str,
-    hex: &str,
-    value: &[T],
-) -> ! {
-    confirm(value);
-    panic!("RED ORACLE FINDING: {finding} — {cite}, input {hex}");
-}
-
 /// Accepted-seed control: decode equals the producer value under the
 /// allocation window, and re-encoding the decoded value reproduces the
 /// exact producer bytes (canonical encoder; instance_epoch is

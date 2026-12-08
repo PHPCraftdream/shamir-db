@@ -2,11 +2,11 @@
 //! sorted_index_manager/covering.rs:127-133`, task #2171, group D).
 //!
 //! The decoder reads an 8-byte LE version prefix and then deserializes the
-//! body with `rmp_serde::from_slice` (`covering.rs:132`), returning `Option` —
-//! every refusal here is `None`, never a `DbError`. Resolved rmp-serde 1.3.1
-//! (`decode.rs:1171-1176`) does NOT verify full input consumption, so a valid
-//! body with trailing bytes is suspected to be accepted; that is asserted as
-//! ONE standalone RED ORACLE below (not inside any matrix).
+//! body with position-checked MessagePack parsing (`covering.rs:132`),
+//! returning `Option` — every refusal here is `None`, never a `DbError`.
+//! Strict full consumption is enforced, so a valid body with trailing
+//! bytes is refused (asserted as ONE standalone test below, not inside
+//! any matrix).
 //!
 //! Seed comes ONLY from the crate's real writer path: a covering
 //! `SortedIndexManager` + `plan_record_created`, with the physical projection
@@ -651,38 +651,22 @@ fn hostile_covering_refusal_leaves_store_and_seed_unchanged() {
     );
 }
 
-// ============================================================================
-// RED ORACLE
-// ============================================================================
-
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// rmp-serde 1.3.1 `from_slice` (`decode.rs:1171-1176`) deserializes the
-/// first value and never checks that the whole input was consumed, and
-/// `decode_covering_projection` passes the body straight through
-/// (`covering.rs:132`). A valid producer seed with exactly one nonempty
-/// trailing suffix byte is therefore ACCEPTED today with the trailing byte
-/// silently ignored. Desired oracle: strict refusal (`None`). If the decoder
-/// is fixed to refuse, this test passes; until then the acceptance branch
-/// asserts the accepted value is exactly the seed and then fails the build.
+/// Strict full consumption: `decode_covering_projection` refuses a valid
+/// producer seed with exactly one nonempty trailing suffix byte appended
+/// (position-checked MessagePack parsing; no silent suffix ignoring).
 #[test]
-fn red_hostile_covering_trailing_byte_accepted() {
+fn hostile_covering_trailing_byte_refused() {
     run_case("covering trailing suffix byte", || {
-        let (bytes, seed) = produce_seed();
+        let (bytes, _seed) = produce_seed();
         let mut hostile = bytes.clone();
         hostile.push(0xa5);
-        match decode_covering_projection(&hostile) {
-            // Desired strict refusal once production checks full consumption.
-            None => {}
-            Some((ver, proj)) => {
-                assert_eq!(ver, seed.0, "accepted version must equal seed version");
-                assert_eq!(proj, seed.1, "accepted value must equal seed value");
-                panic!(
-                    "covering.rs:132 accepts trailing bytes (rmp-serde 1.3.1 \
-                     from_slice does not check full consumption): input {}",
-                    hex_head(&hostile)
-                );
-            }
-        }
+        assert_eq!(hostile.len(), bytes.len() + 1);
+        assert!(hostile.ends_with(&[0xa5]));
+        let result = decode_covering_projection(&hostile);
+        assert!(
+            result.is_none(),
+            "trailing byte must be refused (None), got {result:?}, input {}",
+            hex_head(&hostile)
+        );
     });
 }

@@ -12,29 +12,26 @@
 //! Oracles: a typed `DbError::Codec` refusal (variant, never Display) or a
 //! documented `Ok`; every case terminates; never panics.
 //!
-//! Confirmed bincode 1.3.3 actual behavior (`bincode-1.3.3/src/lib.rs:177-184`):
-//! `bincode::deserialize` calls `.allow_trailing_bytes()`. Combined with the
-//! legacy `Vec<u64>` fallback (`flags.rs:118-129`, which consumes the
-//! 24-byte prefix: 8-byte vec header + two u64 ids read from bytes 8..24),
-//! several hostile inputs are accepted today:
+//! Persisted layout facts (`flags.rs:118-129`): the current
+//! `Vec<(u64, Option<String>)>` decode runs first; on failure the legacy
+//! `Vec<u64>` fallback consumes the 24-byte prefix (8-byte vec header +
+//! two u64 ids read from bytes 8..24). Strict bincode options now back
+//! every persisted loader, so the hostile outcomes are:
 //!
-//! 1. a valid producer seed with a nonempty trailing suffix (suffix ignored);
+//! 1. a valid producer seed with a nonempty trailing suffix: refused;
 //! 2. a damaged CURRENT record at byte >= 16 (invalid Option tag or inflated
-//!    op_id String length): current decode fails, the legacy fallback decodes
-//!    the two u64s at bytes 8..24 and ignores the rest;
-//! 3. any proper prefix of the seed of length 24..38: such a prefix is
-//!    exactly a valid documented legacy `Vec<u64>` (8-byte header 2 + two
-//!    u64 ids) and is accepted as `[(16, None), (1025, None)]`.
+//!    op_id String length): refused — no legacy fallback reinterpretation;
+//! 3. ONLY the exact length-24 prefix of the seed is accepted as legacy: it
+//!    is a complete documented legacy `Vec<u64>` (8-byte header 2 + two
+//!    u64 ids), decoded as `[(16, None), (1025, None)]`; every longer
+//!    proper prefix (len 25..37) is that valid legacy 24-byte blob plus
+//!    trailing bytes and is refused by strict full consumption.
 //!
-//! Trailing-byte and damaged-tag acceptances are asserted as exact separate
-//! RED ORACLE functions at
-//! the bottom of this file (strict refusal is the desired oracle; the tests
-//! pass today via the acceptance-finding `panic!` branch and go GREEN once
-//! the parser refuses these inputs). The green matrix contains NO refusal
-//! assertion for either acceptance; the len-24..37 prefix legacy acceptance
-//! is asserted as green documented fallback behavior (no red needed — the
-//! fallback acceptance itself is already evidenced by the damaged-current
-//! RED ORACLE).
+//! Trailing-byte strict refusals are asserted as ordinary tests at the
+//! bottom of this file (strict bincode options: no trailing bytes), and a
+//! damaged CURRENT record must not be rescued by the legacy `Vec<u64>`
+//! fallback. The green matrix keeps only the exact len-24 legacy
+//! acceptance; lengths 25..37 are refused by strict full consumption.
 //!
 //! Allocation bound derivation (details at `MAX_ALLOC_BYTES` below): serde
 //! 1.0.229 caps each hinted collection reservation at 1 MiB; one hostile
@@ -424,7 +421,8 @@ fn hostile_flags_dropping_empty_is_documented_ok() {
 #[test]
 fn hostile_flags_dropping_proper_prefixes_codec_and_legacy() {
     run_case(
-        "dropping prefixes: len 1..23 Codec refusal, len 24..37 legacy acceptance",
+        "dropping prefixes: len 1..23 Codec refusal, len 24 legacy acceptance, \
+         len 25..37 Codec refusal",
         || {
             let (bytes, _) = produce_dropping_seed();
             let load = dropping_loader();
@@ -440,16 +438,12 @@ fn hostile_flags_dropping_proper_prefixes_codec_and_legacy() {
                 0x0401,
                 "bytes 16..24 must be Option tag 1 + String length 4 = 0x0401"
             );
-            // A proper prefix of length 24 is a VALID documented legacy
-            // `Vec<u64>` (8-byte length header 2 + two u64 ids read from
-            // bytes 8..24; bincode allow_trailing_bytes ignores bytes 24..).
-            // CI observation: prefix len 24 of 38 accepted as
-            // [(16, None), (1025, None)] — asserted as documented fallback
-            // behavior below, not as a red oracle (the fallback acceptance is
-            // already evidenced by the separate damaged-current RED ORACLE).
-            // Prefixes 1..23 cannot satisfy even the legacy reader: typed
-            // Codec refusals under the allocation window, with case name and
-            // input hex capped at 128 bytes.
+            // Exactly length 24 is the complete documented legacy `Vec<u64>`
+            // (8-byte length header 2 + two u64 ids read from bytes 8..24;
+            // the strict legacy fallback consumes a fixed 24-byte prefix and
+            // must see no trailing bytes). Prefixes 1..23 cannot satisfy even
+            // the legacy reader: typed Codec refusals under the allocation
+            // window, with case name and input hex capped at 128 bytes.
             for len in 1..24usize {
                 let name = format!("dropping prefix len {len} of {total} is a Codec refusal");
                 let load = Arc::clone(&load);
@@ -468,13 +462,46 @@ fn hostile_flags_dropping_proper_prefixes_codec_and_legacy() {
                     }
                 });
             }
-            // Prefixes 24..37 are exactly legacy `Vec<u64>` inputs: accepted,
-            // decoded as the two u64s at bytes 8..24, and stable under
-            // re-encode + re-decode — each under watchdog and allocation
-            // window.
-            for len in 24..total {
-                let name =
-                    format!("dropping prefix len {len} of {total} decodes as legacy Vec<u64>");
+            // Exactly len 24: full documented legacy acceptance, decoded as
+            // the two u64s at bytes 8..24, stable under re-encode + re-decode,
+            // under watchdog and allocation window.
+            {
+                let prefix = bytes[..24].to_vec();
+                let name = "dropping prefix len 24 of 38 decodes as legacy Vec<u64>";
+                let window = Window::start();
+                let decoded = match load(&prefix) {
+                    Ok(v) => v,
+                    Err(e) => panic!(
+                        "{name}: expected documented legacy acceptance, got {e}, input {}",
+                        hex_head(&prefix)
+                    ),
+                };
+                let used = window.finish();
+                assert!(used <= MAX_ALLOC_BYTES, "{name}: allocated {used} B");
+                assert_eq!(
+                    decoded,
+                    vec![(0x10u64, None), (0x0401u64, None)],
+                    "{name}: legacy decode must be the two u64s read from bytes 8..24 \
+                     (flags.rs:119-129), input {}",
+                    hex_head(&prefix)
+                );
+                let re = bincode::serialize(&decoded).expect("re-encode");
+                let again = load(&re).expect("re-decode");
+                assert_eq!(
+                    again,
+                    decoded,
+                    "{name}: legacy-decoded value unstable under current re-encode, \
+                     input {}",
+                    hex_head(&prefix)
+                );
+            }
+            // Prefixes 25..37 are a valid legacy 24-byte prefix plus trailing
+            // bytes: strict full consumption must refuse them as typed Codec
+            // errors — each under watchdog and allocation window.
+            for len in 25..total {
+                let name = format!(
+                    "dropping prefix len {len} of {total} is a Codec refusal (legacy prefix + trailing bytes)"
+                );
                 let load = Arc::clone(&load);
                 let prefix = bytes[..len].to_vec();
                 run_case(&name.clone(), move || {
@@ -482,29 +509,16 @@ fn hostile_flags_dropping_proper_prefixes_codec_and_legacy() {
                     let result = load(&prefix);
                     let used = window.finish();
                     assert!(used <= MAX_ALLOC_BYTES, "{name}: allocated {used} B");
-                    let decoded = match result {
-                        Ok(v) => v,
-                        Err(e) => panic!(
-                            "{name}: expected documented legacy acceptance, got {e}, input {}",
+                    match result {
+                        Err(DbError::Codec(_)) => {}
+                        Err(e) => {
+                            panic!("{name}: non-Codec error {e}, input {}", hex_head(&prefix))
+                        }
+                        Ok(v) => panic!(
+                            "{name}: accepted legacy prefix with trailing bytes as {v:?}, input {}",
                             hex_head(&prefix)
                         ),
-                    };
-                    assert_eq!(
-                        decoded,
-                        vec![(0x10u64, None), (0x0401u64, None)],
-                        "{name}: legacy decode must be the two u64s read from bytes 8..24 \
-                         (flags.rs:119-129), input {}",
-                        hex_head(&prefix)
-                    );
-                    let re = bincode::serialize(&decoded).expect("re-encode");
-                    let again = load(&re).expect("re-decode");
-                    assert_eq!(
-                        again,
-                        decoded,
-                        "{name}: legacy-decoded value unstable under current re-encode, \
-                         input {}",
-                        hex_head(&prefix)
-                    );
+                    }
                 });
             }
         },
@@ -559,7 +573,7 @@ fn hostile_flags_dropping_inflated_declared_lengths() {
             // 17..25 per the encoder layout) is NOT asserted here: it breaks the
             // current decode but is silently accepted by the legacy `Vec<u64>`
             // fallback (only the 16-byte prefix is consumed) — see
-            // `red_hostile_flags_dropping_damaged_current_tag_fallback_accepted`.
+            // `hostile_flags_dropping_damaged_current_tag_refused`.
         },
     );
 }
@@ -582,10 +596,9 @@ fn hostile_flags_dropping_legacy_fallback_and_damaged_current() {
             "legacy-decoded value unstable under current re-encode"
         );
         // Damaged CURRENT record (invalid Option tag 0x02 at byte 16, the
-        // encoder layout asserted below) is ACCEPTED today through the
-        // legacy fallback — asserted only in the RED ORACLE
-        // `red_hostile_flags_dropping_damaged_current_tag_fallback_accepted`;
-        // no refusal assertion here.
+        // encoder layout asserted below) is refused by the strict loader:
+        // the typed refusal is asserted in
+        // `hostile_flags_dropping_damaged_current_tag_refused`.
         let (bytes, _) = produce_dropping_seed();
         assert_eq!(bytes[16], 0x01, "Some tag not where the encoder puts it");
     });
@@ -635,8 +648,7 @@ fn hostile_flags_dropping_refusal_preserves_state() {
             // Hostile overwrite: inflated vec header (u64::MAX at bytes 0..8 per
             // the encoder layout). Unlike a damaged Option tag, this is refused
             // by BOTH the current and legacy decoders, so the refusal path is
-            // exercised without depending on the fallback acceptance documented
-            // in the RED ORACLE functions below.
+            // exercised without depending on the fallback behavior.
             let mut hostile = bytes.clone();
             hostile[0..8].copy_from_slice(&u64::MAX.to_le_bytes());
             block_on(store.set(key.clone(), Bytes::from(hostile.clone())))
@@ -737,11 +749,9 @@ fn hostile_flags_renaming_inflated_lengths_and_random() {
             &mutated,
             load(&mutated),
         );
-        // Trailing bytes are NOT asserted here: bincode 1.3.3
-        // `deserialize` calls `.allow_trailing_bytes()` and accepts a seed
-        // with a nonempty suffix — see the RED ORACLE
-        // `red_hostile_flags_renaming_trailing_bytes_accepted`.
-        // Pseudo-random payloads: typed refusal or stable accepted value.
+        // Trailing bytes are asserted in the strict ordinary test
+        // `hostile_flags_renaming_trailing_bytes_refused`. Pseudo-random
+        // payloads: typed refusal or stable accepted value.
         for rng_seed in [0xdead_beefu64, 0x0f1e_2d3c, 0x1234_abcd] {
             let mut rng = Xorshift::new(rng_seed);
             let payload: Vec<u8> = (0..128).map(|_| rng.byte()).collect();
@@ -810,79 +820,51 @@ fn hostile_flags_renaming_refusal_preserves_state() {
 }
 
 // ============================================================================
-// RED ORACLES (confirmed bincode 1.3.3 / fallback acceptance) — live tests:
-// each passes only via the finding `panic!` branch (Err(DbError::Codec(_)) =>
-// return) and goes GREEN once the parser refuses these inputs. Each is a
-// single standalone case, never inside a green matrix.
+// Strict trailing-byte and damaged-record refusals
 // ============================================================================
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// `bincode::deserialize` (installed 1.3.3, resolved source
-/// `bincode-1.3.3/src/lib.rs:177-184`) calls `.allow_trailing_bytes()`, so
-/// `load_dropping_set_standalone` (`flags.rs:118`) accepts a producer seed
-/// with a nonempty trailing suffix appended, silently ignoring the suffix.
-/// The desired strict-full-consumption oracle is that such an input is
-/// refused; acceptance is the finding. Controls prove the base bytes are
-/// the encoder's canonical seed and the suffix is nonempty.
+/// Strict bincode options (no trailing bytes) mean
+/// `load_dropping_set_standalone` refuses a producer seed with a nonempty
+/// trailing suffix appended. Controls prove the base bytes are the
+/// encoder's canonical seed and the suffix is nonempty.
 #[test]
-fn red_hostile_flags_dropping_trailing_bytes_accepted() {
+fn hostile_flags_dropping_trailing_bytes_refused() {
     run_case(
-        "red oracle: dropping seed + nonempty trailing byte must be refused",
+        "dropping seed + nonempty trailing byte must be refused",
         || {
-            let (seed_bytes, seed) = produce_dropping_seed();
+            let (seed_bytes, _seed) = produce_dropping_seed();
             let load = dropping_loader();
-            // Control: exactly one nonempty trailing byte on encoder-canonical bytes.
             let mut input = seed_bytes.clone();
             input.push(0xa5);
             assert_eq!(input.len(), seed_bytes.len() + 1);
             assert!(input.ends_with(&[0xa5]) && input[..seed_bytes.len()] == seed_bytes[..]);
             let input_hex = hex_head(&input);
             let window = Window::start();
-            let _result = load(&input);
+            let result = load(&input);
             let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
-            // Observed today: Ok(seed) — the appended byte is ignored (bincode
-            // `.allow_trailing_bytes()`, flags.rs:118-119). Strict
-            // full-consumption oracle: a typed refusal; acceptance is a finding.
-            match load(&input) {
-                Err(DbError::Codec(_)) => {}
-                Ok(value) => {
-                    assert_eq!(
-                        value, seed,
-                        "accepted value must equal the producer seed (flags.rs:118-119)"
-                    );
-                    panic!(
-                        "RED ORACLE FINDING: trailing byte accepted as {value:?} — bincode \
-                     allow_trailing_bytes leniency at flags.rs:118-119, input {input_hex}"
-                    );
-                }
-                Err(other) => panic!("red oracle: non-Codec error {other}, input {input_hex}"),
-            }
+            assert!(used <= MAX_ALLOC_BYTES, "trailing byte allocated {used} B");
+            assert!(
+                matches!(result, Err(DbError::Codec(_))),
+                "trailing byte must be refused with DbError::Codec, input {input_hex}"
+            );
         },
     )
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
 /// A damaged CURRENT record — invalid Option tag 0x02 at byte 16 (8-byte
 /// vec header + 8-byte id, per the encoder layout asserted in controls) —
-/// fails the current `Vec<(u64, Option<String>)>` decode, but the legacy
-/// `Vec<u64>` fallback (`flags.rs:118-129`) consumes the 24-byte prefix and
-/// ignores the rest (bincode `.allow_trailing_bytes()`). The producer seed
-/// contains TWO current entries: `(0x10, Some("op-1"))` and `(0x20, None)`,
-/// so the vec header at bytes 0..8 is 2 and the fallback reads TWO u64 ids:
-/// bytes 8..16 = `0x10` (untouched first id) and, after the tag byte 16 is
-/// damaged from 0x01 to 0x02, bytes 16..24 = the damaged Option tag byte
-/// 0x02 plus the low byte of the 8-byte string length 4, i.e. `0x402`
-/// (1026). CI observed exactly `[(16, None), (1026, None)]`. The fallback
-/// therefore silently returns
-/// `[(0x10, None), (0x402, None)]` instead of refusing. The desired
-/// oracle is a typed refusal; acceptance is the finding. Single standalone case.
+/// must be refused, NOT silently rescued by the legacy `Vec<u64>` fallback
+/// (`flags.rs:118-129`), which reads only the two u64s at bytes 8..24 and
+/// would reinterpret the damaged Option tag byte as a second id. The
+/// producer seed contains TWO current entries: `(0x10, Some("op-1"))` and
+/// `(0x20, None)`, so the vec header at bytes 0..8 is 2 and the legacy
+/// layout would read bytes 8..16 = `0x10` and, after the tag byte 16 is
+/// damaged from 0x01 to 0x02, bytes 16..24 = `0x402` (1026). Fixture
+/// checks prove the mutation lands exactly where the encoder puts the tag.
 #[test]
-fn red_hostile_flags_dropping_damaged_current_tag_fallback_accepted() {
+fn hostile_flags_dropping_damaged_current_tag_refused() {
     run_case(
-        "red oracle: damaged current Option tag must be refused, not fallback-accepted",
+        "damaged current Option tag must be refused, not fallback-accepted",
         || {
             let load = dropping_loader();
             let (bytes, _) = produce_dropping_seed();
@@ -890,7 +872,7 @@ fn red_hostile_flags_dropping_damaged_current_tag_fallback_accepted() {
             // Control: the producer writes TWO current entries — vec header 2 at
             // bytes 0..8, first id 0x10 at 8..16, first Option tag 0x01 at byte 16
             // followed by the 8-byte string length 4 at bytes 17..25 — so the
-            // legacy `Vec<u64>` fallback reads exactly two u64 ids from bytes
+            // legacy `Vec<u64>` layout reads exactly two u64 ids from bytes
             // 8..24 before any mutation.
             assert_eq!(
                 u64::from_le_bytes(damaged[0..8].try_into().unwrap()),
@@ -900,7 +882,7 @@ fn red_hostile_flags_dropping_damaged_current_tag_fallback_accepted() {
             assert_eq!(
                 u64::from_le_bytes(damaged[8..16].try_into().unwrap()),
                 0x10,
-                "first legacy-fallback id must be the untouched first id 0x10"
+                "first legacy-layout id must be the untouched first id 0x10"
             );
             assert_eq!(
                 u64::from_le_bytes(damaged[16..24].try_into().unwrap()),
@@ -910,60 +892,95 @@ fn red_hostile_flags_dropping_damaged_current_tag_fallback_accepted() {
             );
             assert_eq!(damaged[16], 0x01, "Some tag not where the encoder puts it");
             // Damage only the Option tag: byte 16 goes from 0x01 to 0x02, so
-            // bytes 16..24 become 0x0402 (1026) — the exact CI observation.
+            // bytes 16..24 become 0x0402 (1026).
             damaged[16] = 0x02;
             assert_eq!(
                 u64::from_le_bytes(damaged[16..24].try_into().unwrap()),
                 0x402,
                 "after damaging byte 16 from 0x01 to 0x02, bytes 16..24 must be \
-             0x402 (1026), the exact CI-observed second id"
+             0x402 (1026)"
             );
             let damaged_hex = hex_head(&damaged);
             let window = Window::start();
             let result = load(&damaged);
             let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
-            // Observed today (CI, flags.rs:119-129): Ok([(0x10, None),
-            // (0x402, None)]) — the legacy Vec<u64> fallback decodes the two
-            // u64s at bytes 8..24 (first id 0x10 untouched, then the damaged
-            // Option tag 2 + string length 4 as 0x402 = 1026) and ignores
-            // everything from byte 24 on. Desired oracle: a typed refusal.
-            match result {
-                Err(DbError::Codec(_)) => {}
-                Ok(value) => {
-                    assert_eq!(
-                        value,
-                        vec![(0x10u64, None), (0x402u64, None)],
-                        "legacy fallback must yield the two u64s read from bytes 8..24: \
-                     the untouched first id 0x10 and the damaged tag byte 2 + \
-                     string length 4 reinterpreted as 0x402 = 1026 (flags.rs:119-129)"
-                    );
-                    panic!(
-                        "RED ORACLE FINDING: damaged Option tag accepted as {value:?} — legacy \
-                     Vec<u64> fallback at flags.rs:119-129 reinterprets a damaged current \
-                     record, input {damaged_hex}"
-                    );
-                }
-                Err(other) => panic!("red oracle: non-Codec error {other}, input {damaged_hex}"),
-            }
+            assert!(used <= MAX_ALLOC_BYTES, "damaged tag allocated {used} B");
+            assert!(
+                matches!(result, Err(DbError::Codec(_))),
+                "damaged current Option tag must be refused with DbError::Codec, \
+                 input {damaged_hex}"
+            );
         },
     )
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
+/// RED ORACLE (suspected production defect, kept red on purpose).
 ///
-/// `bincode::deserialize` (installed 1.3.3, resolved source
-/// `bincode-1.3.3/src/lib.rs:177-184`) calls `.allow_trailing_bytes()`, so
-/// `load_renaming_list` (`flags.rs:398`) accepts a producer seed with a
-/// nonempty trailing suffix appended, silently ignoring the suffix. The
-/// desired strict-full-consumption oracle is that such an input is refused;
-/// acceptance is the finding. Single standalone case.
+/// Ambiguity: the exact 24-byte input — producer bytes with byte 16
+/// mutated to 0x02, truncated to the first 24 bytes — is at once (a) a
+/// CURRENT `Vec<(u64, Option<String>)>` record truncated mid-entry with an
+/// invalid Option tag, and (b) a complete valid legacy `Vec<u64>` (header
+/// 2, ids `0x10` and `0x402`). No discriminator can resolve this without
+/// changing the frozen on-disk format: epoch-1 bytes carry no version or
+/// shape tag and both layouts share the 8-byte header convention, so any
+/// byte pattern admitting the legacy blob also admits the truncated row.
+/// This acceptance is UNAVOIDABLE and AMBIGUOUS under the frozen epoch-1
+/// bytes — not an accidentally untested bug. The full 38-byte damaged
+/// record IS refused (GREEN `hostile_flags_dropping_damaged_current_tag_refused`);
+/// the loss only appears for the exact overlapping 24-byte prefix.
 #[test]
-fn red_hostile_flags_renaming_trailing_bytes_accepted() {
+fn red_hostile_flags_dropping_damaged_current_tag_fallback_accepted() {
     run_case(
-        "red oracle: renaming seed + nonempty trailing byte must be refused",
+        "RED oracle: 24-byte truncated damaged current record fallback-accepted as legacy",
         || {
-            let (seed_bytes, seed) = produce_renaming_seed();
+            let load = dropping_loader();
+            let (bytes, _) = produce_dropping_seed();
+            assert_eq!(bytes.len(), 38, "producer seed layout drifted");
+            // Layout controls: after mutating byte 16 from tag 0x01 to 0x02,
+            // bytes 16..24 read as the legacy u64 0x402.
+            assert_eq!(
+                u64::from_le_bytes(bytes[0..8].try_into().unwrap()),
+                2,
+                "producer vec header must declare 2 current entries"
+            );
+            assert_eq!(bytes[16], 0x01, "Some tag not where the encoder puts it");
+            let mut damaged = bytes.clone();
+            damaged[16] = 0x02;
+            let truncated: Vec<u8> = damaged[..24].to_vec();
+            assert_eq!(truncated.len(), 24);
+            let truncated_hex = hex_head(&truncated);
+            let decoded = match load(&truncated) {
+                Ok(v) => v,
+                Err(e) => panic!(
+                    "RED ORACLE FINDING: expected the ambiguous 24-byte blob to be \
+                     legacy-accepted, got refusal {e}, input {truncated_hex}"
+                ),
+            };
+            assert_eq!(
+                decoded,
+                vec![(0x10u64, None), (0x402u64, None)],
+                "RED ORACLE: legacy decode must be [(0x10, None), (0x402, None)], \
+                 input {truncated_hex}"
+            );
+            panic!(
+                "RED ORACLE FINDING (suspected production defect, kept red on purpose): \
+                 the loader accepted via the legacy `Vec<u64>` fallback the exact 24-byte \
+                 blob that is equally a damaged CURRENT record truncated mid-entry — \
+                 unavoidable and ambiguous under the frozen epoch-1 bytes (no version/tag \
+                 distinguishes them without changing the on-disk format), input {truncated_hex}"
+            );
+        },
+    );
+}
+
+/// Strict bincode options (no trailing bytes) mean `load_renaming_list`
+/// refuses a producer seed with a nonempty trailing suffix appended.
+#[test]
+fn hostile_flags_renaming_trailing_bytes_refused() {
+    run_case(
+        "renaming seed + nonempty trailing byte must be refused",
+        || {
+            let (seed_bytes, _seed) = produce_renaming_seed();
             let load = renaming_loader();
             let mut input = seed_bytes.clone();
             input.push(0xa5);
@@ -973,21 +990,11 @@ fn red_hostile_flags_renaming_trailing_bytes_accepted() {
             let window = Window::start();
             let result = load(&input);
             let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "red oracle allocated {used} B");
-            match result {
-                Err(DbError::Codec(_)) => {}
-                Ok(value) => {
-                    assert_eq!(
-                        value, seed,
-                        "accepted value must equal the producer seed (flags.rs:398)"
-                    );
-                    panic!(
-                        "RED ORACLE FINDING: trailing byte accepted as {value:?} — bincode \
-                     allow_trailing_bytes leniency at flags.rs:398, input {input_hex}"
-                    );
-                }
-                Err(other) => panic!("red oracle: non-Codec error {other}, input {input_hex}"),
-            }
+            assert!(used <= MAX_ALLOC_BYTES, "trailing byte allocated {used} B");
+            assert!(
+                matches!(result, Err(DbError::Codec(_))),
+                "trailing byte must be refused with DbError::Codec, input {input_hex}"
+            );
         },
     )
 }

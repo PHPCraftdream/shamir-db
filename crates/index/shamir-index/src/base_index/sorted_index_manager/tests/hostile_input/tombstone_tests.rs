@@ -1,7 +1,7 @@
 //! Hostile-input tests for the sorted index manager tombstone loaders
 //! `ddl.rs::load_dropping_sorted` (`system:sidx_drop`) and
 //! `ddl.rs::load_renaming_sorted` (`system:sidx_ren`), plus their two
-//! trailing-byte red oracles. Split from the former monolithic
+//! trailing-byte strict refusal tests. Split from the former monolithic
 //! `hostile_input.rs`; shared helpers live in `super::support`.
 
 use super::support::*;
@@ -213,66 +213,57 @@ fn hostile_sorted_ren_refusal_preserves_state() {
 }
 
 // ============================================================================
-// RED ORACLES (suspected production defects, kept red on purpose) — live
-// tests: each passes only via the finding `panic!` branch
-// (Err(DbError::Codec(_)) => return) and goes GREEN once the parser
-// refuses these inputs. Each is a single standalone case, never inside a
-// green matrix.
+// Strict trailing-byte refusals
 // ============================================================================
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// `bincode::deserialize` (1.3.3, `bincode-1.3.3/src/lib.rs:177-184`) calls
-/// `.allow_trailing_bytes()`, so `load_dropping_sorted` (`ddl.rs:80`)
-/// accepts a producer seed with a nonempty trailing suffix appended,
-/// silently ignoring the suffix. Desired strict oracle: a typed refusal;
-/// acceptance is the finding.
+/// Strict bincode options (no trailing bytes) mean `load_dropping_sorted`
+/// (`ddl.rs:80`) refuses a producer seed with a nonempty trailing suffix
+/// appended.
 #[test]
-fn red_hostile_sorted_drop_trailing_bytes_accepted() {
-    run_case(
-        "red oracle: sorted drop seed + trailing byte must be refused",
-        || {
-            let (seed_bytes, seed) = produce_drop_seed();
-            let mut input = seed_bytes.clone();
-            input.push(0xa5);
-            assert_eq!(input.len(), seed_bytes.len() + 1);
-            let input_hex = hex_head(&input);
-            let window = Window::start();
-            let result = drop_loader()(&input);
-            let used = window.finish();
-            assert!(
-                used <= MAX_TOMBSTONE_ALLOC_BYTES,
-                "red oracle allocated {used} B"
-            );
-            red_trailing_refusal("sorted drop", "ddl.rs:80", &input_hex, result, &seed);
-        },
-    );
+fn hostile_sorted_drop_trailing_bytes_refused() {
+    run_case("sorted drop seed + trailing byte must be refused", || {
+        let (seed_bytes, _seed) = produce_drop_seed();
+        let mut input = seed_bytes.clone();
+        input.push(0xa5);
+        assert_eq!(input.len(), seed_bytes.len() + 1);
+        assert!(input.ends_with(&[0xa5]));
+        let input_hex = hex_head(&input);
+        let window = Window::start();
+        let result = drop_loader()(&input);
+        let used = window.finish();
+        assert!(
+            used <= MAX_TOMBSTONE_ALLOC_BYTES,
+            "trailing byte allocated {used} B"
+        );
+        assert!(
+            matches!(result, Err(DbError::Codec(_))),
+            "trailing byte must be refused with DbError::Codec, input {input_hex}"
+        );
+    });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// Same bincode 1.3.3 `.allow_trailing_bytes()` leniency for
-/// `load_renaming_sorted` (`ddl.rs:560`): a producer seed with a nonempty
-/// trailing suffix is accepted with the suffix silently ignored. Desired
-/// strict oracle: a typed refusal; acceptance is the finding.
+/// Same strict trailing-byte refusal for `load_renaming_sorted`
+/// (`ddl.rs:560`): a producer seed with a nonempty trailing suffix is
+/// refused.
 #[test]
-fn red_hostile_sorted_ren_trailing_bytes_accepted() {
-    run_case(
-        "red oracle: sorted ren seed + trailing byte must be refused",
-        || {
-            let (seed_bytes, seed) = produce_ren_seed();
-            let mut input = seed_bytes.clone();
-            input.push(0xa5);
-            assert_eq!(input.len(), seed_bytes.len() + 1);
-            let input_hex = hex_head(&input);
-            let window = Window::start();
-            let result = ren_loader()(&input);
-            let used = window.finish();
-            assert!(
-                used <= MAX_TOMBSTONE_ALLOC_BYTES,
-                "red oracle allocated {used} B"
-            );
-            red_trailing_refusal("sorted ren", "ddl.rs:560", &input_hex, result, &seed);
-        },
-    );
+fn hostile_sorted_ren_trailing_bytes_refused() {
+    run_case("sorted ren seed + trailing byte must be refused", || {
+        let (seed_bytes, _seed) = produce_ren_seed();
+        let mut input = seed_bytes.clone();
+        input.push(0xa5);
+        assert_eq!(input.len(), seed_bytes.len() + 1);
+        assert!(input.ends_with(&[0xa5]));
+        let input_hex = hex_head(&input);
+        let window = Window::start();
+        let result = ren_loader()(&input);
+        let used = window.finish();
+        assert!(
+            used <= MAX_TOMBSTONE_ALLOC_BYTES,
+            "trailing byte allocated {used} B"
+        );
+        assert!(
+            matches!(result, Err(DbError::Codec(_))),
+            "trailing byte must be refused with DbError::Codec, input {input_hex}"
+        );
+    });
 }

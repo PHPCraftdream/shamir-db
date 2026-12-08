@@ -1,3 +1,4 @@
+use bincode::Options;
 use bytes::Bytes;
 use futures::StreamExt;
 use std::sync::atomic::Ordering;
@@ -77,11 +78,15 @@ impl super::inner::SortedIndexManager {
                 if bytes.is_empty() {
                     return Ok(Vec::new());
                 }
-                bincode::deserialize::<Vec<u64>>(&bytes).map_err(|e| {
-                    shamir_storage::error::DbError::Codec(format!(
-                        "system:sidx_drop decode failed: {e}"
-                    ))
-                })
+                bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes()
+                    .deserialize::<Vec<u64>>(&bytes)
+                    .map_err(|e| {
+                        shamir_storage::error::DbError::Codec(format!(
+                            "system:sidx_drop decode failed: {e}"
+                        ))
+                    })
             }
             Err(shamir_storage::error::DbError::NotFound(_)) => Ok(Vec::new()),
             Err(e) => Err(e),
@@ -557,11 +562,15 @@ impl super::inner::SortedIndexManager {
                 if bytes.is_empty() {
                     return Ok(Vec::new());
                 }
-                bincode::deserialize::<Vec<(u64, u64)>>(&bytes).map_err(|e| {
-                    shamir_storage::error::DbError::Codec(format!(
-                        "system:sidx_ren decode failed: {e}"
-                    ))
-                })
+                bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes()
+                    .deserialize::<Vec<(u64, u64)>>(&bytes)
+                    .map_err(|e| {
+                        shamir_storage::error::DbError::Codec(format!(
+                            "system:sidx_ren decode failed: {e}"
+                        ))
+                    })
             }
             Err(shamir_storage::error::DbError::NotFound(_)) => Ok(Vec::new()),
             Err(e) => Err(e),
