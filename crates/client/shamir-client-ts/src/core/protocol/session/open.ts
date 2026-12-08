@@ -225,6 +225,12 @@ export async function openSession(
       binding: link.binding,
       trustedPin: policy.trustedPin,
     });
+    // The connection is authenticated: raise the IPC reader's frame ceiling
+    // from the pre-auth 4 KiB to the 16 MiB data limit (TRANSPORT_UNIX.md
+    // §2). The optional marker is a NodeIpcSocket-only capability; other
+    // transports ignore it.
+    (link.socket as unknown as { markAuthenticated?: () => void })
+      .markAuthenticated?.();
     return {
       framer,
       sessionId,
