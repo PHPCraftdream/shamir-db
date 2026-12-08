@@ -29,7 +29,7 @@ use crate::tx::pre_commit::stale_value::rederive_stale_value_ops_post_stage;
 ///   committers for the same table (they block on the same guard). The guard
 ///   is held continuously through Phase 5c (inside `materialize`), so no
 ///   writer can interleave between this check and the posting write. See
-///   [`unique_revalidation`].
+///   [`unique_revalidation`](super::unique_revalidation).
 /// - Phase 2.6b: FULL overlay merge — new names enter base only here, AFTER
 ///   the unique re-validation, so a `UniqueViolation` abort (the #2196
 ///   implicit on-conflict retry loser) adds NOTHING to the shared repo
