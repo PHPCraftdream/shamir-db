@@ -436,3 +436,91 @@ fn rv_wal_645dbb85_corrupt_decode_not_internal() {
         );
     }
 }
+
+// Strict-trailing regression (#338): versions 2 and 3 previously retained
+// a legacy trailing-byte behavior (`bincode::deserialize` on the raw body
+// ignored bytes after the complete value), so two different byte strings
+// decoded to one persisted WAL entry. Decoding is now strict on every
+// version while the writer encoding stays byte-identical.
+
+/// Valid-current-writer round trip (v3): decode(encode(x)) equals x in
+/// every field, and the encoder is canonical (re-encode is byte-equal).
+#[test]
+fn rv_wal_strict_decode_v3_current_writer_roundtrip() {
+    let entry = sample_entry();
+    let encoded = entry.encode().expect("encode");
+    let decoded = WalEntryV2::decode(&encoded).expect("decode");
+    assert_eq!(decoded.txn_id, entry.txn_id);
+    assert_eq!(decoded.repo_id_interned, entry.repo_id_interned);
+    assert_eq!(decoded.started_at_ns, entry.started_at_ns);
+    assert_eq!(decoded.commit_version, entry.commit_version);
+    assert_eq!(decoded.ops, entry.ops);
+    assert_eq!(decoded.interner_delta, entry.interner_delta);
+    assert_eq!(decoded.event, entry.event);
+    let reencoded = decoded.encode().expect("re-encode");
+    assert_eq!(reencoded, encoded, "encoder must stay canonical");
+}
+
+/// One trailing byte after the canonical v3 body must end in the typed
+/// `DbError::Codec` refusal, never decode as the same entry.
+#[test]
+fn rv_wal_strict_decode_v3_rejects_trailing_bytes() {
+    let mut encoded = sample_entry().encode().expect("encode");
+    encoded.push(0x00);
+    let error = WalEntryV2::decode(&encoded).unwrap_err();
+    assert!(
+        matches!(error, shamir_storage::error::DbError::Codec(_)),
+        "expected DbError::Codec, got: {error}"
+    );
+}
+
+/// One trailing byte after a canonical v2 body must end in the typed
+/// `DbError::Codec` refusal too. The v2 body is produced with the same
+/// bincode configuration as the writer (`bincode::serialize_into`,
+/// fixint) over a mirror of the historical pre-event shape.
+#[test]
+fn rv_wal_strict_decode_v2_rejects_trailing_bytes() {
+    #[derive(serde::Serialize)]
+    struct V2Mirror {
+        txn_id: u64,
+        repo_id_interned: u64,
+        started_at_ns: u64,
+        commit_version: u64,
+        ops: Vec<WalOpV2>,
+        interner_delta: Vec<(u64, String, u64)>,
+    }
+    let mirror = V2Mirror {
+        txn_id: 42,
+        repo_id_interned: 7,
+        started_at_ns: 1_234_567_890,
+        commit_version: 123,
+        ops: vec![WalOpV2::Delete {
+            table_id_interned: 7,
+            rid: rid(3),
+        }],
+        interner_delta: vec![],
+    };
+    let mut bytes = WAL_V2_MAGIC.to_vec();
+    bytes.push(crate::wal_entry_v2::WAL_V2_VERSION_PRE_EVENT);
+    bincode::serialize_into(&mut bytes, &mirror).expect("serialize v2 body");
+    let decoded = WalEntryV2::decode(&bytes).expect("canonical v2 body must decode");
+    assert_eq!(decoded.txn_id, 42);
+    assert_eq!(decoded.repo_id_interned, 7);
+    assert_eq!(decoded.started_at_ns, 1_234_567_890);
+    assert_eq!(decoded.commit_version, 123);
+    assert_eq!(
+        decoded.ops,
+        vec![WalOpV2::Delete {
+            table_id_interned: 7,
+            rid: rid(3),
+        }]
+    );
+    assert!(decoded.interner_delta.is_empty());
+    assert_eq!(decoded.event, None, "v2 must not fabricate an event header");
+    bytes.push(0xff);
+    let error = WalEntryV2::decode(&bytes).unwrap_err();
+    assert!(
+        matches!(error, shamir_storage::error::DbError::Codec(_)),
+        "expected DbError::Codec, got: {error}"
+    );
+}

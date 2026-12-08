@@ -20,6 +20,9 @@ use crate::changefeed::install;
 use crate::changefeed::journal_read::JournalRead;
 use crate::changefeed::repair_pending::{RepairPending, RepairPending as RepairPendingInner};
 
+#[cfg(test)]
+mod hostile_input;
+
 /// How many pending events the background writer drains per flush batch.
 const WRITER_BATCH: usize = 256;
 
@@ -441,7 +444,7 @@ impl RepoChangefeed {
         let mut events = Vec::with_capacity(raw.len());
         let mut corrupt_gap = None;
         for bytes in raw {
-            match rmp_serde::from_slice::<ChangelogEvent>(&bytes) {
+            match decode_stored_event(&bytes) {
                 Ok(ev) => {
                     if ev.commit_version > bound {
                         break;
@@ -464,6 +467,25 @@ impl RepoChangefeed {
         };
         JournalRead { events, gap_at }
     }
+}
+
+/// Decode one stored journal event strictly: the MessagePack value must
+/// consume the WHOLE stored blob. Trailing bytes after a complete value
+/// are a corrupt entry (two byte strings must never decode to one
+/// journal event), reported as a decode failure so the caller marks the
+/// gap instead of handing the event to replay.
+fn decode_stored_event(bytes: &[u8]) -> Result<ChangelogEvent, String> {
+    let mut reader = std::io::Cursor::new(bytes);
+    let mut de = rmp_serde::Deserializer::new(&mut reader);
+    let event = serde::Deserialize::deserialize(&mut de).map_err(|error| error.to_string())?;
+    let consumed = reader.position() as usize;
+    if consumed != bytes.len() {
+        return Err(format!(
+            "{} trailing byte(s) after the MessagePack value",
+            bytes.len() - consumed
+        ));
+    }
+    Ok(event)
 }
 
 fn merge_gap(current: Option<(u64, u64)>, (first, through): (u64, u64)) -> (u64, u64) {

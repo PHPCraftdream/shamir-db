@@ -371,17 +371,17 @@ impl ServerMetaStore {
         Ok(())
     }
 
-    fn get<T>(&self, key: &str) -> Result<Option<T>, MetaError>
-    where
-        T: for<'de> Deserialize<'de>,
-    {
-        let entry = match self.meta.get(key.as_bytes())? {
-            Some(e) => e,
-            None => return Ok(None),
+    fn get<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Result<Option<T>, MetaError> {
+        let Some(entry) = self.meta.get(key.as_bytes())? else {
+            return Ok(None);
         };
-        let v: T = rmp_serde::from_slice(&entry)
-            .map_err(|e| MetaError::Encoding(format!("rmp decode {key}: {e}")))?;
-        Ok(Some(v))
+        let mut de = rmp_serde::Deserializer::from_read_ref(&entry[..]);
+        let v = T::deserialize(&mut de).map_err(|e| MetaError::Encoding(format!("{key}: {e}")))?;
+        let at_eof = matches!(serde::de::IgnoredAny::deserialize(&mut de), Err(rmp_serde::decode::Error::InvalidMarkerRead(ref e))
+            if e.kind() == std::io::ErrorKind::UnexpectedEof);
+        at_eof
+            .then_some(Some(v))
+            .ok_or_else(|| MetaError::Encoding(format!("{key}: trailing bytes")))
     }
 
     fn persist(&self) -> Result<(), MetaError> {
