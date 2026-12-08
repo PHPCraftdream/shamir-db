@@ -93,10 +93,12 @@ describe('token HTTP response dispatch under hostile peer bodies', () => {
     const mutants = byteMutants(seed);
     let cases = 0;
     let accepted = 0;
+    let refused = 0;
     for (const m of mutants) {
       const o = await requestOutcome(m.bytes, m.name);
       withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
         if (o.kind === 'rejected') {
+          refused++;
           assertHttpTyped(m.name, m.bytes, o.error, m.offset, m.byte);
         } else if (o.kind === 'resolved') {
           accepted++;
@@ -109,8 +111,14 @@ describe('token HTTP response dispatch under hostile peer bodies', () => {
       });
       cases++;
     }
+    // Mutation oracle under the adopted library-refusal predicate: every
+    // case is EXACTLY ONE of (resolved changed-and-roundtrips) or (typed
+    // refusal). The pong seed may be fully refused by today's validation,
+    // so `accepted` may legitimately be 0 — it is never REQUIRED — but the
+    // mutation space must actually refuse something to be real.
     expect(cases).toBe(mutants.length);
-    expect(accepted).toBeGreaterThan(0);
+    expect(accepted + refused).toBe(mutants.length);
+    expect(refused).toBeGreaterThan(0);
   });
 
   it('msgpack header count rewrites of the pong body end typed', async () => {

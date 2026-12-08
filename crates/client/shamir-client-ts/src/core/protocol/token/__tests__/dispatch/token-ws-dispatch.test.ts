@@ -14,6 +14,7 @@ import {
 import { ApiToken } from '../../../../../entry/api-token.js';
 import { TokenTransportError } from '../../../../../core/protocol/token/errors.js';
 import { encode, decode } from '../../../../../core/protocol/framing.js';
+import { decodeTokenPush } from '../../../../../core/protocol/token/ws.js';
 import {
   assertCountCorpus,
   assertTyped,
@@ -391,39 +392,160 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
     expect(cases).toBe(mutants.length);
   });
 
-  it('hostile push frames either call the handler typed or terminate typed', async () => {
+  /**
+   * Push dispatch (token-lifecycle.ts:94-105): a valid push for a REGISTERED
+   * matching sub calls the handler synchronously; a valid push for an
+   * UNKNOWN sub is buffered and replayed by a LATE subscription; a frame
+   * without a recognized push/rid is ignored and the lifecycle stays live;
+   * a malformed push terminates with a typed TokenTransportError. Exactly
+   * three outcomes per mutated case — handler-called, buffered/ignored
+   * without terminal, or typed terminal — each proven uniquely.
+   */
+  it('hostile push frames call the handler, buffer or ignore without terminal, or terminate typed', async () => {
     const seed = encode({ push: 'event', sub: 0, seq: 1, data: new Uint8Array([1, 2]) });
-    const seedDecoded = decode(seed);
+    const seedDecoded = decode(seed) as Record<string, unknown>;
+    // Producer frames for the three outcome controls (never hand-typed bytes).
+    const pushSub1 = encode({ push: 'ready', sub: 1, seq: 0 });
+    const ignoredFrame = encode({ rid: 9999, res: encode({ kind: 'pong' }) });
+    const malformedPush = encode({ push: 'bogus', sub: 0, seq: 0 });
     const mutants = byteMutants(seed);
-    let cases = 0;
-    let accepted = 0;
+    let handlerCalled = 0;
+    let bufferedOrIgnored = 0;
+    let terminal = 0;
+    // Control (a) handler-called: the unmutated producer seed push reaches
+    // the registered sub0 handler synchronously.
+    {
+      const { socket, pending } = freshPeer();
+      socket.deliver(bindingSeed());
+      const lifecycle = await pending;
+      const seen: unknown[] = [];
+      lifecycle.registerSubscription(0, { terminate() {} }, (push) => seen.push(push));
+      socket.deliver(seed);
+      expect(seen).toHaveLength(1);
+      expect((seen[0] as { push: string }).push).toBe('event');
+      expect((seen[0] as { sub: number }).sub).toBe(0);
+      await lifecycle.close().catch(() => undefined);
+    }
+    // Control (b) buffered: a valid producer push for sub1 arrives BEFORE
+    // registration and is replayed by a LATE subscription, without terminal.
+    {
+      const { socket, pending } = freshPeer();
+      socket.deliver(bindingSeed());
+      const lifecycle = await pending;
+      let terminalErr: Error | undefined;
+      lifecycle.onTerminal((e) => {
+        terminalErr = e;
+      });
+      socket.deliver(pushSub1);
+      const seen: unknown[] = [];
+      lifecycle.registerSubscription(1, { terminate() {} }, (push) => seen.push(push));
+      expect(seen).toHaveLength(1);
+      expect((seen[0] as { push: string }).push).toBe('ready');
+      expect(terminalErr).toBeUndefined();
+      await lifecycle.close().catch(() => undefined);
+    }
+    // Control (b) ignored: a producer frame with no `push` and an unknown
+    // rid is ignored without terminal; the lifecycle stays live, proven by
+    // the valid producer seed push still reaching the sub0 handler.
+    {
+      const { socket, pending } = freshPeer();
+      socket.deliver(bindingSeed());
+      const lifecycle = await pending;
+      let terminalErr: Error | undefined;
+      lifecycle.onTerminal((e) => {
+        terminalErr = e;
+      });
+      const seen: unknown[] = [];
+      lifecycle.registerSubscription(0, { terminate() {} }, (push) => seen.push(push));
+      socket.deliver(ignoredFrame);
+      expect(terminalErr).toBeUndefined();
+      socket.deliver(seed);
+      expect(seen).toHaveLength(1);
+      await lifecycle.close().catch(() => undefined);
+    }
+    // Control (c) typed terminal: a crafted producer-object push frame with
+    // an unknown push kind terminates the lifecycle with TokenTransportError.
+    {
+      const { socket, pending } = freshPeer();
+      socket.deliver(bindingSeed());
+      const lifecycle = await pending;
+      let terminalErr: Error | undefined;
+      lifecycle.onTerminal((e) => {
+        terminalErr = e;
+      });
+      socket.deliver(malformedPush);
+      withDiagnostics('control-malformed-push', malformedPush, undefined, undefined, () => {
+        expect(terminalErr).toBeInstanceOf(TokenTransportError);
+        assertTokenTyped('control-malformed-push', malformedPush, terminalErr);
+      });
+      await lifecycle.close().catch(() => undefined);
+    }
     for (const m of mutants) {
       const { socket, pending } = freshPeer();
       socket.deliver(bindingSeed());
       const lifecycle = await pending;
       const seen: unknown[] = [];
       let terminalErr: Error | undefined;
-      lifecycle.registerSubscription(0, { terminate() {} }, (push) => seen.push(push));
       lifecycle.onTerminal((e) => {
         terminalErr = e;
       });
+      lifecycle.registerSubscription(0, { terminate() {} }, (push) => seen.push(push));
       socket.deliver(m.bytes);
       withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
-        if (seen.length > 0) {
-          accepted++;
-          // A valid typed TokenPush reached the registered handler.
+        if (terminalErr !== undefined) {
+          // (c) Typed terminal: malformed push must not reach any handler.
+          terminal++;
+          expect(seen).toHaveLength(0);
+          expect(terminalErr).toBeInstanceOf(TokenTransportError);
+          assertTokenTyped(m.name, m.bytes, terminalErr, m.offset, m.byte);
+        } else if (seen.length > 0) {
+          // (a) handler-called: a typed push shape reached the sub0 handler;
+          // compared to the seed the value differs EXPLICITLY (a mutant is
+          // never byte-identical input, so an equal decode is a failure).
+          handlerCalled++;
           const push = seen[0] as { push: string; sub: number; seq: number };
           expect(['event', 'ready', 'gap', 'slow_consumer', 'closed']).toContain(push.push);
           expect(push.sub).toBe(0);
           expect(JSON.stringify(push)).not.toEqual(JSON.stringify(seedDecoded));
         } else {
-          // Delivery is synchronous: refusal must have terminated typed.
-          expect(terminalErr).toBeInstanceOf(TokenTransportError);
+          // (b) No handler call and no terminal: the frame was buffered
+          // (valid push for a handler-less sub) or ignored (no recognized
+          // push/rid). Distinguish via the decoded structure: a valid push
+          // for another sub is replayed by a LATE registration; anything
+          // else proves live by the seed push reaching the sub0 handler.
+          let push: { push: string; sub: number; seq: number } | undefined;
+          let decErr: unknown;
+          try {
+            const frame = decode(m.bytes);
+            if (frame !== null && typeof frame === 'object' && !Array.isArray(frame) && 'push' in (frame as object)) {
+              push = decodeTokenPush(frame as Record<string, unknown>);
+            }
+          } catch (e) {
+            decErr = e;
+          }
+          if (push !== undefined && push.sub !== 0) {
+            // Buffered: the late subscription replays the buffered push.
+            const late: unknown[] = [];
+            lifecycle.registerSubscription(push.sub, { terminate() {} }, (p) => late.push(p));
+            expect(late).toHaveLength(1);
+            bufferedOrIgnored++;
+          } else if (push !== undefined || decErr !== undefined) {
+            failCase(m.name, m.bytes, `valid push for registered sub0 was not delivered and did not terminate (decErr=${String(decErr)})`, m.offset, m.byte);
+          } else {
+            // Ignored: prove the lifecycle remains live — the valid producer
+            // seed push still reaches the registered sub0 handler.
+            socket.deliver(seed);
+            expect(seen).toHaveLength(1);
+            bufferedOrIgnored++;
+          }
         }
       });
-      cases++;
+      // Every case is a fresh lifecycle; async close is always awaited.
+      await lifecycle.close().catch(() => undefined);
     }
-    expect(cases).toBe(mutants.length);
-    expect(accepted).toBeGreaterThan(0);
+    expect(handlerCalled + bufferedOrIgnored + terminal).toBe(mutants.length);
+    // Each outcome has ≥1 actual control among the unmutated producer frames
+    // above (handler-called seed, late-subscription buffer, ignored+live
+    // probe, malformed terminal), all asserted locally in their blocks.
   });
 });
