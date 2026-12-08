@@ -117,8 +117,8 @@ fn classify(marker: u8, buf: &[u8], pos: usize) -> Option<Extent> {
         }
     };
     // Length-prefixed scalar: width-byte header + payload, all counted.
-    let len_scalar = |size: u8| {
-        let (n, width) = read_len(size, buf, pos)?;
+    let len_scalar = |idx: u8| {
+        let (n, width) = read_len(1usize << idx, buf, pos)?;
         scalar(width.checked_add(n)?)
     };
     // Fixed-size containers carry no header bytes past the marker.
@@ -137,7 +137,7 @@ fn classify(marker: u8, buf: &[u8], pos: usize) -> Option<Extent> {
         0xc4..=0xc6 => len_scalar(marker - 0xc4), // bin 8/16/32
         0xc7..=0xc9 => {
             // ext 8/16/32: length header + type byte + data
-            let (n, width) = read_len(marker - 0xc7, buf, pos)?;
+            let (n, width) = read_len(1usize << (marker - 0xc7), buf, pos)?;
             scalar(width.checked_add(n)?.checked_add(1)?)
         }
         0xca | 0xcb => scalar(if marker == 0xca { 4 } else { 8 }), // float
@@ -151,7 +151,7 @@ fn classify(marker: u8, buf: &[u8], pos: usize) -> Option<Extent> {
         0xd9..=0xdb => len_scalar(marker - 0xd9), // str 8/16/32
         0xdc | 0xdd => {
             // array 16/32
-            let (n, width) = read_len(marker - 0xdc, buf, pos)?;
+            let (n, width) = read_len(2usize << (marker - 0xdc), buf, pos)?;
             Some(Extent::Container {
                 header: width,
                 count: n,
@@ -159,7 +159,7 @@ fn classify(marker: u8, buf: &[u8], pos: usize) -> Option<Extent> {
         }
         0xde | 0xdf => {
             // map 16/32: n key/value pairs = 2n children
-            let (n, width) = read_len(marker - 0xde, buf, pos)?;
+            let (n, width) = read_len(2usize << (marker - 0xde), buf, pos)?;
             Some(Extent::Container {
                 header: width,
                 count: 2usize.checked_mul(n)?,
@@ -170,16 +170,10 @@ fn classify(marker: u8, buf: &[u8], pos: usize) -> Option<Extent> {
     }
 }
 
-/// Read an unsigned length header of `size` bytes (0 = u8, 1 = u16,
-/// 3 = u32) starting at `pos`; big-endian. Returns the length and the
-/// header width in bytes. Rejects truncated headers.
-fn read_len(size: u8, buf: &[u8], pos: usize) -> Option<(usize, usize)> {
-    let width = match size {
-        0 => 1,
-        1 => 2,
-        3 => 4,
-        _ => return None,
-    };
+/// Read an unsigned big-endian length header of `width` bytes (1, 2 or 4)
+/// starting at `pos`. Returns the length and the header width in bytes.
+/// Rejects truncated headers.
+fn read_len(width: usize, buf: &[u8], pos: usize) -> Option<(usize, usize)> {
     if buf.len() - pos < width {
         return None;
     }
