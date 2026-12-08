@@ -394,11 +394,17 @@
 //! diagnostics use the distinct prefixes `SCALE_NOTE` and `SCALE_ERROR`; the
 //! `SCALE_PHASE` line stays authoritative.
 
+#[path = "build.rs"]
 mod build;
+#[path = "fixture.rs"]
 mod fixture;
+#[path = "indexed.rs"]
 mod indexed;
+#[path = "model.rs"]
 mod model;
+#[path = "reopen.rs"]
 mod reopen;
+#[path = "writer.rs"]
 mod writer;
 
 use std::sync::atomic::AtomicU64;
