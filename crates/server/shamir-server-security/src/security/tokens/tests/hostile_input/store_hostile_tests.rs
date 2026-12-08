@@ -193,7 +193,7 @@ fn assert_case(seed: &Seed, input: &[u8], name: &str, offset: usize, byte: u8, r
             "valid sibling missing or duplicated: {detail}"
         );
         assert!(
-            locked.iter().any(|record| *record == sibling),
+            locked.contains(&sibling),
             "valid sibling missing from locked scan: {detail}"
         );
         if refusal {

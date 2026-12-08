@@ -362,7 +362,7 @@ fn query_value_trailing_bytes_are_refused() {
     let value = map(&[("stop", QueryValue::Bool(true))]);
     let bytes = QueryValue::to_bytes(&value).expect("encode");
     let trailer = QueryValue::to_bytes(&QueryValue::Null).expect("encode trailer");
-    let mut mutated = bytes.clone();
+    let mut mutated = bytes.to_vec();
     mutated.extend_from_slice(&trailer);
     assert!(
         QueryValue::from_bytes(&mutated).is_err(),
@@ -387,7 +387,7 @@ fn query_value_duplicate_root_member_is_refused() {
     let pair_start = bytes.len() - 3;
     assert_eq!(bytes[pair_start], 0xa1, "member key is a fixstr-1");
     assert_eq!(&bytes[pair_start + 1..pair_start + 2], b"b");
-    let mut mutated = bytes.clone();
+    let mut mutated = bytes.to_vec();
     mutated[0] = 0x83; // declare three members
     let pair = bytes[pair_start..].to_vec();
     mutated.extend_from_slice(&pair);
@@ -408,7 +408,7 @@ fn query_value_duplicate_root_member_is_refused() {
 fn legacy_prefixed_trailing_bytes_are_refused() {
     let value = map(&[("i:count", QueryValue::Int(7))]);
     let bytes = QueryValue::to_bytes(&value).expect("encode");
-    let mut mutated = bytes.clone();
+    let mut mutated = bytes.to_vec();
     mutated.push(0xc0); // complete standalone nil as trailing data
     assert!(
         LegacyPrefixed::from_bytes(&mutated).is_err(),
