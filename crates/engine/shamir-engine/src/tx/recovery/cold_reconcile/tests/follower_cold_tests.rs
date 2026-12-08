@@ -41,6 +41,8 @@ fn event(version: u64) -> ChangelogEvent {
     }
 }
 
+// The value is a complete msgpack fixstr (`\xa7` + 7 bytes): strict decoding refuses
+// trailing bytes, so a bare `payload` would be read as fixint `p` plus junk.
 fn replicated(leader_version: u64, id: u8) -> ReplicatedEvent {
     ReplicatedEvent {
         event: ChangelogEvent {
@@ -57,7 +59,7 @@ fn replicated(leader_version: u64, id: u8) -> ReplicatedEvent {
                     Bytes::copy_from_slice(&raw)
                 },
                 op: ChangeOp::Put,
-                value: Some(Bytes::from_static(b"payload")),
+                value: Some(Bytes::from_static(b"\xa7payload")),
             }],
         },
         field_bindings: Vec::new(),

@@ -68,7 +68,7 @@ impl<'a> QueryRunner<'a> {
             subst_op = shamir_query_types::write::InsertOp {
                 insert_into: op.insert_into.clone(),
                 values,
-                records_idmsgpack: Vec::new(),
+                records_idmsgpack: op.records_idmsgpack.clone(),
                 select: op.select.clone(),
                 on_conflict: op.on_conflict.clone(),
             };

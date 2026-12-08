@@ -9,6 +9,9 @@ use std::cell::RefCell;
 use std::fmt;
 use std::str::FromStr;
 
+/// 22 characters is the longest base58 encoding of a 16-byte `RecordId`; longer text is refused before decoding.
+pub const MAX_TEXT_LEN: usize = 22;
+
 /// The custom epoch for our RecordId timestamps, set to 2026-01-31 00:00:00 UTC.
 /// This makes the timestamp part of the ID smaller and more manageable.
 /// Value: `chrono::Utc.with_ymd_and_hms(2026, 1, 31, 0, 0, 0).unwrap().timestamp_micros()`
@@ -194,3 +197,6 @@ impl<'de> Deserialize<'de> for RecordId {
         Ok(RecordId(arr))
     }
 }
+
+#[cfg(test)]
+mod hostile_input;

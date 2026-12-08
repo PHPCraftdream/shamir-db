@@ -8,6 +8,7 @@
 //!
 //! See `docs/dev-artifacts/prompts/gap-641/01-write-value-resolution.md`.
 
+use serde_bytes::ByteBuf;
 use shamir_collections::new_map;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
@@ -19,6 +20,7 @@ use shamir_query_types::filter::FilterValue;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
+use shamir_types::types::value::InnerValue;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
@@ -915,5 +917,79 @@ async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() 
     assert!(
         msg.contains("does_not_exist") || msg.contains("Unknown alias"),
         "expected an unknown-alias error for the nested $query ref, got: {msg}"
+    );
+}
+
+// ============================================================================
+// #2128 regression: a marker in a named row forces the substitution path,
+// but the op's separate id-keyed channel (`records_idmsgpack`) must SURVIVE
+// it — the substituted op must preserve it, not reset it to empty.
+// ============================================================================
+
+/// One named row carrying a bound `$param` (forcing `needs_subst` in
+/// `arms_write.rs`) plus one valid id-keyed record on the same op. The
+/// substituted op must carry `op.records_idmsgpack` through: the table ends
+/// with BOTH rows. Before the fix the substituted op reset
+/// `records_idmsgpack` to `Vec::new()`, silently dropping the id-keyed row.
+#[tokio::test]
+async fn insert_with_param_preserves_idmsgpack_channel() {
+    let resolver = setup_resolver().await;
+
+    // Craft a valid id-keyed record for `orders` using the table's own
+    // interner, so the bytes carry resolvable key ids. The builder
+    // transports but cannot encode these bytes (`row_idmsgpack` docs).
+    let orders = resolver.db.get_table("default", "orders").await.unwrap();
+    let interner = orders.interner().get().await.unwrap();
+    let total_k = interner.touch_ind("total").unwrap().into_key();
+    let mut id_keyed = new_map();
+    id_keyed.insert(total_k, InnerValue::Int(7));
+    let id_keyed_bytes = InnerValue::Map(id_keyed).to_bytes().unwrap().to_vec();
+    orders.interner().persist().await.unwrap();
+
+    // Sub-batch so the resolver receives a BOUND param ("t" → 99), matching
+    // the established `$param`-via-`sub_batch(bind)` pattern above.
+    let mut inner = Batch::new();
+    inner.id(1);
+    inner.op_silent(
+        "insert_mixed",
+        write::insert("orders")
+            .row(doc().set("total", param("t")).unwrap())
+            .row_idmsgpack(ByteBuf::from(id_keyed_bytes)),
+    );
+    let inner_req = inner.build();
+
+    let mut bind = new_map();
+    bind.insert("t".to_string(), FilterValue::from(99_i64));
+
+    let mut outer = Batch::new();
+    outer.id(2);
+    outer.sub_batch("sub", inner_req, bind);
+    outer.query("check", Query::from("orders"));
+    let req = outer.build();
+
+    let resp = execute_batch(&req, &resolver, None, None, Actor::System, "test")
+        .await
+        .unwrap();
+
+    // Both channels must land: the named row (marker resolved to 99) and
+    // the id-keyed row (total = 7).
+    let rows = &resp.results["check"].records;
+    assert_eq!(
+        rows.len(),
+        2,
+        "the id-keyed record must survive the substitution path — resetting \
+         records_idmsgpack to empty silently drops the row (#2128)"
+    );
+    let totals: Vec<_> = rows
+        .iter()
+        .filter_map(|r| r.as_value().get("total").cloned())
+        .collect();
+    assert!(
+        totals.contains(&QueryValue::Int(99)),
+        "the named row's $param must resolve to the bound value 99: {totals:?}"
+    );
+    assert!(
+        totals.contains(&QueryValue::Int(7)),
+        "the id-keyed row (total = 7) must be present: {totals:?}"
     );
 }
