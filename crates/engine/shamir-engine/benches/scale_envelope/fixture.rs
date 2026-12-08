@@ -645,14 +645,24 @@ fn record_scan(run: &mut Run, phase: &str, status: &str, reason: &str, rows: u64
 /// and a count; `count_after` must equal `count_before`, be > 0, and the
 /// read must be non-empty. The ONE absolute phase deadline covers EVERY
 /// await. Unlike `reopen_existing` this RETURNS the reopened fixture so the
-/// cold scans and the DDL phases run on it. Returns the reopened fixture
+/// cold scans and the DDL phases run on it. When `expected` is EMPTY (the
+/// ordinary scaling cold-scan reopen) NO readiness row read happens: the
+/// subsequent strict full-row cold scan is the FIRST data read on the
+/// freshly reopened instance and itself proves data readability (the
+/// snapshot cold scan gets its OWN second reopen via another call, so it
+/// too is a first read). Returns the reopened fixture
 /// AND the fractional phase duration in ms (the scaling summary point);
 /// `None` (failed/timeout record emitted, fixture never reused) on any
-/// failure.
+/// failure. `expected` lists the index family tokens that must be present
+/// and `Ready` after the reopen (same verification as `reopen_existing`:
+/// classic families via their dedicated public existence checks, index2
+/// families via the registry); empty = no index expectation (the scaling
+/// cold path runs on an indexless fixture).
 pub async fn reopen_scaling(
     run: &mut Run,
     phase: &str,
     fixture: Fixture,
+    expected: &[&str],
 ) -> Option<(Fixture, f64)> {
     let deadline = Instant::now() + phase_bound();
     let _ = shamir_bench_utils::peak_mem::reset();
@@ -691,10 +701,22 @@ pub async fn reopen_scaling(
             println!("SCALE_ERROR phase={phase} error=get_table {e}");
             "get_table_failed"
         })?;
-        let read_count = readiness_read(&mgr).await.map_err(|e| {
-            println!("SCALE_ERROR phase={phase} error={e}");
-            "read_failed"
-        })?;
+        // The readiness read (a REAL one-record read via
+        // `TableManager::read`) runs ONLY when indexes are expected (the
+        // index-before scenario — not a cold scan). For the ordinary cold
+        // reopen (`expected` EMPTY) NO row is read here: even one warmed
+        // record would mean the subsequent cold scan is not the FIRST data
+        // read on this freshly reopened instance; the strict full-row scan
+        // that follows (count parity + counted == n) is itself the proof
+        // that the reopened fixture serves data.
+        let read_count = if expected.is_empty() {
+            None
+        } else {
+            Some(readiness_read(&mgr).await.map_err(|e| {
+                println!("SCALE_ERROR phase={phase} error={e}");
+                "read_failed"
+            })?)
+        };
         let count_after = current_rows(&mgr).await.map_err(|e| {
             println!("SCALE_ERROR phase={phase} error={e}");
             "count_read_failed"
@@ -713,17 +735,48 @@ pub async fn reopen_scaling(
             );
             return Err("empty_after_reopen");
         }
-        if read_count == 0 {
-            println!(
-                "SCALE_ERROR phase={phase} error=empty_read_on_nonempty_table \
-                 count={count_after}"
-            );
-            return Err("empty_read");
+        // Same expected-index verification as `reopen_existing`: elapsed
+        // time alone does not prove the reopen restored the indexes.
+        if let Some(read_count) = read_count {
+            if read_count == 0 {
+                println!(
+                    "SCALE_ERROR phase={phase} error=empty_read_on_nonempty_table \
+                     count={count_after}"
+                );
+                return Err("empty_read");
+            }
         }
-        println!(
-            "SCALE_NOTE phase={phase} note=ready count={count_after} \
-             read_records={read_count}"
-        );
+        if !expected.is_empty() {
+            let descs = mgr.index2_registry().all_descriptors().await;
+            for f in expected {
+                let present = match *f {
+                    "regular" => mgr.index_exists("by_city").await,
+                    "unique" => mgr.unique_index_exists("by_id").await,
+                    "sorted" => mgr.sorted_index_exists("by_qty_sorted").await,
+                    _ => descs.iter().any(|d| super::build::expect_ready(d, f)),
+                };
+                if !present {
+                    let name_present = descs.iter().any(|d| d.name == super::build::index_name(f));
+                    println!(
+                        "SCALE_ERROR phase={phase} error=index_not_ready \
+                         family={f} name_present={name_present}"
+                    );
+                    return Err("index_not_ready");
+                }
+            }
+        }
+        match read_count {
+            Some(read_count) => println!(
+                "SCALE_NOTE phase={phase} note=ready count={count_after} \
+                 read_records={read_count}"
+            ),
+            // Cold-scan reopen: NO row was read on this instance; the
+            // following strict full-row scan proves data readability.
+            None => println!(
+                "SCALE_NOTE phase={phase} note=ready count={count_after} \
+                 read_records=deferred_to_cold_scan"
+            ),
+        }
         Ok((repo, count_before))
     })
     .await;

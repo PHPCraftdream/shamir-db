@@ -5,14 +5,24 @@
 //! per-PR matrix, never locally). CI only:
 //!   cargo bench -p shamir-engine --bench scale_envelope
 //!
-//! WHY STANDALONE (NOT `bench_scale_tool::Harness`): Harness drives fixed
-//! repeated iterations of a repeatable closure. This measurement is one-shot
-//! and destructive: each fixture is loaded with N rows (default 1,000,000 —
-//! minutes of writes), then MUTATED by concurrent writers and DDL (indexes
-//! added, cardinality grows, backend state transitions across a physical
-//! drop/reopen). A Harness iteration would need a fresh multi-GB fixture
-//! reload per sample and would measure a different (already-indexed) table
-//! state; statistics over such work would be meaningless — one record per phase.
+//! HARNESS-DRIVEN (`bench_scale_tool::Harness`): the whole phase runner is
+//! registered as ONE fixed-iteration async workload and `Harness::run`
+//! drives it. There is NO hand-pinned manifest line (repo policy forbids
+//! hand-editing the tracked workspace-root `bench-iters.txt`); if the
+//! workload key is missing, the Harness JIT-calibrates it itself and later
+//! writes its own generated entry. The measurement is ONE-SHOT and
+//! destructive (each fixture is loaded with
+//! N rows — default 1,000,000, minutes of writes — then MUTATED by
+//! concurrent writers and DDL and finally physically dropped/reopened), so
+//! the wrapper REFUSES `--calibrate`, `--scale` and `BENCH_SCALE` before
+//! registering anything, and an in-workload once-guard means the FIRST
+//! closure invocation (including the Harness's own untimed calibration
+//! warm-up call) executes the destructive lifecycle EXACTLY once; every
+//! subsequent closure invocation is a SILENT no-op (no output), so implicit
+//! calibration may call it many times without repeating the lifecycle or
+//! spamming output. Harness wall-time is NOT used as the measurement: every
+//! phase keeps its own internal timing and reports through the unchanged
+//! `SCALE_PHASE` / `SCALE_NOTE` / `SCALE_SUMMARY` lines below.
 //!
 //! Phases over disk-backed (fjall_raw) fixtures, rows = N (env
 //! `SHAMIR_SCALE_ENVELOPE_ROWS`, default 1,000,000; smaller = smoke run):
@@ -182,9 +192,19 @@
 //!       REOPEN, NOT gc_overlay_to: the robust shared reopen routine
 //!       (pre-shutdown cardinality sample, counter persist, BOTH public
 //!       shutdown seams — `shutdown_clean` then `seed_stop_journal_writer`
-//!       — drop, reopen, a REAL table read, `count_after == count_before`,
-//!       count > 0), timed as one phase; it RETURNS the reopened fixture
+//!       — drop, reopen, `count_after == count_before`, count > 0 — timed
+//!       as one phase; when expected index tokens are EMPTY (the ordinary
+//!       cold-scan reopen) NO readiness row read runs on the reopened
+//!       instance, so the cold list scan below is the FIRST data read
+//!       after that open (the strict full-row scan itself proves data
+//!       readability); it RETURNS the reopened fixture
 //!       for the phases below.
+//!   scaling_reopen_snapshot:<n>       — a SECOND full close/drop/reopen of
+//!       that same fixture so EVERY scan labelled cold runs on its OWN
+//!       freshly reopened instance: after the reopened instance served the
+//!       cold list scan it is shut down again (both public seams, drop) and
+//!       reopened once more; the snapshot cold scan below is the FIRST scan
+//!       after THAT open (no shared warmed instance).
 //!   scaling_scan_cold:<n>             — the same `list_stream(1000)` full
 //!       enumeration on the REOPENED fixture, overlay_len noted immediately
 //!       before (a non-zero value is reported as the actual m).
@@ -195,7 +215,46 @@
 //!       deadline each, DDL time measured from the ACTUAL DDL call (after
 //!       `get_table` and build dispatch), on the reopened fixture. A failed
 //!       regular build skips the sorted build. NO concurrent writer, NO
-//!       stall measurement.
+//!       stall measurement. This IS the index-AFTER-load scenario the
+//!       `scaling_index_before_*` families below contrast against.
+//!   scaling_index_before_create:<n> / scaling_index_before_load:<n> /
+//!       scaling_index_before_reopen:<n>
+//!       — the SAME-TABLE index-BEFORE-bulk-load scenario on an INDEPENDENT
+//!       fresh fixture per n (same row shape, same loader, same n): the
+//!       REGULAR index is created on the EMPTY table via `build_index_empty`
+//!       (separate index-build time; genuinely an index BEFORE any row),
+//!       then the shared loader bulk-loads n rows INTO the already-indexed
+//!       fixture via `load_indexed` (load time; the index is maintained
+//!       during the load), then `reopen_scaling` closes and reopens that
+//!       fixture (reopen time including the index restore on open; the
+//!       regular index must be present/`Ready` after reopen — expected
+//!       tokens checked), at the
+//!       same row counts as the after-load scenario above.
+//!   DEDICATED index-order PAIR at the STEP-1 row count (AFTER the whole
+//!       sweep, independent of it): `scaling_env_after_load:<rows>@sfx` /
+//!       `scaling_env_after_create:<rows>@sfx` /
+//!       `scaling_env_after_reopen:<rows>@sfx` vs
+//!       `scaling_env_before_create:<rows>@sfx` /
+//!       `scaling_env_before_load:<rows>@sfx` /
+//!       `scaling_env_before_reopen:<rows>@sfx`, where <rows> is the
+//!       configured `SHAMIR_SCALE_ENVELOPE_ROWS` value (default 1,000,000)
+//!       — NOT a sweep point from `SHAMIR_SCALE_ENVELOPE_SCALING_ROWS`
+//!       (default 50k–400k). BOTH sides use EXACTLY the same N (never a
+//!       mismatched N) on the SAME table/schema/loader, each side on its
+//!       own INDEPENDENT fresh fixture (one side's failure never skips the
+//!       other, and a failed sweep never skips the pair): the AFTER side
+//!       loads `rows` (load time), builds the REGULAR index AFTER the load
+//!       via `build_index_empty` (index-build time), and closes/reopens
+//!       with the index `Ready` verified (reopen time); the BEFORE side
+//!       builds the REGULAR index on the EMPTY table
+//!       (`build_index_empty`, index-build time), bulk-loads the SAME
+//!       `rows` into that indexed fixture via the shared loader (load
+//!       time), and closes/reopens with the index `Ready` verified (reopen
+//!       time). Load, index-build and reopen timings are reported
+//!       SEPARATELY for both sides; the summary pair of names appears in
+//!       the `SCALE_SUMMARY mode=scaling` lines as
+//!       `scaling_env_after_load/create/reopen` and
+//!       `scaling_env_before_create/load/reopen`.
 //!   scaling_flush:<n> / scaling_gc_overlay:<n> — OPT-IN (env
 //!       `SHAMIR_SCALE_ENVELOPE_SCALING_GC`, only the exact value `1`;
 //!       default OFF): the MVCC overlay GC runs on an INDEPENDENT fresh
@@ -351,8 +410,8 @@ use self::fixture::{
     reopen_scaling, scan_all_rows, scan_snapshot_rows,
 };
 use self::model::{
-    env_u64, init_loader, loader, loader_suffix, parse_loader, phase_bound, scaling_gc_enabled,
-    scaling_gc_max_rows, skipped_line, Loader, Run, DEFAULT_ROWS, VECTOR_DIM, VECTOR_MAX_ROWS,
+    env_u64, init_loader, loader_suffix, parse_loader, phase_bound, scaling_gc_enabled,
+    scaling_gc_max_rows, skipped_line, Run, DEFAULT_ROWS, VECTOR_DIM, VECTOR_MAX_ROWS,
 };
 use self::reopen::drain_scaling;
 use self::writer::{pace_from_env, WriterPace};
@@ -436,7 +495,7 @@ pub async fn run() {
     if mode == "indexed" {
         indexed::run_indexed(&mut run, rows).await;
     } else if mode == "scaling" {
-        run_scaling(&mut run, &scaling_rows).await;
+        run_scaling(&mut run, &scaling_rows, rows).await;
     } else {
         // Main fixture: load once, then all six DDL families. After the FIRST
         // failed (errored/timed-out/writer-broken) family the fixture is dirty
@@ -532,131 +591,30 @@ pub async fn run() {
     }
 }
 
-/// Scaling-mode phase families, in execution order per row count. The
-/// snapshot scans sit ADJACENT to the list scans (hot snapshot right after
-/// the hot list scan, cold snapshot right after the cold list scan).
-/// `scaling_drain` + `scaling_scan_post_drain` sit between the hot snapshot
-/// scan and the reopen — they execute ONLY for the batch/batch_tx loaders;
-/// the `table` loader preserves its historical phases/order exactly (those
-/// two families never run, skip, or record points for it). The cold state
-/// comes from CLOSE + REOPEN (`scaling_reopen`, the robust shared reopen
-/// routine); `scaling_flush` + `scaling_gc_overlay` run on an INDEPENDENT
-/// fresh fixture only when the opt-in
-/// `SHAMIR_SCALE_ENVELOPE_SCALING_GC=1` is set (skipped per n otherwise).
-const SCALING_FAMILIES: &[&str] = &[
-    "scaling_load",
-    "scaling_scan_hot",
-    "scaling_scan_snapshot_hot",
-    "scaling_drain",
-    "scaling_scan_post_drain",
-    "scaling_reopen",
-    "scaling_scan_cold",
-    "scaling_scan_snapshot_cold",
-    "scaling_create_index_regular",
-    "scaling_create_index_sorted",
-    "scaling_flush",
-    "scaling_gc_overlay",
-];
-
-/// Families that execute only for the batch/batch_tx loaders (`table`
-/// preserves its old exact phase set and order).
-const BATCH_ONLY_FAMILIES: &[&str] = &["scaling_drain", "scaling_scan_post_drain"];
+// The scaling phase families, the batch-only families and the per-count
+// overlay observations now live in `model.rs` (they are shared summary/
+// reporting state); `print_scaling_summaries` below stays here.
 
 /// True iff the selected loader routes through the batch/batch_tx path.
 fn batch_route() -> bool {
-    !matches!(loader(), Loader::Table)
-}
-
-/// Per-row-count overlay observations: the `overlay_len` measured
-/// immediately before the hot list scan, immediately after the drain (the
-/// post-drain list scan, batch/batch_tx loaders only), and immediately
-/// before the cold list scan (`None` when that measurement never
-/// succeeded).
-#[derive(Default)]
-struct OverlayObs {
-    hot: Option<usize>,
-    /// Drain-phase measurements (batch/batch_tx loaders only): the exact
-    /// pre-drain overlay length observed by the drain phase itself (NOT
-    /// inferred from the hot scan) and the FINAL post-drain overlay length
-    /// after the last `drain_all` call.
-    pre: Option<usize>,
-    drain_post: Option<usize>,
-    post: Option<usize>,
-    cold: Option<usize>,
-}
-
-/// Endpoint-only exponent fit over successful `n:ms` points
-fn fit_exponent(points: &[(u64, f64)]) -> String {
-    if points.len() < 2 {
-        return "unavailable".to_string();
-    }
-    let (n0, t0) = points[0];
-    let (n1, t1) = points[points.len() - 1];
-    if n1 == n0 || t0 <= 0.0 || t1 <= 0.0 {
-        return "unavailable".to_string();
-    }
-    format!(
-        "{:.2}",
-        (t1.ln() - t0.ln()) / ((n1 as f64).ln() - (n0 as f64).ln())
-    )
-}
-
-/// `n:m,...` token list of one overlay side per row count (`-` when empty).
-fn overlay_field(ns: &[u64], obs: &[OverlayObs], side: fn(&OverlayObs) -> Option<usize>) -> String {
-    let mut s = String::new();
-    for (n, o) in ns.iter().zip(obs.iter()) {
-        let v = side(o);
-        if let Some(v) = v {
-            if !s.is_empty() {
-                s.push(',');
-            }
-            s.push_str(&format!("{n}:{v}"));
-        }
-    }
-    if s.is_empty() {
-        "-".to_string()
-    } else {
-        s
-    }
-}
-
-/// `n:pre/post,...` token list of the DRAIN family: per row count n, the
-/// exact pre-drain and final post-drain overlay lengths measured BY the
-/// drain phase (not inferred from the hot scan); `-` when empty.
-fn drain_overlay_field(ns: &[u64], obs: &[OverlayObs]) -> String {
-    let mut s = String::new();
-    for (n, o) in ns.iter().zip(obs.iter()) {
-        if let (Some(pre), Some(post)) = (o.pre, o.drain_post) {
-            if !s.is_empty() {
-                s.push(',');
-            }
-            s.push_str(&format!("{n}:{pre}/{post}"));
-        }
-    }
-    if s.is_empty() {
-        "-".to_string()
-    } else {
-        s
-    }
+    model::batch_route()
 }
 
 /// Print ONE `SCALE_SUMMARY mode=scaling` line per phase family: the
 /// measured `n:ms` pairs of the SUCCESSFUL phases (ms with 3 decimals), the
 /// endpoint-only exponent fit, and — on ALL FIVE scan families (list AND
-/// snapshot, hot AND cold) — the same `overlay_len=n:hot/cold,...` field
-/// (see `OverlayObs`): per row count n, the overlay_len measured
-/// immediately before the hot scans (`hot`), immediately after the drain
-/// before the post-drain list scan (`post`, batch/batch_tx loaders only),
-/// and immediately before
-/// the cold scans (`cold`), so the orchestrator can read the before-scan
-/// overlay depth for EVERY scan path unambiguously; every other family
-/// carries `overlay_len=-`.
-fn print_scaling_summaries(ns: &[u64], points: &[Vec<(u64, f64)>], obs: &[OverlayObs]) {
-    for (fam, pts) in SCALING_FAMILIES.iter().zip(points.iter()) {
+/// snapshot, hot AND cold) — the `overlay_len=n:...` field (see
+/// `OverlayObs` and the `model.rs` field helpers): per row count n, the
+/// overlay_len measured immediately before the hot scans (`hot`),
+/// immediately after the drain (`post`, batch/batch_tx loaders only), and
+/// immediately before the cold scans (`cold`); every other family carries
+/// `overlay_len=-`.
+fn print_scaling_summaries(ns: &[u64], points: &[Vec<(u64, f64)>], obs: &[model::OverlayObs]) {
+    for (fam, pts) in model::SCALING_FAMILIES.iter().zip(points.iter()) {
         // The `table` loader preserves its historical output EXACTLY: the
         // batch-only drain and post-drain families emit NO summary lines
         // for it.
-        if !batch_route() && BATCH_ONLY_FAMILIES.contains(fam) {
+        if !batch_route() && model::BATCH_ONLY_FAMILIES.contains(fam) {
             continue;
         }
         let pairs = pts
@@ -670,18 +628,20 @@ fn print_scaling_summaries(ns: &[u64], points: &[Vec<(u64, f64)>], obs: &[Overla
             pairs
         };
         let overlay = match *fam {
-            "scaling_scan_hot" | "scaling_scan_snapshot_hot" => overlay_field(ns, obs, |o| o.hot),
-            "scaling_drain" => drain_overlay_field(ns, obs),
-            "scaling_scan_post_drain" => overlay_field(ns, obs, |o| o.post),
+            "scaling_scan_hot" | "scaling_scan_snapshot_hot" => {
+                model::overlay_field(ns, obs, |o| o.hot)
+            }
+            "scaling_drain" => model::drain_overlay_field(ns, obs),
+            "scaling_scan_post_drain" => model::overlay_field(ns, obs, |o| o.post),
             "scaling_scan_cold" | "scaling_scan_snapshot_cold" => {
-                overlay_field(ns, obs, |o| o.cold)
+                model::overlay_field(ns, obs, |o| o.cold)
             }
             _ => "-".to_string(),
         };
         println!(
             "SCALE_SUMMARY mode=scaling phase={fam} points={pairs} exponent={} \
              overlay_len={overlay}",
-            fit_exponent(pts)
+            model::fit_exponent(pts)
         );
     }
 }
@@ -696,16 +656,21 @@ async fn scaling_count(
     run: &mut Run,
     n: u64,
     points: &mut [Vec<(u64, f64)>],
-    overlay: &mut OverlayObs,
+    overlay: &mut model::OverlayObs,
 ) {
     // The load summary point is the load phase RECORD's duration — no
     // separate outer timer around `load_fixture_timed`.
     let sfx = loader_suffix();
     let skip_rest = |run: &mut Run, from: usize| {
-        for f in &SCALING_FAMILIES[from..] {
+        // Only the per-sweep families (indices 0..=15) — the final six
+        // `scaling_env_*` families are the DEDICATED pair that runs once
+        // after the whole sweep regardless of sweep failures, so they are
+        // never emitted here (and never duplicated if a sweep n == `rows`).
+        let sweep_families = &model::SCALING_FAMILIES[..model::SCALING_FAMILIES.len() - 6];
+        for f in &sweep_families[from..] {
             // The `table` loader preserves its old EXACT phase set: the
             // batch-only drain and post-drain families emit NO lines.
-            if !batch_route() && BATCH_ONLY_FAMILIES.contains(f) {
+            if !batch_route() && model::BATCH_ONLY_FAMILIES.contains(f) {
                 continue;
             }
             skipped_line(run, &format!("{f}:{n}{sfx}"), "-", "prior_phase_failed", 0);
@@ -796,19 +761,19 @@ async fn scaling_count(
 
     // Cold state via CLOSE + REOPEN (NOT gc_overlay_to): the robust shared
     // reopen routine — cardinality sample, counter persist, BOTH public
-    // shutdown seams, drop, reopen, real table read, count parity — returns
+    // shutdown seams, drop, reopen, count parity (NO row read when no
+    // indexes are expected — the cold scan below is the first data read) —
+    // returns
     // the reopened fixture for the cold scans and the DDL phases.
     let Some((fixture, reopen_ms)) =
-        reopen_scaling(run, &format!("scaling_reopen:{n}{sfx}"), fixture).await
+        reopen_scaling(run, &format!("scaling_reopen:{n}{sfx}"), fixture, &[]).await
     else {
         skip_rest(run, 6);
         return;
     };
     points[5].push((n, reopen_ms));
 
-    // Cold scans: same enumerations on the reopened fixture. Overlay noted
-    // immediately before the cold list scan; a NON-ZERO value is reported
-    // as the actual m (it is expected to be small after a clean close).
+    // Cold list scan: first scan after the reopen above.
     let cold_phase = format!("scaling_scan_cold:{n}{sfx}");
     // Same single shared per-phase deadline as the hot side.
     let cold_deadline = Instant::now() + phase_bound();
@@ -826,6 +791,23 @@ async fn scaling_count(
         return;
     };
     points[6].push((n, cold_ms));
+
+    // The snapshot cold scan gets its OWN freshly reopened instance: shut
+    // the instance that served the list scan down AGAIN (both public seams
+    // inside `reopen_scaling`) and reopen once more; the snapshot scan below
+    // is the first scan after that second open.
+    let Some((fixture, reopen_snap_ms)) = reopen_scaling(
+        run,
+        &format!("scaling_reopen_snapshot:{n}{sfx}"),
+        fixture,
+        &[],
+    )
+    .await
+    else {
+        skip_rest(run, 8);
+        return;
+    };
+    points[7].push((n, reopen_snap_ms));
     let snap_cold = scan_snapshot_rows(
         run,
         &format!("scaling_scan_snapshot_cold:{n}{sfx}"),
@@ -834,11 +816,10 @@ async fn scaling_count(
     )
     .await;
     let Some(snap_cold_ms) = snap_cold else {
-        skip_rest(run, 8);
+        skip_rest(run, 9);
         return;
     };
-    points[7].push((n, snap_cold_ms));
-
+    points[8].push((n, snap_cold_ms));
     // DDL WITHOUT any concurrent writer: one absolute deadline each, DDL
     // time measured from the actual DDL call; the sorted build is skipped
     // after a failed regular build.
@@ -852,6 +833,9 @@ async fn scaling_count(
     )
     .await;
     let Some(reg_ms) = regular else {
+        // Only the sorted build is a dependent of the regular build on THIS
+        // fixture. The index-BEFORE scenario is INDEPENDENT (own fresh
+        // fixture) and MUST still run; the GC scenario likewise.
         skipped_line(
             run,
             &format!("scaling_create_index_sorted:{n}{sfx}"),
@@ -859,9 +843,12 @@ async fn scaling_count(
             "prior_phase_failed",
             0,
         );
+        drop(fixture);
+        indexed::scaling_index_before(run, n, points).await;
+        scaling_gc(run, n, points).await;
         return;
     };
-    points[8].push((n, reg_ms));
+    points[9].push((n, reg_ms));
     let sorted = build_index_empty(
         run,
         &fixture.repo,
@@ -872,9 +859,14 @@ async fn scaling_count(
     )
     .await;
     if let Some(sorted_ms) = sorted {
-        points[9].push((n, sorted_ms));
+        points[10].push((n, sorted_ms));
     }
     drop(fixture);
+
+    // Index-BEFORE-bulk-load scenario on an INDEPENDENT fresh fixture
+    // (failure here never affects the reopen fixture above, already dropped);
+    // implemented beside the indexed mode's empty-first machinery it reuses.
+    indexed::scaling_index_before(run, n, points).await;
 
     // Opt-in MVCC overlay GC on an INDEPENDENT fresh fixture; failure here
     // never affects the default reopen fixture above (it was already
@@ -883,7 +875,7 @@ async fn scaling_count(
 }
 
 /// The opt-in GC sub-flow for ONE row count (`scaling_flush:<n>` and
-/// `scaling_gc_overlay:<n>` families, indices 10 and 11). OFF by default
+/// `scaling_gc_overlay:<n>` families, indices 14 and 15). OFF by default
 /// (`SHAMIR_SCALE_ENVELOPE_SCALING_GC` != "1"): both phases emit
 /// `status=skipped reason=gc_disabled` phase lines so every expected phase
 /// is known. When enabled, only n <= `SHAMIR_SCALE_ENVELOPE_SCALING_GC_MAX_ROWS`
@@ -935,7 +927,7 @@ async fn scaling_gc(run: &mut Run, n: u64, points: &mut [Vec<(u64, f64)>]) {
         );
         return;
     };
-    points[10].push((n, flush_ms));
+    points[14].push((n, flush_ms));
     let gc_ms = gc_overlay_phase(
         run,
         &format!("scaling_gc_overlay:{n}{}", loader_suffix()),
@@ -945,21 +937,31 @@ async fn scaling_gc(run: &mut Run, n: u64, points: &mut [Vec<(u64, f64)>]) {
     .await;
     drop(fixture);
     if let Some(gc_ms) = gc_ms {
-        points[11].push((n, gc_ms));
+        points[15].push((n, gc_ms));
     }
 }
 
-/// The scaling mode: for EACH configured row count a fresh fixture runs the
-/// twelve phase families (drain + post-drain scan only for the
+/// The scaling mode: for EACH configured sweep row count a fresh fixture
+/// runs the first sixteen phase families (drain + post-drain scan only for the
 /// batch/batch_tx loaders, between the hot snapshot scan and the reopen;
-/// the last two — the opt-in GC flush/overlay pair —
-/// on their own independent fixture); afterwards ONE SCALE_SUMMARY per
-/// family.
-pub async fn run_scaling(run: &mut Run, ns: &[u64]) {
-    let mut points: Vec<Vec<(u64, f64)>> = vec![Vec::new(); SCALING_FAMILIES.len()];
-    let mut obs: Vec<OverlayObs> = ns.iter().map(|_| OverlayObs::default()).collect();
+/// after the after-load DDLs the index-BEFORE trio runs on its own
+/// independent fixture (always, even after a failed regular build), then
+/// the last two — the opt-in GC flush/overlay pair — on another independent
+/// fixture; AFTER the whole sweep the DEDICATED index-order PAIR runs once
+/// at the STEP-1 row count `SHAMIR_SCALE_ENVELOPE_ROWS` (default 1,000,000)
+/// — `scaling_env_after_*` vs `scaling_env_before_*`, both sides at EXACTLY
+/// that rows value on the same table/schema/loader, independent fixtures);
+/// afterwards ONE SCALE_SUMMARY per family.
+pub async fn run_scaling(run: &mut Run, ns: &[u64], rows: u64) {
+    let mut points: Vec<Vec<(u64, f64)>> = vec![Vec::new(); model::SCALING_FAMILIES.len()];
+    let mut obs: Vec<model::OverlayObs> = ns.iter().map(|_| model::OverlayObs::default()).collect();
     for (i, n) in ns.iter().enumerate() {
         scaling_count(run, *n, &mut points, &mut obs[i]).await;
     }
+    // The DEDICATED index-order pair at the STEP-1 rows value — INDEPENDENT
+    // of the sweep: even a total sweep failure (all ns failing at the load)
+    // never skips this pair, and a failure of one side never skips the
+    // other.
+    indexed::scaling_env_pair(run, rows, &mut points).await;
     print_scaling_summaries(ns, &points, &obs);
 }

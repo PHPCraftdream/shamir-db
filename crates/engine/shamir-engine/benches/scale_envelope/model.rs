@@ -297,3 +297,146 @@ pub fn rec_zero(run: &mut Run, phase: &str, family: &str, status: &str, reason: 
         reason,
     });
 }
+
+/// Endpoint-only exponent fit over successful `n:ms` points: the exponent
+/// `ln(t_last/t_first) / ln(n_last/n_first)` between the FIRST and LAST
+/// point, two decimals; `unavailable` when fewer than two points, a
+/// degenerate endpoint or a non-positive time. Used by the scaling
+/// `SCALE_SUMMARY` lines (`main.rs`).
+pub(super) fn fit_exponent(points: &[(u64, f64)]) -> String {
+    if points.len() < 2 {
+        return "unavailable".to_string();
+    }
+    let (n0, t0) = points[0];
+    let (n1, t1) = points[points.len() - 1];
+    if n1 == n0 || t0 <= 0.0 || t1 <= 0.0 {
+        return "unavailable".to_string();
+    }
+    format!(
+        "{:.2}",
+        (t1.ln() - t0.ln()) / ((n1 as f64).ln() - (n0 as f64).ln())
+    )
+}
+
+/// `n:m,...` token list of one overlay side per row count (`-` when empty).
+pub(super) fn overlay_field(
+    ns: &[u64],
+    obs: &[OverlayObs],
+    side: fn(&OverlayObs) -> Option<usize>,
+) -> String {
+    let mut s = String::new();
+    for (n, o) in ns.iter().zip(obs.iter()) {
+        if let Some(v) = side(o) {
+            if !s.is_empty() {
+                s.push(',');
+            }
+            s.push_str(&format!("{n}:{v}"));
+        }
+    }
+    if s.is_empty() {
+        "-".to_string()
+    } else {
+        s
+    }
+}
+
+/// `n:pre/post,...` token list of the DRAIN family: per row count n, the
+/// exact pre-drain and final post-drain overlay lengths measured BY the
+/// drain phase (not inferred from the hot scan); `-` when empty.
+pub(super) fn drain_overlay_field(ns: &[u64], obs: &[OverlayObs]) -> String {
+    let mut s = String::new();
+    for (n, o) in ns.iter().zip(obs.iter()) {
+        if let (Some(pre), Some(post)) = (o.pre, o.drain_post) {
+            if !s.is_empty() {
+                s.push(',');
+            }
+            s.push_str(&format!("{n}:{pre}/{post}"));
+        }
+    }
+    if s.is_empty() {
+        "-".to_string()
+    } else {
+        s
+    }
+}
+
+/// Execution order per row count: the SECOND reopen
+/// (`scaling_reopen_snapshot`) happens AFTER the cold list scan — the
+/// reopened instance first serves `scaling_scan_cold`, then is shut down
+/// and reopened again for `scaling_scan_snapshot_cold`. `scaling_drain` +
+/// `scaling_scan_post_drain` execute ONLY for the batch/batch_tx loaders;
+/// the `table` loader preserves its historical phases/order exactly (those
+/// two families never run, skip, or record points for it). The cold state
+/// comes from CLOSE + REOPEN (`scaling_reopen`, the robust shared reopen
+/// routine); `scaling_flush` + `scaling_gc_overlay` run on an INDEPENDENT
+/// fresh fixture only when the opt-in
+/// `SHAMIR_SCALE_ENVELOPE_SCALING_GC=1` is set (skipped per n otherwise).
+/// Freshly REOPENED instance per cold scan: `scaling_reopen` produces the
+/// instance the cold list scan runs on; that instance is then shut down and
+/// reopened AGAIN (`scaling_reopen_snapshot`) so the cold snapshot scan
+/// measures the first read after ITS OWN open, never a warmed one. The
+/// index-BEFORE-load trio (`scaling_index_before_*`) runs on an INDEPENDENT
+/// fresh fixture immediately before the opt-in GC pair (both AFTER the
+/// after-load DDLs of the reopen fixture; both on their own independent
+/// fixtures — index-before ALWAYS runs, even after a failed after-load
+/// regular build). Finally the DEDICATED index-order PAIR
+/// (`scaling_env_after_*` vs `scaling_env_before_*`) runs ONCE at the
+/// STEP-1 row count `SHAMIR_SCALE_ENVELOPE_ROWS` (default 1,000,000) —
+/// independent of the sweep list (`SHAMIR_SCALE_ENVELOPE_SCALING_ROWS`,
+/// default 50k–400k), BOTH sides at EXACTLY the configured rows value
+/// (never a mismatched N), on the same table/schema/loader, each side on
+/// its own INDEPENDENT fresh fixture, with load / index-build / reopen
+/// timings reported separately per side.
+/// Summary points index into this array exactly; `skip_rest(from)` starts
+/// at the first family that did not run.
+pub(super) const SCALING_FAMILIES: &[&str] = &[
+    "scaling_load",
+    "scaling_scan_hot",
+    "scaling_scan_snapshot_hot",
+    "scaling_drain",
+    "scaling_scan_post_drain",
+    "scaling_reopen",
+    "scaling_scan_cold",
+    "scaling_reopen_snapshot",
+    "scaling_scan_snapshot_cold",
+    "scaling_create_index_regular",
+    "scaling_create_index_sorted",
+    "scaling_index_before_create",
+    "scaling_index_before_load",
+    "scaling_index_before_reopen",
+    "scaling_flush",
+    "scaling_gc_overlay",
+    "scaling_env_after_load",
+    "scaling_env_after_create",
+    "scaling_env_after_reopen",
+    "scaling_env_before_create",
+    "scaling_env_before_load",
+    "scaling_env_before_reopen",
+];
+
+/// Families that execute only for the batch/batch_tx loaders (`table`
+/// preserves its old exact phase set and order).
+pub(super) const BATCH_ONLY_FAMILIES: &[&str] = &["scaling_drain", "scaling_scan_post_drain"];
+
+/// True iff the selected loader routes through the batch/batch_tx path.
+pub(super) fn batch_route() -> bool {
+    !matches!(loader(), Loader::Table)
+}
+
+/// Per-row-count overlay observations: the `overlay_len` measured
+/// immediately before the hot list scan, immediately after the drain (the
+/// post-drain list scan, batch/batch_tx loaders only), and immediately
+/// before the cold list scan (`None` when that measurement never
+/// succeeded).
+#[derive(Default)]
+pub(super) struct OverlayObs {
+    pub(super) hot: Option<usize>,
+    /// Drain-phase measurements (batch/batch_tx loaders only): the exact
+    /// pre-drain overlay length observed by the drain phase itself (NOT
+    /// inferred from the hot scan) and the FINAL post-drain overlay length
+    /// after the last `drain_all` call.
+    pub(super) pre: Option<usize>,
+    pub(super) drain_post: Option<usize>,
+    pub(super) post: Option<usize>,
+    pub(super) cold: Option<usize>,
+}
