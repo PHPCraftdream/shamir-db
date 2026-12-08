@@ -161,7 +161,7 @@ fn valid_client_proof_seed(derived: &DerivedKeys, challenge: &Challenge) -> Vec<
         },
         transport_kind: TransportKind::Tcp,
         binding_mode: FIXTURE_BINDING,
-        tls_exporter_or_zeros: &[0u8; 32],
+        tls_exporter_or_zeros: &FIXTURE_EXPORTER,
         supported_version: ProtocolVersion::V1,
     })
     .expect("build fixture auth_message");
