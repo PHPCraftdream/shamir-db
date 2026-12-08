@@ -360,15 +360,13 @@ fn random_nonce_corpus_accepted_with_signed_proof_ok() {
 /// ignores an over-count element — no red oracle is kept for this file;
 /// the branch under test is `handshake.rs:797`
 /// (`if let Ok(proof_init) = rmp_serde::from_slice::<wire::ResumeProofInit>`).
-/// The exact producer count (1) is EXCLUDED as the byte-identity
-/// `resume_proof array count={count}`) and an `assert_ne!` guard that
-/// every rewritten frame differs from the seed.
+/// The exact producer count (1) is EXCLUDED from the corpus and serves
+/// as the byte-identity control instead.
 ///
 /// Cases: 0 (no elements), 2 (one MORE than the one element the body
 /// carries), 15 (fixarray maximum), 16 and 65 536 (the fixarray→array16
 /// and array16→array32 width-transition boundaries), 65 535 (array16
-/// maximum) and u32::MAX (array32 maximum). The exact producer count (1)
-/// is EXCLUDED as the byte-identity control instead.
+/// maximum) and u32::MAX (array32 maximum).
 #[test]
 fn declared_array_counts_refused_by_packed_decoder() {
     let cores = Arc::new(FixtureCores::open());

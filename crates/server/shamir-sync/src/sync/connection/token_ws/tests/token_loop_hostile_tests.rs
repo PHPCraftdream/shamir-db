@@ -845,10 +845,14 @@ fn inflate_bin_declared_len_req_control_matches_real_header() {
         let (field_start, body_start) = locate_bin_field(&frame, "req")
             .unwrap_or_else(|| panic!("req bin header not found in producer envelope"));
         assert_eq!(
-            frame[field_start], 0xC4,
-            "locator span is not a fixbin header for req"
+            frame[field_start], 0xC5,
+            "locator span is not a bin16 header for req"
         );
-        let payload_len = usize::from(frame[field_start + 1]);
+        assert_eq!(body_start - field_start, 3, "bin16 header is 3 bytes");
+        let payload_len = usize::from(u16::from_be_bytes([
+            frame[field_start + 1],
+            frame[field_start + 2],
+        ]));
         assert!(
             body_start + payload_len <= frame.len(),
             "req declared payload exceeds the frame"
@@ -867,17 +871,19 @@ fn inflate_bin_declared_len_req_control_matches_real_header() {
         let decoded = RequestEnvelope::from_msgpack(&same)
             .unwrap_or_else(|e| panic!("same-length rewrite does not decode: {e}"));
         assert_eq!(decoded.req, expected_req, "rewrite changed the req bytes");
-        // Changed declared length must be observed by the decoder.
-        let shorter = inflate_bin_declared_len(
+        // `req` ends the frame: a shorter declared length would leave a
+        // trailing byte the decoder does not check (red oracle below), so
+        // the control overruns the frame instead.
+        let longer = inflate_bin_declared_len(
             &frame,
             "req",
-            u64::saturating_sub(u64::try_from(payload_len).expect("req len fits u64"), 1),
+            u64::try_from(payload_len).expect("req len fits u64") + 1,
         )
-        .unwrap_or_else(|| panic!("shorter req rewrite failed"));
+        .unwrap_or_else(|| panic!("longer req rewrite failed"));
         assert!(
-            RequestEnvelope::from_msgpack(&shorter).is_err(),
+            RequestEnvelope::from_msgpack(&longer).is_err(),
             "declared req len={} with a {}-byte payload was accepted by the decoder",
-            payload_len - 1,
+            payload_len + 1,
             payload_len
         );
     });
@@ -901,7 +907,7 @@ fn inflate_bin_declared_len_req_control_matches_real_header() {
 /// handler executions, so the test fails only when outer trailing bytes
 /// are accepted.
 #[test]
-fn appended_trailing_byte_is_refused_red_oracle() {
+fn red_appended_trailing_byte_is_refused() {
     let case = "appended trailing byte".to_owned();
     with_watchdog(case.clone(), move || {
         let runtime = tokio::runtime::Builder::new_current_thread()

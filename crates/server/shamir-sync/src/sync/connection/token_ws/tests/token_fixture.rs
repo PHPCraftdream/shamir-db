@@ -501,14 +501,17 @@ mod locator_controls {
             decoded, decoded_seed,
             "same-length rewrite changed the value"
         );
-        let shorter = inflate_bin_declared_len(
+        // `req` ends the frame: a shorter declared length would leave a
+        // trailing byte, which the decoder does not check (see the red
+        // trailing-byte oracle). A longer one overruns the frame.
+        let longer = inflate_bin_declared_len(
             &frame,
             "req",
-            u64::saturating_sub(u64::try_from(req.len()).expect("req len"), 1),
+            u64::try_from(req.len()).expect("req len") + 1,
         )
-        .expect("req -1 rewrite");
+        .expect("req +1 rewrite");
         assert!(
-            RequestEnvelope::from_msgpack(&shorter).is_err(),
+            RequestEnvelope::from_msgpack(&longer).is_err(),
             "changed declared req length was not refused by the decoder"
         );
         // Not-a-bin and unparseable frames.
