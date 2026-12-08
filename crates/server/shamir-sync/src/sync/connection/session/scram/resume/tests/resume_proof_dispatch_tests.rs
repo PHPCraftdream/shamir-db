@@ -218,12 +218,22 @@ fn assert_proof_ok_for(
 }
 
 /// Drive ONE `handle_connection` with `frame` as the first frame under
-/// the fixture watchdog; classify by the production predicates decoded
-/// INSIDE the worker: a decoded 32-byte nonce must be answered by a
-/// signed `ResumeProofOkWire` over the EXACT decoded nonce (exactly one
-/// frame); any other outcome must be a silent refusal (no frames, no
-/// session, no `auth_success`).
-fn proof_frame_case(cores: &Arc<FixtureCores>, frame: Vec<u8>, case: String) {
+/// the fixture watchdog. The EXPECTED verdict is supplied by the CALLER:
+/// `Some(nonce)` means the frame must be accepted and answered by exactly
+/// one strictly verified `ResumeProofOkWire` signed over EXACTLY that
+/// caller-supplied nonce; `None` means the frame must be a SILENT
+/// refusal (no frames). The expected verdict is NEVER inferred by
+/// decoding the mutated frame with the same rmp decoder under test (the
+/// red-oracle antipattern); callers derive it from the producer bytes
+/// they generated. Termination, close, session/audit state and (for
+/// `Some`) the strict signature over the expected nonce are always
+/// checked.
+fn proof_frame_case(
+    cores: &Arc<FixtureCores>,
+    frame: Vec<u8>,
+    expected: Option<[u8; 32]>,
+    case: String,
+) {
     let input = hex_head(&frame);
     let label = format!("{case}; input={input}");
     let cores_ref = Arc::clone(cores);
@@ -234,16 +244,6 @@ fn proof_frame_case(cores: &Arc<FixtureCores>, frame: Vec<u8>, case: String) {
             .build()
             .expect("case runtime");
         runtime.block_on(async {
-            let expected_nonce: Option<[u8; 32]> =
-                match rmp_serde::from_slice::<ResumeProofInit>(&frame) {
-                    Ok(init) if init.client_nonce.len() == 32 => Some(
-                        init.client_nonce
-                            .as_slice()
-                            .try_into()
-                            .unwrap_or_else(|_| unreachable!("length checked")),
-                    ),
-                    _ => None,
-                };
             let (framer, mut peer) = duplex();
             let task = tokio::spawn(handle_connection(
                 cores_ref.connection(),
@@ -262,7 +262,7 @@ fn proof_frame_case(cores: &Arc<FixtureCores>, frame: Vec<u8>, case: String) {
                 written.push(frame);
             }
             let closed = peer.is_closed();
-            if let Some(nonce) = expected_nonce {
+            if let Some(nonce) = expected {
                 assert_proof_ok_for(&written, &nonce, &cores_ref, &case_label);
                 assert_eq!(
                     written.len(),
@@ -336,6 +336,12 @@ fn random_nonce_corpus_accepted_with_signed_proof_ok() {
     let cores = Arc::new(FixtureCores::open());
     let frames = random_frames(32, 4, 0x5EED_C0DE_BEEF_0001);
     for (i, nonce) in frames.into_iter().enumerate() {
+        // Expected verdict derived from the GENERATED nonce bytes BEFORE
+        // the nonce is moved into the producer DTO — never by decoding
+        // the frame under test with the same decoder.
+        assert_eq!(nonce.len(), 32, "corpus nonce length");
+        let mut expected = [0u8; 32];
+        expected.copy_from_slice(&nonce);
         // Producer bytes ONLY: the crate's own packed ResumeProofInit
         // encoder wraps the corpus nonce — no hand-typed wire bytes.
         let frame = rmp_serde::to_vec(&ResumeProofInit {
@@ -343,7 +349,7 @@ fn random_nonce_corpus_accepted_with_signed_proof_ok() {
         })
         .expect("encode ResumeProofInit corpus frame");
         let case = format!("resume_proof random corpus #{i}");
-        proof_frame_case(&cores, frame, case);
+        proof_frame_case(&cores, frame, Some(expected), case);
     }
 }
 
@@ -360,8 +366,10 @@ fn random_nonce_corpus_accepted_with_signed_proof_ok() {
 /// ignores an over-count element — no red oracle is kept for this file;
 /// the branch under test is `handshake.rs:797`
 /// (`if let Ok(proof_init) = rmp_serde::from_slice::<wire::ResumeProofInit>`).
-/// The exact producer count (1) is EXCLUDED from the corpus and serves
-/// as the byte-identity control instead.
+/// The exact producer count (1) is EXCLUDED from the mutated corpus: its
+/// rewrite is byte-identical, and the unchanged producer frame itself is
+/// dispatched as the accepted control through `proof_frame_case` with
+/// `Some(seed nonce)` as the caller-supplied expected verdict.
 ///
 /// Cases: 0 (no elements), 2 (one MORE than the one element the body
 /// carries), 15 (fixarray maximum), 16 and 65 536 (the fixarray→array16
@@ -370,7 +378,21 @@ fn random_nonce_corpus_accepted_with_signed_proof_ok() {
 #[test]
 fn declared_array_counts_refused_by_packed_decoder() {
     let cores = Arc::new(FixtureCores::open());
-    let seed = proof_seed(0xC0_FFEE_BEEF);
+    // Deterministic nonce generated INDEPENDENTLY of the decoder under
+    // test, with the same fixture PRNG seeding the producer frame.
+    let mut rng = XorShift::new(0xC0_FFEE_BEEF);
+    let seed_nonce_vec: Vec<u8> = (0..32).map(|_| rng.next_byte()).collect();
+    let seed_nonce: [u8; 32] = {
+        let mut nonce = [0u8; 32];
+        nonce.copy_from_slice(&seed_nonce_vec);
+        nonce
+    };
+    // Producer bytes ONLY: the crate's own packed ResumeProofInit
+    // encoder wraps the independently generated nonce.
+    let seed = rmp_serde::to_vec(&ResumeProofInit {
+        client_nonce: seed_nonce_vec,
+    })
+    .expect("encode ResumeProofInit producer seed");
     let (marker, count, width) =
         read_array_header(&seed).expect("producer packed seed has an array header");
     assert_eq!(marker, 0x91, "producer ResumeProofInit is fixarray(1)");
@@ -379,6 +401,17 @@ fn declared_array_counts_refused_by_packed_decoder() {
     // Byte-identity control: the actual count rewrites no byte.
     let same = rewrite_array_count(&seed, 1).expect("same-count rewrite");
     assert_eq!(same, seed, "same-count rewrite must be byte-identical");
+    // Valid dispatch control: the UNCHANGED count=1 producer frame is the
+    // accepted case, driven through `proof_frame_case` with the
+    // independently generated seed nonce (never derived by decoding a
+    // frame with the decoder under test) as the caller-supplied expected
+    // verdict.
+    proof_frame_case(
+        &cores,
+        seed.clone(),
+        Some(seed_nonce),
+        "resume_proof array count=1 (unchanged producer control)".to_owned(),
+    );
     let counts: [usize; 7] = [
         0,
         2,
@@ -393,16 +426,18 @@ fn declared_array_counts_refused_by_packed_decoder() {
             .unwrap_or_else(|| panic!("array-count rewrite failed for count={count}"));
         assert_ne!(frame, seed, "count={count} rewrite changed no byte");
         let case = format!("resume_proof array count={count}");
-        proof_frame_case(&cores, frame, case);
+        proof_frame_case(&cores, frame, None, case);
     }
 }
 
 /// Declared `client_nonce` bin lengths rewritten by parsing the REAL
 /// producer header: 0, 1, 33 (one above the accepted 32), 2^24, 2^31
 /// and u32::MAX with fewer bytes available. The 32 same-length rewrite
-/// is intentionally EXCLUDED (byte-identical; covered by the locator
-/// control and the random corpus above). Every case must be a SILENT
-/// refusal — the production gate (`handshake.rs:798`,
+/// is intentionally EXCLUDED from the mutated corpus (byte-identical);
+/// the accepted control for this test is the UNMODIFIED 32-byte producer
+/// seed (nonce `[7; 32]`), dispatched through `proof_frame_case` with
+/// the caller-supplied `Some([7; 32])`. Every mutated length must be a
+/// SILENT refusal (`None`) — the production gate (`handshake.rs:798`,
 /// `client_nonce.len() != 32`) or the borrowed-reader EOF check refuses
 /// without any response — under its own watchdog with the input hex in
 /// the label. Bounded by `MAX_PRE_AUTH_FRAME` (4 KiB,
@@ -412,6 +447,20 @@ fn declared_array_counts_refused_by_packed_decoder() {
 fn inflated_nonce_lengths_silently_refused() {
     let cores = Arc::new(FixtureCores::open());
     let seed = proof_seed(0xB0B_C0FFEE);
+    // Accepted dispatch control for THIS test (there was none): the
+    // UNMODIFIED 32-byte producer seed with nonce `[7; 32]`, expected
+    // Some([7; 32]) — derived from the producer nonce, never by decoding
+    // a mutated frame with the decoder under test.
+    let control_frame = rmp_serde::to_vec(&ResumeProofInit {
+        client_nonce: vec![7u8; 32],
+    })
+    .expect("encode ResumeProofInit control seed");
+    proof_frame_case(
+        &cores,
+        control_frame,
+        Some([7u8; 32]),
+        "resume_proof inflated lengths control (unmodified 32-byte producer seed)".to_owned(),
+    );
     let lengths: [u64; 6] = [0, 1, 33, 1 << 24, 1 << 31, u64::from(u32::MAX)];
     for &len in lengths.iter() {
         let frame = inflate_packed_nonce_len(&seed, len)
@@ -420,6 +469,8 @@ fn inflated_nonce_lengths_silently_refused() {
         // ceiling (`MAX_PRE_AUTH_FRAME`, 4 KiB).
         assert!(frame.len() < 4 * 1024, "case frame exceeds the 4 KiB cap");
         let case = format!("resume_proof inflated nonce len={len}");
-        proof_frame_case(&cores, frame, case);
+        // Every changed declared length is a caller-supplied SILENT
+        // refusal.
+        proof_frame_case(&cores, frame, None, case);
     }
 }

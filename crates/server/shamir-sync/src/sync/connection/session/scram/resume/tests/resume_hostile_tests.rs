@@ -33,6 +33,7 @@
 use std::sync::Arc;
 
 use shamir_connect::common::time::UnixNanos;
+use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 use shamir_connect::common::types::BindingMode;
 use shamir_connect::server::resume::issue_initial_ticket;
 
@@ -510,30 +511,53 @@ fn inflated_ticket_lengths_refused() {
 }
 
 /// Map nesting bomb: the producer `ResumeInit` seed with ONE unknown map
-/// field appended whose value is the 10 000-level nested-array sequence
-/// (top-level map count adjusted from the REAL producer header).
-/// `ResumeInit` has no `deny_unknown_fields`, so serde's derived visitor
-/// deserializes the unknown value as `IgnoredAny` — the parser genuinely
-/// recurses into the nested arrays — and rmp-serde's `depth_count!`
-/// recursion-depth guard (1.3.1, `decode.rs:51-63`, default 1024) refuses
-/// with `DepthLimitExceeded`. Same ONE-context-per-test rule: the bomb
-/// runs on its own context and the refusal must leave that context's
-/// session and counter stores untouched (asserted by
-/// [`assert_refusal_state`] via the cores).
+/// field appended whose value is a nested-array sequence. The depth is
+/// DERIVED from the actual `MAX_PRE_AUTH_FRAME` transport cap (4 KiB,
+/// `types.rs:109`; read sites `handshake.rs:773,806`), the producer seed
+/// length, the encoded unknown-key length and the leaf byte — sized to
+/// stay strictly UNDER the cap so the case genuinely exercises the
+/// DECODER (not the transport reader): `ResumeInit` has no
+/// `deny_unknown_fields`, so serde's derived visitor deserializes the
+/// unknown value as `IgnoredAny` — the parser genuinely recurses into the
+/// nested arrays — and rmp-serde's `depth_count!` recursion-depth guard
+/// (1.3.1, `decode.rs:51-63`, default 1024) refuses with
+/// `DepthLimitExceeded`. This direct `run_resume` test therefore remains
+/// ACTUAL ignored-value recursion evidence; the out-of-cap 10 000-depth
+/// AuthInit variant in `dispatch_hostile_tests.rs` only proves the
+/// transport cap.
+/// Same ONE-context-per-test rule: the bomb runs on its own context and
+/// the refusal must leave that context's session and counter stores
+/// untouched (asserted by [`assert_refusal_state`] via the cores).
 #[test]
 fn nesting_bomb_refused() {
     let cores = Arc::new(FixtureCores::open());
     let ctx = cores.connection();
     let seed = hostile_seed();
-    let frame = append_unknown_map_field(&seed, "zz", &nesting_bomb(10_000))
+    let key_len = rmp_serde::to_vec_named(&"zz").expect("encode key").len();
+    // Frame layout: producer seed (fixmap count byte 3->4 at the SAME
+    // 1-byte width) + key bytes + depth fixarray markers + 1 leaf byte.
+    // Largest depth that keeps the whole frame strictly below the cap,
+    // computed from the ACTUAL constant (never a guessed value).
+    let depth = MAX_PRE_AUTH_FRAME - 1 - (seed.len() + key_len + 1);
+    assert!(
+        depth > 1024,
+        "derived in-cap depth {depth} must exceed the rmp-serde default guard (1024)"
+    );
+    let frame = append_unknown_map_field(&seed, "zz", &nesting_bomb(depth))
         .expect("producer ResumeInit seed has a top-level map header");
+    assert!(
+        frame.len() < MAX_PRE_AUTH_FRAME,
+        "in-cap bomb frame ({} bytes) must be strictly below MAX_PRE_AUTH_FRAME \
+         ({MAX_PRE_AUTH_FRAME}) or the refusal would be the transport cap, not the decoder",
+        frame.len()
+    );
     let input = hex_head(&frame);
     run_refusal_on_watchdog(
         &cores,
         &ctx,
         frame,
         RefusalKind::Decode,
-        format!("resume map nesting bomb; input={input}"),
+        format!("resume in-cap map nesting bomb depth={depth}; input={input}"),
     );
     assert!(
         cores.counters.is_empty(),
@@ -767,23 +791,30 @@ fn resume_init_map_count_mutations_refused() {
 }
 
 /// State/replay negative control over ONE context and ONE
-/// producer-issued ticket: (1) a truncated outer `ResumeInit` whose
-/// parser refuses BEFORE `process_resume` counter advancement yields the
-/// typed `Decode` refusal and leaves BOTH the session store and the
-/// consumed-counter store untouched; (2) the SAME context accepting the
-/// ORIGINAL unchanged valid ticket proves the refusal mutated nothing
-/// and consumes the counter exactly once (`counters.len() == 1`);
-/// (3) replaying that same now-consumed ticket on the same context is
-/// the typed `BadProof { backoff_ms: 0 }` refusal with the state still
-/// exactly one session / one counter lineage. The ticket is never
-/// re-issued and no fresh context is built for the follow-up.
+/// producer-issued ticket: (1) a truncated outer `ResumeInit` (midpoint
+/// prefix) whose parser refuses BEFORE `process_resume` counter
+/// advancement yields the typed `Decode` refusal and leaves BOTH the
+/// session store and the consumed-counter store untouched; (2) a
+/// COMPLETE-BODY malformed map built by `rewrite_map_count(&seed, 4)`
+/// from the REAL producer `ResumeInit` header of that SAME seed (same
+/// context, same production-issued ticket — the header rewrite retains
+/// every seed body byte, so the full valid ticket is still present):
+/// four declared entries against three carried ones is the typed
+/// `Decode` refusal with no frames and EMPTY session and counter
+/// stores; (3) the SAME context accepting the ORIGINAL unchanged valid
+/// ticket proves both refusals mutated nothing and consumes the counter
+/// exactly once (`counters.len() == 1`); (4) replaying that same
+/// now-consumed ticket on the same context is the typed
+/// `BadProof { backoff_ms: 0 }` refusal with the state still exactly one
+/// session / one counter lineage. The ticket is never re-issued and no
+/// fresh context is built for the follow-ups.
 #[test]
 fn refused_parse_preserves_counter_then_ticket_consumed_once() {
     let cores = Arc::new(FixtureCores::open());
     let ctx = cores.connection();
     let ticket = fresh_ticket(&cores);
     let seed = resume_init_seed(ticket);
-    // Phase 1: truncated outer frame — parser refuses before
+    // Phase 1: midpoint truncated outer frame — parser refuses before
     // process_resume's `try_advance`, so no side effect is allowed.
     let truncated = proper_prefixes(&seed)
         .into_iter()
@@ -815,11 +846,49 @@ fn refused_parse_preserves_counter_then_ticket_consumed_once() {
         cores.session_store.len(),
         cores.counters.len()
     );
-    // Phase 2: the ORIGINAL valid ticket on the SAME context must be
-    // accepted — the refusal checkpoint consumed nothing.
+    // Phase 2: complete-body malformed map on the SAME context and the
+    // SAME production-issued ticket — the map count is rewritten from the
+    // REAL producer header (4 declared entries, 3 body entries retained),
+    // so the complete valid ticket bytes are still carried and the
+    // refusal must happen in the parser before any consumption.
+    let over_declared = rewrite_map_count(&seed, 4).expect("over-count map rewrite");
+    assert_ne!(
+        over_declared, seed,
+        "resume state: over-count rewrite changed no byte"
+    );
+    let input = hex_head(&over_declared);
+    let ctx_b = Arc::clone(&ctx);
+    let (malformed, malformed_written) = with_watchdog(
+        format!("resume state over-declared map refusal; input={input}"),
+        move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("case runtime");
+            runtime.block_on(run_one(&ctx_b, over_declared, false))
+        },
+    );
+    match malformed {
+        Err(HandshakeError::Decode) => {}
+        other => {
+            panic!("resume state: over-declared map expected Decode refusal, got {other:?}; input={input}")
+        }
+    }
+    assert!(
+        malformed_written.is_empty(),
+        "resume state: over-declared map refusal wrote frames"
+    );
+    assert!(
+        cores.session_store.is_empty() && cores.counters.is_empty(),
+        "resume state: over-declared map refusal mutated session/counter state (sessions {}, counters {})",
+        cores.session_store.len(),
+        cores.counters.len()
+    );
+    // Phase 3: the ORIGINAL valid ticket on the SAME context must be
+    // accepted — both refusal checkpoints consumed nothing.
     let frame = seed.clone();
     let input = hex_head(&frame);
-    let ctx_b = Arc::clone(&ctx);
+    let ctx_c = Arc::clone(&ctx);
     let (accepted, accepted_written) = with_watchdog(
         format!("resume state accepted replay; input={input}"),
         move || {
@@ -827,12 +896,12 @@ fn refused_parse_preserves_counter_then_ticket_consumed_once() {
                 .enable_all()
                 .build()
                 .expect("case runtime");
-            runtime.block_on(run_one(&ctx_b, frame, false))
+            runtime.block_on(run_one(&ctx_c, frame, false))
         },
     );
     let sid = accepted.ok().unwrap_or_else(|| {
         panic!(
-            "resume state: original valid ticket refused after parse-only refusal; input={input}"
+            "resume state: original valid ticket refused after parse-only refusals; input={input}"
         )
     });
     assert_resume_ok_stable(&cores, sid, &accepted_written, "resume state", 1);
@@ -841,7 +910,7 @@ fn refused_parse_preserves_counter_then_ticket_consumed_once() {
         1,
         "resume state: accepted replay must consume exactly one counter lineage"
     );
-    // Phase 3: the same consumed ticket on the same context is a replay.
+    // Phase 4: the same consumed ticket on the same context is a replay.
     let frame = seed;
     let input = hex_head(&frame);
     let ctx_c = Arc::clone(&ctx);

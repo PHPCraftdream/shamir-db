@@ -25,6 +25,7 @@ use crate::connection::wire::{
 use shamir_connect::common::crypto::ed25519_verify_strict;
 use shamir_connect::common::identity::resume_proof_message;
 use shamir_connect::common::time::UnixNanos;
+use shamir_connect::common::types::limits::MAX_PRE_AUTH_FRAME;
 
 use crate::connection::handle_connection;
 
@@ -344,26 +345,118 @@ fn inflated_nonce_lengths_refused() {
     });
 }
 
-/// Map nesting bomb: the producer `AuthInit` seed with ONE unknown map
-/// field appended whose value is the 10 000-level nested-array sequence
-/// (top-level map count adjusted from the REAL producer header).
-/// `AuthInit` has no `deny_unknown_fields`, so serde's derived visitor
-/// deserializes the unknown value as `IgnoredAny` — the parser genuinely
-/// recurses into the nested arrays — and rmp-serde's `depth_count!`
-/// recursion-depth guard (1.3.1, `decode.rs:51-63`, default 1024) refuses
-/// with `DepthLimitExceeded`. Asserted as refusal without dispatch,
-/// within the watchdog.
+/// Nesting-bomb cases, all dispatched through the actual
+/// `handle_connection`, with three DISTINCT refusal layers documented:
+///
+/// 1. TRANSPORT CAP REFUSAL (not recursion evidence): a bomb so large the
+///    whole first frame exceeds `MAX_PRE_AUTH_FRAME` (`4 * 1024`,
+///    `shamir-connect/src/common/model/types.rs:109`) is refused by
+///    the transport reader itself (`handshake.rs:773`, second read
+///    `handshake.rs:806`) BEFORE serde ever sees a byte — the depth-10 000
+///    case below therefore proves only the frame-size cap, never that the
+///    parser bounds recursion.
+/// 2. DECODER DEPTH REFUSAL (genuine recursion evidence): a bomb sized to
+///    fit UNDER the same cap — depth computed from the actual cap, the
+///    producer `AuthInit` seed length, the encoded unknown-key length and
+///    the leaf — whose nesting depth still exceeds rmp-serde's
+///    `depth_count!` recursion guard (1.3.1, `decode.rs:51-63`, default
+///    1024). `AuthInit` has no `deny_unknown_fields`, so serde's derived
+///    visitor deserializes the unknown value as `IgnoredAny` and the
+///    parser genuinely recurses into the nested arrays; the refusal is
+///    observed only as "no challenge, closed connection, no
+///    session/audit" (the decoder error variant is not asserted; the
+///    paired depth-1000 control below isolates depth as the cause).
+/// 3. BELOW-LIMIT ACCEPTANCE (paired control): the same shape at depth
+///    1000 stays under both the cap and the recursion guard, enters the
+///    dispatch, and is answered by a genuine producer-shaped
+///    `wire::Challenge`.
+///
+/// The classification for cases 2 and 3 comes from the existing
+/// `classify_and_assert` reference classifier, which mirrors the
+/// production predicates — including the PRE-ARGON2ID POLICY CHECK that
+/// the claimed binding mode must equal the LISTENER's exact policy
+/// (`dispatch_fixture.rs` `auth_init_enters_handshake`; production
+/// `shamir-connect/src/server/auth/handshake.rs:135-138`).
 #[test]
 fn nesting_bomb_refused() {
     let cores = Arc::new(FixtureCores::open());
     let seed = auth_init_seed("alice");
-    let frame = append_unknown_map_field(&seed, "zz", &nesting_bomb(10_000))
+    // Encoded length of the unknown map key (same producer stack as
+    // `append_unknown_map_field`).
+    let key_len = rmp_serde::to_vec_named(&"zz").expect("encode key").len();
+    // Frame layout: seed (count byte widened 4->5 at the SAME 1-byte
+    // fixmap width) + key bytes + depth fixarray markers + 1 leaf byte.
+    let fixed_overhead = seed.len() + key_len + 1;
+    // Case 1: explicit 10 000-depth bomb — strictly ABOVE the transport
+    // pre-auth cap, so the refusal is the reader's, not the decoder's.
+    let cap_bomb = append_unknown_map_field(&seed, "zz", &nesting_bomb(10_000))
         .expect("producer AuthInit seed has a top-level map header");
+    assert!(
+        cap_bomb.len() >= MAX_PRE_AUTH_FRAME,
+        "case 1 frame ({} bytes) must exceed MAX_PRE_AUTH_FRAME ({MAX_PRE_AUTH_FRAME}) \
+         or it is NOT transport-cap evidence",
+        cap_bomb.len()
+    );
+    classify_and_assert(
+        &cores,
+        cap_bomb,
+        false,
+        "auth_init map nesting bomb depth=10000 (pre-parser MAX_PRE_AUTH_FRAME transport refusal)",
+    );
+    // Case 2: largest bomb that still fits UNDER the cap — computed from
+    // the actual constant, the producer seed and key lengths.
+    let in_cap_depth = MAX_PRE_AUTH_FRAME - 1 - fixed_overhead;
+    assert!(
+        in_cap_depth > 1024,
+        "computed in-cap depth {in_cap_depth} must exceed the rmp-serde default guard (1024)"
+    );
+    let in_cap_bomb = append_unknown_map_field(&seed, "zz", &nesting_bomb(in_cap_depth))
+        .expect("producer AuthInit seed has a top-level map header");
+    assert!(
+        in_cap_bomb.len() < MAX_PRE_AUTH_FRAME,
+        "case 2 frame ({} bytes) must be strictly below MAX_PRE_AUTH_FRAME ({MAX_PRE_AUTH_FRAME})",
+        in_cap_bomb.len()
+    );
+    assert!(
+        in_cap_depth > 1024,
+        "case 2 depth {in_cap_depth} must exceed the 1024 recursion guard"
+    );
+    // Refusal through the actual dispatch: the frame is under the cap, so
+    // the transport reader does not refuse it; the paired depth-1000
+    // control is accepted, which isolates depth as the cause.
+    classify_and_assert(
+        &cores,
+        in_cap_bomb,
+        false,
+        "auth_init in-cap nesting bomb (refused after the transport reader)",
+    );
+}
+
+/// Below-limit paired control for [`nesting_bomb_refused`]: the same
+/// unknown-map nesting bomb shape at depth 1000 — under both the
+/// `MAX_PRE_AUTH_FRAME` transport cap and the 1024 recursion guard — must
+/// genuinely enter the dispatch (the unknown value is ignored) and be
+/// answered by a genuine producer-shaped `wire::Challenge`.
+#[test]
+fn below_guard_nesting_depth_enters_handshake_and_emits_challenge() {
+    let cores = Arc::new(FixtureCores::open());
+    let seed = auth_init_seed("alice");
+    let bomb = nesting_bomb(1000);
+    let frame = append_unknown_map_field(&seed, "zz", &bomb)
+        .expect("producer AuthInit seed has a top-level map header");
+    assert!(
+        frame.len() < MAX_PRE_AUTH_FRAME,
+        "below-guard frame ({} bytes) must be strictly below MAX_PRE_AUTH_FRAME ({MAX_PRE_AUTH_FRAME})",
+        frame.len()
+    );
+    assert_eq!(bomb.len(), 1001, "bomb is depth fixarray markers + leaf");
+    // Depth 1000 nesting (+ the struct/map envelope) stays below the
+    // rmp-serde 1024 guard, so the frame enters the handshake.
     classify_and_assert(
         &cores,
         frame,
-        false,
-        "auth_init map nesting bomb depth=10000",
+        true,
+        "auth_init below-guard nesting depth=1000 (accepted, unknown value ignored)",
     );
 }
 
