@@ -25,6 +25,7 @@ import { LoginError } from '../../../errors.js';
 import { tokenValueForTransport } from '../../../../entry/api-token.js';
 import { TokenTransportError } from '../../../../core/protocol/token/errors.js';
 import {
+  assertCountCorpus,
   byteMutants,
   countMutants,
   outcome,
@@ -99,11 +100,15 @@ function fakeHttp(begin: Uint8Array, finish: Uint8Array): LoginHttp {
   return {
     async request(url) {
       const isBegin = url.pathname.endsWith('/begin');
+      // The production dispatch ZEROES the returned body when it is done with
+      // it (login/core.ts:406 begin, :487 finish). Handing back a COPY keeps
+      // the test's source seeds and prebuilt corpora pristine — decoding a
+      // body after loginNode ran would otherwise read zeroed bytes.
       return {
         status: 200,
         contentType: 'application/msgpack',
         retryAfter: null,
-        body: isBegin ? begin : finish,
+        body: isBegin ? begin.slice() : finish.slice(),
       };
     },
   };
@@ -116,11 +121,13 @@ function trackedHttp(begin: Uint8Array, finish: Uint8Array): { http: LoginHttp; 
     async request(url) {
       calls.push(url.pathname);
       const isBegin = url.pathname.endsWith('/begin');
+      // Copy on return: the dispatch zeroes the body it is given back
+      // (login/core.ts:406/:487) and must never reach the caller's seed.
       return {
         status: 200,
         contentType: 'application/msgpack',
         retryAfter: null,
-        body: isBegin ? begin : finish,
+        body: isBegin ? begin.slice() : finish.slice(),
       };
     },
   };
@@ -162,6 +169,8 @@ describe('login dispatch under hostile peer bodies', () => {
     fastCrypto();
     const begin = beginSeed();
     const finish = finishSeed();
+    const beginExpected = begin.slice();
+    const finishExpected = finish.slice();
     const { http, calls } = trackedHttp(begin, finish);
     const result = (await loginNode(loginOptions(), http)) as LoginResult;
     expect(tokenValueForTransport(result.token)).toBe(TOKEN);
@@ -172,6 +181,11 @@ describe('login dispatch under hostile peer bodies', () => {
     expect(calls.filter((p) => p.endsWith('/begin'))).toHaveLength(1);
     expect(calls.filter((p) => p.endsWith('/finish'))).toHaveLength(1);
     expect(calls.findIndex((p) => p.endsWith('/begin'))).toBeLessThan(calls.findIndex((p) => p.endsWith('/finish')));
+    // Copy-on-return proof: after the exchange the production dispatch has
+    // zeroed ITS copies, but the test's source seeds must still decode to
+    // their original values.
+    expect(decodeMessage(beginExpected)).toEqual(decodeMessage(begin));
+    expect(decodeMessage(finishExpected)).toEqual(decodeMessage(finish));
   });
 
   it('every single-byte replacement of the begin body ends in a typed LoginError', async () => {
@@ -197,7 +211,10 @@ describe('login dispatch under hostile peer bodies', () => {
     fastCrypto();
     const seed = beginSeed();
     const badFinish = encodeMessage({ error: 'server_error' });
+    // Corpus built once from the pristine seed, verified representable,
+    // before any exchange runs.
     const mutants = countMutants(seed);
+    assertCountCorpus(seed, mutants, 3);
     let cases = 0;
     for (const m of mutants) {
       const o = await outcome(() => loginNode(loginOptions(), fakeHttp(m.bytes, badFinish)), m.name, 2000, m.bytes, m.offset, m.byte);
@@ -244,7 +261,15 @@ describe('login dispatch under hostile peer bodies', () => {
   it('every single-byte replacement of the finish body ends typed (LoginError or a differing token)', async () => {
     fastCrypto();
     const seed = finishSeed();
+    // The FULL corpus and every decoded expectation are built from the
+    // pristine seed BEFORE any dispatch: nothing below decodes a buffer that
+    // loginNode may have zeroed (the fake peer returns copies, but the
+    // mutation inputs and their decoded shapes are frozen up front).
     const mutants = byteMutants(seed);
+    const seedDecoded = decodeMessage(seed) as Record<string, unknown>;
+    const decoded = new Map<string, Record<string, unknown>>(
+      mutants.map((m) => [m.name, decodeMessage(m.bytes) as Record<string, unknown>]),
+    );
     let cases = 0;
     let accepted = 0;
     for (const m of mutants) {
@@ -255,9 +280,9 @@ describe('login dispatch under hostile peer bodies', () => {
         } else if (o.kind === 'resolved') {
           accepted++;
           const result = o.value as LoginResult;
-          const mut = decodeMessage(m.bytes) as Record<string, unknown>;
+          const mut = decoded.get(m.name)!;
           expect(decodeMessage(encodeMessage(mut))).toEqual(mut);
-          expect(mut).not.toEqual(decodeMessage(seed));
+          expect(mut).not.toEqual(seedDecoded);
           expect(tokenValueForTransport(result.token)).toHaveLength(71);
         } else {
           throw new Error(`HANG ${m.name}`);
@@ -272,7 +297,10 @@ describe('login dispatch under hostile peer bodies', () => {
   it('msgpack header count rewrites of the finish body end in a typed LoginError', async () => {
     fastCrypto();
     const seed = finishSeed();
+    // Corpus built once from the pristine seed, verified representable,
+    // before any exchange runs.
     const mutants = countMutants(seed);
+    assertCountCorpus(seed, mutants, 3);
     let cases = 0;
     for (const m of mutants) {
       const o = await outcome(() => loginNode(loginOptions(), fakeHttp(beginSeed(), m.bytes)), m.name, 2000, m.bytes, m.offset, m.byte);
@@ -300,9 +328,11 @@ describe('login dispatch under hostile peer bodies', () => {
     expect(BigInt(decoded.created_at_ns as number | bigint)).toBeLessThan(
       BigInt(decoded.expires_at_ns as number | bigint),
     );
+    // Corpus BEFORE any control/exchange: the prefix mutants are all cut
+    // from the pristine seed up front.
+    const mutants = prefixMutants(seed);
     const control = await outcome(() => loginNode(loginOptions(), fakeHttp(beginSeed(), seed)), 'finish-control', 2000, seed);
     expect(control.kind).toBe('resolved');
-    const mutants = prefixMutants(seed);
     let cases = 0;
     for (const m of mutants) {
       const o = await outcome(() => loginNode(loginOptions(), fakeHttp(beginSeed(), m.bytes)), m.name, 2000, m.bytes);
@@ -362,7 +392,9 @@ describe('login dispatch under hostile peer bodies', () => {
     for (const [name, status, contentType, body] of matrix) {
       const http: LoginHttp = {
         async request() {
-          return { status, contentType, retryAfter: null, body };
+          // Copy on return: production zeroes the body it receives back, so
+          // the matrix's source body must never be handed out directly.
+          return { status, contentType, retryAfter: null, body: body.slice() };
         },
       };
       const o = await outcome(() => loginNode(loginOptions(), http), name);

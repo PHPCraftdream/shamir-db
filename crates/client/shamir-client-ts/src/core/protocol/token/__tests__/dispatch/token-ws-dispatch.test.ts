@@ -15,6 +15,7 @@ import { ApiToken } from '../../../../../entry/api-token.js';
 import { TokenTransportError } from '../../../../../core/protocol/token/errors.js';
 import { encode, decode } from '../../../../../core/protocol/framing.js';
 import {
+  assertCountCorpus,
   assertTyped,
   byteMutants,
   countMutants,
@@ -208,6 +209,8 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
   it('msgpack header count rewrites of the binding frame reject with protocol_error', async () => {
     const seed = bindingSeed();
     const mutants = countMutants(seed);
+    // Corpus is exactly the representable mutations, each a real change.
+    assertCountCorpus(seed, mutants, 3);
     let cases = 0;
     for (const m of mutants) {
       const { socket, pending } = freshPeer();
@@ -339,6 +342,8 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
       decode((decode(seed) as { res: Uint8Array }).res),
     );
     const mutants = countMutants(seed);
+    // Corpus is exactly the representable mutations, each a real change.
+    assertCountCorpus(seed, mutants, 3);
     let cases = 0;
     let unrouted = 0;
     let refused = 0;

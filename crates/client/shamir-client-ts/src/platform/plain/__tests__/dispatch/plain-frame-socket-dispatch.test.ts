@@ -21,6 +21,7 @@ import {
   lengthMutants,
   prefixMutants,
   randomMutants,
+  rewriteLength,
   splits,
   withDiagnostics,
 } from './harness.js';
@@ -73,9 +74,17 @@ interface Delivery {
   closeFired: boolean;
   closeErr: Error | undefined;
   syncThrow: unknown;
+  /** Whether the fake transport ended up destroyed (by reader or helper). */
+  destroyed: boolean;
 }
 
-function deliver(seed: Uint8Array, arrivals: Uint8Array[]): Delivery {
+/**
+ * Deliver `arrivals` into a fresh socket. `forceClose` (default true) keeps
+ * the old helper behavior of destroying the fake AFTER input so close-based
+ * oracles always terminate; pass false to observe what the READER itself
+ * does with the stream (e.g. the zero declared length close).
+ */
+function deliver(seed: Uint8Array, arrivals: Uint8Array[], forceClose = true): Delivery {
   const fake = new FakeTls();
   const socket = new PlainFrameSocket(fake as unknown as NetSocket);
   const messages: Uint8Array[] = [];
@@ -92,8 +101,8 @@ function deliver(seed: Uint8Array, arrivals: Uint8Array[]): Delivery {
   } catch (e) {
     syncThrow = e;
   }
-  fake.destroy();
-  return { messages, closeFired, closeErr, syncThrow };
+  if (forceClose) fake.destroy();
+  return { messages, closeFired, closeErr, syncThrow, destroyed: fake.destroyed };
 }
 
 /**
@@ -217,12 +226,17 @@ describe('PlainFrameSocket dispatch under hostile peer bytes', () => {
     expect(cases).toBe(seed.length);
   });
 
-  it('zero declared length is the peer close marker, without an error', () => {
-    const d = deliver(seed, [seed.slice(0, 4)]);
+  it('zero declared length is the peer close marker, closed by the reader itself', () => {
+    // Real producer seed with a rewritten real 4-byte header (declared 0):
+    // NOT a hand-typed prefix, and delivered with forceClose=false so the
+    // close can only come from the reader's own zero-length handling — the
+    // helper must not pre-destroy the transport.
+    const d = deliver(seed, [rewriteLength(seed, 0)], false);
     expect(d.syncThrow).toBeUndefined();
     expect(d.messages).toHaveLength(0);
     expect(d.closeFired).toBe(true);
     expect(d.closeErr).toBeUndefined();
+    expect(d.destroyed).toBe(true);
   });
 
   it('64 pseudo-random byte strings end in exactly one allowed outcome', () => {

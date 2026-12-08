@@ -18,6 +18,7 @@ import {
   assertTyped,
   byteMutants,
   countMutants,
+  assertCountCorpus,
   failCase,
   outcome,
   prefixMutants,
@@ -127,6 +128,26 @@ function responseSeed(): Uint8Array {
   return encode({ rid: 1, res: encode({ kind: 'pong' }) });
 }
 
+/**
+ * Producer fallback reply for the SAME pending `rid: 1`, deliberately
+ * distinguishable from the seed's nested res via the fallback-only `via`
+ * field. Both replies come from the framing producer — no hand-typed wire
+ * bytes — so a routed seed and an unrouted fallback are never confusable.
+ */
+function fallbackReply(): Uint8Array {
+  return encode({ rid: 1, res: encode({ kind: 'pong', via: 'fallback' }) });
+}
+
+/** Deep value equality without throwing (for oracle control flow). */
+function sameValue(a: unknown, b: unknown): boolean {
+  try {
+    expect(a).toEqual(b);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Proper TypeScript guard for a caller response value before `encode`. */
 function assertCallerRecord(
   label: string,
@@ -146,19 +167,23 @@ function assertCallerRecord(
 }
 
 /**
- * The caller-level oracle. A rejected request is a refusal ONLY when it is a
- * typed non-timeout Error; `ShamirTimeoutError` ALWAYS fails the case — the
- * caller's own budget must never stand in for a peer refusal. Unrouted
- * mutants (e.g. one-byte/count mutations that legitimately change `rid`,
- * which client.ts:345-346 silently drops) are covered by delivering a known
- * valid producer-created fallback reply for the same pending request, so the
- * caller settles on either the mutant's own nested `res` (routed) or the
- * clean fallback (unrouted) — never on a timeout.
+ * The caller-level oracle with TWO DISTINCT producer-made replies: the clean
+ * seed (`rid=1,res=pong`) and a distinguishable valid fallback
+ * (`rid=1,res={kind:'pong',via:'fallback'}`). During byte mutations the
+ * mutated frame is delivered and then the fallback: a returned value equal
+ * to the mutant's own nested `res` (and differing from BOTH the fallback and
+ * the seed) means the mutant frame was ROUTED; the fallback value means the
+ * frame was UNROUTED; ANY equality with the seed reply is a FAILURE — a
+ * malformed outer envelope must never be silently hidden behind the seed.
+ * A rejected request is a refusal ONLY when it is a typed non-timeout Error;
+ * `ShamirTimeoutError` ALWAYS fails the case — the caller's own budget must
+ * never stand in for a peer refusal.
  */
 function classifyOutcome(
   label: string,
   bytes: Uint8Array,
   o: Outcome,
+  seedValue: Record<string, unknown>,
   fallbackValue: Record<string, unknown>,
   mutValue: unknown,
   offset?: number,
@@ -171,24 +196,26 @@ function classifyOutcome(
     const rec = assertCallerRecord(label, bytes, o.value, offset, byte);
     // Stable nested result: survives a round-trip through the framing codec.
     expect(decode(encode({ ...rec }))).toEqual(rec);
-    if (mutValue !== undefined) {
-      try {
-        expect(rec).toEqual(mutValue);
-        // Routed: the caller value equals the decoded nested `res` of the
-        // mutated envelope and differs from the seed/fallback reply.
-        expect(rec).not.toEqual(fallbackValue);
-        return { kind: 'accepted', value: rec };
-      } catch {
-        /* not the mutant's own value — fall through to the fallback check */
+    if (mutValue !== undefined && sameValue(rec, mutValue)) {
+      // Routed: equals the mutant's nested `res` only when it differs from
+      // BOTH the fallback and the seed reply.
+      if (sameValue(rec, fallbackValue)) {
+        failCase(label, bytes, 'routed value equals the fallback reply', offset, byte);
       }
+      if (sameValue(rec, seedValue)) {
+        failCase(label, bytes, 'mutant frame silently resolved as the seed reply', offset, byte);
+      }
+      return { kind: 'accepted', value: rec };
     }
-    try {
-      expect(rec).toEqual(fallbackValue);
+    if (sameValue(rec, seedValue)) {
+      // Any resolved equality with the seed reply is a failure: a mutated
+      // or random outer envelope must never come back as the clean seed.
+      failCase(label, bytes, 'caller value equals the seed reply (silent pass-through)', offset, byte);
+    }
+    if (sameValue(rec, fallbackValue)) {
       return { kind: 'unrouted', value: rec };
-    } catch {
-      /* fall through to the mismatch failure */
     }
-    failCase(label, bytes, 'caller value matches neither mutant res nor fallback reply', offset, byte);
+    failCase(label, bytes, 'caller value matches neither mutant res, fallback, nor (forbidden) seed', offset, byte);
   }
   if (o.kind === 'hang') failCase(label, bytes, 'hang', offset, byte);
   if (o.error instanceof ShamirTimeoutError) {
@@ -212,19 +239,29 @@ function nestedRes(bytes: Uint8Array): Uint8Array {
 describe('client readLoop dispatch under hostile peer frames', () => {
   const seed = responseSeed();
 
-  it('control: fresh fake peer, valid response resolves ping to the decoded nested res', async () => {
+  it('control: fresh fake peer routes the seed reply, not the fallback', async () => {
     const { client, socket } = await clientWithValidPeer();
+    const seedRes = assertCallerRecord('seed', seed, decode(nestedRes(seed)));
+    const fallbackRes = assertCallerRecord('fallback', fallbackReply(), decode(nestedRes(fallbackReply())));
+    expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const pending = client.ping();
     socket.pushFrame(seed);
     // Caller-level oracle: the caller sees the DECODED NESTED `res`, never
-    // the whole `{rid, res}` envelope.
-    await expect(pending).resolves.toEqual(decode(nestedRes(seed)));
+    // the whole `{rid, res}` envelope — and it is the SEED that routed: the
+    // exact pong value, with no fallback-only field, and the fallback frame
+    // was never even delivered.
+    await expect(pending).resolves.toEqual(seedRes);
+    const routed = (await pending) as Record<string, unknown>;
+    expect('via' in routed).toBe(false);
     await client.close();
   });
 
   it('every single-byte replacement of the response frame ends typed for the caller', async () => {
     const seedBytes = responseSeed();
     const seedRes = assertCallerRecord('seed', seedBytes, decode(nestedRes(seedBytes)));
+    const fallbackBytes = fallbackReply();
+    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decode(nestedRes(fallbackBytes)));
+    expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = byteMutants(seedBytes);
     let cases = 0;
     let routed = 0;
@@ -233,13 +270,14 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     for (const m of mutants) {
       const { client, socket } = await clientWithValidPeer();
       const pending = outcome(() => client.ping(), m.name, 2000, m.bytes, m.offset, m.byte);
-      socket.pushFrame(m.bytes);
-      // Known valid producer-created reply for the SAME pending request:
-      // a one-byte mutation may legitimately change `rid` and leave the
+      // Mutated frame FIRST, then the distinguishable fallback reply: a
+      // one-byte mutation may legitimately change `rid` and leave the
       // request unrouted (client.ts:345-346 silently drops it). The caller
       // then settles on THIS fallback instead of waiting out its budget —
-      // a caller timeout is never an allowed pass.
-      socket.pushFrame(seedBytes);
+      // a caller timeout is never an allowed pass, and an equality with the
+      // seed reply is a hard failure inside classifyOutcome.
+      socket.pushFrame(m.bytes);
+      socket.pushFrame(fallbackBytes);
       const o = await pending;
       let mutValue: unknown;
       try {
@@ -247,18 +285,18 @@ describe('client readLoop dispatch under hostile peer frames', () => {
       } catch {
         mutValue = undefined;
       }
-      const c = classifyOutcome(m.name, m.bytes, o, seedRes, mutValue, m.offset, m.byte);
+      const c = classifyOutcome(m.name, m.bytes, o, seedRes, fallbackRes, mutValue, m.offset, m.byte);
       withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
         if (c.kind === 'refused') {
           refused++;
         } else if (c.kind === 'accepted') {
-          // Caller-level oracle already enforced inside classifyOutcome:
-          // value equals the mutant's decoded nested `res`, differs from the
-          // seed reply, and survives a stable codec round-trip.
+          // Routed: value equals the mutant's decoded nested `res`, differs
+          // from BOTH the fallback and the seed reply, and survives a stable
+          // codec round-trip.
           routed++;
         } else {
-          // Unrouted mutant: the caller got the clean fallback reply, not a
-          // partial mutant and not a timeout.
+          // Unrouted mutant: the caller got the distinct fallback reply, not
+          // a partial mutant, not the seed, and not a timeout.
           unrouted++;
         }
       });
@@ -303,18 +341,24 @@ describe('client readLoop dispatch under hostile peer frames', () => {
   it('msgpack header count rewrites of the response envelope end typed', async () => {
     const seedBytes = responseSeed();
     const seedRes = assertCallerRecord('seed', seedBytes, decode(nestedRes(seedBytes)));
+    const fallbackBytes = fallbackReply();
+    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decode(nestedRes(fallbackBytes)));
+    expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = countMutants(seedBytes);
+    assertCountCorpus(seedBytes, mutants, 3);
     let cases = 0;
     let unrouted = 0;
     let refused = 0;
     for (const m of mutants) {
       const { client, socket } = await clientWithValidPeer();
       const pending = outcome(() => client.ping(), m.name, 2000, m.bytes, m.offset, m.byte);
+      // Mutated outer envelope FIRST, then the distinct fallback: a
+      // widened/garbage count may change the decoded `rid` and leave the
+      // request unrouted; the caller then settles on the fallback — never
+      // on a caller timeout, and NEVER on the seed reply (a mutated outer
+      // envelope resolving to the seed value is a hard failure below).
       socket.pushFrame(m.bytes);
-      // Same fallback rule as byte mutants: a widened/garbage count may
-      // change the decoded `rid` and leave the request unrouted; the caller
-      // then settles on the clean fallback — never on a caller timeout.
-      socket.pushFrame(seedBytes);
+      socket.pushFrame(fallbackBytes);
       const o = await pending;
       let mutValue: unknown;
       try {
@@ -322,11 +366,12 @@ describe('client readLoop dispatch under hostile peer frames', () => {
       } catch {
         mutValue = undefined;
       }
-      const c = classifyOutcome(m.name, m.bytes, o, seedRes, mutValue, m.offset, m.byte);
+      const c = classifyOutcome(m.name, m.bytes, o, seedRes, fallbackRes, mutValue, m.offset, m.byte);
       withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
         // A widened/garbage count must break the envelope decode (typed
-        // refusal) or leave the frame unrouted (clean fallback). Routing a
-        // count mutant as a VALID response would be a protocol hole.
+        // refusal) or resolve EXACTLY the fallback (legitimate unrouted).
+        // Routing a count mutant as a VALID response would be a protocol
+        // hole, and a seed-value resolution would be a silent pass-through.
         if (c.kind === 'refused') {
           refused++;
         } else if (c.kind === 'unrouted') {
@@ -345,19 +390,31 @@ describe('client readLoop dispatch under hostile peer frames', () => {
   it('64 pseudo-random byte strings end typed for the caller', async () => {
     const seedBytes = responseSeed();
     const seedRes = assertCallerRecord('seed', seedBytes, decode(nestedRes(seedBytes)));
+    const fallbackBytes = fallbackReply();
+    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decode(nestedRes(fallbackBytes)));
+    expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = randomMutants(seedBytes, 64, 0x7b3aa5);
     let cases = 0;
     let refused = 0;
     for (const m of mutants) {
       const { client, socket } = await clientWithValidPeer();
       const pending = outcome(() => client.ping(), m.name, 2000, m.bytes);
+      // Random bytes, then the distinct fallback: the caller must settle on
+      // EXACTLY the fallback value (unrouted) or a typed refusal — anything
+      // else (seed equality included) is a failure inside classifyOutcome.
       socket.pushFrame(m.bytes);
-      // Fallback rule: if the random frame happens to decode with a changed
-      // `rid`, the caller settles on the clean fallback, never on a timeout.
-      socket.pushFrame(seedBytes);
+      socket.pushFrame(fallbackBytes);
       const o = await pending;
-      const c = classifyOutcome(m.name, m.bytes, o, seedRes, undefined);
-      if (c.kind === 'refused') refused++;
+      const c = classifyOutcome(m.name, m.bytes, o, seedRes, fallbackRes, undefined);
+      withDiagnostics(m.name, m.bytes, m.offset, undefined, () => {
+        if (c.kind === 'refused') {
+          refused++;
+        } else if (c.kind === 'unrouted') {
+          // Exactly the fallback: already enforced by classifyOutcome.
+        } else {
+          failCase(m.name, m.bytes, 'random frame routed as a valid response', m.offset);
+        }
+      });
       await client.close();
       cases++;
     }
@@ -403,11 +460,17 @@ describe('client readLoop dispatch under hostile peer frames', () => {
       timer,
     ]);
     await client.close();
-    // Typed-outcome oracle: the request must NOT hang. This fails today.
-    expect(settled).not.toBe('hang');
-    if (settled !== 'hang' && settled.kind === 'rejected') {
-      assertTyped('red_null_frame', frame, settled.error, 0);
+    // Typed-outcome oracle: the request must settle as a REJECTION, and the
+    // error must be a module-typed Error that is NOT a RangeError/TypeError.
+    // 'hang' fails the contract, and so does a bare 'resolved' — production
+    // is expected to hang today (runtime not observed in this worktree).
+    if (settled === 'hang') {
+      failCase('red_null_frame', frame, 'hang: pending request never settled', 0);
     }
+    if (settled.kind !== 'rejected') {
+      failCase('red_null_frame', frame, `expected typed rejection, got ${settled.kind}`, 0);
+    }
+    assertTyped('red_null_frame', frame, settled.error, 0);
   }
 
   it('red_null_frame_hangs_read_loop (kept red on purpose)', async () => {

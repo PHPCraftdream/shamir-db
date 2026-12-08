@@ -138,8 +138,12 @@ export function parseCountHeader(seed: Uint8Array): CountHeader | null {
 
 /**
  * Rewrite the parsed top-level msgpack count, preserving the body verbatim:
- * - fixed header: fixed max 15 in place, parsed count+1 widened to
- *   map16/array16, 0xffffffff widened to map32/array32;
+ * - fixed header: fixed max 15 in place (16-bit widened when the seed
+ *   already holds 15, so the max case is never a byte-identical no-op),
+ *   parsed count+1 widened to map16/array16, 0xffffffff widened to
+ *   map32/array32. The width-0 encoder writes the marker as the ORIGINAL
+ *   high nibble plus the requested count low nibble, so a width-0 rewrite
+ *   is a real byte change whenever the count differs;
  * - 16-bit: in-place 0xffff max, in-place parsed count+1 (widened to 32-bit
  *   only when it no longer fits), and 0xffffffff widened to 32-bit;
  * - 32-bit: actual width preserved, parsed count+1 and 0xffffffff.
@@ -157,9 +161,12 @@ export function countMutants(seed: Uint8Array): Mutant[] {
   const u16 = h.kind === 'map' ? 0xde : 0xdc;
   const u32 = h.kind === 'map' ? 0xdf : 0xdd;
   const enc = (marker: number, width: 0 | 2 | 4, count: number): Uint8Array => {
+    // Width 0: fixmap/fixarray carry the count in the marker's LOW NIBBLE, so
+    // the rewritten marker is the original high nibble plus the count nibble
+    // — a real byte change whenever the requested count differs.
     const head =
       width === 0
-        ? Uint8Array.of(marker)
+        ? Uint8Array.of((marker & 0xf0) | (count & 0x0f))
         : width === 2
           ? Uint8Array.of(marker, (count >>> 8) & 0xff, count & 0xff)
           : Uint8Array.of(marker, (count >>> 24) & 0xff, (count >>> 16) & 0xff, (count >>> 8) & 0xff, count & 0xff);
@@ -171,13 +178,25 @@ export function countMutants(seed: Uint8Array): Mutant[] {
   const plusOne = h.count + 1;
   const out: Mutant[] = [];
   if (h.width === 0) {
-    const fixedMax = (h.marker & 0xf0) | 0x0f;
-    out.push({
-      name: `count@0=0x${fixedMax.toString(16)}(fixed max 15)`,
-      bytes: enc(h.marker, 0, 0x0f),
-      offset: 0,
-      byte: fixedMax,
-    });
+    if (h.count < 0x0f) {
+      const fixedMax = (h.marker & 0xf0) | 0x0f;
+      out.push({
+        name: `count@0=0x${fixedMax.toString(16)}(fixed max 15)`,
+        bytes: enc(h.marker, 0, 0x0f),
+        offset: 0,
+        byte: fixedMax,
+      });
+    } else {
+      // The seed already holds the fixed max 15: the in-place rewrite would
+      // be a byte-identical no-op, so widen the max-count case to 16-bit
+      // instead — the corpus keeps a real representable max-count mutation.
+      out.push({
+        name: 'count@0-2=15(u16 widened, seed already at fixed max 15)',
+        bytes: enc(u16, 2, 0x0f),
+        offset: 2,
+        byte: 0x0f,
+      });
+    }
     out.push({
       name: `count@0-2=${plusOne}(u16 widened, parsed count+1)`,
       bytes: enc(u16, 2, plusOne),
@@ -225,6 +244,24 @@ export function countMutants(seed: Uint8Array): Mutant[] {
     out.push({ name: 'count@1-4=0xffffffff', bytes: enc(h.marker, 4, 0xffffffff), offset: 4, byte: 0xff });
   }
   return out.filter((m) => !bytesEqual(m.bytes, seed));
+}
+
+/**
+ * Suite-level count-corpus oracle: the corpus holds exactly the requested
+ * number of representable cases and EVERY mutant is a real byte change — a
+ * byte-identical no-op must never be dispatched as a "mutation".
+ */
+export function assertCountCorpus(seed: Uint8Array, mutants: Mutant[], requested: number): void {
+  if (mutants.length !== requested) {
+    throw new Error(
+      `FAIL count corpus: requested ${requested} representable cases, produced ${mutants.length}`,
+    );
+  }
+  for (const m of mutants) {
+    if (bytesEqual(m.bytes, seed)) {
+      throw new Error(`FAIL count corpus: ${m.name} is a byte-identical no-op against the seed`);
+    }
+  }
 }
 
 /** N pseudo-random byte strings (same shape as the seed). */

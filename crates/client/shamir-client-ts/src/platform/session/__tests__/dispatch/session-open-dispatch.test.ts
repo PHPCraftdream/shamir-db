@@ -14,6 +14,7 @@ import { encode, decode } from '../../../../core/protocol/framing.js';
 import { ShamirClient } from '../../../../core/client/client.js';
 import type { ResumeOptions } from '../../../../core/types/connection.js';
 import {
+  assertCountCorpus,
   assertTyped,
   byteMutants,
   countMutants,
@@ -212,6 +213,8 @@ describe('session establishment dispatch (resume_ok) under hostile peer frames',
 
   it('msgpack header count rewrites (parsed marker) reject typed without a session', async () => {
     const mutants = countMutants(seed);
+    // Corpus is exactly the representable mutations, each a real change.
+    assertCountCorpus(seed, mutants, 3);
     let cases = 0;
     for (const m of mutants) {
       const o = await outcome(() => resumeAgainst(m.bytes), m.name, 2000, m.bytes, m.offset, m.byte);

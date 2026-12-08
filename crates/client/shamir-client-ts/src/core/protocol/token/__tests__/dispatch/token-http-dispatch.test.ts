@@ -16,6 +16,7 @@ import { VisibilityError } from '../../../../../core/visibility/errors.js';
 import type { TokenPlatform } from '../../../../../platform/token/types.js';
 import { encode, decode } from '../../../../../core/protocol/framing.js';
 import {
+  assertCountCorpus,
   byteMutants,
   countMutants,
   outcome,
@@ -113,6 +114,8 @@ describe('token HTTP response dispatch under hostile peer bodies', () => {
   it('msgpack header count rewrites of the pong body end typed', async () => {
     const seed = pongSeed();
     const mutants = countMutants(seed);
+    // Corpus is exactly the representable mutations, each a real change.
+    assertCountCorpus(seed, mutants, 3);
     let cases = 0;
     let accepted = 0;
     for (const m of mutants) {
@@ -163,6 +166,8 @@ describe('token HTTP response dispatch under hostile peer bodies', () => {
   it('msgpack header count rewrites of the batch body end typed or resolve a differing value', async () => {
     const seed = batchSeed();
     const mutants = countMutants(seed);
+    // Corpus is exactly the representable mutations, each a real change.
+    assertCountCorpus(seed, mutants, 3);
     let cases = 0;
     for (const m of mutants) {
       const transport = peerWith(m.bytes);
