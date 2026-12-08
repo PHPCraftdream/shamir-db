@@ -156,7 +156,7 @@ async fn empty_records_are_typed_refusal() {
     let message = expect_protocol_at_caller("empty_records", err);
     assert_eq!(
         message,
-        "application_schema_status carries no payload record"
+        "application_schema_status result carries no payload record"
     );
 }
 

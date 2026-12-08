@@ -380,7 +380,7 @@ async fn mutated_pong_payloads_are_typed_refusals() {
 /// offset, replacement byte, and full input hex. Pure decode-level oracle:
 /// no client peer, no hand-typed MessagePack bytes.
 #[test]
-fn pong_aliases_from_byte_replacements_are_red_oracle() {
+fn red_pong_aliases_from_byte_replacements() {
     let seed = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode Pong seed");
     let mut checked = 0usize;
     for (offset, original) in seed.iter().enumerate() {
@@ -474,7 +474,7 @@ async fn truncated_frame_resolves_as_typed_close() {
 /// payload must be refused (exact-consumption check); observed today: the
 /// trailing bytes are silently ignored and the ping succeeds.
 #[tokio::test]
-async fn trailing_bytes_after_pong_must_be_refused() {
+async fn red_trailing_bytes_after_pong_must_be_refused() {
     let Peer {
         client,
         mut to_server,
