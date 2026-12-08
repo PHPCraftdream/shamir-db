@@ -361,7 +361,7 @@ async fn on_conflict_select_returns_overlay_field_from_prior_staged_row() {
     assert_eq!(first_fields.get("notes"), Some(&mpack!("staged value")));
     let notes_id = tx
         .interner_overlay
-        .iter_sync(|name: &String, id: &u64| (name == "notes").then_some(*id))
+        .read_sync("notes", |_, id| *id)
         .expect("op 1 interned notes into overlay");
 
     // Op 2 resolves the duplicate through the staged row bytes. The returned

@@ -323,61 +323,59 @@ async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_en
     // NOTE: deliberately cold cache — "sku" is NOT interned client-side.
     client.set_server_query_version_for_test(2);
     let server = tokio::spawn(async move {
-        loop {
-            let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
-                .await
-                .unwrap();
-            let env = RequestEnvelope::from_msgpack(&frame).unwrap();
-            let req: DbRequest = rmp_serde::from_slice(&env.req).unwrap();
-            let DbRequest::Execute { batch, .. } = req else {
-                panic!("expected Execute")
-            };
-            for entry in batch.queries.values() {
-                if let BatchOp::InternerTouch(_) = &entry.op {
-                    panic!("#2196: on-conflict candidate must not trigger an interner_touch");
-                }
-                if let BatchOp::Insert(op) = &entry.op {
-                    assert_eq!(
-                        batch.result_encoding,
-                        shamir_query_types::batch::ResultEncoding::Name,
-                        "#2196: on_conflict batch must keep name-keyed result encoding"
-                    );
-                    assert!(
-                        op.on_conflict.is_some(),
-                        "expected the on_conflict insert op"
-                    );
-                    assert!(
-                        op.records_idmsgpack.is_empty(),
-                        "on_conflict record must stay on values"
-                    );
-                    assert_eq!(op.values.len(), 1);
-                    // Name-keyed response row, as the legacy default path returns.
-                    let mut row = new_map();
-                    row.insert("sku".to_string(), Value::Str("x".into()));
-                    row.insert("_id".to_string(), Value::Str("row-1".into()));
-                    let mut result = QueryResult::default();
-                    result.records.push(QueryRecord::Direct(Value::Map(row)));
-                    let mut results = new_map();
-                    results.insert("a".to_string(), result);
-                    let response = BatchResponse {
-                        id: Value::Null,
-                        results,
-                        execution_plan: Vec::new(),
-                        edge_provenance: new_map(),
-                        execution_time_us: 0,
-                        transaction: None,
-                        interner_delta: new_map(),
-                    };
-                    let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
-                    let bytes = ResponseEnvelope::ok(env.request_id, payload)
-                        .to_msgpack()
-                        .unwrap();
-                    write_frame(&mut s2c_server, &bytes).await.unwrap();
-                    return;
-                }
+        let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
+            .await
+            .unwrap();
+        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let req: DbRequest = rmp_serde::from_slice(&env.req).unwrap();
+        let DbRequest::Execute { batch, .. } = req else {
+            panic!("expected Execute")
+        };
+        for entry in batch.queries.values() {
+            if let BatchOp::InternerTouch(_) = &entry.op {
+                panic!("#2196: on-conflict candidate must not trigger an interner_touch");
             }
-            panic!("expected an insert Execute frame");
+            if let BatchOp::Insert(op) = &entry.op {
+                assert_eq!(
+                    batch.result_encoding,
+                    shamir_query_types::batch::ResultEncoding::Name,
+                    "#2196: on_conflict batch must keep name-keyed result encoding"
+                );
+                assert!(
+                    op.on_conflict.is_some(),
+                    "expected the on_conflict insert op"
+                );
+                assert!(
+                    op.records_idmsgpack.is_empty(),
+                    "on_conflict record must stay on values"
+                );
+                assert_eq!(op.values.len(), 1);
+                // Name-keyed response row, as the legacy default path returns.
+                let mut row = new_map();
+                row.insert("sku".to_string(), Value::Str("x".into()));
+                row.insert("_id".to_string(), Value::Str("row-1".into()));
+                let mut result = QueryResult::default();
+                result.records.push(QueryRecord::Direct(Value::Map(row)));
+                let mut results = new_map();
+                results.insert("a".to_string(), result);
+                let response = BatchResponse {
+                    id: Value::Null,
+                    results,
+                    execution_plan: Vec::new(),
+                    edge_provenance: new_map(),
+                    execution_time_us: 0,
+                    transaction: None,
+                    interner_delta: new_map(),
+                };
+                let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+                let bytes = ResponseEnvelope::ok(env.request_id, payload)
+                    .to_msgpack()
+                    .unwrap();
+                write_frame(&mut s2c_server, &bytes).await.unwrap();
+                return;
+            }
         }
+        panic!("expected an insert Execute frame");
     });
     let mut batch = Batch::new();
     batch.insert(

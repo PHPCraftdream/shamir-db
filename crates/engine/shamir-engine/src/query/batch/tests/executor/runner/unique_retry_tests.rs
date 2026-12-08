@@ -84,6 +84,10 @@ fn synth_query_err(tag: &str) -> BatchError {
     }
 }
 
+type SynthAttempt = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<&'static str, (BatchError, Option<bytes::Bytes>)>>>,
+>;
+
 /// Build an attempt closure: fails with `Err((error, key))` for the first
 /// `failures` calls, then succeeds on the NEXT call. Counts every
 /// invocation.
@@ -92,9 +96,7 @@ fn synth_failing_then_ok(
     failures: usize,
     error: BatchError,
     key: Option<bytes::Bytes>,
-) -> impl FnMut() -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<&'static str, (BatchError, Option<bytes::Bytes>)>>>,
-> {
+) -> impl FnMut() -> SynthAttempt {
     move || {
         let n = counter.get();
         counter.set(n + 1);
@@ -315,17 +317,6 @@ fn insert_on_conflict_with_extra(
                     .unwrap(),
             )
             .on_conflict_select([key_field]),
-    );
-    b.build()
-}
-
-/// Plain INSERT (no `on_conflict`) — used for the interactive-tx test.
-fn plain_insert(table: &str, key_field: &str, key: &str) -> BatchRequest {
-    let mut b = Batch::new();
-    b.id(1);
-    b.insert(
-        "w",
-        write::insert(table).row(doc().set(key_field, key).unwrap()),
     );
     b.build()
 }

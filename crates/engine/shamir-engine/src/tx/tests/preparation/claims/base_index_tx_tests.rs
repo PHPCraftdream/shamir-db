@@ -33,6 +33,7 @@ use shamir_storage::types::Store;
 use shamir_tx::{IndexWriteOp, IsolationLevel, TxContext};
 use shamir_types::core::interner::{InternerKey, TouchInd};
 use shamir_types::core::sort_codec;
+use shamir_types::mpack;
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
@@ -769,12 +770,8 @@ async fn intra_tx_delete_then_reclaim_same_key() {
     );
 }
 
-/// #2196 regression — the prelock Phase 1 overlay merge must NOT leak a
-/// genuinely-new overlay field name into the shared repo base interner when
-/// the same tx loses the Phase 2.6 unique re-validation.
-///
-/// An implicit on_conflict insert can resolve an owner committed after its
-/// snapshot began, without staging a duplicate row.
+/// #2196: an implicit on_conflict insert resolves an owner committed after
+/// its snapshot began, without staging a duplicate row.
 #[tokio::test]
 async fn implicit_stale_snapshot_on_conflict_returns_committed_owner() {
     let repo = make_repo();
@@ -793,7 +790,7 @@ async fn implicit_stale_snapshot_on_conflict_returns_committed_owner() {
     let winner = tbl
         .execute_insert_tx(
             &write::insert("t")
-                .row(shamir_types::mpack!({"name": "stale-owner"}))
+                .row(mpack!({"name": "stale-owner"}))
                 .build(),
             &mut winner_tx,
             true,
@@ -808,7 +805,7 @@ async fn implicit_stale_snapshot_on_conflict_returns_committed_owner() {
     let result = tbl
         .execute_insert_tx(
             &write::insert("t")
-                .row(shamir_types::mpack!({"name": "stale-owner"}))
+                .row(mpack!({"name": "stale-owner"}))
                 .on_conflict_select(["name"])
                 .build(),
             &mut stale_tx,
@@ -827,8 +824,9 @@ async fn implicit_stale_snapshot_on_conflict_returns_committed_owner() {
     );
 }
 
-/// A duplicate unique claim that loses at commit must not merge a new
-/// overlay name into the base interner.
+/// #2196 regression: the prelock Phase 1 overlay merge must NOT leak a
+/// genuinely-new overlay field name into the shared repo base interner when
+/// the same tx loses the Phase 2.6 unique re-validation.
 #[tokio::test]
 async fn unique_violation_loser_does_not_merge_new_overlay_name_into_base() {
     use std::sync::atomic::Ordering as AtomicOrdering;
@@ -845,7 +843,7 @@ async fn unique_violation_loser_does_not_merge_new_overlay_name_into_base() {
 
     // Begin and stage BOTH transactions before either commit: otherwise the
     // later transaction observes the committed unique owner and rejects at stage time.
-    let (winner_tx, _wg) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+    let (mut winner_tx, _wg) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
     tbl.insert_tx(&record_with_str(email_field, "taken"), Some(&mut winner_tx))
         .await
         .unwrap();
@@ -866,8 +864,7 @@ async fn unique_violation_loser_does_not_merge_new_overlay_name_into_base() {
     );
     let expected_next = overlay_id + 1;
     tx.interner_overlay
-        .insert("notes".to_string(), overlay_id)
-        .await
+        .insert_sync("notes".to_string(), overlay_id)
         .unwrap();
 
     // next_overlay_id stays collision-free for subsequent allocations.
@@ -904,7 +901,8 @@ async fn unique_violation_loser_does_not_merge_new_overlay_name_into_base() {
 
     // ...and the new overlay name must NOT have entered the base interner
     // (the full overlay merge runs only in Phase 2.6b, after Phase 2.6).
-    let interner = repo.repo_interner().await.unwrap().get().await.unwrap();
+    let repo_interner = repo.repo_interner().await.unwrap();
+    let interner = repo_interner.get().await.unwrap();
     assert!(
         interner.get_ind("notes").is_none(),
         "#2196: a UniqueViolation loser must not merge its new overlay name into base"
