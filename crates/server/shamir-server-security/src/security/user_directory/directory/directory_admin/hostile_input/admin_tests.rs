@@ -242,17 +242,20 @@ fn run_admin_case(
         // trailer refusal can never be misclassified as an acceptance.
         let decoded = strict_decode_user(&input);
         // `remove` derives its deletion keys from the DECODED user_id
-        // (directory_admin.rs:44-62): a mutation that changes the stored id
-        // cleans that id's index entries, not the seeded one's. The seeded
-        // id's entries then stay behind (suspected stale-index finding,
-        // reported separately); the cleanup is asserted for the id the
-        // mutator really used.
-        let cleanup_id: [u8; 16] = match &decoded {
-            Ok(value) if label == "remove" => {
-                <[u8; 16]>::try_from(value.user_id.as_slice()).unwrap_or(damaged_id)
-            }
-            _ => damaged_id,
+        // (directory_admin.rs): a mutation that leaves the record without a
+        // valid 16-byte id OR changes the stored id to a NON-indexed id is
+        // refused by the integrity guard, because the username is still
+        // indexed under the seeded id.
+        let decoded_id: Option<[u8; 16]> = match &decoded {
+            Ok(value) if label == "remove" => <[u8; 16]>::try_from(value.user_id.as_slice()).ok(),
+            _ => Some(damaged_id),
         };
+        let cleanup_id: [u8; 16] = decoded_id.unwrap_or(damaged_id);
+        // Integrity-refusal case: decodable blob whose user_id has no valid
+        // 16-byte form or is not the seeded indexed id.
+        let integrity_refusal = label == "remove"
+            && decoded.is_ok()
+            && decoded_id.map(|id| id == damaged_id) != Some(true);
         if let Ok(value) = &decoded {
             let re_encoded = rmp_serde::to_vec_named(value).expect("re-encode mutated blob");
             let re_decoded: PersistedUser =
@@ -272,6 +275,15 @@ fn run_admin_case(
         let result = operation(&dir);
         match (decoded, result) {
             (Ok(_), Ok(changed)) => {
+                if label == "remove" {
+                    // The only accepted decodable remove has the seeded
+                    // indexed id.
+                    assert_eq!(
+                        cleanup_id, damaged_id,
+                        "{label} offset {offset} byte {byte:#04x}: accepted remove must use \
+                         the seeded indexed id"
+                    );
+                }
                 verifier(&dir, changed, &cleanup_id);
                 // Durable index consistency: persist, drop the handle,
                 // reopen, and read BOTH index keyspaces directly.
@@ -281,9 +293,9 @@ fn run_admin_case(
                 if cleanup_id == damaged_id {
                     assert_accepted_index_state(&dir, &cleanup_id, label);
                 } else {
-                    // The stored id was changed by the mutation: the seeded
-                    // id's index entries legitimately stay behind (see the
-                    // separate red oracle on that), only the blob must go.
+                    // The stored id was changed by the mutation to a
+                    // non-indexed id (absent mapping): only the blob must
+                    // go; the stored id never had index entries.
                     assert!(
                         dir.users
                             .get(DAMAGED_NAME.as_bytes())
@@ -298,10 +310,19 @@ fn run_admin_case(
                     matches!(error, Error::Encoding(_) | Error::InvalidInput(_)),
                     "{label} offset {offset} byte {byte:#04x}: unexpected error {error:?}"
                 );
-                assert!(
-                    decoded.is_err(),
-                    "{label} offset {offset} byte {byte:#04x}: decodable input refused"
-                );
+                if integrity_refusal {
+                    assert!(
+                        matches!(error, Error::Encoding(_)),
+                        "{label} offset {offset}: remove of a decodable record with no valid \
+                         16-byte id or a non-indexed id must refuse with Error::Encoding, \
+                         got {error:?}"
+                    );
+                } else {
+                    assert!(
+                        decoded.is_err(),
+                        "{label} offset {offset} byte {byte:#04x}: decodable input refused"
+                    );
+                }
                 assert_eq!(
                     read_blob_open(&dir, DAMAGED_NAME),
                     input,
@@ -326,19 +347,117 @@ fn run_admin_case(
     });
 }
 
-/// `remove` on a hostile (writer-produced empty) blob refuses with
-/// `Error::Encoding`, leaves the target's user-id and principal64 index
-/// entries in place (before reopen and durably), and still executes a
-/// valid control on the same open instance.
-/// RED ORACLE (suspected production defect, kept red on purpose)
-/// `remove` deletes the index keys of the user id DECODED from the stored
-/// blob (directory_admin.rs:44-62). A blob whose stored id differs from the
-/// id it is indexed under therefore leaves the original `user_id_index`
-/// entry behind, and the next reopen rebuilds a `principal64` entry from it
-/// (directory.rs:99-111): an index entry for an account that no longer
-/// exists.
+/// `remove` on a decodable blob whose stored user_id differs from the id
+/// it is indexed under refuses with `Error::Encoding` before any write:
+/// blob, `user_id_index` and `principal64_index` of the indexed id — and
+/// the absence of any entry for the stored id — are unchanged on the open
+/// instance and after persist+reopen. A healthy sibling removal on the
+/// same instance is the control.
 #[test]
-fn red_remove_with_changed_stored_user_id_leaves_stale_index() {
+fn remove_refuses_when_stored_user_id_is_indexed_under_another_name() {
+    let seeded = seed();
+    let damaged_id = seeded.damaged_id;
+    let mut stored_id = damaged_id;
+    stored_id[0] ^= 0xff;
+    let mut blob = seeded.damaged_bytes.clone();
+    let at = blob
+        .windows(16)
+        .position(|window| window == damaged_id)
+        .expect("seed blob carries the indexed user id");
+    blob[at..at + 16].copy_from_slice(&stored_id);
+    let dir = reopen(&seeded.path);
+    set_blob(&dir, DAMAGED_NAME, &blob);
+    let result = dir.remove(DAMAGED_NAME);
+    assert!(
+        matches!(result, Err(Error::Encoding(_))),
+        "expected Error::Encoding integrity refusal, got {result:?}"
+    );
+    // Nothing changed on the open instance: raw blob + both index entries
+    // of the indexed id, read directly from the keyspaces.
+    assert_eq!(
+        read_blob_open(&dir, DAMAGED_NAME),
+        blob,
+        "remove-id-mismatch: raw target blob moved after refusal"
+    );
+    assert_damaged_index_stable(&dir, &damaged_id, "remove-id-mismatch");
+    // The stored id was never indexed; it must not have gained entries.
+    let stored_projection = principal64(stored_id).to_be_bytes();
+    assert!(
+        dir.user_id_index
+            .get(&stored_id[..])
+            .expect("user_id_index get")
+            .is_none(),
+        "remove-id-mismatch: stored id gained a user_id_index entry"
+    );
+    assert!(
+        dir.principal64_index
+            .get(&stored_projection[..])
+            .expect("principal64_index get")
+            .is_none(),
+        "remove-id-mismatch: stored id gained a principal64_index entry"
+    );
+    // Control on the SAME open instance: a healthy removal still works.
+    let removed = dir.remove(SIBLING_NAME).expect("healthy sibling remove");
+    assert!(removed, "healthy sibling removal must report a change");
+    persist(&dir);
+    drop(dir);
+    let dir = reopen(&seeded.path);
+    // Durable refusal state: exact unchanged primary record + index
+    // entries of the indexed id; stored id stays absent.
+    assert_eq!(
+        read_blob_open(&dir, DAMAGED_NAME),
+        blob,
+        "remove-id-mismatch: raw target blob moved durably"
+    );
+    assert_damaged_index_stable(&dir, &damaged_id, "remove-id-mismatch-durable");
+    assert!(
+        dir.user_id_index
+            .get(&stored_id[..])
+            .expect("user_id_index get")
+            .is_none(),
+        "remove-id-mismatch: stored id gained a durable user_id_index entry"
+    );
+    assert!(
+        dir.principal64_index
+            .get(&stored_projection[..])
+            .expect("principal64_index get")
+            .is_none(),
+        "remove-id-mismatch: stored id gained a durable principal64_index entry"
+    );
+    let sibling_projection = principal64(seeded.sibling_id).to_be_bytes();
+    assert!(
+        dir.user_id_index
+            .get(&seeded.sibling_id[..])
+            .expect("user_id_index get")
+            .is_none(),
+        "control: sibling user_id_index entry survived remove"
+    );
+    assert!(
+        dir.principal64_index
+            .get(&sibling_projection[..])
+            .expect("principal64_index get")
+            .is_none(),
+        "control: sibling principal64_index entry survived remove"
+    );
+    assert!(
+        dir.users
+            .get(SIBLING_NAME.as_bytes())
+            .expect("users get")
+            .is_none(),
+        "control: sibling users blob survived remove"
+    );
+    assert!(
+        dir.lookup_by_name(DAMAGED_NAME).is_some(),
+        "control: refused target must survive"
+    );
+}
+
+/// A decodable blob whose stored user_id is the id the SIBLING is indexed
+/// under: `remove` refuses with `Error::Encoding` before any write; the
+/// target blob, the target's own index entries and the sibling's entry
+/// are unchanged on the open instance and after persist+reopen.
+#[test]
+fn remove_refuses_when_stored_user_id_is_indexed_for_a_sibling() {
     let seeded = seed();
     let damaged_id = seeded.damaged_id;
     let mut blob = seeded.damaged_bytes.clone();
@@ -346,26 +465,42 @@ fn red_remove_with_changed_stored_user_id_leaves_stale_index() {
         .windows(16)
         .position(|window| window == damaged_id)
         .expect("seed blob carries the indexed user id");
-    blob[at] ^= 0xff;
+    blob[at..at + 16].copy_from_slice(&seeded.sibling_id);
     let dir = reopen(&seeded.path);
     set_blob(&dir, DAMAGED_NAME, &blob);
+    let result = dir.remove(DAMAGED_NAME);
     assert!(
-        dir.remove(DAMAGED_NAME)
-            .expect("remove accepts a decodable blob"),
-        "remove must report a change"
+        matches!(result, Err(Error::Encoding(_))),
+        "expected Error::Encoding integrity refusal, got {result:?}"
     );
     persist(&dir);
     drop(dir);
     let dir = reopen(&seeded.path);
+    assert_eq!(
+        read_blob_open(&dir, DAMAGED_NAME),
+        blob,
+        "remove-sibling-id: raw target blob moved after refusal"
+    );
+    assert_damaged_index_stable(&dir, &damaged_id, "remove-sibling-id");
+    let indexed = dir
+        .user_id_index
+        .get(&seeded.sibling_id[..])
+        .expect("user_id_index get")
+        .expect("sibling id stays indexed");
     assert!(
-        dir.user_id_index
-            .get(&damaged_id[..])
-            .expect("user_id_index get")
-            .is_none(),
-        "RED: the user_id_index entry of the indexed id survived remove"
+        indexed.as_ref() == SIBLING_NAME.as_bytes(),
+        "remove-sibling-id: sibling index entry changed"
+    );
+    assert!(
+        dir.lookup_by_name(SIBLING_NAME).is_some(),
+        "remove-sibling-id: sibling account must survive"
     );
 }
 
+/// `remove` on a hostile (writer-produced empty) blob refuses with
+/// `Error::Encoding`, leaves the target's user-id and principal64 index
+/// entries in place (before reopen and durably), and still executes a
+/// valid control on the same open instance.
 #[test]
 fn remove_refuses_hostile_target_and_control_works() {
     let seeded = seed();
