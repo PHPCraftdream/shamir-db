@@ -4,7 +4,18 @@
  * msgpack header count), and the typed-outcome oracle. Test-only.
  */
 
+import { DecodeError } from '@msgpack/msgpack';
+
 import { MAX_FRAME_SIZE_DEFAULT } from '../../../../core/protocol/framing.js';
+
+// Mirrors the sibling lane's library refusal predicate (task fuzz-tsproto-2148,
+// intentionally not imported so each harness owns its copy): @msgpack/msgpack
+// surfaces truncated/oversized input as its own DecodeError or a raw RangeError
+// from the DataView reader. Those are typed library refusals, not untyped leaks.
+export function isLibraryRefusal(e: unknown): boolean {
+  if (e instanceof DecodeError) return true;
+  return e instanceof RangeError && /Insufficient data|Extra \d+ of \d+ byte|Offset is outside the bounds of the DataView/.test(e.message);
+}
 
 export const FRAME_CEILING = MAX_FRAME_SIZE_DEFAULT;
 
@@ -363,6 +374,7 @@ export function assertTyped(
   if (!(error instanceof Error)) {
     throw new Error(`FAIL ${label}${where} input=${hex(seedBytes)}: non-Error outcome ${String(error)}`);
   }
+  if (isLibraryRefusal(error)) return;
   if (error instanceof RangeError || error instanceof TypeError) {
     throw new Error(
       `FAIL ${label}${where} input=${hex(seedBytes)}: untyped ${error.constructor.name}: ${error.message}`,

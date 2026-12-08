@@ -20,6 +20,7 @@ import {
   byteMutants,
   countMutants,
   failCase,
+  isLibraryRefusal,
   outcome,
   prefixMutants,
   randomMutants,
@@ -84,6 +85,10 @@ function bindingSeed(): Uint8Array {
 
 function assertTokenTyped(label: string, bytes: Uint8Array, error: unknown, offset?: number, byte?: number): void {
   assertTyped(label, bytes, error, offset, byte);
+  // A library refusal (DecodeError / DataView RangeError from @msgpack/msgpack,
+  // see the sibling lane predicate in harness.ts) is an accepted typed outcome;
+  // everything else must still be module-specific TokenTransportError.
+  if (isLibraryRefusal(error)) return;
   if (!(error instanceof TokenTransportError)) {
     throw new Error(
       `FAIL ${label}` +
@@ -107,6 +112,11 @@ function assertRefusalNotTimeout(
   byte?: number,
 ): void {
   assertTokenTyped(label, bytes, error, offset, byte);
+  // This oracle's specific path stays TokenTransportError-only: a library
+  // refusal accepted by assertTokenTyped is not a "genuine refusal" here.
+  if (!(error instanceof TokenTransportError)) {
+    failCase(label, bytes, `expected TokenTransportError refusal, got ${String(error)}`, offset, byte);
+  }
   const e = error as TokenTransportError;
   if (e.code === 'client_timeout' || e.code === 'first_frame_timeout' || e.message.includes('timed out')) {
     failCase(label, bytes, 'caller timeout masquerading as refusal', offset, byte);

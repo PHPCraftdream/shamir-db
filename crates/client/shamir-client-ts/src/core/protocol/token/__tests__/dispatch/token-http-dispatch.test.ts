@@ -19,6 +19,7 @@ import {
   assertCountCorpus,
   byteMutants,
   countMutants,
+  isLibraryRefusal,
   outcome,
   prefixMutants,
   randomMutants,
@@ -62,7 +63,8 @@ function assertHttpTyped(label: string, bytes: Uint8Array, error: unknown, offse
   const typed =
     error instanceof TokenTransportError ||
     error instanceof ShamirDbError ||
-    error instanceof VisibilityError;
+    error instanceof VisibilityError ||
+    isLibraryRefusal(error);
   if (!typed) {
     throw new Error(
       `FAIL ${label}` +

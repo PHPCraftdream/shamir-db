@@ -32,6 +32,7 @@ import {
   prefixMutants,
   prngBytes,
   randomMutants,
+  isLibraryRefusal,
   withDiagnostics,
   xorshift32,
 } from './harness.js';
@@ -143,7 +144,10 @@ function loginOptions(): Parameters<typeof loginNode>[0] {
 
 function fastCrypto(): void {
   vi.spyOn(nodeLoginCrypto, 'randomBytes').mockReturnValue(NONCE);
-  vi.spyOn(nodeLoginCrypto as LoginCrypto, 'argon2id').mockResolvedValue(SALTED);
+  // Production wipes the argon output in place (login/core.ts:422-428), so each
+  // mock call must hand back a FRESH copy; SALTED itself stays pristine for the
+  // signature producer.
+  vi.spyOn(nodeLoginCrypto as LoginCrypto, 'argon2id').mockImplementation(async () => SALTED.slice());
 }
 
 afterEach(() => {
@@ -151,7 +155,12 @@ afterEach(() => {
 });
 
 function assertLoginTyped(label: string, seed: Uint8Array, error: unknown, offset?: number, byte?: number): void {
+  // Library refusal (DecodeError / DataView RangeError from @msgpack/msgpack,
+  // sibling lane predicate in harness.ts) counts as typed; LoginError and
+  // TokenTransportError keep their specific classes, TypeError and other
+  // untyped errors stay rejected.
   const typed =
+    isLibraryRefusal(error) ||
     error instanceof LoginError ||
     (error instanceof TokenTransportError && !(error instanceof RangeError) && !(error instanceof TypeError));
   if (!typed) {
@@ -267,9 +276,23 @@ describe('login dispatch under hostile peer bodies', () => {
     // mutation inputs and their decoded shapes are frozen up front).
     const mutants = byteMutants(seed);
     const seedDecoded = decodeMessage(seed) as Record<string, unknown>;
-    const decoded = new Map<string, Record<string, unknown>>(
-      mutants.map((m) => [m.name, decodeMessage(m.bytes) as Record<string, unknown>]),
-    );
+    // Decode expectations per mutant under try/catch: a scalar-root mutant
+    // throws in setup and must NOT fail the test before loginNode is ever
+    // exercised. Only mutants that decode to a record get an expectation;
+    // every mutant still dispatches, and an accepted mutant without a valid
+    // decode is a hard failure below.
+    const decoded = new Map<string, Record<string, unknown>>();
+    for (const m of mutants) {
+      try {
+        const v = decodeMessage(m.bytes);
+        if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+          decoded.set(m.name, v as Record<string, unknown>);
+        }
+      } catch {
+        // Setup decode failure: dispatch anyway; the typed-outcome oracle
+        // classifies whatever loginNode does with the hostile body.
+      }
+    }
     let cases = 0;
     let accepted = 0;
     for (const m of mutants) {
@@ -280,10 +303,32 @@ describe('login dispatch under hostile peer bodies', () => {
         } else if (o.kind === 'resolved') {
           accepted++;
           const result = o.value as LoginResult;
-          const mut = decoded.get(m.name)!;
+          const mut = decoded.get(m.name);
+          if (mut === undefined) {
+            throw new Error(`accepted mutant ${m.name} has no valid decoded expectation`);
+          }
           expect(decodeMessage(encodeMessage(mut))).toEqual(mut);
           expect(mut).not.toEqual(seedDecoded);
           expect(tokenValueForTransport(result.token)).toHaveLength(71);
+          // Production mapping (login/core.ts:479-484): metadata.id is a COPY
+          // of the response's 16 id bytes (already proven to match the token's
+          // embedded id), label/owner/mode/channels/databases come from the
+          // LOCAL scope (identical to the seed values), and createdAtNs/
+          // expiresAtNs are big() of the RESPONSE's created_at_ns/expires_at_ns
+          // — the only fields a single byte flip can legally mutate past the
+          // window checks. So every metadata field must equal the mutant's own
+          // decoded record (or the fixed scope projection), not the seed's.
+          expect([...result.metadata.id]).toEqual([...(mut.id as Uint8Array)]);
+          expect(result.metadata.label).toBe(mut.label);
+          expect(result.metadata.owner).toBe(mut.owner);
+          expect(result.metadata.mode).toBe(mut.mode);
+          expect(result.metadata.channels).toBe(mut.channels);
+          expect(result.metadata.databases).toBeNull();
+          // big() accepts nonneg safe-integer numbers and u64 bigints; BigInt()
+          // normalizes both exactly as the production projection does.
+          expect(result.metadata.createdAtNs).toBe(BigInt(mut.created_at_ns as number | bigint));
+          expect(result.metadata.expiresAtNs).toBe(BigInt(mut.expires_at_ns as number | bigint));
+          expect(result.metadata.createdAtNs).toBeLessThan(result.metadata.expiresAtNs);
         } else {
           throw new Error(`HANG ${m.name}`);
         }
