@@ -650,4 +650,18 @@ impl Store for MirroredStore {
     fn supports_atomic_transact(&self) -> bool {
         false
     }
+
+    /// Forwarding only: `iter_range_stream` delegates the range bounds
+    /// unchanged to `primary`, so the capability is whatever the primary
+    /// backend natively provides (task #2200).
+    fn supports_native_range_scan(&self) -> bool {
+        self.primary.supports_native_range_scan()
+    }
+
+    /// Forwarding only: `iter_range_stream_reverse` delegates the range
+    /// bounds unchanged to `primary`, so the capability is whatever the
+    /// primary backend natively provides (task #2200).
+    fn supports_native_reverse_range_scan(&self) -> bool {
+        self.primary.supports_native_reverse_range_scan()
+    }
 }
