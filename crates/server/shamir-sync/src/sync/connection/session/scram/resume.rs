@@ -144,3 +144,6 @@ pub(crate) async fn run_resume_proof<F: Framer>(
         .await
         .map_err(|_| HandshakeError::Io)
 }
+
+#[cfg(test)]
+mod tests;
