@@ -3,11 +3,14 @@
 //! never run, while the unmutated seed executes exactly once and decodes
 //! back to the canonical producer request (`executor.rs` `RestHandler`).
 
+use std::sync::mpsc::SyncSender;
+use std::time::Duration;
+
 use super::prng::Xorshift;
 use super::support::{
-    execute, execute_request, fixture, hex_head, inflate_declared_map_count, locate_map_header,
-    mint_rest_token, nested_execute_request, recording_executor, same_status, shutdown_gate,
-    verified_grant,
+    execute, execute_bounded, execute_request, fixture, hex_head, inflate_declared_map_count,
+    locate_map_header, mint_rest_token, nested_execute_request, recording_executor,
+    reencodes_stably, same_status, shutdown_gate, verified_grant,
 };
 use shamir_query_types::filter::MAX_FILTER_DEPTH;
 use shamir_query_types::wire::DbResponse;
@@ -385,4 +388,182 @@ async fn deep_nesting_beyond_documented_bound_decodes_at_the_entrance() {
         "control must decode canonically after the deep case"
     );
     shutdown_gate(&f).await;
+}
+
+/// Nesting depth staged at the REST entrance for the depth-10,000 case.
+const DEEP_DEPTH: usize = 10_000;
+/// Decode-worker stack: brief (17)/(23) class — deep recursion in the sync
+/// `rmp_serde` decode plus the recursive `FilterValue` drop needs 32 MiB.
+const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
+/// Watchdog bound for the whole worker run, applied twice: as an in-runtime
+/// `tokio::time::timeout` around `execute` and as the outer `recv_timeout`.
+const WORKER_BOUND: Duration = Duration::from_secs(20);
+
+/// Everything the outer synchronous test needs to run its assertions
+/// without touching fixture types that are not `Send` across the join.
+struct DeepWorkerReport {
+    deep_body: Vec<u8>,
+    deep: super::support::ExecuteOutcome,
+    deep_calls_delta: u64,
+    deep_canonical: Option<Vec<u8>>,
+    control: super::support::ExecuteOutcome,
+    control_calls_delta: u64,
+    control_canonical: Vec<u8>,
+}
+
+/// Worker body: builds the depth-10,000 body, then the real fixture, token,
+/// grant and recording executor INSIDE a current-thread Tokio runtime on
+/// this thread, and runs the actual `RestHandler::execute` under a 20 s
+/// `tokio::time::timeout` built inside `block_on` (never outside). The
+/// shallow seed control uses the SAME fixture and executor. The result is
+/// reported over a sync channel; on any panic the channel drops and the
+/// outer test fails instead of hanging.
+fn run_deep_nesting_worker(report_tx: SyncSender<DeepWorkerReport>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("case deep_nesting_10k: worker current-thread runtime");
+    runtime.block_on(async move {
+        let f = fixture().await;
+        let token = mint_rest_token(&f, "entry-nesting-10k").await;
+        let grant = verified_grant(&f, &token).await;
+        let recording = recording_executor(&f);
+        let deep = nested_execute_request(DEEP_DEPTH);
+        let before = recording.calls();
+        let deep_outcome = execute_bounded(
+            &recording.handler,
+            &grant,
+            "deep_nesting_10k",
+            deep.clone(),
+            WORKER_BOUND,
+        )
+        .await;
+        let deep_calls_delta = recording.calls() - before;
+        let deep_canonical = if same_status(deep_outcome.status, ExecStatus::Ok) {
+            Some(recording.last_request_canonical())
+        } else {
+            None
+        };
+        let seed = execute_request();
+        let control = execute(
+            &recording.handler,
+            &grant,
+            "control_after_nesting_10k",
+            seed,
+        )
+        .await;
+        let control_calls_delta = recording.calls() - before - deep_calls_delta;
+        let control_canonical = recording.last_request_canonical();
+        shutdown_gate(&f).await;
+        let _ = report_tx.send(DeepWorkerReport {
+            deep_body: deep,
+            deep: deep_outcome,
+            deep_calls_delta,
+            deep_canonical,
+            control,
+            control_calls_delta,
+            control_canonical,
+        });
+    });
+}
+
+/// Depth 10,000 nesting must TERMINATE at the actual REST entrance.
+///
+/// Stage precision: the entrance (`executor.rs:235-240`) runs
+/// `validate_request_alias_caps` and `rmp_serde::from_slice::<DbRequest>`
+/// with NO depth cap of its own — `MAX_FILTER_DEPTH` is enforced only
+/// downstream by the engine's batch validation. It is therefore NOT
+/// claimed that the parser refuses depth 10,000; both documented endings
+/// are asserted on their own evidence:
+/// - typed `BadRequest` + `invalid_request` refusal with the native
+///   handler never run, or
+/// - documented `Ok` where the native handler ran exactly once and the
+///   canonical decoded request differs from the shallow seed and is
+///   stable under re-encoding.
+///
+/// The decode is synchronous CPU work that never awaits, so a watchdog
+/// cannot preempt it; the worker therefore runs on a dedicated 32 MiB
+/// std::thread and the whole run is bounded twice (in-runtime 20 s
+/// `tokio::time::timeout`, outer `recv_timeout(20s)`). CAVEAT: a
+/// `std::thread` cannot be forcibly cancelled — if the CPU loop outlives
+/// the bound this test fails but the worker thread keeps running until
+/// process exit.
+#[test]
+fn deep_nesting_depth_10k_terminates_on_big_stack_worker() {
+    let (report_tx, report_rx) = std::sync::mpsc::sync_channel::<DeepWorkerReport>(1);
+    let worker = std::thread::Builder::new()
+        .name(String::from("rest-deep-nesting-worker"))
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(move || run_deep_nesting_worker(report_tx))
+        .expect("case deep_nesting_10k: spawn 32 MiB worker thread");
+    let report = match report_rx.recv_timeout(WORKER_BOUND) {
+        Ok(report) => report,
+        Err(_) => panic!(
+            "case deep_nesting_10k: worker did not report within 20s; CAVEAT: the sync \
+             decode is a CPU loop that cannot be preempted, so the worker thread \
+             cannot be forcibly cancelled on this timeout"
+        ),
+    };
+    worker
+        .join()
+        .expect("case deep_nesting_10k: worker thread panicked");
+    // Allowed endings for the depth-10,000 body, asserted on real evidence.
+    if same_status(report.deep.status, ExecStatus::Ok) {
+        let canonical = report
+            .deep_canonical
+            .as_deref()
+            .expect("case deep_nesting_10k: Ok outcome must record the observed request");
+        assert_ne!(
+            canonical,
+            execute_request().as_slice(),
+            "case deep_nesting_10k: canonical decoded request must differ from the \
+             shallow seed; hex {}",
+            hex_head(canonical)
+        );
+        assert!(
+            reencodes_stably(canonical),
+            "case deep_nesting_10k: canonical decoded request must be stable under \
+             re-encoding; hex {}",
+            hex_head(canonical)
+        );
+        assert_eq!(
+            report.deep_calls_delta,
+            1,
+            "case deep_nesting_10k: accepted deep request must reach the native \
+             handler exactly once; hex {}",
+            hex_head(&report.deep_body)
+        );
+    } else {
+        assert_status(
+            &report.deep.status,
+            ExecStatus::BadRequest,
+            "deep_nesting_10k",
+            &report.deep_body,
+        );
+        assert_invalid_request_code(&report.deep, "deep_nesting_10k", &report.deep_body);
+        assert_eq!(
+            report.deep_calls_delta,
+            0,
+            "case deep_nesting_10k: refused deep request must never reach the native \
+             handler; hex {}",
+            hex_head(&report.deep_body)
+        );
+    }
+    // Valid control on the SAME fixture and executor: the shallow seed
+    // still executes exactly once and decodes canonically.
+    assert_status(
+        &report.control.status,
+        ExecStatus::Ok,
+        "control_after_nesting_10k",
+        &[],
+    );
+    assert_eq!(
+        report.control_calls_delta, 1,
+        "control must execute exactly once after the depth-10k case"
+    );
+    assert_eq!(
+        report.control_canonical,
+        execute_request(),
+        "control must decode canonically after the depth-10k case"
+    );
 }

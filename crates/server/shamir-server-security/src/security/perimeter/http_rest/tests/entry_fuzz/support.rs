@@ -256,6 +256,34 @@ pub(crate) fn same_status(a: ExecStatus, b: ExecStatus) -> bool {
     std::mem::discriminant(&a) == std::mem::discriminant(&b)
 }
 
+/// Runs one execute under a caller-chosen watchdog bound and decodes the
+/// outcome; a watchdog expiry is a typed test failure naming the case and
+/// input. The timeout MUST be awaited inside a runtime context (`tokio::time::timeout`
+/// built outside `block_on` panics); callers running on a dedicated thread
+/// build that context with a current-thread runtime inside the worker.
+pub(crate) async fn execute_bounded(
+    executor: &RestHandler,
+    grant: &Verified,
+    case: &str,
+    body: Vec<u8>,
+    bound: Duration,
+) -> ExecuteOutcome {
+    let outcome: ExecOutcome =
+        match tokio::time::timeout(bound, executor.execute(grant, Bytes::from(body.clone()))).await
+        {
+            Ok(outcome) => outcome,
+            Err(_) => panic!(
+            "case {case}: execute exceeded {bound:?} (watchdog only fires at await points); hex {}",
+            hex_head(&body)
+        ),
+        };
+    let response = rmp_serde::from_slice::<DbResponse>(&outcome.body).ok();
+    ExecuteOutcome {
+        status: outcome.status,
+        response,
+    }
+}
+
 /// Runs one execute under the two-second watchdog and decodes the outcome;
 /// a watchdog expiry is a typed test failure naming the case and input.
 pub(crate) async fn execute(
@@ -264,22 +292,20 @@ pub(crate) async fn execute(
     case: &str,
     body: Vec<u8>,
 ) -> ExecuteOutcome {
-    let outcome: ExecOutcome = match tokio::time::timeout(
-        EXEC_BOUND,
-        executor.execute(grant, Bytes::from(body.clone())),
-    )
-    .await
-    {
-        Ok(outcome) => outcome,
-        Err(_) => panic!(
-            "case {case}: execute exceeded 2s (watchdog only fires at await points); hex {}",
-            hex_head(&body)
-        ),
-    };
-    let response = rmp_serde::from_slice::<DbResponse>(&outcome.body).ok();
-    ExecuteOutcome {
-        status: outcome.status,
-        response,
+    execute_bounded(executor, grant, case, body, EXEC_BOUND).await
+}
+
+/// Stability oracle: `canonical` must decode back to a `DbRequest` that the
+/// real producer re-encodes to exactly the same bytes.
+pub(crate) fn reencodes_stably(canonical: &[u8]) -> bool {
+    match rmp_serde::from_slice::<DbRequest>(canonical) {
+        // The encode error type has no PartialEq, so only the success
+        // arm is compared; an encode failure is simply instability.
+        Ok(request) => match rmp_serde::to_vec_named(&request) {
+            Ok(reencoded) => reencoded.as_slice() == canonical,
+            Err(_) => false,
+        },
+        Err(_) => false,
     }
 }
 

@@ -307,7 +307,8 @@ fn deep_nested_where_value_decodes_within_stack_budget() {
                     .unwrap_or_else(|| String::from("non-string nesting worker panic"));
                 panic!("nesting worker panicked: {message}");
             }
-            let _ = done.send(());
+            done.send(())
+                .expect("nesting worker: completion handoff to the external watchdog failed");
         })
         .expect("spawn nesting worker");
     // External bounded watchdog: the spawner waits on the channel, not on

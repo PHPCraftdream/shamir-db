@@ -28,8 +28,10 @@ pub(crate) const HANDSHAKE_BOUND: Duration = Duration::from_secs(2);
 pub(crate) enum AcceptOutcome {
     /// The acceptor completed the TLS 1.3 handshake.
     Accepted,
-    /// The acceptor returned a handshake error.
-    Refused,
+    /// The acceptor returned a handshake error. The hostile writer's
+    /// half-close error, if any, is retained here as a diagnostic; it is
+    /// never treated as the refusal itself.
+    Refused { writer_diagnostic: Option<String> },
 }
 
 /// Real TLS listener fixture with matched server and client configs.
@@ -188,16 +190,23 @@ pub(crate) async fn accept_hostile(f: &TlsFixture, case: &str, payload: &[u8]) -
     match accept_result {
         Err(_) => panic!(
             "case {case}: handshake exceeded the 2s deadline (watchdog expiry is a test \
-             failure, not a refusal); hex {}",
+             failure, not a refusal); writer result {:?}; hex {}",
+            write_result,
             hex_head(payload)
         ),
-        Ok(Ok(_tls)) => {
-            let _ = write_result;
-            AcceptOutcome::Accepted
-        }
-        Ok(Err(_)) => {
-            let _ = write_result;
-            AcceptOutcome::Refused
-        }
+        Ok(Ok(_tls)) => match write_result {
+            Ok(()) => AcceptOutcome::Accepted,
+            Err(writer_error) => panic!(
+                "case {case}: hostile-client writer failed (io error {writer_error}) after an \
+                 accepted TLS handshake: a client write error must not mask or stand in for a \
+                 handshake refusal; hex {}",
+                hex_head(payload)
+            ),
+        },
+        Ok(Err(_accept_error)) => AcceptOutcome::Refused {
+            writer_diagnostic: write_result
+                .err()
+                .map(|writer_error| format!("hostile-client writer io error: {writer_error}")),
+        },
     }
 }

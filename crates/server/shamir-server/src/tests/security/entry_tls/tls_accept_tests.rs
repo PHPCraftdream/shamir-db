@@ -23,7 +23,11 @@ async fn assert_refused(f: &TlsFixture, case: &str, payload: &[u8]) {
             "{}",
             fail(case, payload, "hostile bytes completed a TLS handshake")
         ),
-        AcceptOutcome::Refused => {}
+        AcceptOutcome::Refused { writer_diagnostic } => {
+            if let Some(diagnostic) = writer_diagnostic {
+                eprintln!("case {case}: refusal diagnostic: {diagnostic}");
+            }
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 //! Fixture: a real observability listener over a TempDir-backed ShamirDb,
 //! spawned with the production `spawn_with_byte_budget`, plus a raw TCP
-//! writer whose outcomes are typed (response status, clean EOF, or reset).
+//! writer whose outcomes are typed (response status + decoded body bytes,
+//! clean EOF, malformed response, or reset).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,10 +21,16 @@ pub(crate) const PHASE_BOUND: Duration = Duration::from_secs(2);
 /// What one raw exchange produced.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RawOutcome {
-    /// A parseable response status line arrived.
-    Response(u16),
-    /// The server closed the connection without a response.
+    /// A parseable response head arrived: status code plus the decoded body
+    /// bytes (Content-Length trimmed or chunk-decoded; body is raw bytes,
+    /// never assumed UTF-8). Framing defects are never folded into an
+    /// empty/truncated body here — they surface as `Malformed` instead.
+    Response(u16, Vec<u8>),
+    /// The server closed the connection without sending anything.
     Eof,
+    /// The server sent nonempty bytes that are not a parseable HTTP
+    /// response head. This is always a test failure, never an EOF pass.
+    Malformed(String),
     /// The read phase failed (connection reset by the peer).
     Reset(String),
 }
@@ -57,13 +64,130 @@ pub(crate) async fn spawn_server() -> (TempDir, ObservabilityHandle, ByteBudget)
     (dir, handle, budget)
 }
 
-fn status_of(bytes: &[u8]) -> Option<u16> {
-    std::str::from_utf8(bytes)
-        .ok()?
-        .lines()
-        .next()
-        .and_then(|line| line.split(' ').nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
+/// Splits the raw output at the first `\r\n\r\n`; only the head must be
+/// UTF-8/ASCII — body bytes stay raw.
+fn split_head(output: &[u8]) -> Option<(&str, &[u8])> {
+    let head_end = output.windows(4).position(|window| window == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&output[..head_end]).ok()?;
+    Some((head, &output[head_end + 4..]))
+}
+
+/// Parses only the status line (`HTTP/x.y CODE ...`) as ASCII.
+fn status_line_code(head: &str) -> Option<u16> {
+    let line = head.lines().next()?;
+    let mut parts = line.split(' ');
+    let version = parts.next()?;
+    if !version.starts_with("HTTP/") {
+        return None;
+    }
+    parts.next()?.parse::<u16>().ok()
+}
+
+/// Decodes the body honoring the response's own framing: chunked transfer
+/// encoding is de-chunked exactly; a Content-Length trims the raw bytes;
+/// otherwise everything after the head is the body (Connection: close).
+/// Every framing defect (invalid Content-Length, truncated body, bad chunk
+/// hex, incomplete chunk/CRLF, missing terminal chunk or malformed trailer
+/// section) is an `Err` — the caller must classify it as `Malformed`, never
+/// fall back to an empty or silently truncated body.
+fn body_bytes(head: &str, rest: &[u8]) -> Result<Vec<u8>, String> {
+    let mut content_length = None;
+    let mut chunked = false;
+    for line in head.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if name == "content-length" {
+            match value.parse::<usize>() {
+                Ok(len) => content_length = Some(len),
+                Err(_) => return Err(format!("invalid Content-Length header value {value:?}")),
+            }
+        }
+        if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
+            chunked = true;
+        }
+    }
+    if chunked {
+        return decode_chunks(rest);
+    }
+    match content_length {
+        Some(len) => {
+            if rest.len() < len {
+                return Err(format!(
+                    "Content-Length {len} exceeds the {available} body bytes received",
+                    available = rest.len()
+                ));
+            }
+            Ok(rest[..len].to_vec())
+        }
+        None => Ok(rest.to_vec()),
+    }
+}
+
+/// Minimal exact chunked-body decoder: `size\r\n data \r\n` repeats until a
+/// zero-size chunk; the terminal chunk is valid only when a proper final
+/// CRLF or a CRLF-terminated trailer section follows it. Any bad hex,
+/// incomplete chunk data, missing chunk CRLF, missing terminal chunk or
+/// malformed trailer section is an error, never a silent truncation.
+fn decode_chunks(mut rest: &[u8]) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    loop {
+        let Some(line_end) = rest.windows(2).position(|window| window == b"\r\n") else {
+            return Err(String::from(
+                "chunked body ended inside a chunk-size line (no CRLF)",
+            ));
+        };
+        let size_text = std::str::from_utf8(&rest[..line_end])
+            .map_err(|_| String::from("chunk-size line is not ASCII"))?;
+        let size_token = size_text.split(';').next().unwrap_or("");
+        if size_token.is_empty()
+            || !size_token.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || size_token.len() > 16
+        {
+            return Err(format!("chunk-size token {size_text:?} is not valid hex"));
+        }
+        let size = usize::from_str_radix(size_token, 16)
+            .map_err(|_| format!("chunk-size token {size_text:?} does not parse as hex"))?;
+        rest = &rest[line_end + 2..];
+        if size > rest.len() {
+            return Err(format!(
+                "chunk of {size} bytes exceeds the {} bytes remaining",
+                rest.len()
+            ));
+        }
+        body.extend_from_slice(&rest[..size]);
+        rest = &rest[size..];
+        if size == 0 {
+            // Terminal chunk: a proper final CRLF (or a trailer section of
+            // CRLF-terminated lines) must have been observed.
+            if !rest.is_empty() {
+                if !rest.ends_with(b"\r\n") {
+                    return Err(String::from(
+                        "terminal chunk trailer section does not end with CRLF",
+                    ));
+                }
+                for (index, byte) in rest.iter().enumerate() {
+                    if *byte == b'\n' && (index == 0 || rest[index - 1] != b'\r') {
+                        return Err(String::from(
+                            "terminal chunk trailer section contains a bare LF",
+                        ));
+                    }
+                    if *byte == b'\r' && rest.get(index + 1) != Some(&b'\n') {
+                        return Err(String::from(
+                            "terminal chunk trailer section contains a bare CR",
+                        ));
+                    }
+                }
+            }
+            return Ok(body);
+        }
+        if rest.len() < 2 || &rest[..2] != b"\r\n" {
+            return Err(String::from("chunk data is not terminated by CRLF"));
+        }
+        rest = &rest[2..];
+    }
 }
 
 /// Writes `payload` to the bound address, half-closes, and reads until EOF
@@ -116,12 +240,26 @@ pub(crate) async fn raw_exchange(
             "case {case}: read error: {error}; hex {}",
             hex_of(payload)
         )),
-        Ok(Ok(_written)) => match status_of(&output) {
-            Some(status) => RawOutcome::Response(status),
-            // read_to_end returns the byte count; any count with no
-            // parseable status line is a clean close (Eof).
-            None => RawOutcome::Eof,
-        },
+        Ok(Ok(_written)) if output.is_empty() => RawOutcome::Eof,
+        Ok(Ok(_written)) => {
+            // read_to_end returned bytes: either a typed response head plus
+            // body, or malformed nonempty output (explicit failure).
+            match split_head(&output).map(|(head, rest)| (status_line_code(head), head, rest)) {
+                Some((Some(status), head, rest)) => match body_bytes(head, rest) {
+                    Ok(body) => RawOutcome::Response(status, body),
+                    Err(detail) => RawOutcome::Malformed(format!(
+                        "case {case}: response body framing invalid: {detail}; \
+                         raw hex {}",
+                        hex_of(&output)
+                    )),
+                },
+                _ => RawOutcome::Malformed(format!(
+                    "case {case}: nonempty output is not a parseable HTTP response; \
+                     raw hex {}",
+                    hex_of(&output)
+                )),
+            }
+        }
     };
     // A failed write is only acceptable when the server actually answered
     // (typed response) or closed cleanly before the write could finish —
@@ -129,8 +267,8 @@ pub(crate) async fn raw_exchange(
     // means the exchange produced nothing usable: fail, never pass.
     if write_failed {
         match &outcome {
-            RawOutcome::Response(_) | RawOutcome::Eof => {}
-            RawOutcome::Reset(detail) => panic!(
+            RawOutcome::Response(_, _) | RawOutcome::Eof => {}
+            RawOutcome::Malformed(detail) | RawOutcome::Reset(detail) => panic!(
                 "case {case}: write failed and no typed response or clean EOF was observed \
                  ({detail}); hex {}",
                 hex_of(payload)

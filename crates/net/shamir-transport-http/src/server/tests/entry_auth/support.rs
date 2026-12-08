@@ -13,10 +13,6 @@ use crate::gate::{
 use crate::server::accept::{serve, ServeError};
 use crate::server::service::unauthorized_body;
 
-use crate::server::accept::tests::hostile_input::support::{case_failure, RequestModel};
-
-pub(crate) use crate::server::accept::tests::hostile_input::support::Xorshift;
-
 use bytes::Bytes;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -363,11 +359,6 @@ pub(crate) async fn start() -> Harness {
 }
 
 impl Harness {
-    /// The shared recording gate (for observations after a drive).
-    pub(crate) fn gate(&self) -> &RecordingGate {
-        &self.gate
-    }
-
     /// The shared counting admission (permit state observations).
     pub(crate) fn admission(&self) -> &CountingAdmission {
         &self.admission
@@ -575,8 +566,8 @@ pub(crate) fn head_refusal_message(case: &str, input: &[u8], status: Option<u16>
     )
 }
 
-/// The accepted single Authorization value, derived from the crate's own
-/// fixture producer: the bytes `RequestModel::fixed` emits for its
+/// The accepted single Authorization value, derived from this suite's own
+/// fixture producer: the bytes the local `RequestModel::fixed` emits for its
 /// Content-Type header field.
 pub(crate) fn seed_header_value() -> Vec<u8> {
     let model = RequestModel::fixed("POST", TARGET, &unauthorized_body());
@@ -586,4 +577,123 @@ pub(crate) fn seed_header_value() -> Vec<u8> {
         .expect("fixture encoder always emits one derived header");
     assert_eq!(name, "Content-Type");
     value.as_bytes().to_vec()
+}
+
+/// Hex-encodes at most the first 128 bytes of `input`, marking truncation.
+/// Test-local copy of the hostile-input diagnostics helper; no machine paths.
+fn hex_head(input: &[u8]) -> String {
+    let end = input.len().min(128);
+    let mut out = String::with_capacity(end * 2 + 3);
+    for byte in &input[..end] {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    if input.len() > end {
+        out.push_str("..+");
+    }
+    out
+}
+
+/// Builds a failure message with case name, optional byte offset and the
+/// truncated hex input.
+pub(crate) fn case_failure(
+    case: &str,
+    offset: Option<usize>,
+    input: &[u8],
+    detail: &str,
+) -> String {
+    let prefix = match offset {
+        Some(offset) => format!("case {case} offset {offset}"),
+        None => format!("case {case}"),
+    };
+    format!("{prefix}: {detail}; hex {}", hex_head(input))
+}
+
+/// Fixed-length body; Content-Length is derived from the bytes.
+struct FixedBody(Vec<u8>);
+
+/// Test-local HTTP/1 request model: method, target, extra headers and a
+/// fixed body. Headers and lengths are always derived by
+/// `RequestModel::encode`; no raw request literals are copied from other
+/// suites.
+struct RequestModel {
+    /// Request method (token-safe ASCII).
+    method: String,
+    /// Request target (no spaces or control bytes).
+    target: String,
+    /// Extra header fields, excluding the derived framing headers.
+    headers: Vec<(String, String)>,
+    /// Fixed body bytes.
+    body: FixedBody,
+}
+
+impl RequestModel {
+    /// Builds a fixed-body request with an application/msgpack content type.
+    fn fixed(method: &str, target: &str, body: &[u8]) -> Self {
+        Self {
+            method: method.to_owned(),
+            target: target.to_owned(),
+            headers: vec![(
+                String::from("Content-Type"),
+                String::from("application/msgpack"),
+            )],
+            body: FixedBody(body.to_vec()),
+        }
+    }
+
+    /// Encodes the model onto the wire; deterministic for a given model.
+    fn encode(&self) -> Vec<u8> {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(self.method.as_bytes());
+        wire.push(b' ');
+        wire.extend_from_slice(self.target.as_bytes());
+        wire.extend_from_slice(b" HTTP/1.1\r\n");
+        // Derived Host header: hyper's HTTP/1 server rejects HTTP/1.1
+        // requests without one, so every fixture carries this fixed value.
+        wire.extend_from_slice(b"Host: shamir.test\r\n");
+        for (name, value) in &self.headers {
+            wire.extend_from_slice(name.as_bytes());
+            wire.extend_from_slice(b": ");
+            wire.extend_from_slice(value.as_bytes());
+            wire.extend_from_slice(b"\r\n");
+        }
+        wire.extend_from_slice(b"Content-Length: ");
+        wire.extend_from_slice(self.body.0.len().to_string().as_bytes());
+        wire.extend_from_slice(b"\r\n\r\n");
+        wire.extend_from_slice(&self.body.0);
+        wire
+    }
+}
+
+/// Fixed-seed xorshift64* generator used only by this suite's tests.
+/// No dependence on wall clock, thread state or environment; the same seed
+/// always produces the same byte stream so failures are reproducible.
+pub(crate) struct Xorshift {
+    state: u64,
+}
+
+impl Xorshift {
+    /// Creates a generator from a nonzero fixed seed (zero is folded to one).
+    pub(crate) fn new(seed: u64) -> Self {
+        Self {
+            state: if seed == 0 { 1 } else { seed },
+        }
+    }
+
+    /// Produces the next 64 pseudorandom bits.
+    pub(crate) fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.state = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    /// Produces a value in `0..bound`; returns 0 when `bound` is zero.
+    pub(crate) fn below(&mut self, bound: usize) -> usize {
+        if bound == 0 {
+            return 0;
+        }
+        (self.next_u64() % bound as u64) as usize
+    }
 }

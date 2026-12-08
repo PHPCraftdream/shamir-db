@@ -204,9 +204,9 @@ async fn refusal_then_valid_control_on_same_instance() {
     let control = harness.drive(&seed_wire).await;
     control.ensure_live("same_instance_control", &seed_wire);
     support::assert_status(&control, 200, "same_instance_control", &seed_wire);
-    let seen = harness
-        .gate()
-        .take_seen()
+    let seen = control
+        .seen
+        .as_ref()
         .expect("gate must run for the control");
     assert!(!seen.multiple);
     assert_eq!(seen.value.as_deref(), Some(seed.as_slice()));
@@ -284,9 +284,9 @@ async fn production_listener_admission_releases_permits_after_refusal() {
     outcome.ensure_live("listener_control_leg", &valid_wire);
     support::assert_status(&outcome, 200, "listener_control_leg", &valid_wire);
     assert_eq!(outcome.execute_calls, 1);
-    let seen = harness
-        .gate()
-        .take_seen()
+    let seen = outcome
+        .seen
+        .as_ref()
         .expect("gate must run for the listener control leg");
     assert!(!seen.multiple);
     assert_eq!(seen.value.as_deref(), Some(seed.as_slice()));

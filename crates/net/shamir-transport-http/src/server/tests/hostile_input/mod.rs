@@ -15,7 +15,7 @@
 //! construction (input length or explicit round count), so the watchdog only
 //! ever fires at await points in the async harnesses.
 
-pub(super) mod support;
+mod support;
 
 mod budget_tests;
 mod continuation_tests;

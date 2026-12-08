@@ -5,11 +5,10 @@
 
 use super::support::{
     exchange, exchange_with_hook, hex_head, RecordingRoutes, RequestModel, Xorshift, BEGIN_LIMIT,
+    ROUTE,
 };
 use crate::server::service::unauthorized_body;
 use std::sync::Arc;
-
-const ROUTE: &str = "/shamir/v1/auth/begin";
 
 fn seed_request() -> Vec<u8> {
     RequestModel::fixed("POST", ROUTE, &unauthorized_body()).encode()

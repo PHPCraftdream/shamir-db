@@ -18,13 +18,51 @@ use super::support::{raw_exchange, spawn_server, RawOutcome, FUZZ_BUDGET_CAP};
 use crate::byte_budget::ByteBudget;
 use crate::observability::ObservabilityHandle;
 
-/// Control writer: this service has NO typed HTTP request serializer (the
-/// crate only ever ANSWERS HTTP; it never composes client requests), so the
-/// control request uses the crate's own normal HTTP writer shape — the same
-/// request-line form the sibling production tests (`handle_tests.rs`) write
-/// on the wire: request line, `Host`, `Connection: close`, empty body.
+/// Typed control request model. STATEMENT ON PRODUCERS: no typed HTTP
+/// request serializer exists anywhere in this crate (the observability
+/// service only ever ANSWERS HTTP; it never composes client requests), and
+/// the sibling production writer in `handle_tests.rs` is private to its own
+/// module path, so no crate producer is reusable here. This local model is
+/// therefore the suite's own service-specific control: it composes the
+/// request from typed fields with explicit CRLF line endings using the
+/// standard HTTP/1.1 writer grammar, and it shares no code with the test
+/// parser in `support.rs`, so the control stays independent from the
+/// response-parsing implementation it exercises.
+struct HealthRequest {
+    method: &'static str,
+    target: &'static str,
+    host: &'static str,
+    connection: &'static str,
+}
+
+impl HealthRequest {
+    /// Encodes the request-line plus standard fields with explicit CRLF
+    /// terminators and the mandatory empty-line end of head.
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(self.method.as_bytes());
+        out.push(b' ');
+        out.extend_from_slice(self.target.as_bytes());
+        out.extend_from_slice(b" HTTP/1.1\r\n");
+        out.extend_from_slice(b"Host: ");
+        out.extend_from_slice(self.host.as_bytes());
+        out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(b"Connection: ");
+        out.extend_from_slice(self.connection.as_bytes());
+        out.extend_from_slice(b"\r\n\r\n");
+        out
+    }
+}
+
+/// Builds the `/healthz` control request bytes from the typed model.
 fn healthz_control() -> Vec<u8> {
-    b"GET /healthz HTTP/1.1\r\nHost: shamir.test\r\nConnection: close\r\n\r\n".to_vec()
+    HealthRequest {
+        method: "GET",
+        target: "/healthz",
+        host: "shamir.test",
+        connection: "close",
+    }
+    .encode()
 }
 
 /// Fails with case name and truncated hex input.
@@ -51,7 +89,7 @@ async fn assert_typed(
 ) {
     let outcome = raw_exchange(handle, case, payload).await;
     match outcome {
-        RawOutcome::Response(status) => {
+        RawOutcome::Response(status, _) => {
             // Only a documented success outcome or a typed refusal status
             // is acceptable; an arbitrary 5xx (e.g. a panic mapped to 500)
             // is a finding, not a pass.
@@ -68,6 +106,14 @@ async fn assert_typed(
             );
         }
         RawOutcome::Eof => {}
+        RawOutcome::Malformed(detail) => panic!(
+            "{}",
+            fail(
+                case,
+                payload,
+                &format!("malformed nonempty response: {detail}")
+            )
+        ),
         RawOutcome::Reset(reason) => panic!(
             "{}",
             fail(
@@ -85,19 +131,55 @@ async fn assert_typed(
         "budget cap must stay configured"
     );
     let control = raw_exchange(handle, "healthz_control_after_refusal", &healthz_control()).await;
-    assert_eq!(
-        control,
-        RawOutcome::Response(200),
-        "{}",
-        fail(case, payload, "healthz control broke after the refusal")
+    assert_healthz_ok(
+        &control,
+        case,
+        payload,
+        "healthz control broke after the refusal",
     );
+}
+
+/// Exact `/healthz` body contract: the documented producer `healthz()` in
+/// `observability/mod.rs` returns `"ok\n"`; the decoded body bytes must be
+/// exactly that, and the status exactly 200.
+fn assert_healthz_ok(outcome: &RawOutcome, case: &str, payload: &[u8], detail: &str) {
+    match outcome {
+        RawOutcome::Response(200, body) => {
+            assert_eq!(
+                body,
+                b"ok\n".as_slice(),
+                "{}",
+                fail(
+                    case,
+                    payload,
+                    &format!(
+                        "{detail}: body {:?} != b\"ok\\n\"",
+                        String::from_utf8_lossy(body)
+                    )
+                )
+            );
+        }
+        other => panic!(
+            "{}",
+            fail(
+                case,
+                payload,
+                &format!("{detail}: got {other:?}, expected 200 with body b\"ok\\n\"")
+            )
+        ),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn accepted_seed_control_returns_200_healthz() {
     let (_dir, handle, budget) = spawn_server().await;
     let outcome = raw_exchange(&handle, "seed_control", &healthz_control()).await;
-    assert_eq!(outcome, RawOutcome::Response(200));
+    assert_healthz_ok(
+        &outcome,
+        "seed_control",
+        &healthz_control(),
+        "accepted seed control",
+    );
     assert_eq!(budget.cap(), Some(FUZZ_BUDGET_CAP));
 }
 
@@ -106,11 +188,16 @@ async fn empty_connection_is_a_clean_close() {
     let (_dir, handle, _budget) = spawn_server().await;
     let outcome = raw_exchange(&handle, "empty_connection", b"").await;
     assert!(
-        matches!(outcome, RawOutcome::Eof | RawOutcome::Response(400)),
+        matches!(outcome, RawOutcome::Eof | RawOutcome::Response(400, _)),
         "empty connection must close cleanly or answer 400"
     );
     let control = raw_exchange(&handle, "healthz_control_after_empty", &healthz_control()).await;
-    assert_eq!(control, RawOutcome::Response(200));
+    assert_healthz_ok(
+        &control,
+        "healthz_control_after_empty",
+        b"",
+        "healthz control broke after the empty connection",
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
