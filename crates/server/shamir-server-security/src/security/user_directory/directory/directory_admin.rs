@@ -296,3 +296,6 @@ impl FjallUserDirectory {
         Ok(user_id)
     }
 }
+
+#[cfg(test)]
+mod hostile_input;
