@@ -182,7 +182,8 @@ fn single_row_estimate_yields_one_chunk() {
 /// workers or bounds.
 #[test]
 fn empty_or_unknown_estimate_yields_single_whole_space_chunk() {
-    for (first, last) in [(None, None), (Some(&key(1, 0)), Some(&key(9, 9)))] {
+    let (low, high) = (key(1, 0), key(9, 9));
+    for (first, last) in [(None, None), (Some(&low[..]), Some(&high[..]))] {
         let chunks = split_key_space(first, last, 0, 4);
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0], KeyChunk { lo: None, hi: None });

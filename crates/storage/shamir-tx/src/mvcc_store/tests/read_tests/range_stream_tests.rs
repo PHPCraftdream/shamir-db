@@ -42,7 +42,7 @@ async fn collect_unordered(
 async fn collect_ordered(
     stream: impl futures::Stream<Item = DbResult<Vec<(Bytes, Bytes)>>>,
 ) -> Vec<(Bytes, Bytes)> {
-    let mut out = collect_unordered(stream).await;
+    let out = collect_unordered(stream).await;
     for w in out.windows(2) {
         assert!(
             w[0].0.as_ref() < w[1].0.as_ref(),
@@ -102,13 +102,15 @@ async fn fixture_with_overlay_only_keys(spec: &[(u64, u8, &str)]) -> Fixture {
         .await
         .unwrap();
     gate.publish_committed_max(version);
-    version += 1;
     // Overlay-only keys (never drained to history): raw overlay entries at a
     // version ≤ pin (the update above published version 7) so they are
     // visible at the pin but absent from the history log.
     for (t, tail, val) in spec {
-        mvcc.overlay()
-            .insert(RecordKey::from(key(*t, *tail)), 7, Bytes::from(*val));
+        mvcc.overlay().insert(
+            RecordKey::from(key(*t, *tail)),
+            7,
+            Bytes::copy_from_slice(val.as_bytes()),
+        );
     }
     let pin = gate.last_committed();
     Fixture { gate, mvcc, pin }
@@ -294,7 +296,7 @@ async fn split_boundary_on_timestamp_prefix_retains_shared_prefix_keys() {
     // contract).
     let boundary_hits = concat
         .iter()
-        .filter(|(k, _)| k.as_ref() == boundary.as_slice())
+        .filter(|(k, _)| k.as_ref() == &boundary[..])
         .count();
     assert_eq!(
         boundary_hits, 1,
