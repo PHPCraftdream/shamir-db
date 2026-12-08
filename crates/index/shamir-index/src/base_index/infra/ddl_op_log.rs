@@ -11,6 +11,7 @@
 //! lifecycle management (minting, state transitions, recovery writes) lives in the DDL
 //! handlers and recovery functions.
 
+use bincode::Options;
 use bytes::Bytes;
 use futures::StreamExt;
 use shamir_query_types::read::{DdlOpKind, DdlOpState, DdlOpStatus};
@@ -138,7 +139,10 @@ pub(crate) fn decode_op_status(bytes: &Bytes) -> Result<Option<DdlOpStatus>, DbE
             DDL_OP_LOG_VERSION
         )));
     }
-    bincode::deserialize::<DiskDdlOpStatus>(&bytes[1..])
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes()
+        .deserialize::<DiskDdlOpStatus>(&bytes[1..])
         .map(|status| Some(status.into()))
         .map_err(|e| DbError::Codec(format!("DdlOpStatus decode failed: {e}")))
 }
