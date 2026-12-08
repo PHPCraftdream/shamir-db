@@ -562,7 +562,7 @@ impl RequestHandler for ShamirDbHandler {
     ) -> shamir_connect::server::dispatch::HandlerFuture<'a> {
         Box::pin(async move {
             let request: DbRequest = match shamir_query_types::validate_request_alias_caps(req)
-                .and_then(|()| rmp_serde::from_slice(req))
+                .and_then(|()| super::super::native_handler::decode_db_request_strict(req))
             {
                 Ok(request) => request,
                 Err(e) => {
