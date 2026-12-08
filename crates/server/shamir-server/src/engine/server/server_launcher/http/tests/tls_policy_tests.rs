@@ -267,7 +267,7 @@ fn signature_algorithm_value_and_extension_shapes_are_refused() {
         ),
         (
             "sig value nonzero unused bits",
-            build(&[], &alg_oid, &[0x03, 0x02, 0x01, 0xfe]),
+            build(&[], &alg_oid, &[0x03, 0x02, 0x01, 0xff]),
             false,
         ),
         (

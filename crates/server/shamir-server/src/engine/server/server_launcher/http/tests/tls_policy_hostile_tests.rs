@@ -855,7 +855,7 @@ fn illegal_optional_tbs_fields_are_refused() {
                 "issuerUniqueID eight unused bits",
             ),
             (
-                vec![wrap(0x81, &[0x01, 0xfe])],
+                vec![wrap(0x81, &[0x01, 0xff])],
                 "issuerUniqueID nonzero unused bits",
             ),
             (
