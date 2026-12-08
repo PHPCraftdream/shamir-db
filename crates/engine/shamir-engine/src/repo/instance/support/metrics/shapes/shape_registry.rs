@@ -39,12 +39,16 @@ const SNAPSHOT_GUARD_ATTEMPTS: u32 = 64;
 /// executions recorded since the last reset` — is a *quiescent* property: it
 /// holds only while no recorder is concurrently writing. A recorder that adds
 /// to a row after the copy, or inserts a new row after the copy, is missing
-/// from both places. What the guard below guarantees under concurrency is
-/// narrower but true: no counter is counted twice across a trim.
+/// from both places. What the guard below guarantees under concurrency —
+/// and only when its acquisition succeeds — is narrower but true: no counter
+/// is counted twice across a trim.
 ///
-/// A snapshot copies the rows under the same cold-path guard the trimmer
-/// takes, so a trim cannot fold evicted counters into `(other)` between the
-/// row copy and the `(other)` read.
+/// When the snapshot's guard acquisition succeeds, it copies the rows under
+/// the same cold-path guard the trimmer takes, so a trim cannot fold evicted
+/// counters into `(other)` between the row copy and the `(other)` read. If
+/// the guard is not acquired within the bounded attempts, the fallback copy
+/// is best-effort: the same execution can be counted both in a listed row
+/// and in `(other)`.
 struct ShapeState {
     rows: HashMap<[u8; 16], ShapeRow, THasher>,
     other: ShapeRow,
@@ -147,17 +151,20 @@ impl ShapeState {
     /// Copy of every row and the `other` bucket; `tracked` is the number of
     /// rows copied, not the reservation mirror.
     ///
-    /// The copy is taken under the same cold-path guard as [`trim`](Self::trim),
-    /// so a trim cannot fold evicted counters into `(other)` between the row
-    /// copy and the `(other)` read — that is all the guard buys: no counter is
-    /// counted twice across a trim. The accounting equality
+    /// When the guard is acquired, the copy is taken under the same cold-path
+    /// guard as [`trim`](Self::trim), so a trim cannot fold evicted counters
+    /// into `(other)` between the row copy and the `(other)` read — that is
+    /// all the guard buys: no counter is counted twice across a trim. The
+    /// accounting equality
     /// `sum(rows.executions) + other.executions == executions recorded since
     /// the last reset` is a *quiescent* property on top of that and holds
     /// only while no recorder is concurrently writing (a recorder that adds to
     /// a row after the copy, or inserts a new row after the copy, is missing
     /// from both places). A snapshot that cannot take the guard within
-    /// [`SNAPSHOT_GUARD_ATTEMPTS`] attempts returns the documented best-effort
-    /// copy.
+    /// [`SNAPSHOT_GUARD_ATTEMPTS`] attempts falls back to the documented
+    /// best-effort copy: without the guard, a concurrent trim can move
+    /// counters between the two reads and the same execution can be counted
+    /// both in a listed row and in `(other)`.
     fn snapshot(&self) -> ShapeStatsSnapshot {
         self.snapshot_with(|| {})
     }
@@ -170,8 +177,14 @@ impl ShapeState {
     /// `(other)` read, and released by [`ExclusiveGuard`] on the way
     /// out — a panic in `between` still releases it. As in
     /// [`snapshot`](Self::snapshot), the rows-plus-`(other)` equality holds
-    /// only while no recorder writes concurrently; the guard guarantees the
-    /// narrower property that no counter is counted twice across a trim.
+    /// only while no recorder writes concurrently; when the guard is taken,
+    /// it guarantees the narrower property that no counter is counted twice
+    /// across a trim.
+    ///
+    /// Best-effort: when [`SNAPSHOT_GUARD_ATTEMPTS`] attempts are exhausted,
+    /// the unguarded fallback copies rows and reads `(other)` separately, so
+    /// under concurrent insert pressure a row that a concurrent trim folds
+    /// into `(other)` can be counted both in a listed row and in `(other)`.
     fn snapshot_with(&self, between: impl FnOnce()) -> ShapeStatsSnapshot {
         let guard = ExclusiveGuard::acquire_bounded(&self.exclusive);
         let guarded = guard.is_some();
@@ -304,9 +317,13 @@ impl Drop for ExclusiveGuard<'_> {
 /// pins one state and copies rows and `other` from it only. The snapshot's
 /// `tracked` value is the number of copied rows; the atomic reservation mirror
 /// remains the capacity counter read by [`ShapeRegistry::tracked`]. A
-/// concurrent reset cannot mix rows and `(other)` from different generations, and the
-/// copy is taken under the same cold-path guard as the trimmer, so the rows
-/// and `(other)` belong to one logical state instead of straddling a trim.
+/// concurrent reset cannot mix rows and `(other)` from different generations,
+/// and — when the snapshot guard is acquired — the copy is taken under the
+/// same cold-path guard as the trimmer, so the rows and `(other)` belong to
+/// one logical state instead of straddling a trim. After the bounded guard
+/// acquisition attempts are exhausted, the fallback copy is best-effort: a
+/// concurrent trim can move counters into `(other)` between the reads, and
+/// the same execution can appear both in a listed row and in `(other)`.
 ///
 /// [`reset`](Self::reset) *replaces* the state instead of clearing it in
 /// place. A reset discards the old state, and observations pinned to it are
@@ -393,18 +410,24 @@ impl ShapeRegistry {
     }
 
     /// Cold-path copy of every tracked shape and the `other` bucket, taken
-    /// from a single state and under the same cold-path guard as the
-    /// trimmer, so the parts belong to one logical generation: a concurrent
-    /// reset yields exactly one generation, never a mix, and a concurrent
-    /// trim cannot move counters into `(other)` between the row copy and the
-    /// `(other)` read (which would count them twice).
+    /// from a single state, so the parts belong to one logical generation;
+    /// only when the guard is acquired is the copy also taken under the same
+    /// cold-path guard as the trimmer. Then: a concurrent
+    /// reset yields exactly one generation, never a mix, and — when the snapshot
+    /// guard is acquired — a concurrent trim cannot move counters into `(other)`
+    /// between the row copy and the `(other)` read (which would count them
+    /// twice). The fallback copy taken after the bounded guard acquisition
+    /// attempts are exhausted is best-effort and does not carry that guarantee:
+    /// the same execution can appear both in a listed row and in `(other)`, as
+    /// [`snapshot_with`](ShapeState::snapshot_with) documents.
     ///
     /// The accounting equality `sum(rows.executions) + other.executions ==
     /// executions recorded since the last reset` is a *quiescent* property: it
     /// holds only while no recorder is concurrently writing, because a
     /// recorder that adds to a row after the copy, or inserts a new row after
     /// the copy, is missing from both places. What the guard guarantees under
-    /// concurrency is narrower: no counter is counted twice across a trim. A
+    /// concurrency — when acquired — is narrower: no counter is counted
+    /// twice across a trim. A
     /// snapshot that cannot take the guard in its bounded number of attempts
     /// returns the documented best-effort copy.
     pub fn snapshot(&self) -> ShapeStatsSnapshot {
