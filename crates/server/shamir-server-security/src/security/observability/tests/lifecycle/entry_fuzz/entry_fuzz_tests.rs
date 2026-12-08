@@ -18,6 +18,9 @@ use super::support::{body_bytes, raw_exchange, spawn_server, RawOutcome, FUZZ_BU
 use crate::byte_budget::ByteBudget;
 use crate::observability::ObservabilityHandle;
 
+/// Concurrent connections per group in the exhaustive mutation sweep.
+const CASE_CONCURRENCY: usize = 16;
+
 /// Typed control request model. STATEMENT ON PRODUCERS: no typed HTTP
 /// request serializer exists anywhere in this crate (the observability
 /// service only ever ANSWERS HTTP; it never composes client requests), and
@@ -250,8 +253,16 @@ async fn mutated_healthz_requests_stay_typed() {
         String::from("unknown_route"),
         b"GET /nope HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".to_vec(),
     ));
-    for (case, payload) in cases {
-        assert_typed(&handle, &budget, &case, &payload).await;
+    // Every incomplete head is held open until the 2 s read deadline, so the
+    // cases run in concurrent groups of `CASE_CONCURRENCY` (independent
+    // connections to one listener) instead of one deadline after another.
+    for group in cases.chunks(CASE_CONCURRENCY) {
+        futures_util::future::join_all(
+            group
+                .iter()
+                .map(|(case, payload)| assert_typed(&handle, &budget, case, payload)),
+        )
+        .await;
     }
 }
 
