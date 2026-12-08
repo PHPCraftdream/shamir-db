@@ -40,7 +40,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
-use shamir_connect::common::envelope::RequestEnvelope;
+use shamir_connect::common::envelope::{RequestEnvelope, RequestEnvelopeView};
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
@@ -465,11 +465,6 @@ fn ping_envelope(sid: [u8; 32]) -> Vec<u8> {
         .expect("encode ping control envelope")
 }
 
-fn is_invalid_envelope(reply: Option<&Reply>) -> bool {
-    matches!(reply,
-        Some(Reply::Error(ErrorMirror { error, .. })) if error == "invalid_envelope")
-}
-
 fn is_success(reply: Option<&Reply>) -> bool {
     matches!(reply, Some(Reply::Success(_)))
 }
@@ -525,10 +520,11 @@ fn control_ping_envelope_is_dispatched() {
 }
 
 /// Shared per-case verdict oracle. Classification comes from the SAME
-/// decoder the loop uses, and every verdict carries an asserted outcome:
-/// - undecodable frame: typed `invalid_envelope` refusal, NO handler
-///   execution, and the SAME connection still dispatches the valid
-///   control exactly once afterwards;
+/// strict borrowed decoder the loop uses (`RequestEnvelopeView::from_msgpack`,
+/// whole-input policy), and every verdict carries an asserted outcome:
+/// - undecodable frame (incl. trailing bytes after a valid prefix):
+///   `invalid_envelope` refusal with `rid: None` (rid untrusted on a
+///   malformed outer frame), NO execution, then same-loop control once;
 /// - foreign session id: immediate close, no reply, NO handler
 ///   execution, and a valid control on a FRESH connection of the SAME
 ///   fixture executes exactly once;
@@ -543,9 +539,13 @@ async fn assert_envelope_verdict(
     seed_decoded: &RequestEnvelope,
 ) {
     let exec_before = fixture.executions();
-    let decoded = RequestEnvelope::from_msgpack(&frame);
-    match decoded {
-        Err(_) => {
+    // Classify with the SAME strict borrowed decoder the loop uses; the view's borrow ends here.
+    let classification = match RequestEnvelopeView::from_msgpack(&frame) {
+        Err(_) => Err(()),
+        Ok(view) => Ok(view.session_id != &fixture.sid[..]),
+    };
+    match classification {
+        Err(()) => {
             // Refusal pair on the SAME live loop: malformed frame first,
             // then the valid Ping control; the input sender is kept alive
             // until BOTH replies are observed, only then EOF/join.
@@ -553,10 +553,13 @@ async fn assert_envelope_verdict(
             let mut harness = open_loop(fixture);
             harness.feed(case, frame).await;
             let refusal = harness.wait_reply(case).await;
-            assert!(
-                is_invalid_envelope(refusal.as_ref()),
-                "{case}: expected invalid_envelope refusal, got {refusal:?}"
-            );
+            match refusal {
+                Some(Reply::Error(ErrorMirror { rid, error })) => {
+                    assert_eq!(rid, None, "{case}: malformed frame: no trusted rid");
+                    assert_eq!(error, "invalid_envelope", "{case}: wrong refusal");
+                }
+                other => panic!("{case}: expected invalid_envelope refusal: {other:?}"),
+            }
             assert_eq!(
                 fixture.executions() - exec_before,
                 0,
@@ -578,7 +581,9 @@ async fn assert_envelope_verdict(
             harness.assert_no_more_replies(&case_ctrl);
             harness.shutdown(&case_ctrl).await;
         }
-        Ok(value) if value.session_id != fixture.sid => {
+        Ok(true) => {
+            let value = RequestEnvelope::from_msgpack(&frame)
+                .expect("strict-accepted frame not owned-decodable");
             assert_ne!(
                 &value, seed_decoded,
                 "{case}: accepted decode equals the seed value (ignored byte)"
@@ -610,7 +615,9 @@ async fn assert_envelope_verdict(
             )
             .await;
         }
-        Ok(value) => {
+        Ok(false) => {
+            let value = RequestEnvelope::from_msgpack(&frame)
+                .expect("strict-accepted frame not owned-decodable");
             assert_ne!(
                 &value, seed_decoded,
                 "{case}: accepted decode equals the seed value (ignored byte)"
@@ -889,25 +896,14 @@ fn inflate_bin_declared_len_req_control_matches_real_header() {
     });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose): a valid
-/// scope-permitted `DbRequest::Ping` envelope with one appended trailing byte on the OUTER request-envelope
-/// frame is still decoded and dispatched by the consumer at
-/// `token_loop.rs:278` (`RequestEnvelopeView::from_msgpack(&frame)`),
-/// because pinned rmp-serde 1.3.1 `from_slice` (`decode.rs:1171-1188`)
-/// delegates to `from_read_ref`, which deserializes a single value and
-/// never asserts end-of-input — appended trailing bytes after the decoded
-/// outer envelope value are silently accepted. This test encodes the
-/// desired strict behaviour (trailing bytes on the outer frame must be
-/// refused as `invalid_envelope` with zero handler executions) and is
-/// expected to fail until the consumer rejects trailing bytes explicitly.
-/// The seed is the scope-permitted Ping envelope so any acceptance is
-/// isolated from token-scope denial: if the trailing byte is accepted and
-/// dispatched, the handler runs and a successful `pong` reply appears —
-/// the strict verdict must instead be `invalid_envelope` with zero
-/// handler executions, so the test fails only when outer trailing bytes
-/// are accepted.
+/// A valid scope-permitted `DbRequest::Ping` envelope with one appended
+/// trailing byte on the OUTER request-envelope frame must be refused as
+/// `invalid_envelope` with zero handler executions. The seed is the
+/// scope-permitted Ping envelope so any acceptance is isolated from
+/// token-scope denial: if the trailing byte were accepted and dispatched,
+/// the handler would run and a successful `pong` reply would appear.
 #[test]
-fn red_appended_trailing_byte_is_refused() {
+fn appended_trailing_byte_on_envelope_frame_is_refused_as_invalid_envelope() {
     let case = "appended trailing byte".to_owned();
     with_watchdog(case.clone(), move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -932,8 +928,9 @@ fn red_appended_trailing_byte_is_refused() {
             let mut harness = open_loop(&fixture);
             harness.feed(&case, frame).await;
             match harness.wait_reply(&case).await {
-                Some(Reply::Error(ErrorMirror { error, .. })) => {
+                Some(Reply::Error(ErrorMirror { rid, error })) => {
                     assert_eq!(error, "invalid_envelope", "{case}: wrong refusal");
+                    assert_eq!(rid, None, "{case}: malformed frame: no trusted rid");
                     assert_eq!(
                         fixture.executions() - exec_before,
                         0,
@@ -944,6 +941,59 @@ fn red_appended_trailing_byte_is_refused() {
                     panic!("{case}: trailing byte after the envelope was not refused: {other:?}")
                 }
             }
+            harness.shutdown(&case).await;
+        });
+    });
+}
+
+/// INNER strictness: a valid OUTER envelope whose `req` is the producer
+/// `DbRequest::Ping` bytes plus ONE appended MessagePack nil byte must be
+/// refused as `invalid_request` PRESERVING rid Some(7), ZERO executions,
+/// then the same loop dispatches valid Ping (ignoring nil would pong).
+#[test]
+fn inner_req_trailing_byte_is_invalid_request_with_rid() {
+    let case = "inner req trailing byte".to_owned();
+    with_watchdog(case.clone(), move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("case runtime");
+        runtime.block_on(async {
+            let fixture = TokenFixture::open().await;
+            let mut req = ping_request();
+            req.push(0xC0); // one MessagePack nil byte appended to req ONLY
+            let frame = RequestEnvelope::new(fixture.sid, Some(7), req)
+                .to_msgpack()
+                .expect("encode outer envelope");
+            RequestEnvelopeView::from_msgpack(&frame).expect("outer envelope strictly valid");
+            let exec_before = fixture.executions();
+            let mut harness = open_loop(&fixture);
+            harness.feed(&case, frame).await;
+            match harness.wait_reply(&case).await {
+                Some(Reply::Error(ErrorMirror { rid, error })) => {
+                    assert_eq!(rid, Some(7), "{case}: trusted rid not preserved");
+                    assert_eq!(error, "invalid_request", "{case}: wrong refusal");
+                }
+                other => panic!("{case}: inner trailing byte not refused: {other:?}"),
+            }
+            harness.assert_no_more_replies(&case);
+            assert_eq!(
+                fixture.executions() - exec_before,
+                0,
+                "{case}: refusal ran handler"
+            );
+            harness.feed(&case, ping_envelope(fixture.sid)).await;
+            let ctrl = harness.wait_reply(&case).await;
+            assert!(
+                is_success(ctrl.as_ref()),
+                "{case}: no control dispatch: {ctrl:?}"
+            );
+            assert_eq!(
+                fixture.executions() - exec_before,
+                1,
+                "{case}: control ran once"
+            );
+            harness.assert_no_more_replies(&case);
             harness.shutdown(&case).await;
         });
     });

@@ -14,6 +14,7 @@
 //! ```
 
 use crate::common::error::{Error, Result};
+use crate::common::primitives::msgpack_extent;
 use crate::common::types::limits;
 use serde::{Deserialize, Serialize};
 use std::convert::TryInto;
@@ -52,7 +53,14 @@ impl RequestEnvelope {
     }
 
     /// Decode from msgpack bytes.
+    ///
+    /// STRICT-DECODERS: the buffer must hold exactly one MessagePack
+    /// value and nothing else (bounded scanner pre-check, then the
+    /// borrowed `from_slice` decode). Trailing bytes and malformed /
+    /// truncated / over-deep input are refused with a typed `Encoding`
+    /// error instead of being silently ignored.
     pub fn from_msgpack(buf: &[u8]) -> Result<Self> {
+        require_single_value_msgpack("envelope decode", buf)?;
         rmp_serde::from_slice(buf).map_err(|e| Error::Encoding(format!("envelope decode: {e}")))
     }
 
@@ -131,11 +139,37 @@ pub struct RequestEnvelopeView<'a> {
     pub req: &'a [u8],
 }
 
+/// STRICT-DECODERS (#2203 part b): peer bytes are decoded strictly — the
+/// buffer must hold exactly one MessagePack value and nothing else.
+/// `rmp_serde::from_slice` stops after the first value and silently
+/// ignores appended bytes, so the full-consumption check runs the bounded,
+/// non-allocating, iterative extent scanner
+/// ([`msgpack_extent::scan`]) over the same input before the decode —
+/// no `Cursor`, no `IgnoredAny`, no payload copy. Malformed, truncated,
+/// reserved-marker or over-sized (> [`msgpack_extent::DEFAULT_MAX_INPUT`])
+/// input is refused. No wire-format change: valid single-value frames behave
+/// exactly as before.
+fn require_single_value_msgpack(context: &str, buf: &[u8]) -> Result<()> {
+    match msgpack_extent::scan(buf) {
+        Some(len) if len == buf.len() => Ok(()),
+        Some(_) => Err(Error::Encoding(format!(
+            "{context}: trailing bytes after the envelope value"
+        ))),
+        None => Err(Error::Encoding(format!(
+            "{context}: malformed, truncated, oversized or over-deep msgpack"
+        ))),
+    }
+}
+
 impl<'a> RequestEnvelopeView<'a> {
     /// Decode from msgpack bytes WITHOUT copying.
     ///
     /// The returned view borrows from `buf`; `buf` must outlive the view.
+    ///
+    /// STRICT-DECODERS: trailing bytes after the envelope value are
+    /// refused (typed `Encoding` error), never silently ignored.
     pub fn from_msgpack(buf: &'a [u8]) -> Result<Self> {
+        require_single_value_msgpack("envelope view decode", buf)?;
         rmp_serde::from_slice(buf)
             .map_err(|e| Error::Encoding(format!("envelope view decode: {e}")))
     }

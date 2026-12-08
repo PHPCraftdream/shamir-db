@@ -43,3 +43,5 @@ mod dispatch_hostile_tests;
 mod resume_hostile_tests;
 
 mod resume_proof_dispatch_tests;
+
+mod trailing_byte_tests;

@@ -17,6 +17,32 @@ use super::scope::{classify_request, Decision};
 use super::RestGateRails;
 
 type OwnerName = dyn Fn(&[u8; 16]) -> String + Send + Sync;
+
+/// STRICT-DECODERS (#2203 part b): the REST peer-request decode must
+/// consume exactly the whole body. The bounded, non-allocating, iterative
+/// extent scanner (`shamir_connect::common::msgpack_extent::
+/// scan`) pre-checks the shape — malformed, truncated, reserved-marker,
+/// oversized or over-deep input is refused — then the ORIGINAL borrowed
+/// `rmp_serde::from_slice` decodes. Trailing bytes are refused too. The
+/// error type is unchanged (`rmp_serde::decode::Error`), so the caller's
+/// existing typed `BadRequest` / `invalid_request` refusal is preserved;
+/// valid single-value bodies behave exactly as before.
+fn decode_db_request_strict(body: &[u8]) -> Result<DbRequest, rmp_serde::decode::Error> {
+    match shamir_connect::common::msgpack_extent::scan(body) {
+        Some(len) if len == body.len() => {}
+        Some(_) => {
+            return Err(rmp_serde::decode::Error::Syntax(
+                "trailing bytes after the request value".to_owned(),
+            ));
+        }
+        None => {
+            return Err(rmp_serde::decode::Error::Syntax(
+                "malformed, truncated, oversized or over-deep request value".to_owned(),
+            ));
+        }
+    }
+    rmp_serde::from_slice(body)
+}
 pub type NativeHandler = dyn for<'a> Fn(
         &'a Session,
         DbRequest,
@@ -235,7 +261,7 @@ impl RestExecutor<Verified> for RestHandler {
         if shamir_query_types::validate_request_alias_caps(&body).is_err() {
             return Self::error("invalid_request", ExecStatus::BadRequest);
         }
-        let request: DbRequest = match rmp_serde::from_slice(&body) {
+        let request: DbRequest = match decode_db_request_strict(&body) {
             Ok(request) => request,
             Err(_) => return Self::error("invalid_request", ExecStatus::BadRequest),
         };

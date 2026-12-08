@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use shamir_connect::common::crypto::Ed25519Keypair;
 use shamir_connect::common::kdf_params::KdfParams;
+use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::server::admin::UserDirectory;
@@ -48,6 +49,13 @@ pub(crate) const FIXTURE_BINDING: BindingMode = BindingMode::TlsNoExport;
 pub(crate) const FIXTURE_EXPORTER: [u8; 32] = [7u8; 32];
 /// Resumption ticket key of the fixture resume config.
 pub(crate) const TICKET_KEY: [u8; 32] = [42u8; 32];
+/// Per-user Argon2id salt of the fixture user record — shared by
+/// [`FixtureCores::open`] and [`FixtureCores::open_with_stored_key`].
+pub(crate) const FIXTURE_SALT: [u8; 16] = [0xa1u8; 16];
+/// Known password whose SCRAM `DerivedKeys` derivation (Argon2id over
+/// [`FIXTURE_SALT`] with `KdfParams::DEFAULT`) matches the user record
+/// installed by [`FixtureCores::open_with_stored_key`].
+pub(crate) const FIXTURE_PASSWORD: &str = "fixture-alice-password";
 
 /// Fixed-seed xorshift64* PRNG (deterministic; std only).
 pub(crate) struct XorShift(u64);
@@ -232,20 +240,53 @@ pub(crate) struct FixtureCores {
     pub(crate) counters: Arc<InMemoryConsumedCounters>,
 }
 
+/// Fixture user record (shared by `open` and `open_with_stored_key`):
+/// the existing salt / server_key / KDF choices, parameterised only over
+/// the stored key.
+fn alice_record(stored_key: shamir_connect::common::crypto::StoredKey) -> UserRecord {
+    UserRecord {
+        salt: FIXTURE_SALT,
+        stored_key,
+        server_key: Zeroizing::new([0u8; 32]),
+        kdf_params: KdfParams::DEFAULT,
+        tickets_invalid_before_ns: 0,
+    }
+}
+
 impl FixtureCores {
     /// Open one fjall directory and register the fixture user `alice`.
     pub(crate) fn open() -> Self {
+        Self::open_with_record(alice_record(shamir_connect::common::crypto::StoredKey(
+            [0xc3u8; 32],
+        )))
+    }
+
+    /// Like [`Self::open`], but the fixture user's `stored_key` is the
+    /// REAL SCRAM derivation of [`FIXTURE_PASSWORD`] under
+    /// [`FIXTURE_SALT`] and `KdfParams::DEFAULT` (one Argon2id pass), so
+    /// a test can build a cryptographically valid `client_proof` for the
+    /// challenge this directory issues. Returns the derived key set.
+    /// Default `open()` semantics are unchanged.
+    pub(crate) fn open_with_stored_key() -> (Self, DerivedKeys) {
+        let derived = DerivedKeys::derive(
+            FIXTURE_PASSWORD.as_bytes(),
+            &FIXTURE_SALT,
+            &KdfParams::DEFAULT,
+        )
+        .expect("derive fixture stored key");
+        (
+            Self::open_with_record(alice_record(derived.stored_key)),
+            derived,
+        )
+    }
+
+    /// Shared core construction over a fixed user record (the existing
+    /// `open()` body, unchanged).
+    fn open_with_record(record: UserRecord) -> Self {
         let dir = tempfile::TempDir::new().expect("fixture tempdir");
         let user_dir = Arc::new(
             FjallUserDirectory::open(dir.path().join("users")).expect("open fixture directory"),
         );
-        let record = UserRecord {
-            salt: [0xa1u8; 16],
-            stored_key: shamir_connect::common::crypto::StoredKey([0xc3u8; 32]),
-            server_key: Zeroizing::new([0u8; 32]),
-            kdf_params: KdfParams::DEFAULT,
-            tickets_invalid_before_ns: 0,
-        };
         let user_id = user_dir
             .insert("alice".to_owned(), record)
             .expect("insert fixture user");
@@ -328,6 +369,15 @@ impl PeerHandle {
         &mut self,
     ) -> Result<Vec<u8>, tokio::sync::mpsc::error::TryRecvError> {
         self.from_server.try_recv()
+    }
+
+    /// Await the next server frame; panics with `case` context when the
+    /// server side closes without writing one.
+    pub(crate) async fn recv_frame(&mut self, case: &str) -> Vec<u8> {
+        self.from_server
+            .recv()
+            .await
+            .unwrap_or_else(|| panic!("{case}: server closed without writing a frame"))
     }
 
     pub(crate) fn is_closed(&self) -> bool {

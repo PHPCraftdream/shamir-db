@@ -202,34 +202,17 @@ async fn random_bodies_refuse_typed_without_execution() {
     shutdown_gate(&f).await;
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// Source-confirmed defect context: the REST executor decode path
-/// (`http_rest/executor.rs:235`) runs `rmp_serde::from_slice::<DbRequest>`
-/// with NO full-consumption check, so trailing bytes after the first
-/// complete MessagePack object are silently ignored by the decoder.
-///
-/// Expected (asserted) behavior: a body consisting of a full
-/// producer-encoded `DbRequest` followed by a second full
-/// producer-encoded `DbRequest` must end in the typed `BadRequest` /
-/// `invalid_request` refusal with the native handler never run.
-///
-/// Observed (suspected) behavior: the executor decodes only the FIRST
-/// request, ignores the appended producer-encoded request, and runs the
-/// native handler exactly once — the same outcome as the canonical seed
-/// alone — so the `BadRequest` assertions below are expected to fail.
-///
-/// Limitation, stated precisely: the executor's response path cannot
-/// distinguish "trailing bytes ignored" from "trailing bytes validated",
-/// because a refusal of the WHOLE body and a decode of only the FIRST
-/// request followed by successful execution are observably different
-/// here (BadRequest vs Ok), but "ignored trailing bytes" vs "some other
-/// lenient parse" is not; the native-handler call count and the canonical
-/// observed request are the only public evidence available, which is why
-/// the oracle asserts on status, code, call count, and the canonical
-/// request rather than on any private decoder state.
+/// A body consisting of a full producer-encoded `DbRequest` followed by a
+/// second full producer-encoded `DbRequest` must end in the typed
+/// `BadRequest` / `invalid_request` refusal with the native handler never
+/// run. The executor's response path cannot distinguish "trailing bytes
+/// ignored" from "trailing bytes validated" in general, so the assertion
+/// covers status, code, the native-handler call count, and the canonical
+/// observed request rather than any private decoder state; the valid
+/// control on the same fixture and executor keeps executing normally
+/// afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn red_trailing_bytes_after_valid_request_are_not_silently_ignored() {
+async fn appended_trailing_request_after_valid_body_is_refused_as_bad_request() {
     let f = fixture().await;
     let token = mint_rest_token(&f, "entry-trailing").await;
     let grant = verified_grant(&f, &token).await;

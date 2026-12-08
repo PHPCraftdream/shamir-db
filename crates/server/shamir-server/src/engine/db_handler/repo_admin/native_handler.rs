@@ -8,6 +8,35 @@ use crate::security::http_rest::NativeDbHandler;
 
 use super::handler::{DbRequest, ShamirDbHandler};
 
+/// STRICT-DECODERS (#2203 part b): the native peer-request decode must
+/// consume exactly the whole input. The bounded, non-allocating,
+/// iterative extent scanner (`shamir_connect::common::
+/// msgpack_extent::scan`) pre-checks the shape — malformed, truncated,
+/// reserved-marker, oversized or over-deep input is refused — then the
+/// ORIGINAL borrowed `rmp_serde::from_slice` decodes. Trailing bytes are
+/// refused too. The error type is unchanged (`rmp_serde::decode::Error`), so
+/// the caller's existing typed `invalid_request` refusal is preserved;
+/// valid single-value requests behave exactly as before.
+pub(in crate::engine::db_handler) fn decode_db_request_strict(
+    req: &[u8],
+) -> Result<DbRequest, rmp_serde::decode::Error> {
+    let scanned = shamir_connect::common::msgpack_extent::scan(req);
+    match scanned {
+        Some(len) if len == req.len() => {}
+        Some(_) => {
+            return Err(rmp_serde::decode::Error::Syntax(
+                "trailing bytes after the request value".to_owned(),
+            ));
+        }
+        None => {
+            return Err(rmp_serde::decode::Error::Syntax(
+                "malformed, truncated, oversized or over-deep request value".to_owned(),
+            ));
+        }
+    }
+    rmp_serde::from_slice(req)
+}
+
 impl NativeDbHandler for ShamirDbHandler {
     fn handle_decoded<'a>(
         &'a self,

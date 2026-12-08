@@ -186,19 +186,13 @@ async fn random_bodies_refuse_typed() {
     );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// Suspected defect: the native decode path
-/// (`engine/db_handler/handler/core.rs:564`) runs
-/// `rmp_serde::from_slice::<DbRequest>(req)` with NO full-consumption
-/// check, so a full second producer-encoded request appended after the
-/// declared request is silently ignored by the decoder. The typed outcome
-/// for the appended request is expected to be the `invalid_request`
-/// decode refusal; the assertion diagnostics carry the single-request
-/// baseline code, so a failure of equality shows the baseline code the
-/// ignored trailing request provably did NOT change.
+/// An appended full producer-encoded request after a valid one must be
+/// refused by the native decode path with the typed `invalid_request`
+/// decode error, never silently ignored; the unmodified single request on
+/// the same handler keeps its own typed answer (carried in the
+/// diagnostics as the baseline code).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn red_trailing_bytes_are_ignored() {
+async fn appended_trailing_request_is_refused_as_invalid_request() {
     let (handler, _session) = fixture().await;
     let seed = execute_request();
     // Canonical single-request baseline on the SAME handler; its typed
@@ -226,7 +220,7 @@ async fn red_trailing_bytes_are_ignored() {
             assert_eq!(
                 code,
                 "invalid_request",
-                "RED ORACLE trailing_bytes: an appended producer-encoded request must be \
+                "trailing_bytes: an appended producer-encoded request must be \
                  refused with invalid_request, but the decoder returned `{code}` while the \
                  unmodified single request answered `{baseline_code}` — the equality delta \
                  demonstrates the appended request was {} by the decoder \
@@ -240,7 +234,7 @@ async fn red_trailing_bytes_are_ignored() {
             );
         }
         other => panic!(
-            "RED ORACLE trailing_bytes: expected the typed invalid_request refusal for the \
+            "trailing_bytes: expected the typed invalid_request refusal for the \
              appended producer request, got {other:?}; single-request baseline code \
              `{baseline_code}`; hex {}",
             hex_head(&trailing)

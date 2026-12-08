@@ -11,6 +11,7 @@ use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use crate::framer::Framer;
 
 use crate::connection::handshake::{audit_emit, checked_query_version, prefix_8, HandshakeError};
+use crate::connection::strict_decode::decode_strict;
 use crate::connection::user_state_lookup::RedbUserStateLookup;
 use crate::connection::{wire, ConnectionContext};
 
@@ -33,8 +34,7 @@ pub(crate) async fn run_resume<F: Framer>(
     subnet: shamir_connect::server::lockout::Subnet,
     exporter: [u8; 32],
 ) -> Result<[u8; 32], HandshakeError> {
-    let init: wire::ResumeInit =
-        rmp_serde::from_slice(first_frame).map_err(|_| HandshakeError::Decode)?;
+    let init: wire::ResumeInit = decode_strict(first_frame).map_err(|_| HandshakeError::Decode)?;
 
     if init.client_nonce.len() != 32 {
         return Err(HandshakeError::Decode);

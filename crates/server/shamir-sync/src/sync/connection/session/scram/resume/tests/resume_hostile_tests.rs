@@ -756,17 +756,8 @@ fn map_count_locator_control_resume_init() {
     );
 }
 
-/// Declared map-count mutations of the deterministic-opaque-ticket
-/// `ResumeInit` seed, dispatched through `run_resume` (typed outcomes):
-/// 0 and 1 (missing required fields), 4 (one above the 3 available
-/// entries), 15 (fixmap maximum), 65 535 (map16 maximum) and u32::MAX
-/// (map32) — all with missing body entries, so every case must be the
-/// typed `Decode` refusal with no frames, no session-count change and no
-/// consumed-counter advance. Each case has its own watchdog and carries
-/// its ≤128-byte input hex. The actual count (3) is EXCLUDED as a
-/// control: its rewrite is byte-identical and covered by the valid
-/// control above. (The ticket bin length is a different field — see
-/// `inflated_ticket_lengths_refused`.)
+/// Map-count mutations (0, 1, 4, 15, map16/map32 maxima) omit required
+/// entries and must refuse without state changes; count 3 is the control.
 #[test]
 fn resume_init_map_count_mutations_refused() {
     let cores = Arc::new(FixtureCores::open());
@@ -814,8 +805,7 @@ fn refused_parse_preserves_counter_then_ticket_consumed_once() {
     let ctx = cores.connection();
     let ticket = fresh_ticket(&cores);
     let seed = resume_init_seed(ticket);
-    // Phase 1: midpoint truncated outer frame — parser refuses before
-    // process_resume's `try_advance`, so no side effect is allowed.
+    // Phase 1: midpoint prefix refuses before counter advancement.
     let truncated = proper_prefixes(&seed)
         .into_iter()
         .nth(seed.len() / 2)
@@ -846,11 +836,7 @@ fn refused_parse_preserves_counter_then_ticket_consumed_once() {
         cores.session_store.len(),
         cores.counters.len()
     );
-    // Phase 2: complete-body malformed map on the SAME context and the
-    // SAME production-issued ticket — the map count is rewritten from the
-    // REAL producer header (4 declared entries, 3 body entries retained),
-    // so the complete valid ticket bytes are still carried and the
-    // refusal must happen in the parser before any consumption.
+    // Phase 2: same ticket/context with count 4 and only 3 entries.
     let over_declared = rewrite_map_count(&seed, 4).expect("over-count map rewrite");
     assert_ne!(
         over_declared, seed,
@@ -884,8 +870,7 @@ fn refused_parse_preserves_counter_then_ticket_consumed_once() {
         cores.session_store.len(),
         cores.counters.len()
     );
-    // Phase 3: the ORIGINAL valid ticket on the SAME context must be
-    // accepted — both refusal checkpoints consumed nothing.
+    // Phase 3: both parse refusals must leave the original ticket usable.
     let frame = seed.clone();
     let input = hex_head(&frame);
     let ctx_c = Arc::clone(&ctx);
@@ -910,7 +895,6 @@ fn refused_parse_preserves_counter_then_ticket_consumed_once() {
         1,
         "resume state: accepted replay must consume exactly one counter lineage"
     );
-    // Phase 4: the same consumed ticket on the same context is a replay.
     let frame = seed;
     let input = hex_head(&frame);
     let ctx_c = Arc::clone(&ctx);
@@ -941,5 +925,68 @@ fn refused_parse_preserves_counter_then_ticket_consumed_once() {
         cores.counters.len(),
         1,
         "resume state: replay refusal changed the counter lineage count"
+    );
+}
+
+/// Direct `run_resume` trailing-byte refusal followed by acceptance of the
+/// identical valid producer frame on the same context.
+#[test]
+fn trailing_byte_run_resume_decode_refusal_valid_control_accepted() {
+    let cores = Arc::new(FixtureCores::open());
+    let ctx = cores.connection();
+    let frame = resume_init_seed(fresh_ticket(&cores));
+    let mut trailing = frame.clone();
+    trailing.push(0x01);
+    let input = hex_head(&trailing);
+    let ctx_ref = Arc::clone(&ctx);
+    let (outcome, written) = with_watchdog(
+        format!("run_resume trailing byte; input={input}"),
+        move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("case runtime");
+            runtime.block_on(run_one(&ctx_ref, trailing, false))
+        },
+    );
+    match outcome {
+        Err(HandshakeError::Decode) => {}
+        other => panic!("run_resume trailing byte: expected Decode, got {other:?}; input={input}"),
+    }
+    assert!(
+        written.is_empty(),
+        "run_resume trailing byte refusal wrote frames"
+    );
+    assert!(
+        cores.session_store.is_empty(),
+        "run_resume trailing byte refusal published a session"
+    );
+    assert!(
+        cores.counters.is_empty(),
+        "run_resume trailing byte refusal advanced counters"
+    );
+
+    // Directly call the same consumer with the valid producer frame.
+    let input = hex_head(&frame);
+    let ctx_ref = Arc::clone(&ctx);
+    let (control, control_written) = with_watchdog(
+        format!("run_resume trailing-byte control; input={input}"),
+        move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("case runtime");
+            runtime.block_on(run_one(&ctx_ref, frame, false))
+        },
+    );
+    let sid = control.unwrap_or_else(|error| {
+        panic!("valid run_resume control refused: {error:?}; input={input}")
+    });
+    assert_resume_ok_stable(
+        &cores,
+        sid,
+        &control_written,
+        "run_resume trailing-byte control",
+        1,
     );
 }
