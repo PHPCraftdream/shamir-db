@@ -25,6 +25,12 @@ use shamir_types::access::principal64;
 use std::sync::Arc;
 
 const REPLACEMENTS: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
+
+/// Offset stride of the mutation matrices. Every case builds fresh Fjall
+/// fixtures, which costs about 15x more on Windows; the decoder and index
+/// guards under test are OS-independent, so Windows walks every 4th offset
+/// and Linux/macOS walk them all.
+const MATRIX_STRIDE: usize = if cfg!(windows) { 4 } else { 1 };
 const CONTROL_ROLE: &str = "control-role";
 
 /// One admin operation under test, called against the open instance.
@@ -954,13 +960,13 @@ fn run_admin_matrix(label: &'static str, op: AdminOp, verify: AdminVerify) {
     let seeded = seed();
     let valid = seeded.damaged_bytes.clone();
 
-    for len in 0..valid.len() {
+    for len in (0..valid.len()).step_by(MATRIX_STRIDE) {
         let input = valid[..len].to_vec();
         let last = input.last().copied().unwrap_or(0);
         run_admin_case(label, len, last, &input, &op, &verify);
     }
 
-    for offset in 0..valid.len() {
+    for offset in (0..valid.len()).step_by(MATRIX_STRIDE) {
         for byte in REPLACEMENTS {
             if valid[offset] == byte {
                 continue; // no-op flip: excluded by the oracle

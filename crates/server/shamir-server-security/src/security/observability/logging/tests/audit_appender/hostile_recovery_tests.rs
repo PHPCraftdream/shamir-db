@@ -11,6 +11,10 @@ const KEY: [u8; 32] = [0x39; 32];
 const EVENT: &str = "hostile_recovery_seed";
 const WATCHDOG: Duration = Duration::from_secs(2);
 const HEX_LIMIT: usize = 128;
+/// Offset stride of the mutation matrices: every case opens a fresh Fjall
+/// appender, which costs far more on Windows; the recovery rule under test
+/// is OS-independent, so Windows walks every 4th offset.
+const MATRIX_STRIDE: usize = if cfg!(windows) { 4 } else { 1 };
 const RANDOM_CASES: usize = 8;
 const RANDOM_SEED: u64 = 0x243f_6a88_85a3_08d3;
 const CHECKPOINT_KEY: &[u8] = &[0];
@@ -238,7 +242,7 @@ fn crate_encoded_seed_is_canonical_and_decodes_to_expected_entry() {
 fn every_prefix_is_refused_or_follows_torn_tail_rule() {
     let dir = TempDir::new().unwrap();
     let created = seed(dir.path());
-    for end in 0..created.bytes.len() {
+    for end in (0..created.bytes.len()).step_by(MATRIX_STRIDE) {
         recovered_mutation(
             created.bytes[..end].to_vec(),
             created.entry.clone(),
@@ -251,7 +255,7 @@ fn every_prefix_is_refused_or_follows_torn_tail_rule() {
 fn replacement_at_every_byte_is_refused_or_follows_torn_tail_rule() {
     let dir = TempDir::new().unwrap();
     let created = seed(dir.path());
-    for offset in 0..created.bytes.len() {
+    for offset in (0..created.bytes.len()).step_by(MATRIX_STRIDE) {
         for byte in [0x00, 0xff, 0x7f, 0x80] {
             if created.bytes[offset] == byte {
                 continue;

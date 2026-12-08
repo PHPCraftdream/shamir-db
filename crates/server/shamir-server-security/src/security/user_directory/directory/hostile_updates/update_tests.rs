@@ -23,6 +23,12 @@ use shamir_connect::server::admin::UserDirectory;
 use std::sync::Arc;
 
 const REPLACEMENTS: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
+
+/// Offset stride of the single-byte matrix. Every case builds fresh Fjall
+/// fixtures, which costs about 15x more on Windows; the decoder guards under
+/// test are OS-independent, so Windows walks every 4th offset and
+/// Linux/macOS walk them all.
+const MATRIX_STRIDE: usize = if cfg!(windows) { 4 } else { 1 };
 const NEW_ROLE: &str = "mutated-role";
 const CONTROL_ROLE: &str = "control-role";
 const RANDOM_CASES: usize = 48;
@@ -252,7 +258,7 @@ fn empty_and_every_proper_prefix_are_typed_refusals() {
         &rmp_serde::from_slice::<PersistedUser>(&seeded.damaged_bytes).expect("seed decode"),
     );
     let total = seeded.damaged_bytes.len();
-    for len in 0..total {
+    for len in (0..total).step_by(MATRIX_STRIDE) {
         let input = seeded.damaged_bytes[..len].to_vec();
         let last = input.last().copied().unwrap_or(0);
         run_mutation_case("prefix", len, last, &input, &original);
@@ -275,7 +281,7 @@ fn single_byte_replacements_differ_or_refuse() {
         &rmp_serde::from_slice::<PersistedUser>(&seeded.damaged_bytes).expect("seed decode"),
     );
     let total = seeded.damaged_bytes.len();
-    for offset in 0..total {
+    for offset in (0..total).step_by(MATRIX_STRIDE) {
         for byte in REPLACEMENTS {
             if seeded.damaged_bytes[offset] == byte {
                 continue; // no-op flip: excluded by the oracle
