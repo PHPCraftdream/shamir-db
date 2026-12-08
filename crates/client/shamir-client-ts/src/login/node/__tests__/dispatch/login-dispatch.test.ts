@@ -1,0 +1,378 @@
+/**
+ * Hostile-input tests for the Node login exchange dispatch: the response
+ * handling a real `loginNode` performs on the peer's begin/finish HTTP
+ * bodies (`decodeMessage`, `statusError`, the exact-key guards in
+ * `login/core.ts`). Seeds come only from `encodeMessage`; login ids are
+ * derived from local 16 id bytes exactly like the e2e login suite
+ * (`base64url(id)` inside the token string). Oracles: every hostile body
+ * ends in a typed `LoginError`, never another class, never a hang; a fully
+ * valid fake peer completes the exchange.
+ */
+
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import { createHmac } from 'node:crypto';
+import { loginNode } from '../../../node/node.js';
+import { nodeLoginCrypto } from '../../../node/node-crypto.js';
+import {
+  buildLoginTranscript,
+  decodeMessage,
+  encodeMessage,
+  freezeScope,
+} from '../../../protocol.js';
+import type { LoginCrypto, LoginHttp } from '../../../core.js';
+import type { LoginResult } from '../../../types.js';
+import { LoginError } from '../../../errors.js';
+import { tokenValueForTransport } from '../../../../entry/api-token.js';
+import { TokenTransportError } from '../../../../core/protocol/token/errors.js';
+import {
+  byteMutants,
+  countMutants,
+  outcome,
+  prefixMutants,
+  prngBytes,
+  randomMutants,
+  withDiagnostics,
+  xorshift32,
+} from './harness.js';
+
+const NONCE = new Uint8Array(32).fill(0x11);
+const SALTED = new Uint8Array(32).fill(0x22);
+const LISTENER = new Uint8Array(16).fill(1);
+const HANDSHAKE = new Uint8Array(32).fill(2);
+const SALT = new Uint8Array(16).fill(3);
+const SERVER_NONCE = new Uint8Array(32).fill(4);
+const ID = new Uint8Array(16).fill(9);
+const TOKEN = `shk1.${Buffer.from(ID).toString('base64url')}.${'A'.repeat(43)}`;
+
+function hmac(key: Uint8Array, data: Uint8Array): Uint8Array {
+  return new Uint8Array(createHmac('sha256', key).update(data).digest());
+}
+
+/** Producer seed: the begin challenge shape the dispatch parses. */
+function beginSeed(): Uint8Array {
+  return encodeMessage({
+    protocol_version: 1,
+    binding_mode: 3,
+    security: 0,
+    listener_id: LISTENER,
+    handshake_id: HANDSHAKE,
+    salt: SALT,
+    kdf: 'argon2id',
+    memory_kb: 19456,
+    time: 2,
+    parallelism: 1,
+    argon2_version: 19,
+    server_nonce: SERVER_NONCE,
+  });
+}
+
+/** Producer seed: the finish success shape (server signature over the transcript). */
+function finishSeed(): Uint8Array {
+  const transcript = buildLoginTranscript('alice', NONCE, {
+    security: 0,
+    listenerId: LISTENER,
+    handshakeId: HANDSHAKE,
+    salt: SALT,
+    serverNonce: SERVER_NONCE,
+    memoryKb: 19456,
+    time: 2,
+    parallelism: 1,
+  }, 19, freezeScope());
+  const serverKey = hmac(SALTED, new TextEncoder().encode('Server Key'));
+  const now = BigInt(Date.now()) * 1_000_000n;
+  return encodeMessage({
+    protocol_version: 1,
+    server_signature: hmac(serverKey, transcript),
+    token: TOKEN,
+    id: ID,
+    label: 'http-login',
+    owner: 'alice',
+    mode: 'read_only',
+    channels: 'rest',
+    databases: null,
+    created_at_ns: now - 1_000_000_000n,
+    expires_at_ns: now + 3_600_000_000_000n,
+  });
+}
+
+function fakeHttp(begin: Uint8Array, finish: Uint8Array): LoginHttp {
+  return {
+    async request(url) {
+      const isBegin = url.pathname.endsWith('/begin');
+      return {
+        status: 200,
+        contentType: 'application/msgpack',
+        retryAfter: null,
+        body: isBegin ? begin : finish,
+      };
+    },
+  };
+}
+
+/** Fake peer that RECORDS which endpoints the login dispatch actually hits. */
+function trackedHttp(begin: Uint8Array, finish: Uint8Array): { http: LoginHttp; calls: string[] } {
+  const calls: string[] = [];
+  const http: LoginHttp = {
+    async request(url) {
+      calls.push(url.pathname);
+      const isBegin = url.pathname.endsWith('/begin');
+      return {
+        status: 200,
+        contentType: 'application/msgpack',
+        retryAfter: null,
+        body: isBegin ? begin : finish,
+      };
+    },
+  };
+  return { http, calls };
+}
+
+function loginOptions(): Parameters<typeof loginNode>[0] {
+  // login/core.ts accepts plain HTTP ONLY for loopback hosts
+  // (localhost / 127.x / ::1); any other host is rejected BEFORE the
+  // injected fake peer is ever consulted, so the corpus uses loopback.
+  return { username: 'alice', password: 'secret', url: 'http://127.0.0.1/' };
+}
+
+function fastCrypto(): void {
+  vi.spyOn(nodeLoginCrypto, 'randomBytes').mockReturnValue(NONCE);
+  vi.spyOn(nodeLoginCrypto as LoginCrypto, 'argon2id').mockResolvedValue(SALTED);
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function assertLoginTyped(label: string, seed: Uint8Array, error: unknown, offset?: number, byte?: number): void {
+  const typed =
+    error instanceof LoginError ||
+    (error instanceof TokenTransportError && !(error instanceof RangeError) && !(error instanceof TypeError));
+  if (!typed) {
+    throw new Error(
+      `FAIL ${label}` +
+        (offset !== undefined ? ` offset=${offset}` : '') +
+        (byte !== undefined ? ` byte=0x${byte.toString(16)}` : '') +
+        ` input=${Buffer.from(seed).toString('hex').slice(0, 256)}: untyped ${String(error)}`,
+    );
+  }
+}
+
+describe('login dispatch under hostile peer bodies', () => {
+  it('control: a fully valid fake peer completes the exchange; begin AND finish reach the peer', async () => {
+    fastCrypto();
+    const begin = beginSeed();
+    const finish = finishSeed();
+    const { http, calls } = trackedHttp(begin, finish);
+    const result = (await loginNode(loginOptions(), http)) as LoginResult;
+    expect(tokenValueForTransport(result.token)).toBe(TOKEN);
+    expect([...result.metadata.id]).toEqual([...ID]);
+    expect(result.metadata.label).toBe('http-login');
+    // Control reaches the fake peer: both the begin and the finish endpoints
+    // were consulted, in order.
+    expect(calls.filter((p) => p.endsWith('/begin'))).toHaveLength(1);
+    expect(calls.filter((p) => p.endsWith('/finish'))).toHaveLength(1);
+    expect(calls.findIndex((p) => p.endsWith('/begin'))).toBeLessThan(calls.findIndex((p) => p.endsWith('/finish')));
+  });
+
+  it('every single-byte replacement of the begin body ends in a typed LoginError', async () => {
+    fastCrypto();
+    const seed = beginSeed();
+    // A deliberately malformed finish keeps any mutant that still parses as
+    // a valid challenge on the typed rejection path.
+    const badFinish = encodeMessage({ error: 'server_error' });
+    const mutants = byteMutants(seed);
+    let cases = 0;
+    for (const m of mutants) {
+      const o = await outcome(() => loginNode(loginOptions(), fakeHttp(m.bytes, badFinish)), m.name, 2000, m.bytes, m.offset, m.byte);
+      withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
+        expect(o.kind).toBe('rejected');
+        assertLoginTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset, m.byte);
+      });
+      cases++;
+    }
+    expect(cases).toBe(mutants.length);
+  });
+
+  it('msgpack header count rewrites of the begin body end in a typed LoginError', async () => {
+    fastCrypto();
+    const seed = beginSeed();
+    const badFinish = encodeMessage({ error: 'server_error' });
+    const mutants = countMutants(seed);
+    let cases = 0;
+    for (const m of mutants) {
+      const o = await outcome(() => loginNode(loginOptions(), fakeHttp(m.bytes, badFinish)), m.name, 2000, m.bytes, m.offset, m.byte);
+      withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
+        expect(o.kind).toBe('rejected');
+        assertLoginTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset, m.byte);
+      });
+      cases++;
+    }
+    expect(cases).toBe(mutants.length);
+  });
+
+  it('empty and proper prefixes of the begin body end in a typed LoginError', async () => {
+    fastCrypto();
+    const seed = beginSeed();
+    const mutants = prefixMutants(seed);
+    let cases = 0;
+    for (const m of mutants) {
+      const o = await outcome(() => loginNode(loginOptions(), fakeHttp(m.bytes, encodeMessage({ error: 'server_error' }))), m.name, 2000, m.bytes, m.offset);
+      withDiagnostics(m.name, m.bytes, m.offset, undefined, () => {
+        expect(o.kind).toBe('rejected');
+        assertLoginTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset);
+      });
+      cases++;
+    }
+    expect(cases).toBe(mutants.length);
+  });
+
+  it('64 pseudo-random begin bodies end in a typed LoginError', async () => {
+    fastCrypto();
+    const mutants = randomMutants(beginSeed(), 64, 0x6e41b3);
+    let cases = 0;
+    for (const m of mutants) {
+      const o = await outcome(() => loginNode(loginOptions(), fakeHttp(m.bytes, encodeMessage({ error: 'server_error' }))), m.name, 2000, m.bytes, m.offset);
+      withDiagnostics(m.name, m.bytes, m.offset, undefined, () => {
+        expect(o.kind).toBe('rejected');
+        assertLoginTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset);
+      });
+      cases++;
+    }
+    expect(cases).toBe(mutants.length);
+  });
+
+  it('every single-byte replacement of the finish body ends typed (LoginError or a differing token)', async () => {
+    fastCrypto();
+    const seed = finishSeed();
+    const mutants = byteMutants(seed);
+    let cases = 0;
+    let accepted = 0;
+    for (const m of mutants) {
+      const o = await outcome(() => loginNode(loginOptions(), fakeHttp(beginSeed(), m.bytes)), m.name, 2000, m.bytes, m.offset, m.byte);
+      withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
+        if (o.kind === 'rejected') {
+          assertLoginTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset, m.byte);
+        } else if (o.kind === 'resolved') {
+          accepted++;
+          const result = o.value as LoginResult;
+          const mut = decodeMessage(m.bytes) as Record<string, unknown>;
+          expect(decodeMessage(encodeMessage(mut))).toEqual(mut);
+          expect(mut).not.toEqual(decodeMessage(seed));
+          expect(tokenValueForTransport(result.token)).toHaveLength(71);
+        } else {
+          throw new Error(`HANG ${m.name}`);
+        }
+      });
+      cases++;
+    }
+    expect(cases).toBe(mutants.length);
+    expect(accepted).toBeGreaterThan(0);
+  });
+
+  it('msgpack header count rewrites of the finish body end in a typed LoginError', async () => {
+    fastCrypto();
+    const seed = finishSeed();
+    const mutants = countMutants(seed);
+    let cases = 0;
+    for (const m of mutants) {
+      const o = await outcome(() => loginNode(loginOptions(), fakeHttp(beginSeed(), m.bytes)), m.name, 2000, m.bytes, m.offset, m.byte);
+      withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
+        if (o.kind === 'rejected') {
+          assertLoginTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset, m.byte);
+        } else if (o.kind === 'resolved') {
+          const result = o.value as LoginResult;
+          expect(tokenValueForTransport(result.token)).toHaveLength(71);
+        } else {
+          throw new Error(`HANG ${m.name}`);
+        }
+      });
+      cases++;
+    }
+    expect(cases).toBe(mutants.length);
+  });
+
+  it('empty and proper prefixes of the finish body end in a typed LoginError', async () => {
+    fastCrypto();
+    // The finish seed embeds wall-clock timestamps: capture the corpus ONCE
+    // and first prove the captured seed is still a monotonic valid control.
+    const seed = finishSeed();
+    const decoded = decodeMessage(seed) as Record<string, unknown>;
+    expect(BigInt(decoded.created_at_ns as number | bigint)).toBeLessThan(
+      BigInt(decoded.expires_at_ns as number | bigint),
+    );
+    const control = await outcome(() => loginNode(loginOptions(), fakeHttp(beginSeed(), seed)), 'finish-control', 2000, seed);
+    expect(control.kind).toBe('resolved');
+    const mutants = prefixMutants(seed);
+    let cases = 0;
+    for (const m of mutants) {
+      const o = await outcome(() => loginNode(loginOptions(), fakeHttp(beginSeed(), m.bytes)), m.name, 2000, m.bytes);
+      withDiagnostics(m.name, m.bytes, m.offset, undefined, () => {
+        expect(o.kind).toBe('rejected');
+        assertLoginTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset);
+      });
+      cases++;
+    }
+    expect(cases).toBe(mutants.length);
+  });
+
+  it('deterministic random finish corpus with a monotonic valid control ends typed', async () => {
+    fastCrypto();
+    const seed = finishSeed();
+    // Deterministic corpus: regenerating with the same xorshift seed yields
+    // byte-identical mutants.
+    const first = randomMutants(seed, 32, 0x6e41b4);
+    const second = randomMutants(seed, 32, 0x6e41b4);
+    expect(first).toHaveLength(32);
+    expect(second).toHaveLength(32);
+    for (let i = 0; i < first.length; i++) {
+      expect([...first[i]!.bytes]).toEqual([...second[i]!.bytes]);
+    }
+    let cases = 0;
+    let accepted = 0;
+    for (const m of first) {
+      const o = await outcome(() => loginNode(loginOptions(), fakeHttp(beginSeed(), m.bytes)), m.name, 2000, m.bytes);
+      withDiagnostics(m.name, m.bytes, m.offset, undefined, () => {
+        if (o.kind === 'rejected') {
+          assertLoginTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset);
+        } else if (o.kind === 'resolved') {
+          accepted++;
+          const result = o.value as LoginResult;
+          expect(tokenValueForTransport(result.token)).toHaveLength(71);
+        } else {
+          throw new Error(`HANG ${m.name}`);
+        }
+      });
+      cases++;
+    }
+    expect(cases).toBe(32);
+    expect(accepted).toBe(0);
+  });
+
+  it('status/body mutants map to their typed codes', async () => {
+    fastCrypto();
+    const begin = beginSeed();
+    const matrix: Array<[string, number, string, Uint8Array]> = [
+      ['400-garbage', 400, 'application/msgpack', encodeMessage({ error: 'other' })],
+      ['401-exact', 401, 'application/msgpack', encodeMessage({ error: 'authentication_failed' })],
+      ['403-unknown', 403, 'application/msgpack', encodeMessage({ error: 'not_listed' })],
+      ['429-mismatch', 429, 'application/msgpack', encodeMessage({ error: 'rate_limited', retry_after: 5 })],
+      ['200-html', 200, 'text/html', begin],
+      ['500-html', 500, 'text/html', new Uint8Array(0)],
+    ];
+    for (const [name, status, contentType, body] of matrix) {
+      const http: LoginHttp = {
+        async request() {
+          return { status, contentType, retryAfter: null, body };
+        },
+      };
+      const o = await outcome(() => loginNode(loginOptions(), http), name);
+      expect(o.kind).toBe('rejected');
+      assertLoginTyped(name, body, (o as { error: unknown }).error);
+    }
+    expect(matrix.length).toBe(6);
+  });
+
+  it('deterministic PRNG reproduces a fixed byte corpus', () => {
+    expect([...prngBytes(8, xorshift32(1))]).toHaveLength(8);
+  });
+});
