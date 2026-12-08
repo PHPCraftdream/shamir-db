@@ -12,7 +12,7 @@ import { describe, expect, it, afterEach } from 'vitest';
 import type { Socket, Platform } from '../../../../core/support/platform.js';
 import { encode, decode } from '../../../../core/protocol/framing.js';
 import { ShamirClient } from '../../../../core/client/client.js';
-import { ShamirTimeoutError } from '../../../../core/support/errors.js';
+import { ShamirDbError, ShamirTimeoutError } from '../../../../core/support/errors.js';
 import type { ResumeOptions } from '../../../../core/types/connection.js';
 import {
   assertTyped,
@@ -240,7 +240,7 @@ function nestedRes(bytes: Uint8Array): Uint8Array {
 /**
  * Decoded-structure predicate: the decoded nested `res` of an envelope is a
  * record whose `kind` is NOT a string. Exactly these byte mutants form the
- * excluded set of the ordinary matrix (and the red-oracle corpus).
+ * excluded set of the ordinary matrix (and the no-kind oracle below).
  */
 function decodedResLacksStringKind(bytes: Uint8Array): boolean {
   try {
@@ -283,7 +283,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     const mutants = byteMutants(seedBytes);
     // Ordinary matrix excludes EXACTLY the byte mutants whose decoded nested
     // response lacks a string `kind` (decoded values, not offsets) — those
-    // are the red-oracle corpus below. No other mutated envelope is skipped.
+    // are the no-kind oracle below. No other mutated envelope is skipped.
     const noKindMutants = mutants.filter((m) => decodedResLacksStringKind(m.bytes));
     const excluded = noKindMutants.length;
     const noKindNames = new Set(noKindMutants.map((m) => m.name));
@@ -468,19 +468,17 @@ describe('client readLoop dispatch under hostile peer frames', () => {
   });
 
   /**
-   * RED ORACLE (suspected production defect, kept red on purpose)
-   * client.ts:277-286 casts decode(frameBytes) to Record unchecked: a frame
-   * whose body is msgpack nil makes `frame.rid` throw a TypeError OUTSIDE
-   * the parse try/catch. `void this.readLoop()` then becomes an unhandled
-   * rejection, the loop is dead, and the pending request is never settled:
-   * hang, not a typed outcome.
+   * A frame whose body is msgpack nil must settle the pending request as a
+   * typed rejection (not RangeError/TypeError, not a raw library decode
+   * throw) and stop the read loop cleanly — never a hang via an unhandled
+   * rejection outside the parse try/catch.
    */
-  async function red_null_frame_hangs_read_loop(): Promise<void> {
+  async function null_frame_rejects_pending_typed_and_stops_the_loop(): Promise<void> {
     const { client, socket } = await clientWithValidPeer(60_000);
     const frame = encode(null);
     const pending = client.ping();
     // Own 2s race that RESOLVES to the 'hang' marker instead of throwing,
-    // so the oracle assertion below (not the harness) is the red failure.
+    // so the oracle assertion below (not the harness) is the failure.
     // The ping rejection handler keeps the pending promise handled.
     const timer = new Promise<'hang'>((resolve) => {
       const t = setTimeout(() => resolve('hang'), 2000);
@@ -497,49 +495,110 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     await client.close();
     // Typed-outcome oracle: the request must settle as a REJECTION, and the
     // error must be a module-typed Error that is NOT a RangeError/TypeError.
-    // 'hang' fails the contract, and so does a bare 'resolved' — production
-    // is expected to hang today (runtime not observed in this worktree).
+    // 'hang' fails the contract, and so does a bare 'resolved'.
     if (settled === 'hang') {
-      failCase('red_null_frame', frame, 'hang: pending request never settled', 0);
+      failCase('null_frame', frame, 'hang: pending request never settled', 0);
     }
     if (settled.kind !== 'rejected') {
-      failCase('red_null_frame', frame, `expected typed rejection, got ${settled.kind}`, 0);
+      failCase('null_frame', frame, `expected typed rejection, got ${settled.kind}`, 0);
     }
     // Strict module-typed oracle: a library refusal (DecodeError / DataView
     // RangeError from @msgpack/msgpack) must NOT count as passing — the
     // loop must reject with its own typed Error, not a raw decode throw.
     if (isLibraryRefusal(settled.error)) {
-      failCase('red_null_frame', frame, `library refusal is not a typed module outcome: ${String(settled.error)}`, 0);
+      failCase('null_frame', frame, `library refusal is not a typed module outcome: ${String(settled.error)}`, 0);
     }
-    assertTyped('red_null_frame', frame, settled.error, 0);
+    assertTyped('null_frame', frame, settled.error, 0);
   }
 
-  it('red_null_frame_hangs_read_loop (kept red on purpose)', async () => {
-    await red_null_frame_hangs_read_loop();
+  /**
+   * Regression: after a nil outer frame the client must be TERMINAL, not
+   * merely quiet. A NEW request issued BEFORE closing (requestTimeoutMs=0, so
+   * no per-request timeout exists) must reject IMMEDIATELY with the SAME
+   * typed ShamirDbError the first request saw — never a hang, never a
+   * timeout, never a fresh unrelated error.
+   */
+  it('nil outer frame is terminal: a new request rejects immediately with the same typed error', async () => {
+    const { client, socket } = await clientWithValidPeer(0);
+    const frame = encode(null);
+    const first = client.ping();
+    socket.pushFrame(frame);
+    const firstErr: unknown = await first.then(
+      () => { throw new Error('FAIL first request resolved after a nil outer frame'); },
+      (error: unknown) => error,
+    );
+    assertTyped('terminal_first', frame, firstErr, 0);
+    expect(firstErr).toBeInstanceOf(ShamirDbError);
+    // NEW request on the now-terminal client, timeouts DISABLED.
+    const second = client.ping();
+    const secondSettled = await Promise.race([
+      second.then(
+        () => ({ kind: 'resolved' }) as { kind: 'resolved' },
+        (error: unknown) => ({ kind: 'rejected', error }) as { kind: 'rejected'; error: unknown },
+      ),
+      new Promise<'hang'>((resolve) => {
+        const t = setTimeout(() => resolve('hang'), 500);
+        (t as { unref?: () => void }).unref?.();
+      }),
+    ]);
+    if (secondSettled === 'hang') {
+      failCase('terminal_second', frame, 'hang: a NEW request after a fatal frame must reject immediately', 0);
+    }
+    if (secondSettled.kind !== 'rejected') {
+      failCase('terminal_second', frame, `second request ${secondSettled.kind} on a terminal client`, 0);
+    }
+    // SAME terminal error object, typed ShamirDbError, never a timeout.
+    expect(secondSettled.error).toBe(firstErr);
+    expect(secondSettled.error).toBeInstanceOf(ShamirDbError);
+    expect(secondSettled.error).not.toBeInstanceOf(ShamirTimeoutError);
+    await client.close();
+  });
+
+  it('null frame rejects pending typed and stops the loop', async () => {
+    await null_frame_rejects_pending_typed_and_stops_the_loop();
   });
 
   /**
-   * RED ORACLE (suspected production defect, kept red on purpose)
-   * client.ts:310-337 resolves any decoded nested `res` record to the caller
-   * when the request carries no `expectedResponse` (ping): a nested response
-   * whose `kind` is absent or not a string skips the kind check at 323-327
-   * and the `error` check at 328, so the defect delivers it straight to the
-   * caller at 336. Expected: the pending ping REJECTS with a typed Error; a
-   * resolved caller value is the explicit red failure. The mutant is found
-   * by decoded structure over the producer corpus (never a hardcoded byte
-   * offset), and the pending promise is raced against a bounded local timer
-   * so it is always handled. (Runtime not observed in this worktree.)
+   * A binary outer frame (msgpack `bin` decodes to a Uint8Array — an
+   * ArrayBuffer view) is as non-map a fatal protocol violation as null: the
+   * pending request must reject typed (ShamirDbError, never a library decode
+   * refusal, never a hang or an unrouted drop).
    */
-  async function red_response_without_kind_is_delivered_to_the_caller(): Promise<void> {
+  it('binary outer frame rejects pending typed', async () => {
+    const { client, socket } = await clientWithValidPeer(60_000);
+    const frame = encode(new Uint8Array([1, 2, 3, 4]));
+    const pending = outcome(() => client.ping(), 'binary_outer_frame', 2000, frame);
+    socket.pushFrame(frame);
+    const o = await pending;
+    if (o.kind !== 'rejected') {
+      failCase('binary_outer_frame', frame, `expected typed rejection, got ${o.kind}`, 0);
+    }
+    const err = (o as { error: unknown }).error;
+    if (isLibraryRefusal(err)) {
+      failCase('binary_outer_frame', frame, `library refusal is not a typed module outcome: ${String(err)}`, 0);
+    }
+    assertTyped('binary_outer_frame', frame, err, 0);
+    expect(err).toBeInstanceOf(ShamirDbError);
+    await client.close();
+  });
+
+  /**
+   * A nested response whose `kind` is absent or not a string must REJECT the
+   * pending ping with a typed Error; a resolved caller value is the failure.
+   * The mutant is found by decoded structure over the producer corpus (never
+   * a hardcoded byte offset), and the pending promise is raced against a
+   * bounded local timer so it is always handled.
+   */
+  async function response_without_kind_rejects_typed(): Promise<void> {
     const seedBytes = responseSeed();
     const mutant = byteMutants(seedBytes).find((m) => decodedResLacksStringKind(m.bytes));
     if (mutant === undefined) {
-      failCase('red_no_kind', seedBytes, 'no producer byte mutant yields a nested response without a string `kind`');
+      failCase('no_kind', seedBytes, 'no producer byte mutant yields a nested response without a string `kind`');
     }
     const { client, socket } = await clientWithValidPeer(60_000);
     const pending = client.ping();
     // Bounded local race that RESOLVES to the 'hang' marker instead of
-    // throwing, so the oracle below (not the harness) is the red failure;
+    // throwing, so the oracle below (not the harness) is the failure;
     // both race branches keep the pending promise handled.
     const timer = new Promise<'hang'>((resolve) => {
       const t = setTimeout(() => resolve('hang'), 2000);
@@ -558,11 +617,11 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     // the rejection must be a typed Error (never RangeError/TypeError, never
     // a raw library refusal standing in for a module outcome).
     if (settled === 'hang') {
-      failCase('red_no_kind', mutant.bytes, 'hang: pending request never settled', mutant.offset, mutant.byte);
+      failCase('no_kind', mutant.bytes, 'hang: pending request never settled', mutant.offset, mutant.byte);
     }
     if (settled.kind !== 'rejected') {
       failCase(
-        'red_no_kind',
+        'no_kind',
         mutant.bytes,
         `nested response without a string \`kind\` was delivered to the caller (${settled.kind})`,
         mutant.offset,
@@ -570,12 +629,12 @@ describe('client readLoop dispatch under hostile peer frames', () => {
       );
     }
     if (isLibraryRefusal(settled.error)) {
-      failCase('red_no_kind', mutant.bytes, `library refusal is not a typed module outcome: ${String(settled.error)}`, mutant.offset, mutant.byte);
+      failCase('no_kind', mutant.bytes, `library refusal is not a typed module outcome: ${String(settled.error)}`, mutant.offset, mutant.byte);
     }
-    assertTyped('red_no_kind', mutant.bytes, settled.error, mutant.offset, mutant.byte);
+    assertTyped('no_kind', mutant.bytes, settled.error, mutant.offset, mutant.byte);
   }
 
-  it('red_response_without_kind_is_delivered_to_the_caller (kept red on purpose)', async () => {
-    await red_response_without_kind_is_delivered_to_the_caller();
+  it('response without a string kind rejects typed, never delivered to the caller', async () => {
+    await response_without_kind_rejects_typed();
   });
 });

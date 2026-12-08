@@ -237,57 +237,51 @@ describe('session establishment dispatch (resume_ok) under hostile peer frames',
   });
 
   /**
-   * RED ORACLE (suspected production defect, kept red on purpose)
-   * resume.ts:155-157 reads the expiry with a bare BigInt(...) cast: a
-   * shaped-valid resume_ok that omits the expiry (a 1-element array) throws
-   * an untyped TypeError instead of a typed rejection.
+   * A shaped-valid resume_ok that OMITS the expiry (a 1-element array) must
+   * reject typed — never the untyped TypeError of a bare BigInt(...) cast.
    */
-  async function red_resume_ok_missing_expiry_throws_typeerror(): Promise<void> {
+  async function resume_ok_missing_expiry_rejects_typed(): Promise<void> {
     const body = encode([new Uint8Array(32).fill(0x01)]);
-    const o = await outcome(() => resumeAgainst(body), 'red_resume_ok_missing_expiry', 2000, body, 0);
+    const o = await outcome(() => resumeAgainst(body), 'resume_ok_missing_expiry', 2000, body, 0);
     expect(o.kind).toBe('rejected');
     const error = (o as { error: unknown }).error;
-    // Typed-outcome oracle: must NOT be RangeError/TypeError. Fails today.
     expect(error instanceof RangeError || error instanceof TypeError).toBe(false);
   }
 
   /**
-   * RED ORACLE (suspected production defect, kept red on purpose)
-   * resume.ts:155-157: a float64 expiry (msgpack float 1.5) reaches the same
-   * bare BigInt(...) cast and throws an untyped RangeError.
+   * A float64 expiry (msgpack float 1.5) must reject typed — never the
+   * untyped RangeError of a bare BigInt(...) cast on a fractional value.
    */
-  async function red_resume_ok_fractional_expiry_throws_rangeerror(): Promise<void> {
+  async function resume_ok_fractional_expiry_rejects_typed(): Promise<void> {
     const body = encode([new Uint8Array(32).fill(0x02), 1.5]);
-    const o = await outcome(() => resumeAgainst(body), 'red_resume_ok_fractional_expiry', 2000, body, 0);
+    const o = await outcome(() => resumeAgainst(body), 'resume_ok_fractional_expiry', 2000, body, 0);
     expect(o.kind).toBe('rejected');
     const error = (o as { error: unknown }).error;
     expect(error instanceof RangeError || error instanceof TypeError).toBe(false);
   }
 
   /**
-   * RED ORACLE (suspected production defect, kept red on purpose)
-   * resume.ts:137-144 decodes resume_ok into `unknown[] | { error?: string }`
-   * with no null guard: a nil frame decodes to null, `!Array.isArray(null)`
-   * holds, and `errMap.error` on null throws an untyped TypeError instead of
-   * the typed non-array refusal.
+   * A nil resume_ok frame decodes to null and must yield the typed
+   * non-array refusal — never the untyped TypeError of reading `.error`
+   * on null.
    */
-  async function red_resume_ok_nil_frame_throws_typeerror(): Promise<void> {
+  async function resume_ok_nil_frame_rejects_typed(): Promise<void> {
     const body = encode(null);
-    const o = await outcome(() => resumeAgainst(body), 'red_resume_ok_nil_frame', 2000, body, 0);
+    const o = await outcome(() => resumeAgainst(body), 'resume_ok_nil_frame', 2000, body, 0);
     expect(o.kind).toBe('rejected');
     const error = (o as { error: unknown }).error;
     expect(error instanceof RangeError || error instanceof TypeError).toBe(false);
   }
 
-  it('red_resume_ok_missing_expiry_throws_typeerror (kept red on purpose)', async () => {
-    await red_resume_ok_missing_expiry_throws_typeerror();
+  it('resume_ok with a missing expiry rejects typed', async () => {
+    await resume_ok_missing_expiry_rejects_typed();
   });
 
-  it('red_resume_ok_fractional_expiry_throws_rangeerror (kept red on purpose)', async () => {
-    await red_resume_ok_fractional_expiry_throws_rangeerror();
+  it('resume_ok with a fractional expiry rejects typed', async () => {
+    await resume_ok_fractional_expiry_rejects_typed();
   });
 
-  it('red_resume_ok_nil_frame_throws_typeerror (kept red on purpose)', async () => {
-    await red_resume_ok_nil_frame_throws_typeerror();
+  it('nil resume_ok frame rejects typed', async () => {
+    await resume_ok_nil_frame_rejects_typed();
   });
 });

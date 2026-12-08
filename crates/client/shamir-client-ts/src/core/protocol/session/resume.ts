@@ -11,6 +11,7 @@ import type { Platform } from '../../support/platform.js';
 import { WsFramer, encode, decode } from '../framing.js';
 import {
   asBytes,
+  asIntegerNs,
   RESUME_OK_SESSION_ID,
   RESUME_OK_EXPIRES_AT_NS,
   RESUME_OK_RESUMPTION_TICKET,
@@ -134,12 +135,14 @@ async function resumeOverLink(
   // defensive (and mirrors runHandshake's auth_ok error-map check): a
   // map with an `error` string is still surfaced as a thrown rejection.
   const rawBytes = await framer.recv();
-  const resp = decode(rawBytes) as unknown[] | { error?: string };
+  const resp: unknown = decode(rawBytes);
 
   if (!Array.isArray(resp)) {
-    const errMap = resp as { error?: string };
-    if (typeof errMap.error === 'string') {
-      throw new Error(`resume rejected: ${errMap.error}`);
+    // A nil frame decodes to null: reading `.error` on null would throw an
+    // untyped TypeError — guard the object shape before the error-map path.
+    if (resp !== null && typeof resp === 'object' &&
+        typeof (resp as { error?: unknown }).error === 'string') {
+      throw new Error(`resume rejected: ${(resp as { error: string }).error}`);
     }
     throw new Error('resume_ok: unexpected non-array response');
   }
@@ -152,8 +155,11 @@ async function resumeOverLink(
     throw new Error('resume response: session_id must be 32 bytes');
   }
 
-  const expiresAtNs = BigInt(
-    resp[RESUME_OK_EXPIRES_AT_NS] as number | bigint,
+  // Missing or fractional expiry must refuse typed, never let a bare
+  // BigInt(...) cast throw an untyped TypeError/RangeError.
+  const expiresAtNs = asIntegerNs(
+    resp[RESUME_OK_EXPIRES_AT_NS],
+    'resume response: expires_at_ns',
   );
 
   // Optional trailing fields. The server always emits indices 2 and 3
@@ -172,7 +178,7 @@ async function resumeOverLink(
     resumptionTicket !== undefined &&
     resumptionExpiresRaw !== undefined &&
     resumptionExpiresRaw !== null
-      ? BigInt(resumptionExpiresRaw as number | bigint)
+      ? asIntegerNs(resumptionExpiresRaw, 'resume response: resumption_expires_at_ns')
       : undefined;
 
   // Max query-language version the server supports (u8, default 0).

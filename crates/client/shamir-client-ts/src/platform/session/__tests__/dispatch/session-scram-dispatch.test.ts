@@ -336,41 +336,35 @@ describe('SCRAM handshake dispatch under hostile peer frames', () => {
   });
 
   /**
-   * RED ORACLE (suspected production defect, kept red on purpose)
-   * protocol.ts:147-149 casts decode(recv()) to `unknown[]` unchecked: a
-   * challenge frame whose body is msgpack nil decodes to null, and the very
-   * first `chArr[CH_SALT]` property read on null throws a TypeError OUTSIDE
-   * the typed length/value validation path — an untyped crash, not a typed
-   * refusal.
+   * A challenge frame whose body is msgpack nil must reject typed — never
+   * the untyped TypeError of reading `chArr[CH_SALT]` on null outside the
+   * typed length/value validation path.
    */
-  async function red_scram_null_challenge_throws_typeerror(): Promise<void> {
+  async function scram_null_challenge_rejects_typed(): Promise<void> {
     const frame = encode(null);
-    const o = await handshakeOutcome(frame, authOkSeed(), 'red_scram_null_challenge');
+    const o = await handshakeOutcome(frame, authOkSeed(), 'scram_null_challenge');
     expect(o.kind).toBe('rejected');
     const error = (o as { error: unknown }).error;
-    // Typed-outcome oracle: must NOT be RangeError/TypeError. Fails today.
     expect(error instanceof RangeError || error instanceof TypeError).toBe(false);
   }
 
   /**
-   * RED ORACLE (suspected production defect, kept red on purpose)
-   * protocol.ts:188-218 decodes auth_ok into `unknown[] | { error?: string }`
-   * without a null guard: a nil auth_ok frame reaches `errMap.error` on
-   * null and throws a TypeError instead of the typed non-array refusal.
+   * A nil auth_ok frame must yield the typed non-array refusal — never the
+   * untyped TypeError of reading `.error` on null.
    */
-  async function red_scram_null_auth_ok_throws_typeerror(): Promise<void> {
+  async function scram_null_auth_ok_rejects_typed(): Promise<void> {
     const frame = encode(null);
-    const o = await handshakeOutcome(challengeSeed(), frame, 'red_scram_null_auth_ok');
+    const o = await handshakeOutcome(challengeSeed(), frame, 'scram_null_auth_ok');
     expect(o.kind).toBe('rejected');
     const error = (o as { error: unknown }).error;
     expect(error instanceof RangeError || error instanceof TypeError).toBe(false);
   }
 
-  it('red_scram_null_challenge_throws_typeerror (kept red on purpose)', async () => {
-    await red_scram_null_challenge_throws_typeerror();
+  it('nil challenge frame rejects typed', async () => {
+    await scram_null_challenge_rejects_typed();
   });
 
-  it('red_scram_null_auth_ok_throws_typeerror (kept red on purpose)', async () => {
-    await red_scram_null_auth_ok_throws_typeerror();
+  it('nil auth_ok frame rejects typed', async () => {
+    await scram_null_auth_ok_rejects_typed();
   });
 });
