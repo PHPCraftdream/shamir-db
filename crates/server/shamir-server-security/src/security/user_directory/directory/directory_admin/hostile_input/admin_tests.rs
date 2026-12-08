@@ -274,7 +274,20 @@ fn run_admin_case(
                 persist(&dir);
                 drop(dir);
                 let dir = reopen(&path);
-                assert_accepted_index_state(&dir, &cleanup_id, label);
+                if cleanup_id == damaged_id {
+                    assert_accepted_index_state(&dir, &cleanup_id, label);
+                } else {
+                    // The stored id was changed by the mutation: the seeded
+                    // id's index entries legitimately stay behind (see the
+                    // separate red oracle on that), only the blob must go.
+                    assert!(
+                        dir.users
+                            .get(DAMAGED_NAME.as_bytes())
+                            .expect("users get")
+                            .is_none(),
+                        "{label}: accepted remove left the users blob"
+                    );
+                }
             }
             (decoded, Err(error)) => {
                 assert!(
@@ -313,6 +326,42 @@ fn run_admin_case(
 /// `Error::Encoding`, leaves the target's user-id and principal64 index
 /// entries in place (before reopen and durably), and still executes a
 /// valid control on the same open instance.
+/// RED ORACLE (suspected production defect, kept red on purpose)
+/// `remove` deletes the index keys of the user id DECODED from the stored
+/// blob (directory_admin.rs:44-62). A blob whose stored id differs from the
+/// id it is indexed under therefore leaves the original `user_id_index`
+/// entry behind, and the next reopen rebuilds a `principal64` entry from it
+/// (directory.rs:99-111): an index entry for an account that no longer
+/// exists.
+#[test]
+fn red_remove_with_changed_stored_user_id_leaves_stale_index() {
+    let seeded = seed();
+    let damaged_id = seeded.damaged_id;
+    let mut blob = seeded.damaged_bytes.clone();
+    let at = blob
+        .windows(16)
+        .position(|window| window == damaged_id)
+        .expect("seed blob carries the indexed user id");
+    blob[at] ^= 0xff;
+    let dir = reopen(&seeded.path);
+    set_blob(&dir, DAMAGED_NAME, &blob);
+    assert!(
+        dir.remove(DAMAGED_NAME)
+            .expect("remove accepts a decodable blob"),
+        "remove must report a change"
+    );
+    persist(&dir);
+    drop(dir);
+    let dir = reopen(&seeded.path);
+    assert!(
+        dir.user_id_index
+            .get(&damaged_id[..])
+            .expect("user_id_index get")
+            .is_none(),
+        "RED: the user_id_index entry of the indexed id survived remove"
+    );
+}
+
 #[test]
 fn remove_refuses_hostile_target_and_control_works() {
     let seeded = seed();
