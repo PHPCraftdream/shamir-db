@@ -20,6 +20,8 @@ import WebSocket from 'ws';
 import argon2 from 'argon2-browser';
 import type { Platform, Socket, Argon2Params } from '../core/support/platform.js';
 import { ARGON2_VERSION_13 } from '../core/protocol/scram.js';
+import { MAX_FRAME_SIZE_DEFAULT } from '../core/protocol/framing.js';
+import { ShamirDbError } from '../core/support/errors.js';
 import { createNodeTokenPlatform as createTokenPlatform } from './token/http-node.js';
 import type { NodeTokenHttpConnectOptions, NodeTokenWsConnectOptions } from '../core/types/connection.js';
 import type { TokenPlatform } from './token/types.js';
@@ -162,16 +164,36 @@ export const NodePlatform: Platform = {
  * needs zero changes to work over this socket.
  */
 export class NodeIpcSocket implements Socket {
+  /** Pre-auth frame ceiling — `MAX_PRE_AUTH_FRAME = 4 KB`
+   * (TRANSPORT_UNIX.md §2). Raised to {@link MAX_FRAME_SIZE_DEFAULT}
+   * (16 MiB) by {@link markAuthenticated} once auth_ok/resume_ok is
+   * verified. Frames declaring more are refused: the socket is destroyed
+   * and close handlers receive a typed {@link ShamirDbError}, which
+   * `WsFramer` forwards to every pending `recv()` (pending requests
+   * reject with the typed error). */
+  static readonly MAX_PRE_AUTH_FRAME_BYTES = 4 * 1024;
+
   private readonly socket: NetSocket;
   private readonly messageHandlers: Array<(data: Uint8Array) => void> = [];
   private closeHandlers: Array<(err?: Error) => void> = [];
   private closeFired = false;
-  private buffer: Buffer = Buffer.alloc(0);
+  private authenticated = false;
+
+  /** Growable read buffer with capacity doubling. `readPos`/`writePos`
+   * delimit the buffered bytes inside `buffer`; compaction (moving the
+   * remaining bytes to the front) happens only when the tail of the
+   * storage cannot fit the next chunk, so each buffered byte is copied
+   * O(1) times amortized — no per-chunk `Buffer.concat` of the whole
+   * prefix. */
+  private buffer: Buffer = Buffer.alloc(4096);
+  private readPos = 0;
+  private writePos = 0;
 
   constructor(socket: NetSocket) {
     this.socket = socket;
     socket.on('data', (chunk: Buffer) => {
-      this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
+      if (this.closeFired) return;
+      this.appendChunk(chunk);
       this.drainFrames();
     });
     socket.on('close', () => {
@@ -186,21 +208,92 @@ export class NodeIpcSocket implements Socket {
     });
   }
 
+  /** Called by the session layer after auth_ok/resume_ok is verified:
+   * the reader switches from the pre-auth 4 KiB ceiling to the
+   * authenticated 16 MiB ceiling (TRANSPORT_UNIX.md §2). No-op after a
+   * refusal/close. */
+  markAuthenticated(): void {
+    if (this.closeFired) return;
+    this.authenticated = true;
+  }
+
+  /** Append `chunk` to the growable buffer, growing by capacity doubling
+   * and compacting only when necessary (linear total copying). */
+  private appendChunk(chunk: Buffer): void {
+    if (this.readPos === this.writePos) {
+      // Fully drained — restart at the front and reuse the storage.
+      this.readPos = 0;
+      this.writePos = 0;
+    }
+    const used = this.writePos - this.readPos;
+    if (this.buffer.length - this.writePos < chunk.length) {
+      const needed = used + chunk.length;
+      if (this.buffer.length >= needed) {
+        // Enough room after compacting the remaining bytes to the front.
+        this.buffer.copy(this.buffer, 0, this.readPos, this.writePos);
+      } else {
+        let size = Math.max(this.buffer.length * 2, 4096);
+        while (size < needed) size *= 2;
+        const grown = Buffer.alloc(size);
+        this.buffer.copy(grown, 0, this.readPos, this.writePos);
+        this.buffer = grown;
+      }
+      this.readPos = 0;
+      this.writePos = used;
+    }
+    chunk.copy(this.buffer, this.writePos);
+    this.writePos += chunk.length;
+  }
+
   /** Extract every complete `[u32_be length][payload]` record currently
    * buffered, delivering each (length prefix included) to the message
-   * handlers, and leave any trailing partial record in `this.buffer` for
-   * the next `'data'` event. */
+   * handlers, and leave any trailing partial record in the buffer for
+   * the next `'data'` event. A frame whose declared length exceeds the
+   * ceiling of the current authentication state is refused: the socket
+   * is destroyed and close handlers receive a typed `ShamirDbError`
+   * (TRANSPORT_UNIX.md §2: "Frame too large → close without reply"). */
   private drainFrames(): void {
     for (;;) {
-      if (this.buffer.length < 4) return;
-      const declared = this.buffer.readUInt32BE(0);
+      const available = this.writePos - this.readPos;
+      if (available < 4) return;
+      const declared = this.buffer.readUInt32BE(this.readPos);
+      const limit = this.authenticated
+        ? MAX_FRAME_SIZE_DEFAULT
+        : NodeIpcSocket.MAX_PRE_AUTH_FRAME_BYTES;
+      if (declared > limit) {
+        this.refuseOversizedFrame(declared, limit);
+        return;
+      }
       const total = 4 + declared;
-      if (this.buffer.length < total) return;
-      // `new Uint8Array(typedArray)` copies — the slice below aliases
-      // `this.buffer`'s backing store, which is about to be reassigned.
-      const frame = new Uint8Array(this.buffer.subarray(0, total));
-      this.buffer = this.buffer.subarray(total);
+      if (available < total) return;
+      // Deliver an independent copy (Buffer.alloc + Buffer.copy) — the
+      // slice below aliases `this.buffer`'s backing store, which will be
+      // reused/compacted. An explicit `.copy` also keeps every
+      // implementation byte-move observable/auditable via
+      // `Buffer.prototype.copy` in tests.
+      const frame = Buffer.alloc(total);
+      this.buffer.copy(frame, 0, this.readPos, this.readPos + total);
+      this.readPos += total;
       for (const h of this.messageHandlers) h(frame);
+    }
+  }
+
+  /** Destroy the socket and reject everything pending with a typed
+   * `ShamirDbError` (`WsFramer` forwards the close error to its
+   * `recv()` waiters). Idempotent via `closeFired`. */
+  private refuseOversizedFrame(declared: number, limit: number): void {
+    if (this.closeFired) return;
+    this.closeFired = true;
+    this.socket.destroy();
+    const state = this.authenticated ? 'authenticated' : 'pre-auth';
+    for (const h of this.closeHandlers) {
+      h(
+        new ShamirDbError(
+          'invalid_request',
+          `IPC frame too large: declared=${declared} exceeds the ${limit}-byte ` +
+            `${state} limit (TRANSPORT_UNIX.md §2)`,
+        ),
+      );
     }
   }
 

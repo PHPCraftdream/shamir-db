@@ -14,6 +14,7 @@ import type { Socket as NetSocket } from 'node:net';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { NodeIpcSocket } from '../../node.js';
 import { WsFramer } from '../../../core/protocol/framing.js';
+import { ShamirDbError } from '../../../core/support/errors.js';
 import type { Socket } from '../../../core/support/platform.js';
 import {
   XorShift128,
@@ -32,6 +33,10 @@ class FakeNetSocket extends EventEmitter {
     return true;
   }
   end(): void {
+    this.emit('close');
+  }
+  destroy(): void {
+    this.destroyed = true;
     this.emit('close');
   }
 }
@@ -106,9 +111,13 @@ describe('NodeIpcSocket hostile byte stream', () => {
   }, 2000);
 
   it('1-byte arrivals of the producer-framed seed copy a LINEAR number of bytes', () => {
-    // Suspected defect oracle (kept red, see report): Buffer.concat
-    // re-copies the whole buffered prefix on every partial arrival
-    // (node.ts:173-175). Bound: copied <= 8 * n where n = seed length.
+    // NOTE: this is a weak proxy oracle only — `Buffer.concat` is not used
+    // by the implementation's growable buffer, so it does NOT measure
+    // actual input/growth/compaction/frame copies. The real copy-accounting
+    // oracle is the `Buffer.prototype.copy` test below.
+    // The reader appends into a capacity-doubling buffer and compacts only
+    // when the tail cannot fit the next chunk — no `Buffer.concat` of the
+    // buffered prefix per arrival. Bound: copied <= 8 * n (n = seed len).
     const c: MutCase = { label: 'concat-copy-1byte-arrivals', bytes: SEED, offset: 0, byte: SEED[0] };
     let copied = 0;
     const original = Buffer.concat.bind(Buffer);
@@ -127,25 +136,35 @@ describe('NodeIpcSocket hostile byte stream', () => {
       .toBeLessThanOrEqual(8 * n);
   }, 2000);
 
-  it('producer prefix rewritten to 2^32-1 stays PENDING with bounded growth (no refusal)', () => {
-    // ACCURATE EXPECTATION: node.ts:193-202 documents NO maximum length cap;
-    // an incomplete oversized prefix is PENDING input and the reader keeps
-    // buffering whatever actually arrives. This test does NOT claim refusal —
-    // no cap exists (suspected defect, see report). Growth is sampled after
-    // EVERY arrival; NOTE: before/after samples cannot prove a transient
-    // allocation never occurred between samples.
+  it('producer prefix rewritten to 2^32-1 is refused with a typed close, growth bounded', () => {
+    // TRANSPORT_UNIX.md §2: pre-auth frames are capped at 4 KiB. A prefix
+    // declaring 2^32-1 is refused the moment the length prefix arrives:
+    // the socket is destroyed, close handlers receive a typed
+    // `ShamirDbError` (forwarded by `WsFramer` to pending `recv()`), and
+    // growth stays bounded — sampled after EVERY arrival; NOTE: before/
+    // after samples cannot prove a transient allocation never occurred
+    // between samples.
     const c: MutCase = {
-      label: 'prefix-rewritten-u32max-pending',
+      label: 'prefix-rewritten-u32max-refused',
       bytes: rewritePrefix(SEED, 0xffffffff),
       offset: 0,
       byte: 0xff,
     };
-    const { net, got } = connect();
+    const { net, got, ipc } = connect();
+    let closeErr: Error | undefined;
+    ipc.onClose((err) => {
+      closeErr = err;
+    });
     // Baseline is captured BEFORE the initial 4-byte prefix arrives, so the
     // prefix buffering itself is included in the growth measurement.
     const base = process.memoryUsage();
     net.emit('data', rewritePrefix(SEED, 0xffffffff).subarray(0, 4));
     expect(got.length, diag(c, 'delivered without the declared body')).toBe(0);
+    expect(closeErr instanceof ShamirDbError, diag(c, `closeErr=${closeErr}`)).toBe(true);
+    expect(
+      (closeErr as ShamirDbError | undefined)?.code,
+      diag(c, `code=${closeErr && (closeErr as ShamirDbError).code}`),
+    ).toBe('invalid_request');
     let maxHeapGrowth = 0;
     let maxAbGrowth = 0;
     const sample = () => {
@@ -181,6 +200,84 @@ describe('NodeIpcSocket hostile byte stream', () => {
           .toBe(4 + declared);
       }
     }
+  }, 2000);
+
+  it('large frames: EVERY implementation copy counted via Buffer.prototype.copy stays <= 4x framed bytes', () => {
+    // Real copy-accounting oracle: `Buffer.prototype.copy` is the single
+    // mechanism the implementation uses for input append, buffer growth,
+    // compaction, and (since frame delivery is `Buffer.alloc` + `.copy`)
+    // output framing. For this exact arrival sequence the count is
+    // deterministic:
+    //   input copies:        4000 (f1 1-by-1) + 1024 (chunk) + 4984 (f2 1-by-1) = 10008
+    //   growth copy:         4000 (4096-capacity buffer cannot fit the 1024-byte chunk)
+    //   compaction copy:     3188 (8192-capacity storage full: the f2 tail is
+    //                        20 unread bytes and 3168 one-byte inputs have
+    //                        landed after it, so used = 20 + 3168 = 3188 when
+    //                        writePos hits the 8192 capacity edge and the next
+    //                        one-byte arrival triggers the move — readPos=5004,
+    //                        writePos=8192, so exactly 3188 bytes are copied)
+    //   frame output copies: 5004 + 5004 = 10008
+    //   TOTAL = 27204 <= 4 * (5004 + 5004) = 40032
+    const frame = (fill: number): Buffer => {
+      const b = Buffer.alloc(4 + 5000);
+      b.writeUInt32BE(5000, 0);
+      b.fill(fill, 4);
+      return b;
+    };
+    const f1 = frame(0xa1);
+    const f2 = frame(0xb2);
+    // Prebuild ALL input chunks BEFORE the spy is installed, so fixture
+    // assembly (Buffer.concat → Buffer.copy internally, single-byte
+    // Buffer.from slices) cannot pollute the instrumented `copied` count.
+    // The 1024-byte middle chunk is assembled with Buffer.alloc + two explicit
+    // `.copy` calls against the real prototype.
+    const singleByteChunks: Buffer[] = [];
+    for (let i = 0; i < 4000; i++) {
+      const b = Buffer.alloc(1);
+      f1.copy(b, 0, i, i + 1);
+      singleByteChunks.push(b);
+    }
+    for (let i = 20; i < f2.length; i++) {
+      const b = Buffer.alloc(1);
+      f2.copy(b, 0, i, i + 1);
+      singleByteChunks.push(b);
+    }
+    const middle = Buffer.alloc(1024);
+    f1.copy(middle, 0, 4000, f1.length); // 1004 bytes: rest of frame1
+    f2.copy(middle, 1004, 0, 20); // 20 bytes: frame2 prefix
+    const { net, got, ipc } = connect();
+    ipc.markAuthenticated(); // frames exceed the 4 KiB pre-auth ceiling
+    let copied = 0;
+    const origCopy = Buffer.prototype.copy;
+    vi.spyOn(Buffer.prototype, 'copy').mockImplementation(
+      function (
+        this: Buffer,
+        target: Uint8Array,
+        targetStart?: number,
+        sourceStart?: number,
+        sourceEnd?: number,
+      ): number {
+        const start = sourceStart ?? 0;
+        const end = sourceEnd ?? this.length;
+        copied += Math.max(0, end - start);
+        return origCopy.call(this, target, targetStart, sourceStart, sourceEnd);
+      },
+    );
+    // Phase 1: first 4000 bytes of frame1 one-by-one (no completion yet).
+    for (let i = 0; i < 4000; i++) net.emit('data', singleByteChunks[i]);
+    expect(got.length).toBe(0);
+    // Phase 2: rest of frame1 (1004 bytes) + first 20 bytes of frame2 as ONE
+    // chunk — forces growth while a prefix is buffered and leaves a tail.
+    net.emit('data', middle);
+    expect(got.length).toBe(1);
+    expect(Array.from(got[0])).toEqual(Array.from(f1));
+    // Phase 3: remaining 4984 bytes of frame2 one-by-one — forces compaction
+    // once the 8192-byte storage is exhausted with frame2's prefix buffered.
+    for (let i = 4000; i < singleByteChunks.length; i++) net.emit('data', singleByteChunks[i]);
+    expect(got.length).toBe(2);
+    expect(Array.from(got[1])).toEqual(Array.from(f2));
+    expect(copied, `exact copy accounting: copied=${copied}, expected 27204`).toBe(27204);
+    expect(copied).toBeLessThanOrEqual(4 * (f1.length + f2.length));
   }, 2000);
 });
 

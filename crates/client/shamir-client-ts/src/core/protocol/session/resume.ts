@@ -260,7 +260,12 @@ export async function resumeLocalSession(
   );
   const framer = new WsFramer(socket);
   try {
-    return await resumeOverLink(platform, framer, ipcBinding(), opts.ticket, opts.serverPubKey);
+    const opened = await resumeOverLink(platform, framer, ipcBinding(), opts.ticket, opts.serverPubKey);
+    // Authenticated (resume_ok verified): raise the IPC reader's frame
+    // ceiling from the pre-auth 4 KiB to the 16 MiB data limit
+    // (TRANSPORT_UNIX.md §2). NodeIpcSocket-only; other transports ignore it.
+    (socket as unknown as { markAuthenticated?: () => void }).markAuthenticated?.();
+    return opened;
   } catch (e) {
     await framer.close();
     throw e;

@@ -4,15 +4,15 @@
  * hand-written id-keyed map reader (`decodeIdKeyedRecord`,
  * `readMapLen`, `skipMsgpackValue`) as decoder under test.
  *
- * Oracle: the decoder either returns normally or throws the module's own
- * `de-intern:` Error — never RangeError/TypeError or a leaked library error.
- * Deliberately red cases (suspected production defects, see report) must
- * NOT be weakened.
+ * Oracle: the decoder either returns normally or refuses with a typed
+ * `ShamirDbError` (`de-intern:` detail) — never a raw `Error`,
+ * RangeError/TypeError or a leaked library error.
  */
 
 import { describe, it, expect } from 'vitest';
 import { InternerCacheRegistry } from '../../field-map.js';
 import { deinternResponse, encodeRecordIdMsgpack } from '../../interner-ops.js';
+import { ShamirDbError } from '../../errors.js';
 import {
   XorShift128,
   diag,
@@ -100,12 +100,12 @@ function run(bytes: Uint8Array): string {
     deinternResponse(makeRegistry(), DB, response, REPOS);
     return 'ok';
   } catch (e) {
-    if (e instanceof Error && e.message.startsWith('de-intern:')) return 'typed';
+    if (e instanceof ShamirDbError) return 'typed';
     return `UNTYPED:${(e as Error).name}: ${(e as Error).message}`;
   }
 }
 
-/** Full contract: normal return or the module's `de-intern:` Error only. */
+/** Full contract: normal return or a typed ShamirDbError only. */
 function expectSafe(c: MutCase, outcome: string): void {
   expect(
     outcome === 'ok' || outcome === 'typed',
@@ -116,7 +116,7 @@ function expectSafe(c: MutCase, outcome: string): void {
 // ── properties ──────────────────────────────────────────────────────────────
 
 describe('deinternResponse hostile record bytes', () => {
-  it('empty and every proper prefix of producer seeds: ok or de-intern Error', () => {
+  it('empty and every proper prefix of producer seeds: ok or typed ShamirDbError', () => {
     SEEDS.forEach((s, i) =>
       prefixes(s).forEach((c) =>
         expectSafe({ ...c, label: `seed${i}/${c.label}` }, timed(c, run)),
@@ -124,7 +124,7 @@ describe('deinternResponse hostile record bytes', () => {
     );
   }, 2000);
 
-  it('0x00/0xff/0x7f/0x80 replacement at every offset: ok or de-intern Error', () => {
+  it('0x00/0xff/0x7f/0x80 replacement at every offset: ok or typed ShamirDbError', () => {
     SEEDS.forEach((s, i) =>
       replacements(s).forEach((c) =>
         expectSafe({ ...c, label: `seed${i}/${c.label}` }, timed(c, run)),
@@ -132,7 +132,7 @@ describe('deinternResponse hostile record bytes', () => {
     );
   }, 2000);
 
-  it('inflated declared lengths/counts (own max, max+1, u32max): ok or de-intern Error', () => {
+  it('inflated declared lengths/counts (own max, max+1, u32max): ok or typed ShamirDbError', () => {
     SEEDS.forEach((s, i) =>
       inflations(s).forEach((c) =>
         expectSafe({ ...c, label: `seed${i}/${c.label}` }, timed(c, run)),
@@ -140,14 +140,16 @@ describe('deinternResponse hostile record bytes', () => {
     );
   }, 2000);
 
-  it('200 pseudo-random byte strings: ok or de-intern Error', () => {
+  it('200 pseudo-random byte strings: ok or typed ShamirDbError', () => {
     randomInputs(new XorShift128(0x0def_aced), 200, 256).forEach((c) =>
       expectSafe(c, timed(c, run)),
     );
   }, 2000);
 
   it('producer bin8 key rewritten to bin32/u32max refused WITHOUT proportional allocation', () => {
-    // Parsed from the REAL producer header (bin8 key at offset 1).
+    // The declared bin32 key length is never materialised: the truncated
+    // key bytes fail the 1/2/4/8 InternerKey check and the refusal is a
+    // typed ShamirDbError, with no allocation proportional to 2^32-1.
     const c = bin32KeyU32max(SEEDS[0]);
     const outcome = run(c.bytes);
     expect(outcome, diag(c, outcome)).toBe('typed');
@@ -164,10 +166,9 @@ describe('deinternResponse hostile record bytes', () => {
   }, 2000);
 
   it('producer fixmap count rewritten to 2^32-1 is REFUSED with a typed error', () => {
-    // Deliberately red oracle (see report): readMapLen parses the four
-    // bytes with signed shifts, so 0xffffffff becomes count -1 and the
-    // loop is skipped — production may currently return an empty map ('ok').
-    // The contract requires refusal via the module's `de-intern:` Error.
+    // readMapLen validates the declared count against the remaining bytes,
+    // so the u32max count is refused before the loop instead of silently
+    // underflowing to a negative bound and returning an empty map.
     const c = u32maxInflation(SEEDS[0]);
     const outcome = run(c.bytes);
     expect(outcome, diag(c, outcome)).toBe('typed');
@@ -177,12 +178,59 @@ describe('deinternResponse hostile record bytes', () => {
     // Built iteratively and encoded by the real producer. Deeper synthetic
     // seeds (40k+) were removed: encodeRecordIdMsgpack itself recurses per
     // level and exhausts the stack long before such depth, so they cannot
-    // be producer-generated and must not be hand-assembled.
+    // be producer-generated and must not be hand-assembled. NOTE: since the
+    // decoder enforces MAX_DECODE_DEPTH (=128), this input is now expected
+    // to be TYPED-refused, which expectSafe still accepts.
     let v: Record<string, WireValue> = { a: 0 };
     for (let i = 0; i < 2000; i++) v = { a: v as unknown as WireValue };
     const bytes = encodeRecordIdMsgpack(v, makeRegistry().getOrCreate(DB, REPOS[0]));
     const c: MutCase = { label: 'producer-nest-2000', bytes, offset: 0, byte: bytes[0] };
     expectSafe(c, timed(c, run));
+  }, 2000);
+});
+
+describe('hand-built deep-nesting bytes (no producer encoder)', () => {
+  /** Assemble bytes iteratively: fixarray-wrapped scalar at DEPTH levels. */
+  function deepArrayBytes(depth: number): Uint8Array {
+    const bytes = new Uint8Array(depth + 4);
+    bytes[0] = 0x81; // fixmap, 1 entry
+    bytes[1] = 0xc4; bytes[2] = 0x01; bytes[3] = 0x01; // bin8 key = id 1 ('a')
+    for (let i = 0; i < depth; i++) bytes[4 + i] = 0x91; // fixarray, 1 element
+    bytes[bytes.length - 1] = 0x01; // innermost fixint
+    return bytes;
+  }
+
+  /** Assemble bytes iteratively: nested id-keyed maps at DEPTH levels. */
+  function deepMapBytes(depth: number): Uint8Array {
+    const bytes = new Uint8Array(4 * depth + 1);
+    for (let i = 0; i < depth; i++) {
+      const o = 4 * i;
+      bytes[o] = 0x81; // fixmap, 1 entry
+      bytes[o + 1] = 0xc4; bytes[o + 2] = 0x01; bytes[o + 3] = 0x01; // bin8 key id 1
+    }
+    bytes[bytes.length - 1] = 0x01; // innermost scalar value
+    return bytes;
+  }
+
+  it('200000-deep ARRAY nesting: TYPED ShamirDbError specifically (never RangeError/stack overflow)', () => {
+    const bytes = deepArrayBytes(200_000);
+    expect(run(bytes)).toBe('typed');
+  }, 2000);
+
+  it('200000-deep MAP nesting: TYPED ShamirDbError specifically (never RangeError/stack overflow)', () => {
+    const bytes = deepMapBytes(200_000);
+    expect(run(bytes)).toBe('typed');
+  }, 2000);
+
+  it('valid producer record + 1 appended byte: TYPED refusal (full-consumption check)', () => {
+    const seed = SEEDS[0];
+    const bytes = new Uint8Array(seed.length + 1);
+    bytes.set(seed, 0);
+    bytes[bytes.length - 1] = 0x01;
+    const c: MutCase = { label: 'trailing-byte', bytes, offset: seed.length, byte: 0x01 };
+    expect(run(c.bytes), diag(c, 'trailing byte silently accepted')).toBe('typed');
+    // And the unmodified seed is still accepted (round-trip preserved).
+    expect(run(seed)).toBe('ok');
   }, 2000);
 });
 
