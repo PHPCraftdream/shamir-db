@@ -27,6 +27,23 @@ pub(crate) const USER_ID_INDEX_KEYSPACE: &str = "user_id_to_name_v1";
 /// maintained incrementally by `insert()`/`remove()`.
 pub(crate) const PRINCIPAL64_INDEX_KEYSPACE: &str = "principal64_to_name_v1";
 
+/// Strictly decodes one persisted `PersistedUser` from `blob`, refusing
+/// trailing bytes after the complete MessagePack record. Every production
+/// reader of the `users_v1` keyspace MUST go through this strict decoder:
+/// appended or truncated store bytes are hostile, never silently dropped.
+pub(crate) fn strict_decode_user(
+    blob: &[u8],
+) -> StdResult<PersistedUser, rmp_serde::decode::Error> {
+    let mut de = rmp_serde::Deserializer::new(std::io::Cursor::new(blob));
+    let user: PersistedUser = serde::Deserialize::deserialize(&mut de)?;
+    if de.position() != blob.len() as u64 {
+        return Err(rmp_serde::decode::Error::Syntax(
+            "trailing bytes after the persisted user record".to_string(),
+        ));
+    }
+    Ok(user)
+}
+
 // ----------------------------------------------------------------------------
 // Persisted blob format
 // ----------------------------------------------------------------------------

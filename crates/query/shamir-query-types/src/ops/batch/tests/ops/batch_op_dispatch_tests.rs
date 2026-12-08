@@ -87,10 +87,11 @@ fn missing_op_kind_is_rejected() {
     assert!(error.to_string().contains("Unknown operation type"));
 }
 
-/// Nested operations are buffered into `QueryValue::Map`, whose repeated keys
-/// collapse by insertion; preserve the established last-value-wins behavior.
+/// Nested operations are buffered into `QueryValue::Map`; a repeated key is
+/// ambiguous (first versus last value), so it is a typed decode refusal, not
+/// a silent last-value-wins.
 #[test]
-fn nested_duplicate_discriminator_last_value_wins() {
+fn nested_duplicate_discriminator_is_refused() {
     let input = r#"{
         "batch": {
             "id": null,
@@ -102,18 +103,17 @@ fn nested_duplicate_discriminator_last_value_wins() {
             }
         }
     }"#;
-    match serde_json::from_str::<BatchOp>(input).unwrap() {
-        BatchOp::Batch(op) => match &op.batch.queries["nested_read"].op {
-            BatchOp::Read(read) => assert_eq!(read.from.table, "last"),
-            other => panic!("unexpected nested operation: {other:?}"),
-        },
-        other => panic!("unexpected operation: {other:?}"),
-    }
+    let error = serde_json::from_str::<BatchOp>(input).unwrap_err();
+    assert!(
+        error.to_string().contains("duplicate map key"),
+        "unexpected error: {error}"
+    );
 }
 
-/// Nested repeated cancel discriminators collapse the same way before the typed wire struct.
+/// Nested repeated cancel discriminators are refused the same way before the
+/// typed wire struct.
 #[test]
-fn nested_duplicate_cancel_discriminator_last_value_wins() {
+fn nested_duplicate_cancel_discriminator_is_refused() {
     let input = r#"{
         "batch": {
             "id": null,
@@ -125,13 +125,11 @@ fn nested_duplicate_cancel_discriminator_last_value_wins() {
             }
         }
     }"#;
-    match serde_json::from_str::<BatchOp>(input).unwrap() {
-        BatchOp::Batch(op) => match &op.batch.queries["nested_cancel"].op {
-            BatchOp::CancelTx(handle) => assert_eq!(*handle, 8),
-            other => panic!("unexpected nested operation: {other:?}"),
-        },
-        other => panic!("unexpected operation: {other:?}"),
-    }
+    let error = serde_json::from_str::<BatchOp>(input).unwrap_err();
+    assert!(
+        error.to_string().contains("duplicate map key"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]
