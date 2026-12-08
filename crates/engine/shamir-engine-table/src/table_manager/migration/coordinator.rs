@@ -1,3 +1,4 @@
+use bincode::Options;
 use bytes::Bytes;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -263,7 +264,10 @@ impl MigrationCoordinator {
 
     pub async fn load_state(store: &Arc<dyn Store>, id: &str) -> DbResult<Option<MigrationState>> {
         match store.get(Self::state_key(id)).await {
-            Ok(bytes) => bincode::deserialize(&bytes)
+            Ok(bytes) => bincode::DefaultOptions::new()
+                .with_fixint_encoding()
+                .reject_trailing_bytes()
+                .deserialize(&bytes)
                 .map(Some)
                 .map_err(|e| DbError::Codec(format!("migration state: {e}"))),
             Err(DbError::NotFound(_)) => Ok(None),

@@ -353,40 +353,33 @@ fn repeated_variant_bytes_refuse() {
     });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// `bincode::deserialize` in `decode_entry` (shadow_log.rs:72-78) is
-/// suspected to IGNORE trailing bytes after a complete value: bincode
-/// 1.3.3's slice deserializer never checks `is_finished` after the value,
-/// so the canonical entry plus one trailing byte would decode to the SAME
-/// value — two different byte strings accepted for one shadow-log entry
-/// (production file and line: shadow_log.rs:72-78). The crash-recovery
-/// contract requires the stored entry bytes to be canonical (the writer
-/// `encode_entry`, shadow_log.rs:55-64, writes exactly
-/// `[VERSION_BYTE | bincode(entry)]`), so a trailing byte MUST be a typed
-/// refusal. If this test fails in CI (it is expected to stay red), the
-/// leniency is the finding; do not weaken this test.
+/// The canonical entry plus one trailing byte must end in the typed
+/// `DbError::Codec` refusal: the writer `encode_entry` (shadow_log.rs
+/// :55-64) writes exactly `[VERSION_BYTE | bincode(entry)]`, so a
+/// trailing byte is never a valid encoding of the same crash-recovery
+/// entry.
 #[test]
-fn red_trailing_byte_must_refuse() {
+fn trailing_byte_must_refuse() {
     let seed = seed_bytes();
     let mut input = seed.clone();
     input.push(0xff); // one trailing byte
     let snapshot = input.clone();
-    run_case("red_trailing", &input, move || {
+    run_case("trailing", &input, move || {
         match decode_entry(&snapshot) {
             Err(error @ shamir_storage::error::DbError::Codec(_)) => {
                 // Typed refusal observed; recorded so the variant is part of
                 // the oracle's failure output if the case ever fails.
                 let _ = error;
             }
-            Err(other) => panic!(
-                "red oracle: trailing byte refused but with the WRONG error \
-                 variant {other} (expected DbError::Codec); input hex(head)={}",
-                hex_head(&snapshot)
+            Err(other) => fail(
+                "trailing",
+                &snapshot,
+                &format!("wrong error variant {other} (expected DbError::Codec)"),
             ),
-            Ok(decoded) => panic!(
-                "RED ORACLE TRIGGERED: trailing byte accepted by decode_entry \
-             (shadow_log.rs:72-78), decoded {decoded:?}"
+            Ok(decoded) => fail(
+                "trailing",
+                &snapshot,
+                &format!("trailing byte accepted by decode_entry, decoded {decoded:?}"),
             ),
         }
     });

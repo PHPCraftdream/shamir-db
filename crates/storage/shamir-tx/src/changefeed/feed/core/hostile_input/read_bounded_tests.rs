@@ -383,21 +383,14 @@ fn store_error_reports_gap_without_events() {
     });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// The stored-entry decoder inside `read_from_bounded`
-/// (`rmp_serde::from_slice::<ChangelogEvent>`,
-/// feed/core.rs:447-452) is suspected to IGNORE trailing bytes: an event
-/// plus one trailing byte would then decode cleanly, `read_from_bounded`
-/// would hand the event to replay WITHOUT signalling a gap, and two
-/// different byte strings would be accepted for one journal event
-/// (production file and line: feed/core.rs:447-452). The journal contract
-/// is canonical stored bytes (`put_event_if_missing`, journal.rs:56-80),
-/// so a trailing byte on a stored event MUST be treated as a corrupt
-/// entry (gap signalled). If this test fails in CI, the leniency is the
-/// finding; do not weaken this test.
+/// A trailing byte on a stored event is a corrupt entry: the read must
+/// not hand the event to replay silently — it must skip the entry and
+/// signal the gap (the same `mark_gap(from_version)` / `JournalRead
+/// .gap_at` path any corrupt journal entry takes), never fabricate a
+/// clean read. The journal contract is canonical stored bytes
+/// (`put_event_if_missing`, journal.rs:56-80).
 #[test]
-fn red_trailing_byte_must_signal_gap() {
+fn trailing_byte_must_signal_gap() {
     let seed = encoded(6);
     let mut damaged = seed.to_vec();
     damaged.push(0xc0); // one trailing nil byte
@@ -405,7 +398,7 @@ fn red_trailing_byte_must_signal_gap() {
     rows.seed(6, Bytes::from(damaged.clone()));
     let snapshot = damaged;
     run_async_case(
-        "red_trailing",
+        "trailing",
         &snapshot,
         rows,
         6,
@@ -414,8 +407,8 @@ fn red_trailing_byte_must_signal_gap() {
         |events, gap_at, _| match gap_at {
             Some(_) => {}
             None => panic!(
-                "RED ORACLE TRIGGERED: trailing byte accepted silently, \
-                 {} events handed to replay without a gap signal",
+                "trailing byte accepted silently, {} events handed to \
+                 replay without a gap signal",
                 events.len()
             ),
         },

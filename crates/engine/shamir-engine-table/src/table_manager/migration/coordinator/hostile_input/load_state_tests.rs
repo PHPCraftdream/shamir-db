@@ -326,26 +326,18 @@ fn decode_expect_refusal(snapshot: &[u8]) {
     });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// `bincode::deserialize` in `load_state` (coordinator.rs:264-271) is
-/// suspected to IGNORE trailing bytes after a complete state value:
-/// bincode 1.3.3's slice deserializer never checks `is_finished` after the
-/// value, so the canonical persisted state plus one trailing byte would
-/// load to the SAME state — two different byte strings accepted for one
-/// persisted migration state (production file and line:
-/// coordinator.rs:264-271). The production writer is canonical
+/// The canonical persisted state plus one trailing byte must end in the
+/// typed `DbError::Codec` refusal: the production writer is canonical
 /// (`persist_state`, coordinator.rs:251-258, writes exactly
-/// `bincode::serialize` output), so a trailing byte MUST be a typed
-/// refusal. If this test fails in CI (it is expected to stay red), the
-/// leniency is the finding; do not weaken this test.
+/// `bincode::serialize` output), so a trailing byte is never a valid
+/// encoding of the same persisted migration state.
 #[test]
-fn red_trailing_byte_must_refuse() {
+fn trailing_byte_must_refuse() {
     let seed = seed_bytes();
     let mut input = seed.clone();
     input.push(0xff); // one trailing byte
     let diag = input.clone(); // diagnostic clone, see `control`
-    run_case("red_trailing", &diag, move || {
+    run_case("trailing", &diag, move || {
         let runtime = runtime();
         runtime.block_on(async move {
             let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
@@ -356,18 +348,15 @@ fn red_trailing_byte_must_refuse() {
             match load_state(&store, "hostile-coord").await {
                 Err(error) => {
                     if let Err(why) = codec_error(error) {
-                        panic!(
-                            "red oracle: trailing byte refused but with the WRONG \
-                             error variant: {why}; input hex(head)={}",
-                            hex_head(&input)
-                        );
+                        fail("trailing", &input, &why);
                     }
                 }
-                Ok(Some(loaded)) => panic!(
-                    "RED ORACLE TRIGGERED: trailing byte accepted by load_state \
-                     (coordinator.rs:264-271), loaded {loaded:?}"
+                Ok(Some(loaded)) => fail(
+                    "trailing",
+                    &input,
+                    &format!("trailing byte accepted by load_state, loaded {loaded:?}"),
                 ),
-                Ok(None) => panic!("RED ORACLE: row vanished"),
+                Ok(None) => fail("trailing", &input, "row vanished"),
             }
         });
     });

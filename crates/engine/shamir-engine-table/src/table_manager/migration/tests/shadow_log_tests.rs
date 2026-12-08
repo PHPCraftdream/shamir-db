@@ -22,6 +22,41 @@ fn mem_store() -> Arc<dyn Store> {
 }
 
 #[tokio::test]
+async fn recover_valid_key_resumes_and_malformed_keys_fail_closed() {
+    let store = mem_store();
+    let valid_key = ShadowKey::new("recover-shape", 17).to_bytes();
+    store
+        .set(RecordKey::from(valid_key.clone()), Bytes::new())
+        .await
+        .unwrap();
+    let recovered = MigrationShadowLog::recover("recover-shape".into(), Arc::clone(&store))
+        .await
+        .unwrap();
+    assert_eq!(recovered.next_lsn(), 18);
+
+    for malformed in [
+        {
+            let mut key = valid_key.to_vec();
+            key.push(0);
+            key
+        },
+        valid_key[..valid_key.len() - 1].to_vec(),
+    ] {
+        let malformed_store = mem_store();
+        malformed_store
+            .set(RecordKey::from(malformed), Bytes::new())
+            .await
+            .unwrap();
+        let result = MigrationShadowLog::recover("recover-shape".into(), malformed_store).await;
+        match result {
+            Err(DbError::Codec(_)) => {}
+            Err(error) => panic!("expected typed Codec error, got {error:?}"),
+            Ok(_) => panic!("expected malformed key to fail recovery"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn append_and_read_back() {
     let store = mem_store();
     let log = MigrationShadowLog::new("m1".into(), store);

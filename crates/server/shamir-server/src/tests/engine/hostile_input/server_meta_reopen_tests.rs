@@ -459,19 +459,13 @@ fn reopen_after_damaged_row_keeps_store_usable() {
     });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// `rmp_serde::from_slice` in `ServerMetaStore::get`
-/// (server_meta.rs:382-384) is suspected to IGNORE trailing bytes: the
-/// canonical secrets row plus one trailing byte would then decode to the
-/// SAME secrets value — two different byte strings accepted for one
-/// persisted secret (production file and line: server_meta.rs:382-384).
-/// The metadata writer is canonical (`put`, server_meta.rs:367-372), so a
-/// trailing byte on a stored row MUST be a typed refusal. If this test
-/// fails in CI, the leniency is the finding; do not weaken this test.
+/// The canonical secrets row plus one trailing nil byte must end in the
+/// typed `MetaError::Encoding` refusal: the metadata writer is canonical
+/// (`put`, server_meta.rs:367-372), so a trailing byte on a stored row is
+/// never a valid encoding of the same secret.
 #[test]
-fn red_trailing_byte_must_refuse() {
-    run_case("red_trailing", &[], || {
+fn trailing_byte_must_refuse() {
+    run_case("trailing", &[], || {
         let dir = staged_dir();
         let store = open_store(&dir);
         let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
@@ -479,10 +473,11 @@ fn red_trailing_byte_must_refuse() {
         input.push(0xc0); // one trailing nil byte
         store.set_raw_row_for_test(KEY_SECRETS, &input);
         match store.server_secrets() {
-            Err(error) => fail_case("red_trailing", &input, error),
-            Ok(_) => panic!(
-                "RED ORACLE TRIGGERED: trailing byte accepted by \
-                 ServerMetaStore::get (server_meta.rs:382-384)"
+            Err(error) => fail_case("trailing", &input, error),
+            Ok(_) => fail(
+                "trailing",
+                &input,
+                "trailing byte accepted by ServerMetaStore::get (server_meta.rs get)",
             ),
         }
     });

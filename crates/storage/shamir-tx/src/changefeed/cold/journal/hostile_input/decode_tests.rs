@@ -328,35 +328,32 @@ fn allocation_bound() {
     });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// `rmp_serde::from_slice` (`decode_event`, journal.rs:35-38) is suspected
-/// to IGNORE trailing bytes after a complete MessagePack value: the same
-/// journal event plus one trailing byte would then decode to the same
-/// value — two different byte strings accepted for the same journal event
-/// (production file and line: journal.rs:35-38). The production contract
-/// is that a journal event's stored bytes are canonical (enforced by
-/// `put_event_if_missing`, journal.rs:56-80), so a trailing-byte mutation
-/// MUST be a typed refusal. If this test fails in CI, the leniency is the
-/// finding; do not weaken this test.
+/// The canonical journal event bytes plus one trailing nil byte must end
+/// in the typed `DbError::Storage` refusal: stored journal event bytes
+/// are canonical (enforced by `put_event_if_missing`,
+/// journal.rs:56-80), so a trailing-byte mutation is never a valid
+/// encoding of the same event.
 #[test]
-fn red_trailing_byte_must_refuse() {
+fn trailing_byte_must_refuse() {
     let seed = seed_bytes();
     let mut input = seed.clone();
     input.push(0xc0); // one trailing nil byte
     let snapshot = input.clone();
-    run_case("red_trailing", &input, move || {
+    run_case("trailing", &input, move || {
         match decode_event(Bytes::from(snapshot.clone())) {
             Err(DbError::Storage(_)) => {}
-            Err(other) => panic!(
-                "red oracle: trailing byte refused but with the WRONG error \
-                 variant {other} (expected DbError::Storage); input hex(head)={}",
-                hex_head(&snapshot)
+            Err(other) => fail(
+                "trailing",
+                &snapshot,
+                &format!("wrong error variant {other} (expected DbError::Storage)"),
             ),
-            Ok(decoded) => panic!(
-                "RED ORACLE TRIGGERED: trailing byte accepted, decoded {:?} \
-                 (two byte strings accepted for one journal event)",
-                decoded
+            Ok(decoded) => fail(
+                "trailing",
+                &snapshot,
+                &format!(
+                    "trailing byte accepted, decoded {decoded:?} \
+                     (two byte strings accepted for one journal event)"
+                ),
             ),
         }
     });

@@ -1,3 +1,4 @@
+use bincode::Options;
 use bytes::Bytes;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -63,7 +64,11 @@ fn encode_entry(entry: &ShadowEntry) -> DbResult<Bytes> {
 
 /// Decode a `[VERSION_BYTE | bincode(entry)]` blob. Fails closed (coded
 /// `DbError::Codec`, no panic, no silent misparse as the current shape)
-/// on an empty value or an unrecognized version byte.
+/// on an empty value, an unrecognized version byte, or ANY trailing
+/// bytes after the bincode value: the stored entry bytes must be
+/// exactly the writer's canonical output, never a longer byte string
+/// for the same entry (the legacy free `bincode::deserialize` silently
+/// ignored trailing bytes).
 fn decode_entry(bytes: &[u8]) -> DbResult<ShadowEntry> {
     let Some((&version, body)) = bytes.split_first() else {
         return Err(DbError::Codec(
@@ -75,7 +80,11 @@ fn decode_entry(bytes: &[u8]) -> DbResult<ShadowEntry> {
             "shadow_log decode: unrecognized version {version:#04x} (expected {SHADOW_LOG_VERSION:#04x})"
         )));
     }
-    bincode::deserialize(body).map_err(|e| DbError::Codec(format!("shadow_log decode: {e}")))
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes()
+        .deserialize(body)
+        .map_err(|e| DbError::Codec(format!("shadow_log decode: {e}")))
 }
 
 /// Max entries a single `read_from` call returns. Keys are BE-lsn
@@ -108,10 +117,14 @@ impl MigrationShadowLog {
         let mut stream = store.scan_prefix_stream(prefix, MAINT_SCAN_BATCH);
         while let Some(batch) = stream.next().await {
             for (key, _) in batch? {
-                if let Some(lsn) = Self::parse_lsn_from_key(key.as_ref()) {
-                    if lsn > max_lsn {
-                        max_lsn = lsn;
-                    }
+                let lsn = Self::parse_lsn_from_key(key.as_ref()).ok_or_else(|| {
+                    DbError::Codec(format!(
+                        "shadow_log recover: malformed key in migration prefix {:?}",
+                        migration_id
+                    ))
+                })?;
+                if lsn > max_lsn {
+                    max_lsn = lsn;
                 }
             }
         }

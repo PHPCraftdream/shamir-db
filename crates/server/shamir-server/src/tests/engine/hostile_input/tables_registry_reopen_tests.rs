@@ -429,20 +429,14 @@ fn allocation_bound() {
     });
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// `rmp_serde::from_slice` (tables_registry.rs:122) is suspected to IGNORE
-/// trailing bytes after a complete MessagePack value: the canonical
-/// registry bytes plus one trailing byte would then open to the SAME
-/// registry — two different byte strings accepted for one registry state
-/// (production file and line: tables_registry.rs:122). The registry writer
-/// is canonical (`write_atomic`, tables_registry.rs:159-160, writes
-/// exactly `to_vec_named` output), so a trailing byte MUST be a typed
-/// refusal. If this test fails in CI, the leniency is the finding; do not
-/// weaken this test.
+/// The canonical registry bytes plus one trailing nil byte must end in
+/// the typed `RegistryError::Decode` refusal: the registry writer is
+/// canonical (`write_atomic`, tables_registry.rs:159-160, writes exactly
+/// `to_vec_named` output), so a trailing byte is never a valid encoding
+/// of the same registry state.
 #[test]
-fn red_trailing_byte_must_refuse() {
-    run_case("red_trailing", &[], move || {
+fn trailing_byte_must_refuse() {
+    run_case("trailing", &[], move || {
         let dir = staged_dir();
         let seed = write_seed(dir.path());
         let mut input = seed.clone();
@@ -451,10 +445,11 @@ fn red_trailing_byte_must_refuse() {
         fs::write(&good_path, &input).expect("write trailing mutant");
         match TablesRegistry::open(dir.path()) {
             Err(RegistryError::Decode(_)) => {}
-            Err(error) => fail("red_trailing", &input, &format!("wrong variant {error}")),
-            Ok(_) => panic!(
-                "RED ORACLE TRIGGERED: trailing byte accepted by \
-                 TablesRegistry::open (tables_registry.rs:122)"
+            Err(error) => fail("trailing", &input, &format!("wrong variant {error}")),
+            Ok(_) => fail(
+                "trailing",
+                &input,
+                "trailing byte accepted by TablesRegistry::open (tables_registry.rs open)",
             ),
         }
     });
