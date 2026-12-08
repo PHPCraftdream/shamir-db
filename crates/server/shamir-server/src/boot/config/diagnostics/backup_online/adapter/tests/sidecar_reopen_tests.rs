@@ -49,6 +49,7 @@ use crate::tests::boot::config::hostile_input::watchdog::run_case;
 const OWNER: &str = "retention-hostile-owner";
 const WAL_DIR: &str = "store.shamirwal";
 const WAL_FILE: &str = "store.shamirwal/00000000.wal";
+const TAG_KEY: &str = "scheduled_retention";
 
 fn managed_root() -> (TempDir, PathBuf) {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -191,6 +192,29 @@ fn control_untagged_fresh_copy_passes_and_is_tagged() {
 /// and the repaired control pass must actually delete it while the fresh
 /// copy stays protected (prune.rs:300-302 never deletes the fresh copy).
 fn refuse_then_control(case: &str, mutated: &[u8]) {
+    damaged_case(case, mutated, true);
+}
+
+/// Corpus entry. A mutation that leaves a valid JSON object whose owner
+/// tag is absent or value-identical to the producer's does not damage the
+/// authorization data, so the pass may legitimately verify it; every other
+/// mutation (not a JSON object, or a changed tag) must refuse.
+fn corpus_case(case: &str, mutated: &[u8], producer: &[u8]) {
+    damaged_case(case, mutated, must_refuse(mutated, producer));
+}
+
+fn must_refuse(mutated: &[u8], producer: &[u8]) -> bool {
+    let clean: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(producer).expect("producer sidecar must be a JSON object");
+    match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(mutated) {
+        Err(_) => true,
+        Ok(map) => map
+            .get(TAG_KEY)
+            .is_some_and(|tag| Some(tag) != clean.get(TAG_KEY)),
+    }
+}
+
+fn damaged_case(case: &str, mutated: &[u8], strict: bool) {
     let snapshot = mutated.to_vec();
     // Separate diagnostic clone: `run_case` borrows its input argument, the
     // closure must capture a different value (E0505).
@@ -211,6 +235,32 @@ fn refuse_then_control(case: &str, mutated: &[u8]) {
         let fresh = build_copy(&root, "20260101_000000", 1_000);
         fs::write(fresh.join(BACKUP_META_FILE_NAME), &snapshot).expect("write mutated sidecar");
         let (failed, deleted) = prune_keep(&root, &fresh, 1);
+        if !strict && failed == 0 {
+            // Accepted (valid object, tag absent or intact): the pass must
+            // then be a genuine producer pass that authorizes exactly the
+            // eligible sibling and leaves the producer owner tag.
+            assert_eq!(
+                deleted, 1,
+                "{label}: an accepted sidecar must authorize only the eligible sibling"
+            );
+            assert!(
+                fresh.is_dir(),
+                "{label}: the fresh copy must stay protected"
+            );
+            assert!(
+                !sibling.is_dir(),
+                "{label}: the eligible sibling must be pruned"
+            );
+            let after: serde_json::Value = serde_json::from_slice(&sidecar_bytes(&fresh))
+                .expect("accepted sidecar must stay JSON");
+            let clean: serde_json::Value =
+                serde_json::from_slice(&sibling_producer).expect("producer sidecar must be JSON");
+            assert_eq!(
+                after[TAG_KEY], clean[TAG_KEY],
+                "{label}: an accepted pass must leave the producer owner tag"
+            );
+            return;
+        }
         assert_eq!(failed, 1, "{label}: damaged sidecar must fail the pass");
         assert_eq!(
             deleted, 0,
@@ -262,7 +312,7 @@ fn refuse_then_control(case: &str, mutated: &[u8]) {
 fn damaged_sidecar_corpus_authorizes_nothing() {
     let producer = owner_sidecar_bytes();
     for cut in 0..producer.len() {
-        refuse_then_control("empty_or_prefix", &producer[..cut]);
+        corpus_case("empty_or_prefix", &producer[..cut], &producer);
     }
     for offset in 0..producer.len() {
         for &byte in &[0x00u8, 0xff, 0x7f, 0x80] {
@@ -272,7 +322,7 @@ fn damaged_sidecar_corpus_authorizes_nothing() {
             }
             input[offset] = byte;
             let case = format!("repl@{offset}:{byte:02x}");
-            refuse_then_control(&case, &input);
+            corpus_case(&case, &input, &producer);
         }
     }
     let mut rng = Xorshift::new(0x5EED_0213);
@@ -280,7 +330,7 @@ fn damaged_sidecar_corpus_authorizes_nothing() {
         let len = (rng.next_u64() as usize % 96) + 1;
         let input = rng.pseudo_bytes(len);
         let case = format!("rand#{n}");
-        refuse_then_control(&case, &input);
+        corpus_case(&case, &input, &producer);
     }
 }
 

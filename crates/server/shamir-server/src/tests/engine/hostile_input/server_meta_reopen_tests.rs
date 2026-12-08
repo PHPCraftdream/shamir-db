@@ -139,6 +139,27 @@ fn prefixes_refuse_sibling_survives() {
     });
 }
 
+/// Byte range of the encoded row that the public projection cannot see:
+/// the `server_secret_previous` and `server_secret_rotated_at_ns` pairs,
+/// from the marker byte of the first key up to (excluding) the marker byte
+/// of the `lockout_secret` key. Located by the key names in the producer
+/// bytes, so it follows the producer's own field order and encoding.
+fn unobserved_range(seed: &[u8]) -> std::ops::Range<usize> {
+    let marker_of = |key: &[u8]| {
+        seed.windows(key.len())
+            .position(|window| window == key)
+            .unwrap_or_else(|| panic!("seed must contain key {}", String::from_utf8_lossy(key)))
+            - 1
+    };
+    let start = marker_of(b"server_secret_previous");
+    let end = marker_of(b"lockout_secret");
+    assert!(
+        start < end,
+        "unobserved fields must precede lockout_secret in the producer row"
+    );
+    start..end
+}
+
 /// Single-byte replacements by 00/ff/7f/80 at every offset of the captured
 /// row: typed refusal, or a decode whose OBSERVABLE projection (the pair
 /// `server_secret`/`lockout_secret` of the public `ServerSecrets`) differs
@@ -147,8 +168,10 @@ fn prefixes_refuse_sibling_survives() {
 /// PROJECTION LIMITATION (reported, not asserted away): the encoded row is
 /// the private `PersistedSecrets` DTO (server_meta.rs:133), which also has
 /// `server_secret_previous` and `server_secret_rotated_at_ns` fields. A
-/// byte mutation confined to those fields can decode `Ok` with the SAME
-/// observable pair — this oracle cannot see that. The DTO is private and
+/// byte mutation confined to those fields decodes `Ok` with the SAME
+/// observable pair (CI showed it at the timestamp bytes), so the "differs"
+/// check is applied only outside `unobserved_range`; inside it only the
+/// typed-refusal-or-stable-decode checks hold. The DTO is private and
 /// this test module is not a child of `server_meta.rs` (and `engine/` is at
 /// its 7-entry folder cap), so the private value is unreachable without
 /// widening visibility: reported as an accessibility gap, NOT claimed as
@@ -159,6 +182,7 @@ fn single_byte_replacements_refuse() {
     let store = Arc::new(open_store(&dir));
     let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
     let control = store.server_secrets().expect("clean decode");
+    let unobserved = unobserved_range(&seed);
     for offset in 0..seed.len() {
         for &byte in &[0x00u8, 0xff, 0x7f, 0x80] {
             let mut input = seed.clone();
@@ -168,6 +192,7 @@ fn single_byte_replacements_refuse() {
             input[offset] = byte;
             let case = format!("repl@{offset}:{byte:02x}");
             let snapshot = input.clone();
+            let observable = !unobserved.contains(&offset);
             let control_pair = (control.server_secret, control.lockout_secret);
             let store = Arc::clone(&store);
             // Separate diagnostic clones, see `prefixes_refuse`.
@@ -178,11 +203,13 @@ fn single_byte_replacements_refuse() {
                 match store.server_secrets() {
                     Err(error) => fail_case(&case, &snapshot, error),
                     Ok(decoded) => {
-                        assert_ne!(
-                            (decoded.server_secret, decoded.lockout_secret),
-                            control_pair,
-                            "replaced byte at {offset} decoded to the clean value: byte ignored"
-                        );
+                        if observable {
+                            assert_ne!(
+                                (decoded.server_secret, decoded.lockout_secret),
+                                control_pair,
+                                "replaced byte at {offset} decoded to the clean value: byte ignored"
+                            );
+                        }
                         // Decode stability: a second read of the same stored
                         // row gives the same full value. Producer RE-ENCODE
                         // stability is NOT claimed: the row writer (`put`,
