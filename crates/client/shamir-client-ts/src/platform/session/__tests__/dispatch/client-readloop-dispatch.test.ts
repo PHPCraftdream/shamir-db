@@ -42,6 +42,8 @@ afterEach(async () => {
 
 class FakeSocket implements Socket {
   sent: Uint8Array[] = [];
+  /** Times `close()` was called (by the client OR the test). */
+  closeCount = 0;
   private messageHandler: (data: Uint8Array) => void = () => {};
   private closeHandler: (err?: Error) => void = () => {};
   private pending: Uint8Array[] = [];
@@ -62,6 +64,7 @@ class FakeSocket implements Socket {
     this.closeHandler = h;
   }
   close(): Promise<void> {
+    this.closeCount++;
     this.closed = true;
     this.closeHandler();
     return Promise.resolve();
@@ -529,6 +532,10 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     );
     assertTyped('terminal_first', frame, firstErr, 0);
     expect(firstErr).toBeInstanceOf(ShamirDbError);
+    // Terminal oracle: the fatal refusal must ALREADY have closed the
+    // underlying socket exactly once (the read loop's own fatal close),
+    // before any explicit client close below.
+    expect(socket.closeCount).toBe(1);
     // NEW request on the now-terminal client, timeouts DISABLED.
     const second = client.ping();
     const secondSettled = await Promise.race([
@@ -579,6 +586,9 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     }
     assertTyped('binary_outer_frame', frame, err, 0);
     expect(err).toBeInstanceOf(ShamirDbError);
+    // Fatal-refusal close oracle: the read loop's fatal refusal closes the
+    // underlying socket exactly once, BEFORE the explicit client close.
+    expect(socket.closeCount).toBe(1);
     await client.close();
   });
 

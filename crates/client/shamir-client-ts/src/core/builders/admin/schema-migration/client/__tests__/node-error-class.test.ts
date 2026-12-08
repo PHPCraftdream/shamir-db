@@ -168,6 +168,76 @@ describe('definitive server rejection across ShamirDbError runtimes', () => {
     }
   }, 120000);
 
+  it('malformedApplyRepliesAfterSendStayUnknownOutcomeWithAttempt', async () => {
+    // A nil reply record and a record without a `kind` field are both
+    // malformed protocol replies AFTER the send — the apply may already
+    // have taken effect, so both must surface `unknown_outcome` carrying
+    // the exact frozen attempt token, never a shape error without one.
+    for (const [label, record] of [
+      ['nil', null],
+      [
+        'kind-less',
+        { migration_id: M1, status: 'applied' } as Record<string, unknown>,
+      ],
+    ] as const) {
+      const caught = await applyError((alias) =>
+        alias === APPLY_ALIAS
+          ? { ok: true, record }
+          : { ok: true, record: emptyJournal() },
+      );
+      expect(caught, label).toBeInstanceOf(MigrationError);
+      expect((caught as MigrationError).code).toBe('unknown_outcome');
+      expect((caught as MigrationError).attempt?.migrationId).toBe(M1);
+      expect((caught as MigrationError).attempt?.ordinal).toBe(1n);
+      expect((caught as MigrationError).attempt?.databaseIdentity).toBe(
+        IDENTITY,
+      );
+      expect((caught as MigrationError).attempt?.checksum).toMatch(
+        /^[0-9a-f]{64}$/,
+      );
+    }
+  }, 120000);
+
+  it('protocolViolationAfterSendIsUnknownOutcomeNotServer', async () => {
+    // A coded `protocol_violation` ShamirDbError after the apply send is a
+    // malformed peer reply, not a definitive rejection: the apply may have
+    // taken effect, so it must follow the unknown-outcome path with the
+    // attempt token — never the `server` fallback.
+    const caught = await applyError((alias) =>
+      alias === APPLY_ALIAS
+        ? {
+            ok: false,
+            error: new NodeShamirDbError(
+              'protocol_violation',
+              'outer frame was not an envelope map',
+            ),
+          }
+        : { ok: true, record: emptyJournal() },
+    );
+    expect(caught).toBeInstanceOf(MigrationError);
+    expect(caught?.code).toBe('unknown_outcome');
+    expect(caught?.attempt?.migrationId).toBe(M1);
+    expect(caught?.attempt?.databaseIdentity).toBe(IDENTITY);
+  }, 120000);
+
+  it('genuineCodedRejectionStillMapsToServerUnchanged', async () => {
+    // The unknown-outcome widening must not swallow a genuine coded
+    // rejection: an unrecognized non-definitive carrier code still falls
+    // back to `server` with the original code preserved verbatim.
+    const caught = await applyError((alias) =>
+      alias === APPLY_ALIAS
+        ? {
+            ok: false,
+            error: new NodeShamirDbError('some_future_code', 'refused'),
+          }
+        : { ok: true, record: emptyJournal() },
+    );
+    expect(caught).toBeInstanceOf(MigrationError);
+    expect(caught?.code).toBe('server');
+    expect(caught?.serverCode).toBe('some_future_code');
+    expect(caught?.message).toBe('refused');
+  }, 120000);
+
   it('missingDetailCarrierStillDefiniteWithSafeFallback', async () => {
     const caught = await applyError((alias) =>
       alias === APPLY_ALIAS
