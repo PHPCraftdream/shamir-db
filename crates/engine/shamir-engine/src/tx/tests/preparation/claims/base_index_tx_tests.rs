@@ -23,6 +23,7 @@
 //! which is the load-bearing correctness property: a posting written
 //! with the wrong key scheme would be silent corruption.
 
+use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -41,6 +42,7 @@ use crate::repo::repo_instance::RepoInstance;
 use crate::repo::repo_types::BoxRepo;
 use crate::table::table_manager::TableManager;
 use crate::table::TableConfig;
+use crate::tx::CommitError;
 
 fn make_repo() -> RepoInstance {
     let repo = Arc::new(InMemoryRepo::new());
@@ -322,8 +324,6 @@ async fn staged_keys_match_non_tx_planner_output() {
 /// it — that would not exercise the commit-time guard at all.
 #[tokio::test]
 async fn concurrent_tx_unique_violation_one_aborts() {
-    use crate::tx::CommitError;
-
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
@@ -430,8 +430,6 @@ async fn tx_update_to_own_unique_value_is_not_violation() {
 /// dedup in Phase 2.6 of pre_commit.rs using O(1) TFxMap lookup.
 #[tokio::test]
 async fn intra_tx_unique_collision_silently_overwrites() {
-    use crate::tx::CommitError;
-
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
@@ -489,8 +487,6 @@ async fn intra_tx_unique_collision_silently_overwrites() {
 /// insert_tx_many_bytes calls.
 #[tokio::test]
 async fn intra_tx_unique_collision_across_two_batches() {
-    use crate::tx::CommitError;
-
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
@@ -829,10 +825,6 @@ async fn implicit_stale_snapshot_on_conflict_returns_committed_owner() {
 /// the same tx loses the Phase 2.6 unique re-validation.
 #[tokio::test]
 async fn unique_violation_loser_does_not_merge_new_overlay_name_into_base() {
-    use std::sync::atomic::Ordering as AtomicOrdering;
-
-    use crate::tx::CommitError;
-
     let repo = make_repo();
     repo.add_table_for_test(TableConfig::new("t"));
     let tbl = repo.get_table("t").await.unwrap();
@@ -911,5 +903,84 @@ async fn unique_violation_loser_does_not_merge_new_overlay_name_into_base() {
     assert!(
         interner.get_ind("email").is_some(),
         "base name `email` present"
+    );
+}
+
+/// #2196: a staged on_conflict get-or-create transaction whose target key
+/// is committed by a plain insert AFTER the stage-time lookup must lose at
+/// the commit-time unique re-validation with the TYPED
+/// `CommitError::UniqueViolation`. Deterministic interleaving (the
+/// stage-vs-plain-commit race, resolved by ordering): stage first — the
+/// Phase-A probe sees no committed owner (`affected = 1`, one record with
+/// an id, resolved `name`) — then the plain insert of the SAME indexed key
+/// commits, then the staged transaction commits and must abort. Exactly one
+/// committed row survives. The table-level half of this contract lives in
+/// `shamir-engine-table` `write/tests/insert_on_conflict_tests.rs::
+/// on_conflict_stage_time_result_with_committed_plain_insert_of_same_key`.
+#[tokio::test]
+async fn on_conflict_commit_races_plain_insert_without_duplicate_rows() {
+    let repo = make_repo();
+    repo.add_table_for_test(TableConfig::new("t"));
+    let tbl = repo.get_table("t").await.unwrap();
+    tbl.create_unique_index("by_name", &["name"]).await.unwrap();
+
+    // 1) Stage the on_conflict op: the stage-time probe sees no committed
+    //    owner, so the op stages a FRESH insert.
+    let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+    let staged = tbl
+        .execute_insert_tx(
+            &write::insert("t")
+                .row(mpack!({"name": "raced"}))
+                .on_conflict_select(["name"])
+                .build(),
+            &mut tx,
+            true,
+            None,
+            &shamir_types::access::Actor::System,
+        )
+        .await
+        .expect("stage-time lookup proves the key absent; staging must succeed");
+    assert_eq!(
+        staged.affected, 1,
+        "no committed owner at stage time: one row staged"
+    );
+    assert_eq!(staged.records.len(), 1, "one stage-time result record");
+    assert!(
+        staged.records[0].id.is_some(),
+        "staged insert returns its allocated id"
+    );
+    assert_eq!(
+        staged.records[0].fields,
+        shamir_types::types::value::QueryValue::Map({
+            let mut m = new_map_wc(1);
+            m.insert("name".to_string(), "raced".into());
+            m
+        }),
+        "stage-time result carries the resolved indexed `name`"
+    );
+
+    // 2) The plain insert of the SAME indexed key commits AFTER the
+    //    stage-time lookup: committed state still lacks the key (the staged
+    //    row is invisible), so its committed-state unique validation passes.
+    let interner = tbl.interner().get().await.unwrap();
+    let name_key = interner.touch_ind("name").unwrap().into_key();
+    let mut row = new_map_wc(1);
+    row.insert(name_key, InnerValue::Str("raced".into()));
+    tbl.insert(&InnerValue::Map(row))
+        .await
+        .expect("plain insert of the same key commits after the stage-time lookup");
+
+    // 3) Committing the staged transaction now collides with the committed
+    //    owner: the commit-time unique re-validation must abort it with the
+    //    TYPED UniqueViolation (the staged loser is never retried here).
+    let commit_result = repo.commit_tx(tx).await;
+    assert!(
+        matches!(commit_result, Err(CommitError::UniqueViolation { .. })),
+        "staged on_conflict loser must abort with UniqueViolation; got {commit_result:?}"
+    );
+    assert_eq!(
+        tbl.count().await.unwrap(),
+        1,
+        "exactly one committed row must remain after both writers finish"
     );
 }

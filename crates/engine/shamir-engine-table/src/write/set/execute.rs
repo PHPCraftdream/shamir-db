@@ -174,14 +174,30 @@ impl TableManager {
             // interactive tx it also reflects prior tx-staged writes to the
             // same record (read-your-writes — strictly safer than the old
             // committed-only tree lookup).
-            let old_bytes = self
-                .read_one_tx_bytes(id, Some(&*tx))
-                .await?
-                .ok_or_else(|| {
-                    shamir_storage::error::DbError::NotFound(format!(
+            let old_bytes = match self.read_one_tx_bytes(id, Some(&*tx)).await? {
+                Some(bytes) => bytes,
+                None if tx.implicit => {
+                    // #2196 review fix: the implicit snapshot may simply be
+                    // stale — a concurrent writer may have committed a row
+                    // matching this key between snapshot creation and this
+                    // read (the FIRST `lookup_existing_for_set` already found
+                    // `found`; the snapshot read missing it means the snapshot
+                    // is out of date). Surface the typed
+                    // `ImplicitSetSnapshotRace` signal immediately and let the
+                    // caller's bounded retry re-evaluate everything from a
+                    // fresh snapshot. No second lookup here: the committed key
+                    // may vanish between reads too — a fresh-snapshot retry
+                    // then takes the insert path. For interactive txs the
+                    // miss is genuine (read-your-writes found nothing) and
+                    // still surfaces `NotFound`.
+                    return Err(shamir_storage::error::DbError::ImplicitSetSnapshotRace);
+                }
+                None => {
+                    return Err(shamir_storage::error::DbError::NotFound(format!(
                         "execute_set_tx: existing record vanished before merge: {id:?}"
-                    ))
-                })?;
+                    )));
+                }
+            };
 
             // Byte-level merge: patch old_bytes with the interned set overlay.
             // Produces bytes identical to merge_inner_maps(existing, set_map).to_bytes().

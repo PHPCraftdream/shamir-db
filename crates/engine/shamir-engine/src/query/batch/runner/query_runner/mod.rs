@@ -29,6 +29,17 @@ pub use runner::QueryRunner;
 #[cfg(test)]
 pub(crate) use fk_isolation::FkRoleDecisionHook;
 #[cfg(test)]
+pub(in crate::query::batch) use fk_isolation::UniqueRetryCause;
+// #2196 C3: test-only re-exports of the pure production classifier pieces so
+// the counted-closure tests in `batch::tests` invoke the ACTUAL classifier
+// (`set_target_index_ids` = the pre-error target-index-id derivation;
+// `commit_unique_retry_cause` = the real parser + target-index-id predicate).
+// Re-export only — no production behavior change.
+#[cfg(test)]
+pub(in crate::query::batch) use fk_isolation::{
+    commit_unique_retry_cause, set_target_index_ids, stage_unique_retry_cause,
+};
+#[cfg(test)]
 pub(crate) use fk_isolation::{
     TEST_CHILD_PRE_ROLE_DECISION_HOOK, TEST_PARENT_PRE_ROLE_DECISION_HOOK,
 };

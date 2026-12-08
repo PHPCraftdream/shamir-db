@@ -456,58 +456,79 @@ async fn on_conflict_rejects_target_backed_only_by_regular_index() {
     );
 }
 
-/// B.1 — a committed plain insert racing an on_conflict insert of the same
-/// target key can NEVER surface a stage-time `DuplicateKey` from the
-/// on_conflict op: the F-48b writer posture holds `unique_write_lock`
-/// across the Phase-A probe and Phase-B stage, and every committer takes
-/// the same lock, so the two operations serialize. Exactly one side "wins":
-/// either the plain insert commits first and the on_conflict op resolves
-/// the committed owner (affected = 0), or the on_conflict op stages first
-/// and the plain insert loses at ITS committed-state unique validation
-/// (DuplicateKey — the plain path's own honest refusal).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn on_conflict_stage_race_is_serialized_by_unique_write_lock() {
+/// B.1 — stage-time contract of an on_conflict insert whose target key a
+/// plain insert commits AFTER the stage-time lookup: the Phase-A probe runs
+/// against committed state under `unique_write_lock`, and at probe time the
+/// key is still absent, so the op stages a FRESH insert (`affected = 1`,
+/// staged id, one write_set entry) — never a stage-time `DuplicateKey`. The
+/// commit pipeline (and its commit-time unique re-validation that rejects
+/// the staged tx) lives in the engine crate; the commit-race coverage is
+/// `shamir-engine`
+/// `tx/tests/preparation/claims/base_index_tx_tests.rs::
+/// on_conflict_commit_races_plain_insert_without_duplicate_rows`. This test
+/// pins the engine-table-side half: the stage-time result is produced before
+/// any commit, the plain insert of the SAME key commits cleanly afterwards,
+/// and the committed table holds exactly ONE row (the staged row is
+/// invisible until a commit lands it).
+#[tokio::test]
+async fn on_conflict_stage_time_result_with_committed_plain_insert_of_same_key() {
     let tbl = std::sync::Arc::new(make_table_with_unique_name().await);
-    let committer_tbl = tbl.clone();
-    let committer = tokio::spawn(async move {
-        let interner = committer_tbl.interner().get().await.unwrap();
-        let name_key = interner.touch_ind("raced").unwrap().into_key();
-        let mut seed = new_map();
-        seed.insert(name_key, InnerValue::Str("v".into()));
-        committer_tbl.insert(&InnerValue::Map(seed)).await
-    });
-    let conflict_tbl = tbl.clone();
-    let on_conflict = tokio::spawn(async move {
-        let op = write::insert("t")
-            .row(mpack!({"name": "raced"}))
-            .on_conflict_select(["name"])
-            .build();
-        let mut tx = TxContext::new(TxId::new(32), 0, u64::MAX, IsolationLevel::Snapshot);
-        conflict_tbl
-            .execute_insert_tx(&op, &mut tx, true, None, &Actor::System)
-            .await
-    });
-    let committed = committer.await.unwrap();
-    let conflict = on_conflict
+
+    // Stage the on_conflict op FIRST: the probe sees no committed owner.
+    let op = write::insert("t")
+        .row(mpack!({"name": "raced"}))
+        .on_conflict_select(["name"])
+        .build();
+    let mut tx = TxContext::new(TxId::new(32), 0, u64::MAX, IsolationLevel::Snapshot);
+    let staged = tbl
+        .execute_insert_tx(&op, &mut tx, true, None, &Actor::System)
         .await
-        .unwrap()
-        .expect("on_conflict must succeed");
-    match committed {
-        Ok(owner) => {
-            assert_eq!(
-                conflict.affected, 0,
-                "committed winner must resolve the on_conflict row"
-            );
-            assert_eq!(conflict.records[0].id, Some(owner));
-        }
-        Err(DbError::DuplicateKey(_)) => {
-            assert_eq!(
-                conflict.affected, 1,
-                "on_conflict staged first; the plain insert lost the race"
-            );
-        }
-        Err(e) => panic!("unexpected committer error: {e:?}"),
-    }
+        .expect("stage-time lookup proves the key absent; staging must succeed");
+    assert_eq!(
+        staged.affected, 1,
+        "no committed owner at stage time: one row staged"
+    );
+    assert_eq!(
+        staged.records.len(),
+        1,
+        "return_result carries the staged row"
+    );
+    assert!(
+        staged.records[0].id.is_some(),
+        "staged insert returns its allocated id"
+    );
+    assert_eq!(
+        staged.records[0].fields,
+        shamir_types::types::value::QueryValue::Map({
+            let mut m = new_map();
+            m.insert("name".to_string(), "raced".into());
+            m
+        }),
+        "stage-time insert result carries the resolved row"
+    );
+    assert!(
+        tx.write_set.contains_key(&tbl.table_token()),
+        "the insert is STAGED, not committed"
+    );
+
+    // The plain insert of the SAME key commits after the stage-time lookup:
+    // committed state still lacks the key (the staged row is invisible), so
+    // its committed-state unique validation passes.
+    let interner = tbl.interner().get().await.unwrap();
+    let name_key = interner.touch_ind("name").unwrap().into_key();
+    let mut row = new_map();
+    row.insert(name_key, InnerValue::Str("raced".into()));
+    tbl.insert(&InnerValue::Map(row))
+        .await
+        .expect("plain insert of the same key commits after the stage-time lookup");
+
+    // The staged on_conflict row is invisible to committed reads: exactly
+    // one row (the plain insert's) is committed.
+    assert_eq!(
+        tbl.count().await.unwrap(),
+        1,
+        "exactly one committed row after the plain insert"
+    );
 }
 
 /// D2 — a composite unique index over a NESTED path (`profile.email`) is

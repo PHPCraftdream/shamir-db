@@ -1,8 +1,6 @@
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::write::{ConflictAction, InsertConflict, InsertOp, SetOp};
-use shamir_types::codecs::CodecError;
-use shamir_types::core::interner::{Interner, InternerKey};
-use shamir_types::types::common::{new_map_wc, TMap, TSet};
+use shamir_types::core::interner::Interner;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::batch::executor_traits::BatchResolver;
@@ -326,9 +324,10 @@ where
 ///
 /// A concurrent writer may commit the SAME unique target key between this
 /// arm's snapshot and its commit; the commit pipeline's unconditional unique
-/// re-validation then aborts with `CommitError::UniqueViolation` carrying the
-/// exact violating key bytes. When that key is the op's own get-or-create
-/// target key, the conflict is already RESOLVED on the committed snapshot
+/// re-validation (or the stage-time validator) then aborts with a
+/// `CommitError::UniqueViolation` / `DbError::DuplicateKey` whose violated
+/// index id is the op's own target index. The conflict is already RESOLVED
+/// on the committed snapshot
 /// (the winning writer's row is committed and visible), so a full re-run of
 /// the attempt — fresh implicit begin → fresh stage → fresh commit — finds
 /// the committed row and returns it (insert `on_conflict select`) or merges
@@ -337,182 +336,130 @@ where
 /// unchanged, exactly as a non-retried commit would have surfaced it.
 const UNIQUE_CONFLICT_RETRY_ATTEMPTS: u32 = 3;
 
-/// #2196: derive the EXACT unique-index key bytes (byte-identical to what the
-/// write path's `UniqueGuard`s record and what the commit pipeline's Phase
-/// 2.6 prelock walk reports in `CommitError::UniqueViolation { key }`) for
-/// THE unique index whose field-path set EXACTLY equals the get-or-create
-/// target field set `fields` — and only that one.
-///
-/// Review fix (zero-trust pass on #2196): the previous draft derived keys
-/// with `IndexManager::unique_keys_for` over a synthetic record carrying the
-/// target fields, which ALSO returns the keys of every other unique index
-/// whose paths are a strict SUBSET of the target (e.g. target composite
-/// `a+b` and an unrelated unique index on `a` would both come back) — a
-/// violation on such an unrelated index would have been wrongly retried.
-/// The derivation is now exact:
-///
-/// 1. every target field name is resolved to its interned id through the
-///    arm's read-only `Interner` snapshot (a miss is a derivation failure —
-///    a unique index cannot exist over an un-interned name — and degrades to
-///    an empty result, the fail-closed direction);
-/// 2. the unique index matching the target is found by EXACT field-set
-///    equality: `def.paths` (as a set of interned-id paths, all top-level
-///    single-segment) must equal the target set AND have the same length —
-///    subset indexes, superset indexes, and unrelated targets can never
-///    match, so their keys are NEVER produced and NEVER retried;
-/// 3. only the matched definition(s)' keys are derived, via the public pure
-///    `shamir_index::base_index::index_keys::build_index_key_from_record(true,
-///    def.name_interned, &view, &def.paths)` mapped to `irk.to_bytes()` — the
-///    exact per-definition key derivation the index manager's write path
-///    uses, over the same zero-copy `RecordView` lens
-///    `insert_tx_many_bytes` uses, so the key bytes are byte-identical to the
-///    committed-record key whenever the record's target values survive the
-///    stage-time transforms unchanged.
-///
-/// No `IndexState` filter is applied: the write path records `UniqueGuard`s
-/// for ALL registered unique indexes regardless of lifecycle state (see
-/// `tx_insert`'s `unique_keys_for` loops), so a violation key can originate
-/// from a `Building` index too — filtering `Ready` here would silently
-/// disable the race closure in that window. Exact-set equality is the safety
-/// property; state plays no role in key bytes.
-///
-/// Any derivation failure (unresolvable field name, encode error, malformed
-/// lens, no derivable key for a matched definition) degrades to an EMPTY
-/// result — the caller then simply
-/// never retries and surfaces the raw `unique_violation`, the pre-#2196
-/// behavior. `interner` is the arm's snapshot interner (read-only `get_ind`
-/// probes — no interning, no quota, no overlay writes); `table` supplies the
-/// `IndexManager` via the already-public `index_manager_ref()` accessor, so
-/// no new visibility is exposed anywhere for this.
-pub(super) async fn unique_target_keys_for_fields(
-    table: &TableManager,
-    interner: &Interner,
-    fields: &[(String, QueryValue)],
-) -> Vec<bytes::Bytes> {
-    // Resolve the target field names to interned ids FIRST — this is the
-    // exact-match key set; a miss is fail-closed (no retry).
-    let target_paths: TSet<Vec<u64>> = fields
-        .iter()
-        .map(|(name, _)| {
-            // #2196 review guard: only TOP-LEVEL, ONE-SEGMENT field names can
-            // ever match a unique index through this helper. A nested target
-            // path (e.g. `profile.email`) must NOT be flattened into
-            // [`profile`, `email`] and matched against a composite unique
-            // index over those segments — fail closed instead (no key, no
-            // retry). Field names here come from the wire target / the key
-            // document's top-level map keys, so a dotted name can only be a
-            // caller bug; degrading to the empty set is the safe direction.
-            if name.contains('.') {
-                return Err(CodecError::Decode(format!(
-                    "#2196 unique-target key derivation: nested target path '{name}' is not a \
-                     top-level field"
-                )));
-            }
-            interner
-                .get_ind(name)
-                .map(|key| vec![key.id()])
-                .ok_or_else(|| {
-                    CodecError::Decode(format!(
-                        "#2196 unique-target key derivation: field name '{name}' not interned"
-                    ))
-                })
-        })
-        .collect::<Result<TSet<_>, CodecError>>()
-        .unwrap_or_default();
-    if target_paths.len() != fields.len() {
-        // A duplicate or unresolvable target name — either way the exact
-        // match is undecidable; fail closed (no retry).
-        return Vec::new();
-    }
-    // Build the synthetic target-only record: the RecordRef payload the
-    // matched definition's key is derived from. Duplicate target field names
-    // are impossible here (the wire target is validated duplicate-free; the
-    // SetOp key document is a map).
-    let mut map: TMap<String, QueryValue> = new_map_wc(fields.len());
-    for (name, value) in fields {
-        map.insert(name.clone(), value.clone());
-    }
-    let synthetic = QueryValue::Map(map);
-    let intern_fn = |name: &str| -> Result<InternerKey, CodecError> {
-        // Read-only name resolution — same fail-closed semantics as above.
-        interner.get_ind(name).ok_or_else(|| {
-            CodecError::Decode(format!(
-                "#2196 unique-target key derivation: field name '{name}' not interned"
-            ))
-        })
-    };
-    let bytes = match shamir_types::codecs::interned::query_value_to_storage_bytes(
-        &synthetic, &intern_fn,
-    ) {
-        Ok(bytes) => bytes,
-        Err(_) => return Vec::new(),
-    };
-    // Same lens the real write path guards its keys through
-    // (`insert_tx_many_bytes`: `RecordView::new` over the staged bytes).
-    let Ok(view) = shamir_types::record_view::RecordView::new(&bytes) else {
-        return Vec::new();
-    };
-    // EXACT field-set equality against every registered unique definition —
-    // the review fix. At most the definitions whose path set IS the target
-    // contribute a key; subset/superset/unrelated indexes are excluded by
-    // construction, so a violation on any other unique index of the table
-    // (including one populated only by the SetOp VALUE document) can never
-    // enter the retry set.
-    let manager = table.index_manager_ref();
-    let mut keys = Vec::new();
-    for def in manager.iter_unique_indexes() {
-        if def.paths.len() != target_paths.len() {
-            continue;
-        }
-        // #2196 nested-path guard: retry qualification covers ONLY
-        // top-level single-segment paths. A definition whose unique index
-        // paths touch nested segments (e.g. `[a.b]`) is never qualified —
-        // its path set cannot equal the single-segment target set anyway,
-        // but the explicit guard keeps nested paths from ever being
-        // flattened into the retry key derivation (fail closed: no key,
-        // no retry).
-        if def.paths.iter().any(|item| item.path.len() != 1) {
-            continue;
-        }
-        let def_set: TSet<Vec<u64>> = def.paths.iter().map(|item| item.path.clone()).collect();
-        if def_set != target_paths {
-            continue;
-        }
-        // Only the exact target definition contributes a key, derived with
-        // the same public pure helper the index manager's unique write path
-        // uses (`build_index_key_from_record(true, ...)`) — no index storage
-        // is read here, so no `unique_write_lock`/DDL-safe admission is
-        // required (see the tripwire on `IndexManager::probe_unique_posting`).
-        // No key derivable for this definition from the synthetic record
-        // (absent field / no canonical identity) — fail closed: no key,
-        // no retry.
-        if let Some((irk, _canonical)) =
-            shamir_index::base_index::index_keys::build_index_key_from_record(
-                true,
-                def.name_interned,
-                &view,
-                &def.paths,
-            )
-        {
-            keys.push(irk.to_bytes());
-        }
-    }
-    keys
+#[derive(Clone)]
+pub(in crate::query::batch) enum UniqueRetryCause {
+    /// Stage-time `DuplicateKey` or commit-time `UniqueViolation` whose
+    /// parsed violating index id is one of the op's own precomputed target
+    /// unique index ids. No same-key or value proof is needed: the target
+    /// ids come from the registered definitions before the attempt (stage:
+    /// `target_index_ids`; commit: `insert_on_conflict_target_index_ids` and
+    /// `set_target_index_ids`, via `commit_unique_retry_cause`), so an id
+    /// match is a genuine violation of the op's own target index. No key
+    /// bytes are carried; the next attempt re-derives everything from a
+    /// fresh snapshot.
+    TargetIndexMatch,
+    /// The table's typed proof of an implicit stale-snapshot target lookup.
+    StaleSnapshotTarget,
 }
 
-/// #2196: the get-or-create target keys for an implicit INSERT with
-/// `on_conflict { action: select }` — one exact target key per record that
-/// carries ALL target fields as top-level fields. A record missing a target
-/// field (or carrying it only nested) contributes nothing; such an op is
-/// either rejected by stage-time validation or cannot lose the race through
-/// the target index, so there is nothing to retry for it. An op without
-/// `on_conflict` (or a future non-`Select` action) yields an empty set — the
-/// retry helper then degenerates to the plain single-attempt behavior.
-pub(super) async fn insert_on_conflict_target_keys(
+/// #2196 item B (zero-trust re-review): parse the violating unique index's
+/// interned id out of a stage-time `DbError::DuplicateKey` message — the
+/// exact format every unique-index validator in
+/// `crates/index/shamir-index/src/base_index/index_manager_unique/validate.rs`
+/// emits (`validate_unique_for_create_with_released`,
+/// `validate_unique_for_create_with_defs`, `validate_unique_for_update`):
+///
+/// `Unique index '<name_interned>' violated: value already exists for record <id>`
+///
+/// `name_interned` is always the decimal form of the definition's interned
+/// id (`format!("Unique index '{}' violated...", def.name_interned)`), so a
+/// strict prefix/separator/middle/decimal parse is total over validator
+/// output and yields `None` for everything else — batch-local duplicates
+/// ("violated within batch"), DDL messages, and any prose — which the caller
+/// treats as fail-closed (never retried).
+pub(in crate::query::batch) fn unique_violation_index(detail: &str) -> Option<u64> {
+    const PREFIX: &str = "Unique index '";
+    const MIDDLE: &str = "' violated: value already exists for record ";
+    let rest = detail.strip_prefix(PREFIX)?;
+    let end = rest.find(MIDDLE)?;
+    rest[..end].parse::<u64>().ok()
+}
+
+/// #2196 item B: the target unique index id(s) for an implicit upsert
+/// (`SetOp`) — derived CONSERVATIVELY from the registered unique definitions
+/// only, with NO post-error lookup of any posting/record: the SET key
+/// document's top-level field names resolve to interned ids (a dotted name
+/// or an un-interned name fails closed to the empty set), and every unique
+/// definition whose path
+/// set EXACTLY equals that field-id set (same length, all single-segment
+/// top-level paths, order-independent set equality) contributes its
+/// `name_interned` id. No `IndexState` filter, matching
+/// the exact-set rule above: the write path validates ALL
+/// registered unique indexes regardless of lifecycle state, so the violating
+/// id can originate from a `Building` index too. The caller retries a
+/// stage-time `DuplicateKey` ONLY when `unique_violation_index(detail)`
+/// parses to one of these ids — a FOREIGN unique index's violation parses to
+/// a different id (or to `None`) and never enters the retry budget; no
+/// owner id or key value is ever compared after the error.
+pub(in crate::query::batch) fn set_target_index_ids(
+    table: &TableManager,
+    interner: &Interner,
+    op: &SetOp,
+) -> Vec<u64> {
+    let QueryValue::Map(map) = &op.key else {
+        return Vec::new();
+    };
+    let names: Vec<&String> = map.keys().collect();
+    target_index_ids_for_field_names(table, interner, &names)
+}
+
+/// Shared exact-field-set target-index-id derivation behind
+/// [`set_target_index_ids`] and [`insert_on_conflict_target_index_ids`]:
+/// every field name must be a top-level, interned name (a dotted or
+/// un-interned name fails closed to the empty set), and every unique
+/// definition whose path set EXACTLY equals that field-id set contributes
+/// its `name_interned` id — same rules, same no-IndexState-filter
+/// rationale, as documented on [`set_target_index_ids`].
+fn target_index_ids_for_field_names(
+    table: &TableManager,
+    interner: &Interner,
+    names: &[&String],
+) -> Vec<u64> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let mut key_ids: Vec<u64> = Vec::with_capacity(names.len());
+    for name in names {
+        if name.contains('.') {
+            // Nested key name — same fail-closed rule as
+            // documented above.
+            return Vec::new();
+        }
+        match interner.get_ind(name) {
+            Some(key) => key_ids.push(key.id()),
+            // Un-interned name — no unique index can exist over it.
+            None => return Vec::new(),
+        }
+    }
+    key_ids.sort_unstable();
+    let manager = table.index_manager_ref();
+    let mut ids = Vec::new();
+    for def in manager.iter_unique_indexes() {
+        if def.paths.len() != key_ids.len() || def.paths.iter().any(|p| p.path.len() != 1) {
+            continue;
+        }
+        let mut def_ids: Vec<u64> = def.paths.iter().map(|p| p.path[0]).collect();
+        def_ids.sort_unstable();
+        if def_ids == key_ids {
+            ids.push(def.name_interned);
+        }
+    }
+    ids
+}
+
+/// #2196 item B2: the target unique index id(s) for an implicit INSERT with
+/// `on_conflict { action: select }` — derived BEFORE the attempt, purely
+/// from the op's `conflict.target` field names through the same exact
+/// field-set match as [`set_target_index_ids`] (see its doc): every unique
+/// definition whose single-segment top-level path set exactly equals the
+/// interned target-field-id set contributes its id. Subset/superset/unrelated
+/// indexes never qualify, so a commit-time violation carrying a FOREIGN
+/// index id can never enter the retry budget.
+pub(in crate::query::batch) fn insert_on_conflict_target_index_ids(
     table: &TableManager,
     interner: &Interner,
     op: &InsertOp,
-) -> Vec<bytes::Bytes> {
+) -> Vec<u64> {
     let conflict: &InsertConflict = match &op.on_conflict {
         Some(conflict) => conflict,
         None => return Vec::new(),
@@ -520,78 +467,101 @@ pub(super) async fn insert_on_conflict_target_keys(
     if !matches!(conflict.action, ConflictAction::Select) {
         return Vec::new();
     }
-    let mut keys = Vec::new();
-    for record in &op.values {
-        let QueryValue::Map(map) = record else {
-            continue;
-        };
-        let mut fields = Vec::with_capacity(conflict.target.len());
-        let mut complete = true;
-        for name in &conflict.target {
-            match map.get(name) {
-                Some(value) => fields.push((name.clone(), value.clone())),
-                None => {
-                    complete = false;
-                    // Missing target field — no target key derivable for
-                    // this record; stop scanning its fields.
-                    break;
-                }
-            }
-        }
-        if complete {
-            keys.extend(unique_target_keys_for_fields(table, interner, &fields).await);
-        }
-    }
-    keys
+    let names: Vec<&String> = conflict.target.iter().collect();
+    target_index_ids_for_field_names(table, interner, &names)
 }
 
-/// #2196: the get-or-create target keys for an implicit upsert (`SetOp`) —
-/// derived from the TOP-LEVEL fields of the key document, which through
-/// `unique_target_keys_for_fields`'s EXACT field-set match means: only a
-/// unique index whose path set is EXACTLY the key document's field set can
-/// contribute a retry key. The retry condition is therefore the unique
-/// index covering the SetOp KEY, and nothing else — unique constraints
-/// populated only by the SetOp VALUE document (or by a strict superset /
-/// subset of the key fields) can NEVER enter the retry set, so their
-/// violations surface unchanged. Values come from the key document itself:
-/// when the key fields equal the target unique index's field set, the key
-/// doc's values ARE the values the insert branch stores for those fields,
-/// so the derived key is byte-identical to the violation key. If the stored
-/// value diverges (stage-time transform rewriting a key field), the derived
-/// key simply never matches and the violation surfaces unchanged — the same
-/// fail-closed direction as `unique_target_keys_for_fields`. A non-map key
-/// document (rejected at stage time anyway) yields an empty set.
-pub(super) async fn set_target_keys(
-    table: &TableManager,
-    interner: &Interner,
-    op: &SetOp,
-) -> Vec<bytes::Bytes> {
-    let QueryValue::Map(map) = &op.key else {
-        return Vec::new();
-    };
-    let fields: Vec<(String, QueryValue)> = map
-        .iter()
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
-    unique_target_keys_for_fields(table, interner, &fields).await
+/// #2196 item B2: parse the violated unique index's interned id out of a
+/// COMMIT-time `CommitError::UniqueViolation` key — the exact wire layout of
+/// `IndexRecordKey::to_bytes()` (verified in
+/// `crates/index/shamir-index/src/base_index/infra/index_record_key.rs`):
+///
+/// `[namespace byte (UNIQUE_V2 = 0x03)][u64 little-endian name_interned][identity]`
+///
+/// ONLY the 9-byte namespace + index-id prefix is parsed and compared; the
+/// identity bytes (the key's value encoding) are never inspected, so this
+/// cause carries NO key/value/owner proof — the trust comes entirely from
+/// the caller's pre-error target-index-id derivation. The parsed id is valid
+/// regardless of the identity being empty (even a zero-length identity).
+///
+/// Returns `None` for anything that is not a UNIQUE_V2 v2 record key with at
+/// least the 9-byte prefix (empty bytes, short bytes, legacy v1 namespace
+/// bytes, regular-index keys) — fail closed: no id, no retry.
+pub(in crate::query::batch) fn unique_violation_key_index_id(key: &[u8]) -> Option<u64> {
+    if key.len() < 9 || key[0] != shamir_index::model::identity::markers::UNIQUE_V2 {
+        return None;
+    }
+    let id_bytes: [u8; 8] = key[1..9].try_into().ok()?;
+    Some(u64::from_le_bytes(id_bytes))
+}
+
+/// #2196 item B2: the COMMIT-time retry cause for a probed implicit-batch
+/// commit that failed with `CommitError::UniqueViolation` carrying
+/// `unique_key` — classified ONLY by the violated index's interned id
+/// (parsed from the key's namespace + index-id prefix, see
+/// [`unique_violation_key_index_id`]) matching one of the op's PRE-ATTEMPT
+/// target index ids (`target_index_ids`, derived from the registered
+/// definitions before the attempt). A match maps to
+/// [`UniqueRetryCause::TargetIndexMatch`] — the same bounded-budget index-id
+/// cause the stage-time path uses. A foreign index id (or an unparseable / non-unique
+/// key) returns `None`: exactly one attempt, the `unique_violation` error
+/// surfaces unchanged.
+pub(in crate::query::batch) fn commit_unique_retry_cause(
+    unique_key: Option<&[u8]>,
+    target_index_ids: &[u64],
+) -> Option<UniqueRetryCause> {
+    let key = unique_key?;
+    match unique_violation_key_index_id(key) {
+        Some(violating) if target_index_ids.contains(&violating) => {
+            Some(UniqueRetryCause::TargetIndexMatch)
+        }
+        _ => None,
+    }
+}
+
+/// #2196 item B: the STAGE-time retry cause for an implicit SET write that
+/// failed with `DbError::DuplicateKey` — classified ONLY by the violating
+/// unique index's interned id (parsed from the validator's exact message
+/// format by [`unique_violation_index`]) matching one of the op's PRE-ATTEMPT
+/// target index ids (`target_index_ids`, derived from the registered
+/// definitions before the attempt). A match maps to
+/// [`UniqueRetryCause::TargetIndexMatch`]; a foreign index id (or an
+/// unparseable / non-validator message) returns `None` — fail closed, never
+/// retried. No table/interner/index lookup, key-value comparison, or owner
+/// comparison runs here: the classification is a pure function of the error
+/// detail and the caller's pre-attempt id slice.
+pub(in crate::query::batch) fn stage_unique_retry_cause(
+    detail: &str,
+    target_index_ids: &[u64],
+) -> Option<UniqueRetryCause> {
+    match unique_violation_index(detail) {
+        Some(violating) if target_index_ids.contains(&violating) => {
+            Some(UniqueRetryCause::TargetIndexMatch)
+        }
+        _ => None,
+    }
 }
 
 /// #2196: run ONE implicit single-op write attempt up to
 /// [`UNIQUE_CONFLICT_RETRY_ATTEMPTS`] times, retrying ONLY when the attempt
-/// failed at COMMIT with a `CommitError::UniqueViolation` whose exact key
-/// bytes are one of `target_keys` — i.e. the losing side of the get-or-create
-/// race this op participates in (see the const's doc for why a full re-run
-/// resolves it). Everything else surfaces unchanged:
+/// reports one of the two typed causes:
 ///
-/// - a unique violation on a DIFFERENT unique index (its key bytes carry a
-///   different index-name prefix and can never be in `target_keys`),
+/// - `UniqueRetryCause::TargetIndexMatch` — a stage-time `DuplicateKey` or a
+///   commit-time `UniqueViolation` whose violated index id is one of the
+///   op's PRE-ATTEMPT target index ids (the classification lives in the
+///   stage/commit classifiers and the arm's closure; no same-key/value
+///   proof, by design), or
+/// - `UniqueRetryCause::StaleSnapshotTarget` — the table's typed
+///   stale-snapshot signal (first normal lookup found a row, the snapshot
+///   read missed it).
+///
+/// Everything else surfaces unchanged IMMEDIATELY (a `None` cause returns
+/// the error untouched, no second lookup, no extra attempt):
+///
+/// - a unique violation on a DIFFERENT unique index (a foreign index id),
 /// - every non-unique commit error (phase conflicts, WAL, admission, ...),
-/// - every STAGE-time error (validation, resolver, FK — the attempt body
-///   reports those with `unique_key: None`).
-///
-/// An empty `target_keys` degenerates to a single un-wrapped attempt —
-/// byte-identical behavior to the pre-#2196 straight-line arm (the common
-/// case: a plain insert without `on_conflict`).
+/// - every STAGE-time error without a typed cause (validation, resolver,
+///   FK — the attempt body reports those with cause `None`).
 ///
 /// SCOPE — deliberately narrow, documented on the arms that call it:
 ///
@@ -616,39 +586,29 @@ pub(super) async fn set_target_keys(
 ///    path guarantees). The `wait` visibility preference and the request's
 ///    cancellation handle are re-read inside every attempt.
 pub(in crate::query::batch) async fn retry_on_unique_violation<F, Fut, T>(
-    target_keys: &[bytes::Bytes],
     mut attempt: F,
 ) -> Result<T, BatchError>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T, (BatchError, Option<bytes::Bytes>)>>,
+    Fut: std::future::Future<Output = Result<T, (BatchError, Option<UniqueRetryCause>)>>,
 {
-    if target_keys.is_empty() {
-        // No get-or-create target to match — single attempt, error as-is.
-        // (Exactly one attempt, so a failing attempt always carries the
-        // error to return.)
-        return match attempt().await {
-            Ok(v) => Ok(v),
-            Err((e, _key)) => Err(e),
-        };
-    }
     let mut last_err: Option<BatchError> = None;
     for _ in 0..UNIQUE_CONFLICT_RETRY_ATTEMPTS {
         match attempt().await {
             Ok(v) => return Ok(v),
-            Err((e, key)) => match key {
-                // Exact-byte match against the op's OWN target key(s) —
-                // a different index's violation (or a non-unique failure,
-                // key = None) is never retried.
-                Some(k) if target_keys.contains(&k) => {
-                    last_err = Some(e);
-                    // Race with the committed owner — full re-run below.
-                }
-                _ => return Err(e),
-            },
+            // Retry ONLY on the two typed causes. `TargetIndexMatch` trusts
+            // the caller's pre-attempt target-index-id derivation; the typed
+            // `StaleSnapshotTarget` signal comes from the table itself.
+            Err((e, Some(UniqueRetryCause::TargetIndexMatch)))
+            | Err((e, Some(UniqueRetryCause::StaleSnapshotTarget))) => {
+                last_err = Some(e);
+            }
+            // `None` (and any other cause) — ordinary, UNCLASSIFIED failure:
+            // surface unchanged immediately.
+            Err((e, _cause)) => return Err(e),
         }
     }
-    // Budget exhausted — surface the last target-key violation unchanged.
+    // Budget exhausted — surface the last retryable violation unchanged.
     #[expect(
         clippy::expect_used,
         reason = "guard: loop budget guarantees a prior error"

@@ -47,6 +47,14 @@ fn rv_types_2eb39dfd_quota_error_maps_to_wire_code() {
 }
 
 #[test]
+fn duplicate_key_maps_to_unique_violation_wire_code() {
+    assert_eq!(
+        DbError::DuplicateKey("email already exists".into()).code(),
+        Some("unique_violation")
+    );
+}
+
+#[test]
 fn validation_error_maps_to_wire_code() {
     assert_eq!(
         DbError::Validation("invalid input".into()).code(),

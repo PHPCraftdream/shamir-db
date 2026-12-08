@@ -446,11 +446,23 @@ impl TxError {
             // Preserve a storage error's stable classification in both fields:
             // `reason` remains byte-for-byte the existing diagnostic/code, while
             // `abort_code` is populated only when DbError exposes a code.
+            // Commit-time `DbError::Validation` keeps the legacy storage
+            // diagnostic in `reason` and carries no `abort_code` (matching
+            // master behavior); STAGE-time validation still surfaces its
+            // `validation` wire code through `DbError::code()`.
             Self::Storage(e) => (
-                e.code()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("storage: {}", e)),
-                e.code(),
+                match &e {
+                    DbError::Validation(_) => format!("storage: {e}"),
+                    _ => e
+                        .code()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("storage: {e}")),
+                },
+                if matches!(e, DbError::Validation(_)) {
+                    None
+                } else {
+                    e.code()
+                },
             ),
             Self::Expired { elapsed, max } => (
                 format!("tx expired: elapsed {:?} > max {:?}", elapsed, max),
