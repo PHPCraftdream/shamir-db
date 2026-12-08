@@ -20,6 +20,9 @@ use crate::changefeed::install;
 use crate::changefeed::journal_read::JournalRead;
 use crate::changefeed::repair_pending::{RepairPending, RepairPending as RepairPendingInner};
 
+#[cfg(test)]
+mod hostile_input;
+
 /// How many pending events the background writer drains per flush batch.
 const WRITER_BATCH: usize = 256;
 

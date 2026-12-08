@@ -6,6 +6,9 @@ use shamir_storage::types::Store;
 
 use crate::changefeed::{clean_horizon_key, gap_marker_key, version_key, ChangelogEvent};
 
+#[cfg(test)]
+mod hostile_input;
+
 /// Read exactly the event at `version`; missing records return `Ok(None)`.
 pub async fn read_event(store: &dyn Store, version: u64) -> DbResult<Option<ChangelogEvent>> {
     match store.get(KeyBytes::from(version_key(version))).await {

@@ -11,6 +11,9 @@ use std::sync::Arc;
 
 use super::shadow_key::ShadowKey;
 
+#[cfg(test)]
+mod hostile_input;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ShadowOp {
     Put {

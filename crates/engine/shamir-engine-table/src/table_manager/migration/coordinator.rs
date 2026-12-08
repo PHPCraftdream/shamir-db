@@ -12,6 +12,9 @@ use super::shadow_log::{MigrationShadowLog, ShadowEntry, ShadowOp};
 use crate::MigrationFreezeGuard;
 use shamir_engine_repo::{RepoWriteDomain, RepoWritePermit};
 
+#[cfg(test)]
+mod hostile_input;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MigrationPhase {
     ShadowStarted,
