@@ -424,6 +424,18 @@ async function realApplyOutcome(
   // AFTER it are the preflight status request and the apply request.
   const baseline = socket.sent.length;
   const pending = migrations.applyNext('db');
+  // Attach the rejection handler IMMEDIATELY so a harness failure (assertion
+  // throw / spin-loop bail) below can never leave an unhandled rejection;
+  // the outcome stays available for the final assertions.
+  let outcome: MigrationError | undefined;
+  pending.then(
+    () => {
+      outcome = undefined;
+    },
+    (error: unknown) => {
+      outcome = error as MigrationError;
+    },
+  );
   // Valid preflight status reply for the first request (rid 1).
   pushReply(socket, 1, {
     kind: 'batch',
@@ -445,17 +457,30 @@ async function realApplyOutcome(
   if (typeof rid !== 'number') throw new Error('apply envelope has no rid');
   const req = decode(envelope['req'] as Uint8Array) as Record<string, unknown>;
   // Prove the final sent frame IS the apply request before replying to it.
-  expect(Object.keys(req['queries'] as Record<string, unknown>)).toEqual([
-    APPLY_ALIAS,
-  ]);
+  // Wire shape of a ShamirClient execute request:
+  //   { op: 'execute', query_version, db, batch: { id, queries } }
+  // so the aliases live under `req.batch.queries`, not `req.queries`.
+  const batch = (req as { batch?: unknown }).batch;
+  const queries =
+    batch !== null &&
+    typeof batch === 'object' &&
+    typeof (batch as { queries?: unknown }).queries === 'object' &&
+    (batch as { queries?: unknown }).queries !== null
+      ? ((batch as { queries: Record<string, unknown> }).queries as Record<
+          string,
+          unknown
+        >)
+      : undefined;
+  expect(queries, `apply frame req shape: ${JSON.stringify(req)}`).toBeDefined();
+  expect(req['op']).toBe('execute');
+  expect(req['db']).toBe('db');
+  expect(Object.keys(queries!)).toEqual([APPLY_ALIAS]);
   // Answer the exact observed rid with the (possibly malformed) nested reply.
   pushReply(socket, rid, nested);
-  try {
-    await pending;
-    return undefined;
-  } catch (error) {
-    return error as MigrationError;
-  }
+  // The rejection handler is already attached above; drain the promise so
+  // awaited errors surface identically while no rejection goes unobserved.
+  await pending.catch(() => {});
+  return outcome;
 }
 
 describe('real ShamirClient transport: malformed framed replies after the apply send', () => {
