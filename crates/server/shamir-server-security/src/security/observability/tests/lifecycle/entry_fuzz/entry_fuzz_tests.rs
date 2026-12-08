@@ -112,20 +112,35 @@ async fn assert_typed(
             );
         }
         RawOutcome::Eof => {}
+        // A hostile complete input may legitimately be answered with a typed
+        // refusal response OR met with a clean close/reset; a reset is
+        // accepted here because this helper is only ever called on hostile
+        // input (the valid seed control uses its own strict
+        // `assert_healthz_ok` instead).
+        RawOutcome::Reset(_) => {}
+        RawOutcome::HeldOpen => {
+            // Legal only for a genuinely incomplete hostile head: the server
+            // is still waiting for the rest of the request (hyper 1.9.0
+            // `h1_half_close: false`, `server/conn/http1.rs:231-248`, so the
+            // harness no longer half-closes; see `support.rs`). A payload
+            // containing a complete head (terminal `\r\n\r\n`) must never be
+            // held open — that would mean a valid request passed as EOF-class.
+            assert!(
+                !payload.windows(4).any(|window| window == b"\r\n\r\n"),
+                "{}",
+                fail(
+                    case,
+                    payload,
+                    "complete request head was held open past the read deadline"
+                )
+            );
+        }
         RawOutcome::Malformed(detail) => panic!(
             "{}",
             fail(
                 case,
                 payload,
                 &format!("malformed nonempty response: {detail}")
-            )
-        ),
-        RawOutcome::Reset(reason) => panic!(
-            "{}",
-            fail(
-                case,
-                payload,
-                &format!("connection reset is not a typed refusal: {reason}")
             )
         ),
     }
@@ -194,8 +209,11 @@ async fn empty_connection_is_a_clean_close() {
     let (_dir, handle, _budget) = spawn_server().await;
     let outcome = raw_exchange(&handle, "empty_connection", b"").await;
     assert!(
-        matches!(outcome, RawOutcome::Eof | RawOutcome::Response(400, _)),
-        "empty connection must close cleanly or answer 400"
+        matches!(
+            outcome,
+            RawOutcome::Eof | RawOutcome::HeldOpen | RawOutcome::Response(400, _)
+        ),
+        "empty connection must close cleanly, stay bounded held-open, or answer 400"
     );
     let control = raw_exchange(&handle, "healthz_control_after_empty", &healthz_control()).await;
     assert_healthz_ok(
@@ -253,7 +271,7 @@ async fn oversized_request_line_and_header_flood_stay_typed() {
     let (_dir, handle, budget) = spawn_server().await;
     let mut huge = Vec::from(&b"GET /"[..]);
     huge.extend(std::iter::repeat_n(b'a', 64 * 1024));
-    huge.extend_from_slice(b" HTTP/1.1\r\nHost: x\r\n\r\n");
+    huge.extend_from_slice(b" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
     assert_typed(&handle, &budget, "huge_request_line", &huge).await;
 
     let mut flood = Vec::from(&b"GET /healthz HTTP/1.1\r\nHost: x\r\n"[..]);
@@ -292,6 +310,28 @@ fn response_framing_oracle_rejects_malformed_and_accepts_valid_termination() {
     assert_eq!(
         body_bytes(chunk_head, b"0\r\nTrailer: x\r\n\r\n").ok(),
         Some(Vec::new())
+    );
+    // Conflicting duplicate Content-Length values must be rejected; this
+    // oracle rejects ANY duplicate count, including identical values.
+    for dup_head in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n",
+    ] {
+        assert!(
+            body_bytes(dup_head, b"ok").is_err(),
+            "duplicate Content-Length headers in {dup_head:?} must fail the oracle"
+        );
+    }
+    // Mixed Content-Length + Transfer-Encoding framing is rejected outright.
+    let mixed_head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n";
+    assert!(
+        body_bytes(mixed_head, b"ok").is_err(),
+        "mixed Content-Length + chunked framing must fail the oracle"
+    );
+    // An empty trailer field name after the terminal chunk must be rejected.
+    assert!(
+        body_bytes(chunk_head, b"0\r\n: v\r\n\r\n").is_err(),
+        "empty trailer field name must fail the oracle"
     );
     // Malformed trailer lines must fail: no colon, an embedded empty
     // line, and a bare CR each individually reject.

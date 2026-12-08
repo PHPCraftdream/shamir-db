@@ -1,7 +1,8 @@
 //! Fixture: a real observability listener over a TempDir-backed ShamirDb,
 //! spawned with the production `spawn_with_byte_budget`, plus a raw TCP
 //! writer whose outcomes are typed (response status + decoded body bytes,
-//! clean EOF, malformed response, or reset).
+//! clean EOF, malformed response, reset, or a bounded held-open read for an
+//! incomplete hostile head).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +34,21 @@ pub(crate) enum RawOutcome {
     Malformed(String),
     /// The read phase failed (connection reset by the peer).
     Reset(String),
+    /// The server kept the connection open past the bounded read deadline
+    /// without a complete framed answer or a close. Hyper 1.9.0 initializes
+    /// `h1_half_close: false` (`server/conn/http1.rs:231-248`); with
+    /// `half_close(false)` a peer write-half shutdown would drop any
+    /// pending response (`http1.rs:249-260`), and `mid_message_detect_eof`
+    /// (`proto/h1/conn.rs:491-505`) closes and returns incomplete on EOF
+    /// before a response when half-close is disabled. The harness therefore
+    /// no longer half-closes after writing; it reads until EOF or the one
+    /// absolute deadline, so `HeldOpen` means a genuinely incomplete hostile
+    /// request head legitimately left the server waiting (the harness
+    /// contract reads until the server closes or PHASE_BOUND elapses), and
+    /// that read deadline is typed here instead of being a panic. A COMPLETE
+    /// request head must never surface as `HeldOpen` (asserted by the
+    /// callers; the deadline path fails instead).
+    HeldOpen,
 }
 
 /// Spawns the real observability server on a loopback ephemeral port with
@@ -83,11 +99,44 @@ fn status_line_code(head: &str) -> Option<u16> {
     parts.next()?.parse::<u16>().ok()
 }
 
-/// Decodes the body honoring the response's own framing: chunked transfer
-/// encoding is de-chunked exactly; a Content-Length is verified to exactly
-/// match the remaining bytes (a mismatch — including ignored trailing bytes
-/// beyond the declared length — is rejected);
-/// otherwise everything after the head is the body (Connection: close).
+/// Scans a response head for Content-Length / chunked framing facts.
+/// Returns `(content_length, content_length_seen, chunked, invalid_cl)`;
+/// `invalid_cl` is set when a Content-Length value does not parse.
+fn framing_facts(head: &str) -> (Option<usize>, usize, bool, bool) {
+    let mut content_length = None;
+    let mut content_length_seen = 0usize;
+    let mut chunked = false;
+    let mut invalid_cl = false;
+    for line in head.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if name == "content-length" {
+            content_length_seen += 1;
+            match value.parse::<usize>() {
+                Ok(len) => content_length = Some(len),
+                Err(_) => invalid_cl = true,
+            }
+        }
+        if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
+            chunked = true;
+        }
+    }
+    (content_length, content_length_seen, chunked, invalid_cl)
+}
+
+/// Decodes the body honoring the response's own framing: the header scan is
+/// strict first — any duplicate Content-Length (conflicting duplicates are
+/// an unambiguous request-smuggling vector; even identical duplicates are
+/// refused to keep the oracle maximally strict) and any mixed
+/// Content-Length + `Transfer-Encoding: chunked` are rejected before the
+/// chunked path is taken. Chunked transfer encoding is then de-chunked
+/// exactly; a Content-Length is verified to exactly match the remaining
+/// bytes (a mismatch — including ignored trailing bytes beyond the declared
+/// length — is rejected); otherwise everything after the head is the body
+/// (Connection: close).
 /// Every framing defect (invalid Content-Length, truncated body, bad chunk
 /// hex, incomplete chunk/CRLF, missing terminal chunk or malformed trailer
 /// section) is an `Err` — the caller must classify it as `Malformed`, never
@@ -96,23 +145,24 @@ fn status_line_code(head: &str) -> Option<u16> {
 /// response-framing oracle directly (malformed wire responses must fail
 /// this parser itself, not merely have code that looks strict).
 pub(super) fn body_bytes(head: &str, rest: &[u8]) -> Result<Vec<u8>, String> {
-    let mut content_length = None;
-    let mut chunked = false;
-    for line in head.lines().skip(1) {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        let name = name.trim().to_ascii_lowercase();
-        let value = value.trim();
-        if name == "content-length" {
-            match value.parse::<usize>() {
-                Ok(len) => content_length = Some(len),
-                Err(_) => return Err(format!("invalid Content-Length header value {value:?}")),
-            }
-        }
-        if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
-            chunked = true;
-        }
+    let (content_length, content_length_seen, chunked, invalid_cl) = framing_facts(head);
+    // Strictness first: duplicate counts, mixed framing, and invalid length
+    // values are rejected before the chunked early return, so such a head
+    // can never slip through as a "successful" chunked body.
+    if content_length_seen > 1 {
+        return Err(format!(
+            "Content-Length appeared {content_length_seen} times; duplicate \
+             Content-Length headers are rejected"
+        ));
+    }
+    if content_length.is_some() && chunked {
+        return Err(String::from(
+            "mixed framing: both Content-Length and Transfer-Encoding: chunked \
+             are present and rejected",
+        ));
+    }
+    if invalid_cl {
+        return Err(String::from("invalid Content-Length header value"));
     }
     if chunked {
         return decode_chunks(rest);
@@ -204,6 +254,12 @@ fn decode_chunks(mut rest: &[u8]) -> Result<Vec<u8>, String> {
                         "terminal chunk trailer line {line:?} is not a valid header line"
                     ));
                 }
+                let name = line.split(':').next().unwrap_or("");
+                if name.trim().is_empty() {
+                    return Err(format!(
+                        "terminal chunk trailer line {line:?} has an empty field name"
+                    ));
+                }
             }
             return Ok(body);
         }
@@ -214,9 +270,32 @@ fn decode_chunks(mut rest: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Writes `payload` to the bound address, half-closes, and reads until EOF
-/// under the two-second deadline. Every phase timeout is a typed test
-/// failure naming the case and the input hex, never a refusal.
+/// Writes `payload` and reads until the server closes or ONE absolute
+/// two-second deadline elapses (a single `timeout` wrapper around the whole
+/// read loop, so the deadline is never reset per chunk) — the harness
+/// contract. The write is deliberately NOT followed by a client half-close:
+/// hyper 1.9.0 `Builder::new()` sets `h1_half_close: false`
+/// (`server/conn/http1.rs:231-248`), and with half-close disabled a peer
+/// write-half shutdown makes hyper drop the pending response
+/// (`http1.rs:249-260`), while `mid_message_detect_eof`
+/// (`proto/h1/conn.rs:491-505`) closes and reports incomplete on an EOF that
+/// arrives before the response — that half-close is what previously made a
+/// shutdown mis-handle an in-flight response and swallow valid answers.
+/// The reader therefore accumulates EVERY byte the server sends until EOF or
+/// the deadline, even after a complete response head and body have arrived:
+/// trailing bytes past the declared framing (e.g. surplus bytes beyond a
+/// Content-Length, or bytes after a terminal chunk) are observable and are
+/// rejected by the strict parser. All accumulated bytes are classified once,
+/// after EOF or the deadline, with `body_bytes`/`decode_chunks`. On EOF the
+/// close-delimited parsing is preserved. On the deadline: an incomplete
+/// request head (no terminal `\r\n\r\n` in the payload) is typed `HeldOpen`
+/// (the server is still legitimately waiting for the rest of the request);
+/// a complete framed response that parses exactly is `Response`; a response
+/// with no Content-Length and no chunked framing can be close-delimited only
+/// at EOF, so at the deadline it is `HeldOpen`; a complete hostile request
+/// with bytes that never form a parseable complete response fails outright.
+/// Every phase timeout names the case and the input hex, except that read
+/// deadline, which is typed.
 pub(crate) async fn raw_exchange(
     handle: &ObservabilityHandle,
     case: &str,
@@ -240,34 +319,60 @@ pub(crate) async fn raw_exchange(
     // read phase below classifies the exchange by what the server answered.
     // The write outcome is recorded and every phase timeout is a failure
     // naming the case and the input hex, never a refusal.
-    let write_result = match tokio::time::timeout(PHASE_BOUND, async {
-        let written = writer.write_all(payload).await;
-        let shutdown = writer.shutdown().await;
-        (written, shutdown)
-    })
-    .await
-    {
+    let write_result = match tokio::time::timeout(PHASE_BOUND, writer.write_all(payload)).await {
         Ok(result) => result,
         Err(_) => panic!(
             "case {case}: write exceeded 2s (watchdog only fires at await points); hex {}",
             hex_of(payload)
         ),
     };
-    let write_failed = matches!(write_result, (Err(_), _) | (_, Err(_)));
+    let write_failed = write_result.is_err();
+    /// How the read phase ended.
+    enum ReadEnd {
+        /// EOF after accumulating every byte the server sent.
+        Eof,
+        /// The read errored.
+        Reset(String),
+        /// The absolute deadline passed.
+        Deadline,
+    }
     let mut output = Vec::new();
-    let outcome = match tokio::time::timeout(PHASE_BOUND, reader.read_to_end(&mut output)).await {
-        Err(_) => panic!(
-            "case {case}: read exceeded 2s (watchdog only fires at await points); hex {}",
-            hex_of(payload)
-        ),
-        Ok(Err(error)) => RawOutcome::Reset(format!(
-            "case {case}: read error: {error}; hex {}",
-            hex_of(payload)
-        )),
-        Ok(Ok(_written)) if output.is_empty() => RawOutcome::Eof,
-        Ok(Ok(_written)) => {
-            // read_to_end returned bytes: either a typed response head plus
-            // body, or malformed nonempty output (explicit failure).
+    let mut chunk = [0u8; 4096];
+    let read_phase = async {
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) => break ReadEnd::Eof,
+                Ok(n) => output.extend_from_slice(&chunk[..n]),
+                Err(error) => {
+                    break ReadEnd::Reset(format!(
+                        "case {case}: read error: {error}; hex {}",
+                        hex_of(payload)
+                    ))
+                }
+            }
+        }
+    };
+    // ONE timeout wrapper around the whole loop: the 2s deadline is absolute
+    // (PHASE_BOUND as one deadline per read phase), never reset per chunk.
+    let end = match tokio::time::timeout(PHASE_BOUND, read_phase).await {
+        Ok(end) => end,
+        Err(_) => ReadEnd::Deadline,
+    };
+    let outcome = match end {
+        ReadEnd::Reset(detail) => RawOutcome::Reset(detail),
+        // The read is bounded; a deadline here is `HeldOpen` only when the
+        // request head itself was genuinely incomplete (the server is still
+        // waiting for the rest of the request). Otherwise the accumulated
+        // bytes decide below; a complete hostile request that produced no
+        // complete response at all is an outright failure, never `HeldOpen`.
+        ReadEnd::Deadline if !payload.windows(4).any(|window| window == b"\r\n\r\n") => {
+            RawOutcome::HeldOpen
+        }
+        ReadEnd::Eof if output.is_empty() => RawOutcome::Eof,
+        ReadEnd::Eof => {
+            // EOF with bytes: close-delimited response, or malformed
+            // nonempty output (explicit failure). The strict parser rejects
+            // any trailing byte beyond the declared framing.
             match split_head(&output).map(|(head, rest)| (status_line_code(head), head, rest)) {
                 Some((Some(status), head, rest)) => match body_bytes(head, rest) {
                     Ok(body) => RawOutcome::Response(status, body),
@@ -284,6 +389,35 @@ pub(crate) async fn raw_exchange(
                 )),
             }
         }
+        ReadEnd::Deadline => {
+            // Deadline on a COMPLETE request head: only an exactly parsed,
+            // properly framed (Content-Length satisfied or fully decoded
+            // chunked) response may be claimed — a response with neither CL
+            // nor chunked framing is close-delimited and can only be judged
+            // at EOF. Anything else fails.
+            match split_head(&output).map(|(head, rest)| (status_line_code(head), head, rest)) {
+                Some((Some(status), head, rest)) => {
+                    let (content_length, _, chunked, _) = framing_facts(head);
+                    if content_length.is_none() && !chunked {
+                        RawOutcome::HeldOpen
+                    } else {
+                        match body_bytes(head, rest) {
+                            Ok(body) => RawOutcome::Response(status, body),
+                            Err(detail) => RawOutcome::Malformed(format!(
+                                "case {case}: response body framing invalid: {detail}; \
+                                 raw hex {}",
+                                hex_of(&output)
+                            )),
+                        }
+                    }
+                }
+                _ => panic!(
+                    "case {case}: read deadline passed on a complete request without a \
+                     complete parseable response; hex {}",
+                    hex_of(payload)
+                ),
+            }
+        }
     };
     // A failed write is only acceptable when the server actually answered
     // (typed response) or closed cleanly before the write could finish —
@@ -292,6 +426,10 @@ pub(crate) async fn raw_exchange(
     if write_failed {
         match &outcome {
             RawOutcome::Response(_, _) | RawOutcome::Eof => {}
+            RawOutcome::HeldOpen => panic!(
+                "case {case}: write failed and the read deadline passed with no answer; hex {}",
+                hex_of(payload)
+            ),
             RawOutcome::Malformed(detail) | RawOutcome::Reset(detail) => panic!(
                 "case {case}: write failed and no typed response or clean EOF was observed \
                  ({detail}); hex {}",
