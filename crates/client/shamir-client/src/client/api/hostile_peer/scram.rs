@@ -180,7 +180,7 @@ where
     if !write_frame(&mut w, &challenge_bytes).await {
         return None;
     }
-    if tweak != ChallengeTweak::None && tweak != ChallengeTweak::TrailingByte {
+    if tweak != ChallengeTweak::None {
         // Hostile challenge: the client rejects it without ever sending a
         // proof. Return immediately (dropping both server halves) instead
         // of blocking on `read_frame` — otherwise the `join!` below could
