@@ -471,7 +471,9 @@ async function realApplyOutcome(
           unknown
         >)
       : undefined;
-  expect(queries, `apply frame req shape: ${JSON.stringify(req)}`).toBeDefined();
+  expect(queries, `apply frame req shape: ${JSON.stringify(req, (_key, value) =>
+    typeof value === 'bigint' ? value.toString() : value,
+  )}`).toBeDefined();
   expect(req['op']).toBe('execute');
   expect(req['db']).toBe('db');
   expect(Object.keys(queries!)).toEqual([APPLY_ALIAS]);
