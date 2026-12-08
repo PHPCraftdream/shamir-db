@@ -745,7 +745,7 @@ impl MvccStore {
         // `Bytes` `orig` recovered from each history version-key. Convert the
         // overlay side ONCE here at stream-open (byte-identical) — it is the
         // small, bounded side of the merge, not a per-row hot-path cost.
-        let overlay: shamir_collections::TMap<Bytes, (u64, Bytes)> = self
+        let overlay: crate::mvcc_store::history::version_entry::OverlayWinners = self
             .overlay
             .snapshot_le(floor)
             .into_iter()

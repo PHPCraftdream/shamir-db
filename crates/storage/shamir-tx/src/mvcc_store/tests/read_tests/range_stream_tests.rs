@@ -23,9 +23,7 @@ fn key(ts: u64, tail: u8) -> Bytes {
     Bytes::from(b)
 }
 
-/// Collect a stream into an ordered Vec WITHOUT asserting key order — used
-/// where the serial snapshot stream's emission shape (history first, then
-/// overlay-only leftovers) is not ascending.
+/// Collect a stream into a Vec in emission order WITHOUT asserting key order.
 async fn collect_unordered(
     stream: impl futures::Stream<Item = DbResult<Vec<(Bytes, Bytes)>>>,
 ) -> Vec<(Bytes, Bytes)> {
@@ -316,29 +314,16 @@ async fn split_boundary_on_timestamp_prefix_retains_shared_prefix_keys() {
     assert_eq!(concat, expected, "concat across the split boundary");
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// The storage scan guarantees ascending keys and MVCC groups history in
-/// key-major order, so the documented contract for the snapshot stream is
-/// ascending key order over the whole output. But P1b emits overlay-only
-/// (never-drained) keys AFTER all history rows, so an overlay-only key that
-/// sorts BEFORE history keys breaks global ascent.
+/// The serial snapshot stream emits ascending key order over the whole
+/// output: overlay-only (never-drained) keys are interleaved at their key
+/// position, not appended after the history rows.
 ///
 /// Expected ascending sequence for this fixture (history keys + overlay-only
-/// keys `key(50, 7)` = FIRST, `key(250, 8)` = MIDDLE):
+/// keys `key(50, 7)` = FIRST, `key(250, 8)` = MIDDLE, `key(300, 9)` = LAST):
 ///   key(50,7), key(100,0), key(100,1), key(200,2), key(200,3),
 ///   key(250,8), key(300,4), key(300,5), key(300,9)
-///
-/// Actual (unmodified serial `snapshot_stream`): the history portion comes
-/// first in ascending order — key(100,0), key(100,1), key(200,2), key(200,3),
-/// key(300,4), key(300,5) — followed by the overlay-only leftovers
-/// key(50,7), key(250,8), key(300,9). The violation: key(50,7) and key(250,8)
-/// are emitted after key(300,5) despite sorting before it.
-///
-/// Deliberately NOT ignored/allowed: this documents the defect for task
-/// #2200's parallel-scan equivalence work until the emission order is fixed.
 #[tokio::test]
-async fn red_overlay_only_key_is_streamed_in_key_order() {
+async fn overlay_only_keys_are_streamed_in_key_order() {
     let f = fixture_with_overlay_only_keys(&[
         (50, 7, "overlay_first"),
         (250, 8, "overlay_middle"),
@@ -346,7 +331,7 @@ async fn red_overlay_only_key_is_streamed_in_key_order() {
     ])
     .await;
 
-    let got = collect_unordered(f.mvcc.snapshot_stream(4, f.pin)).await;
+    let got = collect_ordered(f.mvcc.snapshot_stream(4, f.pin)).await;
     let expected = vec![
         (key(50, 7), Bytes::from("overlay_first")),
         (key(100, 0), Bytes::from("v0_b")),
@@ -361,14 +346,11 @@ async fn red_overlay_only_key_is_streamed_in_key_order() {
     assert_eq!(got, expected, "stream must emit keys in ascending order");
 }
 
-/// The first/middle overlay-only fixtures from the RED oracle, run through
-/// the chunked (`snapshot_stream_range`) scan. Each chunk's output MUST be
-/// ascending (range-order mode), and the concatenation across chunks in
-/// increasing range order MUST be globally ascending. Chunk-concat
-/// equivalence with the serial stream is asserted as the same SET of rows
-/// (sorted on both sides) — the serial stream's emission shape is NOT
-/// ascending when overlay-only keys sort before history keys (see the RED
-/// oracle), so an ordered comparison would wrongly demand serial ascent.
+/// The first/middle overlay-only fixtures run through the chunked
+/// (`snapshot_stream_range`) scan. Each chunk's output MUST be ascending,
+/// and the concatenation across chunks in increasing range order MUST be
+/// globally ascending. Chunk-concat equivalence with the serial stream is
+/// asserted as the same SET of rows (sorted on both sides).
 #[tokio::test]
 async fn chunk_concat_set_equivalent_with_first_and_middle_overlay_keys() {
     let f = fixture_with_overlay_only_keys(&[(50, 7, "overlay_first"), (250, 8, "overlay_middle")])
@@ -398,17 +380,12 @@ async fn chunk_concat_set_equivalent_with_first_and_middle_overlay_keys() {
         );
     }
 
-    // Serial comparison stays SET-based: the unbounded serial stream's
-    // emission shape (history first, overlay-only leftovers last) is NOT
-    // ascending — deliberately left as the RED oracle's defect.
-    let whole = collect_unordered(f.mvcc.snapshot_stream(2, f.pin)).await;
-    let mut concat_sorted = concat.clone();
-    concat_sorted.sort();
-    let mut whole_sorted = whole.clone();
-    whole_sorted.sort();
+    // The unbounded serial stream is ascending too: the chunk concatenation
+    // equals it as a sequence.
+    let whole = collect_ordered(f.mvcc.snapshot_stream(2, f.pin)).await;
     assert_eq!(
-        concat_sorted, whole_sorted,
-        "chunk-concat must equal the unbounded stream as a SET"
+        concat, whole,
+        "chunk-concat must equal the unbounded stream"
     );
     assert_eq!(whole.len(), 8, "6 written keys + 2 overlay-only keys");
     assert!(

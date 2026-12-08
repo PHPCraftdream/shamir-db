@@ -65,8 +65,8 @@
 //! with the custom Context: any parked poll returns `Pending` and fails with
 //! the wake-count diagnostic.
 //!
-//! The intentionally-red serial overlay oracle
-//! `red_staged_update_of_overlay_only_key_is_not_duplicated` and its chunked
+//! The staged-overlay ordering tests
+//! `staged_update_of_overlay_only_key_is_not_duplicated` and its large-estimate
 //! counterpart live in the sibling module `staged_overlay_order_tests`.
 
 use std::sync::Arc;
@@ -422,7 +422,13 @@ async fn dropping_consumer_stops_emission_mid_scan() {
 /// `probe(seq)` is strictly increasing in `seq`, so explicit chunk bounds
 /// built from probe keys have deterministic emptiness per range.
 fn probe(seq: u32) -> Bytes {
-    Bytes::copy_from_slice(RecordId::from_ts_seq(1_700_000_000_000_000, seq).as_bytes())
+    // `from_ts_seq` fills the 4-byte tail with randomness; zero it so equal
+    // `seq` always yields the same key.
+    let mut bytes = RecordId::from_ts_seq(1_700_000_000_000_000, seq)
+        .as_bytes()
+        .to_vec();
+    bytes[12..].fill(0);
+    Bytes::from(bytes)
 }
 
 /// Three contiguous chunks over the whole key space, split at the probe
@@ -509,9 +515,9 @@ async fn seeded_mvcc_for_empty_chunk_tests() -> (Arc<MvccStore>, u64) {
     let mut m = new_map();
     m.insert(tag_key, InnerValue::Str("x".repeat(4)));
     let rec = InnerValue::Map(m);
-    for seq in [0u32, 1, 300, 301] {
+    for seq in [10u32, 11, 300, 301] {
         mvcc.set_versioned(
-            RecordKey::from_slice(RecordId::from_ts_seq(1_700_000_000_000_000, seq).as_bytes()),
+            RecordKey::from_slice(probe(seq).as_ref()),
             rec.to_bytes().unwrap(),
         )
         .await
@@ -538,7 +544,7 @@ async fn empty_middle_chunk_completes_in_a_single_poll() {
     );
     let (batches, _wakes) = drain_in_single_poll(scan);
     let rows: Vec<Bytes> = batches.into_iter().flatten().map(|(k, _)| k).collect();
-    let mut expected: Vec<Bytes> = [0u32, 1, 300, 301].iter().map(|&s| probe(s)).collect();
+    let mut expected: Vec<Bytes> = [10u32, 11, 300, 301].iter().map(|&s| probe(s)).collect();
     expected.sort();
     assert_eq!(rows, expected, "every row exactly once, ascending");
     assert_eq!(
@@ -553,8 +559,8 @@ async fn empty_middle_chunk_completes_in_a_single_poll() {
 async fn empty_first_chunk_completes_in_a_single_poll() {
     let (mvcc, version) = seeded_mvcc_for_empty_chunk_tests().await;
     let lifecycle = Arc::new(TestChunkStreamLifecycle::default());
-    let b1 = probe(250);
-    let b2 = probe(299);
+    let b1 = probe(5);
+    let b2 = probe(200);
     let chunks = vec![
         KeyChunk {
             lo: None,
@@ -578,7 +584,7 @@ async fn empty_first_chunk_completes_in_a_single_poll() {
     );
     let (batches, _wakes) = drain_in_single_poll(scan);
     let mut rows: Vec<Bytes> = batches.into_iter().flatten().map(|(k, _)| k).collect();
-    let mut expected: Vec<Bytes> = [0u32, 1, 300, 301].iter().map(|&s| probe(s)).collect();
+    let mut expected: Vec<Bytes> = [10u32, 11, 300, 301].iter().map(|&s| probe(s)).collect();
     expected.sort();
     rows.sort();
     assert_eq!(rows, expected);
@@ -590,8 +596,8 @@ async fn empty_first_chunk_completes_in_a_single_poll() {
 async fn empty_last_chunk_completes_in_a_single_poll() {
     let (mvcc, version) = seeded_mvcc_for_empty_chunk_tests().await;
     let lifecycle = Arc::new(TestChunkStreamLifecycle::default());
-    let b1 = probe(2);
-    let b2 = probe(10);
+    let b1 = probe(200);
+    let b2 = probe(400);
     let chunks = vec![
         KeyChunk {
             lo: None,
@@ -615,7 +621,7 @@ async fn empty_last_chunk_completes_in_a_single_poll() {
     );
     let (batches, _wakes) = drain_in_single_poll(scan);
     let mut rows: Vec<Bytes> = batches.into_iter().flatten().map(|(k, _)| k).collect();
-    let mut expected: Vec<Bytes> = [0u32, 1, 300, 301].iter().map(|&s| probe(s)).collect();
+    let mut expected: Vec<Bytes> = [10u32, 11, 300, 301].iter().map(|&s| probe(s)).collect();
     expected.sort();
     rows.sort();
     assert_eq!(rows, expected);
@@ -686,7 +692,7 @@ async fn chunk_boundary_rows_across_hi_emit_exactly_once() {
     );
     let (batches, _wakes) = drain_in_single_poll(scan);
     let mut rows: Vec<Bytes> = batches.into_iter().flatten().map(|(k, _)| k).collect();
-    let mut expected: Vec<Bytes> = [0u32, 1, 300, 301].iter().map(|&s| probe(s)).collect();
+    let mut expected: Vec<Bytes> = [10u32, 11, 300, 301].iter().map(|&s| probe(s)).collect();
     expected.sort();
     rows.sort();
     assert_eq!(

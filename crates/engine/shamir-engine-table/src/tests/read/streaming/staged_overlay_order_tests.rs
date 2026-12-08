@@ -1,17 +1,15 @@
 //! Task #2200 — staged-overlay ordering tests split out of
 //! `chunked_tx_scan_tests.rs`:
 //!
-//! * the intentionally-red serial overlay oracle
-//!   `red_staged_update_of_overlay_only_key_is_not_duplicated` — kept red ON
-//!   PURPOSE: its fixture commits A OVERLAY-ONLY (no history entry) via the
-//!   public MVCC ack-path `apply_committed_visible`, so a correct serial scan
-//!   must emit staged A + history B exactly once each; the per-layer serial
-//!   merge currently duplicates A, and the test pins that defect red until
-//!   it is fixed.
-//! * the chunked counterpart
-//!   `chunked_staged_update_interleaves_overlay_before_history_exactly_once`,
-//!   which (estimate above threshold ⇒ `ChunkedSnapshotScan` range-order
-//!   scan) must interleave staged A before committed B, consume the staged
+//! * `staged_update_of_overlay_only_key_is_not_duplicated`: its fixture
+//!   commits A OVERLAY-ONLY (no history entry) via the public MVCC ack-path
+//!   `apply_committed_visible`, so a correct serial scan must emit the staged
+//!   A + history B exactly once each, ascending (the committed stream is
+//!   ascending, so the staged merge replaces the committed A).
+//! * `chunked_staged_update_interleaves_overlay_before_history_exactly_once`:
+//!   the same fixture with the estimate forced above the chunk threshold; a
+//!   non-empty MVCC overlay bypasses `ChunkedSnapshotScan`, so the serial
+//!   stream must interleave staged A before committed B, consume the staged
 //!   overlay entry exactly once, emit rows strictly ascending, and yield
 //!   exactly one A whose value is the staged one and one B whose value is
 //!   the committed one.
@@ -218,24 +216,19 @@ async fn overlay_only_commit_falls_back_to_serial_snapshot_stream() {
 // The two staged-overlay ordering tests
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
 /// Table-level staged-update order regression (serial branch): committed rows
 /// A < B (same-timestamp, ascending seq) where A is OVERLAY-ONLY (no history
 /// entry, committed via `apply_committed_visible`) and B lives in history,
 /// with a staged UPDATE `Set` for A in `tx.write_set` (real table token,
-/// real `StagingStore`). The estimate is forced BELOW the chunk threshold so
-/// the scan rides the serial snapshot path, whose per-layer committed input
-/// (history layer + committed-overlay layer + staged-overlay layer) emits the
-/// committed-overlay A, then B, then the staged A — a DUPLICATE of A. The
-/// contract is exactly one A carrying the staged value followed by B
-/// ascending; deliberately red against the serial behavior until the defect
-/// is fixed. The global `TEST_SPLIT_OVER_CALLS` seam is intentionally NOT
-/// touched (small fixture ⇒ estimate below threshold ⇒ serial path), so the
-/// test needs no `#[serial_test::serial]`; the `SnapshotGuard` stays live for
-/// the whole stream lifetime at a floor including A.
+/// real `StagingStore`). The estimate stays BELOW the chunk threshold so the
+/// scan rides the serial snapshot path. The committed stream is ascending
+/// (A, B), so the staged merge replaces the committed A: exactly one A
+/// carrying the staged value, followed by B. The global
+/// `TEST_SPLIT_OVER_CALLS` seam is intentionally NOT touched, so the test
+/// needs no `#[serial_test::serial]`; the `SnapshotGuard` stays live for the
+/// whole stream lifetime at a floor including A.
 #[tokio::test]
-async fn red_staged_update_of_overlay_only_key_is_not_duplicated() {
+async fn staged_update_of_overlay_only_key_is_not_duplicated() {
     let (tbl, mvcc, gate) = make_mvcc_table().await;
     const TS: i64 = 1_700_000_000_000_000;
     let a = RecordId::from_ts_seq(TS, 1);
@@ -271,8 +264,7 @@ async fn red_staged_update_of_overlay_only_key_is_not_duplicated() {
     assert_eq!(
         a_hits.len(),
         1,
-        "RED ORACLE: expected exactly one A; serial per-layer tx scan emitted {rows:?} \
-         (committed-overlay A then B then staged A — duplicate of A?)"
+        "expected exactly one A; serial tx scan emitted {rows:?}"
     );
     assert_eq!(
         a_hits[0].1, staged_value,
@@ -282,20 +274,20 @@ async fn red_staged_update_of_overlay_only_key_is_not_duplicated() {
     assert_eq!(
         got_ids,
         vec![a, b],
-        "RED ORACLE: expected {expected:?}; serial emitted {rows:?}"
+        "expected {expected:?}; serial emitted {rows:?}"
     );
 }
 
-/// Chunked-path counterpart (estimate above threshold ⇒ ChunkedSnapshotScan
-/// range-order scan): the SAME overlay-only A / history-B fixture — A is
-/// committed via the `apply_committed_visible` ack-path with NO history
-/// entry, B lives in history — with a staged `Set` for A. The range-order
-/// scan must interleave staged A before committed B, consume the staged
-/// overlay entry exactly once, emit rows strictly ascending, and yield
-/// exactly one A whose value is the staged one and one B whose value is the
-/// committed one. Rows are compared by full ID + decoded value. Touches the
-/// global `TEST_SPLIT_OVER_CALLS` seam (forced above threshold), so the
-/// reset → scan → assert sequence is `#[serial_test::serial]`.
+/// Large-estimate counterpart: the SAME overlay-only A / history-B fixture — A
+/// is committed via the `apply_committed_visible` ack-path with NO history
+/// entry, B lives in history — with a staged `Set` for A and the estimate
+/// forced above the chunk threshold. The non-empty overlay bypasses
+/// `ChunkedSnapshotScan`, so the serial stream must interleave staged A
+/// before committed B, consume the staged overlay entry exactly once, emit
+/// rows strictly ascending, and yield exactly one A whose value is the
+/// staged one and one B whose value is the committed one. Rows are compared
+/// by full ID + decoded value. Touches the global `TEST_SPLIT_OVER_CALLS`
+/// seam (forced above threshold), so the test is `#[serial_test::serial]`.
 #[tokio::test]
 #[serial_test::serial]
 async fn chunked_staged_update_interleaves_overlay_before_history_exactly_once() {
@@ -427,7 +419,13 @@ fn drain_in_single_poll(
 /// Strictly increasing 16-byte probe key from a `seq` (same fixture shape as
 /// the table-level `chunked_tx_scan_tests`).
 fn probe(seq: u32) -> Bytes {
-    Bytes::copy_from_slice(RecordId::from_ts_seq(1_700_000_000_000_000, seq).as_bytes())
+    // `from_ts_seq` fills the 4-byte tail with randomness; zero it so equal
+    // `seq` always yields the same key.
+    let mut bytes = RecordId::from_ts_seq(1_700_000_000_000_000, seq)
+        .as_bytes()
+        .to_vec();
+    bytes[12..].fill(0);
+    Bytes::from(bytes)
 }
 
 /// SIX contiguous increasing chunks split at seq 10/20/30/40/50 — one MORE
@@ -486,10 +484,12 @@ fn fresh_mvcc_for_cap_backlog() -> (Arc<MvccStore>, u64) {
 /// refill from pending and emit every row.
 #[tokio::test]
 async fn empty_leading_chunks_before_cap_with_pending_rows_chunk_drain_fully() {
-    let (mvcc, version) = fresh_mvcc_for_cap_backlog();
+    let (mvcc, _) = fresh_mvcc_for_cap_backlog();
     for seq in [55u32, 60, 61] {
         write_probe(&mvcc, seq).await;
     }
+    // The snapshot version must be taken AFTER the writes to see them.
+    let version = mvcc.current_committed_version();
     // Rows live ONLY beyond seq 50 ⇒ chunks 0..=4 empty, chunk 5 has all
     // three rows; chunk 4 (empty) is the fifth pending chunk that the old
     // bug's refill-skipping also dropped silently.

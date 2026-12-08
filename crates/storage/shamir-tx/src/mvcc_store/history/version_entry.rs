@@ -1,11 +1,11 @@
 use super::super::MvccStore;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::version_codec::encode_version_key;
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
-use shamir_collections::TMap;
 use shamir_storage::error::DbError;
 use shamir_storage::types::RecordKey;
 use shamir_storage::types::Store;
@@ -40,15 +40,18 @@ pub(crate) type BoxedLogStream = std::pin::Pin<Box<dyn futures::Stream<Item = Lo
 /// P1b: per-key overlay winner `≤ floor`, materialised at stream-open.
 /// `key → (version, value)`; tombstone value is empty `Bytes`. The merge
 /// consumes entries from this map as history keys are flushed, and emits the
-/// leftover (overlay-only) keys at stream end.
-pub(crate) type OverlayWinners = TMap<Bytes, (u64, Bytes)>;
+/// leftover (overlay-only) keys at stream end. Key-ordered: removal by key
+/// and removal of the smallest key are both O(log N), so a scan over a large
+/// undrained overlay (a bulk load the drainer has not caught up with) stays
+/// linear instead of paying an O(N) shift per history row.
+pub(crate) type OverlayWinners = BTreeMap<Bytes, (u64, Bytes)>;
 
 use shamir_storage::error::DbResult;
 
 /// Task #2200 — half-open decoded-record-key range `[lo, hi)` bounding a
 /// snapshot stream (`None` = unbounded on that side). See
 /// [`MvccStore::snapshot_stream_range`](super::super::MvccStore::snapshot_stream_range).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct ChunkBounds {
     /// Inclusive lower bound on the decoded record key.
     pub(crate) lo: Option<Bytes>,
@@ -57,18 +60,24 @@ pub(crate) struct ChunkBounds {
     /// #2200 range-output ordering: when `true`, the stream MUST emit keys in
     /// ascending order — unmatched overlay winners are emitted before the
     /// history key they sort below (and the remainder at history end) instead
-    /// of being deferred to a post-history drain. Set ONLY by
-    /// [`ChunkBounds::bounded`](Self::bounded) (`snapshot_stream_range`); the
-    /// unbounded serial variants keep the legacy emission shape.
+    /// of being deferred to a post-history drain. Set by every constructor:
+    /// [`ChunkBounds::unbounded`](Self::unbounded) (the serial streams) and
+    /// [`ChunkBounds::bounded`](Self::bounded) (`snapshot_stream_range`), so
+    /// every snapshot stream is ascending in key order.
     pub(crate) range_order: bool,
 }
 
 impl ChunkBounds {
-    /// The whole key space — the unbounded default of every pre-existing
-    /// stream variant. `range_order` stays `false`: serial
-    /// `snapshot_stream`/`current_stream` emission is unchanged.
+    /// The whole key space — the bound of every serial stream variant.
+    /// `range_order` is `true`: overlay-only winners are interleaved at
+    /// their key position, so the output is ascending (a table-level tx
+    /// scan merges the staged overlay into it assuming ascending input).
     pub(crate) fn unbounded() -> Self {
-        Self::default()
+        Self {
+            lo: None,
+            hi: None,
+            range_order: true,
+        }
     }
 
     /// A bounded range chunk (`snapshot_stream_range`). Sets `range_order`
@@ -120,7 +129,7 @@ type GroupByStep = Option<(Result<Vec<(Bytes, Bytes)>, DbError>, StreamingGroupB
 /// versions of a key have been seen.
 /// `floor` caps visible versions. The overlay winner is merged with each key's
 /// durable versions (newer wins; tombstones suppress); overlay-only keys are
-/// emitted after history drains.
+/// interleaved at their key position (ascending output).
 pub(crate) enum StreamingGroupByState {
     Start {
         history: Arc<dyn Store>,
@@ -196,10 +205,8 @@ impl StreamingGroupByState {
         hist_val: Bytes,
         include_tombstones: bool,
     ) {
-        // shift_remove keeps remaining keys for the overlay-only drain phase
-        // (order-preserving but O(N) per removal — the overlay is the bounded
-        // small side, see TMap docs).
-        let winner = match overlay.shift_remove(&key) {
+        // Remaining keys stay (key-ordered) for the overlay-only drain.
+        let winner = match overlay.remove(&key) {
             // Overlay version strictly newer than history → overlay wins.
             // Versions are globally unique so equality never occurs; if it did,
             // the values are identical (WAL determinism), so either is correct.
@@ -218,19 +225,13 @@ impl StreamingGroupByState {
         bound: Option<&[u8]>,
         include_tombstones: bool,
     ) {
-        // `snapshot_le` yields winners in ascending (key, version) order and
-        // IndexMap preserves insertion order, so `overlay`'s iteration order
-        // is ascending by key: the FIRST entry either satisfies the bound or
-        // none do. `shift_remove_index` is O(N) per removal, but the overlay
-        // is the bounded small side of the merge.
-        loop {
-            let Some((idx, (key, _))) = overlay.iter().enumerate().next() else {
-                return;
-            };
-            if bound.is_some_and(|b| key.as_ref() >= b) {
+        // `overlay` is key-ordered: the entries below `bound` are exactly a
+        // leading run, popped one by one in O(log N) each.
+        while let Some(first) = overlay.first_entry() {
+            if bound.is_some_and(|b| first.key().as_ref() >= b) {
                 return;
             }
-            let (key, (_ver, val)) = overlay.shift_remove_index(idx).expect("index from iter");
+            let (key, (_ver, val)) = first.remove_entry();
             if include_tombstones || !val.is_empty() {
                 out_batch.push((key, val));
             }
@@ -461,11 +462,9 @@ impl StreamingGroupByState {
         // the SAME stream was ascending), and it made a chunk-split parallel
         // scan non-equivalent to the serial scan (per-chunk descending runs
         // concatenated by ascending chunk boundaries do not compose into the
-        // serial global order). The overlay map's insertion order IS
-        // ascending key order (`snapshot_le` is sorted by `(key, version)`
-        // and `TMap`/IndexMap `drain(..)` preserves insertion order), so
+        // serial global order). The overlay map is key-ordered, so
         // `leftover` is ascending; REVERSING it makes `pop()` emit ascending.
-        let mut leftover: Vec<(Bytes, (u64, Bytes))> = overlay.drain(..).collect();
+        let mut leftover: Vec<(Bytes, (u64, Bytes))> = overlay.into_iter().collect();
         leftover.reverse();
         if out_batch.is_empty() {
             // Nothing from history this round — go straight to the
@@ -700,9 +699,8 @@ impl MvccStore {
     /// sorting before/between/after history keys are interleaved at their
     /// key position (see `ChunkBounds::range_order` / `emit_overlay_below`),
     /// so chunks of a contiguous split concatenated in increasing range
-    /// order form an ascending sequence — unlike the unbounded serial
-    /// `snapshot_stream`, whose documented overlay-after-history emission
-    /// shape is intentionally preserved.
+    /// order form an ascending sequence — the same ascending order the
+    /// unbounded serial `snapshot_stream` emits.
     ///
     /// # Key-space assumption
     ///
