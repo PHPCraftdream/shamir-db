@@ -1,62 +1,39 @@
-use std::borrow::Cow;
-use std::cell::RefCell;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-use bytes::Bytes;
-use rustc_hash::FxHashMap;
-
-use shamir_engine_query::query::write::{InsertOp, InsertedRecord, WriteResult};
-use shamir_storage::error::DbResult;
-use shamir_types::codecs::interned::{
-    query_value_to_storage_bytes_into, record_view_to_query_value, validate_keys_resolve_interner,
-};
-use shamir_types::core::interner::InternerKey;
-use shamir_types::record_view::RecordView;
-use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
-use shamir_wasm_host::builtin_scalars;
-
-use crate::validator_bound::{BatchFkCache, ValidatorFkCtx};
-use shamir_engine_validator::validator::WriteOp;
-use shamir_types::access::Actor;
-
+use super::on_conflict::OnConflictCtx;
 use crate::table_manager::TableManager;
+use crate::validator_bound::{BatchFkCache, ValidatorFkCtx};
 use crate::write::set::execute::{build_insert_result_records, project_query_value};
 use crate::write::write_helpers::{
     apply_defaults, apply_transforms, make_layered_interner, resolve_computed_record,
     validator_failure_to_db_error,
 };
 use crate::TableResolver;
+use bytes::Bytes;
+use rustc_hash::FxHashMap;
+use shamir_engine_query::query::write::{InsertOp, InsertedRecord, WriteResult};
+use shamir_engine_validator::validator::WriteOp;
+use shamir_storage::error::{DbError, DbResult};
+use shamir_types::access::Actor;
+use shamir_types::codecs::interned::{
+    query_value_to_storage_bytes_into, record_view_to_query_value, validate_keys_resolve_interner,
+};
+use shamir_types::codecs::CodecError;
+use shamir_types::core::interner::InternerKey;
+use shamir_types::record_view::RecordView;
+use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::QueryValue;
+use shamir_wasm_host::builtin_scalars;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 impl TableManager {
-    /// FG-2/FG-7: optimistic-concurrency (CAS) version check for
-    /// `UpdateOp`/`DeleteOp::expected_version`.
-    ///
-    /// Three-part check (brief §"Validation timing"):
-    /// 1. **Immediate check**: for each matched row, call
-    ///    `MvccStore::version_of(key)` and compare against `expected`. A
-    ///    mismatch on ANY row aborts the WHOLE operation with
-    ///    `DbError::VersionConflict` — no partial application.
-    /// 2. **SSI registration**: call `record_read_shared(table_token, key,
-    ///    expected)` for every matched row, feeding the EXISTING SSI
-    ///    `validate_read_set` commit-time re-check to close the race window
-    ///    between step 1 and this tx's actual commit. Serializable-only —
-    ///    a documented no-op under Snapshot.
-    /// 3. **FG-7 CAS registration**: call `record_cas(table_token, key,
-    ///    expected)` for every matched row, UNCONDITIONAL of isolation
-    ///    level. Validated at commit by the new Phase CAS
-    ///    (`pre_commit_locked_validate` / `pre_commit_locked`) regardless of
-    ///    Snapshot/Serializable — this is what makes "exactly one wins"
-    ///    hold on every entry path (implicit batch, explicit Snapshot,
-    ///    explicit Serializable), not just under an explicit
-    ///    `.isolation(Serializable)` opt-in.
-    ///
-    /// When the table has no MvccStore, the immediate check is skipped
-    /// (there is no version authority) but steps 2/3 still run — a
-    /// concurrent committer on a different path could still trigger an
-    /// abort. Non-MVCC tables simply don't support meaningful CAS; the read
-    /// side returns `versions: None` for them, so a client never gets a
-    /// version to pass in.
+    /// FG-2/FG-7 optimistic-concurrency (CAS) check for
+    /// `UpdateOp`/`DeleteOp::expected_version`: (1) immediate
+    /// `MvccStore::version_of` comparison — ANY mismatch aborts the WHOLE
+    /// op with `DbError::VersionConflict`; (2) SSI `record_read_shared`
+    /// per row (Serializable-only); (3) unconditional `record_cas`,
+    /// validated at commit by the Phase CAS on every entry path. No
+    /// MvccStore: step 1 skipped, steps 2/3 still run.
     pub(crate) fn check_expected_version(
         &self,
         matched_ids: &[RecordId],
@@ -95,13 +72,10 @@ impl TableManager {
         Ok(())
     }
 
-    /// tx-aware variant of INSERT.
-    ///
-    /// Stages each insert through [`insert_tx`](Self::insert_tx) — no
-    /// physical writes until `commit_tx` Phase 5. Returns the same
-    /// `WriteResult` shape (records with `_id`, affected count).
-    /// Interner / counter persistence is **skipped** — commit_tx
-    /// handles that uniformly for all staged mutations.
+    /// tx-aware variant of INSERT: stages each insert via
+    /// [`insert_tx`](Self::insert_tx) — no physical writes until `commit_tx`
+    /// Phase 5. Same `WriteResult` shape; interner/counter persistence is
+    /// skipped (commit_tx handles both uniformly for staged mutations).
     pub async fn execute_insert_tx(
         &self,
         op: &InsertOp,
@@ -113,35 +87,68 @@ impl TableManager {
         let start = Instant::now();
         let interner = self.interner().get().await?;
 
+        // `on_conflict` (atomic get-or-create) — resolve + validate the
+        // target BEFORE anything is staged or interned: typed `validation`
+        // errors, zero side effects. See [`Self::resolve_on_conflict_target`].
+        let conflict_target = self.resolve_on_conflict_target(op, interner)?;
+        if conflict_target.is_some() && !op.records_idmsgpack.is_empty() {
+            // The server cannot cheaply read the target fields of a record
+            // from pass-through id-keyed storage bytes, so the get-or-create
+            // probe cannot run on this channel.
+            return Err(DbError::Validation(
+                "execute_insert_tx: on_conflict together with records_idmsgpack is not supported; \
+                 send the records on `values`"
+                    .to_string(),
+            ));
+        }
+        // Per-record target-field presence check BEFORE any encode/intern:
+        // typed `validation` error, ZERO side effects (fail-closed,
+        // whole-op), on the INPUT records ($fn-injected target fields are
+        // rejected like any other absent field).
+        if let Some(target) = conflict_target.as_ref() {
+            for (i, value) in op.values.iter().enumerate() {
+                let QueryValue::Map(map) = value else {
+                    return Err(DbError::Validation(format!(
+                        "on_conflict record {i} is not a map"
+                    )));
+                };
+                for field in &target.fields {
+                    if !map.contains_key(field.as_str()) {
+                        return Err(DbError::Validation(format!(
+                            "on_conflict record {i} is missing target field '{field}'"
+                        )));
+                    }
+                }
+            }
+        }
+
+        // ROOT-CAUSE fix: early-return branch probing a TARGET-ONLY
+        // projection BEFORE interning/validators/staging, so a
+        // conflict-resolved record leaves NO side effects.
+        if let Some(target) = conflict_target.as_ref() {
+            return self
+                .execute_insert_tx_on_conflict(
+                    OnConflictCtx {
+                        op,
+                        target,
+                        return_result,
+                        resolver,
+                        actor,
+                        start,
+                    },
+                    tx,
+                )
+                .await;
+        }
+
         // Resolve inline `$fn` computed fields first (fail-closed), then
         // intern field names.
         //
-        // C5: on the IMPLICIT / auto-commit path (`run_implicit_batch_tx` →
-        // `tx.implicit == true`) we intern field names **directly into base**
-        // instead of into the tx overlay. The implicit tx always commits
-        // (Snapshot, last-writer-wins, never rolls back), so there is no
-        // rollback-isolation to preserve — and base-interning makes the
-        // commit-time `commit_interner_overlay` remap EMPTY, which
-        // short-circuits the deep `rewrite_set_bytes` walk over every staged
-        // record (the redundant second full pass this cycle removes). The
-        // newly-interned `(name, id)` pairs are still collected here and
-        // threaded into `tx.interner_deltas` below so they reach the
-        // `WalEntryV2.interner_delta` — recovery replays them via
-        // `touch_with_id` exactly as for the overlay path (inv. #2). This
-        // mirrors the original non-tx `execute_insert`, which also interns
-        // straight into base via `touch_ind`.
-        //
-        // On the INTERACTIVE path (`tx.implicit == false`) we keep the tx
-        // overlay: multi-statement txs must stay rollback-isolated, so new
-        // field names live in the overlay until commit (inv. #1).
-        //
-        // Per-batch intern cache (C1): field names repeat across every row in
-        // the batch (e.g. all 100 rows have "email", "city", "score"). Without
-        // the cache, the per-field intern does a DashMap lookup per field per
-        // row — O(N×k) sharded-map operations. With the cache we pay one
-        // DashMap lookup per unique field name per batch and amortise the rest
-        // to an FxHashMap lookup — 3-5× cheaper for typical short batches with
-        // uniform schema.
+        // C5: IMPLICIT path interns field names DIRECTLY into base (implicit
+        // tx always commits; commit-time overlay remap stays empty); new
+        // (name, id) pairs still go into `tx.interner_deltas` for WAL replay.
+        // INTERACTIVE path keeps names in the tx overlay (rollback isolation).
+        // C1: per-batch intern cache — one lookup per unique field name.
         let intern_to_base = tx.implicit;
         let mut resolved_values: Vec<Cow<'_, QueryValue>> = Vec::with_capacity(op.values.len());
         // Phase ②.4c — literal-default rules for this table, fetched ONCE per
@@ -158,10 +165,8 @@ impl TableManager {
         // (`auto_now` / `auto_now_add` / expression-default) → wiring is
         // inert for now, which is the expected and correct state.
         let transforms = self.schema_transforms();
-        // now_ns: admission-time wall-clock nanoseconds, computed ONCE per
-        // batch so every record in the batch shares the same timestamp
-        // (deterministic within a batch, not per-record).  Off-replay by
-        // construction — transforms run at admission, not WAL-replay.
+        // now_ns: admission-time wall-clock ns, ONCE per batch (every record
+        // shares one timestamp; transforms run at admission, not replay).
         let now_ns: u64 = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -179,8 +184,8 @@ impl TableManager {
         // `pre_commit_prelock`'s A8 scan doesn't have to re-decode `staged`
         // to rediscover the same ids.
         let referenced_ids: RefCell<Vec<u64>> = RefCell::new(Vec::with_capacity(op.values.len()));
-        // W2d-cutover: build storage Bytes directly via the byte-identical
-        // encoder `query_value_to_storage_bytes` (no InnerValue tree).
+        // W2d: build storage Bytes via the byte-identical encoder
+        // `query_value_to_storage_bytes` (no InnerValue tree).
         let staged: Vec<bytes::Bytes> = {
             let layered = make_layered_interner(interner, tx);
             let layered_failure = RefCell::new(None);
@@ -190,9 +195,7 @@ impl TableManager {
                     .map(shamir_types::core::interner::InternerKey::new)
                     .map_err(|error| {
                         *layered_failure.borrow_mut() = Some(error);
-                        shamir_types::codecs::CodecError::Encode(
-                            "layered interner failure".to_string(),
-                        )
+                        CodecError::Encode("layered interner failure".to_string())
                     })
             };
             let direct_failure = RefCell::new(None);
@@ -200,7 +203,7 @@ impl TableManager {
             // satisfying the `Fn` (not `FnMut`) bound on
             // `query_value_to_storage_bytes`.
             let cache: RefCell<FxHashMap<String, InternerKey>> = RefCell::new(FxHashMap::default());
-            let intern_fn = |key: &str| -> Result<InternerKey, shamir_types::codecs::CodecError> {
+            let intern_fn = |key: &str| -> Result<InternerKey, CodecError> {
                 {
                     let c = cache.borrow();
                     if let Some(ik) = c.get(key) {
@@ -218,9 +221,7 @@ impl TableManager {
                     // so no WAL record or visible row is produced.
                     let ti = interner.touch_ind(key).map_err(|error| {
                         *direct_failure.borrow_mut() = Some(error);
-                        shamir_types::codecs::CodecError::Encode(
-                            "base interner failure".to_string(),
-                        )
+                        CodecError::Encode("base interner failure".to_string())
                     })?;
                     if ti.is_new() {
                         new_base_keys
@@ -264,13 +265,9 @@ impl TableManager {
                 let bytes = query_value_to_storage_bytes_into(&resolved, &intern_fn, &mut scratch)
                     .map_err(|error| {
                         if let Some(typed) = direct_failure.borrow_mut().take() {
-                            shamir_storage::error::DbError::from(
-                                shamir_types::codecs::CodecError::Interner(typed),
-                            )
+                            shamir_storage::error::DbError::from(CodecError::Interner(typed))
                         } else if let Some(typed) = layered_failure.borrow_mut().take() {
-                            shamir_storage::error::DbError::from(
-                                shamir_types::codecs::CodecError::Interner(typed),
-                            )
+                            shamir_storage::error::DbError::from(CodecError::Interner(typed))
                         } else {
                             shamir_storage::error::DbError::from(error)
                         }
@@ -334,13 +331,10 @@ impl TableManager {
             .map_err(validator_failure_to_db_error)?;
         }
 
-        // W2d-cutover: lens-driven batched tx insert — the staged bytes
-        // feed `insert_tx_many_bytes`, which builds `RecordView`s over the
-        // bytes and drives every index/unique/vector planner through the
-        // zero-copy lens. No InnerValue tree is built on the insert path.
+        // W2d: lens-driven batched tx insert — staged bytes feed
+        // `insert_tx_many_bytes` (zero-copy RecordView lens, no InnerValue).
         let values_ids: Vec<RecordId> = self.insert_tx_many_bytes(&staged, tx).await?;
-        // #1205: `staged`'s referenced ids were captured above into
-        // `tx.referenced_interner_ids` — tell A8 it can skip decoding this
+        // #1205: referenced ids captured above — A8 can skip decoding this
         // table's staged bytes.
         if !staged.is_empty() {
             self.mark_staged_ids_captured(tx);
@@ -432,9 +426,7 @@ impl TableManager {
                 idmsgpack_staged.push(Bytes::copy_from_slice(buf.as_ref()));
             }
             let ids = self.insert_tx_many_bytes(&idmsgpack_staged, tx).await?;
-            // #1205: ids captured above (step 2b) into
-            // `tx.referenced_interner_ids` — safe to mark this table's
-            // staging as A8-covered.
+            // #1205: ids captured above — safe to mark staging A8-covered.
             if !idmsgpack_staged.is_empty() {
                 self.mark_staged_ids_captured(tx);
             }

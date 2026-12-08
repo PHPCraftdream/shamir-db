@@ -46,6 +46,14 @@ fn rv_types_2eb39dfd_quota_error_maps_to_wire_code() {
     assert_eq!(via_codec.code(), Some("interner_quota_exceeded"));
 }
 
+#[test]
+fn validation_error_maps_to_wire_code() {
+    assert_eq!(
+        DbError::Validation("invalid input".into()).code(),
+        Some("validation")
+    );
+}
+
 #[tokio::test]
 async fn missing_key_diagnostics_are_bounded_across_backends() {
     let key = RecordKey::from_slice(&vec![255; 8192]);

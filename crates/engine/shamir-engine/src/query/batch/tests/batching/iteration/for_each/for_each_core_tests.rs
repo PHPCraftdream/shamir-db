@@ -288,6 +288,8 @@ async fn for_each_iteration_error_aborts_whole_tx_batch() {
                 values: vec![shamir_types::mpack!({ "x": 1_i64 })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -335,6 +337,8 @@ async fn for_each_iteration_error_aborts_whole_tx_batch() {
                 values: vec![shamir_types::mpack!({ "name": "fe_tx_test" })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -690,6 +694,8 @@ async fn transactional_body_abort_fails_the_iteration_with_its_stable_code() {
                 values: vec![mpack!({ "user_id": 1_i64, "note": "body" })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: false,
             abort_on_skip: false,

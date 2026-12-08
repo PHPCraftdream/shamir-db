@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use shamir_collections::TFxSet;
+use shamir_query_builder::write;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_storage::types::Store;
 use shamir_tx::{IndexWriteOp, IsolationLevel, TxContext};
@@ -765,5 +766,152 @@ async fn intra_tx_delete_then_reclaim_same_key() {
         owner_x,
         Some(rid_b),
         "K_x must resolve to B (the reclaiming record)"
+    );
+}
+
+/// #2196 regression — the prelock Phase 1 overlay merge must NOT leak a
+/// genuinely-new overlay field name into the shared repo base interner when
+/// the same tx loses the Phase 2.6 unique re-validation.
+///
+/// An implicit on_conflict insert can resolve an owner committed after its
+/// snapshot began, without staging a duplicate row.
+#[tokio::test]
+async fn implicit_stale_snapshot_on_conflict_returns_committed_owner() {
+    let repo = make_repo();
+    repo.add_table_for_test(TableConfig::new("t"));
+    let tbl = repo.get_table("t").await.unwrap();
+    repo.create_unique_index("t", "by_name", &["name"])
+        .await
+        .unwrap();
+
+    // Begin the implicit transaction first, pinning its older snapshot.
+    let (mut stale_tx, _stale_guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+    stale_tx.set_implicit(true);
+
+    // The winner stages and commits after that snapshot was captured.
+    let (mut winner_tx, _winner_guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+    let winner = tbl
+        .execute_insert_tx(
+            &write::insert("t")
+                .row(shamir_types::mpack!({"name": "stale-owner"}))
+                .build(),
+            &mut winner_tx,
+            true,
+            None,
+            &shamir_types::access::Actor::System,
+        )
+        .await
+        .unwrap();
+    let owner = winner.records[0].id.unwrap();
+    repo.commit_tx(winner_tx).await.unwrap();
+
+    let result = tbl
+        .execute_insert_tx(
+            &write::insert("t")
+                .row(shamir_types::mpack!({"name": "stale-owner"}))
+                .on_conflict_select(["name"])
+                .build(),
+            &mut stale_tx,
+            true,
+            None,
+            &shamir_types::access::Actor::System,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(result.affected, 0);
+    assert_eq!(result.records[0].id, Some(owner));
+    assert!(
+        !stale_tx.write_set.contains_key(&tbl.table_token()),
+        "conflict resolution must not stage a row in the stale implicit tx"
+    );
+}
+
+/// A duplicate unique claim that loses at commit must not merge a new
+/// overlay name into the base interner.
+#[tokio::test]
+async fn unique_violation_loser_does_not_merge_new_overlay_name_into_base() {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+
+    use crate::tx::CommitError;
+
+    let repo = make_repo();
+    repo.add_table_for_test(TableConfig::new("t"));
+    let tbl = repo.get_table("t").await.unwrap();
+    tbl.create_unique_index("by_email", &["email"])
+        .await
+        .unwrap();
+    let email_field = key_id(&tbl, "email").await;
+
+    // Begin and stage BOTH transactions before either commit: otherwise the
+    // later transaction observes the committed unique owner and rejects at stage time.
+    let (winner_tx, _wg) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+    tbl.insert_tx(&record_with_str(email_field, "taken"), Some(&mut winner_tx))
+        .await
+        .unwrap();
+
+    // Loser tx: a duplicate unique email claim + a genuinely-new overlay
+    // field name, staged as raw bytes through insert_tx_many_bytes.
+    let (mut tx, _g) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+
+    // Simulate the interner's get-or-create of a new field name "notes":
+    // overlay id allocated from the tx's next_overlay_id, registered in the
+    // tx overlay map.
+    let overlay_id = tx
+        .next_overlay_id
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        overlay_id >= shamir_tx::OVERLAY_ID_BASE,
+        "allocated overlay id must be >= OVERLAY_ID_BASE; got {overlay_id}"
+    );
+    let expected_next = overlay_id + 1;
+    tx.interner_overlay
+        .insert("notes".to_string(), overlay_id)
+        .await
+        .unwrap();
+
+    // next_overlay_id stays collision-free for subsequent allocations.
+    let next_after = tx.next_overlay_id.load(AtomicOrdering::SeqCst);
+    assert_eq!(
+        next_after, expected_next,
+        "next_overlay_id must advance past the allocated id without collisions"
+    );
+
+    // The staged record references BOTH the base-interned email id and the
+    // overlay id as a map key — so prelock Phase 1 genuinely sees a new
+    // overlay name alongside the duplicate unique claim.
+    let mut m = new_map_wc(2);
+    m.insert(
+        InternerKey::new(email_field),
+        InnerValue::Str("taken".into()),
+    );
+    m.insert(InternerKey::new(overlay_id), InnerValue::Str("hi".into()));
+    let bytes = InnerValue::Map(m).to_bytes().expect("encode succeeds");
+    tbl.insert_tx_many_bytes(&[bytes], &mut tx)
+        .await
+        .expect("staging must succeed — violation is detected at prelock");
+
+    // Winner commits only after both txs have staged against their snapshots.
+    repo.commit_tx(winner_tx).await.expect("winner commits");
+
+    // Commit must abort with the #2196 loser's UniqueViolation...
+    let commit_result = repo.commit_tx(tx).await;
+    assert!(
+        matches!(commit_result, Err(CommitError::UniqueViolation { .. })),
+        "loser must abort with UniqueViolation; got {:?}",
+        commit_result
+    );
+
+    // ...and the new overlay name must NOT have entered the base interner
+    // (the full overlay merge runs only in Phase 2.6b, after Phase 2.6).
+    let interner = repo.repo_interner().await.unwrap().get().await.unwrap();
+    assert!(
+        interner.get_ind("notes").is_none(),
+        "#2196: a UniqueViolation loser must not merge its new overlay name into base"
+    );
+    // Sanity: the winner's name is present, proving the check itself works.
+    assert!(
+        interner.get_ind("email").is_some(),
+        "base name `email` present"
     );
 }

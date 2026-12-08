@@ -190,8 +190,12 @@ pub(crate) use op_watchdog::{register_op_watchdog, IN_ITER_SYNC, REGISTRY, THREA
 // injectable-failure resolver, instead of having to reproduce the whole
 // `execute_batch` call sequence just to reach the error branches. Mirrors
 // the `execute_batch_with_permissions` re-export pattern above.
+// #2196: bounded to `pub(in crate::query::batch)` — the re-exported bindings
+// in `query_runner` carry exactly that visibility, so a wider re-export
+// here would be an illegal visibility expansion (and all consumers — the
+// FK fail-closed/races test files — live inside `crate::query::batch`).
 #[cfg(test)]
-pub(crate) use query_runner::{
+pub(in crate::query::batch) use query_runner::{
     implicit_tx_isolation_for_fk_parent, require_footprint_if_fk_child, FkParentOpKind,
 };
 

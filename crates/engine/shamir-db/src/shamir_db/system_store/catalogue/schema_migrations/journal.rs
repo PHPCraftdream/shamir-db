@@ -682,6 +682,7 @@ impl SystemStore {
             values: vec![event_row.clone()],
             records_idmsgpack: Vec::new(),
             select: None,
+            on_conflict: None,
         };
         if prior.is_none() {
             inserts.values.insert(0, control_row.clone());

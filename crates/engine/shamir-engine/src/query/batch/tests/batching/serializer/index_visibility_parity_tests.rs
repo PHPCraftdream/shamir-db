@@ -75,6 +75,8 @@ fn async_visibility_request() -> BatchRequest {
                 values: vec![QueryValue::Map(mpack_doc())],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,

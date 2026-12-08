@@ -312,6 +312,7 @@ impl DbError {
             DbError::AsOfFutureVersion { .. } => Some("as_of_future_version"),
             DbError::AsOfReopenRequired { .. } => Some("as_of_reopen_required"),
             DbError::MigrationFrozen { .. } => Some("table_migrating"),
+            DbError::Validation(_) => Some("validation"),
             DbError::VersionConflict(_) => Some("version_conflict"),
             DbError::Conflict(_) => Some("tx_conflict"),
             DbError::IndexDrainInProgress(_) => Some("index_drain_in_progress"),
