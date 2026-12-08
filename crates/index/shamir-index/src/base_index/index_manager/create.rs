@@ -40,6 +40,8 @@ impl IndexManager {
     /// ограничена размером батча, а не размером всей таблицы.
     pub async fn create_index(&self, index_def: IndexDefinition) -> DbResult<()> {
         let name_interned = index_def.name_interned;
+        let mut index_def = index_def;
+        index_def.state = crate::state::IndexState::Building;
 
         // P0-3 (#959) sub-bug 3b: reject CREATE INDEX for a name whose DROP
         // is still in flight — a tombstoned name has had (or is having) its
@@ -174,6 +176,8 @@ impl IndexManager {
                 self.posting_cache.remove(&ik);
             }
         }
+
+        self.flip_to_ready(name_interned).await?;
 
         log::info!(
             "Created index '{}' with {} entries (streamed)",

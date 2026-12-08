@@ -140,6 +140,16 @@ async fn backfill_aborts_on_trailing_bytes_after_valid_msgpack() {
         ),
         "expected a typed Codec error for the trailing-byte record"
     );
+    assert_eq!(
+        manager.get_index_definition(1001).map(|d| d.state),
+        Some(crate::state::IndexState::Building)
+    );
+    assert!(
+        !manager
+            .iter_indexes_ready()
+            .any(|d| d.name_interned == 1001),
+        "failed backfill must remain invisible to planner-ready iteration"
+    );
 }
 
 // ============================================================================

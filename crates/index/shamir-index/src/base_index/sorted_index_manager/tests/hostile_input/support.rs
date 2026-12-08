@@ -24,8 +24,7 @@ pub(crate) use crate::IndexState;
 
 /// Per-loader allocation bounds.
 ///
-/// `inner.rs::load` (inner.rs:660-702) attempts the three Vec tiers
-/// SEQUENTIALLY. The pinned bincode's `size_hint::cautious` (serde
+/// `inner.rs::load` attempts the four Vec tiers SEQUENTIALLY. The pinned bincode's `size_hint::cautious` (serde
 /// 1.0.229 `core/private/size_hint.rs:12-21`) caps each collection's
 /// cautious reservation at 1 MiB per container, so a crafted hostile
 /// input that presents each nested declared count before failing can
@@ -41,10 +40,12 @@ pub(crate) use crate::IndexState;
 /// - Tier 2 `SortedIndexDefinitionNoState` (lines 257-264): same four
 ///   shapes — outer, `field_path` (line 259), `included_fields` outer
 ///   (line 261), each inner `Vec<String>` — 4 reserves.
-/// - Tier 3 `SortedIndexDefinitionV1` (lines 225-228): outer plus
+/// - Tier 3 `SortedIndexDefinitionLegacyCovering` (pre-F-71 covering
+///   layout): the same four shapes — 4 reserves.
+/// - Tier 4 `SortedIndexDefinitionV1` (lines 225-228): outer plus
 ///   `field_path: Vec<u64>` — 2 reserves.
 ///
-/// Upper bound across the three sequential attempts: 4 + 4 + 2 = 10 MiB.
+/// Upper bound across the four sequential attempts: 4 + 4 + 4 + 2 = 14 MiB.
 /// The prior 4 MiB bound was under-derived for the fully hostile
 /// nested-count input above.
 ///
@@ -61,12 +62,12 @@ pub(crate) use crate::IndexState;
 /// production input is only ~70 B).
 ///
 /// NOTE on the defs V1 fixture: the CI-measured allocation of
-/// 2,103,491 B is BELOW this corrected bound (10 MiB + 256 KiB) — it is
+/// 2,103,491 B is BELOW this corrected bound (14 MiB + 256 KiB) — it is
 /// therefore NOT an allocation-bound concern. The hostile input there is
 /// asserted to be refused (no legacy-format data-loss reinterpretation: a
 /// legacy-tier accept that silently discards newer fields is a defect),
 /// not measured against the allocation window.
-pub(crate) const MAX_DEFS_ALLOC_BYTES: usize = 10 * 1024 * 1024 + 256 * 1024;
+pub(crate) const MAX_DEFS_ALLOC_BYTES: usize = 14 * 1024 * 1024 + 256 * 1024;
 pub(crate) const MAX_TOMBSTONE_ALLOC_BYTES: usize = 3 * 1024 * 1024 / 2;
 
 pub(crate) const WATCHDOG: Duration = Duration::from_secs(2);

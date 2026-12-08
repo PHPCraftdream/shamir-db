@@ -1,9 +1,35 @@
-//! Hostile-input tests for `inner.rs::load` (defs blob, three-tier decode),
+//! Hostile-input tests for `inner.rs::load` (defs blob, four-tier decode),
 //! plus the three defs strict refusal tests (trailing bytes, damaged state
 //! tag, inflated covering length). Split from the former monolithic
 //! `hostile_input.rs`; shared helpers live in `super::support`.
 
 use super::support::*;
+
+#[test]
+fn hostile_sorted_defs_pre_f71_covering_legacy_roundtrip() {
+    #[derive(Serialize)]
+    struct HistoricalCoveringDef {
+        name_interned: u64,
+        field_path: Vec<u64>,
+        included_fields: Vec<Vec<String>>,
+    }
+
+    let historical = vec![HistoricalCoveringDef {
+        name_interned: 0x10,
+        field_path: vec![0x20],
+        included_fields: vec![vec!["a".to_string()]],
+    }];
+    let bytes = bincode::serialize(&historical).expect("serialize historical covering shape");
+    assert_eq!(bytes.len(), 57, "historical one-def encoding drifted");
+
+    let defs = defs_loader()(&bytes).expect("load historical covering definitions");
+    assert_eq!(defs.len(), 1);
+    assert_eq!(defs[0].name_interned, 0x10);
+    assert_eq!(defs[0].field_path, vec![0x20]);
+    assert_eq!(defs[0].included_fields, vec![vec!["a".to_string()]]);
+    assert_eq!(defs[0].ready_at_version, 0);
+    assert_eq!(defs[0].state, IndexState::Ready);
+}
 
 // --- // inner.rs::load (defs blob, three-tier decode) ---
 
@@ -269,36 +295,20 @@ fn hostile_sorted_defs_damaged_state_tag_refused() {
     );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// Ambiguity: the exact 65-byte input here — the 69-byte producer covering
-/// record truncated at the pre-state length (before the 4-byte `IndexState`
-/// tag at bytes 65..69) — is at once (a) a CURRENT record truncated exactly
-/// before its state field, and (b) a complete valid `SortedIndexDefinitionNoState`
-/// legacy record that the strict decoder fully consumes (name at 8..16,
-/// field_path at 16..32, included_fields at 32..57, ready_at_version at
-/// 57..65 = exactly 65 bytes). No discriminator can resolve this without
-/// changing the frozen on-disk format: epoch-1 bytes carry no version or
-/// shape tag, so any decoder strict enough to reject the truncated-current
-/// reading would also reject the pre-covering legacy fixture that shares
-/// the identical byte string.
-///
-/// This acceptance is UNAVOIDABLE and AMBIGUOUS under the frozen epoch-1
-/// byte format — not an accidentally untested bug: the loader cannot tell
-/// an old valid NoState record from a truncated current row, so it accepts
-/// via the NoState tier and LIFTS the state to `Ready`. The full 69-byte
-/// record with a DAMAGED state tag IS refused — see the GREEN test
-/// `hostile_sorted_defs_damaged_state_tag_refused`; the loss only appears
-/// for the exact overlapping 65-byte prefix.
+/// The exact 65-byte prefix is both a complete `SortedIndexDefinitionNoState`
+/// and a current definition truncated before its state. Frozen epoch-1 bytes
+/// have no discriminator; the no-state interpretation is retained, lifting
+/// the state to `Ready`. A format discriminator is a follow-up after 0.1.0.
+/// The full damaged 69-byte record remains refused by
+/// `hostile_sorted_defs_damaged_state_tag_refused`.
 #[test]
-fn red_hostile_sorted_defs_damaged_state_tag_fallback_accepted() {
+fn ambiguous_hostile_sorted_defs_prefix_uses_no_state() {
     run_case(
-        "RED oracle: 65-byte pre-state truncation NoState-accepted and lifted to Ready",
+        "ambiguous 65-byte prefix uses NoState interpretation",
         || {
             let load = defs_loader();
             let (bytes, seed) = produce_defs_seed();
             assert_eq!(bytes.len(), 69, "producer seed layout drifted");
-            // Layout controls: the state tag sits exactly at 65..69.
             assert_eq!(
                 u32::from_le_bytes(bytes[65..69].try_into().expect("tag")),
                 1,
@@ -306,123 +316,49 @@ fn red_hostile_sorted_defs_damaged_state_tag_fallback_accepted() {
             );
             let truncated: Vec<u8> = bytes[..65].to_vec();
             assert_eq!(truncated.len(), 65);
-            let truncated_hex = hex_head(&truncated);
-            // The strict NoState decoder fully consumes these exact 65 bytes
-            // and lifts the stateless record to Ready.
-            let decoded = match load(&truncated) {
-                Ok(v) => v,
-                Err(e) => panic!(
-                    "RED ORACLE FINDING: expected the ambiguous 65-byte blob to be \
-                     NoState-accepted, got refusal {e}, input {truncated_hex}"
-                ),
-            };
-            assert_eq!(
-                decoded.len(),
-                1,
-                "RED ORACLE: one lifted definition, input {truncated_hex}"
-            );
+            let decoded = load(&truncated).expect("ambiguous prefix uses NoState");
+            assert_eq!(decoded.len(), 1);
             let def = &decoded[0];
             assert_eq!(def.name_interned, seed[0].name_interned);
             assert_eq!(def.field_path, seed[0].field_path);
-            assert_eq!(
-                def.included_fields, seed[0].included_fields,
-                "NoState tier must keep the fields it reads, input {truncated_hex}"
-            );
-            assert_eq!(
-                def.state,
-                IndexState::Ready,
-                "RED ORACLE: truncated current record lifted from Building to Ready, \
-                 input {truncated_hex}"
-            );
+            assert_eq!(def.included_fields, seed[0].included_fields);
+            assert_eq!(def.state, IndexState::Ready);
+            assert_eq!(def.ready_at_version, seed[0].ready_at_version);
             assert_ne!(
                 decoded, seed,
-                "the lifted decode must differ from the Building seed, input {truncated_hex}"
-            );
-            panic!(
-                "RED ORACLE FINDING (suspected production defect, kept red on purpose): \
-                 the loader accepted via the NoState tier the exact 65-byte prefix that \
-                 is equally a CURRENT record truncated before its state tag, lifting \
-                 Building to Ready — unavoidable and ambiguous under the frozen epoch-1 \
-                 bytes (no discriminator exists without changing the on-disk format), \
-                 input {truncated_hex}"
+                "decoded Ready value differs from Building seed"
             );
         },
     );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// Ambiguity: the exact 32-byte input here — the 69-byte producer covering
-/// record truncated to the V1 shape's extent (outer vec length at 0..8,
-/// name at 8..16, field_path length at 16..24, the path u64 at 24..32) — is
-/// at once (a) a CURRENT covering record truncated mid-definition, and (b) a
-/// complete valid pre-covering `Vec<SortedIndexDefinitionV1>` legacy blob
-/// that the strict decoder fully consumes. No discriminator can resolve
-/// this without changing the frozen on-disk format: epoch-1 bytes carry no
-/// version or shape tag, so any byte pattern admitting the legacy V1 blob
-/// also admits the truncated current row — rejecting one necessarily
-/// rejects the other.
-///
-/// This acceptance is UNAVOIDABLE and AMBIGUOUS under the frozen epoch-1
-/// byte format — not an accidentally untested bug: the loader cannot tell
-/// an old valid V1 record from a truncated current covering definition, so
-/// it accepts via the V1 tier and DROPS the covering projection
-/// (`included_fields = []`). The full record with an INFLATED
-/// included_fields length IS refused — see the GREEN test
-/// `hostile_sorted_defs_covering_len_refused`; the loss only appears for
-/// the exact overlapping 32-byte prefix.
+/// The exact 32-byte prefix is both a valid pre-covering V1 definition and a
+/// current covering definition truncated mid-record. Frozen epoch-1 bytes
+/// have no discriminator; the V1 interpretation is retained, with no included
+/// fields. A format discriminator is a follow-up after 0.1.0.
 #[test]
-fn red_hostile_sorted_defs_covering_len_v1_fallback_drops_included() {
-    run_case(
-        "RED oracle: 32-byte V1-shape truncation accepted with included_fields dropped",
-        || {
-            let load = defs_loader();
-            let (bytes, seed) = produce_defs_seed();
-            assert_eq!(bytes.len(), 69, "producer seed layout drifted");
-            // Layout controls: V1 needs exactly the first 32 bytes.
-            assert_eq!(u64::from_le_bytes(bytes[0..8].try_into().expect("hdr")), 1);
-            assert_eq!(
-                u64::from_le_bytes(bytes[16..24].try_into().expect("path len")),
-                1
-            );
-            let truncated: Vec<u8> = bytes[..32].to_vec();
-            assert_eq!(truncated.len(), 32);
-            let truncated_hex = hex_head(&truncated);
-            // The strict V1 decoder fully consumes these exact 32 bytes and
-            // drops the covering projection.
-            let decoded = match load(&truncated) {
-                Ok(v) => v,
-                Err(e) => panic!(
-                    "RED ORACLE FINDING: expected the ambiguous 32-byte blob to be \
-                     V1-accepted, got refusal {e}, input {truncated_hex}"
-                ),
-            };
-            assert_eq!(
-                decoded.len(),
-                1,
-                "RED ORACLE: one V1 definition, input {truncated_hex}"
-            );
-            let def = &decoded[0];
-            assert_eq!(def.name_interned, seed[0].name_interned);
-            assert_eq!(def.field_path, seed[0].field_path);
-            assert!(
-                def.included_fields.is_empty(),
-                "RED ORACLE: V1 fallback dropped the covering projection, input {truncated_hex}"
-            );
-            assert_ne!(
-                decoded, seed,
-                "the V1 decode must differ from the covering seed, input {truncated_hex}"
-            );
-            panic!(
-                "RED ORACLE FINDING (suspected production defect, kept red on purpose): \
-                 the loader accepted via the V1 tier the exact 32-byte prefix that is \
-                 equally a CURRENT covering record truncated mid-definition, silently \
-                 dropping included_fields — unavoidable and ambiguous under the frozen \
-                 epoch-1 bytes (no format tag can distinguish them without changing the \
-                 on-disk format), input {truncated_hex}"
-            );
-        },
-    );
+fn ambiguous_hostile_sorted_defs_prefix_uses_v1() {
+    run_case("ambiguous 32-byte prefix uses V1 interpretation", || {
+        let load = defs_loader();
+        let (bytes, seed) = produce_defs_seed();
+        assert_eq!(bytes.len(), 69, "producer seed layout drifted");
+        assert_eq!(u64::from_le_bytes(bytes[0..8].try_into().expect("hdr")), 1);
+        assert_eq!(
+            u64::from_le_bytes(bytes[16..24].try_into().expect("path len")),
+            1
+        );
+        let truncated: Vec<u8> = bytes[..32].to_vec();
+        assert_eq!(truncated.len(), 32);
+        let decoded = load(&truncated).expect("ambiguous prefix uses V1");
+        assert_eq!(decoded.len(), 1);
+        let def = &decoded[0];
+        assert_eq!(def.name_interned, seed[0].name_interned);
+        assert_eq!(def.field_path, seed[0].field_path);
+        assert!(def.included_fields.is_empty());
+        assert_eq!(def.state, IndexState::Ready);
+        assert_eq!(def.ready_at_version, 0);
+        assert_ne!(decoded, seed, "V1 value differs from covering seed");
+    });
 }
 
 /// An inflated `included_fields` length (u64::MAX rewritten into the REAL

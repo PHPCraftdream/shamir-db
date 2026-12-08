@@ -591,6 +591,11 @@ async fn backfill_aborts_on_trailing_bytes_after_valid_msgpack() {
         !manager.unique_index_exists(1003),
         "an aborted backfill must not leave a live (necessarily incomplete) unique index"
     );
+    assert!(manager
+        .lookup_by_unique_index(1003, &[InnerValue::Str("Alice".to_string())])
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]

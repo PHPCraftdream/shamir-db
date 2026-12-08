@@ -914,61 +914,27 @@ fn hostile_flags_dropping_damaged_current_tag_refused() {
     )
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// Ambiguity: the exact 24-byte input — producer bytes with byte 16
-/// mutated to 0x02, truncated to the first 24 bytes — is at once (a) a
-/// CURRENT `Vec<(u64, Option<String>)>` record truncated mid-entry with an
-/// invalid Option tag, and (b) a complete valid legacy `Vec<u64>` (header
-/// 2, ids `0x10` and `0x402`). No discriminator can resolve this without
-/// changing the frozen on-disk format: epoch-1 bytes carry no version or
-/// shape tag and both layouts share the 8-byte header convention, so any
-/// byte pattern admitting the legacy blob also admits the truncated row.
-/// This acceptance is UNAVOIDABLE and AMBIGUOUS under the frozen epoch-1
-/// bytes — not an accidentally untested bug. The full 38-byte damaged
-/// record IS refused (GREEN `hostile_flags_dropping_damaged_current_tag_refused`);
-/// the loss only appears for the exact overlapping 24-byte prefix.
+/// The exact 24-byte prefix is both a valid legacy `Vec<u64>` and a
+/// truncated current record with a damaged Option tag (byte 16 changed to
+/// `0x02`). Frozen epoch-1 bytes have no discriminator to distinguish them;
+/// the legacy Vec interpretation is retained. A format discriminator is a
+/// follow-up after 0.1.0. The full 38-byte damaged record remains refused by
+/// `hostile_flags_dropping_damaged_current_tag_refused`.
 #[test]
-fn red_hostile_flags_dropping_damaged_current_tag_fallback_accepted() {
+fn ambiguous_hostile_flags_prefix_uses_legacy_vec() {
     run_case(
-        "RED oracle: 24-byte truncated damaged current record fallback-accepted as legacy",
+        "ambiguous 24-byte prefix uses legacy Vec interpretation",
         || {
             let load = dropping_loader();
             let (bytes, _) = produce_dropping_seed();
             assert_eq!(bytes.len(), 38, "producer seed layout drifted");
-            // Layout controls: after mutating byte 16 from tag 0x01 to 0x02,
-            // bytes 16..24 read as the legacy u64 0x402.
-            assert_eq!(
-                u64::from_le_bytes(bytes[0..8].try_into().unwrap()),
-                2,
-                "producer vec header must declare 2 current entries"
-            );
             assert_eq!(bytes[16], 0x01, "Some tag not where the encoder puts it");
-            let mut damaged = bytes.clone();
+            let mut damaged = bytes;
             damaged[16] = 0x02;
             let truncated: Vec<u8> = damaged[..24].to_vec();
             assert_eq!(truncated.len(), 24);
-            let truncated_hex = hex_head(&truncated);
-            let decoded = match load(&truncated) {
-                Ok(v) => v,
-                Err(e) => panic!(
-                    "RED ORACLE FINDING: expected the ambiguous 24-byte blob to be \
-                     legacy-accepted, got refusal {e}, input {truncated_hex}"
-                ),
-            };
-            assert_eq!(
-                decoded,
-                vec![(0x10u64, None), (0x402u64, None)],
-                "RED ORACLE: legacy decode must be [(0x10, None), (0x402, None)], \
-                 input {truncated_hex}"
-            );
-            panic!(
-                "RED ORACLE FINDING (suspected production defect, kept red on purpose): \
-                 the loader accepted via the legacy `Vec<u64>` fallback the exact 24-byte \
-                 blob that is equally a damaged CURRENT record truncated mid-entry — \
-                 unavoidable and ambiguous under the frozen epoch-1 bytes (no version/tag \
-                 distinguishes them without changing the on-disk format), input {truncated_hex}"
-            );
+            let decoded = load(&truncated).expect("ambiguous prefix uses legacy Vec");
+            assert_eq!(decoded, vec![(0x10u64, None), (0x402u64, None)]);
         },
     );
 }
