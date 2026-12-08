@@ -11,7 +11,7 @@ use super::wire::{WireResumeInit, WireResumeOk, WireResumeProofInit, WireResumeP
 use crate::client::session::entry::resume_security::{
     read_resume_frame, serialize_resume, ProtectedResumeBuffer,
 };
-use crate::error::ClientError;
+use crate::error::{decode_strict, ClientError};
 
 /// Result of the post-TLS resume wire exchange: everything
 /// [`Client::assemble`](crate::client::Client::assemble) needs to finish a resumed session.
@@ -63,7 +63,7 @@ where
     let proof_bytes = read_resume_frame(r)
         .await
         .map_err(|e| ClientError::transport("read resume_proof_ok", e))?;
-    let proof_ok: WireResumeProofOk = rmp_serde::from_slice(&proof_bytes)?;
+    let proof_ok: WireResumeProofOk = decode_strict(&proof_bytes)?;
     verify_resume_identity_proof(&proof_ok, &client_nonce, &tls_exporter, &pinned_hash)?;
 
     // ---- Send ResumeInit ----
@@ -81,7 +81,7 @@ where
     let ok_bytes = read_resume_frame(r)
         .await
         .map_err(|e| ClientError::transport("read resume_ok", e))?;
-    let ok_wire: WireResumeOk = rmp_serde::from_slice(&ok_bytes)?;
+    let ok_wire: WireResumeOk = decode_strict(&ok_bytes)?;
 
     let session_id: [u8; 32] = ok_wire
         .session_id
@@ -182,7 +182,7 @@ where
     let ok_bytes = read_resume_frame(r)
         .await
         .map_err(|e| ClientError::transport("read resume_ok", e))?;
-    let ok_wire: WireResumeOk = rmp_serde::from_slice(&ok_bytes)?;
+    let ok_wire: WireResumeOk = decode_strict(&ok_bytes)?;
 
     let session_id: [u8; 32] = ok_wire
         .session_id

@@ -14,13 +14,19 @@
 //! private and production semantics are untouched.
 
 use std::fmt::Write as _;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_tcp::framing::write_frame;
 use tokio::io::AsyncWriteExt as _;
+use tokio::sync::oneshot;
 
-use crate::error::{ClientError, CloseCause};
+use crate::client::{HookPoint, LifecycleHooks};
+use crate::error::{decode_db_response_strict, ClientError, CloseCause};
 use crate::tests::schema_migration::harness::{bound, client_on, read_request};
 
 /// Peer half of a fresh `Client::for_test` duplex pair. Destructured into
@@ -85,8 +91,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The SINGLE expected caller variant for one mutated payload, derived
-/// exactly the way production derives it: `rmp_serde::from_slice::<DbResponse>`
-/// (`request.rs` roundtrip decode) followed by
+/// exactly the way production derives it: `decode_db_response_strict`
+/// (`error.rs` strict decode used by `request.rs` roundtrip) followed by
 /// `crate::visibility::map_response` and the ping's own Pong check
 /// (`request.rs:348-352`). No union oracle: every input names exactly one
 /// expected outcome and the observed error must equal it.
@@ -105,7 +111,7 @@ enum Expected {
 
 /// Derive the expected refusal for one mutation from the PRODUCER APIs.
 fn expected_for(_case: &str, input: &[u8]) -> Expected {
-    let decoded = match rmp_serde::from_slice::<DbResponse>(input) {
+    let decoded = match decode_db_response_strict(input) {
         Ok(decoded) => decoded,
         Err(_) => return Expected::Decode,
     };
@@ -313,7 +319,7 @@ async fn named_error_refusal_is_typed_and_ping_recovers() {
 /// the seed, and replacement bytes 00/ff/7f/80 at every actual seed
 /// offset (skipping replacements that leave the byte unchanged). Oracle:
 /// per input, the SINGLE refusal variant derived from
-/// `rmp_serde::from_slice::<DbResponse>` + `visibility::map_response` +
+/// `decode_db_response_strict::<DbResponse>` + `visibility::map_response` +
 /// the ping's Pong check (see [`Expected`]) — a mutation either fails to
 /// decode (`Decode`), decodes to a different named variant (`expected
 /// Pong response`), or decodes to an `Error` whose mapped caller variant
@@ -328,7 +334,7 @@ async fn mutated_pong_payloads_are_typed_refusals() {
     }
     // Byte replacements at the actual offsets, skipping BOTH unchanged
     // replacements and replacements that still decode to the canonical
-    // Pong (alternate encodings are the dedicated red oracle's concern).
+    // Pong (alternate encodings are the dedicated alias oracle's concern).
     for (offset, original) in seed.iter().enumerate() {
         for byte in [0x00u8, 0xff, 0x7f, 0x80] {
             if *original == byte {
@@ -336,11 +342,8 @@ async fn mutated_pong_payloads_are_typed_refusals() {
             }
             let mut payload = seed.clone();
             payload[offset] = byte;
-            if matches!(
-                rmp_serde::from_slice::<DbResponse>(&payload),
-                Ok(DbResponse::Pong)
-            ) {
-                continue; // Pong alias: excluded from the matrix
+            if matches!(decode_db_response_strict(&payload), Ok(DbResponse::Pong)) {
+                continue; // Pong alias (canonical Pong only now): excluded
             }
             mutations.push((format!("replace_{offset:02x}_with_{byte:02x}"), payload));
         }
@@ -369,19 +372,27 @@ async fn mutated_pong_payloads_are_typed_refusals() {
     }
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// The single red oracle for non-canonical alternate byte encodings of the
-/// response DTO. It enumerates producer-derived per-byte replacements of
-/// the Pong seed and asserts that every CHANGED replacement either refuses
-/// to decode or decodes to a value DIFFERENT from the seed Pong. A
-/// replacement that still decodes to `DbResponse::Pong` is a non-canonical
-/// alias the ping would silently accept — this test fails with the case,
-/// offset, replacement byte, and full input hex. Pure decode-level oracle:
-/// no client peer, no hand-typed MessagePack bytes.
+/// Alternate encodings of the response DTO's discriminator, enumerated as
+/// producer-derived per-byte replacements of the Pong seed: every CHANGED
+/// replacement must either refuse to decode or decode to a value DIFFERENT
+/// from the seed Pong — the helper must never silently accept a byte
+/// mutation that still decodes to `DbResponse::Pong`. The numeric-tag alias
+/// `{kind: 0}` is exercised with a PRODUCER-serialized mirror struct: the
+/// spec (`CURSORS.md` §5.1) defines the discriminator as a string, so the
+/// production helper refuses it (`ClientError::Decode`) even though plain
+/// `rmp_serde::from_slice` still decodes it as `Pong` (variant index 0).
+/// The canonical producer Pong remains the acceptance control. Pure
+/// decode-level oracle: no client peer, no hand-typed MessagePack bytes.
 #[test]
-fn red_pong_aliases_from_byte_replacements() {
+fn pong_aliases_from_byte_replacements_are_narrowly_refused() {
+    // Control: the canonical producer Pong is accepted by the helper.
     let seed = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode Pong seed");
+    assert!(
+        matches!(decode_db_response_strict(&seed), Ok(DbResponse::Pong)),
+        "canonical producer Pong must decode"
+    );
+
+    // Per-byte replacement enumeration over the producer seed.
     let mut checked = 0usize;
     for (offset, original) in seed.iter().enumerate() {
         for byte in [0x00u8, 0xff, 0x7f, 0x80] {
@@ -392,12 +403,12 @@ fn red_pong_aliases_from_byte_replacements() {
             let mut payload = seed.clone();
             payload[offset] = byte;
             checked += 1;
-            match rmp_serde::from_slice::<DbResponse>(&payload) {
+            match decode_db_response_strict(&payload) {
                 Err(_) => {} // refuses to decode: fine
                 Ok(decoded) => {
                     assert!(
                         !matches!(decoded, DbResponse::Pong),
-                        "RED ORACLE: alternate encoding still decodes to Pong \
+                        "alternate encoding still decodes to Pong \
                          case={case} offset={offset} replacement={byte:02x} input={}",
                         hex(&payload)
                     );
@@ -409,6 +420,34 @@ fn red_pong_aliases_from_byte_replacements() {
         checked > 0,
         "the producer seed must yield changed replacements"
     );
+
+    // Numeric-tag alias: producer-serialized `{kind: 0}` map (the mirror
+    // struct is a serde Serialize mirror of the out-of-contract frame, so
+    // the wire bytes come from a real serializer, never hand-assembled).
+    #[derive(serde::Serialize)]
+    struct NumericKindPong {
+        kind: u32,
+    }
+    let alias = rmp_serde::to_vec_named(&NumericKindPong { kind: 0 })
+        .expect("serialize numeric-kind mirror");
+    // The plain decoder (what the helper's shape scan guards against)
+    // DOES accept the numeric variant index as Pong — the claimed alias.
+    assert!(
+        matches!(
+            rmp_serde::from_slice::<DbResponse>(&alias),
+            Ok(DbResponse::Pong)
+        ),
+        "plain from_slice must exhibit the numeric-tag Pong alias, input={}",
+        hex(&alias)
+    );
+    // Production refuses it as the exact typed decode error.
+    match decode_db_response_strict(&alias) {
+        Err(ClientError::Decode(_)) => {}
+        other => panic!(
+            "numeric kind tag must refuse as ClientError::Decode, got {other:?} input={}",
+            hex(&alias)
+        ),
+    }
 }
 
 /// Prefix truncation on the WIRE (the frame announces its full length but
@@ -462,19 +501,13 @@ async fn truncated_frame_resolves_as_typed_close() {
     }
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// `roundtrip` decodes the pending payload with
-/// `rmp_serde::from_slice(&payload)` (client/api/request.rs:683). rmp-serde
-/// 1.3.1 `from_slice` does NOT require full consumption of the input
-/// (verified against the vendored registry source, `decode.rs`
-/// `from_read_ref`: it deserializes one value and ignores the rest), so a
-/// hostile peer can append arbitrary trailing bytes after the canonical
-/// Pong and this client still accepts the ping. Expected: a trailing-byte
-/// payload must be refused (exact-consumption check); observed today: the
-/// trailing bytes are silently ignored and the ping succeeds.
+/// `roundtrip` decodes the pending payload strictly
+/// (`decode_db_response_strict`, client/api/request.rs): one value and the input
+/// MUST be fully consumed, so a hostile peer appending arbitrary
+/// trailing bytes after the canonical Pong is refused as
+/// `ClientError::Decode`.
 #[tokio::test]
-async fn red_trailing_bytes_after_pong_must_be_refused() {
+async fn trailing_bytes_after_pong_are_refused() {
     let Peer {
         client,
         mut to_server,
@@ -492,9 +525,8 @@ async fn red_trailing_bytes_after_pong_must_be_refused() {
     });
     match outcome {
         Err(err) => {
-            // The fixed-consumption refusal would be the exact Decode arm
-            // (rmp-serde's decode error via `#[from]`); the red oracle only
-            // reaches this arm once that defect is fixed.
+            // The strict-consumption refusal is the exact Decode arm
+            // (rmp-serde's decode error via `#[from]`).
             match err {
                 ClientError::Decode(_) => {}
                 other => panic!(
@@ -504,7 +536,121 @@ async fn red_trailing_bytes_after_pong_must_be_refused() {
             }
         }
         Ok(()) => panic!(
-            "RED ORACLE FIRED (defect present): trailing bytes input={} accepted by ping",
+            "trailing bytes input={} must be refused by ping",
+            hex(&payload)
+        ),
+    }
+}
+
+/// Test-only write sink that stays pending until `release` fires, then
+/// fails with `BrokenPipe` — a deterministic send-phase failure.
+struct FailingWriter {
+    release: Option<oneshot::Receiver<()>>,
+}
+
+impl tokio::io::AsyncWrite for FailingWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        _buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let poll_result = match self.release.as_mut() {
+            Some(rx) => Pin::new(rx).poll(cx),
+            None => return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe))),
+        };
+        match poll_result {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) | Poll::Ready(Err(_)) => {
+                self.release.take();
+                Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+            }
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Regression for the send-error branch (`request.rs:667-673`): the peer
+/// delivers a VALID ResponseEnvelope for rid=1 BEFORE the client write
+/// fails, so the reader has already dispatched it and the pending entry is
+/// gone; the branch's `removed.is_none()` arm must then decode the already
+/// delivered payload at `request.rs:670`. The deterministic failing-writer +
+/// response-pre-dispatch setup is shared by `run_send_error_case`, which the
+/// test runs twice: once with a clean producer-encoded Pong (must still be
+/// accepted) and once with the same bytes plus one appended hostile byte, so
+/// the decode refuses with the exact `ClientError::Decode`.
+///
+/// One deterministic send-error run: identical failing-writer +
+/// response-pre-dispatch setup, parameterized only by the delivered payload.
+/// The HookPoint synchronization guarantees the reader has dispatched the
+/// response before the writer's BrokenPipe fires, so each invocation
+/// exercises the `removed.is_none()` arm at `request.rs:670`.
+async fn run_send_error_case(payload: &[u8]) -> Result<(), ClientError> {
+    let (reader_hook, mut reader_reached, reader_release) = HookPoint::new();
+    let (reg_hook, mut reg_reached, reg_release) = HookPoint::new();
+    let hooks = LifecycleHooks {
+        reader_before_shutdown: Some(reader_hook),
+        after_register: Some(reg_hook),
+        ..Default::default()
+    };
+    let (mut s2c_server, client_reader) = tokio::io::duplex(64 * 1024);
+    let (writer_release_tx, writer_release_rx) = oneshot::channel();
+    let client = crate::Client::for_test(
+        client_reader,
+        FailingWriter {
+            release: Some(writer_release_rx),
+        },
+        hooks,
+    );
+
+    let outcome = {
+        let mut ping = std::pin::pin!(client.ping());
+        tokio::select! {
+            r = &mut ping => panic!("ping resolved before the writer was armed: {r:?}"),
+            _ = &mut reg_reached => {}
+        }
+
+        bound(respond_raw_payload(&mut s2c_server, Some(1), payload)).await;
+        drop(s2c_server);
+        (&mut reader_reached)
+            .await
+            .expect("reader dispatched the response and parked pre-shutdown");
+
+        writer_release_tx.send(()).expect("arm the failing writer");
+        reg_release.send(()).expect("release after_register");
+
+        bound(ping).await
+    };
+    reader_release.send(()).expect("release reader hook");
+    drop(client);
+    outcome
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_error_after_dispatched_response_decodes_delivered_payload() {
+    // Site 1: the unchanged, producer-encoded Pong must still be ACCEPTED
+    // through the same `removed.is_none()` decode path.
+    let clean = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode Pong seed");
+    match run_send_error_case(&clean).await {
+        Ok(()) => {}
+        other => panic!("clean Pong through removed.is_none() must be Ok(()), got {other:?}"),
+    }
+
+    // Site 2: the same producer bytes plus exactly one hostile trailing
+    // byte must be refused with the exact `ClientError::Decode`.
+    let mut payload = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode Pong seed");
+    payload.push(0xc0); // one hostile trailing byte: msgpack nil
+    match run_send_error_case(&payload).await {
+        Err(ClientError::Decode(_)) => {}
+        other => panic!(
+            "expected exact ClientError::Decode from request.rs:670 via the \
+             removed.is_none() arm, got {other:?} input={}",
             hex(&payload)
         ),
     }

@@ -50,6 +50,9 @@ enum Finish {
     CorruptIdentitySig,
     /// Emulate the real server on a rejected proof: close silently.
     CloseAfterProof,
+    /// Send the genuine typed auth_ok with one appended trailing byte
+    /// (strict-decode hostile case).
+    AuthOkWithTrailingByte,
 }
 
 /// What the emulated server does to the challenge frame.
@@ -59,6 +62,8 @@ enum ChallengeTweak {
     ShortSalt,
     ShortServerNonce,
     AbsurdKdf,
+    /// Send the genuine challenge with one appended trailing byte.
+    TrailingByte,
 }
 
 async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> Option<Vec<u8>> {
@@ -166,16 +171,16 @@ where
         ChallengeTweak::AbsurdKdf => {
             challenge_wire.memory_kb = u32::MAX;
         }
+        ChallengeTweak::TrailingByte => {}
     }
-    if !write_frame(
-        &mut w,
-        &rmp_serde::to_vec(&challenge_wire).expect("challenge"),
-    )
-    .await
-    {
+    let mut challenge_bytes = rmp_serde::to_vec(&challenge_wire).expect("challenge");
+    if tweak == ChallengeTweak::TrailingByte {
+        challenge_bytes.push(0xc0); // msgpack nil: a real trailing byte
+    }
+    if !write_frame(&mut w, &challenge_bytes).await {
         return None;
     }
-    if tweak != ChallengeTweak::None {
+    if tweak != ChallengeTweak::None && tweak != ChallengeTweak::TrailingByte {
         // Hostile challenge: the client rejects it without ever sending a
         // proof. Return immediately (dropping both server halves) instead
         // of blocking on `read_frame` — otherwise the `join!` below could
@@ -213,6 +218,12 @@ where
             auth_ok.identity_sig[0] ^= 0xff;
             let typed = auth_ok_wire(&auth_ok);
             let _ = write_frame(&mut w, &rmp_serde::to_vec(&typed).expect("auth_ok")).await;
+            None
+        }
+        (ProofOutcome::Accepted(auth_ok), Finish::AuthOkWithTrailingByte) => {
+            let mut bytes = rmp_serde::to_vec(&auth_ok_wire(&auth_ok)).expect("auth_ok");
+            bytes.push(0xc0); // msgpack nil: a real trailing byte
+            let _ = write_frame(&mut w, &bytes).await;
             None
         }
         // Rejected proof (or an explicitly hostile finish): the real
@@ -349,6 +360,36 @@ async fn corrupted_identity_signature_is_typed_handshake_refusal() {
         matches!(err, ClientError::Handshake { .. }),
         "expected Handshake, got {err}"
     );
+    assert!(
+        issued.recv_timeout(Duration::from_secs(1)).is_err(),
+        "a refused auth_ok must never issue a session"
+    );
+}
+
+#[tokio::test]
+async fn trailing_bytes_after_challenge_are_typed_decode_refusal() {
+    let (result, _issued) = exchange(ChallengeTweak::TrailingByte, Finish::CloseAfterProof).await;
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => panic!("a challenge with trailing bytes must refuse"),
+    };
+    match err {
+        ClientError::Decode(_) => {}
+        other => panic!("expected Decode, got {other}"),
+    }
+}
+
+#[tokio::test]
+async fn trailing_bytes_after_auth_ok_are_typed_decode_refusal() {
+    let (result, issued) = exchange(ChallengeTweak::None, Finish::AuthOkWithTrailingByte).await;
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => panic!("an auth_ok with trailing bytes must refuse"),
+    };
+    match err {
+        ClientError::Decode(_) => {}
+        other => panic!("expected Decode, got {other}"),
+    }
     assert!(
         issued.recv_timeout(Duration::from_secs(1)).is_err(),
         "a refused auth_ok must never issue a session"

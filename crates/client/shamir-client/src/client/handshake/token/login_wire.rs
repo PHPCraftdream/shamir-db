@@ -1,9 +1,7 @@
-use std::fmt;
-use std::io::ErrorKind;
-
-use serde::de::{self, DeserializeOwned, IgnoredAny, Visitor};
+use serde::de::{self, DeserializeOwned, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_bytes::Bytes;
+use std::fmt;
 use zeroize::Zeroizing;
 
 use super::login_scope::{LoginChannels, LoginMode, LoginScope};
@@ -69,17 +67,9 @@ fn decode_strict<T: DeserializeOwned>(buf: &[u8]) -> Option<T> {
     if !matches!(buf.first(), Some(0x80..=0x8f | 0xde | 0xdf)) {
         return None;
     }
-    // Reading from the slice borrows strings, so no copy of a token stays in a decoder buffer.
-    let mut decoder = rmp_serde::Deserializer::from_read_ref(buf);
-    let value = T::deserialize(&mut decoder).ok()?;
-    match IgnoredAny::deserialize(&mut decoder) {
-        Err(rmp_serde::decode::Error::InvalidMarkerRead(e))
-            if e.kind() == ErrorKind::UnexpectedEof =>
-        {
-            Some(value)
-        }
-        _ => None,
-    }
+    // Shared strict decoder: borrowed-slice decode (no token copy sits in a
+    // decoder scratch) plus exact-consumption rejection.
+    crate::error::decode_strict(buf).ok()
 }
 
 fn nullable_databases<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {

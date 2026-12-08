@@ -22,7 +22,7 @@ use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
 use crate::client::transport::{await_pending_response, Lifecycle, WsPeerClose};
 use crate::client::AuthKind;
 use crate::client::Client;
-use crate::error::{ClientError, CloseCause};
+use crate::error::{decode_db_response_strict, ClientError, CloseCause};
 
 thread_local! {
     /// Card RV-TRANSPORT-TCP-79910BA5: the scratch holds the FRAMED,
@@ -667,7 +667,7 @@ impl Client {
             let removed = self.state.pending.map.remove_sync(&rid).map(|(_, tx)| tx);
             if removed.is_none() {
                 let payload = await_pending_response(rx, None, &self.state, rid).await?;
-                let response: DbResponse = rmp_serde::from_slice(&payload)?;
+                let response: DbResponse = decode_db_response_strict(&payload)?;
                 return crate::visibility::map_response(response);
             }
             return Err(ClientError::transport("send", e));
@@ -680,7 +680,7 @@ impl Client {
         let payload = await_pending_response(rx, self.request_timeout, &self.state, rid).await?;
 
         drop(registration_guard);
-        let response: DbResponse = rmp_serde::from_slice(&payload)?;
+        let response: DbResponse = decode_db_response_strict(&payload)?;
         crate::visibility::map_response(response)
     }
 

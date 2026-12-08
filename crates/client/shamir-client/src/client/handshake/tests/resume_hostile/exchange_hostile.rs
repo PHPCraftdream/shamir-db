@@ -8,7 +8,7 @@
 //! - `client/handshake/resume.rs:185` (`WireResumeOk`, unbound)
 //!
 //! The sync matrices replay the exact production decode call from those
-//! lines (`rmp_serde::from_slice` over the read frame); the async exchange
+//! lines (`decode_strict` over the read frame); the async exchange
 //! tests drive the real `resume_wire_exchange`/`_unbound` over duplex pipes.
 //!
 //! Limitation note: the earlier fabricated map32/map16 "inflated count"
@@ -31,7 +31,7 @@ use super::harness::{
 use crate::client::handshake::wire::{WireResumeOk, WireResumeProofOk};
 use crate::client::handshake::{resume_wire_exchange, resume_wire_exchange_unbound};
 use crate::client::{take_resume_wipes, ProtectedResumeBuffer};
-use crate::error::{ClientError, CloseCause};
+use crate::error::{decode_strict, ClientError, CloseCause};
 
 const NONCE: [u8; 32] = [0x11_u8; 32];
 
@@ -111,7 +111,7 @@ fn decode_proof(payload: &[u8]) -> CaseResult {
     let msg = shamir_connect::common::identity::resume_proof_message(&NONCE, &EXPORTER);
     let expected_sig = seed_kp.sign(&msg).to_vec();
     let expected_pub = seed_kp.public_bytes().to_vec();
-    match rmp_serde::from_slice::<WireResumeProofOk>(payload) {
+    match decode_strict::<WireResumeProofOk>(payload) {
         Ok(proof) => {
             let verdict = if proof.server_pub_key == expected_pub && proof.signature == expected_sig
             {
@@ -136,7 +136,7 @@ fn decode_proof(payload: &[u8]) -> CaseResult {
 /// the seed values.
 fn decode_ok(payload: &[u8]) -> CaseResult {
     let expected = ok_seed().1;
-    match rmp_serde::from_slice::<WireResumeOk>(payload) {
+    match decode_strict::<WireResumeOk>(payload) {
         Ok(ok) => {
             let verdict = if ok.session_id == expected.session_id
                 && ok.expires_at_ns == expected.expires_at_ns
@@ -508,5 +508,55 @@ async fn unbound_peer_eof_mid_exchange_typed() {
                 })
         ),
         "peer EOF must be typed, got {shown:?}"
+    );
+}
+
+/// Hostile trailing-byte regression for the peer `WireResumeProofOk` decode
+/// at `resume.rs:66`: a genuine producer-generated proof-OK (the peer signs
+/// the nonce the client actually sent in its `ProofInitSeen` frame, using the
+/// pinned key seed and [`EXPORTER`]) followed by one appended MessagePack nil
+/// byte. `decode_strict` must refuse the trailing byte as an exact
+/// `ClientError::Decode`. Seed acceptance is covered by
+/// [`accepted_seed_control_bound_exchange`]; only the appended byte differs
+/// here.
+#[tokio::test(flavor = "current_thread")]
+async fn hostile_proof_ok_appended_nil_byte_decode() {
+    let seed_kp = Ed25519Keypair::from_seed(&[7_u8; 32]);
+
+    let (mut client_reader, mut client_writer, mut c2s, mut s2c) = wire_halves().await;
+    let peer = tokio::spawn(async move {
+        let proof_init = read_frame(&mut c2s, MAX_FRAME_SIZE_DEFAULT)
+            .await
+            .expect("proof init frame");
+        // Derive the nonce from the client's actual proof-init frame.
+        let seen: ProofInitSeen = rmp_serde::from_slice(&proof_init).expect("proof init decodes");
+        let nonce: [u8; 32] = seen
+            .client_nonce
+            .as_slice()
+            .try_into()
+            .expect("32-byte client nonce");
+        let mut payload = proof_seed(&seed_kp, &nonce, &EXPORTER);
+        payload.push(0xc0); // MessagePack nil appended to a valid proof-ok
+        s2c.write_all(&frame(&payload))
+            .await
+            .expect("send hostile proof");
+    });
+    let result = watched("hostile/proof-ok-trailing-nil", &[], async {
+        resume_wire_exchange(
+            &mut client_reader,
+            &mut client_writer,
+            ProtectedResumeBuffer(Zeroizing::new(vec![0xaf; 64])),
+            pinned_hash(),
+            EXPORTER,
+        )
+        .await
+    })
+    .await;
+    peer.await.expect("peer task");
+    let shown = result.as_ref().map(|_| ());
+    assert!(
+        matches!(result, Err(ClientError::Decode(_))),
+        "proof-ok with an appended nil byte must be an exact typed Decode \
+         refusal at resume.rs:66, got {shown:?}"
     );
 }
