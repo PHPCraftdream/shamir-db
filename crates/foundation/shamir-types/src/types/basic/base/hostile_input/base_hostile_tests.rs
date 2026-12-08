@@ -1,12 +1,11 @@
 //! Hostile-input tests for `base::decode` / `base::decode16`
 //! (base58btc grammar on untrusted strings).
 //!
-//! RED oracles kept deliberately (suspected production defect, never
-//! weakened): `decode` (src/types/basic/base.rs:21-22) has no project
-//! input-length cap and the base-x decode cost grows at least quadratically
-//! with input length, so 100k-char inputs tie the CPU far beyond the 2 s
-//! watchdog before any refusal. Fix: refuse inputs longer than 22 chars
-//! before decoding. No 1M inputs are used.
+//! The production defect is FIXED: `base::decode` / `base::decode16`
+//! refuse inputs longer than `MAX_TEXT_LEN` (22 — the longest base58
+//! encoding of a 16-byte id) BEFORE decoding, because base-x decode cost grows
+//! at least quadratically with input length. The former red oracles are
+//! now plain tests. No 1M inputs are used.
 //!
 //! Harness invariant: every watchdog case in this module performs exactly
 //! ONE parser entry invocation — either `base::decode` or `base::decode16`,
@@ -22,7 +21,7 @@
 //! controls and never feed any corpus.
 
 use crate::types::base::{self, Base58Error};
-use crate::types::record_id::RecordId;
+use crate::types::record_id::{RecordId, MAX_TEXT_LEN};
 
 use super::prng::XorShift64Star;
 use super::support::{input_hex, run_case};
@@ -312,7 +311,8 @@ fn single_replacement_refused_or_stable() {
     // (no checksum): inherent, not a defect. The oracle is value stability:
     // whatever is decoded must canonically re-encode to the input (or to
     // the input with excess leading '1's collapsed), and refusals must be
-    // exactly typed (valid alphabet => InvalidLength, else DecodeError).
+    // exactly typed (valid alphabet => InvalidLength in-cap, InputTooLong
+    // over cap, else DecodeError).
     // Each watchdog case performs exactly one parser call, alternating
     // decode / decode16 per replacement character.
     let seeds = corpus_texts();
@@ -339,6 +339,40 @@ fn single_replacement_refused_or_stable() {
                         ch.escape_default()
                     );
                     run_case(&name, diag, move || {
+                        // Over-cap inputs are refused BEFORE decoding; the
+                        // typed refusal must classify by alphabet exactly
+                        // as in-cap ones.
+                        if text.len() > MAX_TEXT_LEN {
+                            match base::decode(&text) {
+                                Ok(bytes) => {
+                                    panic!("{detail}: over-cap input accepted ({bytes:?})")
+                                }
+                                Err(e) => {
+                                    if is_valid_alphabet(&text) {
+                                        match e {
+                                            Base58Error::InputTooLong { max, actual } => {
+                                                assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                                                assert_eq!(
+                                                    actual,
+                                                    text.chars().count(),
+                                                    "refusal carries the exact character count"
+                                                );
+                                            }
+                                            other => panic!(
+                                                "{detail}: over-cap valid-alphabet input must be typed InputTooLong, got {other:?}"
+                                            ),
+                                        }
+                                    } else {
+                                        assert!(
+                                            is_decode_error(&e),
+                                            "{detail}: over-cap invalid-alphabet input refused with {e:?}; \
+                                             only DecodeError is admissible"
+                                        );
+                                    }
+                                }
+                            }
+                            return Ok(());
+                        }
                         // Direct decode is strict: a valid-alphabet input
                         // must decode and canonically re-encode EXACTLY; an
                         // Err is admissible only for invalid alphabet.
@@ -370,6 +404,41 @@ fn single_replacement_refused_or_stable() {
                         ch.escape_default()
                     );
                     run_case(&name, diag, move || {
+                        // Over-cap inputs are refused BEFORE decoding; the
+                        // typed refusal must classify by alphabet exactly
+                        // as in-cap ones.
+                        if text.len() > MAX_TEXT_LEN {
+                            match base::decode16(&text) {
+                                Ok(value) => panic!(
+                                    "{detail}: over-cap input accepted ({})",
+                                    base::encode(&value)
+                                ),
+                                Err(e) => {
+                                    if is_valid_alphabet(&text) {
+                                        match e {
+                                            Base58Error::InputTooLong { max, actual } => {
+                                                assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                                                assert_eq!(
+                                                    actual,
+                                                    text.chars().count(),
+                                                    "refusal carries the exact character count"
+                                                );
+                                            }
+                                            other => panic!(
+                                                "{detail}: over-cap valid-alphabet input must be typed InputTooLong, got {other:?}"
+                                            ),
+                                        }
+                                    } else {
+                                        assert!(
+                                            is_decode_error(&e),
+                                            "{detail}: over-cap invalid-alphabet input refused with {e:?}; \
+                                             only DecodeError is admissible"
+                                        );
+                                    }
+                                }
+                            }
+                            return Ok(());
+                        }
                         match base::decode16(&text) {
                             Ok(value) => assert_canonical_reencode(&value, &text, &detail),
                             Err(e) => {
@@ -421,6 +490,42 @@ fn pseudo_random_strings_all_outcomes_asserted() {
         let name = format!("pseudo_random_case_{case}_len_{}", input.len());
         if case % 2 == 0 {
             run_case(&name, diag, move || {
+                // Over-cap inputs are refused BEFORE decoding; the typed
+                // refusal must classify by alphabet exactly as in-cap ones.
+                if input.len() > MAX_TEXT_LEN {
+                    match base::decode16(&input) {
+                        Ok(value) => {
+                            panic!("{case}: over-cap input accepted ({})", base::encode(&value))
+                        }
+                        Err(e) => {
+                            if valid {
+                                assert!(
+                                    valid && input.len() > MAX_TEXT_LEN,
+                                    "{case}: over-cap branch requires valid alphabet and input over the cap"
+                                );
+                                match e {
+                                    Base58Error::InputTooLong { max, actual } => {
+                                        assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                                        assert_eq!(
+                                            actual,
+                                            input.chars().count(),
+                                            "refusal carries the exact character count"
+                                        );
+                                    }
+                                    other => panic!(
+                                        "{case}: over-cap valid-alphabet input must be typed InputTooLong, got {other:?}"
+                                    ),
+                                }
+                            } else {
+                                assert!(
+                                    is_decode_error(&e),
+                                    "{case}: over-cap invalid-alphabet input refused with {e:?}"
+                                );
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
                 match base::decode16(&input) {
                     Ok(value) => {
                         assert_eq!(
@@ -447,6 +552,40 @@ fn pseudo_random_strings_all_outcomes_asserted() {
             });
         } else {
             run_case(&name, diag, move || {
+                // Over-cap inputs are refused BEFORE decoding; the typed
+                // refusal must classify by alphabet exactly as in-cap ones.
+                if input.len() > MAX_TEXT_LEN {
+                    match base::decode(&input) {
+                        Ok(bytes) => panic!("{case}: over-cap input accepted ({bytes:?})"),
+                        Err(e) => {
+                            if valid {
+                                assert!(
+                                    valid && input.len() > MAX_TEXT_LEN,
+                                    "{case}: over-cap branch requires valid alphabet and input over the cap"
+                                );
+                                match e {
+                                    Base58Error::InputTooLong { max, actual } => {
+                                        assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                                        assert_eq!(
+                                            actual,
+                                            input.chars().count(),
+                                            "refusal carries the exact character count"
+                                        );
+                                    }
+                                    other => panic!(
+                                        "{case}: over-cap valid-alphabet input must be typed InputTooLong, got {other:?}"
+                                    ),
+                                }
+                            } else {
+                                assert!(
+                                    is_decode_error(&e),
+                                    "{case}: over-cap invalid-alphabet input refused with {e:?}"
+                                );
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
                 // Direct decode is strict: valid alphabet must decode and
                 // canonically re-encode EXACTLY; Err only when !valid.
                 if valid {
@@ -473,51 +612,74 @@ fn pseudo_random_strings_all_outcomes_asserted() {
     }
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// `base::decode` (src/types/basic/base.rs:21-22) has no pre-decode length
-/// check, and base-x decode cost grows at least quadratically with input
-/// length, so this 100_000-char valid-alphabet input ties the CPU far
-/// beyond the 2 s watchdog before any refusal (decode16's length gate sits
-/// above it at base.rs:26-33). Fix: refuse inputs longer than 22 chars
-/// before decoding. Kept red on purpose; never weakened; no 1M input.
+/// `base::decode` refuses any input longer than `MAX_TEXT_LEN` (22)
+/// with the typed `InputTooLong` BEFORE decoding; this 100_000-char
+/// valid-alphabet input must be refused within the watchdog (the former
+/// red oracle `red_oracle_decode_100k_zed_refused_within_watchdog`).
 #[test]
-fn red_oracle_decode_100k_zed_refused_within_watchdog() {
+fn decode_100k_zed_refused_before_decoding() {
     let text = "z".repeat(100_000);
     let diag = input_hex(text.as_bytes());
     run_case(
-        "red_oracle_decode_100k_zed_len_100000",
+        "decode_100k_zed_len_100000",
         diag,
         move || match base::decode(&text) {
             Ok(bytes) => panic!(
                 "100k-char input decoded to {} bytes; expected a pre-decode length refusal",
                 bytes.len()
             ),
-            Err(_) => Ok(()),
+            Err(e) => {
+                match e {
+                    Base58Error::InputTooLong { max, actual } => {
+                        assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                        assert_eq!(
+                            actual,
+                            text.chars().count(),
+                            "refusal carries the exact character count"
+                        );
+                    }
+                    other => panic!(
+                        "100k-char valid-alphabet input must be a typed InputTooLong refusal, got {other:?}"
+                    ),
+                }
+                Ok(())
+            }
         },
     );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// Same finding with an all-'1' input (src/types/basic/base.rs:21-22,
-/// refusal gate base.rs:26-33): leading '1's decode cheaply to zero bytes,
-/// so the 100_000-char input must be refused by a length pre-check before
-/// decoding; today it decodes to 100_000 bytes and no cap refuses it.
-/// Fix: refuse inputs longer than 22 chars before decoding.
+/// Same finding with an all-'1' input: leading '1's decode cheaply to zero
+/// bytes, so the 100_000-char input must be refused by the length pre-check
+/// before decoding (the former red oracle
+/// `red_oracle_decode_100k_leading_ones_refused_within_watchdog`).
 #[test]
-fn red_oracle_decode_100k_leading_ones_refused_within_watchdog() {
+fn decode_100k_leading_ones_refused_before_decoding() {
     let text = "1".repeat(100_000);
     let diag = input_hex(text.as_bytes());
     run_case(
-        "red_oracle_decode_100k_ones_len_100000",
+        "decode_100k_ones_len_100000",
         diag,
         move || match base::decode(&text) {
             Ok(bytes) => panic!(
                 "100k all-ones input decoded to {} bytes; expected a pre-decode length refusal",
                 bytes.len()
             ),
-            Err(_) => Ok(()),
+            Err(e) => {
+                match e {
+                    Base58Error::InputTooLong { max, actual } => {
+                        assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                        assert_eq!(
+                            actual,
+                            text.chars().count(),
+                            "refusal carries the exact character count"
+                        );
+                    }
+                    other => panic!(
+                        "100k all-ones input must be a typed InputTooLong refusal, got {other:?}"
+                    ),
+                }
+                Ok(())
+            }
         },
     );
 }
@@ -560,45 +722,38 @@ fn green_accepted_max_22_char_seed_id() {
 
 #[test]
 fn green_boundary_valid_alphabet_23_char_typed_length_refusal() {
-    // A valid-alphabet 23-char string decodes to more than 16 bytes, so the
-    // length gate must refuse it with the typed InvalidLength variant
-    // (actual > 16), never DecodeError. One parse per case.
+    // A valid-alphabet 23-char string is over the 22-char cap and must be
+    // refused BEFORE decoding with the typed InputTooLong variant carrying
+    // the exact input length, never DecodeError and never InvalidLength.
+    // One parse per case.
     let text = "z".repeat(23);
     let diag = input_hex(text.as_bytes());
     run_case("green_boundary_23_z_len_23", diag, move || {
         match base::decode16(&text) {
-            Err(Base58Error::InvalidLength {
-                expected: 16,
-                actual,
-            }) => {
-                assert!(
-                    actual > 16,
-                    "23-char z-run must decode to >16 bytes, got {actual}"
-                );
+            Err(Base58Error::InputTooLong { max, actual }) => {
+                assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                assert_eq!(actual, 23, "23-char z-run reports its exact input length");
             }
             other => panic!(
-                "23-char valid-alphabet string must be a typed length refusal, got {other:?}"
+                "23-char valid-alphabet string must be a typed InputTooLong refusal, got {other:?}"
             ),
         }
         Ok(())
     });
-    // All-'1' 23-char string decodes to exactly 23 zero bytes: the typed
-    // refusal must report the exact actual length.
+    // All-'1' 23-char string: the typed refusal must report the exact
+    // input length as actual.
     let ones = "1".repeat(23);
     let diag = input_hex(ones.as_bytes());
     run_case("green_boundary_23_ones_len_23", diag, move || {
         match base::decode16(&ones) {
-            Err(Base58Error::InvalidLength {
-                expected: 16,
-                actual,
-            }) => {
-                assert_eq!(
-                    actual, 23,
-                    "23 leading ones decode to exactly 23 zero bytes"
-                );
+            Err(Base58Error::InputTooLong { max, actual }) => {
+                assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                assert_eq!(actual, 23, "23 leading ones report the exact input length");
             }
             other => {
-                panic!("23-char all-ones string must be a typed length refusal, got {other:?}")
+                panic!(
+                    "23-char all-ones string must be a typed InputTooLong refusal, got {other:?}"
+                )
             }
         }
         Ok(())
@@ -627,14 +782,10 @@ fn green_boundary_valid_alphabet_23_char_typed_length_refusal() {
 
 #[test]
 fn green_boundary_long_valid_alphabet_typed_refusals() {
-    // 10_000-char case: EXPECTATION, not a measured bound. The only
-    // empirical datum is the CI 100k finding (>2 s) plus the at-least-
-    // quadratic lower bound on base-x decode cost, which gives 10k ≈ 1/10
-    // of the input and (if O(n²)) ≈ 1/100 of the work — a few tens of
-    // milliseconds is an extrapolation, NOT a verified upper bound.
-    // Performance is unverified locally; the actual CI green control
-    // (the typed-refusal assertion completing inside the 2 s watchdog)
-    // is what validates it. No performance tests are used.
+    // 2_000 and 10_000-char cases: over the 22-char cap they must be
+    // refused BEFORE any decoding with the typed InputTooLong variant
+    // (exact max and input length), inside the 2 s watchdog. No
+    // performance tests are used.
     for len in [2_000usize, 10_000usize] {
         let text = "z".repeat(len);
         let diag = input_hex(text.as_bytes());
@@ -643,17 +794,15 @@ fn green_boundary_long_valid_alphabet_typed_refusals() {
             diag,
             move || {
                 match base::decode16(&text) {
-                    Err(Base58Error::InvalidLength {
-                        expected: 16,
-                        actual,
-                    }) => {
-                        assert!(
-                            actual > 16,
-                            "long valid-alphabet input must decode to >16 bytes"
+                    Err(Base58Error::InputTooLong { max, actual }) => {
+                        assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                        assert_eq!(
+                            actual, len,
+                            "refusal reports the exact input length"
                         );
                     }
                     other => panic!(
-                    "{len}-char valid-alphabet string must be a typed length refusal, got {other:?}"
+                    "{len}-char valid-alphabet string must be a typed InputTooLong refusal, got {other:?}"
                 ),
                 }
                 Ok(())
