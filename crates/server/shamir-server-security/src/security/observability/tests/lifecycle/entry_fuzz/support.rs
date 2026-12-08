@@ -84,13 +84,18 @@ fn status_line_code(head: &str) -> Option<u16> {
 }
 
 /// Decodes the body honoring the response's own framing: chunked transfer
-/// encoding is de-chunked exactly; a Content-Length trims the raw bytes;
+/// encoding is de-chunked exactly; a Content-Length is verified to exactly
+/// match the remaining bytes (a mismatch — including ignored trailing bytes
+/// beyond the declared length — is rejected);
 /// otherwise everything after the head is the body (Connection: close).
 /// Every framing defect (invalid Content-Length, truncated body, bad chunk
 /// hex, incomplete chunk/CRLF, missing terminal chunk or malformed trailer
 /// section) is an `Err` — the caller must classify it as `Malformed`, never
 /// fall back to an empty or silently truncated body.
-fn body_bytes(head: &str, rest: &[u8]) -> Result<Vec<u8>, String> {
+/// `pub(super)` so the sibling `entry_fuzz_tests` module can pin the
+/// response-framing oracle directly (malformed wire responses must fail
+/// this parser itself, not merely have code that looks strict).
+pub(super) fn body_bytes(head: &str, rest: &[u8]) -> Result<Vec<u8>, String> {
     let mut content_length = None;
     let mut chunked = false;
     for line in head.lines().skip(1) {
@@ -114,13 +119,13 @@ fn body_bytes(head: &str, rest: &[u8]) -> Result<Vec<u8>, String> {
     }
     match content_length {
         Some(len) => {
-            if rest.len() < len {
+            if rest.len() != len {
                 return Err(format!(
-                    "Content-Length {len} exceeds the {available} body bytes received",
+                    "Content-Length {len} does not exactly match the {available} body bytes received",
                     available = rest.len()
                 ));
             }
-            Ok(rest[..len].to_vec())
+            Ok(rest.to_vec())
         }
         None => Ok(rest.to_vec()),
     }
@@ -161,24 +166,43 @@ fn decode_chunks(mut rest: &[u8]) -> Result<Vec<u8>, String> {
         rest = &rest[size..];
         if size == 0 {
             // Terminal chunk: a proper final CRLF (or a trailer section of
-            // CRLF-terminated lines) must have been observed.
-            if !rest.is_empty() {
-                if !rest.ends_with(b"\r\n") {
+            // CRLF-terminated lines) must have been observed. An empty
+            // remainder means the final CRLF is missing.
+            if rest.is_empty() {
+                return Err(String::from("terminal chunk is missing the final CRLF"));
+            }
+            if !rest.ends_with(b"\r\n") {
+                return Err(String::from(
+                    "terminal chunk trailer section does not end with CRLF",
+                ));
+            }
+            let text = std::str::from_utf8(rest)
+                .map_err(|_| String::from("terminal chunk trailer section is not ASCII"))?;
+            let mut lines: Vec<&str> = text.split("\r\n").collect();
+            // `text` ends with CRLF, so the split yields a trailing empty
+            // element that represents nothing beyond the final CRLF.
+            lines.pop();
+            if lines.is_empty() || !lines.last().copied().unwrap_or("").is_empty() {
+                return Err(String::from(
+                    "terminal chunk trailer section is missing the final empty line",
+                ));
+            }
+            let trailer_lines = &lines[..lines.len() - 1];
+            for line in trailer_lines {
+                if line.is_empty() {
                     return Err(String::from(
-                        "terminal chunk trailer section does not end with CRLF",
+                        "terminal chunk trailer section contains an unexpected empty line",
                     ));
                 }
-                for (index, byte) in rest.iter().enumerate() {
-                    if *byte == b'\n' && (index == 0 || rest[index - 1] != b'\r') {
-                        return Err(String::from(
-                            "terminal chunk trailer section contains a bare LF",
-                        ));
-                    }
-                    if *byte == b'\r' && rest.get(index + 1) != Some(&b'\n') {
-                        return Err(String::from(
-                            "terminal chunk trailer section contains a bare CR",
-                        ));
-                    }
+                if line.contains('\r') || line.contains('\n') {
+                    return Err(format!(
+                        "terminal chunk trailer line {line:?} contains a bare CR or LF"
+                    ));
+                }
+                if !line.contains(':') {
+                    return Err(format!(
+                        "terminal chunk trailer line {line:?} is not a valid header line"
+                    ));
                 }
             }
             return Ok(body);
@@ -210,7 +234,7 @@ pub(crate) async fn raw_exchange(
                 hex_of(payload)
             ),
         };
-    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (mut reader, mut writer) = stream.into_split();
     // A server that refuses early (e.g. oversized head) may close before the
     // write finishes, so a write-phase error is NOT a verdict by itself: the
     // read phase below classifies the exchange by what the server answered.
@@ -275,6 +299,14 @@ pub(crate) async fn raw_exchange(
             ),
         }
     }
+    // Explicitly drop both owned halves (from `into_split`) so the hostile
+    // socket is fully closed before the helper returns and before the caller
+    // can start the next (control) exchange; the listener's accept loop keeps
+    // serving regardless (axum 0.7.9 serve.rs:224-269). With `into_split` the
+    // halves are not tied to this function's scope, so the drop must be
+    // explicit here.
+    drop(writer);
+    drop(reader);
     outcome
 }
 

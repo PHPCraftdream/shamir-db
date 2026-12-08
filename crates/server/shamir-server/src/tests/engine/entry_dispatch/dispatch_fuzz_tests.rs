@@ -1,6 +1,6 @@
-//! Native-dispatch hostile-input properties: every mutated request ends in
-//! the typed `invalid_request` decode refusal, while the unmutated seed
-//! reaches the DB layer (`core.rs:556`).
+//! Native-dispatch hostile-input properties: every mutated request ends
+//! in a TYPED handler response — never a panic, hang, or untyped reply —
+//! while the unmutated seed reaches the DB layer (`core.rs:556`).
 //!
 //! INACCESSIBLE COUNTER, disclosed: the decode gate's
 //! `decoded_request_count` seam
@@ -11,11 +11,18 @@
 //! was deliberately NOT widened for these tests, so every assertion here
 //! keys on publicly observable handler output (the typed response codes)
 //! instead of the counter. Under the fixture (nonexistent database
-//! `prod`), the source-determined mapping is: `invalid_request` ⇔ the
-//! decode gate refused (its counter would NOT have advanced);
-//! `unknown_db` ⇔ the decode gate accepted (its counter would have
-//! advanced exactly once) and the DB-name lookup refused before any
-//! engine guard (`db_execute.rs:148` vs `:169`).
+//! `prod`), the observable mapping is: a body that fails MessagePack
+//! decoding must
+//! answer only the typed `invalid_request` refusal; a body that decodes
+//! to a value whose canonical named re-encoding EQUALS the seed must
+//! dispatch exactly like the seed, i.e. `unknown_db`; a body that decodes
+//! to a DIFFERENT value is a changed VALID request, which the handler may
+//! legitimately refuse with any typed code — for example
+//! `unsupported_query_version`
+//! (`engine/db_handler/repo_admin/execute.rs:84-99`) or `unknown_db` —
+//! or answer with another valid typed response (e.g. a changed op).
+//! Acceptance of every differing valid request is NOT asserted: refusal
+//! with a typed code is lawful handler behaviour.
 
 use super::support::{
     deep_execute_request, dispatch, execute_request, fixture, hex_head, session, NESTING_DEPTH,
@@ -78,42 +85,70 @@ async fn empty_every_prefix_and_every_replacement_refuse_typed() {
     }
 
     for (case, body) in &cases {
-        // The replacement oracle: a decode is permitted only when the
-        // mutated bytes decode to a request whose canonical `rmp_serde`
-        // re-encoding differs from the producer seed. Anything else must
-        // be refused typed — observable as the `invalid_request` code
-        // (the decode-gate counter is inaccessible; see module doc).
-        let decode_permitted = match rmp_serde::from_slice::<DbRequest>(body) {
+        // The mutation oracle: parse the producer seed replacement first.
+        // A MessagePack decode failure must be refused typed
+        // (`invalid_request`). A successful decode is classified by its
+        // canonical `rmp_serde` named re-encoding: EQUAL to the seed means
+        // the body is the same request and must dispatch exactly like the
+        // seed (`unknown_db` under the fixture, since `prod` is missing);
+        // DIFFERENT means a changed VALID request, which may lawfully be
+        // refused with any typed code (e.g. `unsupported_query_version`,
+        // `engine/db_handler/repo_admin/execute.rs:84-99`, or `unknown_db`)
+        // or answered with another valid typed response (e.g. a changed
+        // op) — both accepted without further assertion. A panic, a hang,
+        // or an untyped reply cannot reach this loop at all: `dispatch`
+        // (`support.rs`) is bounded by a watchdog (a timeout panics the
+        // test) and decodes every reply as `DbResponse`.
+        enum DecodeClass {
+            Undecodable,
+            SeedEquivalent,
+            Changed,
+        }
+        let class = match rmp_serde::from_slice::<DbRequest>(body) {
+            Err(_) => DecodeClass::Undecodable,
             Ok(decoded) => {
                 let canonical =
                     rmp_serde::to_vec_named(&decoded).expect("canonical re-encode of decoded seed");
-                canonical != canonical_seed
+                if canonical == canonical_seed {
+                    DecodeClass::SeedEquivalent
+                } else {
+                    DecodeClass::Changed
+                }
             }
-            Err(_) => false,
         };
         let response = dispatch(&handler, &session(), case, body).await;
-        match &response {
-            DbResponse::Error { code, .. } if code == "invalid_request" => {
-                assert!(
-                    !decode_permitted,
-                    "case {case}: refused a decode whose canonical re-encoding differs \
-                     from the seed, which the handler must accept; hex {}",
+        match (&class, &response) {
+            (DecodeClass::Undecodable, DbResponse::Error { code, .. }) => {
+                assert_eq!(
+                    code,
+                    "invalid_request",
+                    "case {case}: undecodable mutation must be refused typed; hex {}",
                     hex_head(body)
                 );
             }
-            DbResponse::Error { code, .. } if code == "unknown_db" => {
-                assert!(
-                    decode_permitted,
-                    "case {case}: accepted a decode whose canonical re-encoding equals \
-                     the seed or that does not decode; hex {}",
-                    hex_head(body)
-                );
-            }
-            other => panic!(
-                "case {case}: expected typed invalid_request refusal or the fixture's \
-                 unknown_db DB-name refusal, got {other:?}; hex {}",
+            (DecodeClass::Undecodable, other) => panic!(
+                "case {case}: undecodable mutation must answer the typed invalid_request \
+                 refusal, got {other:?}; hex {}",
                 hex_head(body)
             ),
+            (DecodeClass::SeedEquivalent, DbResponse::Error { code, .. }) => {
+                assert_eq!(
+                    code,
+                    "unknown_db",
+                    "case {case}: seed-equivalent decode must dispatch exactly like the \
+                     seed (unknown_db under the fixture), got `{code}`; hex {}",
+                    hex_head(body)
+                );
+            }
+            (DecodeClass::SeedEquivalent, other) => panic!(
+                "case {case}: seed-equivalent decode must dispatch exactly like the seed \
+                 (unknown_db under the fixture), got {other:?}; hex {}",
+                hex_head(body)
+            ),
+            // Changed valid request: any typed response is lawful — a
+            // typed refusal (`unsupported_query_version`, `unknown_db`,
+            // ...) or another valid typed result. Nothing to assert.
+            (DecodeClass::Changed, _) => {}
         }
     }
     // Valid control on the SAME handler instance after every refusal.

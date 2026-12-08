@@ -14,7 +14,7 @@
 //! budget (cap unchanged) and every exchange stays typed without panic.
 
 use super::prng::Xorshift;
-use super::support::{raw_exchange, spawn_server, RawOutcome, FUZZ_BUDGET_CAP};
+use super::support::{body_bytes, raw_exchange, spawn_server, RawOutcome, FUZZ_BUDGET_CAP};
 use crate::byte_budget::ByteBudget;
 use crate::observability::ObservabilityHandle;
 
@@ -89,19 +89,25 @@ async fn assert_typed(
 ) {
     let outcome = raw_exchange(handle, case, payload).await;
     match outcome {
-        RawOutcome::Response(status, _) => {
-            // Only a documented success outcome or a typed refusal status
-            // is acceptable; an arbitrary 5xx (e.g. a panic mapped to 500)
-            // is a finding, not a pass.
-            let documented = (200..=299).contains(&status)
-                || matches!(status, 400 | 404 | 405 | 408 | 413 | 414 | 431 | 501);
+        RawOutcome::Response(status, body) => {
+            // Only a documented refusal status or the route's known 200
+            // control body (`ok\n`) is acceptable. No arbitrary 2xx passes:
+            // a 2xx with any other body (e.g. an unexpected route answer)
+            // is a finding, and any 5xx (e.g. a panic mapped to 500) is a
+            // finding, not a pass.
+            let documented = matches!(status, 400 | 404 | 405 | 408 | 413 | 414 | 431 | 501)
+                || (status == 200 && body.as_slice() == b"ok\n");
             assert!(
                 documented,
                 "{}",
                 fail(
                     case,
                     payload,
-                    &format!("status {status} is neither a documented success nor a typed refusal")
+                    &format!(
+                        "status {status} with body {:?} is neither a documented refusal \
+                         nor 200 with body b\"ok\\n\"",
+                        String::from_utf8_lossy(&body)
+                    )
                 )
             );
         }
@@ -256,4 +262,47 @@ async fn oversized_request_line_and_header_flood_stay_typed() {
     }
     flood.extend_from_slice(b"Connection: close\r\n\r\n");
     assert_typed(&handle, &budget, "header_flood", &flood).await;
+}
+
+/// Direct oracle pinning: the response-framing decoder itself (not just
+/// code that looks strict) must reject malformed wire responses and accept
+/// exactly valid chunked terminations, including one valid trailer line.
+/// Deliberately offline: no server, no socket — the parser oracle is
+/// exercised directly on head/rest slices.
+#[test]
+fn response_framing_oracle_rejects_malformed_and_accepts_valid_termination() {
+    let cl_head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n";
+    // Content-Length 2 with three trailing body bytes must be rejected.
+    assert!(
+        body_bytes(cl_head, b"okx").is_err(),
+        "CL: 2 with trailing bytes must fail the oracle"
+    );
+    // Body of exactly 2 bytes is accepted under the same head.
+    assert_eq!(body_bytes(cl_head, b"ok").ok(), Some(b"ok".to_vec()));
+
+    let chunk_head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    // Truncated terminal chunk: no final CRLF at all.
+    assert!(
+        body_bytes(chunk_head, b"0\r\n").is_err(),
+        "terminal chunk without final CRLF must fail the oracle"
+    );
+    // Exact valid empty-chunked termination.
+    assert_eq!(body_bytes(chunk_head, b"0\r\n\r\n").ok(), Some(Vec::new()));
+    // One valid trailer line after the terminal chunk is accepted.
+    assert_eq!(
+        body_bytes(chunk_head, b"0\r\nTrailer: x\r\n\r\n").ok(),
+        Some(Vec::new())
+    );
+    // Malformed trailer lines must fail: no colon, an embedded empty
+    // line, and a bare CR each individually reject.
+    for bad in [
+        b"0\r\nnot-a-header\r\n\r\n".as_slice(),
+        b"0\r\n\r\n\r\n",
+        b"0\r\na\rb\r\n\r\n",
+    ] {
+        assert!(
+            body_bytes(chunk_head, bad).is_err(),
+            "malformed trailer section {bad:?} must fail the oracle"
+        );
+    }
 }
