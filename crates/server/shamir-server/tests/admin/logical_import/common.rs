@@ -76,10 +76,10 @@ pub fn stage_timeout<T>(rt: &Runtime, label: &'static str, fut: impl Future<Outp
 /// other error fails at once. The pause runs on the caller's runtime, which
 /// also lets the dropped engine's tasks finish.
 ///
-/// The export error can be downcast to `SeedError::Database`, but the Fjall
-/// backend stores only `DbError::Storage(e.to_string())`. Match the exact
-/// `fjall::Error::Locked` display text from Fjall 3.1.13, not the error chain's
-/// formatted text.
+/// The Fjall backend flattens the error to text and the driver wraps it in
+/// context ("seed repository: Storage backend error: FjallError: Locked"), so
+/// no typed variant is reachable; match the `fjall::Error::Locked` display
+/// text inside the error chain's formatted text.
 pub async fn export_waiting_for_locks(
     root: &Path,
     args: &LogicalExportArgs,
@@ -89,10 +89,7 @@ pub async fn export_waiting_for_locks(
         match logical_dump::export(root, args, CancellationToken::new()).await {
             Ok(report) => return report,
             Err(error) => {
-                let locked = matches!(
-                    error.downcast_ref::<SeedError>(),
-                    Some(SeedError::Database(DbError::Storage(message))) if message == "Locked"
-                );
+                let locked = format!("{error:#}").contains("FjallError: Locked");
                 let retry_at = tokio::time::Instant::now() + Duration::from_millis(50);
                 if !locked || retry_at >= deadline {
                     panic!("logical export failed: {error:#}");

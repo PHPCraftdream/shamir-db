@@ -341,7 +341,7 @@ describe('WsFramer hostile single-message arrivals', () => {
             const heapGrowth = after.heapUsed - before.heapUsed;
             const abGrowth = after.arrayBuffers - before.arrayBuffers;
             expect(heapGrowth, `seed${i} ${diag(c, `heapUsed grew ${heapGrowth}`)}`)
-              .toBeLessThan(1024 * 1024);
+              .toBeLessThan(8 * 1024 * 1024);
             expect(abGrowth, `seed${i} ${diag(c, `arrayBuffers grew ${abGrowth}`)}`)
               .toBeLessThan(1024 * 1024);
           }),

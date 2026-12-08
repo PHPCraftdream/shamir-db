@@ -1,6 +1,227 @@
 use std::sync::Arc;
 
+use serde::de::DeserializeOwned;
+
+use shamir_query_types::wire::DbResponse;
 use thiserror::Error;
+
+/// Maximum scanner depth, matching rmp-serde's decoder depth policy of 1024
+/// nested containers: the root container scans at depth 0, so the innermost
+/// container of a maximally nested frame is reached at depth 1023. Still
+/// bounds scanner recursion.
+const MAX_SCAN_DEPTH: usize = 1023;
+
+/// Big-endian `n`-byte integer starting at `skip`, or `None` on truncation.
+fn be_int(bytes: &[u8], skip: usize, n: usize) -> Option<u64> {
+    if bytes.len() < skip + n {
+        return None;
+    }
+    let mut value = 0u64;
+    for byte in &bytes[skip..skip + n] {
+        value = (value << 8) | u64::from(*byte);
+    }
+    Some(value)
+}
+
+/// Bytes consumed by the ONE leading MessagePack value in `bytes`, or `None`
+/// when the bytes are malformed or truncated. Checked lengths and bounded
+/// nesting; `0xc1` is never accepted. Lengths convert through `usize` so a
+/// 32-bit target rejects overlong declared sizes instead of wrapping.
+fn scan_value(bytes: &[u8], depth: usize) -> Option<usize> {
+    if depth > MAX_SCAN_DEPTH {
+        return None;
+    }
+    let marker = bytes.first().copied()?;
+    let sized = |head: usize, n: usize| -> Option<usize> {
+        let len = usize::try_from(be_int(bytes, head, n)?).ok()?;
+        let total = head.checked_add(n)?.checked_add(len)?;
+        (bytes.len() >= total).then_some(total)
+    };
+    match marker {
+        0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2 | 0xc3 => Some(1),
+        0xcc | 0xd0 => bytes.get(1).map(|_| 2),
+        0xcd | 0xd1 => bytes.get(2).map(|_| 3),
+        0xce | 0xd2 => bytes.get(4).map(|_| 5),
+        0xcf | 0xd3 => bytes.get(8).map(|_| 9),
+        0xc4 => sized(1, 1),
+        0xc5 => sized(1, 2),
+        0xc6 => sized(1, 4),
+        0xa0..=0xbf => {
+            let len = usize::from(marker & 0x1f);
+            bytes.get(len).map(|_| len + 1)
+        }
+        0xd9 => sized(1, 1),
+        0xda => sized(1, 2),
+        0xdb => sized(1, 4),
+        0xd4..=0xd8 => {
+            let body = 1usize << usize::from(marker - 0xd4);
+            let total = body.checked_add(2)?;
+            (bytes.len() >= total).then_some(total)
+        }
+        0xc7 => {
+            let len = usize::try_from(be_int(bytes, 1, 1)?).ok()?;
+            let total = len.checked_add(3)?;
+            (bytes.len() >= total).then_some(total)
+        }
+        0xc8 => {
+            let len = usize::try_from(be_int(bytes, 1, 2)?).ok()?;
+            let total = len.checked_add(4)?;
+            (bytes.len() >= total).then_some(total)
+        }
+        0xc9 => {
+            let len = usize::try_from(be_int(bytes, 1, 4)?).ok()?;
+            let total = len.checked_add(6)?;
+            (bytes.len() >= total).then_some(total)
+        }
+        0x90..=0x9f => scan_repeated(bytes, 1, u64::from(marker & 0x0f), depth, false),
+        0x80..=0x8f => scan_repeated(bytes, 1, u64::from(marker & 0x0f), depth, true),
+        0xca => bytes.get(4).map(|_| 5),
+        0xcb => bytes.get(8).map(|_| 9),
+        0xdc => scan_repeated(bytes, 3, be_int(bytes, 1, 2)?, depth, false),
+        0xdd => scan_repeated(bytes, 5, be_int(bytes, 1, 4)?, depth, false),
+        0xde => scan_repeated(bytes, 3, be_int(bytes, 1, 2)?, depth, true),
+        0xdf => scan_repeated(bytes, 5, be_int(bytes, 1, 4)?, depth, true),
+        0xc1 => None,
+    }
+}
+
+/// Consume `count` values (twice as many for maps) after a `head`-byte
+/// header. Each element consumes at least one byte, so the loop is bounded
+/// by the input length regardless of the declared count.
+fn scan_repeated(
+    bytes: &[u8],
+    head: usize,
+    count: u64,
+    depth: usize,
+    paired: bool,
+) -> Option<usize> {
+    let mut remaining = usize::try_from(count).ok()?;
+    if paired {
+        remaining = remaining.checked_mul(2)?;
+    }
+    let mut offset = head;
+    while remaining > 0 {
+        offset += scan_value(&bytes[offset..], depth + 1)?;
+        remaining -= 1;
+    }
+    Some(offset)
+}
+
+fn refuse_decode(reason: &str) -> ClientError {
+    <rmp_serde::decode::Error as serde::de::Error>::custom(reason).into()
+}
+
+/// Compute the leading value's extent with [`scan_value`] (the shared scan
+/// for [`decode_strict`] and [`decode_db_response_strict`]).
+fn strict_scan(bytes: &[u8]) -> Result<usize, ClientError> {
+    scan_value(bytes, 0)
+        .ok_or_else(|| refuse_decode("strict decode refused: malformed or truncated payload"))
+}
+
+/// Deserialize the leading value over `bytes[..end]` with a borrowed
+/// `rmp_serde::from_slice` and require the input to be fully consumed.
+fn strict_decode_full<T: DeserializeOwned>(bytes: &[u8], end: usize) -> Result<T, ClientError> {
+    let value: T = rmp_serde::from_slice(&bytes[..end])?;
+    if end != bytes.len() {
+        return Err(refuse_decode(&format!(
+            "strict decode refused: consumed {end} of {} bytes (trailing data)",
+            bytes.len()
+        )));
+    }
+    Ok(value)
+}
+
+/// Shared strict MessagePack decode for every peer-byte surface: one value
+/// is decoded and the input MUST be fully consumed, otherwise the payload
+/// is refused as a typed decode error. rmp-serde 1.3's plain `from_slice`
+/// deserializes one value and silently ignores the rest, so a hostile peer
+/// could append arbitrary bytes after a valid message; this helper closes
+/// that gap for all production decode call sites.
+///
+/// The leading value's extent is computed by [`scan_value`] over the input
+/// WITHOUT copying it; the value itself is then deserialized by
+/// `rmp_serde::from_slice` over that prefix of the ORIGINAL slice, so str
+/// and bin fields are borrowed, never staged in a decoder scratch buffer.
+/// (The read-based `Deserializer::new` copies strings into a non-zeroizing
+/// scratch, which is why the scanner exists.)
+///
+/// The refusal surfaces through [`ClientError::Decode`] (a synthetic
+/// `rmp_serde::decode::Error` built via `serde::de::Error::custom`) so the
+/// trailing-byte refusal is indistinguishable, at the typed boundary, from
+/// any other malformed-payload refusal.
+pub(crate) fn decode_strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ClientError> {
+    let end = strict_scan(bytes)?;
+    strict_decode_full(bytes, end)
+}
+
+/// Total consumed bytes of the ONE string value (fixstr / str8 / str16 /
+/// str32) at `offset`, plus a borrow of its contents; `None` when the value
+/// is not a string or is malformed.
+fn str_value_at(frame: &[u8], offset: usize) -> Option<(usize, &[u8])> {
+    let marker = *frame.get(offset)?;
+    let (head, len) = match marker {
+        0xa0..=0xbf => (1usize, usize::from(marker & 0x1f)),
+        0xd9 => (2usize, usize::try_from(be_int(frame, offset + 1, 1)?).ok()?),
+        0xda => (3usize, usize::try_from(be_int(frame, offset + 1, 2)?).ok()?),
+        0xdb => (5usize, usize::try_from(be_int(frame, offset + 1, 4)?).ok()?),
+        _ => return None,
+    };
+    let start = offset.checked_add(head)?;
+    let end = start.checked_add(len)?;
+    Some((head + len, frame.get(start..end)?))
+}
+
+/// `Some(true)` only when `frame` (the leading scanned value) is a map
+/// (fixmap / map16 / map32) whose top-level key `kind` — string or not —
+/// carries a NON-string MessagePack value. Keys are inspected one at a
+/// time: a string key equal to `b"kind"` ends the scan at its value's
+/// marker; any other key (string or arbitrary type) is skipped together
+/// with its value via [`scan_value`]. Any other shape — non-map root,
+/// string `kind` value — yields `None`/`false` and is left to serde.
+/// Pure offset arithmetic over the already scan-validated prefix;
+/// nothing is copied.
+fn numeric_kind_tag(frame: &[u8]) -> Option<bool> {
+    let (mut count, mut offset) = match frame.first()? {
+        0x80..=0x8f => (u64::from(frame[0] & 0x0f), 1usize),
+        0xde => (be_int(frame, 1, 2)?, 3usize),
+        0xdf => (be_int(frame, 1, 4)?, 5usize),
+        _ => return Some(false),
+    };
+    while count > 0 {
+        count -= 1;
+        if let Some((key_total, key)) = str_value_at(frame, offset) {
+            offset += key_total;
+            if key == b"kind" {
+                let value_marker = *frame.get(offset)?;
+                return Some(!matches!(value_marker, 0xa0..=0xbf | 0xd9 | 0xda | 0xdb));
+            }
+        } else {
+            offset += scan_value(&frame[offset..], 1)?;
+        }
+        offset += scan_value(&frame[offset..], 1)?;
+    }
+    Some(false)
+}
+
+/// DbResponse-specific strict decode for every application peer surface.
+/// Same strictness contract as [`decode_strict`] (one value, fully
+/// consumed, borrowed slices) PLUS one narrow out-of-contract refusal: the
+/// spec (`CURSORS.md` §5.1) defines `DbResponse`'s discriminator as a
+/// STRING (`"kind": "cursor_page"`), but rmp-serde's variant identifier can
+/// accept a numeric variant INDEX, so a frame like `{kind: 0}` would alias
+/// `Pong`. When the top-level `kind` value is a non-string MessagePack
+/// value, this helper refuses with [`ClientError::Decode`] BEFORE serde
+/// sees the alias; everything else (missing tag, unknown tag, wrong
+/// payload) is decided by serde exactly as under [`decode_strict`].
+pub(crate) fn decode_db_response_strict(bytes: &[u8]) -> Result<DbResponse, ClientError> {
+    let end = strict_scan(bytes)?;
+    if numeric_kind_tag(&bytes[..end]) == Some(true) {
+        return Err(refuse_decode(
+            "strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)",
+        ));
+    }
+    strict_decode_full(bytes, end)
+}
 
 /// All errors surfaced by the SDK.
 #[derive(Debug, Error)]

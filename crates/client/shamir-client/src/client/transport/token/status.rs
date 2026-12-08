@@ -4,7 +4,7 @@ use serde::Deserialize;
 use shamir_query_types::wire::DbResponse;
 
 use super::http_conn::TokenReply;
-use crate::error::ClientError;
+use crate::error::{decode_db_response_strict, decode_strict, ClientError};
 
 const MIN_RETRY_AFTER_SECS: u64 = 1;
 const MAX_RETRY_AFTER_SECS: u64 = 3600;
@@ -32,7 +32,7 @@ pub(crate) fn map_reply(reply: TokenReply) -> Result<DbResponse, ClientError> {
                 "unexpected response content type".into(),
             ));
         }
-        return Ok(rmp_serde::from_slice::<DbResponse>(&reply.body)?);
+        return decode_db_response_strict(&reply.body);
     }
     Err(map_failure(&reply))
 }
@@ -61,7 +61,7 @@ struct LoginErrorBody {
 /// Maps a non-200 answer of the password-login endpoints; the body is never
 /// copied into the error.
 pub(crate) fn map_login_failure(reply: &TokenReply) -> ClientError {
-    let code = rmp_serde::from_slice::<LoginErrorBody>(&reply.body)
+    let code = decode_strict::<LoginErrorBody>(&reply.body)
         .ok()
         .map(|b| b.error);
     let retry = match reply.status {
@@ -84,7 +84,7 @@ fn map_failure(reply: &TokenReply) -> ClientError {
 }
 
 fn decode_db_error(reply: &TokenReply) -> Option<(String, String)> {
-    match rmp_serde::from_slice::<DbResponse>(&reply.body) {
+    match decode_db_response_strict(&reply.body) {
         Ok(DbResponse::Error { code, message }) => Some((code, message)),
         _ => None,
     }
