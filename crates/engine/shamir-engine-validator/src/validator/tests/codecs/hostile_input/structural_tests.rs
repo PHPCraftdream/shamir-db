@@ -288,16 +288,14 @@ fn canonical() -> Vec<u8> {
 
 /// Decode `bytes` under the watchdog and require the strict full-
 /// consumption expectation: the MessagePack layer must refuse trailing
-/// bytes. When the parser accepts, the returned Err text marks the case
-/// as a suspected finding (see `red_oracle_msgpack_trailing_bytes`).
+/// bytes (`QueryValue::from_bytes` is strict).
 fn require_msgpack_refusal(bytes: Vec<u8>) -> Result<(), String> {
     match QueryValue::from_bytes(&bytes) {
         Err(_) => Ok(()),
         Ok(_) => Err(format!(
-            "SUSPECTED FINDING: strict full-consumption expectation \
-             violated — the MessagePack decoder accepted input with \
+            "STRICTNESS VIOLATION: the MessagePack decoder accepted input with \
              trailing bytes (QueryValue::from_bytes, \
-             shamir-types/src/types/value.rs:55); input_hex={}",
+             shamir-types/src/types/value.rs); input_hex={}",
             hex_prefix(&bytes)
         )),
     }
@@ -542,39 +540,30 @@ fn huge_declared_string_length_is_typed_error() {
     }
 }
 
-/// RED ORACLE (targeted): one byte appended to the otherwise complete
-/// canonical encoding must be REFUSED by the MessagePack layer — strict
-/// full-consumption expectation. Generic trailer fuzzing elsewhere
-/// accepts stable-accepted outcomes, so it cannot flag ignored trailing
-/// bytes; this test does. If the decoder accepts trailing bytes the
-/// assertion below FAILS and that failure IS the suspected finding:
-/// the decoder silently ignores trailing data
-/// (`QueryValue::from_bytes`, shamir-types/src/types/value.rs:55).
+/// Strict full consumption: one byte sequence appended to the otherwise
+/// complete canonical encoding must be REFUSED by the MessagePack layer
+/// (`QueryValue::from_bytes`, shamir-types/src/types/value.rs). Generic
+/// trailer fuzzing elsewhere accepts stable-accepted outcomes, so it
+/// cannot flag ignored trailing bytes; this test does. The trailing data
+/// is a complete standalone nil element, serialized with the real crate
+/// producer.
 #[test]
-fn red_oracle_msgpack_trailing_bytes_must_be_refused() {
+fn msgpack_trailing_bytes_are_refused() {
     let bytes = canonical();
-    // A complete standalone nil element (typed producer value, serialized
-    // with the real crate producer) as trailing data.
     let trailer = QueryValue::Null.to_bytes().expect("serialize trailing nil");
     let mut m = bytes.clone();
     m.extend_from_slice(&trailer);
-    let ctx = CaseCtx::at_offset("red_trailing_bytes", &m, bytes.len());
+    let ctx = CaseCtx::at_offset("trailing_bytes", &m, bytes.len());
     guard_case(ctx, move || require_msgpack_refusal(m))
 }
 
-/// RED ORACLE (targeted): a duplicated root member, built by parsing and
-/// copying the real encoded "stop" member pair (never handwritten), must
-/// be REFUSED — strict duplicate-key refusal expectation at the
-/// MessagePack layer. This oracle actually decodes the duplicate-byte
-/// input and compares it against the canonical decode: if the decoder
-/// ACCEPTS the duplicate input and produces the same decoded value as
-/// the canonical encoding, the assertion below FAILS and that failure IS
-/// the suspected finding — duplicates silently collapse or override in
-/// `QueryValue::from_bytes`
-/// (`shamir-types/src/types/value.rs:55`) / the root map projection
-/// (`decode.rs:49-68`).
+/// Strict duplicate-key refusal: a duplicated root member, built by
+/// parsing and copying the real encoded "stop" member pair (never
+/// handwritten), must be REFUSED at the MessagePack layer
+/// (`QueryValue::from_bytes`, shamir-types/src/types/value.rs) before the
+/// root map projection (`decode.rs`) can collapse or override it.
 #[test]
-fn red_oracle_duplicate_root_member_must_be_refused() {
+fn duplicate_root_member_is_refused() {
     let bytes = canonical();
     let stop = find_member(&bytes, 0, "stop").expect("parsed stop member pair");
     let end = stop.value.end;
@@ -584,7 +573,7 @@ fn red_oracle_duplicate_root_member_must_be_refused() {
     let bumped = bump_fix_count(root_marker, 1).expect("root is a fixmap within fix range");
     let mut m = replace_header(&bytes, root, &[bumped]);
     m.extend_from_slice(&pair); // declare three members: errors, stop, stop(copy)
-    let ctx = CaseCtx::at_offset("red_duplicate_member", &m, end);
+    let ctx = CaseCtx::at_offset("duplicate_member", &m, end);
     let canonical_bytes = bytes;
     guard_case(ctx, move || {
         let dup_qv = match QueryValue::from_bytes(&m) {
@@ -601,18 +590,17 @@ fn red_oracle_duplicate_root_member_must_be_refused() {
             .map_err(|e| format!("canonical value failed to decode: {e}"))?;
         if dup.errors == canon.errors && dup.stop == canon.stop {
             Err(
-                "SUSPECTED FINDING: duplicated root member ACCEPTED with the \
-                 same decoded value as the canonical encoding — duplicate keys \
-                 silently collapse in QueryValue::from_bytes \
-                 (shamir-types/src/types/value.rs:55) / root projection \
-                 (decode.rs:49-68)"
+                "duplicated root member ACCEPTED with the same decoded value as \
+                 the canonical encoding — duplicate keys silently collapse in \
+                 QueryValue::from_bytes (shamir-types/src/types/value.rs) / \
+                 root projection (decode.rs:49-68)"
                     .to_string(),
             )
         } else {
             Err(
                 "duplicated root member accepted but decoded DIFFERENTLY from \
                  the canonical encoding — override/collapse behaviour at \
-                 QueryValue::from_bytes (value.rs:55) / decode.rs:49-68"
+                 QueryValue::from_bytes (value.rs) / decode.rs:49-68"
                     .to_string(),
             )
         }

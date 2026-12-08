@@ -15,6 +15,7 @@ use crate::user_directory::directory::hostile_updates::fixture::{
     assert_durable_refused_state, field_value_offset, fingerprint, persist, read_blob_open, reopen,
     run_case, seed, set_blob, XorShift64, DAMAGED_NAME, RANDOM_CASE_SEED, SIBLING_NAME,
 };
+use crate::user_directory::record::strict_decode_user;
 use crate::user_directory::FjallUserDirectory;
 use crate::user_directory::PersistedUser;
 use shamir_connect::common::error::Error;
@@ -148,8 +149,11 @@ fn run_mutation_case(name: &'static str, offset: usize, byte: u8, input: &[u8], 
         let dir = reopen(&path);
         set_blob(&dir, DAMAGED_NAME, &input);
         // Decode the injected bytes BEFORE mutating; an accepted write
-        // must correspond to a decodable input.
-        let decoded = rmp_serde::from_slice::<PersistedUser>(&input);
+        // must correspond to a decodable input. Decode-oracle parity:
+        // classify with the SAME strict decoder the production reader
+        // uses (`strict_decode_user`), so a strict trailer refusal can
+        // never be misclassified as an acceptance.
+        let decoded = strict_decode_user(&input);
         let result = dir.update_roles(DAMAGED_NAME, vec![NEW_ROLE.to_string()], 9);
         match (decoded, result) {
             (Ok(value), Ok(changed)) => {
@@ -453,20 +457,14 @@ fn deep_nested_unknown_field_is_typed_refused() {
     run_mutation_case("deep-unknown-nesting", offset, byte, &mutated, &original);
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// rmp-serde 1.3.1's `from_slice` (registry `decode.rs:1171-1176`) calls
-/// `Deserialize::deserialize` WITHOUT requiring the full input to be
-/// consumed, so the `rmp_serde::from_slice::<PersistedUser>` in
-/// `directory.rs` `read_modify_write` (the `update_roles` consumer)
-/// accepts a blob with appended trailing bytes and silently drops them on
-/// the next re-encode. A correct consumer must refuse truncated/extended
-/// input as `Error::Encoding`; this assertion states that refusal and is
-/// expected to stay red until production adds a length check. The
+/// Strict persisted decoding (`record.rs` `strict_decode_user`): bytes
+/// appended after a valid stored blob are a typed `Error::Encoding`
+/// refusal in `update_roles` (the `read_modify_write` consumer); trailing
+/// store bytes must never be silently dropped and re-encoded. The
 /// appended tail is a copy of writer-produced seed bytes (no hand-typed
 /// input per the brief).
 #[test]
-fn red_trailing_bytes_after_valid_blob_must_be_refused() {
+fn trailing_bytes_after_valid_stored_blob_are_refused() {
     let seeded = seed();
     let dir = Arc::new(reopen(&seeded.path));
     let mut mutated = seeded.damaged_bytes.clone();
@@ -481,7 +479,7 @@ fn red_trailing_bytes_after_valid_blob_must_be_refused() {
         let hex = hex::encode(&case_input[..case_input.len().min(128)]);
         assert!(
             matches!(result, Err(Error::Encoding(_))),
-            "RED ORACLE trailing-bytes offset {offset} byte {byte:#04x}: expected \
+            "strict trailing-bytes offset {offset} byte {byte:#04x}: expected \
              Error::Encoding refusal, got {result:?}; input(hex, <=128): {hex}"
         );
     });

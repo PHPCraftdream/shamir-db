@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
-use crate::user_directory::record::USERS_KEYSPACE;
+use crate::user_directory::record::{strict_decode_user, USERS_KEYSPACE};
 use crate::user_directory::{FjallUserDirectory, PersistedUser};
 
 /// Username of the record mutations are applied to.
@@ -103,7 +103,8 @@ pub(crate) fn reopen(path: &Path) -> FjallUserDirectory {
     FjallUserDirectory::open(path).expect("reopen directory")
 }
 
-/// Decode a blob the way every production call site does.
+/// Decode a blob exactly the way every production call site does (strict
+/// full-consumption decode, trailing bytes refused).
 pub(crate) fn decode(blob: &[u8]) -> std::result::Result<PersistedUser, rmp_serde::decode::Error> {
-    rmp_serde::from_slice(blob)
+    strict_decode_user(blob)
 }

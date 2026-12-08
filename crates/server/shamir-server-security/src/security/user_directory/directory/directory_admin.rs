@@ -13,7 +13,7 @@ use shamir_connect::common::error::{Error, Result};
 
 use shamir_connect::server::user_record::UserRecord;
 
-use super::super::record::PersistedUser;
+use super::super::record::{strict_decode_user, PersistedUser};
 use super::FjallUserDirectory;
 use shamir_types::access::principal64;
 
@@ -41,8 +41,8 @@ impl FjallUserDirectory {
             Some(b) => b,
             None => return Ok(false), // already absent — idempotent no-op
         };
-        let user: PersistedUser = rmp_serde::from_slice(&blob)
-            .map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
+        let user: PersistedUser =
+            strict_decode_user(&blob).map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
         let user_id = user
             .user_id_array()
             .ok_or_else(|| Error::Encoding("corrupt user_id in persisted record".to_string()))?;
@@ -109,8 +109,8 @@ impl FjallUserDirectory {
             Some(b) => b,
             None => return Err(Error::UserNotFound),
         };
-        let mut user: PersistedUser = rmp_serde::from_slice(&blob)
-            .map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
+        let mut user: PersistedUser =
+            strict_decode_user(&blob).map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
 
         if user.superuser == on {
             return Ok(false); // already at the requested state — no-op
@@ -163,8 +163,8 @@ impl FjallUserDirectory {
             Some(b) => b,
             None => return Err(Error::UserNotFound),
         };
-        let mut user: PersistedUser = rmp_serde::from_slice(&blob)
-            .map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
+        let mut user: PersistedUser =
+            strict_decode_user(&blob).map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
 
         if user.replicator == on {
             return Ok(false); // already at the requested state — no-op

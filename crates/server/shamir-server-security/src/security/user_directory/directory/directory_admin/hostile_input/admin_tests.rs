@@ -16,6 +16,7 @@ use super::fixture::{
     assert_durable_refused_state, field_value_offset, fingerprint, persist, read_blob_open, reopen,
     run_case, seed, set_blob, Seeded, DAMAGED_NAME, SIBLING_NAME,
 };
+use crate::user_directory::record::strict_decode_user;
 use crate::user_directory::FjallUserDirectory;
 use crate::user_directory::PersistedUser;
 use shamir_connect::common::error::Error;
@@ -236,7 +237,10 @@ fn run_admin_case(
     run_case(label, offset, byte, &msg_input, move || {
         let dir = reopen(&path);
         set_blob(&dir, DAMAGED_NAME, &input);
-        let decoded = rmp_serde::from_slice::<PersistedUser>(&input);
+        // Decode-oracle parity: classify with the SAME strict decoder the
+        // production mutator uses (`strict_decode_user`), so a strict
+        // trailer refusal can never be misclassified as an acceptance.
+        let decoded = strict_decode_user(&input);
         // `remove` derives its deletion keys from the DECODED user_id
         // (directory_admin.rs:44-62): a mutation that changes the stored id
         // cleans that id's index entries, not the seeded one's. The seeded
@@ -679,6 +683,40 @@ fn last_superuser_guard_after_decode_refusal() {
         count_after_grant,
         "guard refusal must not change superuser_count"
     );
+    assert_sibling_healthy(&dir, &sibling_id);
+    persist(&dir);
+    drop(dir);
+    assert_sibling_durable(&seeded);
+}
+
+/// Strict persisted decoding in the admin path: bytes appended after a
+/// valid stored blob are a typed `Error::Encoding` refusal in
+/// `set_superuser` (the `directory_admin.rs` decode site uses
+/// `strict_decode_user`), and the hostile blob stays unchanged.
+#[test]
+fn admin_decode_refuses_trailing_bytes_after_valid_blob() {
+    let seeded = seed();
+    let dir = Arc::new(reopen(&seeded.path));
+    let mut hostile = read_blob_open(&dir, DAMAGED_NAME);
+    // Split borrow (E0502): copy the prefix before extending `hostile`.
+    let seed_prefix = hostile[..4].to_vec();
+    hostile.extend_from_slice(&seed_prefix);
+    let sibling_id = seeded.sibling_id;
+    let case_hostile = hostile.clone();
+    let case_dir = Arc::clone(&dir);
+    run_case("admin-trailing", 0, 0, &hostile, move || {
+        set_blob(&case_dir, DAMAGED_NAME, &case_hostile);
+        let result = case_dir.set_superuser(DAMAGED_NAME, true, 41);
+        assert!(
+            matches!(result, Err(Error::Encoding(_))),
+            "admin trailing-bytes: expected Error::Encoding, got {result:?}"
+        );
+        assert_eq!(
+            read_blob_open(&case_dir, DAMAGED_NAME),
+            case_hostile,
+            "admin trailing-bytes: raw target blob moved after refusal"
+        );
+    });
     assert_sibling_healthy(&dir, &sibling_id);
     persist(&dir);
     drop(dir);

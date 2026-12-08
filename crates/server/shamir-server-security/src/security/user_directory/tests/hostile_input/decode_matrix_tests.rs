@@ -125,13 +125,10 @@ fn single_byte_replacements_refuse_or_preserve_seed_value() {
     }
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-/// Any bytes appended after the record must be a typed refusal: the reader
-/// must not silently ignore trailing bytes. Production decodes with a bare
-/// `rmp_serde::from_slice` at `directory.rs:260-261` with no explicit
-/// full-consumption guard, and CI confirms `decode(&seed + 0xff)` is
-/// currently ACCEPTED. This test asserts full consumption / refusal and is
-/// therefore expected to fail CI by design; do not weaken it.
+/// Strict persisted decoding: any bytes appended after the stored record
+/// must be a typed refusal (`record.rs` `strict_decode_user` enforces full
+/// consumption in every production reader); trailing bytes are never
+/// silently ignored.
 #[test]
 fn trailing_bytes_after_stored_record_refuse() {
     let seeded = seeded_directory();

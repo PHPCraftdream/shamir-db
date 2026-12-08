@@ -1,19 +1,20 @@
 #![allow(deprecated)]
 
 use crate::core::interner::InternerKey;
-use crate::types::common::{new_map, new_map_wc, TMap, TSet};
+use crate::types::common::{new_map, new_map_wc, new_set, TMap, TSet};
 use crate::types::value_error::ValueError;
 use bytes::Bytes;
 use num_bigint::BigInt;
 use rust_decimal::Decimal;
 use rustc_hash::FxHasher;
-use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use serde::{Deserialize, Serialize};
 use std::any::TypeId;
 use std::cmp::Ord;
 use std::fmt::{self, Debug};
 use std::hash::{Hash, Hasher};
+use std::io::Cursor;
 use std::str::FromStr;
 
 /// User-facing value type with string keys
@@ -51,10 +52,24 @@ impl<Key: Eq + Hash + Ord + Clone + Serialize + for<'de> Deserialize<'de> + Debu
         rmp_serde::to_vec(self).map(Bytes::from)
     }
 
-    /// Deserializes bytes into a `Value` using MessagePack.
+    /// Deserializes bytes into a `Value` using MessagePack, refusing
+    /// trailing bytes after the complete value.
     pub fn from_bytes(bytes: impl AsRef<[u8]>) -> Result<Self, rmp_serde::decode::Error> {
-        rmp_serde::from_slice(bytes.as_ref())
+        strict_msgpack_decode(bytes.as_ref())
     }
+}
+
+/// Strictly deserializes one MessagePack value from `bytes`, refusing
+/// trailing bytes after it.
+fn strict_msgpack_decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, rmp_serde::decode::Error> {
+    let mut de = rmp_serde::Deserializer::new(Cursor::new(bytes));
+    let value = serde::Deserialize::deserialize(&mut de)?;
+    if de.position() != bytes.len() as u64 {
+        return Err(rmp_serde::decode::Error::Syntax(
+            "trailing bytes after the complete MessagePack value".to_string(),
+        ));
+    }
+    Ok(value)
 }
 
 impl<Key: Eq + Hash + Ord + Clone + Serialize + Debug> Serialize for Value<Key> {
@@ -142,9 +157,10 @@ impl<'de> Deserialize<'de> for LegacyPrefixed {
 }
 
 impl LegacyPrefixed {
-    /// Deserializes legacy prefixed-key MessagePack bytes.
+    /// Deserializes legacy prefixed-key MessagePack bytes, refusing
+    /// trailing bytes after the complete value.
     pub fn from_bytes(bytes: impl AsRef<[u8]>) -> Result<Value<String>, rmp_serde::decode::Error> {
-        rmp_serde::from_slice::<LegacyPrefixed>(bytes.as_ref()).map(|p| p.0)
+        strict_msgpack_decode::<LegacyPrefixed>(bytes.as_ref()).map(|p| p.0)
     }
 }
 
@@ -257,8 +273,8 @@ where
         // For InnerValue (Key=u64) or other non-string keys, use direct deserialization.
         if TypeId::of::<Key>() != TypeId::of::<String>() {
             let mut inner_map = new_map_wc(map.size_hint().unwrap_or(0).min(SANE_PREALLOC_CAP));
-            while let Some((key, value)) = map.next_entry()? {
-                inner_map.insert(key, value);
+            while let Some((key, value)) = map.next_entry::<Key, Value<Key>>()? {
+                insert_strict::<Key, M>(&mut inner_map, key, value)?;
             }
             return Ok(Value::Map(inner_map));
         }
@@ -273,10 +289,29 @@ where
 
         let mut inner_map = new_map_wc(map.size_hint().unwrap_or(0).min(SANE_PREALLOC_CAP));
         while let Some((key, value)) = map.next_entry::<Key, Value<Key>>()? {
-            inner_map.insert(key, value);
+            insert_strict::<Key, M>(&mut inner_map, key, value)?;
         }
         Ok(Value::Map(inner_map))
     }
+}
+
+/// Inserts `key` into `map`, refusing a duplicate key with a typed decode
+/// error (persisted and untrusted bytes must be STRICT: a duplicate map
+/// member must never silently collapse or override).
+fn insert_strict<'de, Key, M>(
+    map: &mut TMap<Key, Value<Key>>,
+    key: Key,
+    value: Value<Key>,
+) -> Result<(), M::Error>
+where
+    Key: Eq + Hash + Ord + Clone + Serialize + Debug,
+    M: MapAccess<'de>,
+{
+    if map.contains_key(&key) {
+        return Err(de::Error::custom(format!("duplicate map key: {key:?}")));
+    }
+    map.insert(key, value);
+    Ok(())
 }
 
 /// Legacy typed-prefix map decode (only reachable via `LegacyPrefixed`).
@@ -286,6 +321,7 @@ where
     M: MapAccess<'de>,
 {
     let mut inner_map = new_map_wc(map.size_hint().unwrap_or(0).min(SANE_PREALLOC_CAP));
+    let mut seen_keys = new_set();
     while let Some(key_str) = map.next_key::<String>()? {
         let (prefix, real_key) = parse_key_prefix(&key_str);
 
@@ -338,6 +374,7 @@ where
             ),
             None => {
                 let val: LegacyValue<Key> = map.next_value()?;
+                refuse_duplicate_legacy_key::<M::Error>(&mut seen_keys, &key_str)?;
                 let map_key = Key::deserialize(de::IntoDeserializer::into_deserializer(key_str))?;
                 inner_map.insert(map_key, val.0);
                 continue;
@@ -347,6 +384,7 @@ where
                 // plain field name (supports user data with colons,
                 // e.g. "xml:lang", "urn:isbn:...").
                 let val: LegacyValue<Key> = map.next_value()?;
+                refuse_duplicate_legacy_key::<M::Error>(&mut seen_keys, &key_str)?;
                 let map_key =
                     Key::deserialize(de::IntoDeserializer::into_deserializer(key_str.clone()))?;
                 inner_map.insert(map_key, val.0);
@@ -354,10 +392,21 @@ where
             }
         };
 
+        refuse_duplicate_legacy_key::<M::Error>(&mut seen_keys, real_key)?;
         let map_key = Key::deserialize(de::IntoDeserializer::into_deserializer(real_key))?;
         inner_map.insert(map_key, value);
     }
     Ok(Value::Map(inner_map))
+}
+
+/// Refuses a duplicate legacy-boundary map key (the wire key string). The
+/// generic is directly the deserializer ERROR type (not the `MapAccess`),
+/// so it is unambiguously inferrable at every call site.
+fn refuse_duplicate_legacy_key<E: de::Error>(seen: &mut TSet<String>, key: &str) -> Result<(), E> {
+    if !seen.insert(key.to_owned()) {
+        return Err(E::custom(format!("duplicate map key: {key}")));
+    }
+    Ok(())
 }
 
 impl<'de, Key> Deserialize<'de> for Value<Key>

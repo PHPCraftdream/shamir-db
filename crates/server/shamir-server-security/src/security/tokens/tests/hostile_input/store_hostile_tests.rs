@@ -177,10 +177,37 @@ fn assert_case(seed: &Seed, input: &[u8], name: &str, offset: usize, byte: u8, r
         let detail = format!("{label}; input(hex <=128)={}", hex_prefix(&input));
         let before = store.corrupt_records_hint();
         let scanned = store.scan_blocking().expect(&detail);
+        // The locked scan path must agree: exercise `scan_locked` through
+        // `with_locked_records` (which holds the operation lock), not
+        // merely the blocking wrapper.
+        let locked = store
+            .with_locked_records(|_, _| store.scan_locked())
+            .expect(&detail);
+        assert_eq!(
+            locked.len(),
+            scanned.len(),
+            "locked scan diverged from blocking scan: {detail}"
+        );
         assert!(
             scanned.iter().filter(|record| **record == sibling).count() == 1,
             "valid sibling missing or duplicated: {detail}"
         );
+        assert!(
+            locked.iter().any(|record| *record == sibling),
+            "valid sibling missing from locked scan: {detail}"
+        );
+        if refusal {
+            // A refused target must be ABSENT from both scans — never
+            // surfaced as a decoded record.
+            assert!(
+                scanned.iter().all(|record| record.id != target.id),
+                "refused target still surfaced by blocking scan: {detail}"
+            );
+            assert!(
+                locked.iter().all(|record| record.id != target.id),
+                "refused target still surfaced by locked scan: {detail}"
+            );
+        }
         // Value fields carry no checksum, so an accepted single-byte mutation
         // may decode to a different TokenRecord; the only invariants are that
         // refusal is typed, acceptance is stable, siblings survive, and bytes
@@ -354,6 +381,21 @@ async fn empty_and_every_proper_prefix_are_typed_refusals() {
     assert_case(&seed, &[], "empty", 0, 0, true);
     for end in 1..seed.target_bytes.len() {
         assert_case(&seed, &seed.target_bytes[..end], "prefix", end, 0, true);
+    }
+    restore(&seed);
+}
+
+/// Strict persisted decoding in the tokens store (`store.rs`
+/// `strict_decode_record`): bytes appended after a valid stored record are
+/// a typed `Decoding` refusal in `get_blocking`, the record is excluded
+/// from full scans, and the stored bytes are never rewritten.
+#[tokio::test]
+async fn trailing_bytes_after_valid_token_record_are_typed_refusals() {
+    let seed = seed().await;
+    for tail in [1, 4, seed.target_bytes.len()] {
+        let mut input = seed.target_bytes.clone();
+        input.extend_from_slice(&seed.target_bytes[..tail]);
+        assert_case(&seed, &input, "trailing", input.len(), 0, true);
     }
     restore(&seed);
 }

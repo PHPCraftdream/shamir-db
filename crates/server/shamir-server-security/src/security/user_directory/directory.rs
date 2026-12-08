@@ -18,8 +18,8 @@ use shamir_connect::server::admin::UserDirectory;
 use shamir_connect::server::user_record::UserRecord;
 
 use super::record::{
-    project_user_ids_to_principal64, PersistedUser, UserDirectoryState, PRINCIPAL64_INDEX_KEYSPACE,
-    USERS_KEYSPACE, USER_ID_INDEX_KEYSPACE,
+    project_user_ids_to_principal64, strict_decode_user, PersistedUser, UserDirectoryState,
+    PRINCIPAL64_INDEX_KEYSPACE, USERS_KEYSPACE, USER_ID_INDEX_KEYSPACE,
 };
 
 // Admin-mutation methods (`remove`, `set_superuser`, `set_replicator`,
@@ -171,7 +171,7 @@ impl FjallUserDirectory {
                 Ok(pair) => pair,
                 Err(_) => continue,
             };
-            let mut user: PersistedUser = match rmp_serde::from_slice(blob.as_ref()) {
+            let mut user: PersistedUser = match strict_decode_user(blob.as_ref()) {
                 Ok(u) => u,
                 Err(_) => continue,
             };
@@ -257,7 +257,7 @@ impl FjallUserDirectory {
             Some(b) => b,
             None => return Ok(None),
         };
-        let user: PersistedUser = rmp_serde::from_slice(&blob)
+        let user: PersistedUser = strict_decode_user(&blob)
             .map_err(|e| Error::Encoding(format!("user_dir: decode PersistedUser: {e}")))?;
         let mut roles = user.roles;
         if user.superuser && !roles.iter().any(|r| r == "superuser") {
@@ -294,7 +294,7 @@ impl FjallUserDirectory {
     pub fn state_by_user_id(&self, user_id: &[u8; 16]) -> Option<UserDirectoryState> {
         let username = self.read_username_by_user_id(user_id)?;
         let blob = self.read_blob(&username).ok().flatten()?;
-        let user: PersistedUser = rmp_serde::from_slice(&blob).ok()?;
+        let user: PersistedUser = strict_decode_user(&blob).ok()?;
         Some(UserDirectoryState {
             username,
             roles: user.roles,
@@ -385,8 +385,8 @@ impl FjallUserDirectory {
             Some(v) => v.as_ref().to_vec(),
             None => return Err(Error::UserNotFound),
         };
-        let mut user: PersistedUser = rmp_serde::from_slice(&blob)
-            .map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
+        let mut user: PersistedUser =
+            strict_decode_user(&blob).map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
 
         let changed = mutate(&mut user);
         if !changed {
@@ -424,7 +424,7 @@ impl FjallUserDirectory {
         let entry = self.principal64_index.get(&key[..]).ok().flatten()?;
         let username = String::from_utf8(entry.as_ref().to_vec()).ok()?;
         let blob = self.read_blob(&username).ok().flatten()?;
-        let user: PersistedUser = rmp_serde::from_slice(&blob).ok()?;
+        let user: PersistedUser = strict_decode_user(&blob).ok()?;
         let user_id = user.user_id_array()?;
         Some(UserDirectoryState {
             username,
@@ -448,7 +448,7 @@ impl FjallUserDirectory {
                 Ok(pair) => pair,
                 Err(_) => continue,
             };
-            let user: PersistedUser = match rmp_serde::from_slice(blob.as_ref()) {
+            let user: PersistedUser = match strict_decode_user(blob.as_ref()) {
                 Ok(u) => u,
                 Err(_) => continue,
             };
@@ -545,7 +545,7 @@ impl FjallUserDirectory {
                 Some(b) => b,
                 None => continue, // raced away between list_all and here
             };
-            let mut user: PersistedUser = rmp_serde::from_slice(&blob)
+            let mut user: PersistedUser = strict_decode_user(&blob)
                 .map_err(|e| Error::Encoding(format!("rmp decode: {e}")))?;
             user.tickets_invalid_before_ns = now_ns;
 
@@ -581,7 +581,7 @@ impl FjallUserDirectory {
 impl UserDirectory for FjallUserDirectory {
     fn lookup_by_name(&self, username: &str) -> Option<UserRecord> {
         let blob = self.read_blob(username).ok().flatten()?;
-        let user: PersistedUser = rmp_serde::from_slice(&blob).ok()?;
+        let user: PersistedUser = strict_decode_user(&blob).ok()?;
         // Disabled imported identities refuse authentication with EXACTLY
         // the unknown-user surface: `None` here collapses the login BEGIN
         // snapshot into the fake-verifier path and makes login-finish (and
@@ -702,7 +702,7 @@ impl UserDirectory for FjallUserDirectory {
 
     fn user_id(&self, username: &str) -> Option<[u8; 16]> {
         let blob = self.read_blob(username).ok().flatten()?;
-        let user: PersistedUser = rmp_serde::from_slice(&blob).ok()?;
+        let user: PersistedUser = strict_decode_user(&blob).ok()?;
         user.user_id_array()
     }
 

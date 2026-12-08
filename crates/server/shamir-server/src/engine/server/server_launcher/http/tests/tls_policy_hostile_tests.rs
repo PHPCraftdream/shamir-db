@@ -29,10 +29,9 @@
 //!   `validate_http_tls` (no local byte cap).
 //! - All `Err` outcomes are asserted as typed `BootError::Bind`, never via
 //!   Display string prefixes.
-//! - Intentional red tests are kept only where the current source shows a
-//!   likely parser-policy defect; each is its own function whose doc
-//!   comment is exactly `RED ORACLE (suspected production defect, kept red
-//!   on purpose)` and names the exact production file:line.
+//! - Intentional red oracles have been resolved: the strict DER refusals
+//!   they targeted are implemented in `tls_policy.rs`, and their tests are
+//!   renamed plain strictness tests (no oracle stays red in this file).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
@@ -490,13 +489,27 @@ fn certificate_fields_rejects_wrong_and_high_tags_and_missing_fields() {
     expect_pass(case, outcome);
 }
 
-/// Builds a full Certificate SEQUENCE whose TBS contains `elements` in
-/// order, with an outer signature SEQUENCE, no trailing bytes.
+/// Builds a full RFC 5280 Certificate SEQUENCE whose TBS contains
+/// `elements` in order, followed by a well-formed signatureAlgorithm
+/// (SEQUENCE wrapping an OID) and a well-formed signatureValue BIT STRING
+/// (unused-bits octet + one byte), no trailing bytes.
 fn build_cert(tbs_elements: &[&[u8]]) -> Vec<u8> {
     let tbs_content = build_tbs_only(tbs_elements);
     let mut cert_content = tbs_content;
-    cert_content.extend_from_slice(&[0x30, 0x00]);
+    cert_content.extend_from_slice(&signature_algorithm());
+    cert_content.extend_from_slice(&signature_value());
     wrap(0x30, &cert_content)
+}
+
+/// Well-formed signatureAlgorithm: SEQUENCE { OID 1.2 } (06 01 2a).
+fn signature_algorithm() -> Vec<u8> {
+    wrap(0x30, &[0x06, 0x01, 0x2a])
+}
+
+/// Well-formed signatureValue: BIT STRING with 0 unused bits and one
+/// content byte (03 02 00 00).
+fn signature_value() -> Vec<u8> {
+    vec![0x03, 0x02, 0x00, 0x00]
 }
 
 fn build_tbs_only(elements: &[&[u8]]) -> Vec<u8> {
@@ -662,7 +675,7 @@ fn pem_level_hostile_inputs_through_validate_http_tls() {
 }
 
 // ---------------------------------------------------------------------------
-// Intentional red oracles
+// Strictness pinning (former red oracles, now passing)
 // ---------------------------------------------------------------------------
 
 /// `read_tlv` reads the tag as a single byte (`tls_policy.rs:91`), so a
@@ -673,11 +686,14 @@ fn pem_level_hostile_inputs_through_validate_http_tls() {
 fn high_tag_number_validity_is_refused() {
     let case = "red/high-tag-validity";
     let validity = [0xbf, 0x21, 0x02, 0xde, 0xad]; // high tag 0x121, junk content
+    let mut validity_content = validity.to_vec();
+    validity_content.extend_from_slice(&wrap(0x17, b"270101000000Z"));
+    let validity_tlv = wrap(0x30, &validity_content); // Validity { notBefore, notAfter }
     let der = build_cert(&[
         &[0x02, 0x01, 0x01],
         &[0x30, 0x00],
         &[0x30, 0x00],
-        &validity,
+        &validity_tlv,
         &[0x30, 0x00],
         &[0x30, 0x00],
     ]);
@@ -691,24 +707,68 @@ fn high_tag_number_validity_is_refused() {
     expect_pass(case, outcome);
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// Suspected defect: the validity element is skipped without any time
-/// semantics check (`tls_policy.rs:75`), so garbage UTCTime, missing
-/// time-zone, and out-of-range GeneralizedTime years (e.g. 0000 / 9999
-/// boundary) are accepted by `certificate_fields` with no refusal.
+/// Strict DER time validation: the Validity field is a SEQUENCE of exactly
+/// two Time TLVs (`tls_policy.rs` `validity_sequence_strict`); each Time
+/// must be a well-formed UTCTime or GeneralizedTime
+/// (`validity_time_is_well_formed`). Garbage UTCTime, missing seconds,
+/// missing time-zone, illegal four-digit UTCTime years, out-of-range
+/// GeneralizedTime years (0000), impossible calendar dates (Feb 31, Feb 29
+/// in a non-leap year), and malformed Validity structures (one or three
+/// Times, a non-Time element inside) are refused by `certificate_fields`.
 #[test]
-fn red_garbage_validity_time_is_accepted() {
-    let case = "red/garbage-validity-time";
+fn garbage_validity_time_is_refused() {
+    let case = "strict/garbage-validity-time";
     let payloads: Vec<Vec<u8>> = vec![
         wrap(0x17, b"not-a-time!!"),    // UTCTime, no digits, no zone
-        wrap(0x17, b"9903151223Z"),     // UTCTime missing seconds + zone ok but malformed
+        wrap(0x17, b"9903151223Z"),     // UTCTime missing seconds
         wrap(0x18, b"00000101000000Z"), // GeneralizedTime year 0000
         wrap(0x18, b"99991231235959"),  // GeneralizedTime missing zone at year boundary
         wrap(0x17, b"99991231235959Z"), // UTCTime with 4-digit year, illegal
+        wrap(0x17, b"210231000000Z"),   // UTCTime February 31, impossible date
+        wrap(0x18, b"20230229000000Z"), // GeneralizedTime Feb 29, non-leap year
     ];
+    let good_time = wrap(0x17, b"270101000000Z");
+    let good_time_ref = good_time.clone();
     let outcome = run_case(case, move || {
-        for (index, validity) in payloads.iter().enumerate() {
+        // Each bad Time TLV is nested as notBefore inside a Validity
+        // SEQUENCE whose notAfter is valid, so the refusal is caused by the
+        // TIME SYNTAX, never by the outer field tag.
+        for (index, bad_time) in payloads.iter().enumerate() {
+            let mut validity_content = bad_time.clone();
+            validity_content.extend_from_slice(&good_time_ref);
+            let validity = wrap(0x30, &validity_content);
+            let der = build_cert(&[
+                &[0x02, 0x01, 0x01],
+                &[0x30, 0x00],
+                &[0x30, 0x00],
+                &validity,
+                &[0x30, 0x00],
+                &[0x30, 0x00],
+            ]);
+            let name = format!("{case}/payload-{index}");
+            assert!(
+                certificate_fields(&der).is_none(),
+                "[{name}] garbage validity {:?} was accepted",
+                String::from_utf8_lossy(bad_time)
+            );
+        }
+        // Malformed Validity STRUCTURE (times are individually valid):
+        // exactly one Time, three Times, and a non-Time element inside.
+        let one_time = wrap(0x30, &good_time_ref);
+        let mut three_times = good_time_ref.clone();
+        three_times.extend_from_slice(&good_time_ref);
+        three_times.extend_from_slice(&good_time_ref);
+        let three_times = wrap(0x30, &three_times);
+        let with_non_time = wrap(
+            0x30,
+            &[good_time_ref.as_slice(), [0x02, 0x01, 0x00].as_slice()].concat(),
+        );
+        let validity_cases = [
+            (one_time, "single Time"),
+            (three_times, "three Times"),
+            (with_non_time, "non-Time element inside Validity"),
+        ];
+        for (validity, name) in validity_cases.iter() {
             let der = build_cert(&[
                 &[0x02, 0x01, 0x01],
                 &[0x30, 0x00],
@@ -717,45 +777,159 @@ fn red_garbage_validity_time_is_accepted() {
                 &[0x30, 0x00],
                 &[0x30, 0x00],
             ]);
-            let name = format!("{case}/payload-{index}");
             assert!(
-                certificate_fields(&der).is_some(),
-                "[{name}] garbage validity {:?} was refused (defect not present?)",
-                String::from_utf8_lossy(validity)
+                certificate_fields(&der).is_none(),
+                "[{case}/{name}] malformed Validity structure was accepted"
             );
         }
+        // Control: a well-formed Validity { notBefore, notAfter } parses.
+        let mut control_content = wrap(0x17, b"260101000000Z");
+        control_content.extend_from_slice(&good_time_ref);
+        let control = wrap(0x30, &control_content);
+        let der = build_cert(&[
+            &[0x02, 0x01, 0x01],
+            &[0x30, 0x00],
+            &[0x30, 0x00],
+            &control,
+            &[0x30, 0x00],
+            &[0x30, 0x00],
+        ]);
+        assert!(
+            certificate_fields(&der).is_some(),
+            "[{case}] control with well-formed Validity was refused"
+        );
         Ok(())
     });
     expect_pass(case, outcome);
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// Suspected defect: trailing-byte leniency inside the certificate value.
-/// The outer check `!rest.is_empty()` (`tls_policy.rs:54`) guards only the
-/// top level, but the TBS SEQUENCE is read with the trailing remainder of the
-/// certificate value discarded (`tls_policy.rs:57`), so extra SEQUENCEs after
-/// the TBS (and extra elements after the SPKI inside the TBS,
-/// `tls_policy.rs:80`) are silently accepted.
+/// RFC 5280 OPTIONAL TBS fields after the SPKI are only legal in their
+/// fixed order, each at most once, with well-formed content: issuerUniqueID
+/// [1] (0x81), subjectUniqueID [2] (0x82), extensions [3] (0xa3 wrapping a
+/// non-empty SEQUENCE of Extension SEQUENCEs). Duplicates, reversals,
+/// unknown tags and empty/ill-formed content are refusals
+/// (`tls_policy.rs` `tbs_optional_fields_strict`).
 #[test]
-fn red_trailing_bytes_after_tbs_are_accepted() {
-    let case = "red/trailing-after-tbs";
+fn illegal_optional_tbs_fields_are_refused() {
+    let case = "strict/illegal-optional-tbs-fields";
+    // All owned fixtures are built INSIDE the `run_case` closure: the
+    // watchdog helper requires `F: Send + 'static`, so the closure must own
+    // its validity/extension fixtures instead of borrowing outer stack
+    // slices (E0373).
+    let outcome = run_case(case, move || {
+        let validity = wrap(
+            0x30,
+            &[wrap(0x17, b"260101000000Z"), wrap(0x17, b"270101000000Z")].concat(),
+        );
+        let base = [
+            &[0x02, 0x01, 0x01][..],
+            &[0x30, 0x00],
+            &[0x30, 0x00],
+            validity.as_slice(),
+            &[0x30, 0x00],
+            &[0x30, 0x00], // spki
+        ];
+        let extension = wrap(0x30, &[0x06, 0x01, 0x2a, 0x04, 0x01, 0x00]);
+        let extensions = wrap(0xa3, &wrap(0x30, &extension));
+        let cases: Vec<(Vec<Vec<u8>>, &str)> = vec![
+            (
+                vec![wrap(0x82, &[0u8; 8]), wrap(0x81, &[0u8; 8])],
+                "reversed unique ids",
+            ),
+            (
+                vec![wrap(0x81, &[0u8; 8]), wrap(0x81, &[0u8; 8])],
+                "duplicate issuerUniqueID",
+            ),
+            (
+                vec![wrap(0xa3, &wrap(0x30, &extension)), wrap(0x81, &[0u8; 8])],
+                "extensions out of order",
+            ),
+            (
+                vec![wrap(0xa3, &wrap(0x30, &extension)), extensions.clone()],
+                "duplicate extensions",
+            ),
+            (vec![wrap(0x02, &[0x01])], "unknown trailing tag"),
+            (vec![wrap(0x81, &[])], "empty issuerUniqueID"),
+            (
+                vec![wrap(0x81, &[0x08, 0x00])],
+                "issuerUniqueID eight unused bits",
+            ),
+            (
+                vec![wrap(0x81, &[0x01, 0xfe])],
+                "issuerUniqueID nonzero unused bits",
+            ),
+            (
+                vec![wrap(0x82, &[0x08, 0xff])],
+                "subjectUniqueID eight unused bits",
+            ),
+            (vec![wrap(0xa3, &wrap(0x30, &[]))], "empty extension list"),
+            (
+                vec![wrap(0xa3, &wrap(0x30, &[0x02, 0x01, 0x00]))],
+                "extension item not a SEQUENCE",
+            ),
+        ];
+        for (extra, name) in cases.iter() {
+            let mut elements: Vec<&[u8]> = base.to_vec();
+            for element in extra.iter() {
+                elements.push(element);
+            }
+            let der = build_cert(&elements);
+            assert!(
+                certificate_fields(&der).is_none(),
+                "[{case}/{name}] illegal optional TBS field was accepted"
+            );
+        }
+        // Control: the SAME certificate without the optional fields parses.
+        let der = build_cert(&base);
+        assert!(
+            certificate_fields(&der).is_some(),
+            "[{case}] control without optional fields was refused"
+        );
+        Ok(())
+    });
+    expect_pass(case, outcome);
+}
+
+/// Strict DER consumption of the whole Certificate: after the TBS the
+/// exactly-one signatureAlgorithm SEQUENCE and signatureValue BIT STRING
+/// must follow, and nothing may trail them (only the RFC 5280 OPTIONAL TBS
+/// fields pinned by `illegal_optional_tbs_fields_are_refused` are legal
+/// after the SPKI) (`tls_policy.rs`
+/// `certificate_fields`/`tbs_fields_strict`). Extra SEQUENCEs after the
+/// signatureValue are refused.
+#[test]
+fn trailing_bytes_after_tbs_are_refused() {
+    let case = "strict/trailing-after-tbs";
+    let validity = wrap(
+        0x30,
+        &[wrap(0x17, b"260101000000Z"), wrap(0x17, b"270101000000Z")].concat(),
+    ); // Validity { notBefore, notAfter }
     let tbs_elements = [
         &[0x02, 0x01, 0x01][..],
         &[0x30, 0x00],
         &[0x30, 0x00],
-        &[0x30, 0x00],
+        &validity,
         &[0x30, 0x00],
         &[0x30, 0x00],
     ];
     let tbs = build_tbs_only(&tbs_elements);
     let mut cert_content = tbs;
-    cert_content.extend_from_slice(&[0x30, 0x00]); // expected signature
+    cert_content.extend_from_slice(&signature_algorithm());
+    cert_content.extend_from_slice(&signature_value());
     cert_content.extend_from_slice(&[0x30, 0x02, 0x05, 0x00]); // trailing extra SEQUENCE
     let der = wrap(0x30, &cert_content);
+    // Same certificate with the trailing bytes removed must still parse
+    // (control), proving the refusal is caused by the trailing bytes only.
+    let mut clean_content = Vec::with_capacity(cert_content.len() - 4);
+    clean_content.extend_from_slice(&cert_content[..cert_content.len() - 4]);
+    let clean_der = wrap(0x30, &clean_content);
     let outcome = run_case(case, move || {
-        let fields = certificate_fields(&der)
-            .unwrap_or_else(|| panic!("[{case}] trailing bytes after TBS unexpectedly refused"));
+        assert!(
+            certificate_fields(&der).is_none(),
+            "[{case}] trailing bytes after TBS were accepted"
+        );
+        let fields = certificate_fields(&clean_der)
+            .unwrap_or_else(|| panic!("[{case}] control without trailing bytes was refused"));
         assert_eq!(fields.0, fields.1, "[{case}] fixture names must match");
         Ok(())
     });
