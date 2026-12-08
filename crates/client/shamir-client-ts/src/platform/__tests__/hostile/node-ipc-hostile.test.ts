@@ -250,17 +250,22 @@ describe('NodeIpcSocket hostile byte stream', () => {
     let copied = 0;
     const origCopy = Buffer.prototype.copy;
     vi.spyOn(Buffer.prototype, 'copy').mockImplementation(
-      function (
-        this: Buffer,
-        target: Uint8Array,
-        targetStart?: number,
-        sourceStart?: number,
-        sourceEnd?: number,
-      ): number {
+      // Strict TS: Vitest's mockImplementation expects
+      // `(...args: unknown[]) => unknown`. Declare exactly that shape
+      // (`this: unknown`, rest `unknown[]`) and narrow at runtime — no casts.
+      function (this: unknown, ...args: unknown[]): number {
+        if (!Buffer.isBuffer(this)) throw new Error('copy receiver must be a Buffer');
+        const self: Buffer = this;
+        if (args.length < 1 || args.length > 4 || !(args[0] instanceof Uint8Array))
+          throw new Error(`unexpected copy args: ${args.length}`);
+        const target = args[0];
+        const targetStart = typeof args[1] === 'number' ? args[1] : undefined;
+        const sourceStart = typeof args[2] === 'number' ? args[2] : undefined;
+        const sourceEnd = typeof args[3] === 'number' ? args[3] : undefined;
         const start = sourceStart ?? 0;
-        const end = sourceEnd ?? this.length;
+        const end = sourceEnd ?? self.length;
         copied += Math.max(0, end - start);
-        return origCopy.call(this, target, targetStart, sourceStart, sourceEnd);
+        return origCopy.call(self, target, targetStart, sourceStart, sourceEnd);
       },
     );
     // Phase 1: first 4000 bytes of frame1 one-by-one (no completion yet).
@@ -278,6 +283,56 @@ describe('NodeIpcSocket hostile byte stream', () => {
     expect(Array.from(got[1])).toEqual(Array.from(f2));
     expect(copied, `exact copy accounting: copied=${copied}, expected 27204`).toBe(27204);
     expect(copied).toBeLessThanOrEqual(4 * (f1.length + f2.length));
+  }, 2000);
+
+  it('single frame over initial capacity, ONE byte per chunk: exact copy count 14104', () => {
+    // Independent actual-copy accounting oracle for the simplest shape:
+    // ONE 5000-payload frame (5004 framed bytes) fed strictly one byte per
+    // chunk against the fresh 4096-capacity buffer. Every chunk is a
+    // Buffer.subarray slice PREBUILT before the spy is installed, so no
+    // fixture assembly pollutes the instrumented count. Deterministic
+    // accounting:
+    //   input append copies: 5004 (one 1-byte copy per arrival)
+    //   growth copy:         4096 (after 4096 one-byte appends writePos
+    //                        hits capacity; the 4097th byte forces a
+    //                        doubling to 8192 and moves the 4096 used
+    //                        bytes; no compaction — readPos stays 0 since
+    //                        no frame completes until the end)
+    //   output copy:         5004 (frame delivery copies the whole frame)
+    //   TOTAL = 14104 <= 4 * 5004 = 20016
+    const f = Buffer.alloc(5004);
+    f.writeUInt32BE(5000, 0);
+    f.fill(0xc3, 4);
+    const chunks: Buffer[] = [];
+    for (let i = 0; i < 5004; i++) chunks.push(f.subarray(i, i + 1));
+    const { net, got, ipc } = connect();
+    ipc.markAuthenticated(); // 5004-byte frame exceeds the 4 KiB pre-auth ceiling
+    let copied = 0;
+    const origCopy = Buffer.prototype.copy;
+    vi.spyOn(Buffer.prototype, 'copy').mockImplementation(
+      // Strict TS: Vitest's mockImplementation expects
+      // `(...args: unknown[]) => unknown`. Declare exactly that shape
+      // (`this: unknown`, rest `unknown[]`) and narrow at runtime — no casts.
+      function (this: unknown, ...args: unknown[]): number {
+        if (!Buffer.isBuffer(this)) throw new Error('copy receiver must be a Buffer');
+        const self: Buffer = this;
+        if (args.length < 1 || args.length > 4 || !(args[0] instanceof Uint8Array))
+          throw new Error(`unexpected copy args: ${args.length}`);
+        const target = args[0];
+        const targetStart = typeof args[1] === 'number' ? args[1] : undefined;
+        const sourceStart = typeof args[2] === 'number' ? args[2] : undefined;
+        const sourceEnd = typeof args[3] === 'number' ? args[3] : undefined;
+        const start = sourceStart ?? 0;
+        const end = sourceEnd ?? self.length;
+        copied += Math.max(0, end - start);
+        return origCopy.call(self, target, targetStart, sourceStart, sourceEnd);
+      },
+    );
+    for (const chunk of chunks) net.emit('data', chunk);
+    expect(got.length).toBe(1);
+    expect(Array.from(got[0])).toEqual(Array.from(f));
+    expect(copied, `exact copy accounting: copied=${copied}, expected 14104`).toBe(14104);
+    expect(copied).toBeLessThanOrEqual(4 * f.length);
   }, 2000);
 });
 

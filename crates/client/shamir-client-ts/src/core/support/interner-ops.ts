@@ -477,7 +477,13 @@ function decodeIdKeyedMapFromBytes(
     } else {
       // Non-map value: find value extent and decode with @msgpack/msgpack.
       const valStart = cursor.pos;
-      skipMsgpackValue(bytes, cursor, 0);
+      // Scanner inherits THIS map's depth budget: resetting to 0 here would
+      // let containers nested inside the value recurse a fresh 128 levels
+      // on top of the maps already descended, silently doubling the real
+      // recursion budget. Wrappers inside the value increment from this
+      // base, and `skipMsgpackValueInner` refuses (typed) before recursing
+      // once a level exceeds MAX_DECODE_DEPTH.
+      skipMsgpackValue(bytes, cursor, depth);
       if (!(cursor.pos <= bytes.length)) {
         // A declared length (bin/str/ext/fixstr) overran the record.
         throw deinternError(

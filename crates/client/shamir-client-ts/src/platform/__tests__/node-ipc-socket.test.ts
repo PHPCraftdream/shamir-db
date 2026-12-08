@@ -123,6 +123,34 @@ describe('NodeIpcSocket frame reassembly', () => {
     expect(bytes(onMessage.mock.calls[1][0])).toEqual(bytes(f2));
   });
 
+  it('delivers a plain Uint8Array that is NOT a Buffer and does not alias the internal buffer', () => {
+    // Regression: `drainFrames` must deliver a fresh plain `Uint8Array`
+    // (not a `Buffer` subclass instance), and the delivered bytes must be
+    // an independent copy — mutating a delivered byte must not alter the
+    // reader's internal buffer (which is reused/compacted).
+    const net = new FakeNetSocket();
+    const sock = new NodeIpcSocket(net as unknown as NetSocket);
+    const onMessage = vi.fn();
+    sock.onMessage(onMessage);
+
+    const payload = new Uint8Array([7, 7, 7]);
+    net.emit('data', frame(payload));
+    expect(onMessage).toHaveBeenCalledTimes(1);
+
+    const delivered = onMessage.mock.calls[0][0] as Uint8Array;
+    expect(delivered instanceof Uint8Array).toBe(true);
+    expect(Buffer.isBuffer(delivered)).toBe(false);
+
+    // Narrow cast to observe the internal buffer (private field).
+    const internal = (sock as unknown as { buffer: Buffer }).buffer;
+    // First delivered byte corresponds to internal storage offset
+    // readPos=0 (frame delivered before any compaction).
+    const before = internal[0];
+    expect(delivered[0]).toBe(before);
+    delivered[0] = before + 1;
+    expect(internal[0]).toBe(before);
+  });
+
   it('send() writes raw bytes to the underlying net.Socket', () => {
     const net = new FakeNetSocket();
     const sock = new NodeIpcSocket(net as unknown as NetSocket);

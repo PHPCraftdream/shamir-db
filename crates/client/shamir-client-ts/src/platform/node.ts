@@ -266,12 +266,14 @@ export class NodeIpcSocket implements Socket {
       }
       const total = 4 + declared;
       if (available < total) return;
-      // Deliver an independent copy (Buffer.alloc + Buffer.copy) — the
-      // slice below aliases `this.buffer`'s backing store, which will be
-      // reused/compacted. An explicit `.copy` also keeps every
-      // implementation byte-move observable/auditable via
-      // `Buffer.prototype.copy` in tests.
-      const frame = Buffer.alloc(total);
+      // Deliver an independent, freshly-owned plain `Uint8Array` (not a
+      // `Buffer`): the slice below aliases `this.buffer`'s backing store,
+      // which will be reused/compacted, so the bytes are explicitly copied
+      // out. The `.copy` call keeps every implementation byte-move
+      // observable/auditable via `Buffer.prototype.copy` in tests, while
+      // the plain-array allocation preserves the `Uint8Array` delivery
+      // contract (handlers must not receive a `Buffer` subclass instance).
+      const frame = new Uint8Array(total);
       this.buffer.copy(frame, 0, this.readPos, this.readPos + total);
       this.readPos += total;
       for (const h of this.messageHandlers) h(frame);

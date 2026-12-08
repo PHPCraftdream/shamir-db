@@ -192,11 +192,44 @@ describe('deinternResponse hostile record bytes', () => {
 describe('hand-built deep-nesting bytes (no producer encoder)', () => {
   /** Assemble bytes iteratively: fixarray-wrapped scalar at DEPTH levels. */
   function deepArrayBytes(depth: number): Uint8Array {
-    const bytes = new Uint8Array(depth + 4);
+    // 4 root bytes (fixmap header + bin8 key) + DEPTH array markers + 1
+    // innermost scalar byte. The last marker sits at index depth + 3, the
+    // scalar at index depth + 4 — so the buffer must be depth + 5 long or
+    // the scalar write would overwrite the deepest array marker.
+    const bytes = new Uint8Array(depth + 5);
     bytes[0] = 0x81; // fixmap, 1 entry
     bytes[1] = 0xc4; bytes[2] = 0x01; bytes[3] = 0x01; // bin8 key = id 1 ('a')
     for (let i = 0; i < depth; i++) bytes[4 + i] = 0x91; // fixarray, 1 element
     bytes[bytes.length - 1] = 0x01; // innermost fixint
+    return bytes;
+  }
+
+  /**
+   * Id-keyed root map whose value contains WRAPPERS alternating array/map
+   * containers around one innermost fixint. The root record header
+   * (fixmap + bin8 key = 4 bytes) is FRAMING and does not count as a
+   * level: `decodeIdKeyedRecord` enters the root map at depth 0 and hands
+   * its value to `skipMsgpackValue` at that same depth. Each wrapper is
+   * exactly one nesting level inside the scanner, which increments the
+   * depth per wrapper and refuses (typed) before recursing once a level
+   * exceeds MAX_DECODE_DEPTH (= 128). The innermost scalar therefore sits
+   * at depth WRAPPERS, so exactly 128 wrappers are accepted and 129 are
+   * refused.
+   */
+  function mixedDepthBytes(wrappers: number): Uint8Array {
+    // Innermost scalar first, then wrap from the inside out.
+    const parts: number[] = [0x01];
+    for (let i = wrappers - 1; i >= 0; i--) {
+      if (i % 2 === 0) {
+        parts.unshift(0x91); // fixarray, 1 element
+      } else {
+        parts.unshift(0x81, 0x01); // fixmap, 1 entry: fixint key + value
+      }
+    }
+    const bytes = new Uint8Array(4 + parts.length);
+    bytes[0] = 0x81; // fixmap, 1 entry (root framing — not a level)
+    bytes[1] = 0xc4; bytes[2] = 0x01; bytes[3] = 0x01; // bin8 key = id 1 ('a')
+    bytes.set(parts, 4);
     return bytes;
   }
 
@@ -220,6 +253,21 @@ describe('hand-built deep-nesting bytes (no producer encoder)', () => {
   it('200000-deep MAP nesting: TYPED ShamirDbError specifically (never RangeError/stack overflow)', () => {
     const bytes = deepMapBytes(200_000);
     expect(run(bytes)).toBe('typed');
+  }, 2000);
+
+  it('mixed-depth boundary: exactly 128 alternating array/map wrappers inside the root map are ACCEPTED', () => {
+    // Counting (see mixedDepthBytes): the 4-byte root record header is
+    // framing; each wrapper is one scanner level, innermost scalar at
+    // depth 128 = MAX_DECODE_DEPTH — accepted, not refused.
+    expect(run(mixedDepthBytes(128))).toBe('ok');
+  }, 2000);
+
+  it('mixed-depth boundary: 129 alternating array/map wrappers are TYPED-refused', () => {
+    // One level past the boundary: the refusal happens in
+    // `skipMsgpackValueInner` BEFORE the unsafe recursion, as a typed
+    // ShamirDbError (harness maps only ShamirDbError — an untyped throw
+    // would surface as `UNTYPED:...` here).
+    expect(run(mixedDepthBytes(129))).toBe('typed');
   }, 2000);
 
   it('valid producer record + 1 appended byte: TYPED refusal (full-consumption check)', () => {
