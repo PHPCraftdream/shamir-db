@@ -400,6 +400,7 @@ impl TableManager {
                     let overlay_empty = mvcc.overlay_len() == 0;
                     let mut source: CommittedScan<'a> = if small
                         || !mvcc.supports_native_range_scan()
+                        || !mvcc.supports_native_reverse_range_scan()
                         || !overlay_empty
                     {
                         Box::pin(decoded_batch_stream(mvcc.snapshot_stream(batch_size, version)))
@@ -408,13 +409,16 @@ impl TableManager {
                         // key-range chunks scanned by `snapshot_stream_range`
                         // at the SAME pinned `version` the serial scan used;
                         // merged by `ChunkedSnapshotScan` (drop cancels).
-                        Box::pin(decoded_batch_stream(ChunkedSnapshotScan::split_over(
-                            mvcc,
-                            batch_size,
-                            version,
-                            estimate,
-                            shamir_tunables::store_defaults::MAX_SCAN_WORKERS,
-                        )))
+                        Box::pin(decoded_batch_stream(
+                            ChunkedSnapshotScan::split_over(
+                                mvcc,
+                                batch_size,
+                                version,
+                                estimate,
+                                shamir_tunables::store_defaults::MAX_SCAN_WORKERS,
+                            )
+                            .await,
+                        ))
                     };
                     while let Some(batch) = source.next().await {
                         yield batch;

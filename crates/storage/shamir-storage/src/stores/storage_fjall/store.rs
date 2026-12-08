@@ -342,6 +342,13 @@ impl Store for FjallStore {
         true
     }
 
+    /// `true` — `iter_range_stream_reverse` seeks the LSM tree directly to
+    /// the bounds and walks them high → low (see its override above); no
+    /// drain-into-memory fallback.
+    fn supports_native_reverse_range_scan(&self) -> bool {
+        true
+    }
+
     /// `true` — raw fjall backend: the repo-wide atomic batch writes
     /// through `Database::batch()` directly (see `exec_atomic_commit`).
     fn supports_atomic_batch(&self) -> bool {

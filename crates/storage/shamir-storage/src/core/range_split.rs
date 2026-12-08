@@ -28,6 +28,15 @@
 //!
 //! Crate-internal helper intended for reuse by task #2202 (parallel index
 //! backfill); it is pure and allocation-cheap, with no storage dependency.
+//!
+//! Task #2200 note: the chunked MVCC snapshot scan supplies `first`/`last`
+//! from a BEST-EFFORT probe of the MVCC history store's current physical
+//! endpoints (one element each from an ascending and a reverse stream) —
+//! those are NOT the at-version visible-record bounds and may vary under
+//! concurrent writes / history drains during the probe. That never affects
+//! coverage or contiguity (outer edges are unbounded) or per-input
+//! determinism; only which deterministic split is produced for a given
+//! scan run.
 
 /// A half-open key chunk `[lo, hi)` in lexicographic byte order.
 /// `lo == None` means unbounded below; `hi == None` means unbounded above.

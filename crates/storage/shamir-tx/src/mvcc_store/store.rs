@@ -214,6 +214,10 @@ impl MvccStore {
     pub fn supports_native_range_scan(&self) -> bool {
         self.history.supports_native_range_scan()
     }
+    /// Task #2200 — NATIVE reverse range cursor on the HISTORY backend; the default `iter_range_stream_reverse` drains the whole forward range into memory, so callers must not probe.
+    pub fn supports_native_reverse_range_scan(&self) -> bool {
+        self.history.supports_native_reverse_range_scan()
+    }
 
     /// #1032 test seam: hold `drain_exclusive` externally so a test can
     /// deterministically prove `write_committed_batch_to_history`/
