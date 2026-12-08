@@ -179,8 +179,13 @@ describe('NodeIpcSocket hostile byte stream', () => {
     }
     expect(got.length, diag(c, 'oversized prefix completed a frame')).toBe(0);
     // Only 16 KiB were supplied: max observed growth must stay far below the
-    // declared 2^32-1 (small constant bound, stated here: 1 MiB).
-    expect(maxHeapGrowth, diag(c, `max heapUsed growth ${maxHeapGrowth}`)).toBeLessThan(1024 * 1024);
+    // declared 2^32-1. External buffers (the declared body would live there)
+    // stay under 1 MiB; `heapUsed` also counts the 2000 sampler objects and
+    // collector timing (measured 1.4 MB on a quiet run), so its bound is
+    // 8 MiB, like the sibling framing tests — 512x below the declared 4 GiB.
+    expect(maxHeapGrowth, diag(c, `max heapUsed growth ${maxHeapGrowth}`)).toBeLessThan(
+      8 * 1024 * 1024,
+    );
     expect(maxAbGrowth, diag(c, `max arrayBuffers growth ${maxAbGrowth}`)).toBeLessThan(1024 * 1024);
   }, 2000);
 

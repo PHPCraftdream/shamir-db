@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use bytes::Bytes;
+use serde::Serialize;
 use shamir_query_types::wire::DbResponse;
 
 use crate::client::transport::token::status::parse_retry_after;
-use crate::client::transport::token::{map_ping_reply, map_reply, TokenReply};
+use crate::client::transport::token::{map_login_failure, map_ping_reply, map_reply, TokenReply};
 use crate::error::ClientError;
 
 fn reply(status: u16, body: Vec<u8>) -> TokenReply {
@@ -19,6 +20,12 @@ fn reply(status: u16, body: Vec<u8>) -> TokenReply {
 
 fn encode(response: &DbResponse) -> Vec<u8> {
     rmp_serde::encode::to_vec_named(response).unwrap()
+}
+
+/// Serialize mirror of the private `LoginErrorBody` (`status.rs`).
+#[derive(Serialize)]
+struct LoginErrorBodySer {
+    error: String,
 }
 
 fn error_body() -> Vec<u8> {
@@ -193,4 +200,44 @@ fn retry_after_parsing() {
     assert_eq!(parse_retry_after("-5"), None);
     assert_eq!(parse_retry_after("1.5"), None);
     assert_eq!(parse_retry_after("+5"), None);
+}
+
+#[test]
+fn ok_200_with_trailing_bytes_after_valid_body_is_decode_error() {
+    let mut body = encode(&DbResponse::Pong);
+    body.push(0xc0); // one hostile trailing byte: msgpack nil
+    match map_reply(reply(200, body)).unwrap_err() {
+        ClientError::Decode(_) => {}
+        other => panic!("expected Decode, got {other}"),
+    }
+}
+
+#[test]
+fn login_failure_body_with_trailing_bytes_yields_no_code() {
+    // Control: the same valid body WITHOUT a trailing byte is accepted and
+    // yields the typed code.
+    let clean = rmp_serde::encode::to_vec_named(&LoginErrorBodySer {
+        error: "too_many".into(),
+    })
+    .expect("encode login error body");
+    let err = map_login_failure(&reply(400, clean));
+    assert_http(err, 400, Some("too_many"), None);
+
+    let mut body = rmp_serde::encode::to_vec_named(&LoginErrorBodySer {
+        error: "too_many".into(),
+    })
+    .expect("encode login error body");
+    body.push(0xc0); // one hostile trailing byte: msgpack nil
+    let err = map_login_failure(&reply(400, body));
+    assert_http(err, 400, None, None);
+}
+
+#[test]
+fn db_error_body_with_trailing_bytes_falls_back_to_http() {
+    let mut body = error_body(); // a genuine DbResponse::Error ...
+    body.push(0xc0); // ... plus one hostile trailing byte
+    match map_reply(reply(400, body)).unwrap_err() {
+        ClientError::Http { status: 400, .. } => {}
+        other => panic!("expected Http(400), got {other}"),
+    }
 }
