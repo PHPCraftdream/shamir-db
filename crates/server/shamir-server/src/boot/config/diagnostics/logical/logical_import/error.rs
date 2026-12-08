@@ -57,6 +57,13 @@ pub enum LogicalImportError {
     /// match the artifact and effective options.
     #[error("logical-import receipt: {0}")]
     Receipt(String),
+    /// The target was published, but syncing its parent directory failed.
+    #[error("logical-import published target {target}, but parent directory sync failed; target retained: {source}")]
+    PublishedButNotDurable {
+        target: String,
+        #[source]
+        source: std::io::Error,
+    },
     /// The final same-volume rename of the stage onto the target failed.
     #[error("logical-import publish: {0}")]
     Publish(String),

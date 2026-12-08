@@ -67,12 +67,11 @@ const INDEX_BUDGET: Duration = Duration::from_secs(180);
 /// 1 GiB variant: 600 seconds per operation, excluding builds. The first
 /// CI run of this variant (manual run 45832349570) showed that import does
 /// not fit: it ran past 600 s while export and verify fitted their 60 s caps
-/// on Ubuntu. The caps below are generous measurement caps that only bound a
-/// hang; the real durations are printed as `LOGICAL_DUMP_PHASE` lines and
-/// decide the budgets that will be pinned.
-const LARGE_BUDGET: Duration = Duration::from_secs(3000);
+/// on Ubuntu. The real durations are printed as `LOGICAL_DUMP_PHASE` lines.
+const LARGE_IMPORT_BUDGET: Duration = Duration::from_secs(600);
 
-/// 1 GiB variant caps of the other phases (see `LARGE_BUDGET`).
+/// `LARGE_BUILD_BUDGET` bounds fixture/artifact-set construction, not import;
+/// nextest's outer wait covers the build plus all phases, not just import.
 const LARGE_BUILD_BUDGET: Duration = Duration::from_secs(1200);
 const LARGE_EXPORT_BUDGET: Duration = Duration::from_secs(600);
 const LARGE_VERIFY_BUDGET: Duration = Duration::from_secs(600);
@@ -194,8 +193,7 @@ struct PhaseCaps {
 /// `caps.import` is the full import allowance: the 60-second data budget
 /// plus a separate 180-second index allowance for the 64 MiB run (its
 /// `bulk/large` table is `enable_indexes` + buffer TTL and needs a rebuild
-/// before publication), or the measurement cap of the 1 GiB run (see
-/// `LARGE_BUDGET`).
+/// before publication), or the 600-second budget of the 1 GiB run.
 fn run_streaming_budget_checks(
     root: &Path,
     small_records: usize,
@@ -298,13 +296,20 @@ fn run_streaming_budget_checks(
             caps.import,
             logical_import::import(args, CancellationToken::new()),
         ))
-        .unwrap()
+        .unwrap_or_else(|_| panic!("import phase exceeded its {:?} budget", caps.import))
         .unwrap();
+    let import_elapsed = phase.elapsed();
     println!(
         "LOGICAL_DUMP_PHASE phase=import elapsed_ms={} bytes={} items={}",
-        phase.elapsed().as_millis(),
+        import_elapsed.as_millis(),
         imported.bytes,
         imported.items
+    );
+    assert!(
+        import_elapsed <= caps.import,
+        "import phase elapsed {:?} exceeded its {:?} budget",
+        import_elapsed,
+        caps.import
     );
     assert!(imported.published);
     assert_eq!(imported.bytes, walk.total_bytes);
@@ -361,7 +366,7 @@ fn streaming_1gib_variant_meets_budgets_when_enabled() {
             build: LARGE_BUILD_BUDGET,
             export: LARGE_EXPORT_BUDGET,
             verify: LARGE_VERIFY_BUDGET,
-            import: LARGE_BUDGET,
+            import: LARGE_IMPORT_BUDGET,
         },
     );
 }

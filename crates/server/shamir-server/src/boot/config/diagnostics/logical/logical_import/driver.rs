@@ -449,6 +449,7 @@ async fn retry_existing(
                     .join(", ")
             ))
         })?;
+    ImportStage::sync_existing_target(&args.target)?;
     Ok(Some(ImportReport {
         database: db_name,
         items: preflight.report.items,
