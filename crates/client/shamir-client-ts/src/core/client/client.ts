@@ -411,13 +411,32 @@ export class ShamirClient {
               );
               continue;
             }
-            if (dbResponse.kind === 'error' || dbResponse.kind === 'as_of_visibility_timeout') {
+            if (
+              dbResponse.kind === 'error' ||
+              dbResponse.kind === 'as_of_visibility_timeout'
+            ) {
               // Finding 2.1: surface a typed ShamirDbError carrying the
               // server's `code` + a `retryable` classification, instead of an
               // opaque interpolated-string Error the caller has to regex.
-              waiter.reject(
-                responseError(dbResponse),
-              );
+              //
+              // Finding: a coded error reply MUST carry both `code` and
+              // `message` as strings. `responseError` would silently fall
+              // back to the opaque code `unknown` / an empty message, which
+              // a definitive-rejection classifier may mistake for a
+              // well-formed definitive reply; a malformed peer reply is a
+              // protocol violation instead.
+              const code = dbResponse.code;
+              const message = dbResponse.message;
+              if (typeof code !== 'string' || typeof message !== 'string') {
+                waiter.reject(
+                  new ShamirDbError(
+                    'protocol_violation',
+                    'error response is not a record with string `code` and `message`',
+                  ),
+                );
+              } else {
+                waiter.reject(responseError(dbResponse));
+              }
             } else {
               waiter.resolve(dbResponse);
             }
