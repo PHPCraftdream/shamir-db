@@ -61,14 +61,14 @@ fn certificate_fields(der: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     if tag != 0x30 {
         return None;
     }
-    let (tag, signature_algorithm, _, rest) = read_tlv(rest)?;
+    let (tag, _, signature_algorithm, rest) = read_tlv(rest)?;
     if tag != 0x30 || !algorithm_identifier_strict(signature_algorithm) {
         return None;
     }
     // signatureValue is a BIT STRING (tag 0x03): the content must carry the
     // unused-bits octet plus at least one signature byte, with valid
     // unused-bits constraints.
-    let (tag, signature_value, _, rest) = read_tlv(rest)?;
+    let (tag, _, signature_value, rest) = read_tlv(rest)?;
     if tag != 0x03 || !bit_string_strict(signature_value) || !rest.is_empty() {
         return None;
     }
@@ -167,7 +167,7 @@ fn tbs_fields_strict(tbs: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     if tag != 0x30 {
         return None;
     }
-    let (tag, validity, _, fields) = read_tlv(fields)?;
+    let (tag, _, validity, fields) = read_tlv(fields)?;
     if tag != 0x30 || !validity_sequence_strict(validity) {
         return None;
     }

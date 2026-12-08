@@ -295,6 +295,11 @@ impl FjallUserDirectory {
         let username = self.read_username_by_user_id(user_id)?;
         let blob = self.read_blob(&username).ok().flatten()?;
         let user: PersistedUser = strict_decode_user(&blob).ok()?;
+        // The stored identity must agree with the index key it was reached
+        // through; a disagreeing record is refused, never resolved.
+        if user.user_id_array()? != *user_id {
+            return None;
+        }
         Some(UserDirectoryState {
             username,
             roles: user.roles,
@@ -426,6 +431,10 @@ impl FjallUserDirectory {
         let blob = self.read_blob(&username).ok().flatten()?;
         let user: PersistedUser = strict_decode_user(&blob).ok()?;
         let user_id = user.user_id_array()?;
+        // The projection key must be the projection of the stored identity.
+        if principal64(user_id) != principal64_key {
+            return None;
+        }
         Some(UserDirectoryState {
             username,
             roles: user.roles,
