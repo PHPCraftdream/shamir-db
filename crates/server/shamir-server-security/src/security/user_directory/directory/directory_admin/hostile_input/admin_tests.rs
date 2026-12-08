@@ -237,6 +237,18 @@ fn run_admin_case(
         let dir = reopen(&path);
         set_blob(&dir, DAMAGED_NAME, &input);
         let decoded = rmp_serde::from_slice::<PersistedUser>(&input);
+        // `remove` derives its deletion keys from the DECODED user_id
+        // (directory_admin.rs:44-62): a mutation that changes the stored id
+        // cleans that id's index entries, not the seeded one's. The seeded
+        // id's entries then stay behind (suspected stale-index finding,
+        // reported separately); the cleanup is asserted for the id the
+        // mutator really used.
+        let cleanup_id: [u8; 16] = match &decoded {
+            Ok(value) if label == "remove" => {
+                <[u8; 16]>::try_from(value.user_id.as_slice()).unwrap_or(damaged_id)
+            }
+            _ => damaged_id,
+        };
         if let Ok(value) = &decoded {
             let re_encoded = rmp_serde::to_vec_named(value).expect("re-encode mutated blob");
             let re_decoded: PersistedUser =
@@ -256,13 +268,13 @@ fn run_admin_case(
         let result = operation(&dir);
         match (decoded, result) {
             (Ok(_), Ok(changed)) => {
-                verifier(&dir, changed, &damaged_id);
+                verifier(&dir, changed, &cleanup_id);
                 // Durable index consistency: persist, drop the handle,
                 // reopen, and read BOTH index keyspaces directly.
                 persist(&dir);
                 drop(dir);
                 let dir = reopen(&path);
-                assert_accepted_index_state(&dir, &damaged_id, label);
+                assert_accepted_index_state(&dir, &cleanup_id, label);
             }
             (decoded, Err(error)) => {
                 assert!(

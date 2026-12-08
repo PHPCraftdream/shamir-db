@@ -466,7 +466,7 @@ fn deep_nested_unknown_field_is_typed_refused() {
 /// appended tail is a copy of writer-produced seed bytes (no hand-typed
 /// input per the brief).
 #[test]
-fn trailing_bytes_after_valid_blob_must_be_refused() {
+fn red_trailing_bytes_after_valid_blob_must_be_refused() {
     let seeded = seed();
     let dir = Arc::new(reopen(&seeded.path));
     let mut mutated = seeded.damaged_bytes.clone();
