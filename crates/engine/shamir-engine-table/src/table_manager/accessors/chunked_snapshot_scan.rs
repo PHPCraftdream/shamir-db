@@ -230,8 +230,8 @@ pub(crate) fn new_for_test(
 /// byte is appended to form a 10-byte lower bound: every timestamp metadata
 /// key is exactly 9 bytes (`[TS_TAG][version_be:8]`), so the candidate
 /// 9-byte key and every earlier timestamp key compare strictly below its
-/// 10-byte extension — including the settled metadata key `[0x00][be(current
-/// + 1)]` itself. Because `iter_range_stream` is inclusive, this length
+/// 10-byte extension, including the candidate metadata key of the next
+/// version itself. Because `iter_range_stream` is inclusive, this length
 /// extension is what prevents the next version's own metadata key from
 /// being returned as the first physical item. Every timestamp key through
 /// the current committed version (and the candidate `+1`) sorts strictly
