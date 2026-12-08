@@ -1,5 +1,6 @@
 #[path = "accept_tests.rs"]
 mod accept_tests;
+mod entry_auth;
 mod hostile_input;
 #[path = "login_routing_tests.rs"]
 mod login_routing_tests;
