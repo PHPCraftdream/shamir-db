@@ -98,7 +98,7 @@ async fn on_conflict_rejects_target_not_exactly_unique_index_fields() {
         "rejected superset target must stage NOTHING"
     );
     assert!(
-        tx.counter_deltas.get(&tbl.table_token()).is_none(),
+        !tx.counter_deltas.contains_key(&tbl.table_token()),
         "rejected superset target must not bump the counter"
     );
 
@@ -122,7 +122,7 @@ async fn on_conflict_rejects_target_not_exactly_unique_index_fields() {
         "rejected subset target must stage NOTHING"
     );
     assert!(
-        tx.counter_deltas.get(&tbl.table_token()).is_none(),
+        !tx.counter_deltas.contains_key(&tbl.table_token()),
         "rejected subset target must not bump the counter"
     );
 }
@@ -238,7 +238,7 @@ async fn on_conflict_select_returns_committed_owner_without_staging() {
         "conflict-resolved insert must stage NOTHING"
     );
     assert!(
-        tx.counter_deltas.get(&tbl.table_token()).is_none(),
+        !tx.counter_deltas.contains_key(&tbl.table_token()),
         "conflict-resolved insert must not bump the counter"
     );
 }
@@ -326,7 +326,7 @@ async fn on_conflict_select_conflicting_candidate_leaves_no_interner_trace() {
         "no staging for the conflict row"
     );
     assert!(
-        tx.counter_deltas.get(&tbl.table_token()).is_none(),
+        !tx.counter_deltas.contains_key(&tbl.table_token()),
         "no counter delta for the conflict row"
     );
     assert!(
