@@ -16,7 +16,7 @@
 const { ShamirDbError, isRetryableCode } = require('shamir-client');
 const { Query, filter, ddl } = require('@shamir/client');
 
-module.exports = async function ({ client, test, assertThrows, assert }) {
+module.exports = async function ({ client, fixtures, test, assertThrows, assert }) {
   test('unknown_db surfaces as ShamirDbError with code and retryable=false', async () => {
     const err = await assertThrows(() =>
       client.execute('nonexistent_db_xyz', {
@@ -39,16 +39,20 @@ module.exports = async function ({ client, test, assertThrows, assert }) {
   });
 
   test('non-retryable validation error is a typed ShamirDbError', async () => {
+    // A table the caller can read: availability of a read target is decided
+    // before the batch is validated, so an absent or closed table (the system
+    // table `__databases` included) answers `unknown_table` first.
+    const db = await fixtures.setupDb(client, 'errs', ['items']);
     const err = await assertThrows(() =>
-      client.execute('default', {
+      client.execute(db, {
         id: 'bad-ref',
         queries: {
-          a: Query.from('__databases')
-            .where(filter.eq('name', 'default'))
+          a: Query.from('items')
+            .where(filter.eq('id', 'x'))
             .build(),
-          b: Query.from('__databases')
+          b: Query.from('items')
             .where(
-              filter.eq('name', filter.queryRef('nonexistent_alias', '[0].name'))
+              filter.eq('id', filter.queryRef('nonexistent_alias', '[0].id'))
             )
             .build(),
         },

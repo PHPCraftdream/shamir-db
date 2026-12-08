@@ -31,8 +31,9 @@
  *     resume: the same stored body is submitted with the fence generation
  *     the status reported for that event — the server re-checks its
  *     persisted checksum before any effect.
- *   - Lost responses (§5.3): a transport failure, timeout, limit or
- *     undecodable reply after an apply was SENT throws the typed
+ *   - Lost responses (§5.3): a transport failure, timeout, limit,
+ *     malformed protocol reply (`protocol_violation`), or undecodable
+ *     reply after an apply was SENT throws the typed
  *     `unknown_outcome` error carrying an opaque frozen `UnknownApply`
  *     attempt token — the apply is NEVER resent, and no `retryable` flag
  *     on any transport error is honoured.
@@ -270,15 +271,19 @@ function dbErrorDetail(error: ShamirDbErrorShape): string {
  * Map a DEFINITIVE server rejection from the apply send (a `ShamirDbError`
  * from either runtime — see {@link isShamirDbError}) into the typed
  * migration error — EXCEPT for the non-definitive codes (`timeout`,
- * `limits`, `result_too_large`) and any non-`ShamirDbError` failure, which
- * stay unmapped so the caller types them as unknown-outcome.
+ * `limits`, `result_too_large`, and `protocol_violation` — a malformed
+ * or missing peer reply AFTER the apply was sent may already have taken
+ * effect, so it is uncertainty, never a known outcome) and any
+ * non-`ShamirDbError` failure, which stay unmapped so the caller types
+ * them as unknown-outcome.
  */
 function mapDefiniteServerError(error: unknown): MigrationError | undefined {
   if (!isShamirDbError(error)) return undefined;
   if (
     error.code === 'timeout' ||
     error.code === 'limits' ||
-    error.code === 'result_too_large'
+    error.code === 'result_too_large' ||
+    error.code === 'protocol_violation'
   ) {
     return undefined;
   }
@@ -641,11 +646,14 @@ export class ApplicationMigrationClient {
       // A DEFINITIVE server rejection (a `ShamirDbError` of EITHER
       // runtime — the TS nominal class or the Node binding's own class,
       // see `isShamirDbError`) is mapped as-is with the verbatim detail
-      // — it is a known outcome, never uncertainty. Anything else
-      // (timeout, limit, close, transport failure) leaves the outcome
-      // UNKNOWN after the send: typed unknown_outcome with the frozen
-      // attempt token, no `cause` nesting, no retryable flag honoured,
-      // never a resend.
+      // — it is a known outcome, never uncertainty. `protocol_violation`
+      // is NOT definitive: a malformed or missing reply frame after the
+      // send may have taken effect, so it leaves the outcome UNKNOWN
+      // like any transport failure. Anything else non-definitive
+      // (timeout, limit, close, transport failure, a missing/empty reply
+      // payload from `sendSingle`) leaves the outcome UNKNOWN after the
+      // send: typed unknown_outcome with the frozen attempt token, no
+      // `cause` nesting, no retryable flag honoured, never a resend.
       throw (
         mapDefiniteServerError(error) ??
         new MigrationError(
