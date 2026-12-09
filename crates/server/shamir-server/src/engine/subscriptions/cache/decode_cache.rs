@@ -1,7 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use once_cell::sync::Lazy;
 use scc::TreeIndex;
 use shamir_collections::THasher;
 use shamir_db::engine::table::InternerReadView;
@@ -28,7 +27,7 @@ use shamir_db::engine::table::InternerReadView;
 /// `Arc<ChangelogEvent>` to every subscriber: N bridges receiving the same
 /// event each see the same msgpack bytes — the first bridge pays the
 /// interner lookup; the rest share the cached result.
-static GLOBAL: Lazy<DecodeCache> = Lazy::new(DecodeCache::new);
+static GLOBAL: LazyLock<DecodeCache> = LazyLock::new(DecodeCache::new);
 
 /// Key shape: `(commit_version, db_id, repo_hash, change_index)`. **CV-first**
 /// so eviction is a `remove_range` over the leading u64, not a full-map

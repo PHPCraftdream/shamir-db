@@ -1,7 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use once_cell::sync::Lazy;
 use scc::TreeIndex;
 use shamir_collections::THasher;
 use shamir_query_types::wire::preflight::BodyCodec;
@@ -25,7 +24,7 @@ use shamir_query_types::wire::preflight::BodyCodec;
 /// Mode discriminant: 0 = Records, 1 = Keys. Codec component: `BodyCodec`
 /// as `u8` (0 = Named, 1 = Numeric) so Records and Keys payloads built for
 /// different reply codecs never share a slot.
-static GLOBAL: Lazy<DeliverCache> = Lazy::new(DeliverCache::new);
+static GLOBAL: LazyLock<DeliverCache> = LazyLock::new(DeliverCache::new);
 
 type CacheKey = (u64, u64, u64, usize, u8, u8);
 

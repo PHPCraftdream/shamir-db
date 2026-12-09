@@ -22,6 +22,18 @@ Table catalogue records may contain an optional node-local `store_id`, and table
 
 Once a rename attempt ends in doubt, the rename fence stays raised and there is no "known rolled back" exit from it short of a process restart: a fenced retry that the catalogue answers `NotCommitted` transfers back into doubt (the fence is re-raised), so the pair can never be proven rolled back from inside the running process. Additionally, every fenced retry copies the source table's three stores again, and each failed attempt leaves those copies behind; orphaned store copies accumulate until cleanup runs. Sources: `crates/engine/shamir-engine/src/repo/instance/repo_instance/catalog/rename_attempt.rs`, `crates/engine/shamir-engine/src/repo/instance/repo_instance/catalog/rename_fence.rs`, `crates/engine/shamir-engine/src/repo/instance/repo_instance/catalog/rename_freeze.rs`.
 
+## Границы первого релиза
+
+- **High availability is not provided: there is one write leader, no leader election, quorum, or automatic failover.** This is recovery, not promotion. After a leader crash: stop replication and writes; take offline backups of leader and followers; do not treat `Resume` or a raised bookmark as repair; for full replay export verified authoritative logical data into a new independent lineage with the same schema and load it via ordinary writes; create empty followers with the same schema and no secondary indexes; recreate profiles/subscriptions, rebind them to the new upstream, and start replay; verify the new head before returning writes. The seed path is distinct from this replay repair: install the seed artifact into a NEW follower data directory (the installer refuses an existing ordinary destination), then `Resume` the fresh subscription the installer created on that directory — see `guide/09-seed-recovery.md:28–42`. An alternative matching follower image (data plus its upstream bookmark) requires separate verified tooling. Missing pieces: fencing/isolation of the old leader, promotion, readiness validation of the promoted leader's data, and client/service redirection ([runbook](guide/07-operations.md#after-a-leader-crash); [seed recovery](guide/09-seed-recovery.md)).
+- **No at-rest encryption.** Operators must encrypt data, WAL, backup, and export volumes, restrict access to data and parent directories, and protect seed artifacts ([data protection](security/data-protection.md)).
+- **Rollback restores a verified pre-upgrade backup.**
+- **Upgrade requires stopping the service** for backup and format migration ([operations guide](guide/07-operations.md#штамп-формата-и-обновление-версии-format-epoch)).
+- **Data compatibility from the first-release epoch is `PROPOSED, owner decision pending`** ([compatibility policy](COMPATIBILITY_POLICY.md)).
+- **Procedures are not wholly transactional:** individual `db_*` calls and ordinary batches do not undo completed operations; only a transactional `db_execute` batch is atomic ([release requirement](../dev-artifacts/release-1/06-deferred-and-non-goals.md#4-что-записать-в-руководство-к-первому-релизу)).
+- **No long-running memory test and no full-volume test.** Resident memory has been measured in one-shot runs only (up to 4.7 GiB after loading 1,000,000 rows with all six index families), not over a long soak, so unbounded growth over days is not ruled out. Failure of the disk is covered by injected errors (WAL, checkpoint, online backup) and one real I/O failure, but no test fills a real volume: the behaviour of the server on `ENOSPC` is not verified. Keep free disk space and monitor memory.
+
+See [detailed first-release boundaries](guide/first-release-boundaries.md).
+
 ## 1. Transactions
 
 - **Write acknowledgements wait for contiguous settlement, not just their own
@@ -1385,21 +1397,61 @@ Once a rename attempt ends in doubt, the rename fence stays raised and there is 
 ## 11. Scale and performance envelope
 
 No comparative benchmarks have been published; the numbers below are internal
-measurements on one development host and are a floor, not a promise.
+measurements (hosted-Linux CI runner, 2026-12-06, the `scale_envelope` bench,
+each a single unrepeated run) and are a floor, not a promise.
 
-- `CREATE INDEX` on the unique / sorted / FTS / functional / vector families
-  blocks all writers for the whole backfill (§3): ~150 ms at 5k rows,
-  ~140–160 s at 100k rows (`f78_writer_latency`); the scan is superlinear, so
-  1M rows extrapolates to hours. Only regular/hash builds online.
+- Loading through the production batch path (client chunks of 1,000 rows, one
+  implicit transaction per chunk, file WAL with buffered commits, background
+  drainer): 1,000,000 rows in 27 s (about 37,000 rows/s); 400,000 rows in 5.2 s.
+  Load time grows linearly with the row count (fitted exponent 1.06 over
+  50,000 to 400,000 rows). After the load at most about 1,000 entries remained
+  undrained in memory at 400,000 and 1,000,000 rows, and the drain finished in
+  42 ms at 1,000,000 rows.
+- A full scan of 1,000,000 rows takes 0.66 s straight after the load, 0.61 s
+  after the drain and 0.65 s after a restart (about 1.5 million rows/s); 0.32 s
+  at 400,000 rows. Scan time grows linearly (fitted exponent 1.0 to 1.3 over
+  50,000 to 400,000 rows). Restart (close, reopen, first read, row count
+  equal) takes 0.75 s at 1,000,000 rows and 0.97 s at 400,000 rows for a table
+  without secondary indexes.
+- `CREATE INDEX` on an already loaded table: the regular (online) build takes
+  21.0 s and the sorted build 20.6 s at 1,000,000 rows (9.3 s and 7.2 s at
+  400,000 rows), growing linearly (exponent 1.1 to 1.2). The process
+  resident-memory high-water mark was 0.8 GB (heap peak 0.41 GB) for the whole
+  1,000,000-row run. The unique, FTS, functional and vector families were not
+  re-measured at this size.
+- The unique / sorted / FTS / functional / vector families block all writers
+  for the whole backfill (§3): about 150 ms at 5,000 rows and 140 to 160 s at
+  100,000 rows (`f78_writer_latency`, measured before the overlay fixes of
+  2026-12-06 and not repeated). Only regular/hash builds online.
+- The embedded table handle returned by `ShamirDb::get_table` writes rows
+  directly: no WAL, no drainer. Such rows stay in the in-memory overlay until the
+  table is flushed or reopened, so for bulk loads use the batch path above.
+  Scans stay linear with a full overlay (143 ms for 80,000 such rows, fitted
+  exponent 1.0); clearing a full overlay of 80,000 entries takes 71 ms.
+- Measured earlier at 1,000,000 rows with the indexes created BEFORE the load
+  (the `indexed` mode of the same bench, direct loader, one run on
+  2026-12-06): the index is created on the empty table (about 10 ms), then the
+  rows are loaded: 50 s with a regular index (20,100 rows/s), 65 s unique
+  (15,500 rows/s), 51 s sorted (19,800 rows/s), 57 s FTS (17,500 rows/s), 48 s
+  functional (20,700 rows/s), 359 s vector (dimension 64, 2,800 rows/s) and
+  653 s with all six families together (1,530 rows/s). Process resident-memory
+  high-water mark: 1.8 to 2.2 GiB for the scalar families, 4.0 GiB with the
+  vector index, 4.5 GiB with all six. Restart (close, reopen, first read, row
+  count equal, every index ready): 4.5 s regular, 4.8 s unique, 5.1 s sorted,
+  2.2 s FTS, 4.4 s functional, 7.3 s vector, 8.8 s all six.
 - FTS and functional indexes are rebuilt from data on every table open (every
-  restart): O(rows × indexes). Vector indexes restore from their snapshot.
+  restart): O(rows × indexes); the measured restart above (2.2 to 8.8 s at
+  1,000,000 rows) is the cost of that on the bench's row shape. Vector indexes
+  restore from their snapshot.
 - Non-keyset cursor pages re-scan the pinned snapshot in full (§6).
 - `ORDER BY` / `GROUP BY` / `DISTINCT` materialize the full matching set
   server-side before the first page.
 - `$cond` / `$expr` are ~29×–190× slower than a flat comparison
   (`crates/engine/shamir-engine/benches/cond_expr_eval.rs`).
-- Benchmarks in the repository go up to 100k rows per table; larger tables
-  have no published measurements (`docs/dev-artifacts/ops/CAPACITY_PLANNING.md`).
+- The `scale_envelope` bench (manual CI dispatch) measures up to 1,000,000 rows
+  per table; the other benchmarks in the repository go up to 100,000 rows;
+  larger tables have no published measurements
+  (`docs/dev-artifacts/ops/CAPACITY_PLANNING.md`).
 
 ## Token API
 
