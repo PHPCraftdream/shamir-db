@@ -17,6 +17,7 @@
 //! `#[global_allocator]` of its own and none may be added.
 
 mod codec_dispatch_tests;
+mod http_codec_tests;
 #[path = "prng.rs"]
 mod prng;
 

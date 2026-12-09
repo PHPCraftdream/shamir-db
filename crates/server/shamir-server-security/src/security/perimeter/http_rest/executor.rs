@@ -7,10 +7,11 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{Endpoint as TokenEndpoint, Verified};
 use shamir_query_types::wire::preflight::{
-    decode_db_request, encode_reply, sniff_root, BodyCodec, DecodedRequest,
+    decode_db_request, encode_reply, parse_body_codec_header, sniff_root, BodyCodec,
+    BodyCodecHeaderError, DecodedRequest,
 };
 use shamir_query_types::wire::{DbRequest, DbResponse};
-use shamir_transport_http::{ExecOutcome, ExecStatus, RestExecutor};
+use shamir_transport_http::{ExecOutcome, ExecStatus, RequestMetadata, RestExecutor};
 
 use crate::config::NativeDbHandler;
 use crate::security::tokens::TokenService;
@@ -221,9 +222,9 @@ impl RestHandler {
         }
     }
 
-    fn rate_limited(retry: u32) -> ExecOutcome {
+    fn rate_limited(retry: u32, codec: BodyCodec) -> ExecOutcome {
         let seconds = retry.max(1);
-        let mut outcome = Self::error("rate_limited", ExecStatus::RateLimited, BodyCodec::Named);
+        let mut outcome = Self::error("rate_limited", ExecStatus::RateLimited, codec);
         outcome.retry_after_secs = Some(u64::from(seconds));
         outcome
     }
@@ -249,6 +250,12 @@ impl RestHandler {
         )
     }
 
+    fn selected_codec(
+        metadata: &RequestMetadata,
+    ) -> Result<Option<BodyCodec>, BodyCodecHeaderError> {
+        parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice))
+    }
+
     fn error_with_message(
         code: &'static str,
         message: &str,
@@ -259,47 +266,108 @@ impl RestHandler {
             code: code.to_string(),
             message: message.to_string(),
         };
-        let body = encode_reply(&response, codec)
-            .map(Bytes::from)
-            .unwrap_or_else(|_| Bytes::from_static(b"\x81\xa4kind\xa5error"));
-        ExecOutcome {
-            status,
-            body,
-            retry_after_secs: None,
-            hold: None,
+        match encode_reply(&response, codec) {
+            Ok(body) => ExecOutcome {
+                status,
+                body: Bytes::from(body),
+                retry_after_secs: None,
+                hold: None,
+            },
+            Err(_) => ExecOutcome {
+                status: ExecStatus::InternalServerError,
+                body: Bytes::new(),
+                retry_after_secs: None,
+                hold: None,
+            },
         }
     }
 }
 
 impl RestExecutor<Verified> for RestHandler {
-    async fn execute(&self, grant: &Verified, body: Bytes) -> ExecOutcome {
+    fn execute<'a>(
+        &'a self,
+        grant: &'a Verified,
+        body: Bytes,
+    ) -> impl std::future::Future<Output = ExecOutcome> + Send + 'a {
+        self.execute_with_metadata(
+            grant,
+            body,
+            RequestMetadata {
+                body_codec_values: Vec::new(),
+                bodyless: false,
+                selector_eligible: false,
+                request_body: None,
+            },
+        )
+    }
+
+    async fn execute_with_metadata(
+        &self,
+        grant: &Verified,
+        body: Bytes,
+        metadata: RequestMetadata,
+    ) -> ExecOutcome {
         let started = std::time::Instant::now();
+        // Selector resolution FIRST for eligible bodyless requests: an
+        // invalid or duplicate selector is a status-only 400 before any
+        // clock/validity error can mask it; an absent selector is Named.
+        // Non-bodyless requests keep the body-root sniff for early
+        // clock/validity refusals.
+        let request_codec = if metadata.bodyless {
+            match Self::selected_codec(&metadata) {
+                Ok(Some(codec)) => codec,
+                Ok(None) => BodyCodec::Named,
+                Err(_) => {
+                    return ExecOutcome {
+                        status: ExecStatus::BadRequest,
+                        body: Bytes::new(),
+                        retry_after_secs: None,
+                        hold: None,
+                    }
+                }
+            }
+        } else {
+            sniff_root(metadata.request_body.as_deref().unwrap_or(&body))
+                .unwrap_or(BodyCodec::Named)
+        };
         let Some(now_ns) = (self.clock)() else {
-            return Self::error("server_busy", ExecStatus::Unavailable, BodyCodec::Named);
+            return Self::error("server_busy", ExecStatus::Unavailable, request_codec);
         };
         if !self.service.still_valid(grant, now_ns) {
-            return Self::error("unauthorized", ExecStatus::Unauthorized, BodyCodec::Named);
+            return Self::error("unauthorized", ExecStatus::Unauthorized, request_codec);
         }
         // DEPTH-ONLY gate FIRST: refuses ONLY confirmed container nesting
         // past the protocol limit, before the recursive alias-cap walk of the
         // named decode below; malformed/truncated/oversize bodies keep
         // reaching the classified decode with their prior specific refusals.
-        let reply_codec = sniff_root(&body).unwrap_or(BodyCodec::Named);
-        if shamir_connect::common::msgpack_extent::depth_exceeds(
-            &body,
-            shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
-            shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
-        ) {
-            return Self::depth_limit_error(reply_codec);
+        let decoded_body = metadata.request_body.as_deref().unwrap_or(&body);
+        if !metadata.bodyless
+            && shamir_connect::common::msgpack_extent::depth_exceeds(
+                decoded_body,
+                shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
+                shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
+            )
+        {
+            return Self::depth_limit_error(request_codec);
         }
-        let DecodedRequest { request, codec } = match decode_db_request(&body) {
+        let DecodedRequest { request, codec } = match decode_db_request(decoded_body) {
             Ok(decoded) => decoded,
             Err(err) => {
-                return Self::error("invalid_request", ExecStatus::BadRequest, err.reply_codec())
+                let error_codec = if metadata.bodyless {
+                    request_codec
+                } else {
+                    err.reply_codec()
+                };
+                return Self::error("invalid_request", ExecStatus::BadRequest, error_codec);
             }
         };
-        if matches!(codec, BodyCodec::Named) && !named_body_is_one_value(&body) {
-            return Self::error("invalid_request", ExecStatus::BadRequest, codec);
+        let reply_codec = if metadata.bodyless {
+            request_codec
+        } else {
+            codec
+        };
+        if matches!(codec, BodyCodec::Named) && !named_body_is_one_value(decoded_body) {
+            return Self::error("invalid_request", ExecStatus::BadRequest, reply_codec);
         }
         let record = grant.state.record();
         let decision = classify_request(
@@ -312,10 +380,10 @@ impl RestExecutor<Verified> for RestHandler {
             Decision::Denied(code) => {
                 metrics::counter!("shamir_token_request_denied_total", "endpoint" => "rest")
                     .increment(1);
-                return Self::error(code, ExecStatus::Forbidden, BodyCodec::Named);
+                return Self::error(code, ExecStatus::Forbidden, reply_codec);
             }
             Decision::NotSupported(code) => {
-                return Self::error(code, ExecStatus::BadRequest, BodyCodec::Named)
+                return Self::error(code, ExecStatus::BadRequest, reply_codec)
             }
             Decision::Allowed(operation) => operation,
         };
@@ -328,23 +396,23 @@ impl RestExecutor<Verified> for RestHandler {
                 Ok(pair) => pair,
                 Err(BucketError::RateLimited(retry)) => {
                     self.service.counters().record_post_auth_rejection();
-                    return Self::rate_limited(retry);
+                    return Self::rate_limited(retry, reply_codec);
                 }
                 Err(BucketError::Unavailable) => {
-                    return Self::error("server_busy", ExecStatus::Unavailable, BodyCodec::Named)
+                    return Self::error("server_busy", ExecStatus::Unavailable, reply_codec)
                 }
             };
         // REST creates no subscription and disables push; conn_id is unused by this request path.
         let conn = ConnectionServices::without_push(0);
         let Some(execution_now_ns) = (self.clock)() else {
-            return Self::error("server_busy", ExecStatus::Unavailable, BodyCodec::Named);
+            return Self::error("server_busy", ExecStatus::Unavailable, reply_codec);
         };
         if !self.service.still_valid(grant, execution_now_ns) {
-            return Self::error("unauthorized", ExecStatus::Unauthorized, BodyCodec::Named);
+            return Self::error("unauthorized", ExecStatus::Unauthorized, reply_codec);
         }
-        let handler = self
-            .handler
-            .handle(&session, request, TokenEndpoint::Rest, &conn, codec);
+        let handler =
+            self.handler
+                .handle(&session, request, TokenEndpoint::Rest, &conn, reply_codec);
         let (result, hold) = crate::byte_budget::run_with_handoff(handler).await;
         metrics::histogram!("shamir_token_request_duration_seconds", "endpoint" => "rest")
             .record(started.elapsed().as_secs_f64());
@@ -358,13 +426,13 @@ impl RestExecutor<Verified> for RestHandler {
             Err(HandleDenial::Forbidden(code)) => {
                 metrics::counter!("shamir_token_request_denied_total", "endpoint" => "rest")
                     .increment(1);
-                Self::error(code, ExecStatus::Forbidden, BodyCodec::Named)
+                Self::error(code, ExecStatus::Forbidden, reply_codec)
             }
             Err(HandleDenial::BadRequest(code)) => {
-                Self::error(code, ExecStatus::BadRequest, BodyCodec::Named)
+                Self::error(code, ExecStatus::BadRequest, reply_codec)
             }
             Err(HandleDenial::ApplicationError) => {
-                Self::error("application_error", ExecStatus::Ok, BodyCodec::Named)
+                Self::error("application_error", ExecStatus::Ok, reply_codec)
             }
         }
     }

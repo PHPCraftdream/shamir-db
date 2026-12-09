@@ -70,13 +70,13 @@ async fn send_internal_error(sender: &mpsc::Sender<WriterMsg>, rid: Option<u32>)
     }
 }
 
-fn denied_body(code: &'static str) -> Option<Vec<u8>> {
+fn denied_body(code: &'static str, codec: BodyCodec) -> Option<Vec<u8>> {
     encode_reply(
         &DbResponse::Error {
             code: code.to_owned(),
             message: code.to_owned(),
         },
-        BodyCodec::Named,
+        codec,
     )
     .ok()
 }
@@ -434,7 +434,7 @@ pub async fn run_token_halves<R, W>(
                     Err(HandleDenial::Forbidden(code)) => {
                         metrics::counter!("shamir_token_request_denied_total", "endpoint" => "ws")
                             .increment(1);
-                        let Some(response) = denied_body(code).and_then(|res| {
+                        let Some(response) = denied_body(code, codec).and_then(|res| {
                             encode_prereserved(&SuccessReply {
                                 rid: request_id,
                                 res: &res,
