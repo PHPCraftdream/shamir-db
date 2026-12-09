@@ -12,6 +12,7 @@ use shamir_query_builder::filter::eq;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_types::admin::CreatePublicationOp;
+use shamir_query_types::durability::{DurabilityOverride, WalCommitTier};
 use shamir_query_types::wire::repl::{ReplRepoInfo, ReplRequest, ReplResponse};
 use shamir_types::types::value::QueryValue;
 use zeroize::Zeroizing;
@@ -156,6 +157,109 @@ pub async fn update_row(admin: &Client, table: &str, id: &str, v: i64) {
         )
         .expect("update op builds");
     execute(admin, DB, batch).await;
+}
+
+/// Test-only (brief 194): the sparse per-repo override setting ONLY the
+/// WAL commit tier. Unused by the seed scenarios (their behaviour is
+/// unchanged: the default tier is `Buffered`).
+pub fn wal_tier_override(tier: WalCommitTier) -> DurabilityOverride {
+    DurabilityOverride {
+        wal_commit: Some(tier),
+        ..DurabilityOverride::default()
+    }
+}
+
+/// Test-only (brief 194): set the repo's WAL commit tier through the real
+/// admin ALTER REPO path; the override persists in the catalogue record so
+/// it survives crash/restart.
+pub async fn set_wal_commit_tier(admin: &Client, tier: WalCommitTier) {
+    let mut batch = Batch::new();
+    batch.id("wal-tier");
+    batch.op(
+        "alter",
+        ddl::alter_repo(REPO)
+            .durability(Some(wal_tier_override(tier)))
+            .build(),
+    );
+    execute(admin, DB, batch).await;
+}
+
+/// Test-only (brief 194): the live effective WAL commit tier from
+/// DESCRIBE REPO (`durability.wal_commit`).
+pub async fn effective_wal_commit(client: &Client) -> WalCommitTier {
+    let mut batch = Batch::new();
+    batch.id("describe");
+    batch.op("describe", ddl::describe_repo(REPO).build());
+    let response = client
+        .execute(DB, batch.build())
+        .await
+        .expect("describe repo");
+    assert!(
+        !response.results.contains_key("__error"),
+        "describe repo failed: {response:?}",
+    );
+    let record = response.results["describe"]
+        .records
+        .first()
+        .expect("describe returned a record");
+    let value = record.as_value();
+    let tier = value
+        .get("durability")
+        .and_then(|d| d.get("wal_commit"))
+        .and_then(QueryValue::as_str)
+        .expect("describe reports durability.wal_commit");
+    match tier {
+        "buffered" => WalCommitTier::Buffered,
+        "synced" => WalCommitTier::Synced,
+        other => panic!("unknown wal_commit tier reported: {other}"),
+    }
+}
+
+/// Test-only (brief 194): ONE transactional batch inserting one row with
+/// the same key/value into EACH of the two tables, so a killed attempted
+/// transaction is observable as all-or-nothing across tables.
+pub fn pair_batch(id: &str, v: i64) -> shamir_query_types::batch::BatchRequest {
+    let mut batch = Batch::new();
+    batch.id("put-pair");
+    batch.transactional();
+    batch.insert(
+        "items-row",
+        write::Insert::with_repo(REPO, TABLES[0]).rows([doc! {
+            "id" => id,
+            "v" => v,
+        }]),
+    );
+    batch.insert(
+        "audit-row",
+        write::Insert::with_repo(REPO, TABLES[1]).rows([doc! {
+            "id" => id,
+            "v" => v,
+        }]),
+    );
+    batch.build()
+}
+
+/// Test-only (brief 194): [`pair_batch`] sent and AWAITED to a full ACK.
+/// Beyond the batch-level `__error` check this asserts the transactional
+/// response: `transaction.is_committed()` with no transaction error — an
+/// acknowledged write is a genuinely COMMITTED write.
+pub async fn put_pair(admin: &Client, id: &str, v: i64) {
+    let response = admin
+        .execute(DB, pair_batch(id, v))
+        .await
+        .expect("pair write");
+    assert!(
+        !response.results.contains_key("__error"),
+        "pair write failed: {response:?}",
+    );
+    let tx = response
+        .transaction
+        .as_ref()
+        .expect("transactional pair write reports transaction info");
+    assert!(
+        tx.is_committed() && tx.error.is_none(),
+        "transactional pair write did not commit: {tx:?}",
+    );
 }
 
 /// Typed delete of key `id`.
