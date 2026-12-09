@@ -377,7 +377,11 @@ fn seed_store_locked(data_dir: &std::path::Path) -> bool {
         if !root.join("version").is_file() || !lock.is_file() {
             return false;
         }
-        match std::fs::OpenOptions::new().read(true).write(true).open(&lock) {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock)
+        {
             Ok(file) => matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
             Err(_) => false,
         }

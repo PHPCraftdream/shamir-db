@@ -29,19 +29,18 @@ use shamir_types::types::value::QueryValue;
 /// The accepted select-form frame (task #2196): `InsertOp { insert_into:
 /// "users", values: [{"qty": 1}], records_idmsgpack: [], select: None,
 /// on_conflict: Some(InsertConflict { target: ["name"], action: Select }) }`.
-/// 28 bytes; recount 1: 1 header + 7 + 7 + 13 = 28; recount 2:
-/// [00 + a5"users" = 7] + [01 + 91 81 a3"qty" 01 = 7] +
-/// [04 + 82 00 91 a1"name" 01 00 = 13].
+/// 27 bytes; recount: [83 header = 1] + [00 + a5"users" = 7] +
+/// [01 + 91 81 a3"qty" 01 = 8] + [04 + 82 00 91 a4"name" 01 00 = 11].
 const INSERT_ONCONFLICT_SELECT: &[u8] = &[
     0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82, 0x00, 0x91, 0xa1, b'n', b'a', b'm', b'e', 0x01, 0x00,
+    0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0x00,
 ];
 
 /// Unknown action id: the accepted frame with the `action` slot carrying
 /// declaration id 1, which `ConflictAction` does not declare.
 const INSERT_ONCONFLICT_UNKNOWN_ACTION: &[u8] = &[
     0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82, 0x00, 0x91, 0xa1, b'n', b'a', b'm', b'e', 0x01, 0x01,
+    0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0x01,
 ];
 
 /// Wrong slot: the NIL marker at the numeric variant site of
@@ -50,7 +49,7 @@ const INSERT_ONCONFLICT_UNKNOWN_ACTION: &[u8] = &[
 /// both the Rust and the TypeScript decoder).
 const INSERT_ONCONFLICT_WRONG_SLOT: &[u8] = &[
     0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82, 0x00, 0x91, 0xa1, b'n', b'a', b'm', b'e', 0x01, 0xc0,
+    0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0xc0,
 ];
 
 /// Truncated: the accepted frame cut INSIDE the `on_conflict` payload, after
