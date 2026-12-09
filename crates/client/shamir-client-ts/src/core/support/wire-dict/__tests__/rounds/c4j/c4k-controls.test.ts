@@ -347,7 +347,7 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     const leaf = new Uint8Array([0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, 0x78]);
     const wrapAdd = (inner: Uint8Array): Uint8Array => bytes([0x81, 0x00, 0x82, 0x00], inner, [0x01], leaf);
     const exprValue = (extraFrames: number): Uint8Array => {
-      let wire = leaf;
+      let wire: Uint8Array = leaf;
       for (let level = 0; level < extraFrames; level += 1) wire = wrapAdd(wire);
       return wire;
     };
