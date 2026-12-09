@@ -53,6 +53,8 @@ export const SLICE_ENUMS = Object.freeze({
   'ValueCompareOp': Object.freeze(['eq', 'ne', 'gt', 'gte', 'lt', 'lte']),
   'FilterExprOp': Object.freeze(['add', 'sub', 'mul', 'div', 'mod', 'neg', 'concat', 'lower', 'upper', 'trim', 'length', 'and', 'or', 'not', 'eq', 'ne', 'gt', 'gte', 'lt', 'lte']),
   'FkAction': Object.freeze(['no_action', 'restrict', 'cascade', 'set_null']),
+  'ExportPhase': Object.freeze(['waiting_for_gate', 'exporting', 'verifying', 'done', 'failed', 'cancelled']),
+  'ExportFailure': Object.freeze(['timed_out', 'unsupported_content', 'io', 'verification', 'internal']),
   'ReplDirection': Object.freeze(['pull', 'push', 'both']),
   'ReplMode': Object.freeze(['read_only', 'read_write']),
   'SchemaMigrationErrorCode': Object.freeze(['schema_migration_in_progress', 'schema_migration_in_doubt', 'schema_migration_checksum_mismatch', 'schema_migration_gap', 'schema_migration_predecessor_mismatch', 'schema_migration_follower_read_only', 'schema_migration_durability_unavailable', 'schema_migration_postcondition_failed', 'schema_migration_identity_mismatch']),
@@ -1023,6 +1025,30 @@ export const SLICE_STRUCTS = Object.freeze({
     deny: true,
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'cancel_export', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'is_false']] }),
+    ]),
+  }),
+  'ExportStartReceipt': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'export_id', type: 'string', option: false, serde: [] }),
+    ]),
+  }),
+  'ExportStatusReceipt': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'export_id', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'phase', type: 'ExportPhase', option: false, serde: [] }),
+      Object.freeze({ index: 2, wire: 'sections', type: 'u64', option: false, serde: [] }),
+      Object.freeze({ index: 3, wire: 'items', type: 'u64', option: false, serde: [] }),
+      Object.freeze({ index: 4, wire: 'bytes', type: 'u64', option: false, serde: [] }),
+      Object.freeze({ index: 5, wire: 'artifact_name', type: 'string', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 6, wire: 'failure', type: 'ExportFailure', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+    ]),
+  }),
+  'ExportCancelReceipt': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'cancelled', type: 'bool', option: false, serde: [] }),
     ]),
   }),
   'CreateValidatorOp': Object.freeze({
