@@ -13428,8 +13428,8 @@
    "path": "src/admin/types/ddl/migration_ops.rs",
    "kind": "enum",
    "impl": "derived",
-   "verdict": "named",
-   "reason": "response payload of the export admin ops, decoded through the QueryValue bridge (QueryResult.value)",
+   "verdict": "indexed",
+   "reason": "part of typed export-status reply record DTO (reply id 1); named mode retains its existing DTO projection",
    "serde": [
     {
      "name": "rename_all",
@@ -13473,16 +13473,15 @@
      "shape": "unit",
      "serde": []
     }
-   ],
-   "unreachable_reason": "unvisited: response-only export status sub-enum; no reachable field type names it"
+   ]
   },
   "ExportFailure": {
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/migration_ops.rs",
    "kind": "enum",
    "impl": "derived",
-   "verdict": "named",
-   "reason": "response payload of the export admin ops, decoded through the QueryValue bridge (QueryResult.value)",
+   "verdict": "indexed",
+   "reason": "part of typed export-status reply record DTO (reply id 1); named mode retains its existing DTO projection",
    "serde": [
     {
      "name": "rename_all",
@@ -13520,16 +13519,15 @@
      "shape": "unit",
      "serde": []
     }
-   ],
-   "unreachable_reason": "unvisited: response-only export payload; no reachable field type names it"
+   ]
   },
   "ExportStartReceipt": {
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/migration_ops.rs",
    "kind": "struct",
    "impl": "derived",
-   "verdict": "named",
-   "reason": "response payload of StartExport, decoded through the QueryValue bridge (QueryResult.value)",
+   "verdict": "indexed",
+   "reason": "typed export-start reply record DTO (reply id 0); named mode retains its existing DTO projection",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -13542,16 +13540,15 @@
      "type": "String",
      "serde": []
     }
-   ],
-   "unreachable_reason": "unvisited: response-only payload of BatchOp::StartExport; no reachable field type names it"
+   ]
   },
   "ExportStatusReceipt": {
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/migration_ops.rs",
    "kind": "struct",
    "impl": "derived",
-   "verdict": "named",
-   "reason": "response payload of ExportStatus, decoded through the QueryValue bridge (QueryResult.value)",
+   "verdict": "indexed",
+   "reason": "typed export-status reply record DTO (reply id 1); named mode retains its existing DTO projection",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -13616,16 +13613,15 @@
       }
      ]
     }
-   ],
-   "unreachable_reason": "unvisited: response-only payload of BatchOp::ExportStatus; no reachable field type names it"
+   ]
   },
   "ExportCancelReceipt": {
    "crate": "shamir-query-types",
    "path": "src/admin/types/ddl/migration_ops.rs",
    "kind": "struct",
    "impl": "derived",
-   "verdict": "named",
-   "reason": "response payload of CancelExport, decoded through the QueryValue bridge (QueryResult.value)",
+   "verdict": "indexed",
+   "reason": "typed export-cancel reply record DTO (reply id 2); named mode retains its existing DTO projection",
    "serde": [
     {
      "name": "deny_unknown_fields"
@@ -13638,8 +13634,7 @@
      "type": "bool",
      "serde": []
     }
-   ],
-   "unreachable_reason": "unvisited: response-only payload of BatchOp::CancelExport; no reachable field type names it"
+   ]
   },
   "CreateValidatorOp": {
    "crate": "shamir-query-types",
