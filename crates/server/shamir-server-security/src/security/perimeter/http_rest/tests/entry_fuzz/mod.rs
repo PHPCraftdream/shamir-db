@@ -16,6 +16,7 @@
 //! Allocation: no counting allocator here; this test binary has no
 //! `#[global_allocator]` of its own and none may be added.
 
+mod codec_dispatch_tests;
 #[path = "prng.rs"]
 mod prng;
 

@@ -48,6 +48,7 @@ use shamir_connect::server::token::{
 use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::Query;
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::DbRequest;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -90,6 +91,7 @@ impl NativeDbHandler for PongHandler {
         _session: &'a Session,
         _request: DbRequest,
         _conn: &'a ConnectionServices,
+        _codec: BodyCodec,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'a>> {
         self.executions.fetch_add(1, Ordering::Relaxed);
         Box::pin(async { Ok(b"pong".to_vec()) })

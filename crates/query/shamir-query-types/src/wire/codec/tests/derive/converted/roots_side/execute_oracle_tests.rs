@@ -139,6 +139,7 @@ fn insert_entry() -> QueryEntry {
             values: vec![QueryValue::Map(record)],
             records_idmsgpack: Vec::new(),
             select: None,
+            on_conflict: None,
         }),
         return_result: true,
         after: Vec::new(),

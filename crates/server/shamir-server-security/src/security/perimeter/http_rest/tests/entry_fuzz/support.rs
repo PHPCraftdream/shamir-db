@@ -15,6 +15,7 @@ use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
@@ -217,6 +218,7 @@ type NativeHandlerFn = Arc<
             &'a shamir_connect::server::session::Session,
             DbRequest,
             &'a shamir_connect::server::conn_services::ConnectionServices,
+            BodyCodec,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'a>,
         > + Send
@@ -230,7 +232,7 @@ pub(crate) fn recording_executor(f: &Fixture) -> RecordingExecutor {
     let calls_in_handler = Arc::clone(&calls);
     let requests = Arc::new(Mutex::new(Vec::new()));
     let requests_in_handler = Arc::clone(&requests);
-    let handler: NativeHandlerFn = Arc::new(move |_session, request, _conn| {
+    let handler: NativeHandlerFn = Arc::new(move |_session, request, _conn, _codec| {
         calls_in_handler.fetch_add(1, Ordering::SeqCst);
         requests_in_handler
             .lock()

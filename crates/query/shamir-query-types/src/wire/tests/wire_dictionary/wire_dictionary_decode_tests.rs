@@ -233,6 +233,7 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
                 values: vec![QueryValue::Str("alice".to_string())],
                 records_idmsgpack: Vec::new(), // key 2 absent → default
                 select: None,                  // key 3 absent → default
+                on_conflict: None,             // key 4 absent → default
             }),
             return_result: true, // default_return() = true, omitted on the wire
             after: Vec::new(),
@@ -313,6 +314,7 @@ fn write_ops_decode_integer_keyed_directly() {
         select: Some(InsertSelect {
             fields: Some(vec!["id".to_string()]),
         }),
+        on_conflict: None, // key 4 absent → default
     };
     assert_indexed_matches_named(&buf, &expected);
 
@@ -835,6 +837,7 @@ fn query_entry_named_key_decodes_insert_payload() {
             values: Vec::new(),
             records_idmsgpack: Vec::new(), // key 2 absent → default
             select: None,                  // key 3 absent → default
+            on_conflict: None,             // key 4 absent → default
         }),
         return_result: true, // default_return() = true, omitted on the wire
         after: Vec::new(),
