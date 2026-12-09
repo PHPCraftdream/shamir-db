@@ -470,6 +470,12 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     // (f1ec38025): {"_id": base58 "1111111111111111" (fixstr16, 0xb0), "b": 7}, 25 bytes.
     'queryrecord-inserted-id-map-b-seven': '82a35f6964b031313131313131313131313131313131a16207',
     'queryrecord-bin-idbytes': 'c4020102',
+    // Round-2 additions: the four FieldRuleDto NUMERIC goldens (the same
+    // exact literals the FieldRuleDto describe pins in `hexByName`).
+    'field-rule-minimal': '820091a16101a3696e74',
+    'field-rule-simple': '840091a46e616d6501a6737472696e6703c30a02',
+    'field-rule-keyset-min': '840091a46e616d6501a6737472696e6702c306810005',
+    'field-rule-full': 'de00150091a16101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa47575696410820091a16201a13e118300a17401a163020112c313c314c3',
   };
 
   it('every remainder golden round trips through the slice codec byte for byte', () => {

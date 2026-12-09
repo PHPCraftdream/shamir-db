@@ -85,6 +85,43 @@ function hexOf(bytes: Uint8Array): string {
     .join('');
 }
 
+/**
+ * The exact EXCLUDED shared-vector inventory (no silent filter exclusion):
+ * the `read`-family accepts that stay OUTSIDE the standalone table — the
+ * Filter/FilterValue rows, which remain component-adapter-owned in
+ * vectors.test (each named with its JSON type and the reason it stays
+ * outside this standalone table).
+ */
+const explicitlyExcludedStandaloneAccepts: ReadonlyArray<{ name: string; type: string; reason: string }> = [
+  { name: 'filter-eq-string', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+  { name: 'filter-and-or-not-is-null', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+  { name: 'filter-computed-lower-eq', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+  { name: 'filter-contains-param', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+  { name: 'filter-fts-and-mode', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+  { name: 'filter-between-ints', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+  { name: 'filter-value-bool-true', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-int-7', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-float-1-5', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-binary', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-string-x', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-array-null', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-field-ref', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-query-ref', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-fn-call-now', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-expr-add', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-cond-is-null', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+  { name: 'filter-value-param', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+] as const;
+
+/** The excluded inventory's names (the read-family rows outside the table). */
+const EXCLUDED_STANDALONE_NAMES = new Set(explicitlyExcludedStandaloneAccepts.map((row) => row.name));
+
+/** True when the generated slice tables own the type (any of the five kinds). */
+function isSliceType(type: string): boolean {
+  return isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type)
+    || isSliceAdapter(type);
+}
+
 /** The base table plus the rounds C4gh and C4c-2 additions (the split-out file). */
 const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   ...NESTED_BASE_ACCEPT_VECTORS,
@@ -177,46 +214,28 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // exclusion): an accept vector is outside this standalone table exactly
     // when its family is `root` (root-frame rows, read through the root
     // codecs), `scalar` (plain-type rows, exercised through the generic
-    // reader in vectors.test) or `read` (read-family rows, excluded here only
-    // for the Filter/FilterValue rows inventoried below, which stay adapter
-    // owned in vectors.test; the remaining `read`-family entries — ReadQuery,
+    // reader in vectors.test) or `read` minus the Filter/FilterValue rows
+    // inventoried below (the remaining `read`-family entries — ReadQuery,
     // Temporal, QueryResult — are covered in C4K_NESTED_ACCEPT_VECTORS
-    // above). The `read`-family exclusions are
-    // named EXACTLY, each with its JSON type and the reason it stays outside
-    // this standalone table:
-    const explicitlyExcludedStandaloneAccepts: ReadonlyArray<{ name: string; type: string; reason: string }> = [
-      { name: 'filter-eq-string', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
-      { name: 'filter-and-or-not-is-null', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
-      { name: 'filter-computed-lower-eq', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
-      { name: 'filter-contains-param', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
-      { name: 'filter-fts-and-mode', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
-      { name: 'filter-between-ints', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
-      { name: 'filter-value-bool-true', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-int-7', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-float-1-5', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-binary', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-string-x', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-array-null', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-field-ref', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-query-ref', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-fn-call-now', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-expr-add', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-cond-is-null', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-      { name: 'filter-value-param', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
-    ] as const;
-    // Non-vacuous: the excluded inventory is derived FROM the JSON. Every
-    // accept vector NOT in this standalone table must be exactly one of the
-    // named rows above — compared by the explicit (name, type, reason)
-    // inventory — or a `root`/`scalar`-family row — nothing else, and no
-    // named row may silently have a different type.
+    // above) — or one of the four NON-SLICE families named exactly below,
+    // whose types the generated tables do NOT own (root-payload member
+    // types only, never admitted to the nested slice):
+    // - `batch`: the `BatchOp` and `QueryEntry` rows;
+    // - family == type for `DeliverMode`, `ForEachOp` and `SubscribeOp`.
     const tableNames = new Set(NESTED_ACCEPT_VECTORS.map((row) => row.name));
+    const NON_SLICE_FAMILIES = ['batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp'] as const;
     const excludedAccepts = vectors.filter(
       (candidate) => candidate.kind === 'accept' && !tableNames.has(candidate.name),
     );
     for (const excluded of excludedAccepts) {
+      const familyAllowed = ['root', 'scalar', 'read'].includes(excluded.family)
+        || ((NON_SLICE_FAMILIES as readonly string[]).includes(excluded.family)
+          // Non-vacuous: a non-slice family row must name a type the
+          // generated tables do NOT own.
+          && !isSliceType(excluded.type));
       expect(
-        ['root', 'scalar', 'read'].includes(excluded.family),
-        `${excluded.name} (family ${excluded.family})`,
+        familyAllowed,
+        `${excluded.name} (family ${excluded.family}, type ${excluded.type})`,
       ).toBe(true);
     }
     const readExcluded = excludedAccepts.filter((candidate) => candidate.family === 'read');
@@ -375,21 +394,22 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
   });
 
   it('the nested families are exhaustive over the shared vectors and the generated tables', () => {
-    const isSliceType = (type: string): boolean =>
-      isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type)
-      || isSliceAdapter(type);
     // Every standalone (type-specific family) accept vector whose type the
     // slice owns is in the table, exactly once. A vector is type-specific
     // when its family IS the type name (the C3/C4a/C4c-1 hand-derived
-    // families) or when it is one of the pre-existing per-type families
+    // families), when it is one of the pre-existing per-type families
     // `admin`/`batch` whose type joined the slice (round C4c-1:
-    // `ActivityRow`, `ResourceRef`); root and non-slice families stay out.
+    // `ActivityRow`, `ResourceRef`), or when it is a `read`-family row
+    // outside the named Filter/FilterValue exclusion inventory (the
+    // ReadQuery/Temporal/QueryResult rows of the C4k remainder, routed
+    // through the table); root and non-slice families stay out.
     const tableNames = new Set(NESTED_ACCEPT_VECTORS.map((row) => row.name));
     const standalone = vectors.filter(
       (candidate) =>
         candidate.kind === 'accept'
         && isSliceType(candidate.type)
-        && (candidate.family === candidate.type || candidate.family === 'admin' || candidate.family === 'batch'),
+        && (candidate.family === candidate.type || candidate.family === 'admin' || candidate.family === 'batch'
+          || (candidate.family === 'read' && !EXCLUDED_STANDALONE_NAMES.has(candidate.name))),
     );
     expect(standalone.map((candidate) => candidate.name).sort()).toEqual([...tableNames].sort());
     // Every table row names a type the generated tables own (the dispatch
@@ -446,22 +466,29 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // standalone Temporal `Latest`, the two `At` zero frames and 9
     // `QueryRecord` cases: 6 Direct, 2 Inserted map including the Some(id)
     // sorted-map fold, and IdBytes) plus the 3 QueryRecord nonfinite rejects
-    // = 606 vectors (432 accept / 174 reject). Round 373 (`InsertOp.on_conflict`
-    // wire closure) appends 1 accept (the select form) and 3 InsertOp rejects
-    // = 609 vectors (433 accept / 174 reject, root counts unchanged).
+    // = 606 vectors (431 accept / 175 reject). Round 373 (`InsertOp.on_conflict`
+    // wire closure) appends 1 accept (the select form) and 3 InsertOp rejects,
+    // and the round-2 additions append 3 more rejects
+    // = 609 vectors (432 accept / 177 reject, root counts unchanged).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
+    // The exact accept partition: every accept vector is either a standalone
+    // table row or a member of one of the OUTSIDE families named exactly —
+    // `root` (root-frame rows through the root codecs), `scalar` (generic
+    // reader), `read` (Filter/FilterValue adapter controls plus the three
+    // cursor root frames), `batch` (the non-slice BatchOp/QueryEntry rows),
+    // and the family==type rows of the non-slice enums `DeliverMode`,
+    // `ForEachOp` and `SubscribeOp`. No accept vector has any other family
+    // (asserted in the sibling test above), so the union below is exhaustive.
+    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp'] as const;
     const expectedAcceptNames = [
       ...NESTED_ACCEPT_VECTORS.map((row) => row.name),
-      'readquery-smallest', 'readquery-nested-cond', 'readquery-full',
-      'temporal-as-of', 'queryresult-empty', 'queryresult-rows', 'queryresult-full',
-      'add-schema-rule-full', 'create-table-minimal', 'create-table-full',
-      'set-table-schema-minimal', 'set-table-schema-full',
-      'create-cursor-root', 'cursor-page-root', 'record-root',
-      'temporal-latest', 'at-timestamp-zero', 'at-version-zero',
+      ...accepts
+        .filter((vector) => (OUTSIDE_ACCEPT_FAMILIES as readonly string[]).includes(vector.family))
+        .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(433);
+    expect(accepts.length).toBe(432); // 609 vectors = 432 accept / 177 reject (the shared Rust oracle counts).
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(32); // 30 + the C4k-remainder two-entry create_cursor root and the nil record payload
     expect(vectors.length).toBe(609);

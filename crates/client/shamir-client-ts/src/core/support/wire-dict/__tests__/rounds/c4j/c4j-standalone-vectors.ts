@@ -68,13 +68,15 @@ export const C4J_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'query-value-f64-1-5', type: 'QueryValue', expected: { f64: 1.5 } },
   // Recount (16 bytes): 82 = fixmap(2); [00 + a5 "users" = 7] (default-repo
   // TableRef bare string); [01 + 91 81 a3 "qty" 01 = 8] (values array).
-  // Members 2 (records_idmsgpack, skip-empty) and 3 (select, skip-None)
-  // are ABSENT (holes). 1 + 7 + 8 = 16. Second recount: 32 hex digits.
+  // Members 2 (records_idmsgpack, skip-empty), 3 (select, skip-None) and
+  // 4 (on_conflict, skip-None — round 373) are ABSENT (holes). 1 + 7 + 8 = 16.
+  // Second recount: 32 hex digits.
   { name: 'insertop-values', type: 'InsertOp', expected: {
       insert_into: USERS,
       values: [qvMap([['qty', 1]])],
       records_idmsgpack: [],
       select: null,
+      on_conflict: null,
     } },
   // Recount (11 bytes): 82 = fixmap(2); [00 + a5 "users" = 7]; [02 + a1 "v"
   // = 3]. Ids 1 (where), 3 (select), 4 (expected_version) skipped.

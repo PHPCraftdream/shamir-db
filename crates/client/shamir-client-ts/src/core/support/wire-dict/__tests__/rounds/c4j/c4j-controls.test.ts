@@ -141,16 +141,20 @@ describe('round C4j: the write-op and data-terminal controls', () => {
   });
 
   it('InsertOp skipped records_idmsgpack and select stay holes and re-encode canonically', () => {
-    // The frame with only members 0 and 1: `records_idmsgpack` (skip-empty)
-    // and `select` (skip-None) are ABSENT (holes) on BOTH sides — the map
-    // header counts only the EMITTED members. `82 00 a5 "users" 01 90`
-    // = 9 bytes (1 + 7 + 1; second recount: 18 hex digits, even).
+    // The frame with only members 0 and 1: `records_idmsgpack` (skip-empty),
+    // `select` (skip-None) and `on_conflict` (skip-None, round 373) are
+    // ABSENT (holes) on BOTH sides — the map header counts only the EMITTED
+    // members (`insert_conflict_tests.rs`: serde computes the serialized
+    // field count at runtime, so `on_conflict: None` re-encodes as omitted).
+    // `82 00 a5 "users" 01 90` = 9 bytes (1 + 7 + 1; second recount: 18 hex
+    // digits, even).
     const decoded = read('8200a575736572730190', 'InsertOp') as Record<string, unknown>;
     expect(decoded).toEqual({
       insert_into: { repo: 'main', table: 'users' },
       values: [],
       records_idmsgpack: [],
       select: null,
+      on_conflict: null,
     });
     expect(write('InsertOp', decoded)).toBe('8200a575736572730190');
   });

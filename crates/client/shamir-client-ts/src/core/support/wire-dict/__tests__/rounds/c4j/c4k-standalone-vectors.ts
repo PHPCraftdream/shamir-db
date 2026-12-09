@@ -86,11 +86,14 @@ export const C4K_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   // 1: Select::all()}; every skipped member absent. Recount: 1 + 6 + 8 = 15.
   { name: 'readquery-smallest', type: 'ReadQuery', expected: query({
       from: { repo: 'main', table: 'users' }, select: { items: ['all'], distinct: false } }) },
-  // readquery-nested-cond (58 bytes): fixmap(3) + the Cond filter
-  // (read_query_tests.rs NUMERIC lines 41-49). Recount: 1 + 6 + 8 + 43.
+  // readquery-nested-cond (58 bytes): fixmap(3) + the `eq` filter whose
+  // VALUE is the `Cond` expression (read_query_tests.rs NUMERIC lines
+  // 41-49; the hand decode of the hex pins the Filter variant id 0 = `eq`
+  // — there is NO `cond` Filter variant — wrapping the FilterValue id 11
+  // `Cond{if, then, else}`). Recount: 1 + 6 + 8 + 43.
   { name: 'readquery-nested-cond', type: 'ReadQuery', expected: query({
       from: { repo: 'main', table: 'users' }, select: { items: ['all'], distinct: false },
-      where: { variant: 'cond', field: ['status'], value: { variant: 'Cond', cond: {
+      where: { variant: 'eq', field: ['status'], value: { variant: 'Cond', cond: {
         if: { variant: 'is_null', field: ['active'] },
         then: { variant: 'String', value: 'ready' },
         else: { variant: 'Null' } } } } }) },
