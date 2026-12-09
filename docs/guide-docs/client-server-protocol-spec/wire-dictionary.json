@@ -6448,6 +6448,20 @@
        "value": "Option::is_none"
       }
      ]
+    },
+    {
+     "name": "on_conflict",
+     "wire": "on_conflict",
+     "type": "Option<InsertConflict>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ]
     }
    ]
   },
@@ -6646,6 +6660,55 @@
     }
    ],
    "unreachable_reason": "unvisited: write-op response payload (BatchOp::Insert/Update/Delete/Set result); not typed into BatchResponse or any other DbResponse-reachable type"
+  },
+  "InsertConflict": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/write/insert_conflict.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain struct",
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
+   "fields": [
+    {
+     "name": "target",
+     "wire": "target",
+     "type": "Vec<String>",
+     "serde": []
+    },
+    {
+     "name": "action",
+     "wire": "action",
+     "type": "ConflictAction",
+     "serde": []
+    }
+   ]
+  },
+  "ConflictAction": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/write/insert_conflict.rs",
+   "kind": "enum",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain unit enum",
+   "serde": [
+    {
+     "name": "rename_all",
+     "value": "lowercase"
+    }
+   ],
+   "variants": [
+    {
+     "name": "Select",
+     "wire": "select",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
   },
   "CallOp": {
    "crate": "shamir-query-types",

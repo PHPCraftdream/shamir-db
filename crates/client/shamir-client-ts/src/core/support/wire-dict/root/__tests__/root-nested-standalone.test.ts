@@ -97,6 +97,21 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   ...C4J_NESTED_ACCEPT_VECTORS,
   ...C4J2_NESTED_ACCEPT_VECTORS,
   ...C4K_NESTED_ACCEPT_VECTORS,
+  // Round 373 (`InsertOp.on_conflict` wire closure): the select-form accept
+  // vector of #2196, whose exact numeric bytes the REAL Rust encoder pins in
+  // `converted/roots_side/insert_conflict_tests.rs`; the `expected` value is
+  // the exact named form `readSliceValue` produces for `InsertOp`.
+  {
+    name: 'insertop-onconflict-select',
+    type: 'InsertOp',
+    expected: {
+      insert_into: { repo: 'main', table: 'users' },
+      values: [{ entries: [{ key: 'qty', value: 1 }] }],
+      records_idmsgpack: [],
+      select: null,
+      on_conflict: { target: ['name'], action: 'select' },
+    },
+  },
 ];
 
 /** Structural deep equality: Uint8Array members compare element-wise. */
@@ -431,7 +446,9 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // standalone Temporal `Latest`, the two `At` zero frames and 9
     // `QueryRecord` cases: 6 Direct, 2 Inserted map including the Some(id)
     // sorted-map fold, and IdBytes) plus the 3 QueryRecord nonfinite rejects
-    // = 606 vectors (432 accept / 174 reject).
+    // = 606 vectors (432 accept / 174 reject). Round 373 (`InsertOp.on_conflict`
+    // wire closure) appends 1 accept (the select form) and 3 InsertOp rejects
+    // = 609 vectors (433 accept / 174 reject, root counts unchanged).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     const expectedAcceptNames = [
@@ -444,10 +461,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       'temporal-latest', 'at-timestamp-zero', 'at-version-zero',
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(432);
+    expect(accepts.length).toBe(433);
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(32); // 30 + the C4k-remainder two-entry create_cursor root and the nil record payload
-    expect(vectors.length).toBe(606);
+    expect(vectors.length).toBe(609);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

@@ -635,6 +635,15 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     ),
     ("SetOp", observe_reject::<SetOp>),
     ("UpdateOp", observe_reject::<UpdateOp>),
+    // Round 373 (`InsertOp.on_conflict` wire closure): the typed refusals of
+    // the conflict clause — the unknown `ConflictAction` action id (id 1
+    // beyond the single declared `Select`, a plain-enum unknown unsigned
+    // identifier), the NIL marker at the numeric variant site of
+    // `InsertConflict.action`, and the frame truncated inside the
+    // `on_conflict` payload — are all the `Decode` class, pinned by
+    // `converted/roots_side/insert_conflict_tests.rs`
+    // `insert_on_conflict_typed_refusals_name_the_exact_contract_class`.
+    ("InsertOp", observe_reject::<InsertOp>),
     // Round C4j-2 (task #2140): every class is the exact converted-oracle
     // case. `Pagination`: the unknown After/Page member ids are Decode
     // (`pagination_tests.rs` lines 311-380), the string/signed identifiers

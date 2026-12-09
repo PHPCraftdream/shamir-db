@@ -51,3 +51,22 @@ export const C4K_ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
  * longest path is now ReadQuery -> Select -> SelectItem -> SelectExpr ->
  * SelectExprValue). The set stays as the round's closed blocked-type gate. */
 export const C4K_BLOCKED_TYPES: ReadonlySet<string> = new Set([]);
+
+// ── Round 373 (`InsertOp.on_conflict` wire closure, brief
+// `373-wire-on-conflict-closure.md`) ────────────────────────────────────────
+/** The closed round-373 snapshot additions the generators must see and the
+ * independent mirrors must pin. BOTH types join the nested slice through the
+ * generators' OWN plain rules with NO widened fact — `ConflictAction` is the
+ * all-unit plain derived enum of the round (`SLICE_ENUMS`, bare declaration
+ * index, `indexed_keys.rs` `serialize_unit_variant`; oracle
+ * `converted/roots_side/insert_conflict_tests.rs`) and `InsertConflict` is a
+ * derived plain struct whose members are the `string-array` terminal and
+ * that slice enum — so no selection gate widens and no seed list grows
+ * beyond this inventory; it is the closed round fact the mirrors assert
+ * against the generated tables and the shared JSON vectors (accept
+ * `insertop-onconflict-select` covers `ConflictAction::Select`, the only
+ * declared variant, through the `InsertOp.on_conflict` key-4 slot). */
+export const C4L_SNAPSHOT_ADDITIONS: ReadonlySet<string> = new Set([
+  'InsertConflict',
+  'ConflictAction',
+]);
