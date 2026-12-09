@@ -42,9 +42,18 @@ export type RootPayloadEncoders = Readonly<Record<string, RootPayloadEncoder>>;
  * raw array to a caller would let one decode/encode mutate every later
  * application of the same default (regression-tested in `root.test.ts`).
  */
+function freshDefault(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(freshDefault);
+  if (typeof value === 'object' && value !== null && !(value instanceof Uint8Array)) {
+    const copy: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) copy[key] = freshDefault(child);
+    return copy;
+  }
+  return value;
+}
+
 function defaultValue(field: RootStructField): unknown {
-  const dv = field.dv;
-  return Array.isArray(dv) ? [...dv] : dv;
+  return freshDefault(field.dv);
 }
 
 /**
@@ -288,6 +297,24 @@ function skippedMember(field: RootStructField, raw: unknown): boolean {
     }
     if (predicate === 'FkAction::is_no_action') {
       return raw === 'no_action';
+    }
+    // Round C4k remainder: the three read-chain predicates, pinned by the
+    // ReadQuery/QueryResult goldens (`read_query_tests.rs` 21-432,
+    // `query_result.rs` 131-207). All three are value checks:
+    // `Pagination::is_none` skips the `#[default] None` unit variant (its
+    // named form is the bare wire string `'None'`), `Temporal::is_latest`
+    // skips the `#[default] Latest` unit variant (`'latest'`), and
+    // `std::ops::Not::not` (`QueryResult.skipped`, `!*b`) skips a `false`
+    // bool exactly like `is_false`. Any other predicate stays unpinned (the
+    // TypeError below).
+    if (predicate === 'Pagination::is_none') {
+      return raw === 'None';
+    }
+    if (predicate === 'Temporal::is_latest') {
+      return raw === 'latest';
+    }
+    if (predicate === 'std::ops::Not::not') {
+      return raw === false;
     }
     throw new TypeError(`struct field "${field.wire}" has an unpinned skip_serializing_if predicate`);
   }

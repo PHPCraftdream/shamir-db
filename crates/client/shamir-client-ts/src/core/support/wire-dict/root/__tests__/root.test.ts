@@ -132,8 +132,11 @@ describe('root codec slice: accept vectors', () => {
     // adapter-riding frames (get_record, tx_committed) and the round C4d
     // `repl` frame over the `ReplRequest` ext enum; only execute is outside
     // the slice. Round C4f adds 5 DbResponse root accepts
-    // (activity_page ×2, ddl_op_status ×2, status): 49 + 5 C4f = 54.
-    expect(tested).toBe(54);
+    // (activity_page ×2, ddl_op_status ×2, status): 49 + 5 C4f = 54. The
+    // C4k remainder adds the three cursor roots (create_cursor,
+    // cursor_page, record — each pinned by `cursor_roots_tests.rs`):
+    // 54 + 3 = 57.
+    expect(tested).toBe(57);
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {
@@ -353,6 +356,35 @@ describe('root codec slice: struct payload members (Rust parity)', () => {
     expect(strictKindOf(() => decodeDbResponse(bytes))).toBe('decode');
   });
 
+  it('a pinned object default is fresh per decode', () => {
+    // map3 {1: "db0", 2: ReadQuery{0: TableRef "users"}, 3: 50}: `from` is a
+    // REQUIRED member and `select` is OMITTED (the pinned `default_select`).
+    const omittedSelect = new Uint8Array([
+      0x81, (REQUEST_TABLE.create_cursor as RootVariantEntry).id,
+      0x83, 0x01, 0xa3, 0x64, 0x62, 0x30,
+      0x02, 0x81, 0x00, 0xa5, 0x75, 0x73, 0x65, 0x72, 0x73,
+      0x03, 0x32,
+    ]);
+    const first = decodeDbRequest(omittedSelect);
+    const second = decodeDbRequest(omittedSelect);
+    expect(first.query).toEqual({
+      from: { repo: 'main', table: 'users' },
+      select: { items: ['all'], distinct: false },
+      where: null, group_by: null, order_by: null, pagination: 'None',
+      count_total: false, temporal: 'latest', with_version: false, explain: false,
+    });
+    expect(second.query).toEqual(first.query);
+    expect(second.query).not.toBe(first.query);
+    const firstSelect = (first.query as { select: { items: unknown[] } }).select;
+    const secondSelect = (second.query as { select: { items: unknown[] } }).select;
+    expect(secondSelect).not.toBe(firstSelect);
+    expect(secondSelect.items).not.toBe(firstSelect.items);
+    firstSelect.items.push('mutated');
+    expect(secondSelect).toEqual({ items: ['all'], distinct: false });
+    expect(secondSelect.items).toEqual(['all']);
+  });
+
+
   it('a pinned array default is copied per application, on decode and encode', () => {
     // Regression: `create_scram_user.roles` carries the pinned Rust default
     // `dv: []` — a shared table constant. Handing out the raw array would let
@@ -371,6 +403,7 @@ describe('root codec slice: struct payload members (Rust parity)', () => {
     (third.roles as string[]).push('mutated');
     expect(decodeDbRequest(bytes).roles).toEqual([]);
   });
+
 
   it('a scalar where a nested slice STRUCT is expected is decode, not invalid-shape', () => {
     // {shape_stats_page(12): {0: 0}} — member `page` is the nested struct

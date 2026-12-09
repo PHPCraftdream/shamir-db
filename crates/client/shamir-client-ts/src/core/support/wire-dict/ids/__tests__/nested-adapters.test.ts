@@ -49,11 +49,13 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       // Round C4j: `InsertedRecord` (snapshot index 60) slots in after
       // `TransactionInfo` (52).
       'InsertedRecord',
+      // Round C4k: `QueryRecord` (snapshot index 92) slots in after
+      // `InsertedRecord` (60) and before `Filter` (101).
+      'QueryRecord',
       'Filter',
       'FilterValue',
       // Round C4k: `FieldRuleDto` (snapshot index 128) slots in after
-      // `FilterValue` (103) and before `RecordId` (222); `QueryRecord`
-      // (snapshot index 92) stays OUT (no converted exact-byte oracle).
+      // `FilterValue` (103) and before `RecordId` (222).
       'FieldRuleDto',
       'RecordId',
       // Round C4j: `QueryValue` (snapshot index 224) between `RecordId`
@@ -139,7 +141,9 @@ describe('adapter-owned family drift (round C4c-2)', () => {
       // `functional_args` resolve through the registry; pinned by
       // constraints_dto_wire_tests.rs 92-347 and create_index_op_tests.rs
       // 92-302).
-      'ConstraintsDto', 'CreateIndexOp'];
+      'ConstraintsDto', 'CreateIndexOp',
+      // Round C4k remainder: read/DDL adapter-mapped structs are independently seeded.
+      'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp'];
     for (const [name, table] of Object.entries(SLICE_STRUCTS)) {
       if (c4hiSeeded.has(name)) continue;
       for (const field of table.fields) {
@@ -214,6 +218,9 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     };
     expect(sliceSelection(candidate).has('SyntheticTableRefHolder')).toBe(false);
     expect(sliceSelection(candidate, new Set(['SyntheticTableRefHolder'])).has('SyntheticTableRefHolder')).toBe(true);
+    for (const seeded of ['ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp']) {
+      expect(SLICE.has(seeded), seeded).toBe(true);
+    }
     // Round C4hi: the committed seeds admit the six adapter-riding structs.
     for (const seeded of ['DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp']) {
       expect(SLICE.has(seeded), seeded).toBe(true);

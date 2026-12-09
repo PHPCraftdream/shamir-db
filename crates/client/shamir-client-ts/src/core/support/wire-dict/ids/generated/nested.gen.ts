@@ -245,6 +245,21 @@ export const SLICE_EXT_ENUMS = Object.freeze({
       Object.freeze({ index: 1, wire: 'timestamp', unit: false, newtype: true, fields: Object.freeze([Object.freeze({ index: 0, wire: '0', type: 'u64', option: false, serde: [] })]) }),
     ]),
   }),
+  'Temporal': Object.freeze({
+    deny: true,
+    variants: Object.freeze([
+      Object.freeze({ index: 0, wire: 'latest', unit: true, fields: Object.freeze([]) }),
+      Object.freeze({ index: 1, wire: 'as_of', unit: false, fields: Object.freeze([
+        Object.freeze({ index: 0, wire: 'at', type: 'At', option: false, serde: [] }),
+      ]) }),
+      Object.freeze({ index: 2, wire: 'history', unit: false, fields: Object.freeze([
+        Object.freeze({ index: 0, wire: 'from', type: 'At', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+        Object.freeze({ index: 1, wire: 'to', type: 'At', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+        Object.freeze({ index: 2, wire: 'limit', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+        Object.freeze({ index: 3, wire: 'order', type: 'OrderDirection', option: false, dv: 'asc', serde: [['default']] }),
+      ]) }),
+    ]),
+  }),
   'DdlOpKind': Object.freeze({
     deny: false,
     plain: true,
@@ -544,6 +559,28 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 0, wire: 'unsubscribe', type: 'u64', option: false, serde: [] }),
     ]),
   }),
+  'ReadQuery': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'from', type: 'TableRef', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'select', type: 'Select', option: false, dv: { items: ['all'], distinct: false }, serde: [['default', 'default_select']] }),
+      Object.freeze({ index: 2, wire: 'where', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 3, wire: 'group_by', type: 'GroupBy', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 4, wire: 'order_by', type: 'OrderBy', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 5, wire: 'pagination', type: 'Pagination', option: false, dv: 'None', serde: [['default'], ['skip_serializing_if', 'Pagination::is_none']] }),
+      Object.freeze({ index: 6, wire: 'count_total', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'is_false']] }),
+      Object.freeze({ index: 7, wire: 'temporal', type: 'Temporal', option: false, dv: 'latest', serde: [['default'], ['skip_serializing_if', 'Temporal::is_latest']] }),
+      Object.freeze({ index: 8, wire: 'with_version', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'is_false']] }),
+      Object.freeze({ index: 9, wire: 'explain', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'is_false']] }),
+    ]),
+  }),
+  'Select': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'items', type: 'SelectItem', option: false, vec: true, serde: [] }),
+      Object.freeze({ index: 1, wire: 'distinct', type: 'bool', option: false, dv: false, serde: [['default']] }),
+    ]),
+  }),
   'GroupBy': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'fields', type: 'string-array', option: false, vec: true, serde: [] }), Object.freeze({ index: 1, wire: 'having', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] })]) }),
   'PaginationInfo': Object.freeze({
     deny: false,
@@ -580,6 +617,22 @@ export const SLICE_STRUCTS = Object.freeze({
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'table', type: 'string', option: false, serde: [] }),
       Object.freeze({ index: 1, wire: 'id', type: 'record-id-base58', option: false, serde: [['with', 'id_as_base58_string']] }),
+    ]),
+  }),
+  'QueryResult': Object.freeze({
+    deny: false,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'receipt', type: 'TransactionInfo', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 1, wire: 'records', type: 'QueryRecord', option: false, vec: true, serde: [] }),
+      Object.freeze({ index: 2, wire: 'stats', type: 'QueryStats', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 3, wire: 'pagination', type: 'PaginationInfo', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 4, wire: 'value', type: 'QueryValue', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 5, wire: 'explain', type: 'ExplainPlan', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 6, wire: 'skipped', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'std::ops::Not::not']] }),
+      Object.freeze({ index: 7, wire: 'versions', type: 'u64', option: true, vec: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 8, wire: 'corrupt_records', type: 'CorruptRecordRef', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }),
+      Object.freeze({ index: 9, wire: 'op_id', type: 'record-id-base58', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['with', 'crate::wire::record_id_string::option']] }),
+      Object.freeze({ index: 10, wire: 'ddl_status', type: 'DdlOpState', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
   'DdlOpStatus': Object.freeze({
@@ -708,6 +761,23 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 1, wire: 'op', type: 'string', option: false, serde: [] }),
     ]),
   }),
+  'SetTableSchemaOp': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'set_table_schema', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
+      Object.freeze({ index: 2, wire: 'schema', type: 'FieldRuleDto', option: false, vec: true, serde: [] }),
+      Object.freeze({ index: 3, wire: 'expected_version', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+    ]),
+  }),
+  'AddSchemaRuleOp': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'add_schema_rule', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
+      Object.freeze({ index: 2, wire: 'rule', type: 'FieldRuleDto', option: false, serde: [] }),
+    ]),
+  }),
   'RemoveSchemaRuleOp': Object.freeze({
     deny: true,
     fields: Object.freeze([
@@ -721,6 +791,16 @@ export const SLICE_STRUCTS = Object.freeze({
     fields: Object.freeze([
       Object.freeze({ index: 0, wire: 'get_table_schema', type: 'string', option: false, serde: [] }),
       Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
+    ]),
+  }),
+  'CreateTableOp': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'create_table', type: 'string', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] }),
+      Object.freeze({ index: 2, wire: 'if_not_exists', type: 'bool', option: false, dv: false, serde: [['default'], ['skip_serializing_if', 'is_false']] }),
+      Object.freeze({ index: 3, wire: 'retention', type: 'Retention', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 4, wire: 'schema', type: 'FieldRuleDto', option: true, vec: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
   'DropTableOp': Object.freeze({
@@ -1178,6 +1258,7 @@ export const SLICE_ADAPTERS = Object.freeze({
   'TableRef': Object.freeze({ adapter: 'table-ref', members: 2 }),
   'TransactionInfo': Object.freeze({ adapter: 'transaction-info', members: 9 }),
   'InsertedRecord': Object.freeze({ adapter: 'inserted-record', members: 2 }),
+  'QueryRecord': Object.freeze({ adapter: 'query-record', members: 0 }),
   'Filter': Object.freeze({ adapter: 'filter', members: 0 }),
   'FilterValue': Object.freeze({ adapter: 'filter-value', members: 0 }),
   'FieldRuleDto': Object.freeze({ adapter: 'field-rule-dto', members: 4 }),

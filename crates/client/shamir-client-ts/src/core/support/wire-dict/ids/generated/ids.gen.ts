@@ -144,6 +144,12 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 0, wire: 'user', type: 'string', option: true, serde: [] }),
     Object.freeze({ index: 1, wire: 'hmac', type: 'string', option: true, serde: [] }),
   ]),
+  'create_cursor': Object.freeze([
+    Object.freeze({ index: 0, wire: 'query_version', type: 'u32', option: false, dv: 0, serde: [['default', 'default_query_version']] }),
+    Object.freeze({ index: 1, wire: 'db', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 2, wire: 'query', type: 'ReadQuery', option: false, serde: [] }),
+    Object.freeze({ index: 3, wire: 'page_size', type: 'u32', option: false, serde: [] }),
+  ]),
   'fetch_next': Object.freeze([
     Object.freeze({ index: 0, wire: 'cursor_id', type: 'CursorId', option: false, serde: [] }),
     Object.freeze({ index: 1, wire: 'page_size', type: 'u32', option: true, dv: null, serde: [['default']] }),
@@ -235,6 +241,11 @@ export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 4, wire: 'kdf_parallelism', type: 'u32', option: false, serde: [] }),
     Object.freeze({ index: 5, wire: 'kdf_argon2_version', type: 'u8', option: false, serde: [] }),
   ]),
+  'cursor_page': Object.freeze([
+    Object.freeze({ index: 0, wire: 'cursor_id', type: 'CursorId', option: false, serde: [] }),
+    Object.freeze({ index: 1, wire: 'page', type: 'QueryResult', option: false, serde: [] }),
+    Object.freeze({ index: 2, wire: 'has_more', type: 'bool', option: false, serde: [] }),
+  ]),
   'cursor_closed': Object.freeze([
     Object.freeze({ index: 0, wire: 'cursor_id', type: 'CursorId', option: false, serde: [] }),
   ]),
@@ -246,6 +257,9 @@ export const DB_RESPONSE_PAYLOAD_FIELDS = Object.freeze({
   ]),
   'status': Object.freeze([
     Object.freeze({ index: 0, wire: 'status', type: 'OperatorStatus', option: false, serde: [] }),
+  ]),
+  'record': Object.freeze([
+    Object.freeze({ index: 0, wire: 'record', type: 'QueryRecord', option: false, serde: [] }),
   ]),
 });
 

@@ -440,26 +440,27 @@ describe('round C4f item 3: the oracle-pinned SelectExpr reject classes', () => 
     // the constant itself); here a frame nested one level deeper than the
     // budget is rejected as the plain budget `decode`, proving the bound is
     // the generated graph's own depth accounting.
-    expect(DEPTH).toBe(4);
+    expect(DEPTH).toBe(6); // round C4k remainder: ReadQuery admitted, the derived graph budget moved 5 -> 6
     // Depth accounting: each `Box<SelectExpr>` member consumes exactly one
     // budget level through the generated table recursion (no ad-hoc bound).
-    // The accepted chain is THREE Add nodes over the Field leaf — outer
-    // SelectExpr(4) + the three nested member levels — i.e. depth 4 of the
-    // budget 4; the rejected chain below is FOUR Add nodes + Field, one
+    // Round C4k moved the derived budget 4 -> 5 (Select admitted), so the
+    // accepted chain is FOUR Add nodes over the Field leaf — outer
+    // SelectExpr(5) + the four nested member levels, i.e. depth 5 of the
+    // budget 6; the rejected chain below is SIX Add nodes + Field, one
     // level past the budget. Each Add payload is `81 00 82 00 <left> 01
     // <right>` with the innermost leaf Field x `8104810091a178`.
     const leaf = '8104810091a178';
     const wrap = (inner: string): string => `81008200${inner}018104810091a178`;
-    const deep = wrap(wrap(wrap(leaf)));
+    const deep = wrap(wrap(wrap(wrap(wrap(leaf)))));
     // Recount #1: each `wrap` appends 12 bytes (`81008200` 4 +
-    // `018104810091a178` 8), so 3 wraps around the 7-byte leaf = 43 bytes.
-    // Recount #2: 86 hex digits, even.
-    expect(deep.length).toBe(86);
+    // `018104810091a178` 8), so 5 wraps around the 7-byte leaf = 67 bytes.
+    // Recount #2: 134 hex digits, even.
+    expect(deep.length).toBe(134);
     const decoded = readSliceValue(new StrictReader(bytesOfHex(deep)), 'SelectExpr', DEPTH) as Record<string, unknown>;
     expect(decoded).toMatchObject({ variant: 'add' });
     // One level deeper exceeds the budget and is the budget `decode` error.
-    const deeper = wrap(deep); // Recount #1: 43 + 12 = 55 bytes. Recount #2: 110 hex digits, even.
-    expect(deeper.length).toBe(110);
+    const deeper = wrap(deep); // Recount #1: 67 + 12 = 79 bytes. Recount #2: 158 hex digits, even.
+    expect(deeper.length).toBe(158);
     expect(() => readSliceValue(new StrictReader(bytesOfHex(deeper)), 'SelectExpr', DEPTH))
       .toThrowError(expect.objectContaining({ kind: 'decode' }));
   });

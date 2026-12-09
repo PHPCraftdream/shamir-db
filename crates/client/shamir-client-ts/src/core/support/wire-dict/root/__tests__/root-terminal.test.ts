@@ -220,7 +220,7 @@ function terminal(base: string): boolean {
   );
 }
 
-const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'FieldRuleDto']); // round C4k: the flat-21-field FieldRuleDto adapter (no committed struct rides it unseeded); `QueryRecord` stays OUT (no converted exact-byte oracle).
+const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'FieldRuleDto', 'QueryRecord']); // round C4k: the flat-21-field FieldRuleDto adapter and the QueryRecord passthrough terminal (query_record_tests.rs exact literals); no committed struct rides either unseeded.
 
 // Round C4f: the closed BASE58-MEMBER seed — the only slice struct allowed to
 // carry a `crate::wire::record_id_string` `with` on exactly `RecordId` (the
@@ -248,8 +248,8 @@ function isDirectBase58Fact(value: string | undefined): boolean {
 /**
  * Round C4f base58-seed exactness (mirror of the `BASE58_MEMBER_FIELD_SEEDS`
  * audit in `ids/nested-seeds.ts`): the seeded struct carries EXACTLY ONE
- * base58 rider — the pinned `op_id: RecordId` member with the single
- * `with: crate::wire::record_id_string` fact; a mutated/extra rider fails closed.
+ * base58 rider — the pinned `op_id: RecordId` member with the single `with`
+ * fact; a mutated/extra rider fails closed.
  */
 function base58SeedExact(fields: readonly LocalField[]): boolean {
   // Exactly ONE `op_id` field, raw type EXACTLY `RecordId`, carrying EXACTLY
@@ -267,8 +267,7 @@ function base58SeedExact(fields: readonly LocalField[]): boolean {
 
 // Round C4f: the ADAPTER-MEMBER seed — the only slice struct allowed to close
 // over a bare adapter-seed member base in the struct `allIn` check (the
-// `StatusRepository` gate: `DurabilityOverride` members plus the `StatusWal`
-// closure feeding the `OperatorStatus` closure of the `status` payload).
+// `StatusRepository` gate feeding the `OperatorStatus` closure of `status`).
 const ADAPTER_MEMBER_SEEDS: ReadonlySet<string> = new Set(['StatusRepository']);
 
 // Round C4f: the WIDENED-PARENT oracle seed — the only plain structs allowed
@@ -289,19 +288,22 @@ const C4F_UNSEEDED_SCHEMA_MIGRATION_REQUESTS: ReadonlySet<string> = new Set([
 ]);
 
 // Round C4j (task #2137): direct oracle seed — exact bytes = STATUS_NUMERIC
-// payload (bytes 2.., schema_migration_admin_op_tests.rs 158-163, asserted
-// 184-190) plus deny_unknown_fields reject frames (payload 2.. of 279-287).
-const C4J_ORACLE_SEEDS: ReadonlySet<string> = new Set(['SchemaMigrationStatusRequest']);
+// payload (schema_migration_admin_op_tests.rs 158-163/184-190, rejects 279-287).
+// Round C4k remainder: the five read/DDL structs join the SAME direct-oracle
+// gate (f1ec38025 pins each full reached shape; the ids mirrors govern their
+// closure — this selector needs only their NAMES as payload member bases).
+const C4J_ORACLE_SEEDS: ReadonlySet<string> = new Set(['SchemaMigrationStatusRequest',
+  'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp']);
 
 /**
  * Supported-field membership: no `flatten`, no `deserialize_with` beyond the
  * bytes-neutral `deserialize_tx_isolation`, no `with` beyond `serde_bytes` on
  * exact `Vec<u8>`, the pinned `record_id_wire` on `RecordId`, or — ONLY for a
- * caller seeded in `BASE58_MEMBER_SEEDS` — the C4f base58
- * `crate::wire::record_id_string` on `RecordId`. A member is admissible when
- * supported and its unwrapped base is terminal, in `slice`, or a closed
- * adapter seed. Shared at MODULE level (ordered before every caller) so both
- * selectors read the ONE declaration (a scoped const would be a TDZ hazard).
+ * caller seeded in `BASE58_MEMBER_SEEDS` — the C4f base58 fact on `RecordId`.
+ * A member is admissible when supported and its unwrapped base is terminal,
+ * in `slice`, or a closed adapter seed. Shared at MODULE level (ordered
+ * before every caller) so both selectors read the ONE declaration (a scoped
+ * const would be a TDZ hazard).
  */
 function memberSupported(field: LocalField, slice: ReadonlySet<string>, allowBase58Seed = false, usizeAsTerminal = false): boolean {
   const facts = field.serde ?? [];
@@ -349,12 +351,9 @@ const ROOT_ENUM_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['DbRequest:repl'])
 // `EXT_ENUM_ORACLE_SEEDS` in `ids/generate-nested.ts`.
 const EXT_ENUM_SEEDS: ReadonlySet<string> = new Set([
   'VisibilityWait', 'VisibilityState', 'ListOp', 'GroupRef',
-  // Round C4d: `ReplRequest` (mirrors `EXT_ENUM_ORACLE_SEEDS`).
-  'ReplRequest',
-  // Round C4f: the `DdlOpStatus` payload closure needs the externally tagged
-  // `DdlOpKind` (struct variants) and `DdlOpState` (unit + struct variants);
-  'DdlOpKind',
-  'DdlOpState',
+  // Round C4d: `ReplRequest` (mirrors `EXT_ENUM_ORACLE_SEEDS`); round C4f:
+  // the `DdlOpStatus` payload closure needs the ext `DdlOpKind`/`DdlOpState`.
+  'ReplRequest', 'DdlOpKind', 'DdlOpState',
 ]);
 
 // Round C4f: the INTERNALLY TAGGED enum seed — the only derived internally
@@ -558,7 +557,9 @@ function selectedPayloadVariants(root: string): readonly string[] {
 function selectedPayloadVariantsOf(root: string, snap: typeof snapshot): readonly string[] {
   const types = snap.types;
   const slice = sliceSelectionOf(snap);
-  const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']); // round C4k: `record` stays OUT (no converted exact-byte `QueryRecord` oracle).
+  // Round C4k remainder: +`record` (cursor_roots_tests.rs pins the exact
+  // root literals `81 1b 81 00 07` NUMERIC / 21 B NAMED).
+  const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed', 'record']);
   const selected: string[] = [];
   for (const variant of rootVariantsOf(root, snap.types)) {
     if (variant.shape === 'unit' || !variant.fields || variant.fields.length === 0) {
@@ -580,8 +581,7 @@ function selectedPayloadVariantsOf(root: string, snap: typeof snapshot): readonl
     // never a suffix heuristic) on a root payload member gains NO admission:
     // the base58 rule is closed to `DdlOpStatus` inside the slice; a root
     // payload carrying it directly has no closed seed of its own. The current
-    // C4f root variants (`ddl_op_status`, `status`, `activity_page`) need no
-    // such field.
+    // C4f root variants (`ddl_op_status`, `status`, `activity_page`) need no such field.
     const ridesDirectBase58 = (variant.fields as readonly LocalField[]).some((field) =>
       (field.serde ?? []).some((fact) => fact.name === 'with' && isDirectBase58Fact(fact.value)),
     );

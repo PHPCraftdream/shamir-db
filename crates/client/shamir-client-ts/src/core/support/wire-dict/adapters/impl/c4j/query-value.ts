@@ -38,8 +38,10 @@
  * Named-form TS value: the generic `WireValue` tree (null / boolean /
  * number / bigint / string / Uint8Array / arrays / boxed `{ f64 }`),
  * with maps as `{ entries }` in INSERTION order — `TMap` is an IndexMap
- * (shamir-collections lib.rs line 72), so encode preserves wire order and
- * a repeated key keeps its FIRST position with the LAST value.
+ * (shamir-collections lib.rs line 72), so encode preserves wire order; the
+ * decode REFUSES a duplicate map key with the typed decode error (master
+ * `insert_strict`, value.rs ~292-315: persisted and untrusted bytes are
+ * strict, a duplicate member never silently collapses or overrides).
  */
 
 import { WireStrictError } from '../../../primitives/errors.js';
@@ -140,11 +142,10 @@ export function readQueryValueTree(reader: StrictReader, depth: number): WireVal
         const value = readQueryValueTree(reader, depth - 1);
         const existing = positions.get(text);
         if (existing !== undefined) {
-          entries[existing]!.value = value;
-        } else {
-          positions.set(text, entries.length);
-          entries.push({ key: text, value });
+          throw decodeError(`duplicate map key: "${text}"`);
         }
+        positions.set(text, entries.length);
+        entries.push({ key: text, value });
         continue;
       }
       const key = reader.readKey();
@@ -152,15 +153,14 @@ export function readQueryValueTree(reader: StrictReader, depth: number): WireVal
         throw decodeError('an integer map key is not a QueryValue map key');
       }
       const value = readQueryValueTree(reader, depth - 1);
-      // IndexMap insert semantics (shamir-collections lib.rs line 72): a
-      // repeated key keeps its FIRST position and takes the LAST value.
+      // insert_strict (master value.rs ~292-315): a repeated key is a typed
+      // decode refusal, never a collapse or override.
       const existing = positions.get(key);
       if (existing !== undefined) {
-        entries[existing]!.value = value;
-      } else {
-        positions.set(key, entries.length);
-        entries.push({ key, value });
+        throw decodeError(`duplicate map key: "${key}"`);
       }
+      positions.set(key, entries.length);
+      entries.push({ key, value });
     }
     return { entries };
   }

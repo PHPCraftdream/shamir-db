@@ -35,7 +35,7 @@ use crate::call::CallOp;
 use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
 use crate::read::{
     AggFunc, At, CorruptRecordRef, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem,
-    OrderDirection, Pagination, SelectItem,
+    OrderDirection, Pagination, QueryRecord, SelectItem,
 };
 use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
@@ -398,7 +398,19 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // - `SelectItem` (`select_item_tests.rs` lines 109-617: exact bytes per
     //   variant, rejects; the numeric null of an `input` FilterValue is the
     //   unit index `00`).
+    // - `QueryRecord` (`converted/read_side/core/query_record_tests.rs`:
+    //   the Direct passthrough slots and the bin `IdBytes` routing frame).
+    ("QueryRecord", roundtrip::<QueryRecord>),
+
+    // - `Select` (`converted/read_side/filter/read_query_tests.rs`: the
+    //   `Select::all()` sub-frame of the ReadQuery golden, NUMERIC bytes
+    //   10-15; the Field item follows `select_item_tests.rs` 109-617).
+    ("Select", roundtrip::<crate::read::Select>),
     ("SelectItem", roundtrip::<SelectItem>),
+    // Round C4k: `Temporal` is mixed (Latest unit; AsOf and History payloads);
+    // its standalone Latest and AsOf bytes are established by temporal_tests.rs
+    // and ReadQuery FULL_NUMERIC respectively.
+    ("Temporal", roundtrip::<crate::read::Temporal>),
     // - `ConstraintsDto` (`constraints_dto_wire_tests.rs` lines 92-347: the
     //   default, each member alone, all members; no `deny_unknown_fields`).
     ("ConstraintsDto", roundtrip::<ConstraintsDto>),
@@ -415,11 +427,25 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // (`field_rule_numeric_simple_oracles_round_trip` and
     // `field_rule_numeric_full_round_trip_and_absence`, lines 290-446);
     // `MINIMAL_NUMERIC` lines 117-121 is DECODER coverage only.
-    // `QueryRecord`
-    // stays OUT: no converted oracle pins its exact numeric bytes with
-    // golden literals (`response_tests.rs` variant 27 asserts against
-    // `wire_encode` and prefix/roundtrip only).
+    // `FieldRuleDto` has sourced NUMERIC goldens in the C4k adapter controls;
+    // `QueryRecord` has six numeric round-trips plus its bin routing golden in
+    // query_record_tests.rs. Its direct non-finite float rejects are dispatched
+    // through the typed reject table below.
     ("FieldRuleDto", roundtrip::<crate::admin::FieldRuleDto>),
+    // Round C4k remainder (task #2030, prompt 350): exact-byte Rust oracle
+    // branch `wire-dict-4-oracle-c4k2b` (f1ec38025) pins ReadQuery, QueryResult,
+    // all three DDL ops, Temporal's mixed forms, Select and QueryRecord.
+    ("ReadQuery", roundtrip::<crate::read::ReadQuery>),
+    ("QueryResult", roundtrip::<crate::read::QueryResult>),
+    (
+        "AddSchemaRuleOp",
+        roundtrip::<crate::admin::AddSchemaRuleOp>,
+    ),
+    ("CreateTableOp", roundtrip::<crate::admin::CreateTableOp>),
+    (
+        "SetTableSchemaOp",
+        roundtrip::<crate::admin::SetTableSchemaOp>,
+    ),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -630,6 +656,30 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     // `InvalidIdentifier`; the scalar-at-struct-site cases follow the same
     // handwritten typed-error contract).
     ("FieldRuleDto", observe_reject::<crate::admin::FieldRuleDto>),
+    // Round C4k remainder: `QueryRecord` refuses the three non-finite
+    // top-level f64 frames as Decode (`query_record.rs` visit_f64
+    // 117-120; the JSON carries the exact NaN / +Inf / -Inf literals).
+    ("QueryRecord", observe_reject::<QueryRecord>),
+    // Round C4k remainder: the three DDL ops reject the undeclared member id
+    // beyond their declaration range as Decode (the exact oracle frames:
+    // `add_schema_rule_op_tests.rs` id 3 beyond 0..2,
+    // `create_table_op_tests.rs` id 5 beyond 0..4,
+    // `set_table_schema_op_tests.rs` id 4 beyond 0..3), and the cursor roots
+    // reject the two-entry root map as MultipleEntries and the nil `Record`
+    // payload as Decode (`cursor_roots_tests.rs`
+    // `cursor_roots_reject_unknown_tag_and_wrong_member_count`).
+    (
+        "AddSchemaRuleOp",
+        observe_reject::<crate::admin::AddSchemaRuleOp>,
+    ),
+    (
+        "CreateTableOp",
+        observe_reject::<crate::admin::CreateTableOp>,
+    ),
+    (
+        "SetTableSchemaOp",
+        observe_reject::<crate::admin::SetTableSchemaOp>,
+    ),
 ];
 
 fn expected_from_name(name: &str) -> Option<Expected> {

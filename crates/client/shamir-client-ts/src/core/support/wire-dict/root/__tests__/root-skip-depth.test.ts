@@ -3,24 +3,24 @@ import { describe, expect, it } from 'vitest';
 import { WireStrictError } from '../../primitives/errors.js';
 import { DB_REQUEST_IDS, DB_REQUEST_PAYLOAD_FIELDS, DB_RESPONSE_IDS, DB_RESPONSE_PAYLOAD_FIELDS } from '../../ids/generated/ids.gen.js';
 import { MAX_SKIP_DEPTH, SLICE_DEPTH_BUDGET, StrictReader } from '../../primitives/reader.js';
-import { SLICE_STRUCTS } from '../../ids/generated/nested.gen.js';
-import { readSliceValue, SLICE_CODEC } from '../nested.js';
-import { readStructPayload } from '../payload.js';
-import { decodeDbRequest } from '../request.js';
-import { decodeDbResponse } from '../response.js';
+import { SLICE_STRUCTS, SLICE_EXT_ENUMS } from '../../ids/generated/nested.gen.js';
 import type { RootStructField } from '../common.js';
+import { decodeDbRequest } from '../request.js';
+import { readSliceValue } from '../nested.js';
+import { decodeDbResponse } from '../response.js';
+
+interface RootVariant {
+  readonly id: number;
+  readonly unit: boolean;
+  readonly rust: string;
+}
 
 interface SliceStructTable {
   readonly fields: readonly RootStructField[];
 }
 
 const SLICE_STRUCT_TABLES = SLICE_STRUCTS as unknown as Readonly<Record<string, SliceStructTable>>;
-
-interface RootVariant {
-  readonly id: number;
-  readonly unit: boolean;
-}
-
+const SLICE_EXT_ENUMS_TABLES = SLICE_EXT_ENUMS as unknown as Readonly<Record<string, { readonly variants: readonly { readonly fields: readonly RootStructField[] }[] }>>;
 const REQUEST_IDS = DB_REQUEST_IDS as unknown as Readonly<Record<string, RootVariant>>;
 const RESPONSE_IDS = DB_RESPONSE_IDS as unknown as Readonly<Record<string, RootVariant>>;
 const REQUEST_FIELDS = DB_REQUEST_PAYLOAD_FIELDS as unknown as Readonly<Record<string, readonly RootStructField[]>>;
@@ -43,6 +43,7 @@ function deepArrays(depth: number): Uint8Array {
   out[depth] = 0xc0;
   return out;
 }
+
 
 function rootPayload(variantId: number, payload: Uint8Array): Uint8Array {
   return bytes([0x81, variantId], payload);
@@ -95,41 +96,87 @@ function shapeStatsPage(rows: Uint8Array): Uint8Array {
     [2, new Uint8Array([0])], [3, new Uint8Array([0xc2])],
   );
 }
-
-
-
-
 describe('root skip depth budget', () => {
   it('keeps the typed-slice and physical skip bounds distinct', () => {
-    expect(SLICE_DEPTH_BUDGET).toBe(4);
+    expect(SLICE_DEPTH_BUDGET).toBe(6); // round C4k remainder: ReadQuery admitted, the derived graph budget moved 5 -> 6 (ReadQuery -> Select -> SelectItem -> SelectExpr -> SelectExprValue)
     expect(MAX_SKIP_DEPTH).toBe(256);
   });
 
-  it('accepts the generated CreateReplicationProfileOp chain at exactly SLICE_DEPTH_BUDGET levels through the payload layer and rejects one level less', () => {
-    // Budget accounting: SLICE_DEPTH_BUDGET = 4 levels = the outer struct/payload
-    // layer (1) plus the three nested slice types of the generated graph
-    // CreateReplicationProfileOp → ReplStream → ReplScope (3). The keyed-payload
-    // entry stands for the outer two levels (root payload + Create's own struct
-    // map), so it carries exactly the remaining 2 levels for ReplStream and
-    // ReplScope — the boundary value.
-    const createFields = SLICE_STRUCT_TABLES['CreateReplicationProfileOp']?.fields;
-    if (createFields === undefined) throw new Error('generated slice table changed');
-    expect(createFields[1]?.type).toBe('ReplStream');
-    const encoded = payloadMap([0, new Uint8Array([0xa2, 0x64, 0x62])], [1, bytes([0x91], payloadMap(
-      [0, payloadMap([0, new Uint8Array([0xa2, 0x64, 0x62])])],
-    ))]);
-    const payloadDepth = SLICE_DEPTH_BUDGET - 2;
-    expect(readStructPayload(new StrictReader(encoded), createFields, SLICE_CODEC, payloadDepth)).toMatchObject({
-      create_replication_profile: 'db',
+  it('accepts at the derived generated root-to-expression limit and rejects one past', () => {
+    const request = REQUEST_IDS['create_cursor'];
+    const rootFields = REQUEST_FIELDS['create_cursor'];
+    const readQueryFields = SLICE_STRUCT_TABLES['ReadQuery']?.fields;
+    const selectFields = SLICE_STRUCT_TABLES['Select']?.fields;
+    const selectItemFields = SLICE_EXT_ENUMS_TABLES['SelectItem']?.variants[6]?.fields;
+    const exprFields = SLICE_EXT_ENUMS_TABLES['SelectExpr']?.variants[0]?.fields;
+    if (request === undefined || rootFields === undefined || readQueryFields === undefined || selectFields === undefined || selectItemFields === undefined || exprFields === undefined) {
+      throw new Error('generated SelectExpr root tables changed');
+    }
+    expect(rootFields[2]?.type).toBe('ReadQuery');
+    expect(readQueryFields[1]?.type).toBe('Select');
+    expect(selectFields[0]?.type).toBe('SelectItem');
+    expect(selectItemFields[0]?.type).toBe('SelectExpr');
+    expect(exprFields[0]?.type).toBe('SelectExpr');
+
+    const expressionBudget = SLICE_DEPTH_BUDGET - 3;
+    expect(expressionBudget).toBe(3);
+    const leaf = new Uint8Array([0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, 0x78]);
+    const wrapAdd = (inner: Uint8Array): Uint8Array => bytes([0x81, 0x00, 0x82, 0x00], inner, [0x01], leaf);
+    const expressionAtDepth = (frames: number): Uint8Array => {
+      let expression = leaf;
+      for (let i = 1; i < frames; i += 1) expression = wrapAdd(expression);
+      return expression;
+    };
+    const expressionItem = (expression: Uint8Array): Uint8Array => bytes([0x81, 0x06, 0x81, 0x00], expression);
+    const selectValue = (expression: Uint8Array): Uint8Array => bytes([0x82, 0x00, 0x91], expressionItem(expression), [0x01, 0xc2]);
+    const queryStruct = (expression: Uint8Array): Uint8Array => payloadMap(
+      [0, new Uint8Array([0xa5, 0x75, 0x73, 0x65, 0x72, 0x73])],
+      [1, selectValue(expression)],
+    );
+    const rootFrame = (expression: Uint8Array): Uint8Array => rootPayload(request.id, payloadMap(
+      [0, new Uint8Array([4])],
+      [1, new Uint8Array([0xa3, 0x64, 0x62, 0x30])],
+      [2, queryStruct(expression)],
+      [3, new Uint8Array([50])],
+    ));
+
+    const deepestAccepted = decodeDbRequest(rootFrame(expressionAtDepth(expressionBudget)));
+    expect(deepestAccepted).toMatchObject({ op: 'create_cursor', query: { select: { items: [{ variant: 'expr' }] } } });
+    assertDepthError(() => decodeDbRequest(rootFrame(expressionAtDepth(expressionBudget + 1))), 'SelectExpr', true);
+  });
+
+  it('bounds the CreateReplicationProfileOp -> ReplStream -> ReplScope chain at the derived budget', () => {
+    const profileFields = SLICE_STRUCT_TABLES['CreateReplicationProfileOp']?.fields;
+    const streamFields = SLICE_STRUCT_TABLES['ReplStream']?.fields;
+    const scopeFields = SLICE_STRUCT_TABLES['ReplScope']?.fields;
+    if (profileFields === undefined || streamFields === undefined || scopeFields === undefined) {
+      throw new Error('generated replication tables changed');
+    }
+    expect(profileFields[1]?.type).toBe('ReplStream');
+    expect(streamFields[0]?.type).toBe('ReplScope');
+    expect(scopeFields[0]?.wire).toBe('db');
+    // Depth trace over `root/payload.ts` (`readStructPayload` ->
+    // `readFieldValue` -> the slice codec of `root/nested.ts`): one
+    // `readSliceValue` level per generated-graph frame —
+    // CreateReplicationProfileOp, then its `streams` ReplStream member,
+    // then ReplStream's `scope` ReplScope member; ReplScope's string
+    // terminals consume nothing. Rooted at the derived budget the chain
+    // consumes exactly three levels, so the accepted chain depth is
+    // SLICE_DEPTH_BUDGET - 3 and one level less strands ReplScope at 0.
+    const chainDepth = SLICE_DEPTH_BUDGET - 3;
+    expect(chainDepth).toBe(3);
+    // 82 {0: "x", 1: [81 {0: 81 {0: "db"}}]} — the profile with one stream
+    // whose scope carries only the required `db` (the `repo`/`table`
+    // options and the `direction`/`mode` defaults are omitted).
+    const frame = new Uint8Array([
+      0x82, 0x00, 0xa1, 0x78, 0x01, 0x91, 0x81, 0x00, 0x81, 0x00, 0xa2, 0x64, 0x62,
+    ]);
+    expect(readSliceValue(new StrictReader(frame), 'CreateReplicationProfileOp', chainDepth)).toEqual({
+      create_replication_profile: 'x',
       streams: [{ scope: { db: 'db', repo: null, table: null }, direction: 'pull', mode: 'read_only' }],
     });
     assertDepthError(
-      () => readStructPayload(new StrictReader(encoded), createFields, SLICE_CODEC, payloadDepth - 1),
-      'ReplScope',
-      true,
-    );
-    assertDepthError(
-      () => readSliceValue(new StrictReader(encoded), 'CreateReplicationProfileOp', SLICE_DEPTH_BUDGET - 2),
+      () => readSliceValue(new StrictReader(frame), 'CreateReplicationProfileOp', chainDepth - 1),
       'ReplScope',
       true,
     );

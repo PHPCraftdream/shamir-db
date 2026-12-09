@@ -1,10 +1,9 @@
 /**
- * The CLOSED seed lists, pinned defaults and alias tables of the nested-slice
- * generator (`./generate-nested.ts`), split out of it to keep both files
- * within the 1000-line limit. Every list here is closed and fail-closed: a
- * type or fact outside it is never selected. The independent mirrors of the
- * drift tests (`ids/__tests__/`) repeat these lists on purpose and must agree
- * with them line by line.
+ * The CLOSED seed lists, pinned defaults and alias tables of the nested-slice generator
+ * (`./generate-nested.ts`), split out of it to keep both files within the 1000-line limit.
+ * Every list here is closed and fail-closed: a type or fact outside it is never selected.
+ * The independent mirrors of the drift tests (`ids/__tests__/`) repeat these lists on
+ * purpose and must agree with them line by line.
  */
 
 /** Pinned `default = "fn"` values (see the module doc). */
@@ -26,6 +25,11 @@ export const DEFAULT_FNS: Readonly<Record<string, string>> = {
   default_max_total_work: '1000000',
   default_max_page_size: '100000',
   default_max_offset: '1000000',
+  // Round C4k remainder: `default_select` (`read/core/read_query.rs` 51-53:
+  // `Select::all()`), pinned byte for byte by the `Select::all()` sub-frame
+  // of the ReadQuery goldens (`read_query_tests.rs` NUMERIC bytes 10-15
+  // `82 00 91 00 01 c2` and the FULL frame).
+  default_select: "{ items: ['all'], distinct: false }",
 };
 
 /**
@@ -64,84 +68,13 @@ export const FIXED_STRING_ARRAY = /^\[String; (\d+)\]$/;
 export const FIXED_BYTE_ARRAY = /^\[u8; (\d+)\]$/;
 
 /**
- * Round C4c-2: the CLOSED list of ADAPTER-OWNED types — hand-written types
- * whose exact numeric bytes a converted oracle pins with golden literals but
- * whose byte rule is bespoke (the table grammar is never bent to fit them):
- * - `TableRef`: bare string for the `main` repo, else the 2-string array
- *   `[repo, table]`, no tags; pinned by exact golden literals in
- *   `converted/batch_side/table_ref_tests.rs` (`NAMED_STRING` line 5,
- *   `NAMED_PAIR` lines 6-8, `NAMED_MAP` lines 9-12, `NUMERIC_MAIN` line 13,
- *   `NUMERIC_OTHER` lines 14-16);
- * - `TransactionInfo`: nine members keyed by declaration index with the
- *   cross-field v3 invariant; pinned by exact golden literals in
- *   `converted/batch_side/transaction_info_tests.rs` (`POPULATED_NUMERIC`
- *   lines 5-9, `POPULATED_NAMED` lines 10-19, `MINIMAL_NUMERIC` lines
- *   20-22, `MINIMAL_NAMED` lines 23-27, `VALID_INDETERMINATE` lines 28-32);
- * - `DurabilityOverride`: four `Option` members (`wal_commit`,
- *   `wal_retention_max_bytes` as a DECIMAL STRING via `nonzero_u64_wire`,
- *   `on_wal_retention_exceeded`, `replication_serve`); pinned by exact
- *   golden byte-array literals in
- *   `converted/ddl_side/repo_repl_source_tests/repo_ops_tests.rs`
- *   (`CREATE_DURABILITY_FULL` lines 59-67, `ALTER_WITH_DEFAULT_DURABILITY`
- *   line 70, `ALTER_DURABILITY_U64_MAX` lines 75-81), each enforced by an
- *   exact `assert_eq!(wire_encode(...), CONSTANT)` check (lines 141-144 and
- *   153-178). That file's own header (lines 19-21) says no PRIOR converted
- *   oracle pinned these bytes and that they are hand-derived — it does NOT
- *   say this converted oracle lacks literal pins: the file itself carries
- *   the exact literals, which satisfies the seed rule.
- *
- * - `RecordId` (`crates/shamir-types`, hand-written newtype): the
- *   `record_id_wire` fixed 16-byte msgpack `bin` form at the `get_record`
- *   site (`crates/query/shamir-query-types/src/wire/db_message.rs` lines
- *   375-420). The continuation decision of round C4c-2 supersedes the
- *   earlier fail-closed exclusion: the exact golden literals are
- *   hand-derived from the Rust sources and validated in CI against the
- *   actual Rust decode/re-encode (`converted/roots_side/request_tests.rs`
- *   lines 315-322, GetRecord sample `RecordId([7u8; 16])`), so the form is
- *   pinned. The base58 sites (`CorruptRecordRef`, `InsertedRecord`) are
- *   DIFFERENT wire forms and stay out; the adapter owns ONLY the
- *   `record_id_wire` bin form.
- * A type OUTSIDE this list is never adapter-owned (the set is closed); a
- * member whose base type is in this list is membership-admissible (see the
- * struct closure below) but resolves through the runtime registry, never
- * through a table. The ROOT CLOSURE that rides `DurabilityOverride`
- * (`CreateRepoOp` member id 5 `durability`, `CREATE_FULL` lines 44-52, and
- * `AlterRepoOp` member id 1 `durability`) stays OUT of the generic slice
- * tables behind the closed `ADAPTER_MEMBER_STRUCT_SEEDS` gate (an adapter
- * owns a MEMBER type, not its enclosing structs) unless the enclosing struct
- * carries its own seed entry: round C4f item 4 seeds `StatusRepository`
- * (see the gate doc below). Neither root variant of the repo-op REQUEST side
- * is wired this round.
- *
- * Round C4e adds the Filter strongly connected component's two hand-written
- * enums (both `impl: hand_written`, verdict `named`):
- * - `Filter` (27 struct variants, `tag = "op"` remote = Self — the NAMED
- *   form only; the NUMERIC form is the id-dispatched external grammar,
- *   variant prefix `81 <id>`, pinned by
- *   `converted/read_side/filter/filter_tests.rs` lines 218 and 342-357 —
- *   the six full-frame goldens at lines 249-309);
- * - `FilterValue` (13 FIXED ids `0..=12`, `Null` = bare `00`, the `Binary`
- *   bin rule — `filter_value_tests.rs` lines 6-40, 128-131: a bin payload
- *   is the accepted form and a msgpack ARRAY of integers at id 4 is
- *   rejected — and the permissive `Single<T>` payload maps of
- *   `src/read/filter_value_decoder.rs` lines 223-262).
- * Their derived companions `Cond`/`FilterExpr`/`FnCall` stay OUT of the
- * generic tables this round (see the C4e round report): `Cond`/`FilterExpr`
- * ride adapter membership behind the still-EMPTY
- * `ADAPTER_MEMBER_STRUCT_SEEDS` gate (and `Cond`'s `Box<Filter>` member is
- * outside `unwrap`'s grammar), and `FnCall`'s `Complex.args` is a
- * `Vec<FilterValue>` that the closed C4c-2 control
- * (`nested-adapters.test.ts` "no committed struct or externally tagged
- * member row names an adapter-owned type") keeps out of the ext-enum
- * tables. The oracle-pinned portion — the grammar INSIDE `FilterValue`
- * (and the `Filter`/`Cond`/`FilterExpr` forms whose leaves reduce to
- * `FilterValue`-contained grammar) — is implemented INSIDE the two
- * adapters; `FnCall`'s nonempty `Complex.args` remain source-understood
- * but their exact bytes are NOT pinned by an oracle
- * (`converted/read_side/untagged/fn_call_tests.rs:43` explicitly omits
- * the nonempty-args golden), so they are not claimed as
- * oracle-conformant.
+ * The CLOSED seed list of the ADAPTER-OWNED types: hand-written types whose exact numeric
+ * bytes a converted oracle pins with EXACT golden literals (each entry's comment cites it)
+ * but whose byte rule is bespoke and can never be expressed by the table grammar, so they
+ * join the generated `SLICE_ADAPTERS` family instead of the derived tables. Struct members
+ * of an adapter-owned base type ride the closed `ADAPTER_MEMBER_STRUCT_SEEDS` gate below.
  */
+
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // Keep the oracle list in snapshot key order for readability.
   // `DurabilityOverride` IS adapter-owned: its converted oracle pins exact
@@ -192,7 +125,7 @@ export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // modules live in `adapters/impl/c4j/`.
   'InsertedRecord',
   'QueryValue',
-  // Round C4k: `FieldRuleDto` is seeded in `../c4k-seeds.js` (field_rule_tests.rs 94-199/290-446 exact goldens).
+  // Round C4k: `FieldRuleDto`/`QueryRecord` seeded in `../c4k-seeds.js` (field_rule_tests.rs 94-199/290-446; query_record_tests.rs literals).
 ]);
 /**
  * Round C4c-2 closure gate: admitting an adapter-owned base type as a struct
@@ -246,6 +179,13 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   // `ConstraintsDto` (one_of/default; constraints_dto_wire_tests.rs 92-347) and
   // `CreateIndexOp` (functional_args; create_index_op_tests.rs 92-302).
   'ConstraintsDto', 'CreateIndexOp',
+  // Round C4k remainder (task #2030, prompt 350): the five read/DDL structs riding
+  // adapter-owned members, each pinned by its own converted exact-byte oracle —
+  // `ReadQuery` (TableRef; read_query_tests.rs 21-432: smallest/nested/full NUMERIC +
+  // NAMED), `QueryResult` (TransactionInfo/QueryRecord/QueryValue; query_result_tests.rs
+  // 44-279: empty/rows/full NUMERIC + NAMED), `AddSchemaRuleOp`/`CreateTableOp`/
+  // `SetTableSchemaOp` (FieldRuleDto; ddl_ops_side/*_op_tests.rs exact literals).
+  'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp',
 ]);
 
 /**
@@ -257,7 +197,7 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
  * `DbResponse::TxCommitted { transaction: TransactionInfo::committed(1, 41,
  * 42, true) }`, response_tests.rs lines 283-289).
  */
-export const ROOT_ADAPTER_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed']); // round C4k: `record` stays OUT (its `QueryRecord` payload has no converted exact-byte oracle) and every other record-reaching type is outside the slice.
+export const ROOT_ADAPTER_PAYLOAD_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed', 'record']); // round C4k remainder: +`record` (the `DbResponse::Record` root is now pinned byte for byte by the exact literals of `converted/roots_side/cursor_roots_tests.rs` `record_root_has_exact_numeric_and_named_bytes`: NUMERIC `81 1b 81 00 07` / NAMED, and `create_cursor`/`cursor_page` close WITHOUT a seed — their payloads are slice STRUCTS, not adapter-owned members)
 
 /**
  * Round C4c-2: the CLOSED adapter module-name mapping, one entry per
@@ -478,7 +418,17 @@ export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // over `NumDto`; `CreateIndexOp` carries `Vec<Vec<String>>`, MINIMAL_NUMERIC 92-103 /
   // FULL_NUMERIC 139-162) — each needs this seed on top of its adapter seed.
   'ConstraintsDto',
-  'CreateIndexOp', // round C4k: `Select` (the `Select::all()` sub-frame of the ReadQuery golden, read_query_tests.rs NUMERIC bytes 10-15) is BLOCKED: its closure pushes the graph longest path / `SLICE_DEPTH_BUDGET` to 5 — owner budget decision required. Other C4j2 blocked comments unchanged.
+  'CreateIndexOp',
+  // Round C4k: `Select` rides the C4j2 addition `SelectItem`; bytes = the `Select::all()` sub-frame of the ReadQuery golden (read_query_tests.rs 10-15 + FULL); SLICE_DEPTH_BUDGET 4 -> 5.
+  'Select',
+  // Round C4k remainder: the two structs riding the round's own C4j2/C4gh additions —
+  // `ReadQuery` closes over `Select`/`Pagination` (C4j2) AND the newly seeded `Temporal`
+  // ext enum (read_query_tests.rs 21-432: smallest 15 B, nested 58 B, full 162 B NUMERIC
+  // + the exact 432 B NAMED frame); `QueryResult` closes over `DdlOpState` (C4gh) plus
+  // the `Option<Vec<u64>>` versions form (query_result_tests.rs 44-279: empty 3 B,
+  // rows 6 B, full 128 B NUMERIC + 478 B NAMED).
+  'ReadQuery',
+  'QueryResult',
 ]);
 
 /**
@@ -515,8 +465,17 @@ export const PINNED_DESERIALIZE_WITH: Readonly<Record<string, string>> = {
 };
 
 // Round C4j2: the path-qualified `is_false` skip alias (ConstraintsDto auto_now/auto_now_add,
-// constraints_dto_wire_tests.rs 61-64 + DEFAULT line 100; rule = bare `is_false`).
-export const QUALIFIED_SKIP_VALUES: ReadonlySet<string> = new Set(['crate::admin::types::schema_ops::is_false']);
+// constraints_dto_wire_tests.rs 61-64 + DEFAULT line 100; rule = bare `is_false`). Round C4k
+// remainder: the three read-chain predicates pinned by the ReadQuery/QueryResult goldens
+// (`read_query_tests.rs` 21-208, `query_result.rs` 131-207: `Pagination::is_none` skip
+// `Pagination::None`, `Temporal::is_latest` skip the `#[default] Latest` unit variant,
+// `std::ops::Not::not` skip a `false` bool — all three behave exactly like bare `is_false`).
+export const QUALIFIED_SKIP_VALUES: ReadonlySet<string> = new Set([
+  'crate::admin::types::schema_ops::is_false',
+  'Pagination::is_none',
+  'Temporal::is_latest',
+  'std::ops::Not::not',
+]);
 
 /**
  * Round C4f (task #2115) item 4 slice additions: the seed-gated type the
@@ -637,6 +596,11 @@ export const BASE58_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   'DropIndexOp',
   'RenameIndexOp',
   'CorruptRecordRef',
+  // Round C4k remainder: the `QueryResult.op_id` option base58 member
+  // (`query_result.rs` 196-203, `record_id_string::option`; the corrupt
+  // `id` member rides `CorruptRecordRef` above, not the parent). Pinned by
+  // the FULL goldens (`query_result_tests.rs`: op_id = `b0` + 16 '1').
+  'QueryResult',
 ]);
 
 /**
@@ -671,6 +635,9 @@ export const BASE58_MEMBER_FIELD_SEEDS: Readonly<Record<string, Readonly<Record<
   },
   CorruptRecordRef: {
     id: { fact: 'id_as_base58_string', type: 'RecordId' },
+  },
+  QueryResult: {
+    op_id: { fact: 'crate::wire::record_id_string::option', type: 'Option<RecordId>' },
   },
 };
 
@@ -774,6 +741,13 @@ export const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
   // lines 103-107: the id-2-less frame decodes `events = EventMask::All`
   // and re-encodes as SOURCE_MINIMAL with id 2 = `00`).
   EventMask: "'all'",
+  // Round C4k remainder: the `#[default]` variants riding the ReadQuery skip
+  // predicates (`Pagination::None` unit variant, `Temporal::Latest` unit
+  // variant; temporal.rs 26-31 and limit.rs), pinned by the smallest
+  // ReadQuery golden (`read_query_tests.rs` SMALLEST_NUMERIC: both members
+  // ABSENT from the 15-byte frame).
+  Pagination: "'None'",
+  Temporal: "'latest'",
 };
 
 /**
@@ -795,14 +769,17 @@ export const ENUM_DEFAULTS: Readonly<Record<string, string>> = {
  * (its converted oracle `converted/read_side/tagged/select_expr_tests.rs`
  * pins every accept and reject frame; the recursive `Box<SelectExpr>`
  * member joins as the EXACT member type text, bounded by the generated
- * graph's own `SLICE_DEPTH_BUDGET`); `SelectItem`/`Pagination`/`Temporal`
- * stay out (members outside the slice, `deserialize_with`
- * `deserialize_aggregate_input`, `with` `opt_record_id_base58`). Round C4gh: `DdlOpKind`/`DdlOpState`/
+ * graph's own `SLICE_DEPTH_BUDGET`); `SelectItem`/`Pagination` stay out
+ * C4j2-era (members outside the slice, `deserialize_with`
+ * `deserialize_aggregate_input`, `with` `opt_record_id_base58`) but are
+ * C4j2/C4k slice additions today (`C4J2_SLICE_ADDITIONS`). Round C4gh: `DdlOpKind`/`DdlOpState`/
  * `PurgeScope` are no longer exclusions — each now has its own converted
  * exact-byte oracle (`ddl_op_kind_tests.rs`, `ddl_op_state_tests.rs`,
- * `purge_tests.rs`; see `EXT_ENUM_ORACLE_SEEDS`). `Temporal` stays out: its
- * converted test explicitly lacks exact `At`/`OrderDirection` coverage, so
- * no oracle pins its numeric bytes.
+ * `purge_tests.rs`; see `EXT_ENUM_ORACLE_SEEDS`). Round C4k remainder:
+ * `Temporal` is no longer an exclusion — oracle f1ec38025 pins its numeric
+ * bytes via the ReadQuery goldens (`read_query_tests.rs` FULL_NUMERIC
+ * `07 81 01 81 00 81 00 09` = `AsOf{at: Version(9)}`; it is seeded in
+ * `EXT_ENUM_ORACLE_SEEDS` below).
  */
 /**
  * The CLOSED list of externally tagged enums whose Rust type is a PLAIN
@@ -977,12 +954,19 @@ export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // computed once from the generated table graph — never from input, and
   // no new or ad-hoc bound is introduced.
   'SelectExpr',
-  // Round C4j2: `Pagination` by `converted/read_side/tagged/pagination_tests.rs` (lines
-  // 65-380: numeric + named twin bytes and rejects; `After` over the `QueryValue` and
-  // base58 `after_id` members) and `SelectItem` by `converted/read_side/tagged/
-  // select_item_tests.rs` (109-617: exact bytes per variant and rejects; the numeric
-  // null of an `input` FilterValue is `00`, a bare nil `c0` is refused).
+  // Round C4j2: `Pagination` by `converted/read_side/tagged/pagination_tests.rs` (65-380: numeric + named
+  // twin bytes and rejects; `After` over the `QueryValue` and base58 `after_id` members) and `SelectItem`
+  // by `converted/read_side/tagged/select_item_tests.rs` (109-617: exact bytes per variant and rejects;
+  // the numeric null of an `input` FilterValue is `00`, a bare nil `c0` is refused).
   'Pagination', 'SelectItem',
+  // Round C4k remainder: `Temporal` (`read/clause/temporal.rs` 26-52, derived,
+  // `remote = Self` + `tag = "kind"` + `rename_all = "snake_case"` — the NAMED
+  // form only; the NUMERIC form is the id-dispatched external grammar). Pinned
+  // by the ReadQuery goldens (`read_query_tests.rs` FULL_NUMERIC bytes
+  // `07 81 01 81 00 81 00 09` = `AsOf{at: Version(9)}` and FULL_NAMED
+  // `"temporal":{"kind":"as_of","at":{"version":9}}`); it closes over the
+  // already-slice `At` (C4gh) and `OrderDirection` enums.
+  'Temporal',
 ]);
 
 /**

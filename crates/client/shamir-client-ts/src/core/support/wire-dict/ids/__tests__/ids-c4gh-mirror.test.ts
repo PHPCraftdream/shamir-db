@@ -98,7 +98,11 @@ const VEC_VEC_STRING_PAIR_SEEDS = ['CreateIndexOp.fields', 'CreateIndexOp.includ
  * ones are moved into the closed `C4HI_PROMOTED_TYPES` list below rather
  * than deleted from this list. */
 const BLOCKED_TYPES = [
-  'Temporal', // AsOf/History variants have no exact-byte oracle (`temporal_tests.rs` 67-69)
+  // Round C4k remainder (task #2030) ADMITTED `Temporal` and `ReadQuery`:
+  // oracle f1ec38025 pins their full reached shapes (`read_query_tests.rs`
+  // 21-432 pins the `Temporal` frames and the ReadQuery goldens; the
+  // `c4k-mirror.test.ts` mirror pins both IN). They left this list — see
+  // the C4K_PROMOTED_TYPES positive check below.
   'GroupBy', // `Vec<FieldPath>` member has no admissible seeded generator rule / exact GroupBy oracle (brief #2113: optional GroupBy only after items 1-4 with exact oracle)
   'DeleteOp', // Filter and TableRef members are adapter-owned, but no struct seed is provided for adapter-riding parents (and no parent/oracle admission this round)
   'SubscriptionSource', // Filter and TableRef members are adapter-owned, but no struct seed is provided for adapter-riding parents (and no parent/oracle admission this round)
@@ -122,22 +126,28 @@ const BLOCKED_TYPES = [
   // `SelectItem` ext enum and `ReadQuery` over `Pagination` — the round's
   // own slice additions are widened facts (`C4J2_SLICE_ADDITIONS` in
   // `../pinned-member-facts.ts`), so an unseeded rider fails closed: no
-  // converted exact-byte struct oracle pins either, and both stay OUT of
-  // every generated table (the +308/42064 drift). Round C4k (task #2030,
-  // prompt 277) first SEEDED `Select` (`STRUCT_ORACLE_SEEDS`: its exact
-  // bytes are the `Select::all()` sub-frame of the ReadQuery golden,
-  // `read_query_tests.rs` NUMERIC bytes 10-15) but then RE-BLOCKED it: its
-  // closure would push the slice graph longest path / `SLICE_DEPTH_BUDGET`
-  // to 5 — an owner budget decision is required first (see `C4K_BLOCKED_TYPES`
-  // in `../../c4k-seeds.ts` and the `c4k-mirror.test.ts` mirror). The other
-  // C4j2 blocked comments are unchanged; `ReadQuery` stays OUT (`Temporal`
-  // unpinned, the skip predicates `Pagination::is_none` /
-  // `Temporal::is_latest` unpinned, the default fn `default_select`
-  // unpinned).
+  // converted exact-byte struct oracle pins either. Round C4k (task #2030,
+  // prompt 277) first SEEDED `Select` and ADMITTED it when the owner
+  // budget decision moved the derived `SLICE_DEPTH_BUDGET` 4 -> 5; the
+  // C4k remainder then ADMITTED `ReadQuery` too (oracle f1ec38025 pins
+  // `Temporal`, the three skip predicates and `default_select` byte for
+  // byte in `read_query_tests.rs` 21-432) — both left this blocked list
+  // (the `c4k-mirror.test.ts` mirror pins them IN).
+] as const;
+
+/** Round C4k promotion list (closed, APPENDED after the blocked list per
+ * append-only merge, mirroring `C4HI_PROMOTED_TYPES`): the round C4k
+ * remainder types that left `BLOCKED_TYPES` — each now has its own exact
+ * byte oracle (read_query_tests.rs 21-432, query_result_tests.rs 44-279,
+ * the three DDL-op oracles) and is IN every generated table. The positive
+ * control names each admitted type, so a silent skip is impossible. */
+const C4K_PROMOTED_TYPES = [
+  'Temporal',
   'ReadQuery',
-  // Round C4k re-block: see the comment above — the budget decision is the
-  // only unblock path.
-  'Select',
+  'QueryResult',
+  'AddSchemaRuleOp',
+  'CreateTableOp',
+  'SetTableSchemaOp',
 ] as const;
 
 /** Round C4hi promotion list (closed, APPENDED after the blocked list per
@@ -285,6 +295,32 @@ describe('round C4gh slice additions: closed covered set', () => {
     expect(C4HI_PROMOTED_TYPES.length).toBe(7);
     for (const name of C4HI_PROMOTED_TYPES) {
       expect(allKeys, name).toContain(name);
+    }
+  });
+
+  it('round C4k promotion: each admitted type is NAMED and IN every generated table', () => {
+    // Explicit C4k promotion mirror (the positive counterpart of the
+    // blocked-types-out control above): every admitted type is named
+    // literally, so removing a name from `BLOCKED_TYPES` without admitting
+    // it here would be a silent skip, which this control refuses.
+    expect([...C4K_PROMOTED_TYPES]).toEqual([
+      'Temporal',
+      'ReadQuery',
+      'QueryResult',
+      'AddSchemaRuleOp',
+      'CreateTableOp',
+      'SetTableSchemaOp',
+    ]);
+    const allKeys = [
+      ...Object.keys(SLICE_ENUMS),
+      ...Object.keys(SLICE_EXT_ENUMS),
+      ...Object.keys(SLICE_NEWTYPES),
+      ...Object.keys(SLICE_STRUCTS),
+      ...Object.keys(SLICE_ADAPTERS),
+    ];
+    for (const name of C4K_PROMOTED_TYPES) {
+      expect(allKeys, name).toContain(name);
+      expect(committedNested.includes(`'${name}'`), name).toBe(true);
     }
   });
 });

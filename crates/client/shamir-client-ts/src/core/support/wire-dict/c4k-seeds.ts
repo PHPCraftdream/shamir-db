@@ -13,12 +13,20 @@ import { ADAPTER_MODULE_NAMES, ADAPTER_ORACLE_SEEDS } from './ids/nested-seeds.j
  * `FieldRuleDto`, the flat 21-field mode-aware serde pair — exact numeric
  * goldens `SIMPLE_NUMERIC`/`KEYSET_MIN_NUMERIC`/`MINIMAL_NUMERIC`/
  * `FULL_NUMERIC` (`converted/ddl_side/field_rule_tests.rs` lines 94-199,
- * asserted 290-446). `QueryRecord` STAYS OUT: no converted oracle pins its
- * exact numeric bytes with golden literals (`response_tests.rs` variant 27
- * asserts against `wire_encode` and prefix/roundtrip only). */
+ * asserted 290-446) — and `QueryRecord`, the passthrough record terminal
+ * whose exact golden literals are
+ * `converted/read_side/core/query_record_tests.rs` (six round-trip Direct
+ * slots plus the encode-only Bin slot and the IdBytes routing). The `record`
+ * ROOT variant is ADMITTED in the C4k remainder (oracle f1ec38025 pins its
+ * exact root literals in `converted/roots_side/cursor_roots_tests.rs`:
+ * NUMERIC `81 1b 81 00 07` / NAMED 21 B), seeded in
+ * `ROOT_ADAPTER_PAYLOAD_SEEDS` (nested-seeds.ts) together with the
+ * struct-root closure `create_cursor`/`cursor_page` (their payloads are
+ * slice STRUCTS and close without a root seed). */
 export const C4K_ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   ...ADAPTER_ORACLE_SEEDS,
   'FieldRuleDto',
+  'QueryRecord',
 ]);
 
 /** The C4k module-name mapping (only difference vs. `ADAPTER_MODULE_NAMES`):
@@ -26,13 +34,20 @@ export const C4K_ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
 export const C4K_ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   ...ADAPTER_MODULE_NAMES,
   FieldRuleDto: 'field-rule-dto',
+  QueryRecord: 'query-record',
 };
 
-/** Round C4k BLOCKED list entry: `Select` closes over the C4j2 addition
- * `SelectItem` and its exact bytes are the `Select::all()` sub-frame of the
- * ReadQuery golden (`read_query_tests.rs` NUMERIC bytes 10-15 `82 00 91 00
- * 01 c2`, asserted 56 against the REAL encoder) — but seeding it would grow
- * the slice graph's longest path / `SLICE_DEPTH_BUDGET` from 4 to 5, which
- * needs an owner budget decision. Blocked this round; do not remove this
- * entry without that decision. */
-export const C4K_BLOCKED_TYPES: ReadonlySet<string> = new Set(['Select']);
+/** Round C4k BLOCKED list: EMPTY since the owner budget decision was MADE —
+ * `Select` (the only former entry, exact bytes `read_query_tests.rs`
+ * NUMERIC bytes 10-15 `82 00 91 00 01 c2`) is now seeded in
+ * `STRUCT_ORACLE_SEEDS` and admitted; the derived `SLICE_DEPTH_BUDGET`
+ * moves 4 -> 5 and the boundary tests pin accept-at-limit /
+ * reject-one-past. Round C4k remainder: `ReadQuery`, `QueryResult`,
+ * `AddSchemaRuleOp`, `CreateTableOp` and `SetTableSchemaOp` join the same
+ * closed gates (oracle f1ec38025 pins every one of their full reached
+ * shapes: read_query_tests.rs 21-432, query_result_tests.rs 44-279,
+ * ddl_ops_side/{add_schema_rule,create_table,set_table_schema}_op_tests.rs)
+ * and the derived `SLICE_DEPTH_BUDGET` moves 5 -> 6 (the graph-derived
+ * longest path is now ReadQuery -> Select -> SelectItem -> SelectExpr ->
+ * SelectExprValue). The set stays as the round's closed blocked-type gate. */
+export const C4K_BLOCKED_TYPES: ReadonlySet<string> = new Set([]);

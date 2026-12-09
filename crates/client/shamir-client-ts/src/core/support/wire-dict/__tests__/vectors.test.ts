@@ -152,8 +152,17 @@ describe('shared numeric vectors: fixture integrity', () => {
     // `pagination_has_handwritten_typed_error_cases`,
     // `assert_error(&[0x81, 0x01, 0xa1, b'x'], Expected::Decode)`) = 164;
     // round C4k (task #2030) appends 2 FieldRuleDto rejects (the scalar
-    // struct frames `c0`/`00`, both `decode`) = 166.
-    expect(rejects.length).toBe(166);
+    // struct frames `c0`/`00`, both `decode`) = 166. The C4k remainder adds
+    // five admin/root rejects (three undeclared DDL member ids, one
+    // two-entry create_cursor root and one nil Record payload), taking 171
+    // rejects; then the three top-level QueryRecord non-finite-f64 rejects
+    // take the fixture total to 174.
+    expect(rejects.map((vector) => vector.name).filter((name) => name.startsWith('queryrecord-reject-')).sort()).toEqual([
+      'queryrecord-reject-infinity',
+      'queryrecord-reject-nan',
+      'queryrecord-reject-negative-infinity',
+    ]);
+    expect(rejects.length).toBe(174);
   });
 
   it('every vector name is unique', () => {
@@ -293,15 +302,22 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'query-value-null',
       'query-value-str-k',
       // Round C4k: the four hand-derived `FieldRuleDto` goldens
-      // (`field_rule_tests.rs` MINIMAL/SIMPLE/KEYSET_MIN/FULL_NUMERIC),
-      // APPENDED at the END. `QueryRecord` has NO shared vector: no
-      // converted oracle pins its exact numeric bytes (response_tests.rs
-      // variant 27 asserts against `wire_encode` and prefix/roundtrip only),
-      // so the adapter stays OUT of the slice family.
+      // (`field_rule_tests.rs` MINIMAL/SIMPLE/KEYSET_MIN/FULL_NUMERIC) and
+      // the three `QueryRecord` goldens (`query_record_tests.rs`: two
+      // Direct passthrough slots and the bin `IdBytes` routing frame),
+      // APPENDED at the END.
       'field-rule-full',
       'field-rule-keyset-min',
       'field-rule-minimal',
       'field-rule-simple',
+      'queryrecord-direct-int-seven',
+      'queryrecord-direct-null',
+      'queryrecord-direct-str-x',
+      'queryrecord-direct-f64-two',
+      'queryrecord-direct-list-null',
+      'queryrecord-direct-map-a-one',
+      'queryrecord-inserted-map-b-seven',
+      'queryrecord-bin-idbytes',
     ].sort());
     const failures: string[] = [];
     const budget = sliceDepthBudget();
