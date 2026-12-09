@@ -15,7 +15,8 @@ use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::wire::preflight::BodyCodec;
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
@@ -279,7 +280,12 @@ pub(crate) async fn execute_bounded(
             hex_head(&body)
         ),
         };
-    let response = rmp_serde::from_slice::<DbResponse>(&outcome.body).ok();
+    // A refusal is encoded in the codec its body classified as: numeric
+    // bodies answer numeric, everything else (named, unclassifiable) named.
+    let response = match sniff_root(&outcome.body) {
+        Ok(BodyCodec::Numeric) => wire_decode::<DbResponse>(&outcome.body).ok(),
+        _ => rmp_serde::from_slice::<DbResponse>(&outcome.body).ok(),
+    };
     ExecuteOutcome {
         status: outcome.status,
         response,

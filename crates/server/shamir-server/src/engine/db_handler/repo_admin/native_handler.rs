@@ -64,7 +64,12 @@ pub(in crate::engine::db_handler) fn request_extent_precheck(
 pub(in crate::engine::db_handler) fn decode_request_gated(
     req: &[u8],
 ) -> Result<DecodedRequest, (String, BodyCodec)> {
-    let codec = sniff_root(req).unwrap_or(BodyCodec::Named);
+    let codec = match sniff_root(req) {
+        Ok(codec) => codec,
+        // An unclassifiable root keeps the shared decoder's classification
+        // refusal (named-coded reply, no recursive stage runs).
+        Err(_) => return decode_db_request(req).map_err(|e| (e.to_string(), e.reply_codec())),
+    };
     if shamir_connect::common::msgpack_extent::depth_exceeds(
         req,
         shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,

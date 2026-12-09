@@ -91,11 +91,14 @@ fn synthetic_trailing_operand_fields_are_the_only_unclassified_edges() {
     );
     let error = check_operand_registry_with_overrides(operand_registry(), &overrides)
         .expect_err("newly appended trailing operand fields must fail the shared checker");
+    let expected = [
+        "operand-registry classification is incomplete or stale:",
+        "unclassified operand edge `InsertedRecord.trailing_operand`: no registry row",
+        "unclassified operand edge `InsertedRecord.trailing_raw_operand`: no registry row",
+    ]
+    .join("\n");
     assert_eq!(
-        error,
-        "operand-registry classification is incomplete or stale:
-         unclassified operand edge `InsertedRecord.trailing_operand`: no registry row
-         unclassified operand edge `InsertedRecord.trailing_raw_operand`: no registry row",
+        error, expected,
         "the checker must report exactly the two trailing-edge diagnostics, got: {error}"
     );
     // The same walk without the override is clean: the failure above comes
