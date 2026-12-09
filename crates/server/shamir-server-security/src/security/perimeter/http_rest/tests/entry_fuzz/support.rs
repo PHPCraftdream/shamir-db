@@ -286,7 +286,7 @@ pub(crate) async fn execute_bounded(
             "case {case}: execute exceeded {bound:?} (watchdog only fires at await points); hex {}",
             hex_head(&body)
         ),
-        };
+    };
     // A refusal is encoded in the codec its body classified as: numeric
     // bodies answer numeric, everything else (named, unclassifiable) named.
     let response = match sniff_root(&outcome.body) {

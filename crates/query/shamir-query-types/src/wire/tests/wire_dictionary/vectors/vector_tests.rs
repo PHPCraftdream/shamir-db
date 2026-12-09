@@ -401,7 +401,6 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // - `QueryRecord` (`converted/read_side/core/query_record_tests.rs`:
     //   the Direct passthrough slots and the bin `IdBytes` routing frame).
     ("QueryRecord", roundtrip::<QueryRecord>),
-
     // - `Select` (`converted/read_side/filter/read_query_tests.rs`: the
     //   `Select::all()` sub-frame of the ReadQuery golden, NUMERIC bytes
     //   10-15; the Field item follows `select_item_tests.rs` 109-617).
