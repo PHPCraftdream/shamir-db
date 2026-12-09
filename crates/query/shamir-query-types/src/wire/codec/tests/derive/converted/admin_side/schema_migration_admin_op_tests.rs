@@ -411,7 +411,7 @@ fn schema_migration_plan_with_populated_submission_has_exact_bytes() {
     assert_eq!(named.len(), PLAN_POPULATED_NAMED_LEN);
     assert_eq!(named, rmp_serde::to_vec_named(&plan_twin).unwrap());
     assert_eq!(
-        rmp_serde::from_slice::<SchemaMigrationAdminOp>(&PLAN_POPULATED_NAMED).unwrap(),
+        rmp_serde::from_slice::<SchemaMigrationAdminOp>(PLAN_POPULATED_NAMED).unwrap(),
         plan_op
     );
 

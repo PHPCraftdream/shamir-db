@@ -587,7 +587,7 @@ const SUB_BATCH_OP_NUMERIC: &[u8] = &[
 ]; // 55 bytes
 /// FOR_EACH_OP_NUMERIC.len() = 62. Recount (1): 83 | 00 81 02 07 over |
 /// 01 a1"p" bind_row | 02 inner(53) = 1+4+3+54 = 62. Recount (2): header
-/// + pairs 4+3+54 = 62 bytes for const FOR_EACH_OP_NUMERIC.
+/// plus pairs 4+3+54 = 62 bytes for const FOR_EACH_OP_NUMERIC.
 const FOR_EACH_OP_NUMERIC_LEN: usize = 62;
 const FOR_EACH_OP_NUMERIC: &[u8] = &[
     0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0xa1, b'p', 0x02, 0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, 0x80,
@@ -754,7 +754,7 @@ const TX_EXECUTE_NESTED_NUMERIC: &[u8] = &[
 /// NESTED_LIMITS_NAMED.len() = 195. Recount (1): 8a + ten pairs =
 /// 1 + (1+11+1) + (1+20+1) + (1+23+1) + (1+15+5) + (1+17+1) + (1+14+3) +
 /// (1+17+3) + (1+14+5) + (1+13+5) + (1+10+5) = 195. Recount (2): header 1
-/// + pair bytes 13+22+25+21+19+18+21+20+19+16 = 195 bytes for const
+/// plus pair bytes 13+22+25+21+19+18+21+20+19+16 = 195 bytes for const
 /// NESTED_LIMITS_NAMED.
 const NESTED_LIMITS_NAMED_LEN: usize = 195;
 const NESTED_LIMITS_NAMED: &[u8] = &[
