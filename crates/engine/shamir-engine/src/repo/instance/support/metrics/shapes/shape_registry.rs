@@ -419,7 +419,7 @@ impl ShapeRegistry {
     /// twice). The fallback copy taken after the bounded guard acquisition
     /// attempts are exhausted is best-effort and does not carry that guarantee:
     /// the same execution can appear both in a listed row and in `(other)`, as
-    /// [`snapshot_with`](ShapeState::snapshot_with) documents.
+    /// `ShapeState::snapshot_with` documents.
     ///
     /// The accounting equality `sum(rows.executions) + other.executions ==
     /// executions recorded since the last reset` is a *quiescent* property: it
