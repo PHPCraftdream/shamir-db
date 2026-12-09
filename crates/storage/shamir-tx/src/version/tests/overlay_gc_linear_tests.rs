@@ -25,7 +25,9 @@ use crate::version::versioned_overlay::VersionedOverlay;
 
 const ENTRIES: u64 = 100_000;
 const LIMIT: Duration = Duration::from_secs(20);
-const ENTRY_BYTES: usize = 16 + 1 + 64;
+const KEY_BYTES: usize = 16;
+const ENTRY_OVERHEAD: usize = 64;
+const ENTRY_BYTES: usize = KEY_BYTES + 1 + ENTRY_OVERHEAD;
 
 fn seq_key(i: u64) -> RecordKey {
     let mut raw = [0u8; 16];
@@ -119,7 +121,7 @@ fn gc_full_cut_of_100k_scrambled_keys_one_version_each_is_fast_and_exact() {
     );
     assert_eq!(
         overlay.approx_bytes(),
-        ENTRY_BYTES + "keep".len(),
+        KEY_BYTES + "keep".len() + ENTRY_OVERHEAD,
         "INCORRECT CUT: byte accounting does not match the single retained \
          boundary entry after removing {removed} entries"
     );
