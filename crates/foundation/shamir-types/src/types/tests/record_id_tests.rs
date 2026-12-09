@@ -1,8 +1,9 @@
 #[cfg(test)]
 mod tests {
     use crate::codecs::basic::bincode;
+    use crate::types::base::{self, Base58Error};
     use crate::types::common::new_set;
-    use crate::types::record_id::RecordId;
+    use crate::types::record_id::{RecordId, MAX_TEXT_LEN};
     use shamir_collections::TFxSet;
     use std::thread;
     use std::time::{Duration, UNIX_EPOCH};
@@ -81,6 +82,48 @@ mod tests {
         let s = id.to_string();
         let reconstructed_id: RecordId = s.parse().unwrap();
         assert_eq!(id, reconstructed_id);
+    }
+
+    /// Boundary: exactly `MAX_TEXT_LEN` (22) characters parse. The longest
+    /// real id is all-0xFF bytes, whose encoding is exactly 22 base58 chars;
+    /// it must round-trip through the text form byte-exactly.
+    #[test]
+    fn from_str_accepts_max_len_text_and_ff_bytes_round_trip() {
+        assert_eq!(
+            MAX_TEXT_LEN, 22,
+            "cap is the longest base58 text of 16 bytes"
+        );
+        let id = RecordId::try_from_bytes(&[0xff; 16]).expect("exactly 16 bytes");
+        let text = id.to_string();
+        assert_eq!(
+            text.len(),
+            MAX_TEXT_LEN,
+            "all-0xFF id encodes to exactly 22 base58 chars"
+        );
+        let parsed: RecordId = text.parse().expect("22-char text must parse");
+        assert_eq!(parsed.as_bytes(), id.as_bytes(), "round-trip bytes");
+        assert_eq!(parsed.to_string(), text, "canonical print-back");
+    }
+
+    /// Boundary: one character over the cap is refused before decoding,
+    /// with the typed `InputTooLong { max, actual }` variant carrying the
+    /// cap and the exact input length; `from_str` refuses the same text.
+    #[test]
+    fn from_str_refuses_text_one_over_the_cap() {
+        let text = "z".repeat(MAX_TEXT_LEN + 1);
+        match base::decode16(&text) {
+            Err(Base58Error::InputTooLong { max, actual }) => {
+                assert_eq!(max, MAX_TEXT_LEN, "refusal carries the cap");
+                assert_eq!(actual, MAX_TEXT_LEN + 1, "refusal carries the input length");
+            }
+            other => {
+                panic!("23-char valid-alphabet text must be a typed InputTooLong refusal, got {other:?}")
+            }
+        }
+        assert!(
+            text.parse::<RecordId>().is_err(),
+            "from_str must refuse text over the cap"
+        );
     }
 
     #[test]

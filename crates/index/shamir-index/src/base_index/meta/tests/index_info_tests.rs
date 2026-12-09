@@ -36,3 +36,38 @@ fn constructors_deserializers_and_clone_share_cached_topology() {
     }
     assert_eq!(legacy_decoded.len(), 1);
 }
+
+#[test]
+fn decode_bytes_refuses_trailing_byte() {
+    let from = IndexInfo::from_definitions([IndexDefinition::new(7, Vec::new())]);
+    // Valid current control: the current encoder's bytes decode cleanly.
+    let bytes = bincode::serialize(&from).unwrap();
+    let decoded = IndexInfo::decode_bytes(&bytes).unwrap();
+    for info in [&decoded, &from] {
+        assert!(Arc::ptr_eq(
+            info.indexes.topology(),
+            from.indexes.topology()
+        ));
+    }
+    assert_eq!(decoded.len(), 1);
+    // Hostile: appending exactly one byte to the valid persisted bytes must
+    // be refused (strict full-consumption decode; no silent suffix ignore).
+    let mut hostile = bytes.clone();
+    hostile.push(0xa5);
+    assert_eq!(hostile.len(), bytes.len() + 1);
+    assert!(
+        IndexInfo::decode_bytes(&hostile).is_err(),
+        "trailing byte must be refused by IndexInfo::decode_bytes"
+    );
+    // Valid legacy control (neighboring compatibility fixture): the old
+    // `BTreeMap<u64, LegacyDefinition>` shape still loads.
+    let legacy = BTreeMap::from([(
+        7_u64,
+        LegacyDefinition {
+            name_interned: 7,
+            paths: Vec::new(),
+        },
+    )]);
+    let legacy_bytes = bincode::serialize(&legacy).unwrap();
+    assert_eq!(IndexInfo::decode_bytes(&legacy_bytes).unwrap().len(), 1);
+}

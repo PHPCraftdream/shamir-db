@@ -119,7 +119,18 @@ impl TablesRegistry {
             if bytes.is_empty() {
                 RegistrySnapshot::default()
             } else {
-                rmp_serde::from_slice(&bytes)?
+                let mut de = rmp_serde::Deserializer::new(std::io::Cursor::new(&bytes[..]));
+                let snapshot: RegistrySnapshot = serde::Deserialize::deserialize(&mut de)?;
+                let consumed = de.position() as usize;
+                if consumed != bytes.len() {
+                    return Err(RegistryError::Decode(rmp_serde::decode::Error::Syntax(
+                        format!(
+                            "{} trailing byte(s) after the MessagePack value",
+                            bytes.len() - consumed
+                        ),
+                    )));
+                }
+                snapshot
             }
         } else {
             RegistrySnapshot::default()

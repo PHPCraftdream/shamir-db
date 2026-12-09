@@ -5,7 +5,7 @@ use serde_bytes::ByteBuf;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
-use crate::write::InsertOp;
+use crate::write::{ConflictAction, InsertConflict, InsertOp};
 use crate::TableRef; // TableRef::new used in helper
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -54,6 +54,7 @@ fn insert_op_records_idmsgpack_roundtrip_via_msgpack() {
         values: vec![QueryValue::Null],
         records_idmsgpack: vec![ByteBuf::from(raw_record.clone())],
         select: None,
+        on_conflict: None,
     };
 
     // Serialize to msgpack (named map format — the real transport shape).
@@ -76,5 +77,97 @@ fn insert_op_records_idmsgpack_roundtrip_via_msgpack() {
         back.records_idmsgpack[0].as_ref(),
         raw_record.as_slice(),
         "deserialized bytes must match original"
+    );
+}
+
+// ── test 3: on_conflict named wire roundtrip ─────────────────────────────────
+
+/// The documented wire shape `"on_conflict": {"target": ["name"],
+/// "action": "select"}` must round-trip through named msgpack unchanged.
+#[test]
+fn insert_op_on_conflict_named_roundtrip() {
+    let op = InsertOp {
+        insert_into: table_ref(),
+        values: vec![QueryValue::Null],
+        records_idmsgpack: Vec::new(),
+        select: None,
+        on_conflict: Some(InsertConflict {
+            target: vec!["name".to_string()],
+            action: ConflictAction::Select,
+        }),
+    };
+
+    let bytes = rmp_serde::to_vec_named(&op).unwrap();
+    let back: InsertOp = rmp_serde::from_slice(&bytes).unwrap();
+    assert_eq!(op, back, "InsertOp with on_conflict must round-trip");
+    let conflict = back.on_conflict.expect("on_conflict must survive");
+    assert_eq!(conflict.target, vec!["name".to_string()]);
+    assert_eq!(conflict.action, ConflictAction::Select);
+}
+
+// ── test 4: absent on_conflict = old wire bytes byte-for-byte ────────────────
+
+/// Backward compatibility: an `InsertOp` without `on_conflict` must serialize
+/// to EXACTLY the bytes the old `InsertOp` shape produced (field skipped, not
+/// `null`), so old receivers and proxies see the identical payload.
+#[test]
+fn insert_op_absent_on_conflict_serializes_as_old_shape() {
+    let new_shape: InsertOp = rmp_serde::from_slice(
+        &rmp_serde::to_vec_named(&mpack!({
+            "insert_into": "users",
+            "values": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let with_field = rmp_serde::to_vec_named(&new_shape).unwrap();
+    let old_bytes = rmp_serde::to_vec_named(&mpack!({
+        "insert_into": "users",
+        "values": []
+    }))
+    .unwrap();
+    assert_eq!(
+        with_field, old_bytes,
+        "absent on_conflict must not add any bytes to the wire shape"
+    );
+}
+
+// ── test 5: on_conflict contract — deny_unknown_fields, lowercase action ─────
+
+/// `InsertConflict` is `deny_unknown_fields`: an unknown member is a wire
+/// error, not a silently dropped field. `ConflictAction` serializes
+/// lowercase: `"select"` parses, anything else (e.g. `"SELECT"`, `"ignore"`)
+/// is rejected.
+#[test]
+fn insert_conflict_rejects_unknown_fields_and_non_lowercase_action() {
+    let good = rmp_serde::to_vec_named(&mpack!({
+        "target": ["name"],
+        "action": "select"
+    }))
+    .unwrap();
+    let conflict: InsertConflict = rmp_serde::from_slice(&good).unwrap();
+    assert_eq!(conflict.target, vec!["name".to_string()]);
+    assert_eq!(conflict.action, ConflictAction::Select);
+
+    let unknown = rmp_serde::to_vec_named(&mpack!({
+        "target": ["name"],
+        "action": "select",
+        "extra": 1
+    }))
+    .unwrap();
+    assert!(
+        rmp_serde::from_slice::<InsertConflict>(&unknown).is_err(),
+        "unknown fields must be denied on InsertConflict"
+    );
+
+    let upper = rmp_serde::to_vec_named(&mpack!({
+        "target": ["name"],
+        "action": "SELECT"
+    }))
+    .unwrap();
+    assert!(
+        rmp_serde::from_slice::<InsertConflict>(&upper).is_err(),
+        "action must be the lowercase wire form"
     );
 }

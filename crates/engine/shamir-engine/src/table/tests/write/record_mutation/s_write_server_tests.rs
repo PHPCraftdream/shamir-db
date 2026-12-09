@@ -11,6 +11,10 @@
 //!    interner's range are rejected; no record is staged or written.
 //! 4. **Validator on id-keyed**: a bound Insert validator runs on id-keyed
 //!    records; a violating record is rejected by `run_validators_qv`.
+//! 5. **Reserved filter-marker keys (#2128)**: `$ref`/`$query`/`$fn`/`$expr`/
+//!    `$cond`/`$param` as record keys (top-level, nested maps, maps in
+//!    arrays) are rejected with `DbError::Validation`; ordinary `$`-containing
+//!    keys are accepted.
 
 use std::sync::Arc;
 
@@ -21,7 +25,6 @@ use smallvec::smallvec;
 
 use shamir_query_builder::write;
 use shamir_query_types::write::InsertOp;
-use shamir_query_types::TableRef;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{IsolationLevel, TxContext, TxId};
@@ -112,13 +115,14 @@ async fn make_table_with_validator(
 }
 
 /// Build an `InsertOp` with only `records_idmsgpack` populated (no `values`).
+/// The builder transports the bytes but cannot encode these ID-keyed records;
+/// the exact pre-encoded bytes are crafted in the test helper.
 fn idmsgpack_op(table: &str, bufs: Vec<ByteBuf>) -> InsertOp {
-    InsertOp {
-        insert_into: TableRef::new(table),
-        values: Vec::new(),
-        records_idmsgpack: bufs,
-        select: None,
+    let mut b = write::insert(table);
+    for buf in bufs {
+        b = b.row_idmsgpack(buf);
     }
+    b.build()
 }
 
 /// Run `execute_insert_tx` directly without commit (staging only).
@@ -608,5 +612,201 @@ async fn mixed_values_and_idmsgpack_return_result() {
         Some(shamir_types::types::value::QueryValue::Str(
             "Bob".to_string()
         ))
+    );
+}
+
+// ============================================================================
+// Test 5 — #2128: reserved filter-marker keys rejected on the id-keyed path
+// ============================================================================
+
+/// Build id-keyed record bytes from `(key, InnerValue)` entries.
+fn record_bytes(entries: Vec<(InternerKey, InnerValue)>) -> Vec<u8> {
+    let mut m = new_map();
+    for (k, v) in entries {
+        m.insert(k, v);
+    }
+    InnerValue::Map(m).to_bytes().unwrap().to_vec()
+}
+
+/// Assert that staging `bufs` as id-keyed records fails with an error whose
+/// text names the reserved `marker` and the expected zero-based record index
+/// (`record N`) — without requiring a particular error variant or wire code.
+async fn assert_marker_rejected(
+    tbl: &TableManager,
+    marker: &str,
+    expected_index: usize,
+    bufs: Vec<Vec<u8>>,
+) {
+    let op = idmsgpack_op("t", bufs.into_iter().map(ByteBuf::from).collect());
+    let err = stage_insert(tbl, &op)
+        .await
+        .expect_err("reserved marker key must be rejected");
+    let msg = format!("{err}");
+    assert!(
+        msg.contains(marker),
+        "error text must name reserved marker '{marker}': {msg}"
+    );
+    assert!(
+        msg.contains(&format!("record {expected_index}")),
+        "error text must carry the expected zero-based record index \
+         {expected_index}: {msg}"
+    );
+}
+
+/// Every reserved filter marker (spellings from the name-keyed FilterValue
+/// decoder: `$ref` / `$query` / `$fn` / `$expr` / `$cond` / `$param`) must be
+/// rejected when used as a TOP-LEVEL record key on the id-keyed path.
+#[tokio::test]
+async fn idmsgpack_reserved_markers_top_level_rejected() {
+    let tbl = make_table().await;
+    let interner = tbl.interner().get().await.unwrap();
+    for marker in ["$ref", "$query", "$fn", "$expr", "$cond", "$param"] {
+        let mk = interner.touch_ind(marker).unwrap().into_key();
+        let bytes = record_bytes(vec![(mk, InnerValue::Int(1))]);
+        assert_marker_rejected(&tbl, marker, 0, vec![bytes]).await;
+    }
+}
+
+/// A reserved marker nested TWO map levels deep must also be rejected.
+#[tokio::test]
+async fn idmsgpack_reserved_marker_nested_two_levels_rejected() {
+    let tbl = make_table().await;
+    let interner = tbl.interner().get().await.unwrap();
+    let outer = interner.touch_ind("outer").unwrap().into_key();
+    let mid = interner.touch_ind("inner").unwrap().into_key();
+    let cond = interner.touch_ind("$cond").unwrap().into_key();
+    let marker_map = InnerValue::Map({
+        let mut m = new_map();
+        m.insert(cond, InnerValue::Int(1));
+        m
+    });
+    let inner = InnerValue::Map({
+        let mut m = new_map();
+        m.insert(mid, marker_map);
+        m
+    });
+    let bytes = record_bytes(vec![(outer, inner)]);
+    assert_marker_rejected(&tbl, "$cond", 0, vec![bytes]).await;
+}
+
+/// A map carrying a reserved marker key inside an array — and inside an
+/// ARRAY OF ARRAYS — must be rejected by the recursive walk.
+#[tokio::test]
+async fn idmsgpack_reserved_marker_map_in_array_rejected() {
+    let tbl = make_table().await;
+    let interner = tbl.interner().get().await.unwrap();
+    let data = interner.touch_ind("data").unwrap().into_key();
+    let param = interner.touch_ind("$param").unwrap().into_key();
+    let marker_map = InnerValue::Map({
+        let mut m = new_map();
+        m.insert(param, InnerValue::Int(1));
+        m
+    });
+    let bytes = record_bytes(vec![(
+        data.clone(),
+        InnerValue::List(vec![marker_map.clone()]),
+    )]);
+    assert_marker_rejected(&tbl, "$param", 0, vec![bytes]).await;
+
+    // Array of arrays of maps — recursion must reach the innermost map.
+    let ref_key = interner.touch_ind("$ref").unwrap().into_key();
+    let ref_map = InnerValue::Map({
+        let mut m = new_map();
+        m.insert(ref_key, InnerValue::Int(2));
+        m
+    });
+    let bytes = record_bytes(vec![(
+        data,
+        InnerValue::List(vec![InnerValue::List(vec![ref_map])]),
+    )]);
+    assert_marker_rejected(&tbl, "$ref", 0, vec![bytes]).await;
+}
+
+/// An ORDINARY key that merely contains `$` (not a reserved marker spelling,
+/// here `cost$usd`) must be ACCEPTED — the rejection is exact-marker, not
+/// prefix-based. This doubles as valid-path coverage for the id-keyed insert.
+#[tokio::test]
+async fn idmsgpack_ordinary_dollar_key_accepted() {
+    let tbl = make_table().await;
+    let interner = tbl.interner().get().await.unwrap();
+    let cost = interner.touch_ind("cost$usd").unwrap().into_key();
+    let name = interner.touch_ind("name").unwrap().into_key();
+    let bytes = record_bytes(vec![
+        (cost, InnerValue::Int(10)),
+        (name, InnerValue::Str("alice".into())),
+    ]);
+    tbl.interner().persist().await.unwrap();
+
+    let op = idmsgpack_op("t", vec![ByteBuf::from(bytes)]);
+    let result = stage_insert(&tbl, &op).await.expect("must be accepted");
+    assert_eq!(result.affected, 1, "ordinary '$'-containing key accepted");
+}
+
+/// The preflight reports the offending record's index: valid records at
+/// indices 0 and 1, a `$cond` marker at index 2 — the error must name the
+/// marker and `record 2`, not an earlier record.
+#[tokio::test]
+async fn idmsgpack_marker_error_reports_third_record_index() {
+    let tbl = make_table().await;
+    let interner = tbl.interner().get().await.unwrap();
+    let ok_k = interner.touch_ind("ok").unwrap().into_key();
+    let cond = interner.touch_ind("$cond").unwrap().into_key();
+
+    let bytes = vec![
+        record_bytes(vec![(ok_k.clone(), InnerValue::Int(1))]),
+        record_bytes(vec![(ok_k.clone(), InnerValue::Int(2))]),
+        record_bytes(vec![(cond, InnerValue::Int(1))]),
+    ];
+    assert_marker_rejected(&tbl, "$cond", 2, bytes).await;
+}
+
+/// Mixed-op interactive transaction: a single InsertOp carrying one valid
+/// named row plus a reserved-marker id-keyed record must fail the whole op —
+/// and the failing op must not have staged the otherwise-valid named value.
+/// The tx is committed (not rolled back) to prove nothing leaked into the
+/// table.
+#[tokio::test]
+async fn mixed_op_reserved_marker_fails_whole_insert_tx() {
+    let (table, repo) = setup_empty_table().await;
+    let interner = table.interner().get().await.unwrap();
+
+    // Intern and persist the marker key and the named row's keys BEFORE the
+    // tx opens, so the id-keyed bytes carry resolvable key ids.
+    let cond = interner.touch_ind("$cond").unwrap().into_key();
+    let _name = interner.touch_ind("name").unwrap().into_key();
+    table.interner().persist().await.unwrap();
+
+    // The builder transports but cannot encode these ID-keyed records; the
+    // exact marker bytes are crafted here via the test encoder helper.
+    let marker_bytes = record_bytes(vec![(cond, InnerValue::Int(1))]);
+
+    let op = write::insert("users")
+        .row(mpack!({ "name": "Alice" }))
+        .row_idmsgpack(ByteBuf::from(marker_bytes))
+        .build();
+
+    let (mut tx, guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+    let err = table
+        .execute_insert_tx(&op, &mut tx, true, None, &Actor::System)
+        .await
+        .expect_err("mixed op with reserved-marker record must fail");
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("$cond"),
+        "error text must name reserved marker '$cond': {msg}"
+    );
+    assert!(
+        msg.contains("record 0"),
+        "error text must name the offending id-keyed record index: {msg}"
+    );
+
+    // Commit the still-live tx — a failed op must not have staged the
+    // otherwise-valid named row, so the table stays empty.
+    repo.commit_tx(tx).await.unwrap();
+    drop(guard);
+    assert_eq!(
+        table.count().await.unwrap(),
+        0,
+        "failed mixed op must not stage the valid named value"
     );
 }

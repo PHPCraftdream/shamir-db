@@ -168,6 +168,7 @@ describe('first-party wire operation matrix', () => {
       'read_page',
       'read_default_ts',
       'insert',
+      'insert_on_conflict_select',
       'update',
       'delete',
       'upsert',

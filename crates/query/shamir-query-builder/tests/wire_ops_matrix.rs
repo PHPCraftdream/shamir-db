@@ -37,6 +37,12 @@ fn rust_op(name: &str) -> Option<Value> {
                 .row(write::doc().set("name", "Ada").unwrap())
                 .build(),
         ),
+        "insert_on_conflict_select" => BatchOp::Insert(
+            write::insert("tags")
+                .row(write::doc().set("name", "gold").unwrap())
+                .on_conflict_select(["name"])
+                .build(),
+        ),
         "update" => BatchOp::Update(
             write::update("users")
                 .set(write::doc().set("name", "Ada").unwrap())
@@ -191,6 +197,26 @@ fn decoded(wire: &Value, request: bool) -> (Value, Value) {
     }
 }
 
+// The #2196 get-or-create op must serialize to EXACTLY these named-msgpack
+// bytes — the assertion's actual is the Rust BUILDER output (a typed
+// `BatchOp::Insert`), never a re-serialized hand-written `Value`.
+#[test]
+fn insert_on_conflict_select_builder_wire_bytes_are_exact() {
+    let op = BatchOp::Insert(
+        write::insert("tags")
+            .row(write::doc().set("name", "gold").unwrap())
+            .on_conflict_select(["name"])
+            .build(),
+    );
+    let bytes = rmp_serde::to_vec_named(&op).expect("encode builder op");
+    let hex = "83ab696e736572745f696e746fa474616773a676616c7565739181a46e616d65a4676f6c64ab6f6e5f636f6e666c69637482a674617267657491a46e616d65a6616374696f6ea673656c656374";
+    let expected: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    assert_eq!(bytes, expected);
+}
+
 #[test]
 fn unknown_operation_key_is_rejected_by_both_decoders() {
     let wire = json!({
@@ -269,6 +295,7 @@ fn fixture_inventory_is_complete() {
             "read_page",
             "read_default_ts",
             "insert",
+            "insert_on_conflict_select",
             "update",
             "delete",
             "upsert",

@@ -248,6 +248,30 @@ impl From<SortedIndexDefinitionV1> for SortedIndexDefinition {
     }
 }
 
+/// Pre-F-71 on-disk shadow shape: covering fields existed, but the durable
+/// `ready_at_version` epoch and lifecycle `state` did not. Read-only and used
+/// by `SortedIndexManager::load` to preserve covering projections on restart.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct SortedIndexDefinitionLegacyCovering {
+    pub(crate) name_interned: u64,
+    pub(crate) field_path: Vec<u64>,
+    pub(crate) included_fields: Vec<Vec<String>>,
+}
+
+impl From<SortedIndexDefinitionLegacyCovering> for SortedIndexDefinition {
+    fn from(legacy: SortedIndexDefinitionLegacyCovering) -> Self {
+        Self {
+            name_interned: legacy.name_interned,
+            field_path: legacy.field_path,
+            included_fields: legacy.included_fields,
+            included_fields_interned: Vec::new(),
+            ready_at_version: 0,
+            state: IndexState::default(),
+            instance_epoch: next_instance_epoch(),
+        }
+    }
+}
+
 /// Pre-`state` on-disk shadow shape of `SortedIndexDefinition` (F-72, #899):
 /// the layout as it existed with `included_fields` + `ready_at_version` but
 /// BEFORE `state` was added. Used only by `SortedIndexManager::load`'s

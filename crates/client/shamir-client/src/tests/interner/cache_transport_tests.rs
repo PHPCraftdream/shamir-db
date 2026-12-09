@@ -305,7 +305,170 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
     server.await.unwrap();
 }
 
-/// RV-CLIENT-47644B74 (drain/stampede portion): 8 concurrent COLD `dump_repo`
+/// #2196: a batch carrying an `on_conflict` (get-or-create) insert must NOT
+/// pre-touch its field names (a conflict candidate may carry brand-new
+/// fields — touching them would persist interner mappings before any server
+/// write) and must NOT request `ResultEncoding::Id` (on-conflict rows stay
+/// name-keyed; the Id serializer rebuilds rows from fields only and would
+/// drop the separate record id). REAL frame oracle: the emulated server
+/// panics on any `interner_touch` frame and asserts the insert Execute frame
+/// carries `result_encoding = Name` with the record still on `values`.
+#[tokio::test]
+async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_encoding() {
+    let (c2s_client, mut c2s_server) = duplex(64 * 1024);
+    let (mut s2c_server, c2s_client_reader) = duplex(64 * 1024);
+    let (client_reader, _server_write) = split(c2s_client_reader);
+    let (_client_read, client_writer) = split(c2s_client);
+    let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
+    // NOTE: deliberately cold cache — "sku" is NOT interned client-side.
+    client.set_server_query_version_for_test(2);
+    let server = tokio::spawn(async move {
+        let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
+            .await
+            .unwrap();
+        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let req: DbRequest = rmp_serde::from_slice(&env.req).unwrap();
+        let DbRequest::Execute { batch, .. } = req else {
+            panic!("expected Execute")
+        };
+        for entry in batch.queries.values() {
+            if let BatchOp::InternerTouch(_) = &entry.op {
+                panic!("#2196: on-conflict candidate must not trigger an interner_touch");
+            }
+            if let BatchOp::Insert(op) = &entry.op {
+                assert_eq!(
+                    batch.result_encoding,
+                    shamir_query_types::batch::ResultEncoding::Name,
+                    "#2196: on_conflict batch must keep name-keyed result encoding"
+                );
+                assert!(
+                    op.on_conflict.is_some(),
+                    "expected the on_conflict insert op"
+                );
+                assert!(
+                    op.records_idmsgpack.is_empty(),
+                    "on_conflict record must stay on values"
+                );
+                assert_eq!(op.values.len(), 1);
+                // Name-keyed response row, as the legacy default path returns.
+                let mut row = new_map();
+                row.insert("sku".to_string(), Value::Str("x".into()));
+                row.insert("_id".to_string(), Value::Str("row-1".into()));
+                let mut result = QueryResult::default();
+                result.records.push(QueryRecord::Direct(Value::Map(row)));
+                let mut results = new_map();
+                results.insert("a".to_string(), result);
+                let response = BatchResponse {
+                    id: Value::Null,
+                    results,
+                    execution_plan: Vec::new(),
+                    edge_provenance: new_map(),
+                    execution_time_us: 0,
+                    transaction: None,
+                    interner_delta: new_map(),
+                };
+                let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+                let bytes = ResponseEnvelope::ok(env.request_id, payload)
+                    .to_msgpack()
+                    .unwrap();
+                write_frame(&mut s2c_server, &bytes).await.unwrap();
+                return;
+            }
+        }
+        panic!("expected an insert Execute frame");
+    });
+    let mut batch = Batch::new();
+    batch.insert(
+        "a",
+        shamir_query_builder::write::Insert::with_repo("main", "items")
+            .row(mpack!({ "sku": "x" }))
+            .on_conflict_select(["sku"]),
+    );
+    let response = client
+        .execute_with_touch("ic", batch.build())
+        .await
+        .unwrap();
+    let row = response.results.get("a").unwrap().records[0].as_value();
+    assert_eq!(row.get("sku"), Some(&Value::Str("x".into())));
+    assert_eq!(row.get("_id"), Some(&Value::Str("row-1".into())));
+    drop(client);
+    drop(_client_read);
+    drop(_server_write);
+    server.await.unwrap();
+}
+
+/// #2196 regression: a caller-supplied `Id` setting on an on-conflict batch
+/// is preserved. The skipped conflict operation remains name-keyed on
+/// `values`, and preflight permits it because it has no refs. The mock returns
+/// no rows: this test is specifically about the outgoing Execute frame and
+/// must not require an interner field map to decode an `IdBytes` response.
+#[tokio::test]
+async fn rv_client_caller_id_onconflict_preserves_encoding_without_touch() {
+    let (c2s_client, mut c2s_server) = duplex(64 * 1024);
+    let (mut s2c_server, c2s_client_reader) = duplex(64 * 1024);
+    let (client_reader, _server_write) = split(c2s_client_reader);
+    let (_client_read, client_writer) = split(c2s_client);
+    let client = Client::for_test(client_reader, client_writer, LifecycleHooks::default());
+    client.set_server_query_version_for_test(2);
+    let server = tokio::spawn(async move {
+        let frame = read_frame(&mut c2s_server, MAX_FRAME_SIZE_DEFAULT)
+            .await
+            .unwrap();
+        let env = RequestEnvelope::from_msgpack(&frame).unwrap();
+        let req: DbRequest = rmp_serde::from_slice(&env.req).unwrap();
+        let DbRequest::Execute { batch, .. } = req else {
+            panic!("expected Execute")
+        };
+        assert_eq!(
+            batch.result_encoding,
+            shamir_query_types::batch::ResultEncoding::Id
+        );
+        let op = batch
+            .queries
+            .values()
+            .find_map(|entry| match &entry.op {
+                BatchOp::InternerTouch(_) => panic!("on-conflict candidate must not trigger touch"),
+                BatchOp::Insert(op) => Some(op),
+                _ => None,
+            })
+            .expect("expected on_conflict insert");
+        assert!(op.on_conflict.is_some());
+        assert!(op.records_idmsgpack.is_empty());
+        assert_eq!(op.values.len(), 1);
+
+        let response = BatchResponse {
+            id: Value::Null,
+            results: new_map(),
+            execution_plan: Vec::new(),
+            edge_provenance: new_map(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: new_map(),
+        };
+        let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+        let bytes = ResponseEnvelope::ok(env.request_id, payload)
+            .to_msgpack()
+            .unwrap();
+        write_frame(&mut s2c_server, &bytes).await.unwrap();
+    });
+
+    let mut batch = Batch::new();
+    batch.insert(
+        "a",
+        shamir_query_builder::write::Insert::with_repo("main", "items")
+            .row(mpack!({ "sku": "x" }))
+            .on_conflict_select(["sku"]),
+    );
+    let mut batch = batch.build();
+    batch.result_encoding = shamir_query_types::batch::ResultEncoding::Id;
+    client.execute_with_touch("ic", batch).await.unwrap();
+
+    drop(client);
+    drop(_client_read);
+    drop(_server_write);
+    server.await.unwrap();
+}
+
 /// callers on a never-dumped repo must coalesce onto the per-`FieldMap`
 /// `OnceCell` stampede guard. REAL frame-count oracle: the client runs over
 /// `Client::for_test` duplex pipes and an emulated server decodes every

@@ -6,6 +6,20 @@ use std::sync::{Arc, Mutex};
 
 const TOKEN_KEYSPACE: &str = "api_tokens_v1";
 
+/// Strictly decodes one persisted `TokenRecord`, refusing trailing bytes
+/// after the complete MessagePack record. Persisted store bytes are
+/// hostile: appended or truncated blobs must never silently decode.
+fn strict_decode_record(blob: &[u8]) -> Result<TokenRecord, rmp_serde::decode::Error> {
+    let mut de = rmp_serde::Deserializer::new(std::io::Cursor::new(blob));
+    let record: TokenRecord = serde::Deserialize::deserialize(&mut de)?;
+    if de.position() != blob.len() as u64 {
+        return Err(rmp_serde::decode::Error::Syntax(
+            "trailing bytes after the persisted token record".to_string(),
+        ));
+    }
+    Ok(record)
+}
+
 /// Durable token-store errors.
 #[derive(Debug, thiserror::Error)]
 pub enum TokenStoreError {
@@ -103,7 +117,7 @@ impl TokenStore {
             } else {
                 "invalid-key".to_string()
             };
-            let record: TokenRecord = match rmp_serde::from_slice(value.as_ref()) {
+            let record: TokenRecord = match strict_decode_record(value.as_ref()) {
                 Ok(record) => record,
                 Err(_) => {
                     self.0.corrupt_records.fetch_add(1, Ordering::Relaxed);
@@ -147,7 +161,7 @@ impl TokenStore {
         let bytes = self.0.records.get(id.0)?;
         match bytes {
             Some(bytes) => {
-                let record: TokenRecord = rmp_serde::from_slice(&bytes)?;
+                let record: TokenRecord = strict_decode_record(&bytes)?;
                 if record.id != id.0 || record.validate_shape().is_err() {
                     self.0.corrupt_records.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!(token_id = %hex::encode(id.0), "skipping invalid API token record");
@@ -289,7 +303,7 @@ impl TokenStore {
                 tracing::warn!(error = %error, "API token scan item failed");
                 TokenStoreError::Join
             })?;
-            let record = match rmp_serde::from_slice::<TokenRecord>(value.as_ref()) {
+            let record = match strict_decode_record(value.as_ref()) {
                 Ok(record) => record,
                 Err(_) => {
                     self.0.corrupt_records.fetch_add(1, Ordering::Relaxed);
@@ -316,3 +330,6 @@ impl TokenStore {
         self.write_record(db, records, record)
     }
 }
+
+#[cfg(test)]
+mod locked_scan;

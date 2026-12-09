@@ -5,6 +5,7 @@ mod base_index;
 mod claims;
 mod index2;
 mod locked;
+#[path = "prelock/mod.rs"]
 mod prelock;
 mod stale_value;
 

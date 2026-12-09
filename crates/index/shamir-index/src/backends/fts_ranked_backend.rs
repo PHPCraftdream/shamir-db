@@ -389,7 +389,7 @@ impl IndexBackend for FtsRankedBackend {
     /// The authoritative recovery path is `rebuild()` (below), which
     /// re-derives `stats` from the data store on open. This keeps the
     /// aggregate provably consistent with the postings at all times —
-    /// see `rebuild_restores_stats_from_data_store` for the guarantee.
+    /// see `rebuild_restores_stats_from_valid_data_store` for the guarantee.
     ///
     /// (A future cold-start optimisation could persist a `stats`
     /// snapshot — mirroring the lockout / rate-limiter snapshots — to
@@ -509,6 +509,34 @@ impl IndexBackend for FtsRankedBackend {
         while let Some(batch_res) = stream.next().await {
             let batch = batch_res.map_err(IndexError::from)?;
             for (_key_bytes, val_bytes) in batch {
+                // Strict-MessagePack preflight (trailing-bytes lane #2203):
+                // a row that is not strict MessagePack (scanner error) or a
+                // well-formed first MessagePack value followed by trailing
+                // bytes (a torn write) fails the whole rebuild with a typed
+                // `IndexError::Backend` — it must not be silently skipped or
+                // counted into FTS stats. The legacy warn-and-continue path
+                // remains ONLY for rows the scanner accepted but
+                // `InnerValue::from_bytes` still rejects.
+                let scanned_len = match crate::msgpack_scan::scan_first_value(&val_bytes) {
+                    Ok(len) => len,
+                    Err(scan_error) => {
+                        return Err(IndexError::Backend(format!(
+                            "FTS rebuild: stored value for index {} is not strict MessagePack: \
+                             {scan_error} — invalid row must fail the build",
+                            self.descriptor.id
+                        )));
+                    }
+                };
+                if scanned_len != val_bytes.as_ref().len() {
+                    return Err(IndexError::Backend(format!(
+                        "FTS rebuild: stored value for index {} has {} trailing bytes after \
+                         the first MessagePack value (strict scan consumed {scanned_len} of \
+                         {} bytes) — trailing/torn row must fail the build",
+                        self.descriptor.id,
+                        val_bytes.as_ref().len() - scanned_len,
+                        val_bytes.as_ref().len()
+                    )));
+                }
                 let rec = match InnerValue::from_bytes(&val_bytes) {
                     Ok(r) => r,
                     Err(error) => {

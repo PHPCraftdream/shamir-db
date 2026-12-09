@@ -459,6 +459,8 @@ async fn sub_batch_atomic() {
                 values: vec![mpack!({ "name": "atomic_test" })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -474,6 +476,8 @@ async fn sub_batch_atomic() {
                 values: vec![mpack!({ "name": "should_not_appear" })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -589,6 +593,8 @@ async fn sub_batch_partial_writes_roll_back_on_later_top_level_failure() {
                 values: vec![mpack!({ "name": "sub_batch_partial_test" })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -657,6 +663,8 @@ async fn sub_batch_partial_writes_roll_back_on_later_top_level_failure() {
             values: vec![QueryValue::Map(bad_value)],
             records_idmsgpack: Vec::new(),
             select: None,
+
+            on_conflict: None,
         }),
         return_result: true,
         abort_on_skip: false,
@@ -775,6 +783,8 @@ async fn tx_in_tx_rejected() {
                 values: vec![mpack!({ "name": "tx_in_tx" })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,

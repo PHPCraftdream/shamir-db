@@ -27,6 +27,7 @@ use crate::base_index::index_definition::IndexDefinition;
 use crate::base_index::index_info_item::IndexInfoItem;
 use crate::base_index::index_status::IndexStatus;
 use crate::state::IndexState;
+use bincode::Options;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -195,10 +196,18 @@ impl IndexInfo {
     /// corruption) is surfaced as an error rather than silently discarding
     /// the caller's existing index definitions.
     pub fn decode_bytes(bytes: &[u8]) -> Result<Self, bincode::Error> {
-        match bincode::deserialize::<IndexInfo>(bytes) {
+        match bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .reject_trailing_bytes()
+            .deserialize::<IndexInfo>(bytes)
+        {
             Ok(info) => Ok(info),
             Err(new_err) => {
-                match bincode::deserialize::<BTreeMap<u64, IndexDefinitionNoState>>(bytes) {
+                match bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes()
+                    .deserialize::<BTreeMap<u64, IndexDefinitionNoState>>(bytes)
+                {
                     Ok(legacy_map) => {
                         log::warn!(
                             "IndexInfo: decoded with pre-`state` legacy fallback \

@@ -115,6 +115,36 @@ fn required_access_insert_is_create_action() {
     assert_eq!(path, ResourcePath::table("mydb", "main", "users"));
 }
 
+/// #2196: an insert with `on_conflict` returns the EXISTING row's contents
+/// on a unique-key match, so it additionally requires `Action::Read` on the
+/// target table — over and above the unchanged `Action::Create` primary
+/// requirement (never a downgrade).
+#[test]
+fn on_conflict_insert_additionally_requires_read() {
+    let op = roundtrip_op(mpack!({
+        "insert_into": "users",
+        "values": [{"name": "Alice"}],
+        "on_conflict": {"target": ["name"], "action": "select"}
+    }));
+    assert!(matches!(op, BatchOp::Insert(_)));
+    let extra = op.additional_required_access("mydb");
+    assert_eq!(extra.len(), 1);
+    assert_eq!(extra[0].0, Action::Read);
+    assert_eq!(extra[0].1, ResourcePath::table("mydb", "main", "users"));
+    // The primary requirement is NOT downgraded: plain Create stays.
+    let (action, path) = op.required_access("mydb").expect("Insert has a table_ref");
+    assert_eq!(action, Action::Create);
+    assert_eq!(path, ResourcePath::table("mydb", "main", "users"));
+}
+
+/// A plain insert (no `on_conflict`) carries NO additional requirement —
+/// #2196 must not change semantics for today's Create-only inserts.
+#[test]
+fn plain_insert_has_no_additional_required_access() {
+    let op = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    assert!(op.additional_required_access("mydb").is_empty());
+}
+
 #[test]
 fn required_access_set_is_write_action() {
     let op = roundtrip_op(mpack!({"set": "users", "key": {"id": 1_i64}, "value": {"name": "x"}}));
