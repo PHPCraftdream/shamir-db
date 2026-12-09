@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { C4K_BLOCKED_TYPES } from '../../../c4k-seeds.js';
+import { C4K_BLOCKED_TYPES } from '../../c4k-seeds.js';
 
 import { SLICE_ADAPTERS } from '../generated/nested.gen.js';
 import { DB_REQUEST_PAYLOAD_FIELDS, DB_RESPONSE_PAYLOAD_FIELDS } from '../generated/ids.gen.js';

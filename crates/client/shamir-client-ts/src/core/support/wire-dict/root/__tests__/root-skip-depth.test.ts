@@ -123,7 +123,7 @@ describe('root skip depth budget', () => {
     const leaf = new Uint8Array([0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, 0x78]);
     const wrapAdd = (inner: Uint8Array): Uint8Array => bytes([0x81, 0x00, 0x82, 0x00], inner, [0x01], leaf);
     const expressionAtDepth = (frames: number): Uint8Array => {
-      let expression = leaf;
+      let expression: Uint8Array = leaf;
       for (let i = 1; i < frames; i += 1) expression = wrapAdd(expression);
       return expression;
     };
