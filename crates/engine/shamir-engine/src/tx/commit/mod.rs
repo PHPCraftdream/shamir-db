@@ -32,3 +32,5 @@ pub use legacy_and_lockfree::release_interactive_tx_locks;
 pub(crate) use legacy_and_lockfree::release_pessimistic_locks;
 #[cfg(test)]
 pub(crate) use pipeline::phase::commit_phases::{OrphanMarkerSaveHook, TEST_ORPHAN_MARKER_PARK};
+#[cfg(test)]
+pub(crate) use pipeline::phase::{PreVisibilityPublishHook, TEST_PRE_VISIBILITY_PUBLISH_HOOK};

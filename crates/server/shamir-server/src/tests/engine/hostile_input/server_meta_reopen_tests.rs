@@ -61,35 +61,40 @@ fn fail_case(case: &str, input: &[u8], error: crate::engine::server_meta::MetaEr
 /// are intact.
 #[test]
 fn control_initialised_store_decodes() {
-    run_case("control", &[], || {
-        let dir = staged_dir();
-        let store = open_store(&dir);
-        let seed = store
-            .blob_for_test(KEY_SECRETS)
-            .expect("writer must have written the secrets row");
-        assert!(!seed.is_empty(), "seed bytes must not be empty");
-        assert!(store.server_secrets().is_ok(), "clean secrets must decode");
-        assert!(
-            store.audit_chain_key().is_ok(),
-            "clean audit key must decode"
-        );
-        let (ticket, _) = store.ticket_keys().expect("clean ticket keys must decode");
-        assert_ne!(ticket, [0u8; 32], "ticket key must be real material");
-        // Checksum-free Ok-differs oracle on a raw fixed-width row: a
-        // mutated 32-byte token_key row decodes to a DIFFERENT key. This
-        // row is RAW BYTES, not rmp-encoded seed output, so it is kept
-        // SEPARATE from the encoded-field mutation corpus below.
-        let control_key = store.token_key().expect("clean token key");
-        let mut mutated = *control_key.as_bytes();
-        mutated[0] ^= 0xff;
-        store.set_token_key_for_test(&mutated);
-        let reopened = store.token_key().expect("mutated 32B row must decode");
-        assert_ne!(
-            reopened.as_bytes(),
-            control_key.as_bytes(),
-            "changed key row must decode to a different key (byte not ignored)"
-        );
+    let dir = staged_dir();
+    let store = Arc::new(open_store(&dir));
+    let seed = store
+        .blob_for_test(KEY_SECRETS)
+        .expect("writer must have written the secrets row");
+    assert!(!seed.is_empty(), "seed bytes must not be empty");
+    let worker = Arc::clone(&store);
+    let (secrets, audit, ticket_keys) = run_case("control", &seed, move || {
+        (
+            worker.server_secrets(),
+            worker.audit_chain_key(),
+            worker.ticket_keys(),
+        )
     });
+    assert!(secrets.is_ok(), "clean secrets must decode");
+    assert!(audit.is_ok(), "clean audit key must decode");
+    let (ticket, _) = ticket_keys.expect("clean ticket keys must decode");
+    assert_ne!(ticket, [0u8; 32], "ticket key must be real material");
+    // Checksum-free Ok-differs oracle on a raw fixed-width row: a
+    // mutated 32-byte token_key row decodes to a DIFFERENT key. This
+    // row is RAW BYTES, not rmp-encoded seed output, so it is kept
+    // SEPARATE from the encoded-field mutation corpus below.
+    let control_key = store.token_key().expect("clean token key");
+    let mut mutated = *control_key.as_bytes();
+    mutated[0] ^= 0xff;
+    store.set_token_key_for_test(&mutated);
+    let diag = *control_key.as_bytes();
+    let reopened = run_case("control_token_key", &diag, move || store.token_key());
+    let reopened = reopened.expect("mutated 32B row must decode");
+    assert_ne!(
+        reopened.as_bytes(),
+        control_key.as_bytes(),
+        "changed key row must decode to a different key (byte not ignored)"
+    );
 }
 
 /// Empty input and every proper prefix of the captured secrets row:
@@ -106,37 +111,38 @@ fn prefixes_refuse_sibling_survives() {
         let input = seed[..cut].to_vec();
         let case = format!("prefix@{cut}");
         let snapshot = input.clone();
-        let store = Arc::clone(&store);
-        // Separate diagnostic clones: run_case borrows both arguments, the
-        // closure moves its own copies (E0505).
+        store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
         let case_arg = case.clone();
         let diag = snapshot.clone();
-        run_case(&case_arg, &diag, move || {
-            store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
-            match store.server_secrets() {
-                Err(error) => fail_case(&case, &snapshot, error),
-                Ok(_) => fail(
-                    &case,
-                    &snapshot,
-                    &format!("truncated secrets row of len {} accepted", snapshot.len()),
-                ),
-            }
-            assert!(
-                store.audit_chain_key().is_ok(),
-                "sibling row must keep decoding during refusals"
-            );
+        let worker = Arc::clone(&store);
+        let (decoded, audit) = run_case(&case_arg, &diag, move || {
+            (worker.server_secrets(), worker.audit_chain_key())
         });
+        match decoded {
+            Err(error) => fail_case(&case, &snapshot, error),
+            Ok(_) => fail(
+                &case,
+                &snapshot,
+                &format!("truncated secrets row of len {} accepted", snapshot.len()),
+            ),
+        }
+        assert!(
+            audit.is_ok(),
+            "sibling row must keep decoding during refusals"
+        );
     }
     // Last-good state: one separate named case on the same store.
     let input = seed;
-    let diag = input.clone(); // diagnostic clone, see `prefixes_refuse`
-    run_case("prefixes_last_good_restore", &diag, move || {
-        store.set_raw_row_for_test(KEY_SECRETS, &input);
-        assert!(
-            store.server_secrets().is_ok(),
-            "last good row must survive the refusal sequence"
-        );
+    store.set_raw_row_for_test(KEY_SECRETS, &input);
+    let diag = input.clone();
+    let worker = Arc::clone(&store);
+    let decoded = run_case("prefixes_last_good_restore", &diag, move || {
+        worker.server_secrets()
     });
+    assert!(
+        decoded.is_ok(),
+        "last good row must survive the refusal sequence"
+    );
 }
 
 /// Byte range of the encoded row that the public projection cannot see:
@@ -194,40 +200,32 @@ fn single_byte_replacements_refuse() {
             let snapshot = input.clone();
             let observable = !unobserved.contains(&offset);
             let control_pair = (control.server_secret, control.lockout_secret);
-            let store = Arc::clone(&store);
-            // Separate diagnostic clones, see `prefixes_refuse`.
+            store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
             let case_arg = case.clone();
             let diag = snapshot.clone();
-            run_case(&case_arg, &diag, move || {
-                store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
-                match store.server_secrets() {
-                    Err(error) => fail_case(&case, &snapshot, error),
-                    Ok(decoded) => {
-                        if observable {
-                            assert_ne!(
-                                (decoded.server_secret, decoded.lockout_secret),
-                                control_pair,
-                                "replaced byte at {offset} decoded to the clean value: byte ignored"
-                            );
-                        }
-                        // Decode stability: a second read of the same stored
-                        // row gives the same full value. Producer RE-ENCODE
-                        // stability is NOT claimed: the row writer (`put`,
-                        // server_meta.rs:367-372) serialises the PRIVATE
-                        // `PersistedSecrets` DTO (server_meta.rs:133), which
-                        // is not reconstructible from the public
-                        // `ServerSecrets`, and a child test module in
-                        // server_meta.rs is blocked by the 7-entry cap on
-                        // `engine/` — reported, not widened.
-                        let again = store.server_secrets().expect("second read");
-                        assert_eq!(
-                            (again.server_secret, again.lockout_secret),
+            let worker = Arc::clone(&store);
+            let decoded = run_case(&case_arg, &diag, move || {
+                worker
+                    .server_secrets()
+                    .and_then(|decoded| worker.server_secrets().map(|again| (decoded, again)))
+            });
+            match decoded {
+                Err(error) => fail_case(&case, &snapshot, error),
+                Ok((decoded, again)) => {
+                    if observable {
+                        assert_ne!(
                             (decoded.server_secret, decoded.lockout_secret),
-                            "accepted mutation must decode stably"
+                            control_pair,
+                            "replaced byte at {offset} decoded to the clean value: byte ignored"
                         );
                     }
+                    assert_eq!(
+                        (again.server_secret, again.lockout_secret),
+                        (decoded.server_secret, decoded.lockout_secret),
+                        "accepted mutation must decode stably"
+                    );
                 }
-            });
+            }
         }
     }
 }
@@ -253,49 +251,48 @@ fn inflated_declared_map_count_refuses() {
     let mut input = seed.clone();
     input[0] = 0x8f;
     let snapshot = input.clone();
-    let store = Arc::clone(&base_store);
-    let diag = snapshot.clone(); // diagnostic clone, see `prefixes_refuse`
-    run_case("inflated_fixmap_max", &diag, move || {
-        store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
-        match store.server_secrets() {
-            Err(error) => fail_case("inflated_fixmap_max", &snapshot, error),
-            Ok(_) => fail(
-                "inflated_fixmap_max",
-                &snapshot,
-                "inflated map count accepted",
-            ),
-        }
+    base_store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
+    let diag = snapshot.clone();
+    let worker = Arc::clone(&base_store);
+    let result = run_case("inflated_fixmap_max", &diag, move || {
+        worker.server_secrets()
     });
+    match result {
+        Err(error) => fail_case("inflated_fixmap_max", &snapshot, error),
+        Ok(_) => fail(
+            "inflated_fixmap_max",
+            &snapshot,
+            "inflated map count accepted",
+        ),
+    }
     // map16 with u16::MAX entries (full three-byte header rewrite).
     let mut input = Vec::with_capacity(seed.len() + 2);
     input.push(0xde);
     input.extend_from_slice(&u16::MAX.to_be_bytes());
     input.extend_from_slice(&seed[1..]);
     let snapshot = input.clone();
-    let store = Arc::clone(&base_store);
-    let diag = snapshot.clone(); // diagnostic clone, see `prefixes_refuse`
-    run_case("map16_u16_max", &diag, move || {
-        store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
-        match store.server_secrets() {
-            Err(error) => fail_case("map16_u16_max", &snapshot, error),
-            Ok(_) => fail("map16_u16_max", &snapshot, "map16 u16::MAX accepted"),
-        }
-    });
+    base_store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
+    let diag = snapshot.clone();
+    let worker = Arc::clone(&base_store);
+    let result = run_case("map16_u16_max", &diag, move || worker.server_secrets());
+    match result {
+        Err(error) => fail_case("map16_u16_max", &snapshot, error),
+        Ok(_) => fail("map16_u16_max", &snapshot, "map16 u16::MAX accepted"),
+    }
     // map32 with u32::MAX entries (full five-byte header rewrite).
     let mut input = Vec::with_capacity(seed.len() + 4);
     input.push(0xdf);
     input.extend_from_slice(&u32::MAX.to_be_bytes());
     input.extend_from_slice(&seed[1..]);
     let snapshot = input;
-    let store = Arc::clone(&base_store);
-    let diag = snapshot.clone(); // diagnostic clone, see `prefixes_refuse`
-    run_case("map32_u32_max", &diag, move || {
-        store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
-        match store.server_secrets() {
-            Err(error) => fail_case("map32_u32_max", &snapshot, error),
-            Ok(_) => fail("map32_u32_max", &snapshot, "map32 u32::MAX accepted"),
-        }
-    });
+    base_store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
+    let diag = snapshot.clone();
+    let worker = Arc::clone(&base_store);
+    let result = run_case("map32_u32_max", &diag, move || worker.server_secrets());
+    match result {
+        Err(error) => fail_case("map32_u32_max", &snapshot, error),
+        Ok(_) => fail("map32_u32_max", &snapshot, "map32 u32::MAX accepted"),
+    }
 }
 
 /// Nesting depth 10,000 built by real repetition inside an UNKNOWN map
@@ -308,53 +305,43 @@ fn inflated_declared_map_count_refuses() {
 /// refusal, not recurse past its own bounds.
 #[test]
 fn nesting_depth_10k_refuses() {
-    run_case("nest_10k", &[], || {
-        let dir = staged_dir();
-        let store = open_store(&dir);
-        let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
-        assert!(
-            (seed[0] & 0xf0) == 0x80,
-            "seed must start with a fixmap marker, got {:#04x}",
-            seed[0]
-        );
-        let declared = (seed[0] & 0x0f) as usize;
-        assert!(declared < 15, "fixture requires a fixmap count below 15");
-        let key_len = (seed[1] & 0x1f) as usize;
-        let mut input = Vec::new();
-        input.push(0x80 | ((declared + 1) as u8)); // one extra unknown pair
-        input.extend_from_slice(&seed[1..2]); // first key fixstr marker
-        input.extend_from_slice(&seed[2..2 + key_len]); // key bytes
-        input.extend_from_slice(&seed[2 + key_len..]); // producer value bytes
-                                                       // Unknown key: fixstr len 7 + exactly 7 key bytes, so the nested
-                                                       // array below is read as the VALUE of this pair (a short marker like
-                                                       // 0xa6 would desynchronise the reader and leave the whole map
-                                                       // complete with megabytes of trailing junk — a different, weaker
-                                                       // case).
-        input.push(0xa7); // unknown key: fixstr len 7
-        assert_eq!(
-            (0xa7 & 0x1f) as usize,
-            b"ignored".len(),
-            "fixstr length must match the key bytes"
-        );
-        input.extend_from_slice(b"ignored");
-        // One marker byte per level: real nesting.
-        input.extend(std::iter::repeat_n(0x91, 10_000));
-        input.push(0xc0); // leaf
-                          // Cursor control: the last pair is a COMPLETE key/value pair — the
-                          // reader must reach the nested payload's leaf, so the 0xc0 leaf is
-                          // the final byte of a structurally valid map value (no trailing
-                          // bytes after the map ends).
-        assert_eq!(
-            input[input.len() - 1],
-            0xc0,
-            "nested payload leaf must be the final byte"
-        );
-        store.set_raw_row_for_test(KEY_SECRETS, &input);
-        match store.server_secrets() {
-            Err(error) => fail_case("nest_10k", &input[..32], error),
-            Ok(_) => fail("nest_10k", &input[..32], "10k-deep row accepted"),
-        }
-    });
+    let dir = staged_dir();
+    let store = open_store(&dir);
+    let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
+    assert!(
+        (seed[0] & 0xf0) == 0x80,
+        "seed must start with a fixmap marker, got {:#04x}",
+        seed[0]
+    );
+    let declared = (seed[0] & 0x0f) as usize;
+    assert!(declared < 15, "fixture requires a fixmap count below 15");
+    let key_len = (seed[1] & 0x1f) as usize;
+    let mut input = Vec::new();
+    input.push(0x80 | ((declared + 1) as u8));
+    input.extend_from_slice(&seed[1..2]);
+    input.extend_from_slice(&seed[2..2 + key_len]);
+    input.extend_from_slice(&seed[2 + key_len..]);
+    input.push(0xa7);
+    assert_eq!(
+        (0xa7 & 0x1f) as usize,
+        b"ignored".len(),
+        "fixstr length must match the key bytes"
+    );
+    input.extend_from_slice(b"ignored");
+    input.extend(std::iter::repeat_n(0x91, 10_000));
+    input.push(0xc0);
+    assert_eq!(
+        input[input.len() - 1],
+        0xc0,
+        "nested payload leaf must be the final byte"
+    );
+    store.set_raw_row_for_test(KEY_SECRETS, &input);
+    let diag = input[..32].to_vec();
+    let result = run_case("nest_10k", &diag, move || store.server_secrets());
+    match result {
+        Err(error) => fail_case("nest_10k", &diag, error),
+        Ok(_) => fail("nest_10k", &diag, "10k-deep row accepted"),
+    }
 }
 
 /// 64 pseudo-random byte strings from the fixed-seed xorshift: typed
@@ -373,35 +360,35 @@ fn pseudo_random_inputs_refuse_or_differ() {
         let len = (rng.next_u64() as usize % 96) + 1;
         let input = rng.pseudo_bytes(len);
         let case = format!("rand#{n}");
-        let snapshot = input.clone();
         let control_pair = (control.server_secret, control.lockout_secret);
-        let store = Arc::clone(&store);
-        // Separate diagnostic clones, see `prefixes_refuse`.
+        store.set_raw_row_for_test(KEY_SECRETS, &input);
         let case_arg = case.clone();
-        let diag = snapshot.clone();
-        run_case(&case_arg, &diag, move || {
-            store.set_raw_row_for_test(KEY_SECRETS, &snapshot);
-            match store.server_secrets() {
-                Err(error) => fail_case(&case, &snapshot, error),
-                Ok(decoded) => {
-                    assert_ne!(
-                        (decoded.server_secret, decoded.lockout_secret),
-                        control_pair,
-                        "random input decoded to the clean value"
-                    );
-                    let again = store.server_secrets().expect("second read");
-                    assert_eq!(
-                        (again.server_secret, again.lockout_secret),
-                        (decoded.server_secret, decoded.lockout_secret),
-                        "accepted mutation must decode stably"
-                    );
-                }
-            }
-            assert!(
-                store.audit_chain_key().is_ok(),
-                "sibling row must keep decoding"
-            );
+        let diag = input.clone();
+        let worker = Arc::clone(&store);
+        let (decoded, again, audit) = run_case(&case_arg, &diag, move || {
+            (
+                worker.server_secrets(),
+                worker.server_secrets(),
+                worker.audit_chain_key(),
+            )
         });
+        match (decoded, again) {
+            (Err(error), _) => fail_case(&case, &input, error),
+            (Ok(decoded), Ok(again)) => {
+                assert_ne!(
+                    (decoded.server_secret, decoded.lockout_secret),
+                    control_pair,
+                    "random input decoded to the clean value"
+                );
+                assert_eq!(
+                    (again.server_secret, again.lockout_secret),
+                    (decoded.server_secret, decoded.lockout_secret),
+                    "accepted mutation must decode stably"
+                );
+            }
+            (Ok(_), Err(error)) => fail_case(&case, &input, error),
+        }
+        assert!(audit.is_ok(), "sibling row must keep decoding");
     }
 }
 
@@ -412,22 +399,25 @@ fn pseudo_random_inputs_refuse_or_differ() {
 /// the only bound; SUSPECTED DEFECT reported.
 #[test]
 fn allocation_bound() {
-    run_case("alloc", &[], || {
-        let dir = staged_dir();
-        let store = open_store(&dir);
-        let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
-        let mut input = seed.clone();
-        input[0] = 0xdf; // map32 header on a truncated body
-        store.set_raw_row_for_test(KEY_SECRETS, &input);
-        let (_, used) = armed_bytes(|| match store.server_secrets() {
-            Err(error) => fail_case("alloc_refusal_stage", &input, error),
-            Ok(_) => fail("alloc_refusal_stage", &input, "corrupt row accepted"),
-        });
-        assert!(
-            used <= (1 << 20) + 8192,
-            "refusal decode allocated {used} bytes, derived bound is 1 MiB + 8 KiB"
-        );
+    let dir = staged_dir();
+    let store = Arc::new(open_store(&dir));
+    let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
+    let mut input = seed.clone();
+    input[0] = 0xdf;
+    store.set_raw_row_for_test(KEY_SECRETS, &input);
+    let diag = input.clone();
+    let worker = Arc::clone(&store);
+    let (result, used) = run_case("alloc", &diag, move || {
+        armed_bytes(|| worker.server_secrets())
     });
+    match result {
+        Err(error) => fail_case("alloc_refusal_stage", &input, error),
+        Ok(_) => fail("alloc_refusal_stage", &input, "corrupt row accepted"),
+    }
+    assert!(
+        used <= (1 << 20) + 8192,
+        "refusal decode allocated {used} bytes, derived bound is 1 MiB + 8 KiB"
+    );
 }
 
 /// Reopen after a damaged row: opening the same data directory again must
@@ -436,27 +426,31 @@ fn allocation_bound() {
 /// keeps working (last good state preserved).
 #[test]
 fn reopen_after_damaged_row_keeps_store_usable() {
-    run_case("reopen", b"damaged", || {
-        let dir = staged_dir();
-        let store = open_store(&dir);
-        let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
-        store.set_raw_row_for_test(KEY_SECRETS, b"damaged");
-        drop(store);
-        let reopened = open_store(&dir);
-        match reopened.server_secrets() {
-            Err(error) => fail_case("reopen", b"damaged", error),
-            Ok(_) => fail("reopen", b"damaged", "damaged row accepted after reopen"),
-        }
-        assert!(
-            reopened.token_key().is_ok(),
-            "token key sibling must keep working after reopen"
-        );
-        reopened.set_raw_row_for_test(KEY_SECRETS, &seed);
-        assert!(
-            reopened.server_secrets().is_ok(),
-            "restored row must decode again"
-        );
+    let dir = staged_dir();
+    let store = open_store(&dir);
+    let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
+    store.set_raw_row_for_test(KEY_SECRETS, b"damaged");
+    drop(store);
+    let path = dir.path().to_path_buf();
+    let (reopened, secrets, token) = run_case("reopen", b"damaged", move || {
+        let reopened = ServerMetaStore::open_or_init(path).expect("reopen damaged store");
+        let secrets = reopened.server_secrets();
+        let token = reopened.token_key();
+        (reopened, secrets, token)
     });
+    match secrets {
+        Err(error) => fail_case("reopen", b"damaged", error),
+        Ok(_) => fail("reopen", b"damaged", "damaged row accepted after reopen"),
+    }
+    assert!(
+        token.is_ok(),
+        "token key sibling must keep working after reopen"
+    );
+    reopened.set_raw_row_for_test(KEY_SECRETS, &seed);
+    assert!(
+        reopened.server_secrets().is_ok(),
+        "restored row must decode again"
+    );
 }
 
 /// The canonical secrets row plus one trailing nil byte must end in the
@@ -465,20 +459,20 @@ fn reopen_after_damaged_row_keeps_store_usable() {
 /// never a valid encoding of the same secret.
 #[test]
 fn trailing_byte_must_refuse() {
-    run_case("trailing", &[], || {
-        let dir = staged_dir();
-        let store = open_store(&dir);
-        let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
-        let mut input = seed.clone();
-        input.push(0xc0); // one trailing nil byte
-        store.set_raw_row_for_test(KEY_SECRETS, &input);
-        match store.server_secrets() {
-            Err(error) => fail_case("trailing", &input, error),
-            Ok(_) => fail(
-                "trailing",
-                &input,
-                "trailing byte accepted by ServerMetaStore::get (server_meta.rs get)",
-            ),
-        }
-    });
+    let dir = staged_dir();
+    let store = open_store(&dir);
+    let seed = store.blob_for_test(KEY_SECRETS).expect("capture");
+    let mut input = seed.clone();
+    input.push(0xc0);
+    store.set_raw_row_for_test(KEY_SECRETS, &input);
+    let diag = input.clone();
+    let result = run_case("trailing", &diag, move || store.server_secrets());
+    match result {
+        Err(error) => fail_case("trailing", &input, error),
+        Ok(_) => fail(
+            "trailing",
+            &input,
+            "trailing byte accepted by ServerMetaStore::get (server_meta.rs get)",
+        ),
+    }
 }

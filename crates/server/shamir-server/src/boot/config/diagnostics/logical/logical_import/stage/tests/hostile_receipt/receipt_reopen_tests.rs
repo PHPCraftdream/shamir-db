@@ -106,36 +106,40 @@ fn corrupt_producer_bytes(stored: &[u8]) -> Vec<u8> {
 #[test]
 fn control_valid_receipt_reads_back() {
     let stored = stored_bytes();
-    let diag = stored.clone(); // diagnostic clone: run_case borrows, closure moves
-    run_case("control", &diag, move || {
-        let dir = staged_dir();
-        fs::write(dir.path().join(RECEIPT_NAME), &stored).expect("write stored bytes");
-        let decoded = read_from(dir.path())
-            .unwrap_or_else(|error| panic!("accepted seed must decode: {error}"))
-            .expect("receipt must exist");
-        assert_eq!(decoded, seed_receipt(), "decoded value must equal the seed");
-        // Same instance closure: refusal and control on the same directory;
-        // the corrupt bytes are one replaced byte of the producer output.
-        let damaged = corrupt_producer_bytes(&stored);
-        let diag_head = [damaged[0]];
-        fs::write(dir.path().join(RECEIPT_NAME), &damaged).expect("corrupt");
-        match read_from(dir.path()) {
-            Err(error) => {
-                if let Err(why) = receipt_error(error) {
-                    fail("same-dir refusal", &diag_head, &why);
-                }
+    let dir = staged_dir();
+    fs::write(dir.path().join(RECEIPT_NAME), &stored).expect("write stored bytes");
+    let root = dir.path().to_path_buf();
+    let subject_root = root.clone();
+    let diag = stored.clone();
+    let decoded = run_case("control", &diag, move || read_from(&subject_root));
+    let decoded = decoded
+        .unwrap_or_else(|error| panic!("accepted seed must decode: {error}"))
+        .expect("receipt must exist");
+    assert_eq!(decoded, seed_receipt(), "decoded value must equal the seed");
+    // Same instance: refusal and control on the same directory; the corrupt
+    // bytes are one replaced byte of the producer output.
+    let damaged = corrupt_producer_bytes(&stored);
+    let diag_head = [damaged[0]];
+    fs::write(dir.path().join(RECEIPT_NAME), &damaged).expect("corrupt");
+    let diag = diag_head;
+    let subject_root = root.clone();
+    let result = run_case("same-dir_refusal", &diag, move || read_from(&subject_root));
+    match result {
+        Err(error) => {
+            if let Err(why) = receipt_error(error) {
+                fail("same-dir refusal", &diag, &why);
             }
-            Ok(_) => fail("same-dir refusal", &diag_head, "corrupt receipt accepted"),
         }
-        // Missing file: Ok(None), typed separately from a refusal.
-        fs::remove_file(dir.path().join(RECEIPT_NAME)).expect("remove");
-        assert!(
-            read_from(dir.path())
-                .expect("missing must be Ok(None)")
-                .is_none(),
-            "missing receipt must decode to None"
-        );
-    });
+        Ok(_) => fail("same-dir refusal", &diag, "corrupt receipt accepted"),
+    }
+    // Missing file: Ok(None), typed separately from a refusal.
+    fs::remove_file(dir.path().join(RECEIPT_NAME)).expect("remove");
+    let root = dir.path().to_path_buf();
+    let missing = run_case("missing", b"", move || read_from(&root));
+    assert!(
+        missing.expect("missing must be Ok(None)").is_none(),
+        "missing receipt must decode to None"
+    );
 }
 
 /// Empty input and every proper prefix: typed refusal; nothing on disk is
@@ -145,35 +149,33 @@ fn empty_and_prefixes_refuse_without_side_effects() {
     let stored = stored_bytes();
     let marker_path = "sibling.txt";
     for cut in 0..stored.len() {
-        let input = stored[..cut].to_vec();
+        let snapshot = stored[..cut].to_vec();
         let case = format!("prefix@{cut}");
-        let snapshot = input.clone();
-        // Separate diagnostic clones: `run_case` borrows both arguments,
-        // the closure moves its own copies (E0505).
+        let dir = staged_dir();
+        fs::write(dir.path().join(marker_path), b"keep").expect("sibling");
+        fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write prefix");
+        let root = dir.path().to_path_buf();
         let case_arg = case.clone();
         let diag = snapshot.clone();
-        run_case(&case_arg, &diag, move || {
-            let dir = staged_dir();
-            fs::write(dir.path().join(marker_path), b"keep").expect("sibling");
-            fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write prefix");
-            match read_from(dir.path()) {
-                Err(error) => {
-                    if let Err(why) = receipt_error(error) {
-                        fail(&case, &snapshot, &why);
-                    }
+        let subject_root = root.clone();
+        let result = run_case(&case_arg, &diag, move || read_from(&subject_root));
+        match result {
+            Err(error) => {
+                if let Err(why) = receipt_error(error) {
+                    fail(&case, &snapshot, &why);
                 }
-                Ok(_) => fail(
-                    &case,
-                    &snapshot,
-                    &format!("truncated receipt of len {} accepted", snapshot.len()),
-                ),
             }
-            assert_eq!(
-                fs::read(dir.path().join(marker_path)).expect("sibling intact"),
-                b"keep",
-                "sibling file must be untouched by refusals"
-            );
-        });
+            Ok(_) => fail(
+                &case,
+                &snapshot,
+                &format!("truncated receipt of len {} accepted", snapshot.len()),
+            ),
+        }
+        assert_eq!(
+            fs::read(dir.path().join(marker_path)).expect("sibling intact"),
+            b"keep",
+            "sibling file must be untouched by refusals"
+        );
     }
 }
 
@@ -193,33 +195,33 @@ fn single_byte_replacements_refuse_or_differ() {
             input[offset] = byte;
             let case = format!("repl@{offset}:{byte:02x}");
             let snapshot = input.clone();
-            // Separate diagnostic clones, see `empty_and_prefixes`.
+            let dir = staged_dir();
+            fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write");
+            let root = dir.path().to_path_buf();
             let case_arg = case.clone();
             let diag = snapshot.clone();
-            run_case(&case_arg, &diag, move || {
-                let dir = staged_dir();
-                fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write");
-                match read_from(dir.path()) {
-                    Err(error) => {
-                        if let Err(why) = receipt_error(error) {
-                            fail(&case, &snapshot, &why);
-                        }
+            let subject_root = root.clone();
+            let result = run_case(&case_arg, &diag, move || read_from(&subject_root));
+            match result {
+                Err(error) => {
+                    if let Err(why) = receipt_error(error) {
+                        fail(&case, &snapshot, &why);
                     }
-                    Ok(Some(decoded)) => {
-                        assert_ne!(
-                            decoded,
-                            seed_receipt(),
-                            "replaced byte at {offset} decoded to the seed: byte ignored"
-                        );
-                        assert_write_read_stable("single_byte_replacement", &decoded);
-                    }
-                    Ok(None) => fail(
-                        "single_byte_replacement",
-                        &snapshot,
-                        "written receipt vanished",
-                    ),
                 }
-            });
+                Ok(Some(decoded)) => {
+                    assert_ne!(
+                        decoded,
+                        seed_receipt(),
+                        "replaced byte at {offset} decoded to the seed: byte ignored"
+                    );
+                    assert_write_read_stable("single_byte_replacement", &decoded);
+                }
+                Ok(None) => fail(
+                    "single_byte_replacement",
+                    &snapshot,
+                    "written receipt vanished",
+                ),
+            }
         }
     }
 }
@@ -234,19 +236,20 @@ fn trailing_bytes_refuse() {
     let mut input = stored.clone();
     input.push(0x7d); // trailing closing brace byte
     let snapshot = input;
-    let diag = snapshot.clone(); // diagnostic clone, see `empty_and_prefixes`
-    run_case("trailing", &diag, move || {
-        let dir = staged_dir();
-        fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write");
-        match read_from(dir.path()) {
-            Err(error) => {
-                if let Err(why) = receipt_error(error) {
-                    fail("trailing", &snapshot, &why);
-                }
+    let diag = snapshot.clone();
+    let dir = staged_dir();
+    fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write");
+    let root = dir.path().to_path_buf();
+    let subject_root = root.clone();
+    let result = run_case("trailing", &diag, move || read_from(&subject_root));
+    match result {
+        Err(error) => {
+            if let Err(why) = receipt_error(error) {
+                fail("trailing", &snapshot, &why);
             }
-            Ok(_) => fail("trailing", &snapshot, "trailing byte accepted"),
         }
-    });
+        Ok(_) => fail("trailing", &snapshot, "trailing byte accepted"),
+    }
 }
 
 /// Oversize receipt written by the PRODUCER (Receipt::write with a 64 KiB
@@ -260,45 +263,51 @@ fn trailing_bytes_refuse() {
 fn oversize_producer_receipt_is_accepted_and_stable() {
     let mut big_receipt = seed_receipt();
     big_receipt.artifact_sha256 = "a".repeat(65 * 1024);
-    run_case("oversize_producer", b"producer 65KiB receipt", move || {
-        let dir = staged_dir();
-        big_receipt
-            .write(dir.path())
-            .expect("producer Receipt::write");
-        let stored = fs::read(dir.path().join(RECEIPT_NAME)).expect("read producer bytes");
-        assert!(
-            stored.len() > 64 * 1024,
-            "producer receipt must exceed a 64 KiB read budget"
-        );
-        let decoded = read_from(dir.path())
-            .unwrap_or_else(|error| panic!("producer receipt must decode: {error}"))
-            .expect("oversize receipt must exist");
-        assert_eq!(
-            decoded, big_receipt,
-            "accepted oversize receipt must equal the written value"
-        );
-        assert_write_read_stable("oversize_producer", &decoded);
-        // Damaged oversize bytes (one replaced producer byte): refusal or a
-        // differing value, never the written value back.
-        let mut damaged = stored.clone();
-        damaged[20] = damaged[20].wrapping_add(1);
-        fs::write(dir.path().join(RECEIPT_NAME), &damaged).expect("write damaged");
-        match read_from(dir.path()) {
-            Err(error) => {
-                if let Err(why) = receipt_error(error) {
-                    fail("oversize_damaged", &stored[..8], &why);
-                }
+    let dir = staged_dir();
+    big_receipt
+        .write(dir.path())
+        .expect("producer Receipt::write");
+    let stored = fs::read(dir.path().join(RECEIPT_NAME)).expect("read producer bytes");
+    assert!(
+        stored.len() > 64 * 1024,
+        "producer receipt must exceed a 64 KiB read budget"
+    );
+    let root = dir.path().to_path_buf();
+    let subject_root = root.clone();
+    let decoded = run_case("oversize_producer", b"producer 65KiB receipt", move || {
+        read_from(&subject_root)
+    })
+    .unwrap_or_else(|error| panic!("producer receipt must decode: {error}"))
+    .expect("oversize receipt must exist");
+    assert_eq!(
+        decoded, big_receipt,
+        "accepted oversize receipt must equal the written value"
+    );
+    assert_write_read_stable("oversize_producer", &decoded);
+    // Damaged oversize bytes (one replaced producer byte): refusal or a
+    // differing value, never the written value back.
+    let mut damaged = stored.clone();
+    damaged[20] = damaged[20].wrapping_add(1);
+    fs::write(dir.path().join(RECEIPT_NAME), &damaged).expect("write damaged");
+    let diag = stored[..8].to_vec();
+    let root = dir.path().to_path_buf();
+    let subject_root = root.clone();
+    let result = run_case("oversize_damaged", &diag, move || read_from(&subject_root));
+    match result {
+        Err(error) => {
+            if let Err(why) = receipt_error(error) {
+                fail("oversize_damaged", &diag, &why);
             }
-            Ok(Some(decoded)) => {
-                assert_ne!(
-                    decoded, big_receipt,
-                    "damaged oversize byte decoded to the written value: byte ignored"
-                );
-                assert_write_read_stable("oversize_damaged", &decoded);
-            }
-            Ok(None) => fail("oversize_damaged", &stored[..8], "receipt vanished"),
         }
-    });
+        Ok(Some(decoded)) => {
+            assert_ne!(
+                decoded, big_receipt,
+                "damaged oversize byte decoded to the written value: byte ignored"
+            );
+            assert_write_read_stable("oversize_damaged", &decoded);
+        }
+        Ok(None) => fail("oversize_damaged", &diag, "receipt vanished"),
+    }
 }
 
 /// Nesting depth 10,000 built by real repetition (one open bracket repeated
@@ -340,23 +349,19 @@ fn nesting_depth_10k_unknown_field_is_iteratively_skipped() {
         "fixture must preserve the producer frame"
     );
     let snapshot = input;
-    let diag = snapshot.clone(); // diagnostic clone, see `empty_and_prefixes`
-    run_case("nest_10k", &diag, move || {
-        let dir = staged_dir();
-        fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write");
-        // Documented outcome (serde_json 1.0.149 ignore_value is
-        // iterative): accepted, and the known fields decode to the seed.
-        let decoded = read_from(dir.path())
-            .unwrap_or_else(|error| {
-                panic!("nest_10k: deep unknown field must be skipped, got {error}")
-            })
-            .unwrap_or_else(|| panic!("nest_10k: written receipt vanished"));
-        assert_eq!(
-            decoded,
-            seed_receipt(),
-            "nest_10k: the known fields must decode to the seed receipt"
-        );
-    });
+    let diag = snapshot.clone();
+    let dir = staged_dir();
+    fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write");
+    let root = dir.path().to_path_buf();
+    let subject_root = root.clone();
+    let decoded = run_case("nest_10k", &diag, move || read_from(&subject_root))
+        .unwrap_or_else(|error| panic!("nest_10k: deep unknown field must be skipped, got {error}"))
+        .unwrap_or_else(|| panic!("nest_10k: written receipt vanished"));
+    assert_eq!(
+        decoded,
+        seed_receipt(),
+        "nest_10k: the known fields must decode to the seed receipt"
+    );
 }
 
 /// 64 pseudo-random byte strings from the fixed-seed xorshift: typed
@@ -369,25 +374,25 @@ fn pseudo_random_inputs_refuse_or_differ() {
         let input = rng.pseudo_bytes(len);
         let case = format!("rand#{n}");
         let snapshot = input.clone();
-        // Separate diagnostic clones, see `empty_and_prefixes`.
+        let dir = staged_dir();
+        fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write");
+        let root = dir.path().to_path_buf();
         let case_arg = case.clone();
         let diag = snapshot.clone();
-        run_case(&case_arg, &diag, move || {
-            let dir = staged_dir();
-            fs::write(dir.path().join(RECEIPT_NAME), &snapshot).expect("write");
-            match read_from(dir.path()) {
-                Err(error) => {
-                    if let Err(why) = receipt_error(error) {
-                        fail(&case, &snapshot, &why);
-                    }
+        let subject_root = root.clone();
+        let decoded = run_case(&case_arg, &diag, move || read_from(&subject_root));
+        match decoded {
+            Err(error) => {
+                if let Err(why) = receipt_error(error) {
+                    fail(&case, &snapshot, &why);
                 }
-                Ok(Some(decoded)) => {
-                    assert_ne!(decoded, seed_receipt(), "random input decoded to the seed");
-                    assert_write_read_stable("pseudo_random", &decoded);
-                }
-                Ok(None) => fail("pseudo_random", &snapshot, "written receipt vanished"),
             }
-        });
+            Ok(Some(decoded)) => {
+                assert_ne!(decoded, seed_receipt(), "random input decoded to the seed");
+                assert_write_read_stable("pseudo_random", &decoded);
+            }
+            Ok(None) => fail("pseudo_random", &snapshot, "written receipt vanished"),
+        }
     }
 }
 
@@ -397,34 +402,25 @@ fn pseudo_random_inputs_refuse_or_differ() {
 #[test]
 fn allocation_bound() {
     let stored = stored_bytes();
-    // Producer-derived malformed input: one replaced byte of the writer's
-    // own output, which makes serde_json refuse the value.
     let hostile = corrupt_producer_bytes(&stored);
-    let diag = hostile.clone(); // diagnostic clone, see `empty_and_prefixes`
-    run_case("alloc", &diag, move || {
-        let dir = staged_dir();
-        fs::write(dir.path().join(RECEIPT_NAME), &hostile).expect("write producer-derived input");
-        // The producer-derived input must really reach Receipt::read and end
-        // in the typed refusal, not just be written.
-        match read_from(dir.path()) {
+    let diag = hostile.clone();
+    let dir = staged_dir();
+    fs::write(dir.path().join(RECEIPT_NAME), &hostile).expect("write producer-derived input");
+    let root = dir.path().to_path_buf();
+    let (_, used) = run_case("alloc", &diag, move || {
+        let refusal = || match read_from(&root) {
             Err(error) => {
                 if let Err(why) = receipt_error(error) {
                     fail("alloc_refusal_stage", &hostile, &why);
                 }
             }
             Ok(_) => fail("alloc_refusal_stage", &hostile, "corrupt receipt accepted"),
-        }
-        let (_, used) = armed_bytes(|| match read_from(dir.path()) {
-            Err(error) => {
-                if let Err(why) = receipt_error(error) {
-                    fail("alloc_refusal_stage", &hostile, &why);
-                }
-            }
-            Ok(_) => fail("alloc_refusal_stage", &hostile, "corrupt receipt accepted"),
-        });
-        assert!(
-            used <= READ_ALLOC_BOUND,
-            "refusal read allocated {used} bytes, derived bound is {READ_ALLOC_BOUND}"
-        );
+        };
+        refusal();
+        armed_bytes(refusal)
     });
+    assert!(
+        used <= READ_ALLOC_BOUND,
+        "refusal read allocated {used} bytes, derived bound is {READ_ALLOC_BOUND}"
+    );
 }

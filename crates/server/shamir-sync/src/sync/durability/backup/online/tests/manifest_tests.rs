@@ -264,6 +264,7 @@ fn exact_spelling_mismatch_matches_production_membership_logic() {
     assert_eq!(exact_spelling_mismatch("AUDIT.LOG.1", &[]), None);
 }
 
+// APFS refuses non-UTF-8 names, so the file cannot be created on macOS.
 #[cfg(target_os = "linux")]
 #[test]
 fn v2_verify_refuses_non_utf8_disk_name() {

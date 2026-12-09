@@ -82,7 +82,7 @@ const SCAN_CHUNK_PREFETCH_BATCHES: usize = 2;
 /// Ordered, bounded-concurrency merge of contiguous key-range chunk streams.
 /// See the module docs for the ordering / cancellation / boundedness /
 /// error contract.
-pub(super) struct ChunkedSnapshotScan {
+pub(crate) struct ChunkedSnapshotScan {
     mvcc: Arc<shamir_tx::MvccStore>,
     batch: usize,
     version: u64,
@@ -136,7 +136,7 @@ impl ChunkedSnapshotScan {
     /// `SCAN_CHUNK_CONCURRENCY.min(max_workers)`.
     /// The bound probe runs inside the caller's async stream body, so this
     /// is `async`.
-    pub(super) async fn split_over(
+    pub(crate) async fn split_over(
         mvcc: Arc<shamir_tx::MvccStore>,
         batch: usize,
         version: u64,
