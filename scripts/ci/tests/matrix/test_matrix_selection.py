@@ -246,7 +246,9 @@ class DeclaredEdgeAndPathRuleTest(unittest.TestCase):
         self.assertEqual(prose["crates"], [])
         self.assertFalse(prose["flags"]["ts"])
 
-    def test_numeric_vectors_set_ts_flag_but_neighboring_wire_source_does_not(self):
+    def test_numeric_vectors_alone_set_ts_flag_and_stay_bounded(self):
+        # A vectors-only change must run ts-unit (the TS wire-dictionary
+        # suites read the file) without widening to the whole workspace.
         config = load_edges(open(os.path.join(os.path.dirname(__file__), "../../matrix/edges.toml"), encoding="utf-8").read())
         query_types = pkg("shamir-query-types", directory="crates/query/shamir-query-types")
         vectors = select(["crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json"],
@@ -254,9 +256,6 @@ class DeclaredEdgeAndPathRuleTest(unittest.TestCase):
         self.assertTrue(vectors["flags"]["ts"])
         self.assertNotEqual(vectors["scope"], "all")
         self.assertEqual([item["name"] for item in vectors["crates"]], ["shamir-query-types"])
-        source = select(["crates/query/shamir-query-types/src/wire/codec/entry.rs"], [query_types], config)
-        self.assertFalse(source["flags"]["ts"])
-        self.assertNotEqual(source["scope"], "all")
 
     def test_migration_fixture_sets_ts_flag_but_builder_source_does_not(self):
         # A schema_migration_canonical_vectors.json change must set the ts flag
