@@ -27,7 +27,7 @@ use crate::engine::server::wait_stores_released;
 
 /// Attempt-local boundary, re-exported only for deterministic integration tests.
 #[doc(hidden)]
-pub use super::load::stage_load::CommitBoundary;
+pub use super::load::record::CommitBoundary;
 
 /// Same bound as the server's shutdown barrier
 /// (`engine::server::server_handle::STORE_RELEASE_TIMEOUT`, private there, so
@@ -76,7 +76,7 @@ pub async fn import(
     args: LogicalImportArgs,
     cancel: CancellationToken,
 ) -> Result<ImportReport, LogicalImportError> {
-    import_inner(args, cancel, None).await
+    import_inner(args, cancel, None, None).await
 }
 
 #[doc(hidden)]
@@ -85,13 +85,26 @@ pub async fn import_with_boundary(
     cancel: CancellationToken,
     boundary: CommitBoundary,
 ) -> Result<ImportReport, LogicalImportError> {
-    import_inner(args, cancel, Some(boundary)).await
+    import_inner(args, cancel, Some(boundary), None).await
+}
+
+/// Test-only parallel-load fault injection: the repository named here fails
+/// its chunk load after its stream is consumed; the whole import must abort,
+/// nothing is published, and the stage is discarded exactly as today.
+#[doc(hidden)]
+pub async fn import_with_parallel_fault(
+    args: LogicalImportArgs,
+    cancel: CancellationToken,
+    fault_repo: String,
+) -> Result<ImportReport, LogicalImportError> {
+    import_inner(args, cancel, None, Some(fault_repo)).await
 }
 
 async fn import_inner(
     args: LogicalImportArgs,
     cancel: CancellationToken,
     boundary: Option<CommitBoundary>,
+    fault: Option<String>,
 ) -> Result<ImportReport, LogicalImportError> {
     // Reject the reserved-name override before acquiring the sibling lock;
     // the broken ordering leaves a stale lock behind.
@@ -135,7 +148,7 @@ async fn import_inner(
     ));
     prepare_target_name(&args.target)?;
     let stage = ImportStage::prepare(&args.target)?;
-    let outcome = import_into_stage(&stage, &args, &preflight, &cancel, boundary).await;
+    let outcome = import_into_stage(&stage, &args, &preflight, &cancel, boundary, fault).await;
     match outcome {
         Ok(report) => {
             let publish_started = Instant::now();
@@ -196,10 +209,19 @@ async fn import_into_stage(
     args: &LogicalImportArgs,
     preflight: &Preflight,
     cancel: &CancellationToken,
-    boundary: Option<super::load::stage_load::CommitBoundary>,
+    boundary: Option<super::load::record::CommitBoundary>,
+    fault: Option<String>,
 ) -> Result<ImportReport, LogicalImportError> {
-    let loaded =
-        stage_load::run(stage.path(), &args.input, preflight, args, cancel, boundary).await?;
+    let loaded = stage_load::run(
+        stage.path(),
+        &args.input,
+        preflight,
+        args,
+        cancel,
+        boundary,
+        fault,
+    )
+    .await?;
     let db_name = loaded.db_name.clone();
     progress(&format!("loaded into stage as database '{db_name}'"));
     // Durability invariant (design §4.2): every repository's buffers — all
