@@ -25,6 +25,7 @@
 //!   * the MVCC overlay is empty (`snapshot_stream_range` resolves overlay
 //!     winners correctly, but the #2200 scan keeps the same conservative
 //!     gate as `committed_stream_tx`).
+//!
 //! Otherwise the output is the serial `snapshot_stream` at the same pinned
 //! version — byte-identical batches to the pre-#2202 shape.
 //!

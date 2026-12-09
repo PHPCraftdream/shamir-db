@@ -35,8 +35,8 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
-use crate::table_manager::backfill_record_scan::TEST_FORCE_PARALLEL_BACKFILL;
 use crate::table_manager::accessors::chunked_snapshot_scan::TEST_SPLIT_OVER_CALLS;
+use crate::table_manager::backfill_record_scan::TEST_FORCE_PARALLEL_BACKFILL;
 use crate::table_manager::TableManager;
 
 async fn make_mvcc_table() -> (TableManager, Arc<MvccStore>) {
@@ -481,10 +481,7 @@ async fn insert_with_explicit_id(
     value: &str,
 ) {
     let mut m = new_map();
-    m.insert(
-        field_key.clone(),
-        InnerValue::Str(value.to_string()),
-    );
+    m.insert(field_key.clone(), InnerValue::Str(value.to_string()));
     mvcc.set_versioned(
         RecordKey::from_slice(id.as_bytes()),
         InnerValue::Map(m).to_bytes().unwrap(),

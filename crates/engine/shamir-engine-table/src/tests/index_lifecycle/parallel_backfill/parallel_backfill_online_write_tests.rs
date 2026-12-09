@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
+use futures::StreamExt;
 use shamir_index::base_index::index_definition::IndexDefinition;
 use shamir_index::base_index::index_info_item::IndexInfoItem;
 use shamir_index::IndexState;
@@ -29,8 +30,8 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use crate::index2_backfill_hook::BackfillPauseHook;
-use crate::table_manager::backfill_record_scan::TEST_FORCE_PARALLEL_BACKFILL;
 use crate::table_manager::accessors::chunked_snapshot_scan::TEST_SPLIT_OVER_CALLS;
+use crate::table_manager::backfill_record_scan::TEST_FORCE_PARALLEL_BACKFILL;
 use crate::table_manager::TableManager;
 
 /// Online-build-capable fixture: MVCC store with retained history + the

@@ -31,8 +31,8 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
-use crate::table_manager::backfill_record_scan::TEST_FORCE_PARALLEL_BACKFILL;
 use crate::table_manager::accessors::chunked_snapshot_scan::TEST_SPLIT_OVER_CALLS;
+use crate::table_manager::backfill_record_scan::TEST_FORCE_PARALLEL_BACKFILL;
 use crate::table_manager::TableManager;
 
 async fn make_mvcc_table() -> (TableManager, Arc<MvccStore>) {
