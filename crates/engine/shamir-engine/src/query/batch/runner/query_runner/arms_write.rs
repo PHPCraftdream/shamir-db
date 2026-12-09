@@ -6,8 +6,8 @@ use super::runner::{DataArm, QueryRunner};
 use super::fk_isolation::{
     commit_unique_retry_cause, implicit_tx_isolation_for_fk_parent,
     insert_on_conflict_target_index_ids, require_footprint_if_fk_child, retry_on_tx_conflict,
-    retry_on_unique_violation, set_target_index_ids, stage_unique_retry_cause, FkParentOpKind,
-    UniqueRetryCause,
+    retry_on_unique_violation, retry_set_on_unique_violation, set_target_index_ids,
+    stage_unique_retry_cause, FkParentOpKind, UniqueRetryCause,
 };
 use crate::query::batch::param_subst::{contains_param_ref, resolve_write_value};
 use crate::query::batch::receipts::write_result_to_query_result_with_encoding;
@@ -745,7 +745,7 @@ impl<'a> QueryRunner<'a> {
                 // (see `set_target_index_ids`'s doc for the derivation
                 // rules and why a mismatch degrades to no retry).
                 // The whole attempt — begin → stage → commit — runs
-                // inside `retry_on_unique_violation`: a commit-time
+                // inside `retry_set_on_unique_violation`: a commit-time
                 // `UniqueViolation` whose violated index ID (parsed from
                 // the key's namespace + index-id prefix by
                 // `commit_unique_retry_cause`) equals one of the
@@ -753,10 +753,15 @@ impl<'a> QueryRunner<'a> {
                 // same NEW key committed first, taking the insert branch
                 // in both) re-runs everything against the fresh snapshot,
                 // where the lookup finds the committed row and the op
-                // merges into it. At most 3 FULL attempts; a violation on any
-                // OTHER unique index (including the value document
-                // populating a different unique index), any other error,
-                // and any stage-time error is never retried.
+                // merges into it. Unlike the INSERT wrapper, the SET retry
+                // first awaits the repo's contiguous visible prefix through
+                // the current allocation high-water mark, so the fresh
+                // snapshot cannot miss a winner whose version was already
+                // allocated (see `wait_for_retry_snapshot`). At most 3 FULL
+                // attempts; a violation on any OTHER unique index (including
+                // the value document populating a different unique index),
+                // any other error, and any stage-time error is never
+                // retried.
                 // SINGLE-OP ONLY by construction (one upsert op in its
                 // own implicit batch tx — see
                 // `retry_on_unique_violation`'s scope doc); the
@@ -772,108 +777,110 @@ impl<'a> QueryRunner<'a> {
                 // `UniqueViolation` key (`commit_unique_retry_cause`), so no
                 // read/lookup runs after a commit error either.
                 let target_index_ids = set_target_index_ids(table, interner, op_ref);
-                return retry_on_unique_violation(|| async {
-                    let (mut tx, _guard) = crate::query::batch::begin_implicit_batch_tx(
-                        &repo,
-                        self.actor.clone(),
-                        alias,
-                    )
-                    .await
-                    .map_err(|e| (e, None))?;
-                    // F-28 Step 5 (S3-C): child-side hook, implicit path.
-                    require_footprint_if_fk_child(
-                        self.resolver,
-                        table_ref,
-                        table.table_token(),
-                        &mut tx,
-                    )
-                    .await;
-                    let stage_result = table
-                        .execute_set_tx(op_ref, &mut tx, Some(self.resolver), &self.actor)
+                return retry_set_on_unique_violation(
+                    || async {
+                        let (mut tx, _guard) = crate::query::batch::begin_implicit_batch_tx(
+                            &repo,
+                            self.actor.clone(),
+                            alias,
+                        )
+                        .await
+                        .map_err(|e| (e, None))?;
+                        #[cfg(test)]
+                        super::fk_isolation::fire_set_after_begin_hook().await;
+                        // F-28 Step 5 (S3-C): child-side hook, implicit path.
+                        require_footprint_if_fk_child(
+                            self.resolver,
+                            table_ref,
+                            table.table_token(),
+                            &mut tx,
+                        )
                         .await;
-                    let wr = match stage_result {
-                        Ok(wr) => wr,
-                        Err(e) => {
-                            // Stage-time validation/lookup errors are not retry candidates,
-                            // except the table's typed proof of an implicit stale-snapshot
-                            // target row. The wrapper still only retries this SET arm.
-                            let retry_cause = if matches!(
-                                &e,
-                                shamir_storage::error::DbError::ImplicitSetSnapshotRace
-                            ) {
-                                Some(UniqueRetryCause::StaleSnapshotTarget)
-                            } else if let shamir_storage::error::DbError::DuplicateKey(detail) = &e
-                            {
-                                // #2196 item B: retry a stage-time duplicate
-                                // ONLY when the violating unique index's
-                                // interned id, parsed out of the validator's
-                                // exact message format
-                                // (`unique_violation_index`), EQUALS the
-                                // SET key doc's exact field-set target unique
-                                // index id(s) (`target_index_ids` — already
-                                // computed from the registered definitions
-                                // BEFORE the attempt, see below). A FOREIGN
-                                // unique index's duplicate (a MERGE/update-leg
-                                // collision on an already-keyed row) parses to
-                                // a different id — or to `None` for any
-                                // non-validator message — and is NEVER
-                                // retried. No table/interner/index lookup of
-                                // any kind and no owner id or key value
-                                // comparison runs after the error; the
-                                // explicit index-match cause (no same-key
-                                // proof, by design — the violated index IS
-                                // this op's own target index) re-enters the
-                                // same bounded 3-attempt wrapper and the next
-                                // attempt re-evaluates everything from a
-                                // fresh snapshot.
-                                stage_unique_retry_cause(detail, &target_index_ids)
-                            } else {
-                                None
-                            };
-                            let err = if crate::query::batch::exec_scope::is_request_cancelled(&e) {
-                                BatchError::Cancelled
-                            } else {
-                                BatchError::QueryError {
-                                    alias: alias.to_string(),
-                                    message: e.to_string(),
-                                    code: e.code().map(str::to_owned),
-                                }
-                            };
-                            return Err((err, retry_cause));
+                        let stage_result = table
+                            .execute_set_tx(op_ref, &mut tx, Some(self.resolver), &self.actor)
+                            .await;
+                        let wr = match stage_result {
+                            Ok(wr) => wr,
+                            Err(e) => {
+                                // Stage-time validation/lookup errors are not retry candidates,
+                                // except the table's typed proof of an implicit stale-snapshot
+                                // target row. The wrapper still only retries this SET arm.
+                                let retry_cause = if matches!(
+                                    &e,
+                                    shamir_storage::error::DbError::ImplicitSetSnapshotRace
+                                ) {
+                                    Some(UniqueRetryCause::StaleSnapshotTarget)
+                                } else if let shamir_storage::error::DbError::DuplicateKey(detail) =
+                                    &e
+                                {
+                                    // #2196 item B: retry a stage-time duplicate
+                                    // ONLY when the violating unique index's
+                                    // interned id, parsed out of the validator's
+                                    // exact message format
+                                    // (`unique_violation_index`), EQUALS the
+                                    // SET key doc's exact field-set target unique
+                                    // index id(s) (`target_index_ids`). A
+                                    // FOREIGN unique index's duplicate parses to
+                                    // a different id — or to `None` for any
+                                    // non-validator message — and is NEVER
+                                    // retried; no table/interner/index lookup
+                                    // runs after the error.
+                                    stage_unique_retry_cause(detail, &target_index_ids)
+                                } else {
+                                    None
+                                };
+                                let err =
+                                    if crate::query::batch::exec_scope::is_request_cancelled(&e) {
+                                        BatchError::Cancelled
+                                    } else {
+                                        BatchError::QueryError {
+                                            alias: alias.to_string(),
+                                            message: e.to_string(),
+                                            code: e.code().map(str::to_owned),
+                                        }
+                                    };
+                                return Err((err, retry_cause));
+                            }
+                        };
+                        let out =
+                            crate::query::batch::receipts::commit_implicit_with_cancel_probed(
+                                &repo,
+                                tx,
+                                alias,
+                                wait.unwrap_or_else(|| repo.commit_visibility_wait()),
+                                self.scope.cancel_handle().cloned(),
+                            )
+                            .await;
+                        match out.result {
+                            Ok(receipt) => Ok(crate::query::batch::receipts::attach(
+                                wr,
+                                self.result_encoding,
+                                interner,
+                                receipt,
+                            )),
+                            Err(error) => Err((
+                                error,
+                                // #2196 item B2: COMMIT-time classification is
+                                // by violated index ID ONLY — the key's
+                                // namespace + index-id prefix (verified
+                                // IndexRecordKey v2 wire layout) is parsed and
+                                // matched against the pre-attempt
+                                // `target_index_ids`; identity/value bytes are
+                                // never compared. A FOREIGN id (or an
+                                // unparseable key) maps to no cause — exactly
+                                // one attempt, the original `unique_violation`
+                                // code surfaces unchanged.
+                                commit_unique_retry_cause(
+                                    out.unique_key.as_deref(),
+                                    &target_index_ids,
+                                ),
+                            )),
                         }
-                    };
-                    let out = crate::query::batch::receipts::commit_implicit_with_cancel_probed(
-                        &repo,
-                        tx,
-                        alias,
-                        wait.unwrap_or_else(|| repo.commit_visibility_wait()),
-                        self.scope.cancel_handle().cloned(),
-                    )
-                    .await;
-                    match out.result {
-                        Ok(receipt) => Ok(crate::query::batch::receipts::attach(
-                            wr,
-                            self.result_encoding,
-                            interner,
-                            receipt,
-                        )),
-                        Err(e) => Err((
-                            e,
-                            // #2196 item B2: COMMIT-time classification is
-                            // by violated index ID ONLY — the key's
-                            // namespace + index-id prefix (verified
-                            // IndexRecordKey v2 wire layout) is parsed and
-                            // matched against the pre-attempt
-                            // `target_index_ids`; identity/value bytes are
-                            // never compared. An id match maps to the
-                            // index-id cause (retryable, bounded); a
-                            // FOREIGN id (or an unparseable key) maps to
-                            // no cause — exactly one attempt, the original
-                            // `unique_violation` code surfaces unchanged.
-                            commit_unique_retry_cause(out.unique_key.as_deref(), &target_index_ids),
-                        )),
-                    }
-                })
+                    },
+                    &repo,
+                    alias,
+                    self.scope.cancel_handle().cloned(),
+                )
                 .await;
             }
         };

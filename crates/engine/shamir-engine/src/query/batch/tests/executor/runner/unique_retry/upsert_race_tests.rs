@@ -5,6 +5,7 @@
 //! the merge branch, and the mixed INSERT/upsert race validates each
 //! writer's result strictly per its op kind.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_query_types::read::QueryRecord;
@@ -12,9 +13,12 @@ use shamir_query_types::write::InsertedRecord;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::access::Actor;
 
-use crate::query::batch::{
-    execute_batch_unchecked as execute_batch, tests::executor::common::TxTestResolver,
+use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::query::batch::runner::query_runner::{
+    SetAfterBeginHook, SetRetryWaitHook, TEST_SET_AFTER_BEGIN_HOOK, TEST_SET_RETRY_WAIT_HOOK,
 };
+use crate::query::batch::tests::executor::common::TxTestResolver;
+use crate::tx::commit::{PreVisibilityPublishHook, TEST_PRE_VISIBILITY_PUBLISH_HOOK};
 
 use super::fixtures::{
     assert_all_ok, assert_inserted_ids_strict, assert_present_ids_equal,
@@ -45,7 +49,92 @@ async fn two_upsert_writers_same_new_key_settle_to_one_row() {
     assert_eq!(count, 1);
 }
 
-/// Eight concurrent upserts of the same NEW key: one row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stale_snapshot_retry_waits_for_committed_target_then_merges() {
+    let begin_hook = Arc::new(SetAfterBeginHook::new());
+    let wait_hook = Arc::new(SetRetryWaitHook::new());
+    let publish_hook = Arc::new(PreVisibilityPublishHook::new());
+
+    let repo = make_repo("users", &["name"]).await;
+    // Install AFTER setup so repository/table/index seeding commits cannot
+    // consume the one-shot pre-visibility pause; the seams then apply only
+    // to the race under test.
+    assert!(TEST_SET_AFTER_BEGIN_HOOK
+        .set(Arc::clone(&begin_hook))
+        .is_ok());
+    assert!(TEST_SET_RETRY_WAIT_HOOK.set(Arc::clone(&wait_hook)).is_ok());
+    assert!(TEST_PRE_VISIBILITY_PUBLISH_HOOK
+        .set(Arc::clone(&publish_hook))
+        .is_ok());
+
+    let loser_resolver = TxTestResolver { repo: repo.clone() };
+    let loser = tokio::spawn(async move {
+        execute_batch(
+            &upsert("users", "name", "k", 2),
+            &loser_resolver,
+            None,
+            None,
+            Actor::System,
+            "test",
+        )
+        .await
+    });
+    begin_hook.reached.notified().await;
+
+    let winner_resolver = TxTestResolver { repo: repo.clone() };
+    let winner = tokio::spawn(async move {
+        execute_batch(
+            &upsert("users", "name", "k", 1),
+            &winner_resolver,
+            None,
+            None,
+            Actor::System,
+            "test",
+        )
+        .await
+    });
+    publish_hook.reached.notified().await;
+    let gate = repo.tx_gate().await.unwrap();
+    let target = gate.version_allocation_high_water_mark();
+    assert!(
+        target > gate.visible_floor(),
+        "winner is allocated but not visible"
+    );
+    begin_hook.resume.notify_one();
+    // The retry enters the wait seam BEFORE opening any new snapshot. The
+    // hook counts EVERY implicit-SET begin, and BOTH initial writers began
+    // here (the loser's paused begin, then the winner's passing begin), so
+    // calls == 2 exactly: reaching this notification with the count still at
+    // 2 proves the LOSER's retry has not begun a second tx yet.
+    wait_hook.reached.notified().await;
+    assert_eq!(
+        begin_hook.calls.load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+    assert!(
+        gate.visible_floor() < target,
+        "winner is still not visible when the retry starts waiting"
+    );
+    wait_hook.resume.notify_one();
+    // The retry's `await_visible` registration proves it is parked on the
+    // contiguous visibility prefix, not on a fresh attempt.
+    while gate.completion().waiter_count() == 0 {
+        tokio::task::yield_now().await;
+    }
+
+    publish_hook.resume.notify_one();
+    winner.await.unwrap().unwrap();
+    let loser_out = loser.await.unwrap().unwrap();
+    assert_upsert_update_results(&[Ok(loser_out)], "stale-snapshot retry merge", &[2]);
+    // 2 initial writer begins + exactly ONE retry begin = 3: the retry
+    // ran once after visibility, it did not loop further.
+    assert_eq!(
+        begin_hook.calls.load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    assert_eq!(row_count(&repo, "users").await, 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn eight_upsert_writers_same_new_key_settle_to_one_row() {
     let guard = FlakeGuard::with_watchdog(
