@@ -136,7 +136,7 @@ fn an_unsettled_reaper_keeps_the_registry() {
         )
         .await
         .expect("the real transaction fixture opens within 5 seconds");
-        let (ctx, snapshot) = db
+        let (ctx, snapshot, _tx_repo) = db
             .tx_begin_as(owner.clone(), "app", "main", "pessimistic")
             .await
             .expect("begin interactive tx");

@@ -680,7 +680,7 @@ fn observability_rollback_clears_a_registry_with_an_open_tx() {
                 let db = open_app_db_for_rollback(&owner).await;
                 // PESSIMISTIC with a staged write: it HOLDS a real record
                 // lock, so a rollback that skips the tail drain fails here.
-                let (mut ctx, snapshot) = db
+                let (mut ctx, snapshot, _tx_repo) = db
                     .tx_begin_as(owner.clone(), "app", "main", "pessimistic")
                     .await
                     .expect("begin interactive tx");

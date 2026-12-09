@@ -296,7 +296,7 @@ async fn run_sources_before_flush() {
     // no longer pass with `remove_all()` or the tail drain silently removed.
     let tx_owner = shamir_db::access::Actor::User(shamir_db::access::principal64([7; 16]));
     let db = open_app_db_for_rollback(&tx_owner).await;
-    let (mut ctx, snapshot) = db
+    let (mut ctx, snapshot, _tx_repo) = db
         .tx_begin_as(tx_owner.clone(), "app", "main", "pessimistic")
         .await
         .expect("begin interactive tx");
