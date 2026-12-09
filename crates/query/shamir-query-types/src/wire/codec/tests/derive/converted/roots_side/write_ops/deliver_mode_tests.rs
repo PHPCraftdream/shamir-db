@@ -1,5 +1,6 @@
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, SubBatchOp};
-use crate::filter::Filter;
+use crate::call::CallOp;
+use crate::filter::{Filter, FilterValue};
 use crate::read::ReadQuery;
 use crate::subscribe::DeliverMode;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
@@ -167,4 +168,159 @@ fn deliver_mode_enum_rejects_frames_with_derived_decode_classes() {
     // Wrong payload type: nil where the SubBatchOp struct map lives -> Decode
     // (line 244).
     assert_rejected(&[0x81, 0x02, 0xc0], Expected::Decode);
+}
+
+// ---------------------------------------------------------------------------
+// DeliverMode::Call (variant id 3) — exact bytes against the real encoder.
+// `CallOp` is a plain derived struct (`ops/call/call_op.rs`, ids 0 call,
+// 1 params (skip-empty), 2 repo), so the numeric payload is an indexed map
+// and the named payload is the string-keyed map; `DeliverMode` itself is a
+// plain derived enum, so the numeric frame is the one-entry map {3: payload}
+// and the named frame is {"call": payload}.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn deliver_mode_call_has_exact_numeric_and_named_bytes() {
+    // Plain call, empty params (id-1 hole), default repo written explicitly:
+    // CALL_NUMERIC.len() = 13. Recount (1): 81 03 | 82 | 00 a2"fn" | 02
+    // a4"main" = 2+1+4+6 = 13. Recount (2): root map + variant id 3 +
+    // payload map header + three pairs = 1+1+1+4+6 = 13 bytes for const
+    // CALL_NUMERIC.
+    const CALL_NUMERIC_LEN: usize = 13;
+    let call = CallOp {
+        call: "fn".into(),
+        params: Vec::new(),
+        repo: "main".into(),
+    };
+    const CALL_NUMERIC: &[u8] = &[
+        0x81, 0x03, 0x82, 0x00, 0xa2, b'f', b'n', 0x02, 0xa4, b'm', b'a', b'i', b'n',
+    ];
+    assert_eq!(
+        wire_encode(&DeliverMode::Call(call.clone())).unwrap(),
+        CALL_NUMERIC
+    );
+    assert_eq!(CALL_NUMERIC.len(), CALL_NUMERIC_LEN);
+    assert_eq!(
+        wire_decode::<DeliverMode>(CALL_NUMERIC).unwrap(),
+        DeliverMode::Call(call.clone())
+    );
+
+    // The id-1 hole (params skipped): CALL_HOLE is 7 bytes; recount (1):
+    // 81 03 81 00 a2"fn" = 2+1+1+3 = 7; recount (2): root map + id + payload
+    // map header + one pair = 7 bytes for const CALL_HOLE.
+    const CALL_HOLE_LEN: usize = 7;
+    const CALL_HOLE: &[u8] = &[0x81, 0x03, 0x81, 0x00, 0xa2, b'f', b'n'];
+    let decoded = wire_decode::<DeliverMode>(CALL_HOLE).unwrap();
+    assert_eq!(CALL_HOLE.len(), CALL_HOLE_LEN);
+    assert_eq!(decoded, DeliverMode::Call(call.clone()));
+    assert_eq!(wire_encode(&decoded).unwrap(), CALL_NUMERIC);
+
+    // Named bytes for the same value: {"call": {"call": "fn", "repo":
+    // "main"}} — CALL_NAMED.len() = 25. Recount (1): 81 a4"call" | 82 |
+    // a4"call" a2"fn" | a4"repo" a4"main" = 6+1+8+10 = 25. Recount (2):
+    // outer 1+5 + inner 1 + 4+3 + 5+6 = 25 bytes for const CALL_NAMED.
+    const CALL_NAMED_LEN: usize = 25;
+    const CALL_NAMED: &[u8] = &[
+        0x81, 0xa4, b'c', b'a', b'l', b'l', 0x82, 0xa4, b'c', b'a', b'l', b'l', 0xa2, b'f', b'n',
+        0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm', b'a', b'i', b'n',
+    ];
+    assert_eq!(
+        rmp_serde::to_vec_named(&DeliverMode::Call(call.clone())).unwrap(),
+        CALL_NAMED
+    );
+    assert_eq!(CALL_NAMED.len(), CALL_NAMED_LEN);
+    assert_eq!(
+        rmp_serde::from_slice::<DeliverMode>(CALL_NAMED).unwrap(),
+        DeliverMode::Call(call.clone())
+    );
+    // The strict codec still refuses the named bytes.
+    assert!(matches!(
+        wire_decode::<DeliverMode>(CALL_NAMED),
+        Err(e) if typed_error_contract::matches(&e, Expected::InvalidIdentifier)
+    ));
+
+    // Call WITH one positional parameter (FilterValue::Int(7) -> {2: 7}):
+    // params id 1 is filled; CALL_PARAMS_NUMERIC.len() = 18. Recount (1):
+    // 81 03 | 83 | 00 a2"fn" | 01 91 81 02 07 | 02 a4"main" = 2+1+4+5+6 =
+    // 18. Recount (2): root 2 + payload header 1 + call pair 4 + params
+    // pair 5 + repo pair 6 = 18 bytes for const CALL_PARAMS_NUMERIC.
+    let call_params = CallOp {
+        params: vec![FilterValue::Int(7)],
+        ..call.clone()
+    };
+    const CALL_PARAMS_NUMERIC_LEN: usize = 18;
+    const CALL_PARAMS_NUMERIC: &[u8] = &[
+        0x81, 0x03, 0x83, 0x00, 0xa2, b'f', b'n', 0x01, 0x91, 0x81, 0x02, 0x07, 0x02, 0xa4, b'm',
+        b'a', b'i', b'n',
+    ];
+    assert_eq!(
+        wire_encode(&DeliverMode::Call(call_params.clone())).unwrap(),
+        CALL_PARAMS_NUMERIC
+    );
+    assert_eq!(CALL_PARAMS_NUMERIC.len(), CALL_PARAMS_NUMERIC_LEN);
+    assert_eq!(
+        wire_decode::<DeliverMode>(CALL_PARAMS_NUMERIC).unwrap(),
+        DeliverMode::Call(call_params.clone())
+    );
+
+    // Named bytes with the parameter (named FilterValue::Int is the bare
+    // 0x07): CALL_PARAMS_NAMED.len() = 34. Recount (1): 81 a4"call" | 83 |
+    // a4"call" a2"fn" | a6"params" 91 07 | a4"repo" a4"main" =
+    // 6+1+8+9+10 = 34. Recount (2): 1+5 + 1 + 5+3 + 7+2 + 5+5 = 34 bytes
+    // for const CALL_PARAMS_NAMED.
+    const CALL_PARAMS_NAMED_LEN: usize = 34;
+    const CALL_PARAMS_NAMED: &[u8] = &[
+        0x81, 0xa4, b'c', b'a', b'l', b'l', 0x83, 0xa4, b'c', b'a', b'l', b'l', 0xa2, b'f', b'n',
+        0xa6, b'p', b'a', b'r', b'a', b'm', b's', 0x91, 0x07, 0xa4, b'r', b'e', b'p', b'o', 0xa4,
+        b'm', b'a', b'i', b'n',
+    ];
+    assert_eq!(
+        rmp_serde::to_vec_named(&DeliverMode::Call(call_params)).unwrap(),
+        CALL_PARAMS_NAMED
+    );
+    assert_eq!(CALL_PARAMS_NAMED.len(), CALL_PARAMS_NAMED_LEN);
+    assert!(!is_wire_mode());
+}
+
+#[test]
+fn deliver_mode_call_rejects_malformed_payloads_with_typed_errors() {
+    fn reject(bytes: &[u8], expected: Expected) {
+        let error =
+            wire_decode::<DeliverMode>(bytes).expect_err("invalid frame unexpectedly decoded");
+        assert!(
+            typed_error_contract::matches(&error, expected),
+            "{bytes:02x?} gave {error:?}, expected {expected:?}"
+        );
+        assert!(!is_wire_mode(), "wire mode must be restored after errors");
+    }
+    // Undeclared CallOp member id 3 (deny_unknown_fields) -> Decode.
+    reject(
+        &[
+            0x81, 0x03, 0x84, 0x00, 0xa2, b'f', b'n', 0x01, 0x90, 0x02, 0xa4, b'm', b'a', b'i',
+            b'n', 0x03, 0x00,
+        ],
+        Expected::Decode,
+    );
+    // Wrong member type (integer where the `call` string lives) -> Decode.
+    reject(
+        &[
+            0x81, 0x03, 0x82, 0x00, 0x07, 0x02, 0xa4, b'm', b'a', b'i', b'n',
+        ],
+        Expected::Decode,
+    );
+    // Scalar payload where the CallOp struct map lives -> Decode.
+    reject(&[0x81, 0x03, 0x07], Expected::Decode);
+    // Nil payload -> Decode.
+    reject(&[0x81, 0x03, 0xc0], Expected::Decode);
+    // Positional (array) payload where the struct map lives ->
+    // PositionalStruct (strict_ids.rs positional rejection; not an
+    // `Expected` variant).
+    let positional = [
+        0x81, 0x03, 0x92, 0xa2, b'f', b'n', 0xa4, b'm', b'a', b'i', b'n',
+    ];
+    assert!(matches!(
+        wire_decode::<DeliverMode>(&positional),
+        Err(crate::wire::codec::StrictIdsError::PositionalStruct)
+    ));
+    assert!(!is_wire_mode());
 }
