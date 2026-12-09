@@ -112,7 +112,7 @@ const C4K_NESTED_PINNED_NAMES = [
   'temporal-latest', 'at-timestamp-zero', 'at-version-zero',
   'queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
   'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
-  'queryrecord-inserted-map-b-seven', 'queryrecord-bin-idbytes',
+  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes',
   'readquery-smallest', 'readquery-nested-cond', 'readquery-full', 'temporal-as-of',
   'queryresult-empty', 'queryresult-rows', 'queryresult-full', 'add-schema-rule-full',
   'create-table-minimal', 'create-table-full', 'set-table-schema-minimal', 'set-table-schema-full',
@@ -124,7 +124,7 @@ const FIELD_RULE_EXCLUDED_NAMES = [
   'select-all', 'select-field-alias-distinct', 'select-expr-field', 'temporal-latest', 'at-timestamp-zero', 'at-version-zero',
   'queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
   'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
-  'queryrecord-inserted-map-b-seven', 'queryrecord-bin-idbytes', 'readquery-smallest',
+  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes', 'readquery-smallest',
   'readquery-nested-cond', 'readquery-full', 'temporal-as-of', 'queryresult-empty',
   'queryresult-rows', 'queryresult-full', 'add-schema-rule-full', 'create-table-minimal',
   'create-table-full', 'set-table-schema-minimal', 'set-table-schema-full',
@@ -137,7 +137,7 @@ const AT_UNPINNED_FORMS: readonly string[] = [];
 const QUERY_RECORD_PINNED_NAMES = [
   'queryrecord-direct-int-seven', 'queryrecord-direct-null', 'queryrecord-direct-str-x',
   'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
-  'queryrecord-inserted-map-b-seven', 'queryrecord-bin-idbytes',
+  'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes',
 ] as const;
 const QUERY_RECORD_UNPINNED_FORMS = [
   'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
@@ -466,6 +466,9 @@ describe('round C4k remainder: the admitted read/DDL structs and cursor roots', 
     'queryrecord-direct-list-null': '91c0',
     'queryrecord-direct-map-a-one': '81a16101',
     'queryrecord-inserted-map-b-seven': '81a16207',
+    // Oracle `query_record_inserted_with_id_injects_sorted_key_and_folds_on_decode`
+    // (f1ec38025): {"_id": base58 "1111111111111111" (fixstr16, 0xb0), "b": 7}, 25 bytes.
+    'queryrecord-inserted-id-map-b-seven': '82a35f6964b031313131313131313131313131313131a16207',
     'queryrecord-bin-idbytes': 'c4020102',
   };
 

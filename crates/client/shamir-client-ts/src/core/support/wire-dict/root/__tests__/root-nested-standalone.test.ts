@@ -162,40 +162,38 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // exclusion): an accept vector is outside this standalone table exactly
     // when its family is `root` (root-frame rows, read through the root
     // codecs), `scalar` (plain-type rows, exercised through the generic
-    // reader in vectors.test) or `read` (read-family rows counted separately
-    // in the exhaustiveness test below). The `read`-family exclusions are
-    // named EXACTLY, each with its JSON type:
-    const explicitlyExcludedStandaloneAcceptNames: ReadonlyArray<{ name: string; type: string }> = [
-      { name: 'filter-eq-string', type: 'Filter' },
-      { name: 'filter-and-or-not-is-null', type: 'Filter' },
-      { name: 'filter-computed-lower-eq', type: 'Filter' },
-      { name: 'filter-contains-param', type: 'Filter' },
-      { name: 'filter-fts-and-mode', type: 'Filter' },
-      { name: 'filter-between-ints', type: 'Filter' },
-      { name: 'filter-value-bool-true', type: 'FilterValue' },
-      { name: 'filter-value-int-7', type: 'FilterValue' },
-      { name: 'filter-value-float-1-5', type: 'FilterValue' },
-      { name: 'filter-value-binary', type: 'FilterValue' },
-      { name: 'filter-value-string-x', type: 'FilterValue' },
-      { name: 'filter-value-array-null', type: 'FilterValue' },
-      { name: 'filter-value-field-ref', type: 'FilterValue' },
-      { name: 'filter-value-query-ref', type: 'FilterValue' },
-      { name: 'filter-value-fn-call-now', type: 'FilterValue' },
-      { name: 'filter-value-expr-add', type: 'FilterValue' },
-      { name: 'filter-value-cond-is-null', type: 'FilterValue' },
-      { name: 'filter-value-param', type: 'FilterValue' },
-      { name: 'readquery-smallest', type: 'ReadQuery' },
-      { name: 'readquery-nested-cond', type: 'ReadQuery' },
-      { name: 'readquery-full', type: 'ReadQuery' },
-      { name: 'temporal-as-of', type: 'Temporal' },
-      { name: 'queryresult-empty', type: 'QueryResult' },
-      { name: 'queryresult-rows', type: 'QueryResult' },
-      { name: 'queryresult-full', type: 'QueryResult' },
+    // reader in vectors.test) or `read` (read-family rows, excluded here only
+    // for the Filter/FilterValue rows inventoried below, which stay adapter
+    // owned in vectors.test; the remaining `read`-family entries — ReadQuery,
+    // Temporal, QueryResult — are covered in C4K_NESTED_ACCEPT_VECTORS
+    // above). The `read`-family exclusions are
+    // named EXACTLY, each with its JSON type and the reason it stays outside
+    // this standalone table:
+    const explicitlyExcludedStandaloneAccepts: ReadonlyArray<{ name: string; type: string; reason: string }> = [
+      { name: 'filter-eq-string', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+      { name: 'filter-and-or-not-is-null', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+      { name: 'filter-computed-lower-eq', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+      { name: 'filter-contains-param', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+      { name: 'filter-fts-and-mode', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+      { name: 'filter-between-ints', type: 'Filter', reason: 'Filter adapter control (vectors.test)' },
+      { name: 'filter-value-bool-true', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-int-7', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-float-1-5', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-binary', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-string-x', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-array-null', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-field-ref', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-query-ref', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-fn-call-now', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-expr-add', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-cond-is-null', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
+      { name: 'filter-value-param', type: 'FilterValue', reason: 'FilterValue adapter control (vectors.test)' },
     ] as const;
     // Non-vacuous: the excluded inventory is derived FROM the JSON. Every
     // accept vector NOT in this standalone table must be exactly one of the
-    // named `read`-family rows or a `root`/`scalar`-family row — nothing
-    // else, and no named row may silently have a different type.
+    // named rows above — compared by the explicit (name, type, reason)
+    // inventory — or a `root`/`scalar`-family row — nothing else, and no
+    // named row may silently have a different type.
     const tableNames = new Set(NESTED_ACCEPT_VECTORS.map((row) => row.name));
     const excludedAccepts = vectors.filter(
       (candidate) => candidate.kind === 'accept' && !tableNames.has(candidate.name),
@@ -206,26 +204,35 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         `${excluded.name} (family ${excluded.family})`,
       ).toBe(true);
     }
-    const readExcluded = new Map(
-      excludedAccepts.filter((candidate) => candidate.family === 'read').map((candidate) => [candidate.name, candidate.type]),
+    const readExcluded = excludedAccepts.filter((candidate) => candidate.family === 'read');
+    // Compare the exact (name, type) pairs, both sides sorted by name; the
+    // JSON carries no `reason` field, so reasons are asserted separately.
+    expect(readExcluded.map((candidate) => ({ name: candidate.name, type: candidate.type }))
+      .sort((a, b) => a.name.localeCompare(b.name))).toEqual(
+      explicitlyExcludedStandaloneAccepts
+        .map((row) => ({ name: row.name, type: row.type }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
     );
-    expect([...readExcluded.entries()].sort()).toEqual(
-      explicitlyExcludedStandaloneAcceptNames.map((row) => [row.name, row.type] as [string, string]).sort(),
-    );
-    // Unpinned forms, named exactly: they have NO shared JSON vector and no
-    // sourced oracle golden, so they cannot be routed anywhere. The Rust
-    // oracle (branch `wire-dict-4-oracle-c4k2b`, f1ec38025) pins
-    // `QueryRecord::Inserted -> InsertedRecord::serialize` as a mapping only
-    // — the `Inserted(Some(_id))` member payload itself is pinned by the
-    // shared vector `queryrecord-inserted-map-b-seven` (field "b" -> 7), and
-    // the `_id`-bearing Inserted form has NO oracle golden (cursor_roots
-    // records use `Direct(Int(7))`), so it stays explicitly unpinned.
+    // The inventory's reasons are all nonempty and its names are unique.
+    expect(explicitlyExcludedStandaloneAccepts
+      .filter((row) => row.reason.length === 0).map((row) => row.name)).toEqual([]);
+    expect(new Set(explicitlyExcludedStandaloneAccepts.map((row) => row.name)).size)
+      .toBe(explicitlyExcludedStandaloneAccepts.length);
+    // The Filter/FilterValue rows are component-adapter-owned (vectors.test
+    // adapter control); the ReadQuery/Temporal/QueryResult rows are read-family.
+    // The Rust oracle (branch `wire-dict-4-oracle-c4k2b`, f1ec38025) pins
+    // `QueryRecord::Inserted -> InsertedRecord::serialize` as a mapping only,
+    // and the `Inserted(Some(_id))` member payload is now pinned by the
+    // shared vector `queryrecord-inserted-id-map-b-seven` (its sorted
+    // {"_id": "1111111111111111", "b": 7} literal, folding to a
+    // Direct(QueryValue map) named form on decode), so it is no longer
+    // unpinned. Remaining unpinned forms, named exactly:
     expect([
       'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
-      'QueryRecord::Inserted(Some(_id))', 'Temporal::History',
+      'Temporal::History',
     ]).toEqual([
       'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
-      'QueryRecord::Inserted(Some(_id))', 'Temporal::History',
+      'Temporal::History',
     ]);
     // Round C4f item 5: the pre-C4f combined standalone table was exactly
     // 158 rows and did NOT include `CorruptRecordRef` (it was outside the
@@ -236,16 +243,16 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // exactly 158 + 23 = 181 rows (no double-count: the pre-existing JSON
     // vector was not part of the previous TS standalone table). Sibling
     // rounds grow the same table, so the shared-file total is a LOWER BOUND.
-    expect(NESTED_ACCEPT_VECTORS.length).toBeGreaterThanOrEqual(311); // round C4k contributes 18 standalone additions (4 FieldRuleDto + 14 C4k forms); the remainder contributes 12 rows.
+    expect(NESTED_ACCEPT_VECTORS.length).toBeGreaterThanOrEqual(312); // round C4k contributes 19 standalone additions (4 FieldRuleDto + 15 C4k forms); the remainder contributes 12 rows.
     // Round C4hi adds 22 rows (6 newly slice-owned existing goldens + 16 new
     // oracle-pinned accepts) to the same table: 158 + 23 + 22 = 203. Round
     // C4j adds the 12-row C4J table and routes the 6 newly slice-owned
     // SetOp/UpdateOp/InsertedRecord goldens: 203 + 18 = 221; the two
     // `query-value-bin-*`/`query-value-f64-*` rows bring it to 223; round
     // C4j2 appends its 58-row table: 223 + 58 = 281; round C4k appends its
-    // Round C4k contributes 18 standalone additions to 281: four FieldRuleDto
-    // plus 14 Select/Temporal/At/QueryRecord forms. The read/QueryResult/DDL
-    // remainder contributes 12 more, yielding a lower bound of 311 standalones.
+    // Round C4k contributes 19 standalone additions to 281: four FieldRuleDto
+    // plus 15 Select/Temporal/At/QueryRecord forms. The read/QueryResult/DDL
+    // remainder contributes 12 more, yielding a lower bound of 312 standalones.
   });
 
   it('the standalone ForeignKeyDto rejects fail with the decode class through the slice codec', () => {
@@ -419,11 +426,12 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // pinned by `cursor_roots_tests.rs` exact literals) and 5 rejects (3
     // admin DDL-op undeclared-member-id frames, the two-entry
     // `create_cursor` root, the nil `record` payload) = 588 vectors (417
-    // accept / 171 reject); then the 13 shared Select/Temporal/At/QueryRecord
+    // accept / 171 reject); then the 15 shared Select/Temporal/At/QueryRecord
     // goldens (2 `Select` sub-frames, the `SelectExpr` field leaf, the
-    // standalone Temporal `Latest`, the two `At` zero frames, the bin
-    // `IdBytes` routing golden and 6 further
-    // `QueryRecord` forms) = 605 vectors (431 accept / 174 reject).
+    // standalone Temporal `Latest`, the two `At` zero frames and 9
+    // `QueryRecord` cases: 6 Direct, 2 Inserted map including the Some(id)
+    // sorted-map fold, and IdBytes) plus the 3 QueryRecord nonfinite rejects
+    // = 606 vectors (432 accept / 174 reject).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     const expectedAcceptNames = [
@@ -436,10 +444,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       'temporal-latest', 'at-timestamp-zero', 'at-version-zero',
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(431);
+    expect(accepts.length).toBe(432);
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(32); // 30 + the C4k-remainder two-entry create_cursor root and the nil record payload
-    expect(vectors.length).toBe(605);
+    expect(vectors.length).toBe(606);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

@@ -302,10 +302,11 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'query-value-null',
       'query-value-str-k',
       // Round C4k: the four hand-derived `FieldRuleDto` goldens
-      // (`field_rule_tests.rs` MINIMAL/SIMPLE/KEYSET_MIN/FULL_NUMERIC) and
-      // the three `QueryRecord` goldens (`query_record_tests.rs`: two
-      // Direct passthrough slots and the bin `IdBytes` routing frame),
-      // APPENDED at the END.
+      // (`field_rule_tests.rs` MINIMAL/SIMPLE/KEYSET_MIN/FULL_NUMERIC),
+      // the `QueryRecord` goldens — the Direct passthrough slots, the
+      // Inserted map (including the oracle-backed
+      // `queryrecord-inserted-id-map-b-seven` `Inserted(Some(id))` vector)
+      // and the bin `IdBytes` routing frame — APPENDED at the END.
       'field-rule-full',
       'field-rule-keyset-min',
       'field-rule-minimal',
@@ -316,6 +317,7 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'queryrecord-direct-f64-two',
       'queryrecord-direct-list-null',
       'queryrecord-direct-map-a-one',
+      'queryrecord-inserted-id-map-b-seven',
       'queryrecord-inserted-map-b-seven',
       'queryrecord-bin-idbytes',
     ].sort());
