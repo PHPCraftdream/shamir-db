@@ -11,7 +11,7 @@ use futures::poll;
 use shamir_types::access::Actor;
 use tokio::sync::{broadcast, mpsc, Notify};
 
-use super::super::{
+use super::super::super::{
     decode_gap_marker, gap_marker_key, journal_writer_loop, version_key, ChangelogError,
     ChangelogEvent, ChangelogStore, GapMarker, RepairPending, RepoChangefeed, BROADCAST_CAPACITY,
     JOURNAL_CHANNEL_CAPACITY,
@@ -243,6 +243,7 @@ async fn failed_marker_put_retains_gap_and_retries_on_next_hint() {
     let feed = RepoChangefeed {
         live,
         journal_tx,
+        tail_notify: Arc::new(Notify::new()),
         notify: notify.clone(),
         shutdown: shutdown.clone(),
         journal_dropped: AtomicU64::new(0),

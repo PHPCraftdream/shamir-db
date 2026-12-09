@@ -89,6 +89,8 @@ pub struct RepoChangefeed {
     /// Sender side of the journal-writer channel. `try_send` from the
     /// commit-path; the background task owns the receiver.
     pub(crate) journal_tx: mpsc::Sender<JournalMsg>,
+    /// Wakes all armed pull waiters after a visibility broadcast.
+    pub(crate) tail_notify: Arc<Notify>,
     /// Wakes the writer for shutdown-drain.
     pub(crate) notify: Arc<Notify>,
     /// Set to stop the writer after it drains the channel.
@@ -172,6 +174,7 @@ impl RepoChangefeed {
         assert!(restored_gap.is_none_or(|(first, through)| first != 0 && through >= first));
         let (live, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (journal_tx, journal_rx) = mpsc::channel(JOURNAL_CHANNEL_CAPACITY);
+        let tail_notify = Arc::new(Notify::new());
         let notify = Arc::new(Notify::new());
         let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let last_persisted_version = Arc::new(AtomicU64::new(0));
@@ -188,6 +191,7 @@ impl RepoChangefeed {
         let me = Arc::new(Self {
             live,
             journal_tx,
+            tail_notify,
             notify: Arc::clone(&notify),
             shutdown: Arc::clone(&shutdown),
             journal_dropped: AtomicU64::new(0),
@@ -219,6 +223,16 @@ impl RepoChangefeed {
             let _ = done.send(true);
         });
         me
+    }
+
+    /// Shared per-repository visibility wakeup used by replication long polls.
+    pub fn tail_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.tail_notify)
+    }
+
+    /// Wake every armed replication long poll after a visibility broadcast.
+    pub fn notify_tail_waiters(&self) {
+        self.tail_notify.notify_waiters();
     }
 
     /// Subscribe to the live feed. Returns a fresh receiver; events emitted
