@@ -452,11 +452,10 @@ export const C4F_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       left: { variant: 'field', path: ['x'] },
       right: { variant: 'field', path: ['y'] },
     } },
-  // select-expr-field — 7 bytes, 14 hex digits, even.
-  { name: 'select-expr-field', type: 'SelectExpr', expected: {
-      variant: 'field',
-      path: ['x'],
-    } },
+  // select-expr-field is owned ONCE, by the C4k table
+  // (c4j/c4k-standalone-vectors.ts) — the combined standalone table must
+  // carry every shared-vector name exactly once, so the C4f copy of the
+  // row was removed (the C4f hex frame above stays, C4F_ACCEPT_FRAMES).
   // select-expr-literal-null — 5 bytes, 10 hex digits, even.
   { name: 'select-expr-literal-null', type: 'SelectExpr', expected: {
       variant: 'literal',
