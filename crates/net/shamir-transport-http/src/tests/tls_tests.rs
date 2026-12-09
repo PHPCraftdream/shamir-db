@@ -113,7 +113,10 @@ async fn start(hsts: bool, alpn: Vec<Vec<u8>>) -> TlsHarness {
         },
         tls: Some(server_tls),
         hsts,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::new(),
     });
     let shutdown = CancellationToken::new();

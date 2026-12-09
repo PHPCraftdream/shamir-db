@@ -78,7 +78,7 @@ struct Executor {
 impl RestExecutor<u8> for Executor {
     fn execute<'a>(
         &'a self,
-        _: &'a u8,
+        _grant: &'a u8,
         body: Bytes,
     ) -> impl Future<Output = ExecOutcome> + Send + 'a {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -91,6 +91,15 @@ impl RestExecutor<u8> for Executor {
                 hold: None,
             }
         }
+    }
+
+    fn execute_with_metadata<'a>(
+        &'a self,
+        grant: &'a u8,
+        body: Bytes,
+        _: crate::gate::RequestMetadata,
+    ) -> impl Future<Output = ExecOutcome> + Send + 'a {
+        self.execute(grant, body)
     }
 }
 struct Admission;
@@ -167,7 +176,10 @@ async fn setup_with_validity_and_budget(
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::from_static(b"ping"),
     });
     let shutdown = CancellationToken::new();

@@ -7,8 +7,8 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::header::{
-    HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH,
-    CONTENT_TYPE, HOST, RETRY_AFTER,
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_ENCODING,
+    CONTENT_LENGTH, CONTENT_TYPE, HOST, RETRY_AFTER,
 };
 use hyper::{Method, Request, Uri, Version};
 use hyper_util::rt::TokioIo;
@@ -18,6 +18,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+use shamir_query_types::wire::preflight::BodyCodec;
+
 use super::status::parse_retry_after;
 use super::{build_connector, parse_server_name, TokenEndpoint, TokenScheme};
 use crate::error::{ClientError, CloseCause};
@@ -25,6 +27,7 @@ use crate::error::{ClientError, CloseCause};
 const PATH_REQUEST: &str = "/shamir/v1/request";
 const PATH_PING: &str = "/shamir/v1/ping";
 const MEDIA_MSGPACK: &str = "application/msgpack";
+
 const MAX_RESPONSE_BODY: usize = 16 * 1024 * 1024;
 const MAX_IDLE: usize = 4;
 const MAX_BUF_SIZE: usize = 64 * 1024;
@@ -154,7 +157,7 @@ impl TokenTransport {
         max_body: usize,
     ) -> Result<TokenReply, ClientError> {
         let mut sender = self.dial_timed(None).await?;
-        let req = self.build(Method::POST, path, body);
+        let req = self.build(Method::POST, path, body, None);
         let outcome = match self.request_timeout {
             Some(limit) => tokio::time::timeout(limit, Self::attempt(&mut sender, req, max_body))
                 .await
@@ -196,15 +199,26 @@ impl TokenTransport {
         })
     }
 
-    /// `POST /shamir/v1/request`.
-    pub(crate) async fn post_request(&self, body: Vec<u8>) -> Result<TokenReply, ClientError> {
-        self.round_trip(Method::POST, PATH_REQUEST, Bytes::from(body))
+    /// `POST /shamir/v1/request`. A `Numeric` request carries the shared
+    /// `x-shamir-body-codec: numeric` header; `Named` sends NO such header
+    /// (the HTTP request stays byte-identical to the pre-codec client).
+    pub(crate) async fn post_request(
+        &self,
+        body: Vec<u8>,
+        codec: BodyCodec,
+    ) -> Result<TokenReply, ClientError> {
+        let codec_header = match codec {
+            BodyCodec::Named => None,
+            BodyCodec::Numeric => Some(HeaderValue::from_static("numeric")),
+        };
+        self.round_trip(Method::POST, PATH_REQUEST, Bytes::from(body), codec_header)
             .await
     }
 
     /// `GET /shamir/v1/ping`.
     pub(crate) async fn get_ping(&self) -> Result<TokenReply, ClientError> {
-        self.round_trip(Method::GET, PATH_PING, Bytes::new()).await
+        self.round_trip(Method::GET, PATH_PING, Bytes::new(), None)
+            .await
     }
 
     /// Drops every pooled connection.
@@ -219,9 +233,10 @@ impl TokenTransport {
         method: Method,
         path: &'static str,
         body: Bytes,
+        codec_header: Option<HeaderValue>,
     ) -> Result<TokenReply, ClientError> {
         if self.single_connection {
-            return self.round_trip_once(method, path, body).await;
+            return self.round_trip_once(method, path, body, codec_header).await;
         }
         let mut fresh = false;
         loop {
@@ -230,7 +245,7 @@ impl TokenTransport {
             } else {
                 self.acquire().await?
             };
-            let req = self.build(method.clone(), path, body.clone());
+            let req = self.build(method.clone(), path, body.clone(), codec_header.clone());
             let outcome = match self.request_timeout {
                 Some(limit) => {
                     tokio::time::timeout(limit, Self::attempt(&mut sender, req, MAX_RESPONSE_BODY))
@@ -262,13 +277,14 @@ impl TokenTransport {
         method: Method,
         path: &'static str,
         body: Bytes,
+        codec_header: Option<HeaderValue>,
     ) -> Result<TokenReply, ClientError> {
         let mut sender = self
             .pool
             .pop()
             .ok_or(ClientError::ConnectionClosed(CloseCause::PeerEof))?;
         self.idle.fetch_sub(1, Ordering::AcqRel);
-        let req = self.build(method, path, body);
+        let req = self.build(method, path, body, codec_header);
         let attempt = Self::attempt(&mut sender, req, MAX_RESPONSE_BODY);
         let outcome = match self.request_timeout {
             Some(limit) => tokio::time::timeout(limit, attempt)
@@ -288,7 +304,13 @@ impl TokenTransport {
         }
     }
 
-    fn build(&self, method: Method, path: &'static str, body: Bytes) -> Request<Full<Bytes>> {
+    fn build(
+        &self,
+        method: Method,
+        path: &'static str,
+        body: Bytes,
+        codec_header: Option<HeaderValue>,
+    ) -> Request<Full<Bytes>> {
         let msgpack = method == Method::POST;
         let mut req = Request::new(Full::new(body));
         *req.method_mut() = method;
@@ -301,6 +323,12 @@ impl TokenTransport {
         if msgpack {
             headers.insert(CONTENT_TYPE, HeaderValue::from_static(MEDIA_MSGPACK));
             headers.insert(ACCEPT, HeaderValue::from_static(MEDIA_MSGPACK));
+        }
+        if let Some(codec) = codec_header {
+            headers.insert(
+                HeaderName::from_static(shamir_query_types::wire::preflight::BODY_CODEC_HEADER),
+                codec,
+            );
         }
         req
     }

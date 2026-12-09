@@ -2979,6 +2979,7 @@ checksum = "7a4e1d4b9b938a26d2996af33229f0ca0956c652c1375067f0b45291c1df8417"
 dependencies = [
  "rmp",
  "serde",
+ "serde_bytes",
 ]
 
 [[package]]
@@ -3845,13 +3846,18 @@ dependencies = [
  "hmac",
  "indexmap",
  "num-bigint",
+ "rmp",
  "rmp-serde",
+ "rmpv",
  "serde",
  "serde_bytes",
  "serde_json",
  "sha2 0.11.1",
  "shamir-collections",
  "shamir-types",
+ "shamir-wire-derive",
+ "syn 2.0.114",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4293,6 +4299,15 @@ dependencies = [
  "wait-timeout",
  "wasmtime",
  "wat",
+]
+
+[[package]]
+name = "shamir-wire-derive"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.114",
 ]
 
 [[package]]

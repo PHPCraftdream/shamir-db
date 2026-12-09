@@ -5,7 +5,7 @@
 //! real Hyper HTTP/1 parser behind the real `GuardedIo` scanner.
 
 use crate::budget::BodyBudget;
-use crate::config::{EndpointSet, HttpLimits, HttpServerConfig};
+use crate::config::{EndpointSet, GateDenialResponse, HttpLimits, HttpServerConfig};
 use crate::gate::{
     AuthHeader, ConnAdmission, ExecOutcome, ExecStatus, GateDecision, PeerInfo, RestExecutor,
     TokenGate,
@@ -99,13 +99,38 @@ struct CountingExecutor {
 }
 
 impl RestExecutor<()> for CountingExecutor {
-    async fn execute(&self, _grant: &(), body: Bytes) -> ExecOutcome {
+    fn execute<'a>(
+        &'a self,
+        grant: &'a (),
+        body: Bytes,
+    ) -> impl std::future::Future<Output = ExecOutcome> + Send + 'a {
+        self.execute_body(grant, body)
+    }
+
+    fn execute_with_metadata<'a>(
+        &'a self,
+        grant: &'a (),
+        body: Bytes,
+        _: crate::gate::RequestMetadata,
+    ) -> impl std::future::Future<Output = ExecOutcome> + Send + 'a {
+        self.execute_body(grant, body)
+    }
+}
+
+impl CountingExecutor {
+    fn execute_body(
+        &self,
+        _grant: &(),
+        body: Bytes,
+    ) -> impl std::future::Future<Output = ExecOutcome> + Send + '_ {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        ExecOutcome {
-            status: ExecStatus::Ok,
-            body,
-            retry_after_secs: None,
-            hold: None,
+        async move {
+            ExecOutcome {
+                status: ExecStatus::Ok,
+                body,
+                retry_after_secs: None,
+                hold: None,
+            }
         }
     }
 }
@@ -304,7 +329,10 @@ fn config() -> Arc<HttpServerConfig> {
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::new(),
     })
 }

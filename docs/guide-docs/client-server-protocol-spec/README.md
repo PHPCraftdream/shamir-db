@@ -35,6 +35,7 @@
 - **[SUBSCRIPTIONS.md](SUBSCRIPTIONS.md)** — live subscriptions v1.1: SubscribeOp/UnsubscribeOp, PushEnvelope, grant rejection codes, filter contract, early-buffer rule.
 - **[CURSORS.md](CURSORS.md)** — server-side result cursors v1: CreateCursor/FetchNext/CancelCursor, CursorPage/CursorClosed, error codes. Backed by real MVCC-snapshot-pinned engine/session state (not wire-only scaffolding).
 - **[TOKEN_API.md](TOKEN_API.md)** — REST и WebSocket по bearer API-токену (HTTP, WS, HTTPS, WSS): формат токена, проверка, allowlist запросов, статусы, коды закрытия 4010-4014 и 1013, браузерный WebSocket endpoint, выдача токенов. Отдельный путь без SCRAM; SCRAM-протокол не меняет. Статус: спецификация, реализация не начата.
+- **[WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md)** — DB body codec: named (string-keyed) and numeric (declaration-index) forms of the `DbRequest`/`DbResponse` bodies, root sniffing, per-transport reply codec and failure behaviour, `x-shamir-body-codec` header, rollout state. Numeric value semantics (integer widths) are in [NUMERIC_WIRE_SEMANTICS.md](NUMERIC_WIRE_SEMANTICS.md).
 - **[TOKEN_LOGIN_HTTP.md](TOKEN_LOGIN_HTTP.md)** — proposed fresh-password HTTP proof ceremony issuing ordinary scoped bearer token; no cookie/session/shared SCRAM enum change; unimplemented.
 
 ### Reference (informative)

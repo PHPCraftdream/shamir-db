@@ -1,5 +1,6 @@
 use serde::Serialize;
 use shamir_db::types::value::QueryValue;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_tx::ChangeOp;
 
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -25,6 +26,7 @@ pub fn make_event_data(
     change: &shamir_tx::changefeed::RecordChange,
     value_qv: Option<&QueryValue>,
     commit_version: u64,
+    codec: BodyCodec,
 ) -> Vec<u8> {
     let op_str = match change.op {
         ChangeOp::Put => "put",
@@ -39,7 +41,7 @@ pub fn make_event_data(
         value: value_qv,
         commit_version,
     };
-    rmp_serde::to_vec_named(&payload).unwrap_or_default()
+    encode_reply(&payload, codec).unwrap_or_default()
 }
 
 #[derive(Serialize)]
@@ -50,7 +52,13 @@ struct KeysData<'a> {
     commit_version: u64,
 }
 
-pub fn make_keys_data(table: &str, op: &ChangeOp, key: &[u8], commit_version: u64) -> Vec<u8> {
+pub fn make_keys_data(
+    table: &str,
+    op: &ChangeOp,
+    key: &[u8],
+    commit_version: u64,
+    codec: BodyCodec,
+) -> Vec<u8> {
     let op_str = match op {
         ChangeOp::Put => "put",
         ChangeOp::Delete => "delete",
@@ -63,5 +71,5 @@ pub fn make_keys_data(table: &str, op: &ChangeOp, key: &[u8], commit_version: u6
         key: &key_value,
         commit_version,
     };
-    rmp_serde::to_vec_named(&payload).unwrap_or_default()
+    encode_reply(&payload, codec).unwrap_or_default()
 }

@@ -8,5 +8,6 @@
 
 mod browser;
 mod common;
+mod numeric;
 mod session;
 mod token;

@@ -8,7 +8,10 @@ use serde::Serialize;
 use shamir_connect::common::envelope::RequestEnvelopeView;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::token::Endpoint;
-use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::wire::preflight::{
+    decode_db_request, encode_reply, sniff_root, BodyCodec, DecodedRequest,
+};
+use shamir_query_types::wire::DbResponse;
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_tungstenite::WebSocketStream;
@@ -67,11 +70,14 @@ async fn send_internal_error(sender: &mpsc::Sender<WriterMsg>, rid: Option<u32>)
     }
 }
 
-fn denied_body(code: &'static str) -> Option<Vec<u8>> {
-    rmp_serde::to_vec_named(&DbResponse::Error {
-        code: code.to_owned(),
-        message: code.to_owned(),
-    })
+fn denied_body(code: &'static str, codec: BodyCodec) -> Option<Vec<u8>> {
+    encode_reply(
+        &DbResponse::Error {
+            code: code.to_owned(),
+            message: code.to_owned(),
+        },
+        codec,
+    )
     .ok()
 }
 
@@ -340,14 +346,19 @@ pub async fn run_token_halves<R, W>(
                     let _ = sender.send(message).await;
                     return;
                 }
-                // STRICT-DECODERS (#2203 part b): the DEPTH-ONLY iterative
-                // gate runs FIRST, refusing ONLY confirmed container
-                // nesting past the protocol limit (distinctive
-                // `request_depth_limit` reply), before the recursive
-                // `IgnoredAny` walk in `validate_request_alias_caps` and
-                // the typed decode; malformed/truncated/oversize bodies
-                // keep reaching those stages with their prior
-                // `invalid_request` refusals.
+                // STRICT-DECODERS (#2203 part b) composed with WIRE-DICT-2.5b:
+                // the body is classified ONCE by the root sniff (an
+                // unclassifiable body is named). The DEPTH-ONLY iterative gate
+                // runs FIRST, refusing ONLY confirmed container nesting past
+                // the protocol limit (distinctive `request_depth_limit` reply)
+                // before any recursive stage: the alias-cap walk and typed
+                // decode of a NAMED body, or the numeric depth walk. A NAMED
+                // body then takes the strict path (alias caps, exactly one
+                // value, trailing bytes refused); a NUMERIC body takes the one
+                // numeric decoder. A refused body is answered by the
+                // codec-neutral outer `invalid_request` envelope and never
+                // touches the session; the sniffed codec travels with the
+                // decoded request.
                 if shamir_connect::common::msgpack_extent::depth_exceeds(
                     &request_bytes,
                     shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
@@ -359,27 +370,27 @@ pub async fn run_token_halves<R, W>(
                     let _ = sender.send(message).await;
                     return;
                 }
-                if shamir_query_types::validate_request_alias_caps(&request_bytes).is_err() {
+                let decoded = match sniff_root(&request_bytes).unwrap_or(BodyCodec::Named) {
+                    BodyCodec::Named => {
+                        shamir_query_types::validate_request_alias_caps(&request_bytes)
+                            .and_then(|()| {
+                                super::super::strict_decode::decode_request_strict(&request_bytes)
+                            })
+                            .map(|request| DecodedRequest {
+                                request,
+                                codec: BodyCodec::Named,
+                            })
+                            .ok()
+                    }
+                    BodyCodec::Numeric => decode_db_request(&request_bytes).ok(),
+                };
+                let Some(DecodedRequest { request, codec }) = decoded else {
                     let Some(message) = error_message(request_id, "invalid_request") else {
                         return;
                     };
                     let _ = sender.send(message).await;
                     return;
-                }
-                // STRICT-DECODERS: the peer request body must be exactly
-                // one MessagePack value; trailing bytes are refused as
-                // `invalid_request`, never silently ignored.
-                let request: DbRequest =
-                    match super::super::strict_decode::decode_request_strict(&request_bytes) {
-                        Ok(request) => request,
-                        Err(_) => {
-                            let Some(message) = error_message(request_id, "invalid_request") else {
-                                return;
-                            };
-                            let _ = sender.send(message).await;
-                            return;
-                        }
-                    };
+                };
                 let now = unix_now_ns();
                 if now >= deadline_ns || !service.still_valid(&grant, now) {
                     let code = if now >= deadline_ns { 4012 } else { 4011 };
@@ -401,6 +412,9 @@ pub async fn run_token_halves<R, W>(
                         Endpoint::Ws,
                         &connection,
                         request_id,
+                        // WIRE-DICT-2.5b — the sniffed codec, no longer the
+                        // placeholder.
+                        codec,
                     ))
                     .await;
                 metrics::histogram!("shamir_token_request_duration_seconds", "endpoint" => "ws")
@@ -420,7 +434,7 @@ pub async fn run_token_halves<R, W>(
                     Err(HandleDenial::Forbidden(code)) => {
                         metrics::counter!("shamir_token_request_denied_total", "endpoint" => "ws")
                             .increment(1);
-                        let Some(response) = denied_body(code).and_then(|res| {
+                        let Some(response) = denied_body(code, codec).and_then(|res| {
                             encode_prereserved(&SuccessReply {
                                 rid: request_id,
                                 res: &res,

@@ -11,6 +11,7 @@ use shamir_db::access::Actor;
 use shamir_query_builder::batch::subscribe::SourceBuilder;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
+use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
 
 struct RecordingSink(mpsc::Sender<PushEnvelope>);
@@ -53,6 +54,7 @@ async fn event_page_read_before_flip_is_discarded_after_resume() {
                 true,
                 BatchLimits::default(),
                 registry_task,
+                BodyCodec::Named,
             ),
         )
         .await;
@@ -94,6 +96,7 @@ async fn bridge_is_revoked_while_event_retries_backpressure() {
         true,
         BatchLimits::default(),
         bridge_registry,
+        BodyCodec::Named,
     ));
     assert_eq!(observed.recv().await.unwrap().push, PushKind::Event);
     assert_eq!(observed.recv().await.unwrap().push, PushKind::Ready);
@@ -138,6 +141,7 @@ async fn materialized_snapshot_read_cannot_deliver_after_flip() {
                 true,
                 BatchLimits::default(),
                 registry_task,
+                BodyCodec::Named,
             ),
         )
         .await;

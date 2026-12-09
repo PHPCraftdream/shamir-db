@@ -43,6 +43,7 @@ impl<'a> ScopeRowMeter<'a> {
                 ..QueryResult::default()
             })
             .saturating_sub(80),
+            QueryRecord::TypedReply(_) => 512,
         }
     }
 

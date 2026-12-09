@@ -64,6 +64,18 @@ impl HttpLimits {
     }
 }
 
+/// Status and body chosen by the application for an authenticated DB denial.
+pub struct GateDenialResponse {
+    /// HTTP status returned to the client.
+    pub status: http::StatusCode,
+    /// Encoded DB denial body, empty for status-only errors.
+    pub body: Bytes,
+}
+
+/// Application-defined denial renderer: application code and request metadata in, status and body out.
+pub type ForbiddenBodyFn =
+    Arc<dyn Fn(&str, crate::gate::RequestMetadata) -> GateDenialResponse + Send + Sync>;
+
 /// Complete generic HTTP listener configuration.
 #[derive(Clone)]
 pub struct HttpServerConfig {
@@ -75,8 +87,8 @@ pub struct HttpServerConfig {
     pub tls: Option<Arc<ServerConfig>>,
     /// Whether to add HSTS on TLS responses.
     pub hsts: bool,
-    /// Fixed caller-defined body for gate denials carrying an application code.
-    pub forbidden_body: Arc<dyn Fn(&str) -> Bytes + Send + Sync>,
+    /// Application-defined body/status for gate denials carrying an application code.
+    pub forbidden_body: ForbiddenBodyFn,
     /// MessagePack Ping request passed to the REST executor.
     pub ping_body: Bytes,
 }

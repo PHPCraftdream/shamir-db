@@ -28,6 +28,7 @@ use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
 use crate::call::CallOp;
 use crate::read::ReadQuery;
 use crate::subscribe::{SubscribeOp, UnsubscribeOp};
+use crate::wire::codec::WireCodec;
 use crate::wire::CursorId;
 use crate::write::{DeleteOp, InsertOp, SetOp, UpdateOp};
 
@@ -49,7 +50,8 @@ use crate::batch::sub_batch_op::SubBatchOp;
 /// - `update` → Update (has `set` field too, but `update` is the discriminator)
 /// - `set` (without `update`) → Set (upsert)
 /// - `delete_from` → Delete
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, WireCodec)]
+#[wire_codec(crate = "crate", named_with = "named_form")]
 #[allow(clippy::large_enum_variant)] // dispatch enum: rarely on the stack; boxing cascades through the engine
 pub enum BatchOp {
     /// Read query (SELECT).
@@ -242,27 +244,29 @@ pub enum BatchOp {
     ResetShapeStats(ResetShapeStatsReq),
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CancelRequestWire {
-    cancel_request: RequestExecId,
-}
+mod named_form {
+    use super::*;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CancelTxWire {
-    cancel_tx: u64,
-}
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CancelRequestWire {
+        cancel_request: RequestExecId,
+    }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CancelCursorAdminWire {
-    cancel_cursor_admin: CursorId,
-}
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CancelTxWire {
+        cancel_tx: u64,
+    }
 
-impl Serialize for BatchOp {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CancelCursorAdminWire {
+        cancel_cursor_admin: CursorId,
+    }
+
+    pub fn serialize<S: Serializer>(value: &BatchOp, serializer: S) -> Result<S::Ok, S::Error> {
+        match value {
             BatchOp::Read(q) => q.serialize(serializer),
             BatchOp::Insert(i) => i.serialize(serializer),
             BatchOp::Update(u) => u.serialize(serializer),
@@ -384,9 +388,8 @@ impl Serialize for BatchOp {
             }
         }
     }
-}
-impl<'de> Deserialize<'de> for BatchOp {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BatchOp, D::Error> {
         struct OpVisitor;
         impl<'de> Visitor<'de> for OpVisitor {
             type Value = BatchOp;
@@ -669,30 +672,30 @@ impl<'de> Deserialize<'de> for BatchOp {
 
         deserializer.deserialize_map(OpVisitor)
     }
-}
 
-/// Wire shape of an application-schema operation: the `application_schema`
-/// discriminator next to the typed op's own `operation` / `payload` pair
-/// (the names equal `SchemaMigrationAdminOp`'s serde tagging).
-fn serialize_application_schema<S: Serializer, T: Serialize>(
-    serializer: S,
-    operation: &str,
-    payload: &T,
-) -> Result<S::Ok, S::Error> {
-    let mut map = serializer.serialize_map(Some(3))?;
-    map.serialize_entry("application_schema", &true)?;
-    map.serialize_entry("operation", operation)?;
-    map.serialize_entry("payload", payload)?;
-    map.end()
-}
+    /// Wire shape of an application-schema operation: the `application_schema`
+    /// discriminator next to the typed op's own `operation` / `payload` pair
+    /// (the names equal `SchemaMigrationAdminOp`'s serde tagging).
+    fn serialize_application_schema<S: Serializer, T: Serialize>(
+        serializer: S,
+        operation: &str,
+        payload: &T,
+    ) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("application_schema", &true)?;
+        map.serialize_entry("operation", operation)?;
+        map.serialize_entry("payload", payload)?;
+        map.end()
+    }
 
-/// The discriminator key is routing data only; the typed op never sees it.
-fn strip_application_schema_marker(qv: QueryValue) -> QueryValue {
-    match qv {
-        QueryValue::Map(mut map) => {
-            map.shift_remove("application_schema");
-            QueryValue::Map(map)
+    /// The discriminator key is routing data only; the typed op never sees it.
+    fn strip_application_schema_marker(qv: QueryValue) -> QueryValue {
+        match qv {
+            QueryValue::Map(mut map) => {
+                map.shift_remove("application_schema");
+                QueryValue::Map(map)
+            }
+            other => other,
         }
-        other => other,
     }
 }

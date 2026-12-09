@@ -99,7 +99,10 @@ async fn encoded_oversize_refuses_and_releases_with_or_without_global_budget() {
             }
             assert_eq!(budget.used(), 0);
             assert!(take_stashed_guard().is_none());
-            assert!(take_stashed_serialized_response().is_none());
+            assert!(take_stashed_serialized_response(
+                shamir_query_types::wire::preflight::BodyCodec::Named
+            )
+            .is_none());
         })
         .await;
     }
@@ -484,7 +487,8 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
             other => panic!("expected the canonical refusal, got {other:?}"),
         }
 
-        let wire = take_stashed_serialized_response().expect("the accepted envelope is stashed");
+        let wire = take_stashed_serialized_response(shamir_query_types::wire::preflight::BodyCodec::Named)
+            .expect("the accepted envelope is stashed");
         let decoded: DbResponse = rmp_serde::from_slice(&wire).expect("decode the stashed reply");
         assert!(
             matches!(&decoded, DbResponse::Error { code, message } if code == "unknown_table" && message == "table is unavailable"),
