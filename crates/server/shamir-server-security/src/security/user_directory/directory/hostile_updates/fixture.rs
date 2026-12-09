@@ -26,8 +26,10 @@ use crate::user_directory::FjallUserDirectory;
 pub(crate) const DAMAGED_NAME: &str = "update-hostile-user";
 /// Valid sibling that must survive every refusal unchanged.
 pub(crate) const SIBLING_NAME: &str = "update-sibling-user";
-/// Watchdog budget per case.
-pub(crate) const WATCHDOG: Duration = Duration::from_secs(2);
+/// Watchdog budget per case: a hang detector, not a speed bound. A Windows
+/// case opens Fjall stores several times (about 1.2 s on a loaded runner), so
+/// it gets a wide budget there.
+pub(crate) const WATCHDOG: Duration = Duration::from_secs(if cfg!(windows) { 20 } else { 2 });
 /// Hex prefix length in failure messages.
 const MAX_HEX_IN_MESSAGE: usize = 128;
 /// Decode workers get a large stack for hostile input.

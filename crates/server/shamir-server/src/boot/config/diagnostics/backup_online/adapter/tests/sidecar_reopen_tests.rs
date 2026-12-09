@@ -55,10 +55,10 @@ const TAG_KEY: &str = "scheduled_retention";
 /// fixtures and runs a real prune pass plus a producer-capture pass,
 /// which costs about 15x more on Windows fresh-Fjall/FS time; the
 /// decoder guards under test are OS-independent, so Windows samples
-/// every 4th prefix length and replacement offset while Linux/macOS
+/// every 12th prefix length and replacement offset while Linux/macOS
 /// keep the full corpus. All four replacement byte classes and all 16
 /// deterministic-random cases stay in the Windows sample.
-const MATRIX_STRIDE: usize = if cfg!(windows) { 4 } else { 1 };
+const MATRIX_STRIDE: usize = if cfg!(windows) { 12 } else { 1 };
 
 fn managed_root() -> (TempDir, PathBuf) {
     let temp = tempfile::tempdir().expect("tempdir");
