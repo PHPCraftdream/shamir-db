@@ -24,7 +24,7 @@ import type { DdlOpStatus } from '../types/write/batch.js';
 import {
   collectFieldNames,
   encodeRecordIdMsgpack,
-  qvHasFnMarker,
+  qvHasOperandMarker,
   deinternResponse,
 } from '../support/interner-ops.js';
 
@@ -704,7 +704,7 @@ export async function executeWithTouch(
         const idmsgpackList: Uint8Array[] = [];
 
         for (const qv of values) {
-          if (qvHasFnMarker(qv)) {
+          if (qvHasOperandMarker(qv)) {
             remaining.push(qv);
           } else {
             const bytes = encodeRecordIdMsgpack(

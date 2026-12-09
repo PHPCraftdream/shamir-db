@@ -41,7 +41,7 @@ use shamir_connect::server::SessionOrigin;
 use shamir_db::query::batch::{BatchOp, BatchRequest};
 use shamir_query_types::admin::StartExportOp;
 use shamir_query_types::batch::BatchTreeVisitor;
-use shamir_types::types::value::QueryValue;
+use shamir_query_types::read::{QueryRecord, TypedReplyDto};
 
 use crate::db_handler::handler::DbResponse;
 
@@ -195,27 +195,9 @@ pub(crate) fn not_configured_refusal() -> DbResponse {
     }
 }
 
-/// Encode a typed export receipt DTO (`ExportStartReceipt`,
-/// `ExportStatusReceipt`, `ExportCancelReceipt`) into a [`QueryValue`]
-/// via the wire msgpack codec (`to_vec_named` → `from_slice`), the same
-/// round-trip the admin dispatch surface uses for DTO-valued admin
-/// results.
-///
-/// Errors are internal encoding failures only (the DTOs are plain maps of
-/// scalars); they surface as the fixed `internal_error` code with a
-/// static message. See the module docs for the checked null behavior.
-pub(crate) fn receipt_value(
-    receipt: &impl serde::Serialize,
-) -> Result<QueryValue, Box<DbResponse>> {
-    let bytes = rmp_serde::to_vec_named(receipt).map_err(|_| internal_refusal())?;
-    rmp_serde::from_slice::<QueryValue>(&bytes).map_err(|_| internal_refusal())
-}
-
-/// The fixed internal-error response used only for impossible codec
-/// failures; it carries no detail.
-fn internal_refusal() -> Box<DbResponse> {
-    Box::new(DbResponse::Error {
-        code: "internal_error".into(),
-        message: "failed to encode the online export response".into(),
-    })
+/// Encode typed export results once as a typed record value; the carrier's
+/// mode-aware serializer selects the numeric envelope, while its named
+/// serializer preserves the pre-existing receipt projection.
+pub(crate) fn typed_receipt(record: TypedReplyDto) -> QueryRecord {
+    QueryRecord::TypedReply(record)
 }

@@ -18,6 +18,7 @@ use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
+use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::{mpsc, Notify};
 
 use crate::subscriptions::bridge::bridge_task;
@@ -171,6 +172,7 @@ async fn interleaving(stage: u8, resume: bool) {
             true,
             BatchLimits::default(),
             registry.clone(),
+            BodyCodec::Named,
         ),
     ));
     tokio::select! {
@@ -346,6 +348,7 @@ async fn snapshot_failure_closes_without_ready_and_releases_pin() {
             true,
             limits,
             registry.clone(),
+            BodyCodec::Named,
         ));
         let terminal = tokio::select! {
             biased;
@@ -410,6 +413,7 @@ async fn snapshot_preserves_actor_filters_and_authorization() {
         true,
         BatchLimits::default(),
         registry.clone(),
+        BodyCodec::Named,
     ));
     let snapshot = tokio::select! {
         biased;
@@ -457,6 +461,7 @@ async fn missing_source_activation_emits_no_frame_or_grant() {
         true,
         BatchLimits::default(),
         registry.clone(),
+        BodyCodec::Named,
     ));
     bridge.await;
     assert!(
@@ -502,6 +507,7 @@ async fn snapshot_reauthorizes_reads_as_subscriber() {
             true,
             BatchLimits::default(),
             registry.clone(),
+            BodyCodec::Named,
         ),
     ));
     tokio::select! {
@@ -566,6 +572,7 @@ async fn cancellation_during_snapshot_releases_pin_and_registry() {
             true,
             BatchLimits::default(),
             registry.clone(),
+            BodyCodec::Named,
         ),
     ));
     tokio::select! {

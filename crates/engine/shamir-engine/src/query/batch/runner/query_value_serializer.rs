@@ -11,20 +11,7 @@
 //!
 //! # Why a `Serializer`, not a hand-mirroring converter
 //!
-//! `QueryRecord` has three variants with non-obvious wire behaviour:
-//! - `Inserted(rec)` delegates to `InsertedRecord::serialize`, which
-//!   interleaves a synthetic `"_id"` key in **sorted position** among the
-//!   field keys — not "fields + appended _id".
-//! - `IdBytes(b)` serializes as msgpack `bin` (round-trips to
-//!   `QueryValue::Bin`, *not* `Null` as `QueryRecord::as_value()` returns).
-//! - `Direct(v)` is a plain pass-through to `Value::serialize`.
-//!
-//! A hand-written per-variant converter would have to re-implement the first
-//! two and silently drift whenever they change. By redirecting the *same*
-//! `Serialize` calls to this serializer, every existing impl runs verbatim
-//! — the sorted-`_id` logic stays in one place, bytes stay bytes, and any
-//! future field added to any of these types flows through automatically.
-//!
+//! `QueryRecord::TypedReply` is a protocol payload, not a QueryValue tree node.
 //! # Wire-shape parity with the old msgpack round-trip
 //!
 //! The old encoder was `rmp_serde::to_vec_named`, so structs serialise as

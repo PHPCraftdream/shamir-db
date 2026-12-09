@@ -1,4 +1,5 @@
 use super::fake_server::{FakeServer, Scripted};
+use shamir_query_types::wire::preflight::BodyCodec;
 
 const FORBIDDEN: [&str; 7] = [
     "cookie",
@@ -15,7 +16,10 @@ async fn post_request_head_is_exact() {
     let server = FakeServer::start(vec![Scripted::pong()]).await;
     let transport = server.transport(None, None).await;
 
-    let reply = transport.post_request(vec![1, 2, 3]).await.unwrap();
+    let reply = transport
+        .post_request(vec![1, 2, 3], BodyCodec::Named)
+        .await
+        .unwrap();
 
     assert_eq!(reply.status, 200);
     let heads = server.heads();
@@ -70,4 +74,38 @@ async fn ping_head_is_exact() {
         .values("content-length")
         .iter()
         .all(|value| *value == "0"));
+}
+
+/// wire-dict-3: a `Named` request sends NO `x-shamir-body-codec` header
+/// (the HTTP request stays byte-identical to the pre-codec client).
+#[tokio::test]
+async fn post_request_named_sends_no_codec_header() {
+    let server = FakeServer::start(vec![Scripted::pong()]).await;
+    let transport = server.transport(None, None).await;
+
+    transport
+        .post_request(vec![1, 2, 3], BodyCodec::Named)
+        .await
+        .unwrap();
+
+    let heads = server.heads();
+    assert_eq!(heads.len(), 1);
+    assert!(heads[0].values("x-shamir-body-codec").is_empty());
+}
+
+/// wire-dict-3: a `Numeric` request sends `x-shamir-body-codec: numeric`
+/// — the value `parse_body_codec_header` accepts for numeric.
+#[tokio::test]
+async fn post_request_numeric_sends_codec_header() {
+    let server = FakeServer::start(vec![Scripted::pong()]).await;
+    let transport = server.transport(None, None).await;
+
+    transport
+        .post_request(vec![1, 2, 3], BodyCodec::Numeric)
+        .await
+        .unwrap();
+
+    let heads = server.heads();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].values("x-shamir-body-codec"), vec!["numeric"]);
 }

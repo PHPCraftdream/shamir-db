@@ -18,6 +18,7 @@ use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::{ChangelogEvent, JournalRead};
 use tokio::sync::{broadcast, mpsc, Notify};
 
@@ -446,6 +447,7 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         true,
         BatchLimits::default(),
         registry.clone(),
+        BodyCodec::Named,
     ));
     tokio::select! {
         biased;
@@ -682,6 +684,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             true,
             BatchLimits::default(),
             registry.clone(),
+            BodyCodec::Named,
         )));
         assert_eq!(observed.recv().await.unwrap().push, PushKind::Ready);
         receivers.push(observed);
@@ -745,6 +748,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             false,
             BatchLimits::default(),
             registry.clone(),
+            BodyCodec::Named,
         )));
         for version in expected {
             let frame = observed.recv().await.unwrap();

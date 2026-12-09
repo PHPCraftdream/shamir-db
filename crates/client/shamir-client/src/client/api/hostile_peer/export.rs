@@ -178,7 +178,10 @@ async fn non_direct_record_is_exact_static_refusal() {
     .expect_err("an id-keyed record must refuse");
     match err {
         ClientError::Protocol(message) => {
-            assert_eq!(message, "export_status payload is not a direct record");
+            assert_eq!(
+                message,
+                "export_status payload is not a typed receipt record"
+            );
         }
         other => panic!("expected Protocol, got {other}"),
     }
@@ -199,8 +202,7 @@ async fn non_map_direct_record_is_exact_static_refusal() {
 
 #[tokio::test]
 async fn wrong_shaped_map_is_exact_static_decode_refusal() {
-    // deny_unknown_fields on the typed receipt: one extra key must
-    // fail CLOSED with the static message (no serde text leaked).
+    // deny_unknown_fields on the typed receipt: an extra key must fail closed.
     let mut hostile = receipt_value();
     let QueryValue::Map(ref mut map) = hostile else {
         panic!("fixture is a map")

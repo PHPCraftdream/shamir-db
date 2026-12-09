@@ -1,0 +1,395 @@
+//! Numeric body-codec E2E legs over the NATIVE transports (decode point
+//! N): plain loopback TCP and the native WebSocket listener.
+//!
+//! Two layers per transport:
+//!
+//! - TYPED public-client legs (`native.rs` public-client tests): the
+//!   public `Client` offers no byte tap, so these prove behaviour —
+//!   the numeric reply decodes, the named control stays identical,
+//!   and the numeric batch rows equal the named batch rows.
+//! - RAW-SERVER wire legs (`native_wire.rs` + the `raw_*` tests here):
+//!   a raw socket drives the real server's native decode point by hand
+//!   (SCRAM handshake via the public `shamir_connect::client::handshake`
+//!   API, then length-prefixed `RequestEnvelope` frames), so the exact
+//!   request body bytes and the exact reply envelope bytes are asserted.
+//!   That is raw-server wire coverage, distinct from the public-client
+//!   wire proof: the public client can only prove that IT decodes the
+//!   reply, not which bytes crossed the socket.
+//!
+//! A failing leg is a real finding: no weakened assertions, no ignores,
+//! no retries (the fixture's fjall-`Locked` boot retry is the only one).
+
+use std::time::Duration;
+
+use shamir_client::{BodyCodec, Client};
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::db_message::DbResponse;
+use shamir_query_types::wire::preflight::{sniff_root, BodyCodec as SniffCodec};
+use shamir_test_diag::FlakeGuard;
+
+use crate::numeric::native_wire::RawNative;
+
+use crate::common::{
+    boot, create_db_and_items, expected_full_row, full_row, options, roundtrip_batch,
+    INVALID_NUMERIC, NAMED_PING, NAMED_PONG, NUM_PING, UNCLASSIFIABLE,
+};
+
+/// Bound for every typed-client await (reply wait, close) in this module.
+const AWAIT: Duration = Duration::from_secs(60);
+
+async fn close(client: Client, guard: &FlakeGuard, phase: &str) {
+    guard.mark(phase);
+    tokio::time::timeout(AWAIT, client.close())
+        .await
+        .expect("client close timeout");
+}
+
+/// Run one real batch on each codec and compare the FULL returned rows
+/// as whole typed `QueryValue`s — see [`crate::common::full_row`] (which
+/// itself asserts the exact field set and the expected values once) and
+/// [`crate::common::expected_full_row`]. This helper adds the
+/// numeric-vs-named whole-row equality and the equality with the
+/// expected typed row.
+async fn batch_equality(numeric: &Client, named: &Client, guard: &FlakeGuard, db: (&str, &str)) {
+    let numeric_resp = tokio::time::timeout(AWAIT, numeric.execute(db.0, roundtrip_batch()))
+        .await
+        .expect("numeric batch timeout")
+        .expect("numeric round-trip batch");
+    guard.mark("numeric batch done");
+    let named_resp = tokio::time::timeout(AWAIT, named.execute(db.1, roundtrip_batch()))
+        .await
+        .expect("named batch timeout")
+        .expect("named round-trip batch");
+    guard.mark("named batch done");
+    let numeric_row = full_row(&numeric_resp);
+    let named_row = full_row(&named_resp);
+    assert_eq!(
+        numeric_row, named_row,
+        "numeric rows equal named rows (whole typed row)"
+    );
+    assert_eq!(
+        numeric_row,
+        expected_full_row(),
+        "full row is exactly the expected k/marker/n row"
+    );
+    guard.mark("full rows compared");
+}
+
+/// Bound the server shutdown await like every other await in this module.
+async fn shutdown(matrix: crate::common::Matrix, guard: &FlakeGuard) {
+    guard.mark("shutting down");
+    tokio::time::timeout(AWAIT, matrix.shutdown())
+        .await
+        .expect("matrix shutdown timeout");
+    guard.mark("shutdown done");
+}
+
+// --- raw wire helpers shared by both transports -----------------------------
+
+/// Assert the exact Ping/Pong envelope bytes for one request id and one
+/// codec, given the raw reply envelope bytes (unprefixed, as read by
+/// [`native_wire`]).
+///
+/// Named reply envelope: fixmap2(0x82), "rid"(0xa3 72 69 64) fixint,
+/// "res"(0xa3 72 65 73) bin8(N) + N bytes.
+/// Recount (1): 1 + 4 + 1 + 4 + 2 + N. Recount (2): map header 1, key
+/// `rid` = 0xa3 + 3 = 4, rid 1, key `res` = 0xa3 + 3 = 4, bin header 2,
+/// body N → 1+4+1+4+2+N.
+fn assert_ping_envelope(rid: u8, body: &[u8], reply_envelope: &[u8]) {
+    let mut expected = vec![
+        0x82, 0xa3, b'r', b'i', b'd', rid, 0xa3, b'r', b'e', b's', 0xc4,
+    ];
+    expected.push(body.len() as u8);
+    expected.extend_from_slice(body);
+    assert_eq!(
+        reply_envelope, expected,
+        "reply envelope bytes for rid {rid}"
+    );
+    // recount against the structural length rule
+    assert_eq!(
+        reply_envelope.len(),
+        1 + 4 + 1 + 4 + 2 + body.len(),
+        "envelope length recount"
+    );
+}
+
+/// Assert one raw native reply body: the strict-invalid numeric root
+/// gets a numeric-classified `DbResponse::Error` (code `invalid_request`,
+/// message carrying the numeric strict-decode diagnostic), the
+/// unclassifiable body gets a named-classified error with the
+/// classification diagnostic.
+fn assert_refusal_body(request: &[u8], res: &[u8]) {
+    if request == INVALID_NUMERIC {
+        assert_eq!(
+            sniff_root(res),
+            Ok(SniffCodec::Numeric),
+            "strict-invalid numeric refusal is numeric-coded"
+        );
+        let decoded = wire_decode::<DbResponse>(res).expect("numeric refusal decodes strictly");
+        match decoded {
+            DbResponse::Error { code, message } => {
+                assert_eq!(code, "invalid_request");
+                assert!(
+                    message.starts_with("numeric body failed strict decode: "),
+                    "numeric refusal message carries the strict-decode diagnostic: {message}"
+                );
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    } else {
+        assert_eq!(request, UNCLASSIFIABLE);
+        assert_named_error_classified(res);
+    }
+}
+
+/// Read one msgpack string at `*i`, advancing it: fixstr (`0xa0..=0xbf`,
+/// up to 31 bytes), str8 (`0xd9`) or str16 (`0xda`); the sniff diagnostic
+/// message is longer than a fixstr holds.
+fn read_str(bytes: &[u8], i: &mut usize) -> String {
+    let marker = bytes[*i];
+    let (header, len) = match marker {
+        0xa0..=0xbf => (1, (marker & 0x1f) as usize),
+        0xd9 => (2, bytes[*i + 1] as usize),
+        0xda => (
+            3,
+            u16::from_be_bytes([bytes[*i + 1], bytes[*i + 2]]) as usize,
+        ),
+        other => panic!(
+            "expected a msgpack string at byte {}, got 0x{other:02x}",
+            *i
+        ),
+    };
+    let start = *i + header;
+    let s = core::str::from_utf8(&bytes[start..start + len])
+        .expect("string payload is UTF-8")
+        .to_owned();
+    *i = start + len;
+    s
+}
+
+/// Named-classified refusal: the body is the named `DbResponse::Error`
+/// map (`kind`/`code`/`message`) — decoded positionally here because
+/// `rmp_serde` is not a dependency of this test crate — with `kind`
+/// exactly `error`, code `invalid_request` and the
+/// sniff-classification diagnostic.
+fn assert_named_error_classified(res: &[u8]) {
+    assert_eq!(
+        res.first(),
+        Some(&0x83),
+        "unclassifiable refusal is the named three-entry error map"
+    );
+    let mut i = 1;
+    let mut code = None;
+    let mut kind = None;
+    let mut message = None;
+    for _ in 0..3 {
+        let key = read_str(res, &mut i);
+        let value = read_str(res, &mut i);
+        match key.as_str() {
+            "kind" => {
+                assert!(kind.is_none(), "duplicate `kind` key in named error map");
+                kind = Some(value);
+            }
+            "code" => code = Some(value),
+            "message" => message = Some(value),
+            other => panic!("unexpected named error field: {other}"),
+        }
+    }
+    assert_eq!(i, res.len(), "named error body fully consumed");
+    assert_eq!(
+        kind.as_deref(),
+        Some("error"),
+        "named error `kind` value is exactly `error`"
+    );
+    assert_eq!(
+        code.as_deref(),
+        Some("invalid_request"),
+        "unclassifiable refusal error code"
+    );
+    let message = message.expect("named error carries `message`");
+    assert!(
+        message.starts_with("request body could not be classified: "),
+        "unclassifiable refusal message carries the classification diagnostic: {message}"
+    );
+}
+
+// --- plain loopback TCP ------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn numeric_plain_tcp_ping_with_named_control_and_batch_equality() {
+    let guard = FlakeGuard::new("numeric plain tcp public-client leg");
+    let matrix = boot().await;
+    guard.mark("boot done");
+
+    let numeric = tokio::time::timeout(
+        AWAIT,
+        Client::connect_plain_with_body_codec(
+            options(matrix.plain).with_body_codec(BodyCodec::Numeric),
+        ),
+    )
+    .await
+    .expect("numeric plain connect timeout")
+    .expect("numeric plain connect");
+    let named = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
+        .await
+        .expect("named plain connect timeout")
+        .expect("named plain connect");
+    guard.mark("clients connected");
+
+    // (i) numeric Ping decodes through the sniffing entry; (ii) the
+    // named control stays byte-identical in behaviour.
+    tokio::time::timeout(AWAIT, numeric.ping())
+        .await
+        .expect("numeric ping timeout")
+        .expect("numeric ping decodes");
+    guard.mark("numeric ping done");
+    tokio::time::timeout(AWAIT, named.ping())
+        .await
+        .expect("named ping timeout")
+        .expect("named ping control");
+    guard.mark("named ping done");
+
+    // DDL through the fixture's shared setup helper (create db + repo +
+    // items table, NO extra seed row — the batch below must see exactly
+    // one row), time-bounded like every other await here.
+    tokio::time::timeout(AWAIT, create_db_and_items(&numeric, "num_plain"))
+        .await
+        .expect("numeric ddl timeout");
+    guard.mark("numeric exercise done");
+    tokio::time::timeout(AWAIT, create_db_and_items(&named, "named_plain"))
+        .await
+        .expect("named ddl timeout");
+    guard.mark("named exercise done");
+    batch_equality(&numeric, &named, &guard, ("num_plain", "named_plain")).await;
+
+    close(numeric, &guard, "closing numeric client").await;
+    close(named, &guard, "closing named client").await;
+    shutdown(matrix, &guard).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn numeric_native_ws_ping_with_named_control_and_batch_equality() {
+    let guard = FlakeGuard::new("numeric native ws public-client leg");
+    let matrix = boot().await;
+    guard.mark("boot done");
+
+    let numeric = tokio::time::timeout(
+        AWAIT,
+        Client::connect_ws_with_body_codec(options(matrix.ws).with_body_codec(BodyCodec::Numeric)),
+    )
+    .await
+    .expect("numeric ws connect timeout")
+    .expect("numeric ws connect");
+    let named = tokio::time::timeout(AWAIT, Client::connect_ws(options(matrix.ws)))
+        .await
+        .expect("named ws connect timeout")
+        .expect("named ws connect");
+    guard.mark("clients connected");
+
+    tokio::time::timeout(AWAIT, numeric.ping())
+        .await
+        .expect("numeric ping timeout")
+        .expect("numeric ping decodes");
+    guard.mark("numeric ping done");
+    tokio::time::timeout(AWAIT, named.ping())
+        .await
+        .expect("named ping timeout")
+        .expect("named ping control");
+    guard.mark("named ping done");
+
+    tokio::time::timeout(AWAIT, create_db_and_items(&numeric, "num_ws"))
+        .await
+        .expect("numeric ddl timeout");
+    guard.mark("numeric exercise done");
+    tokio::time::timeout(AWAIT, create_db_and_items(&named, "named_ws"))
+        .await
+        .expect("named ddl timeout");
+    guard.mark("named exercise done");
+    batch_equality(&numeric, &named, &guard, ("num_ws", "named_ws")).await;
+
+    close(numeric, &guard, "closing numeric client").await;
+    close(named, &guard, "closing named client").await;
+    shutdown(matrix, &guard).await;
+}
+
+// --- raw-server wire legs ----------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn raw_plain_tcp_native_wire_ping_pong_and_refusals_byte_exact() {
+    let guard = FlakeGuard::new("numeric plain tcp raw wire leg");
+    let matrix = boot().await;
+    guard.mark("boot done");
+    let plain = matrix.plain;
+
+    let run = tokio::task::spawn_blocking(move || {
+        let mut raw = RawNative::connect_plain(plain).expect("raw plain connect + SCRAM handshake");
+        // (i) numeric Ping: the request body is the single byte 0x00 on
+        // the wire (the raw client writes exactly this); the reply
+        // envelope carries the numeric Pong.
+        let ping_envelope = raw.request(1, NUM_PING).expect("numeric ping reply");
+        assert_ping_envelope(1, &[0x00], &ping_envelope.res_envelope_bytes);
+        assert_eq!(ping_envelope.res, &[0x00], "numeric Pong body");
+        // (ii) named control: named Ping bytes in, to_vec_named(Pong)
+        // bytes out.
+        let named_ping = raw.request(2, NAMED_PING).expect("named ping reply");
+        assert_ping_envelope(2, NAMED_PONG, &named_ping.res_envelope_bytes);
+        assert_eq!(named_ping.res, NAMED_PONG, "named Pong body");
+
+        // (iv) refusals in both directions of the codec split.
+        let invalid = raw
+            .request(3, INVALID_NUMERIC)
+            .expect("invalid numeric reply");
+        assert_refusal_body(INVALID_NUMERIC, &invalid.res);
+        let unclassifiable = raw
+            .request(4, UNCLASSIFIABLE)
+            .expect("unclassifiable reply");
+        assert_refusal_body(UNCLASSIFIABLE, &unclassifiable.res);
+        // The session survives: the following named Ping is answered.
+        let after = raw.request(5, NAMED_PING).expect("ping after refusals");
+        assert_eq!(after.res, NAMED_PONG);
+        raw.close();
+    });
+    // Explicit bounded wait for the whole raw reply sequence.
+    tokio::time::timeout(AWAIT, run)
+        .await
+        .expect("raw plain wire leg timeout")
+        .expect("raw plain wire leg panicked");
+    guard.mark("raw wire assertions done");
+    shutdown(matrix, &guard).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn raw_native_ws_wire_ping_pong_and_refusals_byte_exact() {
+    let guard = FlakeGuard::new("numeric native ws raw wire leg");
+    let matrix = boot().await;
+    guard.mark("boot done");
+    let ws = matrix.ws;
+
+    let run = tokio::task::spawn_blocking(move || {
+        let mut raw = RawNative::connect_ws_tls(ws)
+            .expect("raw native ws connect + TLS + upgrade + SCRAM handshake");
+        let ping_envelope = raw.request(1, NUM_PING).expect("numeric ping reply");
+        assert_ping_envelope(1, &[0x00], &ping_envelope.res_envelope_bytes);
+        assert_eq!(ping_envelope.res, &[0x00], "numeric Pong body");
+        let named_ping = raw.request(2, NAMED_PING).expect("named ping reply");
+        assert_ping_envelope(2, NAMED_PONG, &named_ping.res_envelope_bytes);
+        assert_eq!(named_ping.res, NAMED_PONG, "named Pong body");
+        let invalid = raw
+            .request(3, INVALID_NUMERIC)
+            .expect("invalid numeric reply");
+        assert_refusal_body(INVALID_NUMERIC, &invalid.res);
+        let unclassifiable = raw
+            .request(4, UNCLASSIFIABLE)
+            .expect("unclassifiable reply");
+        assert_refusal_body(UNCLASSIFIABLE, &unclassifiable.res);
+        let after = raw.request(5, NAMED_PING).expect("ping after refusals");
+        assert_eq!(after.res, NAMED_PONG);
+        raw.close();
+    });
+    tokio::time::timeout(AWAIT, run)
+        .await
+        .expect("raw native ws wire leg timeout")
+        .expect("raw native ws wire leg panicked");
+    guard.mark("raw wire assertions done");
+    shutdown(matrix, &guard).await;
+}

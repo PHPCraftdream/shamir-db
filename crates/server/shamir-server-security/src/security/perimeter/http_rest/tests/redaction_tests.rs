@@ -227,7 +227,10 @@ async fn wire(f: &Fixture) -> WireHarness {
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| shamir_transport_http::GateDenialResponse {
+            status: axum::http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::from_static(b"ping"),
     });
     let shutdown = CancellationToken::new();

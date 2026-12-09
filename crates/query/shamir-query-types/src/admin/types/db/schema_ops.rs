@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use shamir_types::types::value::QueryValue;
 
 use crate::filter::FilterValue;
+use crate::wire::codec::WireCodec;
 
 use super::fk_action::FkAction;
 
@@ -18,8 +19,9 @@ fn default_repo() -> String {
 /// Mirrors [`shamir_engine::validator::schema::constraints::Num`] but
 /// lives in the DTO layer so `shamir-query-types` does not depend on
 /// `shamir-engine`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, WireCodec)]
+#[serde(remote = "Self", untagged)]
+#[wire_codec(crate = "crate")]
 pub enum NumDto {
     /// Integer bound.
     Int(i64),
@@ -31,8 +33,10 @@ pub enum NumDto {
 ///
 /// `path` uses flat string names (de-interned on the client side).
 /// The server interns them before persisting to the catalogue.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(from = "FieldRuleWire")]
+/// Serialization/deserialization is implemented manually below with a
+/// wire-mode branch (`crate::wire::codec::is_wire_mode`) selecting between
+/// the named flattened encoding and the flat numeric wire dictionary.
+#[derive(Debug, Clone, PartialEq)]
 pub struct FieldRuleDto {
     /// Field path segments (e.g. `["address", "zip"]`).
     pub path: Vec<String>,
@@ -40,7 +44,6 @@ pub struct FieldRuleDto {
     /// `"list"`, `"map"`, `"set"`, `"null"`, `"any"`.
     pub r#type: String,
     /// Optional constraints (flattened into the same JSON/msgpack object).
-    #[serde(flatten)]
     pub constraints: ConstraintsDto,
     /// Server-computed proof that this rule was bound while the table had
     /// zero rows — i.e. every row the table has ever held was validated
@@ -60,10 +63,6 @@ pub struct FieldRuleDto {
     /// persisted by code BEFORE this field existed load as NOT
     /// keyset-safe — the honest, conservative choice (those tables fall
     /// back to `PaginationMode::Offset` until their schema is re-declared).
-    #[serde(
-        default,
-        skip_serializing_if = "crate::admin::types::schema_ops::is_false"
-    )]
     pub keyset_safe: bool,
 }
 
@@ -94,6 +93,127 @@ struct FieldRuleWire {
     auto_now: bool,
     #[serde(default)]
     auto_now_add: bool,
+}
+
+/// Borrowed named-mode serialization mirror of [`FieldRuleDto`].
+///
+/// Preserves the legacy named flattened encoding exactly: `path`, `r#type`,
+/// the flattened [`ConstraintsDto`], then `keyset_safe`, with all serde
+/// attributes transferred verbatim.
+#[derive(Serialize)]
+struct FieldRuleNamed<'a> {
+    path: &'a Vec<String>,
+    r#type: &'a String,
+    /// Optional constraints (flattened into the same JSON/msgpack object).
+    #[serde(flatten)]
+    constraints: &'a ConstraintsDto,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::admin::types::schema_ops::is_false"
+    )]
+    keyset_safe: &'a bool,
+}
+
+/// Borrowed wire-mode serialization mirror of [`FieldRuleDto`]: a flat
+/// 21-field struct whose numeric ids follow the [`FieldRuleWire`]
+/// declaration order (0..20).
+#[derive(Serialize)]
+struct FieldRuleWireRepr<'a> {
+    path: &'a Vec<String>,
+    r#type: &'a String,
+    #[serde(skip_serializing_if = "crate::admin::types::schema_ops::is_false")]
+    keyset_safe: &'a bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    required: Option<&'a bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nullable: Option<&'a bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsigned: Option<&'a bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<&'a NumDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<&'a NumDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    len: Option<&'a u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_len: Option<&'a u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_len: Option<&'a u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    one_of: Option<&'a Vec<QueryValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default: Option<&'a FilterValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    array_of: Option<&'a String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scalar: Option<&'a String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<&'a String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compare: Option<&'a CompareDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    foreign_key: Option<&'a ForeignKeyDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unique: Option<&'a bool>,
+    #[serde(skip_serializing_if = "crate::admin::types::schema_ops::is_false")]
+    auto_now: &'a bool,
+    #[serde(skip_serializing_if = "crate::admin::types::schema_ops::is_false")]
+    auto_now_add: &'a bool,
+}
+
+fn is_wire_mode() -> bool {
+    crate::wire::codec::is_wire_mode()
+}
+
+impl Serialize for FieldRuleDto {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !is_wire_mode() {
+            let named = FieldRuleNamed {
+                path: &self.path,
+                r#type: &self.r#type,
+                constraints: &self.constraints,
+                keyset_safe: &self.keyset_safe,
+            };
+            return named.serialize(serializer);
+        }
+        let c = &self.constraints;
+        let wire = FieldRuleWireRepr {
+            path: &self.path,
+            r#type: &self.r#type,
+            keyset_safe: &self.keyset_safe,
+            required: c.required.as_ref(),
+            nullable: c.nullable.as_ref(),
+            unsigned: c.unsigned.as_ref(),
+            min: c.min.as_ref(),
+            max: c.max.as_ref(),
+            len: c.len.as_ref(),
+            max_len: c.max_len.as_ref(),
+            min_len: c.min_len.as_ref(),
+            one_of: c.one_of.as_ref(),
+            default: c.default.as_ref(),
+            array_of: c.array_of.as_ref(),
+            scalar: c.scalar.as_ref(),
+            format: c.format.as_ref(),
+            compare: c.compare.as_ref(),
+            foreign_key: c.foreign_key.as_ref(),
+            unique: c.unique.as_ref(),
+            auto_now: &c.auto_now,
+            auto_now_add: &c.auto_now_add,
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for FieldRuleDto {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Both modes read the strict flat wire form: named mode keeps its
+        // `deny_unknown_fields` strictness, wire mode is driven by the
+        // entrypoint's numeric-ids adapter before reaching this impl.
+        match is_wire_mode() {
+            false => FieldRuleWire::deserialize(deserializer).map(Self::from),
+            true => FieldRuleWire::deserialize(deserializer).map(Self::from),
+        }
+    }
 }
 
 impl From<FieldRuleWire> for FieldRuleDto {

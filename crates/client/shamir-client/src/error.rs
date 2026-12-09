@@ -2,14 +2,12 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
+use shamir_query_types::wire::preflight::raw_cursor::{walk_raw_body, MAX_RAW_WIRE_DEPTH};
 use shamir_query_types::wire::DbResponse;
 use thiserror::Error;
 
-/// Maximum scanner depth, matching rmp-serde's decoder depth policy of 1024
-/// nested containers: the root container scans at depth 0, so the innermost
-/// container of a maximally nested frame is reached at depth 1023. Still
-/// bounds scanner recursion.
-const MAX_SCAN_DEPTH: usize = 1023;
+/// Maximum scanner depth, matching the shared raw MessagePack wire bound.
+const MAX_SCAN_DEPTH: usize = MAX_RAW_WIRE_DEPTH;
 
 /// Big-endian `n`-byte integer starting at `skip`, or `None` on truncation.
 fn be_int(bytes: &[u8], skip: usize, n: usize) -> Option<u64> {
@@ -27,10 +25,7 @@ fn be_int(bytes: &[u8], skip: usize, n: usize) -> Option<u64> {
 /// when the bytes are malformed or truncated. Checked lengths and bounded
 /// nesting; `0xc1` is never accepted. Lengths convert through `usize` so a
 /// 32-bit target rejects overlong declared sizes instead of wrapping.
-fn scan_value(bytes: &[u8], depth: usize) -> Option<usize> {
-    if depth > MAX_SCAN_DEPTH {
-        return None;
-    }
+fn scan_value(bytes: &[u8], parent_depth: usize) -> Option<usize> {
     let marker = bytes.first().copied()?;
     let sized = |head: usize, n: usize| -> Option<usize> {
         let len = usize::try_from(be_int(bytes, head, n)?).ok()?;
@@ -73,16 +68,30 @@ fn scan_value(bytes: &[u8], depth: usize) -> Option<usize> {
             let total = len.checked_add(6)?;
             (bytes.len() >= total).then_some(total)
         }
-        0x90..=0x9f => scan_repeated(bytes, 1, u64::from(marker & 0x0f), depth, false),
-        0x80..=0x8f => scan_repeated(bytes, 1, u64::from(marker & 0x0f), depth, true),
+        0x90..=0x9f => scan_container(bytes, 1, u64::from(marker & 0x0f), parent_depth, false),
+        0x80..=0x8f => scan_container(bytes, 1, u64::from(marker & 0x0f), parent_depth, true),
         0xca => bytes.get(4).map(|_| 5),
         0xcb => bytes.get(8).map(|_| 9),
-        0xdc => scan_repeated(bytes, 3, be_int(bytes, 1, 2)?, depth, false),
-        0xdd => scan_repeated(bytes, 5, be_int(bytes, 1, 4)?, depth, false),
-        0xde => scan_repeated(bytes, 3, be_int(bytes, 1, 2)?, depth, true),
-        0xdf => scan_repeated(bytes, 5, be_int(bytes, 1, 4)?, depth, true),
+        0xdc => scan_container(bytes, 3, be_int(bytes, 1, 2)?, parent_depth, false),
+        0xdd => scan_container(bytes, 5, be_int(bytes, 1, 4)?, parent_depth, false),
+        0xde => scan_container(bytes, 3, be_int(bytes, 1, 2)?, parent_depth, true),
+        0xdf => scan_container(bytes, 5, be_int(bytes, 1, 4)?, parent_depth, true),
         0xc1 => None,
     }
+}
+
+fn scan_container(
+    bytes: &[u8],
+    head: usize,
+    count: u64,
+    parent_depth: usize,
+    paired: bool,
+) -> Option<usize> {
+    let depth = parent_depth.checked_add(1)?;
+    if depth > MAX_SCAN_DEPTH {
+        return None;
+    }
+    scan_repeated(bytes, head, count, depth, paired)
 }
 
 /// Consume `count` values (twice as many for maps) after a `head`-byte
@@ -101,7 +110,7 @@ fn scan_repeated(
     }
     let mut offset = head;
     while remaining > 0 {
-        offset += scan_value(&bytes[offset..], depth + 1)?;
+        offset += scan_value(&bytes[offset..], depth)?;
         remaining -= 1;
     }
     Some(offset)
@@ -111,17 +120,29 @@ fn refuse_decode(reason: &str) -> ClientError {
     <rmp_serde::decode::Error as serde::de::Error>::custom(reason).into()
 }
 
-/// Compute the leading value's extent with [`scan_value`] (the shared scan
-/// for [`decode_strict`] and [`decode_db_response_strict`]).
+/// Map a shared raw-walk refusal (depth, truncation, malformed marker,
+/// trailing bytes) into the typed decode error every peer-byte surface uses.
+pub(crate) fn strict_walk_refusal(
+    error: shamir_query_types::wire::preflight::raw_cursor::RawCursorError,
+) -> ClientError {
+    refuse_decode(&format!("strict decode refused: {error}"))
+}
+
+/// Compute the leading value's extent with [`scan_value`] for the generic
+/// peer protocols served by [`decode_strict`]. The scan enforces the shared
+/// physical MessagePack depth bound before recursive deserialization.
+/// (`decode_db_response_strict` instead uses the shared iterative
+/// `walk_raw_body` whole-body validator.)
 fn strict_scan(bytes: &[u8]) -> Result<usize, ClientError> {
     scan_value(bytes, 0)
         .ok_or_else(|| refuse_decode("strict decode refused: malformed or truncated payload"))
 }
 
-/// Deserialize the leading value over `bytes[..end]` with a borrowed
-/// `rmp_serde::from_slice` and require the input to be fully consumed.
+/// Deserialize the already-validated complete `bytes` body with a borrowed
+/// `rmp_serde::from_slice`; str and bin fields stay borrowed from the original
+/// input rather than a decoder scratch buffer.
 fn strict_decode_full<T: DeserializeOwned>(bytes: &[u8], end: usize) -> Result<T, ClientError> {
-    let value: T = rmp_serde::from_slice(&bytes[..end])?;
+    let value = rmp_serde::from_slice(&bytes[..end])?;
     if end != bytes.len() {
         return Err(refuse_decode(&format!(
             "strict decode refused: consumed {end} of {} bytes (trailing data)",
@@ -133,10 +154,9 @@ fn strict_decode_full<T: DeserializeOwned>(bytes: &[u8], end: usize) -> Result<T
 
 /// Shared strict MessagePack decode for every peer-byte surface: one value
 /// is decoded and the input MUST be fully consumed, otherwise the payload
-/// is refused as a typed decode error. rmp-serde 1.3's plain `from_slice`
-/// deserializes one value and silently ignores the rest, so a hostile peer
-/// could append arbitrary bytes after a valid message; this helper closes
-/// that gap for all production decode call sites.
+/// is refused as a typed decode error. The scanner enforces the shared raw
+/// wire-depth bound before recursive deserialization; plain rmp-serde
+/// `from_slice` otherwise ignores bytes after its first value.
 ///
 /// The leading value's extent is computed by [`scan_value`] over the input
 /// WITHOUT copying it; the value itself is then deserialized by
@@ -214,7 +234,13 @@ fn numeric_kind_tag(frame: &[u8]) -> Option<bool> {
 /// sees the alias; everything else (missing tag, unknown tag, wrong
 /// payload) is decided by serde exactly as under [`decode_strict`].
 pub(crate) fn decode_db_response_strict(bytes: &[u8]) -> Result<DbResponse, ClientError> {
-    let end = strict_scan(bytes)?;
+    // One whole-body iterative walk enforces the shared physical depth bound,
+    // truncation, malformed markers and exact consumption; a successful walk
+    // by definition consumed every byte, so the recursive decode runs over the
+    // complete body. The string-`kind` refusal and the exact trailing-byte
+    // refusal texts are unchanged.
+    walk_raw_body(bytes).map_err(strict_walk_refusal)?;
+    let end = bytes.len();
     if numeric_kind_tag(&bytes[..end]) == Some(true) {
         return Err(refuse_decode(
             "strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)",
