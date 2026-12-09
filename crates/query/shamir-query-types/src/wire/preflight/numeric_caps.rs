@@ -36,23 +36,13 @@
 //! type-specific unknown IDs), and a second entry in a root/`BatchOp`
 //! external-enum map is [`NumericPreflightError::Malformed`].
 //!
-//! The alias walk is recursive but every protocol container entry is bounded
-//! by `MAX_RAW_WIRE_DEPTH`; no unbounded attacker-controlled
-//! recursion or allocation exists. Composition: the alias traversal runs
-//! first over the whole body; a found [`NumericPreflightError::AliasCapExceeded`]
-//! is returned immediately without invoking the raw-depth pass. Otherwise
-//! `walk_raw_body` (from the sibling `raw_cursor` module) runs over the whole
-//! body so arbitrary/data subtrees receive the exact physical depth
-//! validation and its verdict overrides any non-cap alias error.
+//! The combined cap+depth helper (`validate_numeric_request_caps`) keeps its
+//! original public semantics for standalone callers and runs its own raw walk;
+//! the shared request entry calls the alias-only helper after its single
+//! whole-body raw walk, so no second raw pass occurs there.
 //!
 //! Depth is a single physical ledger from the body root: every structurally
-//! skipped subtree is skipped via `skip_value_at_depth` with the actual
-//! parent schema container depth (root variant payload base = 1, struct
-//! field skips base = the struct's depth, unknown `BatchOp` payloads base =
-//! the enum-map depth, epoch-map values base = the epoch-map depth), so a
-//! value nested deeper than [`MAX_RAW_WIRE_DEPTH`] from the body root is
-//! rejected even when it sits on an alias-first cap path that never reaches
-//! the whole-body `walk_raw_body` pass.
+//! skipped subtree uses `skip_value_at_depth` with the owning schema depth.
 
 use crate::batch::batch_limits::BatchLimits;
 
@@ -371,27 +361,10 @@ const _: () = {
     );
 };
 
-/// Validate the alias-entry caps of a raw numeric request body.
-///
-/// Composition, error precedence and work bounds:
-///
-/// 1. The **alias traversal runs first** over the whole body (`<= B` bytes,
-///    one linear pass). If it reports
-///    [`NumericPreflightError::AliasCapExceeded`], that error is returned
-///    **immediately**: the raw-depth pass never runs, and the 1001st
-///    collection entry's value and everything after it (e.g. a truncated
-///    suffix or a huge trailing payload) are never read. The cap path stops
-///    after at most the body prefix plus the first 1000 query values plus
-///    the 1001st key (or the first 1000 `return_only` strings plus the next
-///    element boundary); it never scans past the cap. Nesting stays bounded
-///    by `MAX_RAW_WIRE_DEPTH` (256) and no collection allocation is
-///    proportional to the body.
-/// 2. For any non-cap alias result (`Ok` or another alias error),
-///    `walk_raw_body` then scans the **entire** body (a second linear pass;
-///    at most `2 * B` bytes total for non-cap bodies). Its
-///    `DepthExceeded`/`Truncated`/`Malformed` verdict overrides any non-cap
-///    alias error.
-/// 3. On a successful raw scan, the alias result is returned.
+/// Validate the alias-entry caps and raw-depth bound of a raw numeric request
+/// body. Kept for standalone callers that do not already run the shared
+/// whole-body raw walk; the request entry composes the alias-only helper with
+/// its own single raw walk instead.
 pub fn validate_numeric_request_caps(body: &[u8]) -> Result<(), NumericPreflightError> {
     let alias = walk_aliases(body);
     if let Err(cap @ NumericPreflightError::AliasCapExceeded(_)) = alias {
@@ -403,10 +376,18 @@ pub fn validate_numeric_request_caps(body: &[u8]) -> Result<(), NumericPreflight
     }
 }
 
-/// Test-only window onto the alias cursor: runs exactly the shared cursor
-/// routine used by [`validate_numeric_request_caps`] and additionally
-/// reports the byte position where the alias cursor stopped, so tests can
-/// assert early stop before a rejected entry's value/suffix.
+/// Validate only schema-aware alias caps. `decode_db_request` runs this after
+/// its single whole-body raw walk; standalone callers wanting cap+depth in one
+/// call use [`validate_numeric_request_caps`].
+pub(super) fn validate_numeric_request_alias_caps(
+    body: &[u8],
+) -> Result<(), NumericPreflightError> {
+    walk_aliases(body)
+}
+
+/// Test-only window onto the alias cursor: runs exactly the alias-only shared
+/// cursor routine used by request decode and reports where it stopped, so tests
+/// can assert early stop before a rejected entry's value/suffix.
 #[cfg(test)]
 pub(super) fn alias_walk_with_cursor_position(
     body: &[u8],
