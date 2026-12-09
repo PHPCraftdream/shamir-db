@@ -10,9 +10,14 @@ mod helpers;
 mod nested;
 mod runner;
 
+// #2196: `retry_on_unique_violation` is `pub(in crate::query::batch)` in
+// `fk_isolation` and is re-exported here at that same bounded visibility so
+// the decision-table tests in the separate `batch::tests` folder compile
+// legally.
 #[cfg(test)]
-pub(crate) use fk_isolation::{
-    implicit_tx_isolation_for_fk_parent, require_footprint_if_fk_child, FkParentOpKind,
+pub(in crate::query::batch) use fk_isolation::{
+    implicit_tx_isolation_for_fk_parent, require_footprint_if_fk_child, retry_on_unique_violation,
+    FkParentOpKind,
 };
 pub(in crate::query::batch) use helpers::{
     abort_reason, build_resolved_refs, resolve_skip, skip_or_abort, skipped_query_result,
@@ -23,6 +28,17 @@ pub use runner::QueryRunner;
 
 #[cfg(test)]
 pub(crate) use fk_isolation::FkRoleDecisionHook;
+#[cfg(test)]
+pub(in crate::query::batch) use fk_isolation::UniqueRetryCause;
+// #2196 C3: test-only re-exports of the pure production classifier pieces so
+// the counted-closure tests in `batch::tests` invoke the ACTUAL classifier
+// (`set_target_index_ids` = the pre-error target-index-id derivation;
+// `commit_unique_retry_cause` = the real parser + target-index-id predicate).
+// Re-export only — no production behavior change.
+#[cfg(test)]
+pub(in crate::query::batch) use fk_isolation::{
+    commit_unique_retry_cause, set_target_index_ids, stage_unique_retry_cause,
+};
 #[cfg(test)]
 pub(crate) use fk_isolation::{
     TEST_CHILD_PRE_ROLE_DECISION_HOOK, TEST_PARENT_PRE_ROLE_DECISION_HOOK,

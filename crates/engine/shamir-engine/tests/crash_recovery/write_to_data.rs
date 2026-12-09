@@ -63,6 +63,8 @@ async fn run_child_scenario_w2d(path: PathBuf) {
         values: vec![record],
         records_idmsgpack: Vec::new(),
         select: None,
+
+        on_conflict: None,
     };
 
     let (mut tx, guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();

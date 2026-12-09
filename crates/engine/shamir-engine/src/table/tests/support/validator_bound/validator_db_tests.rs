@@ -511,6 +511,8 @@ async fn validator_db_no_deadlock_cross_and_self_read() {
         values: vec![QueryValue::Map(parent_row)],
         records_idmsgpack: Vec::new(),
         select: None,
+
+        on_conflict: None,
     };
 
     let (mut parent_tx, _guard) = resolver
@@ -542,6 +544,8 @@ async fn validator_db_no_deadlock_cross_and_self_read() {
         values: vec![QueryValue::Map(child_row)],
         records_idmsgpack: Vec::new(),
         select: None,
+
+        on_conflict: None,
     };
 
     let (mut child_tx, _child_guard) = resolver
@@ -611,6 +615,8 @@ async fn validator_db_fk_sees_staged_parent_in_same_tx() {
         values: vec![QueryValue::Map(parent_row)],
         records_idmsgpack: Vec::new(),
         select: None,
+
+        on_conflict: None,
     };
     let parent = resolver.resolve(&TableRef::new("parent")).await.unwrap();
     parent
@@ -869,6 +875,8 @@ async fn insert_parent_rows(resolver: &TestResolver, rows: &[(i64, &str)]) {
             values: vec![QueryValue::Map(row)],
             records_idmsgpack: Vec::new(),
             select: None,
+
+            on_conflict: None,
         };
         parent
             .execute_insert_tx(

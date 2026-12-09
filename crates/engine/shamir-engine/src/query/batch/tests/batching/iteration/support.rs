@@ -171,6 +171,8 @@ pub(super) fn insert_order_body(bind_row: &str) -> BatchRequest {
                 values: vec![QueryValue::Map(insert_value)],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -250,6 +252,8 @@ pub(super) fn insert_order_body_with_div_guard(bind_row: &str) -> BatchRequest {
                 values: vec![QueryValue::Map(insert_value)],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,

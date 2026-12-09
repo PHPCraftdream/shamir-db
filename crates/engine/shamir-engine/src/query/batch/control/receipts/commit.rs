@@ -10,6 +10,20 @@ use shamir_query_types::batch::{TransactionInfo, VisibilityWait};
 use shamir_tx::visibility_metrics::PendingKind;
 use shamir_tx::CancelHandle;
 
+/// #2196: result of a probed implicit-batch commit — the canonical
+/// [`BatchError`] mapping of [`commit_implicit_with_cancel`] PLUS, when the
+/// underlying commit failed with [`CommitError::UniqueViolation`], the exact
+/// violating unique-index key bytes (byte-identical to what the commit
+/// pipeline's Phase 2.6 prelock walk reported — see `TxError::UniqueViolation`
+/// in `tx/preparation/pre_commit/prelock.rs`). The key is what lets the
+/// insert-on-conflict / upsert arms decide whether the violation is the
+/// RETRYABLE target-key race (get-or-create closure, task #2196) or a
+/// different index's violation that must surface untouched.
+pub(in crate::query::batch) struct ImplicitCommitOutcome {
+    pub(in crate::query::batch) result: Result<TransactionInfo, BatchError>,
+    pub(in crate::query::batch) unique_key: Option<bytes::Bytes>,
+}
+
 pub(crate) fn commit_implicit<'a>(
     repo: &'a RepoCore,
     tx: shamir_tx::TxContext,
@@ -25,6 +39,8 @@ pub(crate) fn commit_implicit<'a>(
 /// Boxed on purpose: the commit pipeline future is large and this is awaited
 /// from four write arms of the per-op runner, which recurses through nested
 /// batches; inlining it would multiply the runner's stack footprint.
+/// The unchanged, canonical one-shot commit used by every arm today: the
+/// probed outcome below, with its unique-key detail discarded.
 pub(crate) fn commit_implicit_with_cancel<'a>(
     repo: &'a RepoCore,
     tx: shamir_tx::TxContext,
@@ -32,6 +48,24 @@ pub(crate) fn commit_implicit_with_cancel<'a>(
     wait: VisibilityWait,
     cancel: Option<Arc<CancelHandle>>,
 ) -> Pin<Box<dyn Future<Output = Result<TransactionInfo, BatchError>> + Send + 'a>> {
+    Box::pin(async move {
+        commit_implicit_with_cancel_probed(repo, tx, alias, wait, cancel)
+            .await
+            .result
+    })
+}
+
+/// #2196: like [`commit_implicit_with_cancel`], but also reports the exact
+/// `UniqueViolation` key bytes (when that is the failure). Behavior (receipts,
+/// error mapping, coding, cancellation) is otherwise byte-identical — the
+/// probe only OBSERVES the failure kind, it never changes it.
+pub(in crate::query::batch) fn commit_implicit_with_cancel_probed<'a>(
+    repo: &'a RepoCore,
+    tx: shamir_tx::TxContext,
+    alias: &'a str,
+    wait: VisibilityWait,
+    cancel: Option<Arc<CancelHandle>>,
+) -> Pin<Box<dyn Future<Output = ImplicitCommitOutcome> + Send + 'a>> {
     Box::pin(commit_implicit_inner(repo, tx, alias, wait, cancel))
 }
 
@@ -72,34 +106,52 @@ async fn commit_implicit_inner(
     alias: &str,
     wait: VisibilityWait,
     cancel: Option<Arc<CancelHandle>>,
-) -> Result<TransactionInfo, BatchError> {
+) -> ImplicitCommitOutcome {
     let tx_id = tx.tx_id.0;
     let snapshot = tx.snapshot_version;
     match commit_tx_with_kind(tx, repo, wait, PendingKind::ImplicitBatch, cancel).await {
-        Ok(outcome) => Ok(TransactionInfo::committed(
-            outcome.tx_id,
-            outcome.snapshot_version,
-            outcome.commit_version,
-            outcome.materialized(),
-        )
-        .with_visibility(outcome.visibility)),
-        Err(error @ CommitError::WalDurability { .. }) => {
-            Ok(error.into_transaction_info(tx_id, snapshot))
-        }
-        Err(CommitError::WalOutcomeUnknown { commit_version }) => {
-            Err(BatchError::WalOutcomeUnknown {
+        Ok(outcome) => ImplicitCommitOutcome {
+            result: Ok(TransactionInfo::committed(
+                outcome.tx_id,
+                outcome.snapshot_version,
+                outcome.commit_version,
+                outcome.materialized(),
+            )
+            .with_visibility(outcome.visibility)),
+            unique_key: None,
+        },
+        Err(error @ CommitError::WalDurability { .. }) => ImplicitCommitOutcome {
+            result: Ok(error.into_transaction_info(tx_id, snapshot)),
+            unique_key: None,
+        },
+        Err(CommitError::WalOutcomeUnknown { commit_version }) => ImplicitCommitOutcome {
+            result: Err(BatchError::WalOutcomeUnknown {
                 alias: alias.into(),
                 commit_version,
-            })
-        }
-        Err(CommitError::Cancelled) => Err(BatchError::Cancelled),
+            }),
+            unique_key: None,
+        },
+        Err(CommitError::Cancelled) => ImplicitCommitOutcome {
+            result: Err(BatchError::Cancelled),
+            unique_key: None,
+        },
         Err(error) => {
             let code = receipt_error_code(&error);
-            Err(BatchError::QueryError {
-                alias: alias.into(),
-                message: error.to_string(),
-                code: code.map(str::to_owned),
-            })
+            // #2196: capture the exact key ONLY for the unique-violation
+            // failure kind — every other CommitError variant carries no
+            // retry-target key, and its mapping below is unchanged.
+            let unique_key = match &error {
+                CommitError::UniqueViolation { key } => Some(key.clone()),
+                _ => None,
+            };
+            ImplicitCommitOutcome {
+                result: Err(BatchError::QueryError {
+                    alias: alias.into(),
+                    message: error.to_string(),
+                    code: code.map(str::to_owned),
+                }),
+                unique_key,
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 //! [`Insert`] builder for [`InsertOp`].
 
-use shamir_query_types::write::{ByteBuf, InsertOp, InsertSelect};
+use shamir_query_types::write::{ByteBuf, ConflictAction, InsertConflict, InsertOp, InsertSelect};
 use shamir_query_types::TableRef;
 use shamir_types::types::value::QueryValue;
 
@@ -10,6 +10,7 @@ pub struct Insert {
     values: Vec<QueryValue>,
     records_idmsgpack: Vec<ByteBuf>,
     select: Option<InsertSelect>,
+    on_conflict: Option<InsertConflict>,
 }
 
 /// Create an [`Insert`] builder targeting the given table (default repo).
@@ -25,6 +26,7 @@ impl Insert {
             values: Vec::new(),
             records_idmsgpack: Vec::new(),
             select: None,
+            on_conflict: None,
         }
     }
 
@@ -35,6 +37,7 @@ impl Insert {
             values: Vec::new(),
             records_idmsgpack: Vec::new(),
             select: None,
+            on_conflict: None,
         }
     }
 
@@ -78,6 +81,23 @@ impl Insert {
         self
     }
 
+    /// Make this insert an atomic get-or-create: when a row with the same
+    /// `target` values already exists (matched through a unique index or a
+    /// unique schema field), the existing row is returned and nothing is
+    /// written; otherwise the record is inserted as usual. `target` must be
+    /// non-empty, duplicate-free, and exactly the field set of a unique index
+    /// of the target table.
+    pub fn on_conflict_select(
+        mut self,
+        target: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.on_conflict = Some(InsertConflict {
+            target: target.into_iter().map(Into::into).collect(),
+            action: ConflictAction::Select,
+        });
+        self
+    }
+
     /// Consume the builder and produce the wire DTO.
     pub fn build(self) -> InsertOp {
         InsertOp {
@@ -85,6 +105,7 @@ impl Insert {
             values: self.values,
             records_idmsgpack: self.records_idmsgpack,
             select: self.select,
+            on_conflict: self.on_conflict,
         }
     }
 }

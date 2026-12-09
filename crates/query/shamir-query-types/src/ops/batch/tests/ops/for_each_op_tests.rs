@@ -79,6 +79,8 @@ fn for_each_is_write_reflects_body() {
                 values: vec![QueryValue::Map(Default::default())],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             after: Vec::new(),

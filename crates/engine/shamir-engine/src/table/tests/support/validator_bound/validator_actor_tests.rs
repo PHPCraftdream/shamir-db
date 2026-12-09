@@ -117,6 +117,7 @@ fn items_op() -> crate::query::write::InsertOp {
         values: vec![QueryValue::Map(row)],
         records_idmsgpack: Vec::new(),
         select: None,
+        on_conflict: None,
     }
 }
 

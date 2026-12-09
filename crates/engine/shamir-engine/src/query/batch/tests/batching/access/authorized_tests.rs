@@ -396,3 +396,90 @@ async fn denied_table_write_keeps_access_denied() {
     .unwrap_err();
     assert_eq!(err.code(), Some("access_denied"));
 }
+
+/// Permits table CREATE while denying table READ. Used for the #2196 rule:
+/// an insert with `on_conflict` returns the EXISTING row's contents, so its
+/// request must require BOTH `Create` and `Read` — a gate that grants
+/// Create alone must NOT mint a token, while the same request stays
+/// authorized (Create-only) when it carries no `on_conflict`.
+struct AllowCreateDenyReadGate;
+
+#[async_trait::async_trait]
+impl AccessGate for AllowCreateDenyReadGate {
+    async fn check(
+        &self,
+        actor: &Actor,
+        path: &ResourcePath,
+        action: Action,
+    ) -> Result<(), AccessError> {
+        if matches!(path, ResourcePath::Table { .. }) && action == Action::Read {
+            return Err(AccessError {
+                actor: actor.clone(),
+                path: path.to_string(),
+                action,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// #2196: an `on_conflict` insert under a gate that permits Create but
+/// denies Read must be REFUSED — the existing-row contents the op can
+/// return are a Read, so authorization requires both actions.
+#[tokio::test]
+async fn on_conflict_insert_requires_read_beyond_create() {
+    let mut b = Batch::new();
+    b.id(1);
+    b.insert(
+        "i1",
+        write::insert("users")
+            .row(write::doc().set("name", "Alice").unwrap())
+            .on_conflict_select(["name"]),
+    );
+    let req = b.build();
+
+    let err = Authorized::authorize(&req, Actor::User(7), "test", &AllowCreateDenyReadGate)
+        .await
+        .unwrap_err();
+    // The table-Read denial answers the fixed table refusal (read-refusal
+    // parity) — the point is that it is denied AT ALL under a Create-allowing
+    // gate, which pre-#2196 would have minted a token.
+    assert_eq!(err.code(), Some("unknown_table"));
+}
+
+/// #2196, the allow side: the SAME `on_conflict` insert clears a gate that
+/// permits both Create and Read — the requirement is additive, not a
+/// blanket refusal.
+#[tokio::test]
+async fn on_conflict_insert_authorized_when_create_and_read_allowed() {
+    let mut b = Batch::new();
+    b.id(1);
+    b.insert(
+        "i1",
+        write::insert("users")
+            .row(write::doc().set("name", "Alice").unwrap())
+            .on_conflict_select(["name"]),
+    );
+    let req = b.build();
+
+    Authorized::authorize(&req, Actor::User(7), "test", &AllowGate)
+        .await
+        .expect("Create+Read allowed gate must mint a token");
+}
+
+/// Plain inserts are UNCHANGED by #2196: without `on_conflict` the same
+/// Read-denying / Create-allowing gate still authorizes (Create-only).
+#[tokio::test]
+async fn plain_insert_ignores_read_denial() {
+    let mut b = Batch::new();
+    b.id(1);
+    b.insert(
+        "i1",
+        write::insert("users").row(write::doc().set("name", "Alice").unwrap()),
+    );
+    let req = b.build();
+
+    Authorized::authorize(&req, Actor::User(7), "test", &AllowCreateDenyReadGate)
+        .await
+        .expect("plain insert keeps Create-only semantics");
+}
