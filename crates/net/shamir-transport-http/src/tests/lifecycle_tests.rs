@@ -74,7 +74,10 @@ fn config() -> Arc<HttpServerConfig> {
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::new(),
     })
 }

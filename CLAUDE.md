@@ -39,7 +39,7 @@ napi-rs binding, a regular member; MSVC-only on Windows) plus the vendored
 |---|---|
 | `foundation` | `shamir-collections`, `shamir-types`, `shamir-tunables`, `shamir-numa`, `shamir-private-dir`, `shamir-proc-tree`, `shamir-metrics` |
 | `storage` | `shamir-storage`, `shamir-wal`, `shamir-tx` |
-| `query` | `shamir-query-types`, `shamir-query-builder`, `shamir-query-builder-macros`, `shamir-funclib` |
+| `query` | `shamir-query-types`, `shamir-query-builder`, `shamir-query-builder-macros`, `shamir-funclib`, `shamir-wire-derive` |
 | `index` | `shamir-index-core`, `shamir-index`, `shamir-vector` |
 | `engine` | `shamir-engine`, `shamir-engine-repo`, `shamir-engine-table`, `shamir-engine-query`, `shamir-engine-validator`, `shamir-db` |
 | `wasm` | `shamir-wasm-host`, `shamir-wasm-admission`, `shamir-lang`, `shamir-sdk`, `shamir-sdk-macros` |

@@ -4,7 +4,7 @@
 
 Статус: **нормативная спецификация, реализация не начата** (задачи TOKEN-T2..T8). Дизайн-обоснование и трассировка ревью: `../../dev-artifacts/design/token-api-rest-ws.md` (revision 3). При расхождении этого документа с дизайном действует этот документ.
 
-Версии: документ v1; формат токена `format_version = 1`; пути `/shamir/v1/...`; WS subprotocol `shamir-v1`. Для bearer token protocol **AUTH_PROTOCOL.md не меняется**: токены не участвуют в SCRAM-транскрипте, enum `TransportKind` и `BindingMode` не расширяются. Отдельная HTTP login ceremony задана TOKEN_LOGIN_HTTP и не меняет shared SCRAM messages/enums; browser bearer WS и SCRAM client KDF bounds описаны соответственно здесь и в AUTH_PROTOCOL §5.1.1.
+Версии: документ v1; формат токена `format_version = 1`; пути `/shamir/v1/...`; WS subprotocol `shamir-v1`. Для bearer token protocol **AUTH_PROTOCOL.md не меняется**: токены не участвуют в SCRAM-транскрипте, enum `TransportKind` и `BindingMode` не расширяются. Отдельная HTTP login ceremony задана TOKEN_LOGIN_HTTP и не меняет shared SCRAM messages/enums; browser bearer WS и SCRAM client KDF bounds описаны соответственно здесь и в AUTH_PROTOCOL §5.1.1. Кодек тела DB-запроса/ответа (named- и numeric-формы, sniffing, `x-shamir-body-codec`) задан отдельно в [WIRE_BODY_CODEC.md](WIRE_BODY_CODEC.md); транспортные конверты TOKEN_API им не меняются.
 
 ---
 

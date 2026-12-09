@@ -237,6 +237,15 @@ impl ShamirAdminExecutor {
         };
         // Serialize the events via msgpack round-trip (ChangelogEvent is Serialize).
         // gap_at is surfaced verbatim (null when no gap).
+        // NOTE (task #2072): every position below is projected through the
+        // LOSSY `u64 as i64` cast (`gap_at`/`changes_since`/
+        // `visible_through`) — values above i64::MAX wrap negative and the
+        // typed client decode refuses them. A lossless source-u64 → DTO
+        // mapping exists but is cfg(test)-only inside the DTO family, visible
+        // solely to that family's tests
+        // (changes_since_response/tests/mapping_tests.rs) — it is not
+        // reachable from production code; switching this live path to a
+        // production mapping is a later lane.
         let events_qv: Vec<QueryValue> = jr.events.iter().map(to_qv).collect::<Result<_, _>>()?;
         let gap_at_qv = match jr.gap_at {
             Some(v) => QueryValue::Int(v as i64),

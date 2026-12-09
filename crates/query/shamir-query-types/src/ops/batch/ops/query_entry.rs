@@ -2,12 +2,13 @@
 //! the [`distinct_repos`] / [`collect_required_access`] helpers that inspect
 //! a map of entries.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use shamir_collections::{TFxSet, TMap};
 use shamir_types::access::{Action, ResourcePath};
 
 use crate::filter::Filter;
 use crate::read::ReadQuery;
+use crate::wire::codec::is_wire_mode;
 use crate::write::{DeleteOp, InsertOp, SetOp, UpdateOp};
 
 use crate::batch::batch_op::BatchOp;
@@ -35,23 +36,20 @@ use crate::batch::tree_visitor::BatchTreeVisitor;
 /// // Delete
 /// { "delete_from": "users", "where": { "op": "eq", "field": "id", "value": 1 } }
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct QueryEntry {
     /// The operation to execute (flattened for shorthand syntax).
-    #[serde(flatten)]
     pub op: BatchOp,
 
     /// Whether to include this result in the response.
     ///
     /// - `true` (default): Include in `results`
     /// - `false`: Exclude (useful for intermediate queries)
-    #[serde(default = "default_return")]
     pub return_result: bool,
 
     /// Explicit ordering dependencies: aliases (in this batch) that MUST
     /// execute before this entry. Complements the auto-extracted `$query`
     /// dependencies. Enables DDL→DML ordering (e.g. insert after create_table).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
 
     /// Conditional-execution gate (Epic03/B, #645). When present, the op
@@ -60,12 +58,114 @@ pub struct QueryEntry {
     /// `docs/dev-artifacts/design/oql-03-conditional-execution-adr.md`
     /// Decision 1). `None` (the default) is today's unconditional-execution
     /// behavior — omitted from the wire for full backward compatibility.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Filter>,
 
     /// Abort the enclosing transactional batch if this entry would be skipped.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub abort_on_skip: bool,
+}
+
+#[derive(Serialize)]
+struct NamedEntryRef<'a> {
+    #[serde(flatten)]
+    op: &'a BatchOp,
+    #[serde(default = "default_return")]
+    return_result: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    after: &'a Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<&'a Filter>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    abort_on_skip: bool,
+}
+
+#[derive(Deserialize)]
+struct NamedEntryOwned {
+    #[serde(flatten)]
+    op: BatchOp,
+    #[serde(default = "default_return")]
+    return_result: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    after: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<Filter>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    abort_on_skip: bool,
+}
+
+#[derive(Serialize)]
+struct WireEntryRef<'a> {
+    op: &'a BatchOp,
+    return_result: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    after: &'a Vec<String>,
+    // Filter is converted on another line; keep this closed boundary at None in numeric oracles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    when: Option<&'a Filter>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    abort_on_skip: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireEntryOwned {
+    op: BatchOp,
+    #[serde(default = "default_return")]
+    return_result: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    after: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<Filter>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    abort_on_skip: bool,
+}
+
+impl Serialize for QueryEntry {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if is_wire_mode() {
+            WireEntryRef {
+                op: &self.op,
+                return_result: self.return_result,
+                after: &self.after,
+                when: self.when.as_ref(),
+                abort_on_skip: self.abort_on_skip,
+            }
+            .serialize(serializer)
+        } else {
+            NamedEntryRef {
+                op: &self.op,
+                return_result: self.return_result,
+                after: &self.after,
+                when: self.when.as_ref(),
+                abort_on_skip: self.abort_on_skip,
+            }
+            .serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for QueryEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entry = if is_wire_mode() {
+            let entry = WireEntryOwned::deserialize(deserializer)?;
+            QueryEntry {
+                op: entry.op,
+                return_result: entry.return_result,
+                after: entry.after,
+                when: entry.when,
+                abort_on_skip: entry.abort_on_skip,
+            }
+        } else {
+            let entry = NamedEntryOwned::deserialize(deserializer)?;
+            QueryEntry {
+                op: entry.op,
+                return_result: entry.return_result,
+                after: entry.after,
+                when: entry.when,
+                abort_on_skip: entry.abort_on_skip,
+            }
+        };
+        Ok(entry)
+    }
 }
 
 fn default_return() -> bool {

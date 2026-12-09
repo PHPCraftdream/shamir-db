@@ -12,6 +12,8 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::db_handler::ShamirDbHandler;
@@ -70,8 +72,14 @@ pub(crate) async fn dispatch(
     )
     .await;
     match dispatched {
-        Ok(Ok(bytes)) => rmp_serde::from_slice::<DbResponse>(&bytes)
-            .expect("handler response must decode as DbResponse"),
+        // A refusal is encoded in the codec its body classified as: numeric
+        // bodies answer numeric, everything else (named, unclassifiable) named.
+        Ok(Ok(bytes)) => match sniff_root(&bytes) {
+            Ok(BodyCodec::Numeric) => wire_decode::<DbResponse>(&bytes)
+                .expect("numeric handler response must decode as DbResponse"),
+            _ => rmp_serde::from_slice::<DbResponse>(&bytes)
+                .expect("handler response must decode as DbResponse"),
+        },
         Ok(Err(error)) => panic!(
             "case {case}: dispatch transport error: {error}; hex {}",
             hex_head(req)

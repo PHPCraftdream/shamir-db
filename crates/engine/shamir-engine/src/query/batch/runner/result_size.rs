@@ -61,6 +61,7 @@ impl ResultSize {
                     }
                     size
                 }
+                QueryRecord::TypedReply(_) => 512,
             });
         }
         if let Some(value) = value {
