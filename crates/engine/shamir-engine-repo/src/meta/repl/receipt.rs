@@ -214,7 +214,9 @@ impl<'a> ByteWalk<'a> {
     }
 
     fn u64(&mut self) -> Option<u64> {
-        self.take(8).map(|b| u64::from_le_bytes(b.try_into().ok()?))
+        self.take(8)
+            .and_then(|b| b.try_into().ok())
+            .map(u64::from_le_bytes)
     }
 
     /// One `u64` length prefix plus its body (bincode 1.3 default options
