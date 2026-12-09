@@ -585,7 +585,7 @@ impl TableManager {
     #[doc(hidden)]
     pub async fn collect_all_current_records(&self) -> DbResult<Vec<(RecordId, InnerValue)>> {
         let mut out = Vec::new();
-        let stream = self.list_stream(1000);
+        let stream = self.backfill_record_stream(1000, None);
         futures::pin_mut!(stream);
         while let Some(batch) = stream.next().await {
             for (id, cow) in batch? {
