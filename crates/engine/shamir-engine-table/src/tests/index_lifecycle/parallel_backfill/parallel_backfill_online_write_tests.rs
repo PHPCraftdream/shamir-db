@@ -23,6 +23,7 @@ use shamir_index::IndexState;
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{RecordKey, Store};
+use shamir_tunables::store_defaults::MAX_SCAN_WORKERS;
 use shamir_tx::{MvccStore, RepoTxGate, Retention};
 use shamir_types::core::interner::{InternerKey, TouchInd};
 use shamir_types::types::common::new_map;
@@ -30,7 +31,9 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use crate::index2_backfill_hook::BackfillPauseHook;
-use crate::table_manager::accessors::chunked_snapshot_scan::TEST_SPLIT_OVER_CALLS;
+use crate::table_manager::accessors::chunked_snapshot_scan::{
+    split_over_chunks_for_test, TEST_SPLIT_OVER_CALLS,
+};
 use crate::table_manager::backfill_record_scan::TEST_FORCE_PARALLEL_BACKFILL;
 use crate::table_manager::TableManager;
 
@@ -153,14 +156,15 @@ async fn build_tag_index_def(tbl: &TableManager, name: &str) -> IndexDefinition 
 async fn write_during_multi_chunk_online_phase_a_is_caught_up_in_final_index() {
     let (tbl, mvcc) = make_online_table().await;
 
-    // Six pre-existing rows at EXPLICIT record ids spanning the whole key
-    // space (three clustered at the bottom, three at the top): the split
-    // yields min(4·workers, 6) ≥ 2 contiguous chunks — an actual MULTI-CHUNK
-    // Phase A scan, independent of generated-id distribution. The fixture is
-    // built with direct MVCC writes; explicit-id writes bypass `insert`, so
-    // the record counter is set to 6 (the real row count and the estimate
-    // `split_over` needs). The late insert/update below still go through the
-    // real TableManager write APIs.
+    // Six pre-existing rows at EXPLICIT record ids at the bottom and the
+    // top of the key space (three each). `split_over` splits INSIDE the
+    // probed first/last history keys, so the chunk placement is not assumed:
+    // the occupancy of the actual split is asserted below before the build
+    // starts, which makes the Phase A scan an observed MULTI-CHUNK scan. The
+    // fixture is built with direct MVCC writes; explicit-id writes bypass
+    // `insert`, so the record counter is set to 6 (the real row count and
+    // the estimate `split_over` needs). The late insert/update below still
+    // go through the real TableManager write APIs.
     let field_key = intern_field(&tbl, "tag").await;
     let mut pre: Vec<(String, RecordId)> = Vec::new();
     for (i, v) in ["a", "b", "c"].iter().enumerate() {
@@ -176,6 +180,26 @@ async fn write_during_multi_chunk_online_phase_a_is_caught_up_in_final_index() {
     // The chunked gate requires an empty overlay — drain the pre-writes.
     mvcc.drain_to_history().await.unwrap();
     tbl.counter().set(6).await.unwrap();
+
+    // Occupancy proof over the ACTUAL probed-bounds split: more than one
+    // chunk, and the bottom and the top cluster in different chunks.
+    let chunks = split_over_chunks_for_test(&mvcc, 6, MAX_SCAN_WORKERS).await;
+    assert!(
+        chunks.len() > 1,
+        "probed-bounds split must yield multiple chunks (estimate 6), got {}",
+        chunks.len()
+    );
+    let chunk_of = |id: &RecordId| -> usize {
+        chunks
+            .iter()
+            .position(|chunk| chunk.contains(id.as_bytes()))
+            .expect("fixture id must fall inside some chunk")
+    };
+    assert_ne!(
+        chunk_of(&pre[0].1),
+        chunk_of(&pre[5].1),
+        "bottom-cluster and top-cluster ids must land in different chunks"
+    );
 
     TEST_FORCE_PARALLEL_BACKFILL.store(true, Relaxed);
     TEST_SPLIT_OVER_CALLS.store(0, Relaxed);

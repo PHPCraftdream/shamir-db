@@ -29,13 +29,16 @@ use std::sync::Arc;
 use shamir_index::state::IndexState;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{RecordKey, Store};
+use shamir_tunables::store_defaults::MAX_SCAN_WORKERS;
 use shamir_tx::{MvccStore, RepoTxGate};
 use shamir_types::core::interner::TouchInd;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
-use crate::table_manager::accessors::chunked_snapshot_scan::TEST_SPLIT_OVER_CALLS;
+use crate::table_manager::accessors::chunked_snapshot_scan::{
+    split_over_chunks_for_test, TEST_SPLIT_OVER_CALLS,
+};
 use crate::table_manager::backfill_record_scan::TEST_FORCE_PARALLEL_BACKFILL;
 use crate::table_manager::TableManager;
 
@@ -450,25 +453,33 @@ async fn observe_sorted(
 // Record-ID spread (what `split_key_space` actually partitions)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Deterministic skewed 16-byte `RecordId` over EXPLICIT bytes: `[0u8; 16]`
-/// with byte 0 set to the cluster marker and byte 15 to a distinct index.
-/// `split_over` always calls `split_key_space(None, None, ..)` (unknown
-/// bounds), which lays a UNIFORM grid over the whole u128 key space; with
-/// chunk count = min(4·workers, rows) ≥ 4, the first boundary sits at
-/// ⌈2^128/count⌉ ≥ 1/6 of the space. Byte 0 = 0x01 is far below every
-/// boundary for count up to 6, so all five cluster ids land in the FIRST
-/// chunk; byte 0 = 0x80 is about half the keyspace (not ≥ 3/4), so for
-/// count 4 it falls in the third chunk — a distinct, later chunk than the
-/// first — and stays in a distinct (later) chunk for counts 5 and 6. The
-/// row estimate is fixed at 6, so the actual chunk count is
-/// min(4·workers, 6), i.e. 4 or 6 for any worker count ≥ 1. This makes the
-/// 5-vs-1 record-ID skew real at the key level, not just in field
-/// values. Index in byte 15 keeps the ids unique and strictly ordered
-/// within each cluster.
-fn spread_record_id(cluster: u8, index: u8) -> RecordId {
-    let mut bytes = [0u8; 16];
-    bytes[0] = cluster;
-    bytes[15] = index;
+/// Base timestamp for the clustered low rows (micros; well past the
+/// `RecordId` custom epoch, so no system-prefix clamping applies).
+const SPREAD_BASE_TS: i64 = 1_800_000_000_000_000;
+/// Far-later timestamp for the outlier row (about 11.6 days later —
+/// orders of magnitude larger than any seq-cluster spacing).
+const SPREAD_OUTLIER_TS: i64 = SPREAD_BASE_TS + 1_000_000_000_000;
+const SPREAD_CLUSTER: u8 = 0x01;
+const SPREAD_OUTLIER: u8 = 0x80;
+
+/// Deterministic REAL `RecordId`: `RecordId::from_ts_seq` at the base
+/// timestamp (`SPREAD_CLUSTER`) or the far-later outlier timestamp
+/// (`SPREAD_OUTLIER`), with the 4-byte random tail `[12..16]` zeroed so
+/// equal `(ts, seq)` always yields the identical id. Low-cluster rows use
+/// distinct seqs (lex-ascending within the timestamp prefix); the outlier
+/// uses its own seq, so all six ids are unique and the five cluster ids
+/// sort strictly below the outlier's much-later timestamp prefix.
+/// WHERE these ids fall relative to the split boundaries is NOT assumed
+/// here — `make_spread_id_table` asserts the OBSERVED chunk occupancy of
+/// the actual probed-bounds split via `split_over_chunks_for_test`.
+fn spread_record_id(cluster: u8, seq: u32) -> RecordId {
+    let ts = if cluster == SPREAD_CLUSTER {
+        SPREAD_BASE_TS
+    } else {
+        SPREAD_OUTLIER_TS
+    };
+    let mut bytes = *RecordId::from_ts_seq(ts, seq).as_bytes();
+    bytes[12..16].fill(0);
     RecordId(bytes)
 }
 
@@ -490,16 +501,25 @@ async fn insert_with_explicit_id(
     .unwrap();
 }
 
-/// Table with 6 rows at deliberately skewed record ids (5 clustered with
-/// byte 0 = 0x01 in the first chunk of the whole-space uniform grid, 1 with
-/// byte 0 = 0x80 in the final chunk) and DISTINCT indexed values `v0..v5`.
-/// See `spread_record_id` for why the two clusters provably fall into
-/// different chunks for every worker count ≥ 1 (chunk count =
-/// min(4·workers, 6) ≥ 4). Explicit-id writes bypass `insert`, so the cheap record
-/// counter would otherwise read 0 → a single whole-space chunk; the counter
-/// is set to 6, which is BOTH the estimate `split_over` needs for a
-/// multi-chunk split and the correct row count. Returns the table, store and
-/// the record ids in insert order.
+/// Table with 6 rows at deliberately skewed record ids (5 clustered at the
+/// base `from_ts_seq` timestamp, 1 at the far-later outlier timestamp) and
+/// DISTINCT indexed values `v0..v5`. Explicit-id writes bypass `insert`, so
+/// the cheap record counter would otherwise read 0 — the counter is set to
+/// 6, which is BOTH the row estimate `split_over` needs for a multi-chunk
+/// split and the correct row count. `split_over` PROBES the physical
+/// MVCC-history first/last keys (not a `(None, None)` whole-space
+/// fallback) and calls `chunks_for(first, last, estimate, workers)`. Note
+/// that `split_over` clamps `max_workers` to the runtime
+/// `available_parallelism` (floor 1) before calling `chunks_for`, so the
+/// effective worker count is the production `MAX_SCAN_WORKERS` tunable
+/// clamped to available parallelism, the chunk count is
+/// min(4·effective_workers, 6), and it will be >1 on any machine. Actual
+/// occupancy is asserted via the helper below, not assumed. Right after
+/// drain + counter set this helper runs the real
+/// `split_over_chunks_for_test` seam and asserts OBSERVED occupancy:
+/// more than one chunk, all five low-timestamp ids inside ONE chunk
+/// (located by `KeyChunk::contains`), and the outlier id in a DIFFERENT
+/// chunk. Returns the table, store and the record ids in insert order.
 async fn make_spread_id_table() -> (
     TableManager,
     Arc<MvccStore>,
@@ -510,14 +530,49 @@ async fn make_spread_id_table() -> (
     let field_key = intern_field(&tbl, "tag").await;
     let mut ids = Vec::new();
     for i in 1u8..=5 {
-        ids.push(spread_record_id(0x01, i));
+        ids.push(spread_record_id(SPREAD_CLUSTER, u32::from(i)));
     }
-    ids.push(spread_record_id(0x80, 1));
+    ids.push(spread_record_id(SPREAD_OUTLIER, 6));
     for (i, id) in ids.iter().enumerate() {
         insert_with_explicit_id(&mvcc, &field_key, *id, &format!("v{i}")).await;
     }
     mvcc.drain_to_history().await.unwrap();
     tbl.counter().set(6).await.unwrap();
+
+    // Occupancy proof over the ACTUAL probed-bounds split (before any
+    // posting comparisons downstream — all three family blocks use this
+    // fixture). The seam increments `TEST_SPLIT_OVER_CALLS`, so it is
+    // reset on both sides; every test below re-arms it before its own
+    // branch assertions.
+    TEST_SPLIT_OVER_CALLS.store(0, Relaxed);
+    let chunks = split_over_chunks_for_test(&mvcc, 6, MAX_SCAN_WORKERS).await;
+    TEST_SPLIT_OVER_CALLS.store(0, Relaxed);
+    assert!(
+        chunks.len() > 1,
+        "probed-bounds split must yield multiple chunks (estimate 6, \
+         MAX_SCAN_WORKERS {MAX_SCAN_WORKERS}), got {}",
+        chunks.len()
+    );
+    let chunk_of = |id: &RecordId, what: &str| -> usize {
+        chunks
+            .iter()
+            .position(|chunk| chunk.contains(id.as_bytes()))
+            .unwrap_or_else(|| panic!("{what} id must fall inside some chunk"))
+    };
+    let cluster_chunk = chunk_of(&ids[0], "low-cluster");
+    for (i, id) in ids[..5].iter().enumerate() {
+        assert_eq!(
+            chunk_of(id, "low-cluster"),
+            cluster_chunk,
+            "low-timestamp id {i} must share the cluster's chunk"
+        );
+    }
+    let outlier_chunk = chunk_of(&ids[5], "outlier");
+    assert_ne!(
+        outlier_chunk, cluster_chunk,
+        "outlier-timestamp id must land in a different chunk than the cluster"
+    );
+
     (tbl, mvcc, ids, field_key)
 }
 
