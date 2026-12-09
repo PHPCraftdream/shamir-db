@@ -3,7 +3,9 @@ use crate::config::Endpoint;
 use crate::gate::{GateDecision, RestExecutor, TokenGate};
 use crate::server::response::{canned, response};
 use crate::server::routes::LoginRoutes;
-use crate::server::service::{auth_header, peer, retry, unauthorized_body, Context};
+use crate::server::service::{
+    auth_header, gate_denial_response, peer, retry, unauthorized_body, Context,
+};
 use bytes::Bytes;
 use http::{header, Method, Request, Response, StatusCode};
 use http_body_util::{combinators::BoxBody, BodyExt};
@@ -74,13 +76,12 @@ where
                 ));
             }
             Ok(GateDecision::Forbidden(code)) => {
-                return Ok(response(
-                    StatusCode::FORBIDDEN,
-                    (context.cfg.forbidden_body)(&code),
+                let refusal = (context.cfg.forbidden_body)(&code, Default::default());
+                return Ok(gate_denial_response(
+                    refusal,
                     context.peer.tls,
                     context.cfg.hsts,
-                    true,
-                ))
+                ));
             }
             Ok(GateDecision::RateLimited { retry_after_secs }) => {
                 return Ok(retry(

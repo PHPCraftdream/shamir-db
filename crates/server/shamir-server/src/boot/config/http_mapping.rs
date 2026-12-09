@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use rustls::ServerConfig;
-use shamir_transport_http::{BodyBudget, EndpointSet, HttpLimits, HttpServerConfig};
+use shamir_transport_http::{
+    BodyBudget, EndpointSet, ForbiddenBodyFn, HttpLimits, HttpServerConfig,
+};
 
 use super::HttpListenerSettings;
 use crate::boot::config::ConfigError;
@@ -14,7 +16,7 @@ pub fn to_http_server_config(
     body_budget: Arc<BodyBudget>,
     auth_init_timeout_ms: u64,
     tls: Option<Arc<ServerConfig>>,
-    forbidden_body: Arc<dyn Fn(&str) -> Bytes + Send + Sync>,
+    forbidden_body: ForbiddenBodyFn,
     ping_body: Bytes,
 ) -> Result<HttpServerConfig, ConfigError> {
     if settings.tls != Some(tls.is_some()) {

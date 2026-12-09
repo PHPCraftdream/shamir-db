@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 use bytes::Bytes;
 use shamir_transport_http::{
     AuthHeader, Endpoint as HttpEndpoint, ExecOutcome, ExecStatus, GateDecision, PeerInfo,
-    RestExecutor, TokenGate,
+    RequestMetadata, RestExecutor, TokenGate,
 };
 
 use super::super::super::executor::{RestHandler, ScopedHandler};
@@ -271,11 +271,18 @@ pub(crate) async fn execute_bounded(
     body: Vec<u8>,
     bound: Duration,
 ) -> ExecuteOutcome {
-    let outcome: ExecOutcome =
-        match tokio::time::timeout(bound, executor.execute(grant, Bytes::from(body.clone()))).await
-        {
-            Ok(outcome) => outcome,
-            Err(_) => panic!(
+    let outcome: ExecOutcome = match tokio::time::timeout(
+        bound,
+        executor.execute_with_metadata(
+            grant,
+            Bytes::from(body.clone()),
+            RequestMetadata::default(),
+        ),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(_) => panic!(
             "case {case}: execute exceeded {bound:?} (watchdog only fires at await points); hex {}",
             hex_head(&body)
         ),

@@ -155,7 +155,10 @@ async fn login_path_is_routed_before_bearer_authentication() {
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::new(),
     });
     let context = Arc::new(Context {
@@ -206,7 +209,10 @@ async fn enabled_login_does_not_change_bearer_gate_response() {
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::new(),
     });
     let context = Arc::new(Context {
@@ -259,7 +265,10 @@ async fn enabled_login_with_ws_hook_precedes_bearer_gate() {
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::new(),
     });
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -414,7 +423,10 @@ fn login_context<L: LoginRoutes>(
             },
             tls: None,
             hsts: false,
-            forbidden_body: Arc::new(|_| Bytes::new()),
+            forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+                status: http::StatusCode::FORBIDDEN,
+                body: Bytes::new(),
+            }),
             ping_body: Bytes::new(),
         }),
         gate: Arc::new(Gate),

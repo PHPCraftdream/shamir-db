@@ -1,7 +1,7 @@
 use super::body::response_body;
 use super::response::{canned, response, response_held};
-use crate::config::{Endpoint, HttpServerConfig};
-use crate::gate::{AuthHeader, GateDecision, PeerInfo, RestExecutor, TokenGate};
+use crate::config::{Endpoint, GateDenialResponse, HttpServerConfig};
+use crate::gate::{AuthHeader, GateDecision, PeerInfo, RequestMetadata, RestExecutor, TokenGate};
 use crate::server::routes::ws::{WsRoute, WsUpgrade};
 use crate::server::routes::LoginRoutes;
 use bytes::Bytes;
@@ -91,6 +91,25 @@ where
     };
     let auth = auth_header(request.headers());
     let peer = peer(context.peer.addr, context.peer.tls, request.headers());
+    let selector_values = request
+        .headers()
+        .get_all("x-shamir-body-codec")
+        .iter()
+        .map(|value| value.as_bytes().to_vec())
+        .collect::<Vec<_>>();
+    // O6 scope: bodyless marks ONLY the actual synthetic GET ping route on a
+    // rest-enabled listener; the selector is eligible only for the exact
+    // REST DB routes with their intended methods while that endpoint is
+    // available (`known`). Raw selector values stay unparsed here.
+    let bodyless = known && path == "/shamir/v1/ping" && request.method() == Method::GET;
+    let selector_eligible =
+        bodyless || (known && path == "/shamir/v1/request" && request.method() == Method::POST);
+    let early_metadata = RequestMetadata {
+        body_codec_values: selector_values.clone(),
+        bodyless,
+        selector_eligible,
+        request_body: None,
+    };
     let decision =
         tokio::time::timeout_at(deadline, context.gate.authenticate(auth, endpoint, peer)).await;
     let grant = match decision {
@@ -117,12 +136,11 @@ where
             return Ok(r);
         }
         Ok(GateDecision::Forbidden(code)) => {
-            return Ok(response(
-                StatusCode::FORBIDDEN,
-                (context.cfg.forbidden_body)(&code),
+            let refusal = (context.cfg.forbidden_body)(&code, early_metadata);
+            return Ok(gate_denial_response(
+                refusal,
                 context.peer.tls,
                 context.cfg.hsts,
-                true,
             ));
         }
         Ok(GateDecision::RateLimited { retry_after_secs }) => {
@@ -315,32 +333,67 @@ where
             ));
         }
         GateDecision::Forbidden(code) => {
-            return Ok(response(
-                StatusCode::FORBIDDEN,
-                (context.cfg.forbidden_body)(&code),
+            let request_body = Bytes::from(collected);
+            let metadata = RequestMetadata {
+                body_codec_values: selector_values,
+                bodyless,
+                selector_eligible,
+                request_body: if bodyless { None } else { Some(request_body) },
+            };
+            let refusal = (context.cfg.forbidden_body)(&code, metadata);
+            return Ok(gate_denial_response(
+                refusal,
                 context.peer.tls,
                 context.cfg.hsts,
-                true,
             ));
         }
     }
+    let request_body = Bytes::from(collected);
+    let request_metadata = RequestMetadata {
+        body_codec_values: selector_values,
+        bodyless,
+        selector_eligible,
+        request_body: if bodyless {
+            None
+        } else {
+            Some(request_body.clone())
+        },
+    };
     let payload = if path.ends_with("/ping") {
         context.cfg.ping_body.clone()
     } else {
-        Bytes::from(collected)
+        request_body
     };
-    let outcome =
-        match tokio::time::timeout_at(deadline, context.exec.execute(&grant, payload)).await {
-            Ok(v) => v,
-            Err(_) => {
-                return Ok(canned(
-                    StatusCode::REQUEST_TIMEOUT,
-                    context.peer.tls,
-                    context.cfg.hsts,
-                ));
-            }
-        };
+    let outcome = match tokio::time::timeout_at(
+        deadline,
+        context
+            .exec
+            .execute_with_metadata(&grant, payload, request_metadata),
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            return Ok(canned(
+                StatusCode::REQUEST_TIMEOUT,
+                context.peer.tls,
+                context.cfg.hsts,
+            ));
+        }
+    };
     drop(reservation);
+    if matches!(outcome.status, crate::gate::ExecStatus::InternalServerError) {
+        let mut r = response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Bytes::new(),
+            context.peer.tls,
+            context.cfg.hsts,
+            true,
+        );
+        r.headers_mut()
+            .insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("0"));
+        return Ok(r);
+    }
     let body = match tokio::time::timeout_at(
         deadline,
         response_body(outcome.body, outcome.hold, context.holds.clone()),
@@ -403,6 +456,20 @@ impl From<hyper::Error> for BodyError {
         Self::Hyper
     }
 }
+pub(crate) fn gate_denial_response(
+    refusal: GateDenialResponse,
+    tls: bool,
+    hsts: bool,
+) -> Response<BoxBody<Bytes, std::convert::Infallible>> {
+    let mut response = response(refusal.status, refusal.body, tls, hsts, true);
+    if refusal.status == StatusCode::INTERNAL_SERVER_ERROR {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("0"));
+    }
+    response
+}
+
 pub(crate) fn exec_status(s: crate::gate::ExecStatus) -> StatusCode {
     match s {
         crate::gate::ExecStatus::Ok => StatusCode::OK,
@@ -411,6 +478,7 @@ pub(crate) fn exec_status(s: crate::gate::ExecStatus) -> StatusCode {
         crate::gate::ExecStatus::Forbidden => StatusCode::FORBIDDEN,
         crate::gate::ExecStatus::RateLimited => StatusCode::TOO_MANY_REQUESTS,
         crate::gate::ExecStatus::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        crate::gate::ExecStatus::InternalServerError => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 pub(crate) fn unauthorized_body() -> Bytes {
