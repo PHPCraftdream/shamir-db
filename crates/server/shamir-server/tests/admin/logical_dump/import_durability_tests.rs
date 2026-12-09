@@ -47,7 +47,8 @@ use zeroize::Zeroizing;
 use crate::logical_dump::fixture;
 use crate::logical_dump::fixture::{
     assert_no_stage_leftovers, build_small_fixture, build_streaming_fixture_scaled, export_args,
-    export_now, export_on, import_args, import_now, runtime, system_store_path,
+    export_now, export_on, import_args, import_now, runtime, stage_directory_present,
+    system_store_path,
 };
 
 /// Canonical complete-entry cap retained for production imports.
@@ -897,7 +898,14 @@ fn parallel_import_round_trips_every_record_of_every_repository() {
     source.sort();
     imported.sort();
     assert_eq!(source, imported);
-    assert_no_stage_leftovers(&root, &target);
+    assert!(
+        !root.join("target.import.lock").exists(),
+        "the import lock file must be removed after a published import"
+    );
+    assert!(
+        !stage_directory_present(&root),
+        "a stage directory was left behind"
+    );
 }
 
 /// Without the whole-import cancellation a failing chunk worker would leave

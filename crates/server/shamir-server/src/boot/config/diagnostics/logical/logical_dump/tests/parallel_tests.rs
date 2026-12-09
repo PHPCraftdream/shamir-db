@@ -97,10 +97,11 @@ async fn chunk_queue_bounds_run_ahead_and_collects_in_submission_order() {
     let active = Arc::new(AtomicUsize::new(0));
     let max_active = Arc::new(AtomicUsize::new(0));
     let mut queue = ChunkQueue::new(2);
+    let mut outputs = Vec::new();
     for index in 0..4_u64 {
         let active = active.clone();
         let max_active = max_active.clone();
-        queue
+        let finished = queue
             .submit(|| {
                 tokio::spawn(async move {
                     let seen = active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -113,8 +114,9 @@ async fn chunk_queue_bounds_run_ahead_and_collects_in_submission_order() {
             })
             .await
             .unwrap();
+        // A full queue hands back the oldest finished output at submission.
+        outputs.extend(finished);
     }
-    let mut outputs = Vec::new();
     while let Some(output) = queue.pop().await.unwrap() {
         outputs.push(output);
     }
@@ -269,6 +271,33 @@ fn seed(error: SeedError) -> DbError {
     DbError::Validation(format!("{error}"))
 }
 
+/// Open the writer at the records section: every earlier section is empty
+/// and closed, as the container requires its fixed section order.
+fn open_records_section(writer: &mut DumpWriter<CheckedIo<File>>) -> Result<(), DbError> {
+    for section in SectionKind::ORDERED {
+        writer.start_section(section).map_err(seed)?;
+        if section == SectionKind::Records {
+            return Ok(());
+        }
+        writer.end_section().map_err(seed)?;
+    }
+    Ok(())
+}
+
+/// Close the records section and the empty sections after it.
+fn close_after_records(writer: &mut DumpWriter<CheckedIo<File>>) -> Result<(), DbError> {
+    writer.end_section().map_err(seed)?;
+    for section in SectionKind::ORDERED
+        .into_iter()
+        .skip_while(|section| *section != SectionKind::Records)
+        .skip(1)
+    {
+        writer.start_section(section).map_err(seed)?;
+        writer.end_section().map_err(seed)?;
+    }
+    Ok(())
+}
+
 fn header() -> LogicalDumpHeader {
     LogicalDumpHeader {
         format_version: 1,
@@ -291,7 +320,7 @@ fn header() -> LogicalDumpHeader {
             .into_iter()
             .map(|section| SectionInventory {
                 section,
-                expected_items: None,
+                expected_items: (section == SectionKind::End).then_some(0),
             })
             .collect(),
     }
@@ -317,7 +346,7 @@ async fn dump_records_once(
         header(),
     )
     .map_err(seed)?;
-    writer.start_section(SectionKind::Records).map_err(seed)?;
+    open_records_section(&mut writer)?;
     dump_table_records(
         reader,
         "main",
@@ -334,7 +363,7 @@ async fn dump_records_once(
     )
     .await
     .map_err(|error| DbError::Validation(format!("{error:#}")))?;
-    writer.end_section().map_err(seed)?;
+    close_after_records(&mut writer)?;
     let (file, _) = writer.finish().map_err(seed)?.into_parts();
     file.sync_all()?;
     drop(file);
@@ -466,7 +495,7 @@ async fn cancellation_after_first_spawn_joins_every_chunk_worker() {
                 header(),
             )
             .map_err(seed)?;
-            writer.start_section(SectionKind::Records).map_err(seed)?;
+            open_records_section(&mut writer)?;
             // The canceller fires as soon as the FIRST sorter worker is live
             // (its tempdir appears under the stage), so the `?`-free failure
             // path runs with workers in flight. Both tasks yield at every
