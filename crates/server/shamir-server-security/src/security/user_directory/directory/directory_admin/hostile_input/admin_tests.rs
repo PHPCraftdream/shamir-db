@@ -28,11 +28,13 @@ const REPLACEMENTS: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
 
 /// Offset stride and replacement count of the mutation matrices. Every case
 /// builds fresh Fjall fixtures, which costs about 15x more on Windows, and
-/// three of these matrices run side by side; the decoder and index guards
-/// under test are OS-independent, so Windows walks every 8th offset with two
-/// replacement bytes and Linux/macOS walk everything.
-const MATRIX_STRIDE: usize = if cfg!(windows) { 8 } else { 1 };
-const MATRIX_REPLACEMENTS: usize = if cfg!(windows) { 2 } else { 4 };
+/// three of these matrices run side by side (each >60s there before this
+/// thinning); the decoder and index guards under test are OS-independent,
+/// so Windows walks every 32nd offset with ALL FOUR replacement byte
+/// classes (half the old Windows case count of stride 8 × 2 classes, now
+/// with full byte-class coverage) and Linux/macOS walk everything.
+const MATRIX_STRIDE: usize = if cfg!(windows) { 32 } else { 1 };
+const MATRIX_REPLACEMENTS: usize = 4;
 const CONTROL_ROLE: &str = "control-role";
 
 /// One admin operation under test, called against the open instance.

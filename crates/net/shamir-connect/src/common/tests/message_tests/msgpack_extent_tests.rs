@@ -10,7 +10,10 @@
 
 use crate::common::error::Error;
 use crate::common::messages::envelope::{RequestEnvelope, RequestEnvelopeView};
-use crate::common::primitives::msgpack_extent::{scan, scan_bounded, DEFAULT_MAX_INPUT};
+use crate::common::primitives::msgpack_extent::{
+    depth_exceeds, max_container_depth, scan, scan_bounded, scan_depth, scan_depth_bounded,
+    DEFAULT_MAX_DEPTH, DEFAULT_MAX_INPUT,
+};
 
 /// Producer-generated valid envelope (a single msgpack map value).
 fn valid_envelope_bytes() -> Vec<u8> {
@@ -130,6 +133,46 @@ fn deep_nesting_is_scanned_without_recursion_or_a_depth_cap() {
     assert_eq!(scan(&truncated), None);
     // An array that owes more values than the bytes left is refused at once.
     assert_eq!(scan(&[0xdd, 0xff, 0xff, 0xff, 0xff, 0xc0]), None);
+}
+
+#[test]
+fn depth_capped_scanner_boundary_at_cap_and_one_above() {
+    // Exactly the documented encoded-depth bound: a single chain of
+    // fixarray(1) containers nested DEFAULT_MAX_DEPTH levels around a nil
+    // leaf is accepted with its exact extent.
+    let mut at_cap = vec![0x91; DEFAULT_MAX_DEPTH];
+    at_cap.push(0xc0);
+    assert_eq!(scan_depth(&at_cap), Some(at_cap.len()));
+    // One level ABOVE the bound is refused, and the refusal is purely a
+    // depth decision: the same shape minus one level (the value at the
+    // cap) is accepted, so it is not a malformed/truncation artifact.
+    let mut above = vec![0x91; DEFAULT_MAX_DEPTH + 1];
+    above.push(0xc0);
+    assert_eq!(scan_depth(&above), None);
+    // The base scanner stays depth-free for unrelated callers.
+    assert_eq!(scan(&above), Some(above.len()));
+    // scan_depth_bounded agrees with its explicit bounds: a generous
+    // depth bound accepts the over-cap shape, a tight one refuses even
+    // the at-cap shape.
+    assert_eq!(
+        scan_depth_bounded(&above, DEFAULT_MAX_INPUT, DEFAULT_MAX_DEPTH + 1),
+        Some(above.len())
+    );
+    assert_eq!(scan_depth_bounded(&at_cap, DEFAULT_MAX_INPUT, 4), None);
+    // Wide-but-shallow shapes stay accepted: depth counts container
+    // LEVELS, not values.
+    let wide = vec![0x93, 0xc0, 0xc0, 0xc0];
+    assert_eq!(scan_depth(&wide), Some(wide.len()));
+    // A deep chain nested inside a map counts the map and array levels
+    // alike: one map level plus cap-1 array levels sits exactly at the
+    // bound, and one more array level above refuses.
+    let mut at_cap_inner = vec![0x91; DEFAULT_MAX_DEPTH - 1];
+    at_cap_inner.push(0xc0);
+    let mut map_deep = vec![0x81, 0xa1, b'k'];
+    map_deep.extend_from_slice(&at_cap_inner);
+    assert_eq!(scan_depth(&map_deep), Some(map_deep.len()));
+    map_deep.insert(3, 0x91); // one more array level at the innermost spot
+    assert_eq!(scan_depth(&map_deep), None);
 }
 
 #[test]
@@ -275,4 +318,104 @@ fn array16_32_and_map16_32_skip_count_bytes() {
     assert_eq!(scan(&[0xde, 0x00, 0x01, 0xa1, b'k']), None);
     // child count overflow on u32::MAX pairs
     assert_eq!(scan(&[0xdf, 0xff, 0xff, 0xff, 0xff]), None);
+}
+
+/// Focused gate/predicate test (#2203 part b): `depth_exceeds` is TRUE
+/// exactly when the walk observes container nesting past the cap in a valid
+/// prefix (whatever follows); input that never passes the cap (truncation,
+/// reserved marker, oversize) is `false`, so the production gates leave it
+/// to the later alias preflight / strict decoder and its prior specific
+/// errors.
+#[test]
+fn depth_exceeds_true_only_on_confirmed_over_cap_depth() {
+    let chain = |levels: usize| {
+        let mut bytes = vec![0x91; levels];
+        bytes.push(0xc0);
+        bytes
+    };
+    // At cap: not exceeded. One past: exceeded.
+    assert!(!depth_exceeds(
+        &chain(DEFAULT_MAX_DEPTH),
+        DEFAULT_MAX_INPUT,
+        DEFAULT_MAX_DEPTH
+    ));
+    assert!(depth_exceeds(
+        &chain(DEFAULT_MAX_DEPTH + 1),
+        DEFAULT_MAX_INPUT,
+        DEFAULT_MAX_DEPTH
+    ));
+    // TRUNCATED under-cap input is NOT gate-refused: every proper prefix
+    // of an at-cap chain returns `false`, while the strict scanner refuses
+    // the same bytes as truncated — the later stage keeps its own error.
+    let at_cap = chain(DEFAULT_MAX_DEPTH);
+    for cut in 1..at_cap.len() {
+        let prefix = &at_cap[..cut];
+        assert!(
+            !depth_exceeds(prefix, DEFAULT_MAX_INPUT, DEFAULT_MAX_DEPTH),
+            "truncated prefix of length {cut} must not be a depth decision"
+        );
+        assert_eq!(scan(prefix), None);
+    }
+    // Malformed (reserved marker 0xc1) at the leaf of an at-cap chain:
+    // the walk reaches the bad marker BEFORE any depth decision — `false`.
+    let mut malformed = chain(DEFAULT_MAX_DEPTH);
+    malformed.pop();
+    malformed.push(0xc1);
+    assert!(!depth_exceeds(
+        &malformed,
+        DEFAULT_MAX_INPUT,
+        DEFAULT_MAX_DEPTH
+    ));
+    // Oversize (> max_input): `false` — not a depth decision.
+    let oversize = vec![0xc0_u8; DEFAULT_MAX_INPUT + 1];
+    assert!(!depth_exceeds(
+        &oversize,
+        DEFAULT_MAX_INPUT,
+        DEFAULT_MAX_DEPTH
+    ));
+    // The shared walk agrees with the depth-capped scanner at the
+    // boundary, and `max_container_depth` reports EXACT observed depth.
+    assert_eq!(
+        max_container_depth(&at_cap),
+        Some(DEFAULT_MAX_DEPTH),
+        "at-cap chain must measure exactly the cap"
+    );
+    assert_eq!(
+        max_container_depth(&chain(DEFAULT_MAX_DEPTH + 1)),
+        Some(DEFAULT_MAX_DEPTH + 1)
+    );
+    assert_eq!(max_container_depth(&[0xc0]), Some(0));
+    assert_eq!(max_container_depth(&[0x81, 0xa1, b'k', 0x90]), Some(2));
+    // Truncated: no depth reported.
+    assert_eq!(max_container_depth(&at_cap[..at_cap.len() - 1]), None);
+    // CAP+1 structure TRUNCATED right after the first over-cap marker IS
+    // gate-refused: the over-cap container was observed in a valid prefix,
+    // so the input must not reach the recursive stages.
+    let mut truncated_over = chain(DEFAULT_MAX_DEPTH + 1);
+    truncated_over.pop(); // drop the nil leaf: header chain stays valid-so-far
+    assert!(depth_exceeds(
+        &truncated_over,
+        DEFAULT_MAX_INPUT,
+        DEFAULT_MAX_DEPTH
+    ));
+    assert_eq!(scan_depth(&truncated_over), None);
+    // An over-cap value followed by TRAILING bytes is gate-refused too.
+    let mut with_trailing = chain(DEFAULT_MAX_DEPTH + 1);
+    with_trailing.push(0xc0); // trailing nil scalar
+    assert_eq!(scan(&with_trailing), Some(with_trailing.len() - 1));
+    assert!(depth_exceeds(
+        &with_trailing,
+        DEFAULT_MAX_INPUT,
+        DEFAULT_MAX_DEPTH
+    ));
+    // Over-cap depth followed by MALFORMED bytes (reserved marker) is
+    // gate-refused as well, because the cap was crossed before the bad byte.
+    let mut over_then_bad = chain(DEFAULT_MAX_DEPTH + 1);
+    over_then_bad.pop();
+    over_then_bad.push(0xc1);
+    assert!(depth_exceeds(
+        &over_then_bad,
+        DEFAULT_MAX_INPUT,
+        DEFAULT_MAX_DEPTH
+    ));
 }

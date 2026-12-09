@@ -19,16 +19,19 @@ use super::RestGateRails;
 type OwnerName = dyn Fn(&[u8; 16]) -> String + Send + Sync;
 
 /// STRICT-DECODERS (#2203 part b): the REST peer-request decode must
-/// consume exactly the whole body. The bounded, non-allocating, iterative
-/// extent scanner (`shamir_connect::common::msgpack_extent::
-/// scan`) pre-checks the shape — malformed, truncated, reserved-marker,
-/// oversized or over-deep input is refused — then the ORIGINAL borrowed
-/// `rmp_serde::from_slice` decodes. Trailing bytes are refused too. The
-/// error type is unchanged (`rmp_serde::decode::Error`), so the caller's
-/// existing typed `BadRequest` / `invalid_request` refusal is preserved;
-/// valid single-value bodies behave exactly as before.
+/// consume exactly the whole body. The DEPTH-ONLY iterative gate in
+/// `execute` (`msgpack_extent::depth_exceeds`) runs BEFORE the recursive
+/// `IgnoredAny` walk in `validate_request_alias_caps` AND before this
+/// function, so neither recursive stage is ever started on a nesting
+/// bomb; this function keeps the strict full-extent scan (linear,
+/// non-recursive) before the ORIGINAL borrowed `rmp_serde::from_slice`
+/// decodes. Trailing bytes and malformed/truncated/oversize input are
+/// NOT gate-refused and keep their prior specific typed errors here. The
+/// error type is unchanged (`rmp_serde::decode::Error`), so the
+/// caller's existing typed `BadRequest` / `invalid_request` refusal is
+/// preserved; valid single-value bodies behave exactly as before.
 fn decode_db_request_strict(body: &[u8]) -> Result<DbRequest, rmp_serde::decode::Error> {
-    match shamir_connect::common::msgpack_extent::scan(body) {
+    match shamir_connect::common::msgpack_extent::scan_depth(body) {
         Some(len) if len == body.len() => {}
         Some(_) => {
             return Err(rmp_serde::decode::Error::Syntax(
@@ -233,9 +236,28 @@ impl RestHandler {
     }
 
     fn error(code: &'static str, status: ExecStatus) -> ExecOutcome {
+        Self::error_with_message(code, code, status)
+    }
+
+    /// Gate-specific refusal: SAME code and status as the generic
+    /// invalid_request helper, but a distinctive message so tests and
+    /// logs can pin the EARLY depth-gate refusal against any later
+    /// decode/preflight refusal of the same code.
+    fn depth_limit_error() -> ExecOutcome {
+        Self::error_with_message(
+            "invalid_request",
+            &format!(
+                "request container nesting exceeds the protocol depth limit ({})",
+                shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH
+            ),
+            ExecStatus::BadRequest,
+        )
+    }
+
+    fn error_with_message(code: &'static str, message: &str, status: ExecStatus) -> ExecOutcome {
         let response = DbResponse::Error {
             code: code.to_string(),
-            message: code.to_string(),
+            message: message.to_string(),
         };
         let body = rmp_serde::to_vec_named(&response)
             .map(Bytes::from)
@@ -257,6 +279,18 @@ impl RestExecutor<Verified> for RestHandler {
         };
         if !self.service.still_valid(grant, now_ns) {
             return Self::error("unauthorized", ExecStatus::Unauthorized);
+        }
+        // DEPTH-ONLY gate FIRST: refuses ONLY confirmed container nesting
+        // past the protocol limit, before the recursive `IgnoredAny` walk
+        // in `validate_request_alias_caps` and the recursive decode below;
+        // malformed/truncated/oversize bodies keep reaching those stages
+        // with their prior specific refusals.
+        if shamir_connect::common::msgpack_extent::depth_exceeds(
+            &body,
+            shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
+            shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
+        ) {
+            return Self::depth_limit_error();
         }
         if shamir_query_types::validate_request_alias_caps(&body).is_err() {
             return Self::error("invalid_request", ExecStatus::BadRequest);

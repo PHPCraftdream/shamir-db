@@ -561,9 +561,7 @@ impl RequestHandler for ShamirDbHandler {
         request_id: Option<u32>,
     ) -> shamir_connect::server::dispatch::HandlerFuture<'a> {
         Box::pin(async move {
-            let request: DbRequest = match shamir_query_types::validate_request_alias_caps(req)
-                .and_then(|()| super::super::native_handler::decode_db_request_strict(req))
-            {
+            let request: DbRequest = match super::super::native_handler::decode_request_gated(req) {
                 Ok(request) => request,
                 Err(e) => {
                     let response = DbResponse::Error {

@@ -11,8 +11,10 @@
 //! (`decoded_request_count`, `core.rs:568`).
 //!
 //! Watchdog note: async cases run under a two-second deadline and the deep
-//! nesting case runs on a 32 MiB stack thread whose completion is awaited
-//! through an external 20-second `recv_timeout` watchdog, so the bound is
+//! nesting case runs on a worker thread sized from the documented
+//! per-level debug recursion budget (`dispatch_fuzz_tests.rs`), whose
+//! completion is awaited through an external 20-second `recv_timeout`
+//! watchdog, so the bound is
 //! derived from the decode work; none of these deadlines can preempt a CPU
 //! loop that never awaits, and the deep worker thread cannot be forcibly
 //! cancelled after an expiry (disclosed at the case).

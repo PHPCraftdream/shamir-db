@@ -277,6 +277,15 @@ Production-конфиг — `deploy/server.example.ktav` (все поля с
 Defaults и startup validation: `crates/server/shamir-server/src/config.rs:456-487,768-777`;
 engine caps: `crates/query/shamir-query-types/src/batch/batch_limits.rs:109-120`.
 
+Requests are additionally gated at every entrance (native dispatch, REST, token WebSocket)
+by an iterative MessagePack scanner with a round protocol limit of 448 container levels — a
+policy-aware ceiling, not a measured frame cost (no frame measurement exists); the
+default-limited request surface (~16 wrappers + 3×4 nested-batch + 3×64 filter/expression
+recursion ≈ 220 container levels, at client defaults `max_nesting_depth` 4 / filter depth 64)
+stays far below it (~228 headroom), while the recursive `QueryValue` echoed as
+`BatchRequest.id` has no filter-depth bound, so this cap is its limit
+(`crates/net/shamir-connect/src/common/primitives/msgpack_extent.rs`).
+
 `max_total_queries` ограничивает число узлов всего дерева батча;
 `max_total_work` ограничивает и статическую оценку вложенных батчей/циклов,
 и **runtime dispatch**: `ExecScope::charge_work(1)` списывает единицу перед

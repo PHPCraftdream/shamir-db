@@ -9,8 +9,8 @@ use std::time::Duration;
 use super::prng::Xorshift;
 use super::support::{
     execute, execute_bounded, execute_request, fixture, hex_head, inflate_declared_map_count,
-    locate_map_header, mint_rest_token, nested_execute_request, recording_executor,
-    reencodes_stably, same_status, shutdown_gate, verified_grant,
+    locate_map_header, mint_rest_token, nested_execute_request, recording_executor, same_status,
+    shutdown_gate, spliced_nested_execute_request, verified_grant,
 };
 use shamir_query_types::filter::MAX_FILTER_DEPTH;
 use shamir_query_types::wire::DbResponse;
@@ -328,13 +328,17 @@ async fn deep_nesting_beyond_documented_bound_decodes_at_the_entrance() {
     let token = mint_rest_token(&f, "entry-nesting").await;
     let grant = verified_grant(&f, &token).await;
     let recording = recording_executor(&f);
-    // Documented behavior, kept green on purpose: the REST entrance decodes
-    // without a nesting limit (`executor.rs:238`); MAX_FILTER_DEPTH (64,
-    // shamir-query-types filter_enum.rs) is enforced DOWNSTREAM by the
-    // engine's batch validation, not by this entrance, so a request nested
-    // one past the documented bound is typed-admitted here. The nesting is
-    // real (one array marker per level, a single leaf), the body stays
-    // small, and the decode recursion is bounded by the wire size.
+    // Documented behavior: the REST entrance now refuses container
+    // nesting past the scanner's encoded-depth bound
+    // (`msgpack_extent::DEFAULT_MAX_DEPTH`) BEFORE the recursive alias
+    // preflight and typed decode, but admits everything under it;
+    // MAX_FILTER_DEPTH (64, shamir-query-types filter_enum.rs) plus the
+    // request envelope's wrapper levels sits far below the bound, so this
+    // request nested one past the documented filter bound is
+    // typed-admitted here. MAX_FILTER_DEPTH itself is still enforced
+    // DOWNSTREAM by the engine's batch validation. The nesting is real
+    // (one array marker per level, a single leaf), the body stays small,
+    // and the decode recursion is bounded by the wire size.
     let deep = nested_execute_request(MAX_FILTER_DEPTH + 1);
     let before = recording.calls();
     let outcome = execute(&recording.handler, &grant, "deep_nesting", deep.clone()).await;
@@ -375,9 +379,11 @@ async fn deep_nesting_beyond_documented_bound_decodes_at_the_entrance() {
 
 /// Nesting depth staged at the REST entrance for the depth-10,000 case.
 const DEEP_DEPTH: usize = 10_000;
-/// Decode-worker stack: brief (17)/(23) class — deep recursion in the sync
-/// `rmp_serde` decode plus the recursive `FilterValue` drop needs 32 MiB.
-const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
+/// Worker stack for the depth-10,000 case: the deep request bytes are
+/// spliced iteratively from a producer-encoded depth-1 request, so no
+/// deep Rust value is built, cloned, serialized or dropped; 64 MiB
+/// bounds the shallow encode plus any gate-admitted decode recursion.
+const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 /// Watchdog bound for the whole worker run, applied twice: as an in-runtime
 /// `tokio::time::timeout` around `execute` and as the outer `recv_timeout`.
 const WORKER_BOUND: Duration = Duration::from_secs(20);
@@ -388,7 +394,6 @@ struct DeepWorkerReport {
     deep_body: Vec<u8>,
     deep: super::support::ExecuteOutcome,
     deep_calls_delta: u64,
-    deep_canonical: Option<Vec<u8>>,
     control: super::support::ExecuteOutcome,
     control_calls_delta: u64,
     control_canonical: Vec<u8>,
@@ -411,7 +416,7 @@ fn run_deep_nesting_worker(report_tx: SyncSender<DeepWorkerReport>) {
         let token = mint_rest_token(&f, "entry-nesting-10k").await;
         let grant = verified_grant(&f, &token).await;
         let recording = recording_executor(&f);
-        let deep = nested_execute_request(DEEP_DEPTH);
+        let deep = spliced_nested_execute_request(DEEP_DEPTH);
         let before = recording.calls();
         let deep_outcome = execute_bounded(
             &recording.handler,
@@ -422,11 +427,6 @@ fn run_deep_nesting_worker(report_tx: SyncSender<DeepWorkerReport>) {
         )
         .await;
         let deep_calls_delta = recording.calls() - before;
-        let deep_canonical = if same_status(deep_outcome.status, ExecStatus::Ok) {
-            Some(recording.last_request_canonical())
-        } else {
-            None
-        };
         let seed = execute_request();
         let control = execute(
             &recording.handler,
@@ -442,7 +442,6 @@ fn run_deep_nesting_worker(report_tx: SyncSender<DeepWorkerReport>) {
             deep_body: deep,
             deep: deep_outcome,
             deep_calls_delta,
-            deep_canonical,
             control,
             control_calls_delta,
             control_canonical,
@@ -450,27 +449,26 @@ fn run_deep_nesting_worker(report_tx: SyncSender<DeepWorkerReport>) {
     });
 }
 
-/// Depth 10,000 nesting must TERMINATE at the actual REST entrance.
+/// Depth 10,000 nesting must TERMINATE at the actual REST entrance with
+/// the production typed refusal.
 ///
-/// Stage precision: the entrance (`executor.rs:235-240`) runs
-/// `validate_request_alias_caps` and `rmp_serde::from_slice::<DbRequest>`
-/// with NO depth cap of its own — `MAX_FILTER_DEPTH` is enforced only
-/// downstream by the engine's batch validation. It is therefore NOT
-/// claimed that the parser refuses depth 10,000; both documented endings
-/// are asserted on their own evidence:
-/// - typed `BadRequest` + `invalid_request` refusal with the native
-///   handler never run, or
-/// - documented `Ok` where the native handler ran exactly once and the
-///   canonical decoded request differs from the shallow seed and is
-///   stable under re-encoding.
+/// Stage precision: the entrance (`executor.rs`) runs the iterative
+/// depth-capped extent scanner BEFORE `validate_request_alias_caps` and
+/// `rmp_serde::from_slice`, so a body nested past
+/// `msgpack_extent::DEFAULT_MAX_DEPTH` is deterministically refused
+/// typed without ANY recursive traversal — the recursion never starts.
+/// The oracle therefore ASSERTS the production outcome: typed
+/// `BadRequest` + `invalid_request` refusal with the native handler
+/// never run (an `Ok` ending is impossible at this depth and would mean
+/// the entrance gate regressed).
 ///
-/// The decode is synchronous CPU work that never awaits, so a watchdog
-/// cannot preempt it; the worker therefore runs on a dedicated 32 MiB
-/// std::thread and the whole run is bounded twice (in-runtime 20 s
-/// `tokio::time::timeout`, outer `recv_timeout(20s)`). CAVEAT: a
-/// `std::thread` cannot be forcibly cancelled — if the CPU loop outlives
-/// the bound this test fails but the worker thread keeps running until
-/// process exit.
+/// The worker runs on a dedicated 64 MiB thread (the deep request bytes
+/// are spliced iteratively, so only the shallow encode plus the
+/// gate-refused decode remain) and the whole run is bounded twice
+/// (in-runtime 20 s `tokio::time::timeout`, outer `recv_timeout(20s)`).
+/// CAVEAT: a `std::thread` cannot be forcibly cancelled — if the CPU
+/// loop outlives the bound this test fails but the worker thread keeps
+/// running until process exit.
 #[test]
 fn deep_nesting_depth_10k_terminates_on_big_stack_worker() {
     let (report_tx, report_rx) = std::sync::mpsc::sync_channel::<DeepWorkerReport>(1);
@@ -478,7 +476,7 @@ fn deep_nesting_depth_10k_terminates_on_big_stack_worker() {
         .name(String::from("rest-deep-nesting-worker"))
         .stack_size(WORKER_STACK_BYTES)
         .spawn(move || run_deep_nesting_worker(report_tx))
-        .expect("case deep_nesting_10k: spawn 32 MiB worker thread");
+        .expect("case deep_nesting_10k: spawn budget-sized worker thread");
     let report = match report_rx.recv_timeout(WORKER_BOUND) {
         Ok(report) => report,
         Err(_) => panic!(
@@ -490,48 +488,22 @@ fn deep_nesting_depth_10k_terminates_on_big_stack_worker() {
     worker
         .join()
         .expect("case deep_nesting_10k: worker thread panicked");
-    // Allowed endings for the depth-10,000 body, asserted on real evidence.
-    if same_status(report.deep.status, ExecStatus::Ok) {
-        let canonical = report
-            .deep_canonical
-            .as_deref()
-            .expect("case deep_nesting_10k: Ok outcome must record the observed request");
-        assert_ne!(
-            canonical,
-            execute_request().as_slice(),
-            "case deep_nesting_10k: canonical decoded request must differ from the \
-             shallow seed; hex {}",
-            hex_head(canonical)
-        );
-        assert!(
-            reencodes_stably(canonical),
-            "case deep_nesting_10k: canonical decoded request must be stable under \
-             re-encoding; hex {}",
-            hex_head(canonical)
-        );
-        assert_eq!(
-            report.deep_calls_delta,
-            1,
-            "case deep_nesting_10k: accepted deep request must reach the native \
-             handler exactly once; hex {}",
-            hex_head(&report.deep_body)
-        );
-    } else {
-        assert_status(
-            &report.deep.status,
-            ExecStatus::BadRequest,
-            "deep_nesting_10k",
-            &report.deep_body,
-        );
-        assert_invalid_request_code(&report.deep, "deep_nesting_10k", &report.deep_body);
-        assert_eq!(
-            report.deep_calls_delta,
-            0,
-            "case deep_nesting_10k: refused deep request must never reach the native \
-             handler; hex {}",
-            hex_head(&report.deep_body)
-        );
-    }
+    // Production outcome, asserted directly: the entrance depth gate
+    // refuses the depth-10,000 body typed BEFORE any recursive stage.
+    assert_status(
+        &report.deep.status,
+        ExecStatus::BadRequest,
+        "deep_nesting_10k",
+        &report.deep_body,
+    );
+    assert_invalid_request_code(&report.deep, "deep_nesting_10k", &report.deep_body);
+    assert_eq!(
+        report.deep_calls_delta,
+        0,
+        "case deep_nesting_10k: refused deep request must never reach the native \
+         handler; hex {}",
+        hex_head(&report.deep_body)
+    );
     // Valid control on the SAME fixture and executor: the shallow seed
     // still executes exactly once and decodes canonically.
     assert_status(
@@ -549,4 +521,202 @@ fn deep_nesting_depth_10k_terminates_on_big_stack_worker() {
         execute_request(),
         "control must decode canonically after the depth-10k case"
     );
+}
+
+/// Scanner-derived boundary fixtures (#2203 part b): the wrapper overhead
+/// around the spliced filter arrays is MEASURED with
+/// `msgpack_extent::max_container_depth` on the depth-1 producer fixture
+/// (never hardcoded), then the at-cap fixture is asserted to measure
+/// EXACTLY `DEFAULT_MAX_DEPTH` and the cap+1 fixture one past it.
+fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
+    // The probe is deep enough that the spliced branch is the deepest one
+    // (a shallow probe is dominated by the default projection branch and
+    // would overstate the overhead by one).
+    const PROBE_LEVELS: usize = 16;
+    let probe = spliced_nested_execute_request(PROBE_LEVELS);
+    let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
+        .expect("producer probe fixture must scan")
+        - PROBE_LEVELS; // the spliced filter arrays are PROBE_LEVELS of the levels
+    let at_cap = spliced_nested_execute_request(
+        shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH - overhead,
+    );
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&at_cap),
+        Some(shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH),
+        "at-cap fixture must measure EXACTLY the protocol depth"
+    );
+    let above_cap = spliced_nested_execute_request(
+        shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH - overhead + 1,
+    );
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
+        Some(shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH + 1),
+        "cap+1 fixture must measure EXACTLY one past the protocol depth"
+    );
+    (at_cap, above_cap)
+}
+
+/// At-cap bytes must NOT be refused by the EARLY depth gate: if the
+/// entrance refuses them at all it must be a LATER typed reason, never
+/// the gate's distinctive `depth limit` message.
+fn assert_not_depth_gate(outcome: &super::support::ExecuteOutcome, case: &str, body: &[u8]) {
+    if let Some(DbResponse::Error { message, .. }) = &outcome.response {
+        assert!(
+            !message.contains("depth limit"),
+            "case {case}: at-cap legal bytes must not be gate-refused, got `{message}`; hex {}",
+            hex_head(body)
+        );
+    }
+}
+
+/// Cap+1 refusal must carry the gate's DISTINCTIVE message text: same
+/// code/status as the generic invalid_request refusal, different message.
+fn assert_depth_gate_refusal(outcome: &super::support::ExecuteOutcome, case: &str, body: &[u8]) {
+    match &outcome.response {
+        Some(DbResponse::Error { code, message }) => {
+            assert_eq!(
+                code,
+                "invalid_request",
+                "case {case}: gate refusal code; hex {}",
+                hex_head(body)
+            );
+            assert!(
+                message.contains("depth limit"),
+                "case {case}: refusal must be the EARLY depth gate, got `{message}`; hex {}",
+                hex_head(body)
+            );
+        }
+        _ => panic!(
+            "case {case}: refusal body must decode to an error response; hex {}",
+            hex_head(body)
+        ),
+    }
+}
+
+/// At-cap boundary at the REAL REST entrance: a producer-encoded request
+/// whose spliced filter arrays put the total wire depth exactly at
+/// `msgpack_extent::DEFAULT_MAX_DEPTH` must traverse the iterative gate
+/// WITHOUT a stack overflow on a thread matching the nominal production
+/// Tokio worker stack. EXACT verdict: these are valid legal producer
+/// bytes, so the seed's acceptance path applies — `ExecStatus::Ok` with
+/// the native handler run EXACTLY once; never a `depth limit` gate
+/// refusal; any panic or watchdog expiry is a test failure.
+///
+/// The 20 s external watchdog cannot preempt a CPU-only loop; a std
+/// thread cannot be forcibly cancelled after an expiry (disclosed).
+#[test]
+fn request_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
+    let (done, worker_finished) = std::sync::mpsc::channel::<()>();
+    let handle = std::thread::Builder::new()
+        // Matches the nominal production Tokio worker stack (2 MiB): the
+        // at-cap decode must be survivable where production runs it.
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("case runtime")
+                    .block_on(async {
+                        let f = fixture().await;
+                        let token = mint_rest_token(&f, "entry-at-cap").await;
+                        let grant = verified_grant(&f, &token).await;
+                        let recording = recording_executor(&f);
+                        let (at_cap, _above_cap) = cap_boundary_fixtures();
+                        let outcome =
+                            execute(&recording.handler, &grant, "depth_cap_at", at_cap.clone())
+                                .await;
+                        let calls = recording.calls();
+                        // At cap the legal bytes PASS the depth gate and the
+                        // whole entrance: EXACT verdict Ok + one handler call.
+                        assert_not_depth_gate(&outcome, "depth_cap_at", &at_cap);
+                        assert_status(&outcome.status, ExecStatus::Ok, "depth_cap_at", &at_cap);
+                        assert_eq!(
+                            calls, 1,
+                            "case depth_cap_at: accepted at-cap request must reach the \
+                             native handler exactly once"
+                        );
+                        // Valid control on the SAME fixture and executor.
+                        let seed = execute_request();
+                        let control =
+                            execute(&recording.handler, &grant, "control_after_at_cap", seed).await;
+                        assert_status(&control.status, ExecStatus::Ok, "control_after_at_cap", &[]);
+                        shutdown_gate(&f).await;
+                    })
+            }));
+            if let Err(inner) = result {
+                let message = inner
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| inner.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| String::from("non-string at-cap worker panic"));
+                panic!("at-cap worker panicked: {message}");
+            }
+            done.send(())
+                .expect("at-cap worker: completion handoff to the watchdog failed");
+        })
+        .expect("spawn at-cap worker");
+    match worker_finished.recv_timeout(WORKER_BOUND) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
+            "case depth_cap_at: worker exceeded the {WORKER_BOUND:?} external watchdog \
+             deadline; the worker thread cannot be forcibly cancelled and continues to run"
+        ),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!(
+            "case depth_cap_at: worker thread dropped the completion channel without \
+             sending (worker panicked before reporting)"
+        ),
+    }
+    handle.join().expect("at-cap worker join");
+}
+
+/// Cap+1 boundary at the REAL REST entrance: one more array level puts
+/// the total wire depth one past the scanner bound; the iterative gate
+/// must refuse typed `BadRequest` / `invalid_request` BEFORE the
+/// recursive alias preflight and decode — the bytes are otherwise valid
+/// producer output, so zero native-handler calls plus the gate's
+/// DISTINCTIVE `depth limit` message (asserted through the response body,
+/// same code/status as a generic invalid_request) prove the EARLY
+/// scanner refusal before any recursion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_above_encoded_depth_cap_refuses_typed_before_any_recursion() {
+    let f = fixture().await;
+    let token = mint_rest_token(&f, "entry-depth-cap").await;
+    let grant = verified_grant(&f, &token).await;
+    let recording = recording_executor(&f);
+    let (_at_cap, above_cap) = cap_boundary_fixtures();
+    let outcome = execute(
+        &recording.handler,
+        &grant,
+        "depth_cap_above",
+        above_cap.clone(),
+    )
+    .await;
+    assert_status(
+        &outcome.status,
+        ExecStatus::BadRequest,
+        "depth_cap_above",
+        &above_cap,
+    );
+    assert_depth_gate_refusal(&outcome, "depth_cap_above", &above_cap);
+    assert_eq!(
+        recording.calls(),
+        0,
+        "case depth_cap_above: over-bound nesting must never reach the native handler"
+    );
+    // Valid control on the SAME fixture and executor.
+    let seed = execute_request();
+    let control = execute(&recording.handler, &grant, "control_after_depth_cap", seed).await;
+    assert_status(
+        &control.status,
+        ExecStatus::Ok,
+        "control_after_depth_cap",
+        &[],
+    );
+    assert_eq!(
+        recording.calls(),
+        1,
+        "control must execute after the refusal"
+    );
+    shutdown_gate(&f).await;
 }

@@ -105,6 +105,34 @@ pub(crate) fn deep_execute_request(depth: usize) -> Vec<u8> {
     rmp_serde::to_vec_named(&req).expect("encode deep request")
 }
 
+/// Deep request bytes WITHOUT building a deep Rust value: a real
+/// producer-encoded depth-1 request is spliced with raw repeated
+/// fixarray(1) markers around the producer's own null leaf, so no
+/// recursive `FilterValue` is constructed, cloned, serialized or
+/// dropped beyond depth 1 and the bytes grow iteratively.
+pub(crate) fn deep_execute_request_spliced(depth: usize) -> Vec<u8> {
+    let shallow = deep_execute_request(1);
+    let needle = [0x91_u8, 0xc0_u8]; // fixarray(1) + Null leaf
+    let hits: Vec<usize> = shallow
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| *w == needle)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "depth-1 producer request must contain exactly one array+null filter value"
+    );
+    let at = hits[0];
+    let mut out = Vec::with_capacity(shallow.len() - 2 + depth + 1);
+    out.extend_from_slice(&shallow[..at]);
+    out.extend(std::iter::repeat_n(0x91_u8, depth));
+    out.push(0xc0_u8);
+    out.extend_from_slice(&shallow[at + 2..]);
+    out
+}
+
 /// Hex-encodes at most the first 128 bytes for failure messages.
 pub(crate) fn hex_head(input: &[u8]) -> String {
     let end = input.len().min(128);

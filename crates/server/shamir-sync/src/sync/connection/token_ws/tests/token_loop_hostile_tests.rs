@@ -7,7 +7,6 @@
 //! envelope-mutation corpora keep the builder-produced typed query
 //! wrapped in `DbRequest::Execute`, which may be scope-denied after
 //! dispatch but still exercises the full envelope decode path.
-//!
 //! Refusals are observed as the loop's own typed outcomes: an
 //! `invalid_envelope` `ErrorReply` (decode refusal at
 //! `token_loop.rs:278-303`, no dispatch, loop stays alive for the valid
@@ -17,21 +16,20 @@
 //! `PongHandler` executions. Reply frames are parsed through their REAL
 //! 4-byte BE length prefix written by `encode_prereserved`
 //! (`token_loop.rs:51-58`). Accepted mutations must decode to a value
-//! that differs from the seed; a decode equal to the seed after a real
-//! byte change fails the case.
+//! that differs from the seed; a decode equal to the seed after a real byte change fails the case.
 //!
 //! No counting allocator exists in `shamir-sync`; the loop's frame cap
 //! (`MAX_WS_FRAME_SIZE`, `token_loop.rs:245`) is asserted as
 //! refusal-within-watchdog behaviour. Every individual hostile case runs
-//! on a dedicated watchdog worker thread (32 MiB stack, `mpsc`
-//! `recv_timeout` budget): the case runtime is created inside the worker
-//! closure, and a non-awaiting CPU loop cannot be preempted by the
-//! watchdog — expiry only detects the missing completion signal and
-//! fails the case with its name and the ≤128-byte input hex. The
-//! per-connection inner deadline is absolute (never reset by reply
-//! output). The corpora here are bounded small vectors; the map-field
-//! nesting bomb appends one unknown field whose deep nested-array value
-//! the decoder genuinely recurses into as an ignored value, refused by
+//! on a dedicated watchdog worker thread (32 MiB stack, `mpsc` `recv_timeout`
+//! budget; the runtime is created inside the worker closure, and a
+//! non-awaiting CPU loop cannot be preempted by the watchdog — expiry
+//! only detects the missing completion signal and fails the case with
+//! its name and the ≤128-byte input hex. The per-connection inner
+//! deadline is absolute (never reset by reply output). The corpora here are
+//! bounded small vectors; the map-field nesting bomb appends one unknown
+//! field whose deep nested-array value the
+//! decoder genuinely recurses into as an ignored value, refused by
 //! rmp-serde's `depth_count!` guard (1.3.1, `decode.rs:51-63`).
 
 use std::pin::Pin;
@@ -67,6 +65,8 @@ use crate::security::config::TokensConfig;
 use crate::tokens::{TokenService, TokenServiceOptions};
 
 mod corpus_verdicts;
+
+mod depth_cap_tests;
 
 /// Owner-floor stub: one fixed low floor (1) so every token record with
 /// a realistic `created_at_ns` stays owner-valid under `still_valid`.

@@ -51,6 +51,15 @@ const WAL_DIR: &str = "store.shamirwal";
 const WAL_FILE: &str = "store.shamirwal/00000000.wal";
 const TAG_KEY: &str = "scheduled_retention";
 
+/// Offset stride of the corpus loops. Every case builds fresh temp-dir
+/// fixtures and runs a real prune pass plus a producer-capture pass,
+/// which costs about 15x more on Windows fresh-Fjall/FS time; the
+/// decoder guards under test are OS-independent, so Windows samples
+/// every 4th prefix length and replacement offset while Linux/macOS
+/// keep the full corpus. All four replacement byte classes and all 16
+/// deterministic-random cases stay in the Windows sample.
+const MATRIX_STRIDE: usize = if cfg!(windows) { 4 } else { 1 };
+
 fn managed_root() -> (TempDir, PathBuf) {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().join("private");
@@ -304,17 +313,19 @@ fn damaged_case(case: &str, mutated: &[u8], strict: bool) {
     });
 }
 
-/// Corpus: empty input, every proper prefix, single-byte replacements by
-/// 00/ff/7f/80 at every offset (the captured producer sidecar is well
-/// under 512 bytes, so the stride is 1), and 16 deterministic
-/// pseudo-random strings — all mutations of the captured producer bytes.
+/// Corpus: empty input, sampled proper prefixes, single-byte replacements
+/// by 00/ff/7f/80 at sampled offsets (every byte class is represented;
+/// the captured producer sidecar is well under 512 bytes), and 16
+/// deterministic pseudo-random strings — all mutations of the captured
+/// producer bytes. Linux/macOS walk every prefix/offset; Windows samples
+/// every `MATRIX_STRIDE`th.
 #[test]
 fn damaged_sidecar_corpus_authorizes_nothing() {
     let producer = owner_sidecar_bytes();
-    for cut in 0..producer.len() {
+    for cut in (0..producer.len()).step_by(MATRIX_STRIDE) {
         corpus_case("empty_or_prefix", &producer[..cut], &producer);
     }
-    for offset in 0..producer.len() {
+    for offset in (0..producer.len()).step_by(MATRIX_STRIDE) {
         for &byte in &[0x00u8, 0xff, 0x7f, 0x80] {
             let mut input = producer.clone();
             if input[offset] == byte {

@@ -295,18 +295,32 @@ pub(crate) async fn execute(
     execute_bounded(executor, grant, case, body, EXEC_BOUND).await
 }
 
-/// Stability oracle: `canonical` must decode back to a `DbRequest` that the
-/// real producer re-encodes to exactly the same bytes.
-pub(crate) fn reencodes_stably(canonical: &[u8]) -> bool {
-    match rmp_serde::from_slice::<DbRequest>(canonical) {
-        // The encode error type has no PartialEq, so only the success
-        // arm is compared; an encode failure is simply instability.
-        Ok(request) => match rmp_serde::to_vec_named(&request) {
-            Ok(reencoded) => reencoded.as_slice() == canonical,
-            Err(_) => false,
-        },
-        Err(_) => false,
-    }
+/// Deep request bytes WITHOUT building a deep Rust value: a real
+/// producer-encoded depth-1 request is spliced with raw repeated
+/// fixarray(1) markers around the producer's own null leaf, so no
+/// recursive `FilterValue` is constructed, cloned, serialized or
+/// dropped beyond depth 1 and the bytes grow iteratively.
+pub(crate) fn spliced_nested_execute_request(depth: usize) -> Vec<u8> {
+    let shallow = nested_execute_request(1);
+    let needle = [0x91_u8, 0xc0_u8]; // fixarray(1) + Null leaf
+    let hits: Vec<usize> = shallow
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| *w == needle)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "depth-1 producer request must contain exactly one array+null filter value"
+    );
+    let at = hits[0];
+    let mut out = Vec::with_capacity(shallow.len() - 2 + depth + 1);
+    out.extend_from_slice(&shallow[..at]);
+    out.extend(std::iter::repeat_n(0x91_u8, depth));
+    out.push(0xc0_u8);
+    out.extend_from_slice(&shallow[at + 2..]);
+    out
 }
 
 /// Hex-encodes at most the first 128 bytes for failure messages.
