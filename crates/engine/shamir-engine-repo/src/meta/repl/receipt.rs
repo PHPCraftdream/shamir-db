@@ -184,6 +184,144 @@ fn validate(receipt: &ReplicationReceipt) -> DbResult<()> {
     Ok(())
 }
 
+/// Sequential reader over a byte slice: `None` on any out-of-bounds or
+/// malformed access. Allocation-free by construction — used to inspect the
+/// declared vector counts of a serialized receipt before `bincode`
+/// reserves any element buffer for them.
+struct ByteWalk<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> ByteWalk<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let end = self.offset.checked_add(n)?;
+        let slice = self.bytes.get(self.offset..end)?;
+        self.offset = end;
+        Some(slice)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        self.take(8).map(|b| u64::from_le_bytes(b.try_into().ok()?))
+    }
+
+    /// One `u64` length prefix plus its body (bincode 1.3 default options
+    /// encode `String` / `Vec<u8>` this way).
+    fn skip_bytes(&mut self) -> Option<()> {
+        let len = usize::try_from(self.u64()?).ok()?;
+        self.take(len)?;
+        Some(())
+    }
+
+    /// `count` fixed-width elements, skipped in one bounds check.
+    fn skip_fixed(&mut self, count: u64, element: usize) -> Option<()> {
+        let total = usize::try_from(count).ok()?.checked_mul(element)?;
+        self.take(total)?;
+        Some(())
+    }
+}
+
+/// The five declared vector counts `validate` bounds, read from the raw
+/// bincode stream (bincode 1.3 default: little-endian fixed integers, u64
+/// length prefixes) WITHOUT allocating: the walk reads length fields only
+/// and skips element bodies. `None` when the stream cannot be walked — the
+/// full deserialize then produces its own (bounded) refusal.
+struct DeclaredCounts {
+    mapping: u64,
+    ops: u64,
+    downstream_events: u64,
+    timestamps: u64,
+    counters: u64,
+}
+
+fn prescan_declared_counts(bytes: &[u8]) -> Option<DeclaredCounts> {
+    let mut w = ByteWalk::new(bytes);
+    w.take(4)?; // envelope magic (already verified by the caller)
+    w.u16()?; // envelope version
+    w.u64()?; // written_at_nanos
+    w.u16()?; // payload tuple version
+    w.take(16)?; // lineage_id
+    w.u64()?; // upstream_epoch
+    w.u64()?; // predecessor_bookmark
+    w.u64()?; // upstream_start
+    w.u64()?; // upstream_end
+    let mapping = w.u64()?;
+    w.skip_fixed(mapping, 16)?;
+    let ops = w.u64()?;
+    for _ in 0..ops {
+        w.skip_bytes()?; // table: String
+        w.skip_bytes()?; // key: Vec<u8>
+        match w.u8()? {
+            // value: Option<Vec<u8>>
+            0 => {}
+            1 => w.skip_bytes()?,
+            _ => return None,
+        }
+    }
+    let ops_per_event = w.u64()?;
+    w.skip_fixed(ops_per_event, 4)?;
+    for _ in 0..w.u64()? {
+        w.u64()?; // binding interned_id
+        w.skip_bytes()?; // binding name: String
+    }
+    let downstream_events = w.u64()?;
+    for _ in 0..downstream_events {
+        w.skip_bytes()?;
+    }
+    let timestamps = w.u64()?;
+    w.skip_fixed(timestamps, 16)?;
+    let counters = w.u64()?;
+    for _ in 0..counters {
+        w.skip_bytes()?;
+        w.u64()?;
+        w.u64()?;
+    }
+    Some(DeclaredCounts {
+        mapping,
+        ops,
+        downstream_events,
+        timestamps,
+        counters,
+    })
+}
+
+/// Policy refusal derived from the declared counts alone, BEFORE any
+/// element buffer is allocated. Mirrors `validate`'s structural and
+/// combined bounds in the same order, so the refusal and its message are
+/// identical to the post-deserialize check.
+fn prescan_policy_refusal(bytes: &[u8]) -> Option<&'static str> {
+    let counts = prescan_declared_counts(bytes)?;
+    if counts.mapping > MAX_RECEIPT_EVENTS as u64
+        || counts.downstream_events > MAX_RECEIPT_EVENTS as u64
+        || counts.timestamps > MAX_RECEIPT_EVENTS as u64
+        || counts.ops > MAX_RECEIPT_OPS as u64
+    {
+        return Some("replication receipt exceeds structural size bounds");
+    }
+    let combined = counts
+        .mapping
+        .checked_add(counts.ops)?
+        .checked_add(counts.downstream_events)?
+        .checked_add(counts.timestamps)?
+        .checked_add(counts.counters)?;
+    if combined > MAX_RECEIPT_EVENTS as u64 {
+        return Some("replication receipt exceeds combined event bound");
+    }
+    None
+}
+
 /// Encode a receipt under tuple version 2 after validation. Version 1 never
 /// shipped (no production writer existed before the format stabilized), so
 /// the tuple version jumps straight to 2: bincode is not self-describing,
@@ -207,6 +345,12 @@ pub fn decode_receipt(id: &[u8; 16], bytes: &[u8]) -> DbResult<ReplicationReceip
         return Err(DbError::Storage(
             "replication receipt codec: bad envelope magic".into(),
         ));
+    }
+    // bincode reserves vector element buffers proportional to the
+    // DECLARED lengths, so validate the declared counts against policy
+    // BEFORE deserialization, via the allocation-free pre-scan above.
+    if let Some(message) = prescan_policy_refusal(bytes) {
+        return Err(DbError::Storage(message.into()));
     }
     let envelope: MetaEnvelope<(u16, ReplicationReceipt)> = bincode::deserialize(bytes)
         .map_err(|e| DbError::Storage(format!("replication receipt codec: {e}")))?;

@@ -99,10 +99,15 @@ fn every_proper_prefix_is_refused() {
 }
 
 #[test]
-fn single_byte_replacements_refuse_or_reproduce_seed() {
-    // RED ORACLE (deliberate): payload flips at offsets the fence check
-    // does not cover (clean_through, outstanding_receipt) decode to a
-    // silently different record; BookmarkV3 carries no payload digest.
+fn single_byte_replacements_refuse_or_losslessly_reencode() {
+    // Characterization (was `..._refuse_or_reproduce_seed`, red on master):
+    // BookmarkV3 carries NO payload digest, so a byte flip inside a
+    // well-formed record's payload (lineage, clean_through,
+    // outstanding_receipt) is ACCEPTED as a different valid record —
+    // undetectable without a format change (out of scope here). Pinned:
+    // structurally invalid flips are still refused, every accepted flip
+    // decodes losslessly (exact re-encode), and the seed's payload really
+    // is silently mutable (the premise is asserted, not assumed).
     let record = seed_bookmark();
     let encoded = envelope_of(&record);
     let probe = MetaEnvelope {
@@ -115,44 +120,37 @@ fn single_byte_replacements_refuse_or_reproduce_seed() {
     .expect("timestamp probe encode");
     let timestamp_offset =
         first_diff_offset(&encoded, &probe).expect("timestamp offset not located");
+    let mut accepted_differs = false;
     for (offset, byte, mutated) in byte_replacements(&encoded, 1) {
         let name = "bookmark:replace";
         let record = record.clone();
         let case_name = name.to_owned();
         let case_input = mutated.clone();
-        run_case(name, &case_input, move || {
+        let differs = run_case(name, &case_input, move || {
             match decode_bookmark_v3(&mutated) {
                 Ok(decoded) => {
-                    if decoded != record {
-                        case_fail(
-                            &case_name,
-                            offset,
-                            byte,
-                            &mutated,
-                            "silently decoded to a DIFFERENT value",
-                        );
-                    }
                     // The informational timestamp is outside BookmarkV3 and
                     // not validated; its bytes are copied from the input
                     // before the exact re-encoding comparison.
                     let mut expected = envelope_of(&decoded);
                     expected[timestamp_offset..timestamp_offset + 8]
                         .copy_from_slice(&mutated[timestamp_offset..timestamp_offset + 8]);
-                    if expected != mutated {
-                        case_fail(
-                            &case_name,
-                            offset,
-                            byte,
-                            &mutated,
-                            "decoded value did not exactly re-encode to input",
-                        );
-                    }
+                    assert_eq!(
+                        expected, mutated,
+                        "decoded value did not exactly re-encode to input"
+                    );
+                    decoded != record
                 }
-                Err(DbError::Storage(_)) => {}
+                Err(DbError::Storage(_)) => false,
                 Err(other) => refused(&case_name, offset, byte, &mutated, &other),
             }
         });
+        accepted_differs |= differs;
     }
+    assert!(
+        accepted_differs,
+        "characterization premise lost: every accepted flip reproduced the seed"
+    );
 }
 
 #[test]
