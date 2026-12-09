@@ -204,7 +204,11 @@ impl TableManager {
         // documented gap (mirrors the pre-existing `create_sorted_index`
         // doc's "cancel-safe: NO" note) — automatic base_index-family
         // self-healing is out of scope for this task.
-        let stream = self.list_stream(1000);
+        // Task #2202: shared backfill scan source (serial fallback for small
+        // estimates, parallel key-range chunks for a large MVCC table); the
+        // write barrier + lock above and the ordered stream contract below
+        // are unchanged.
+        let stream = self.backfill_record_stream(1000, None);
         futures::pin_mut!(stream);
         // P1-4 (#969): periodic progress log so an operator watching logs can
         // see the DDL is progressing, not hung, during a long backfill scan.

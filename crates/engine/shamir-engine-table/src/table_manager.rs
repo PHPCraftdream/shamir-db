@@ -34,6 +34,8 @@ mod write_domain_index_admitted;
 mod write_domain_index_core;
 #[path = "table_manager/admission/domain/index_admission/write_domain_online_index.rs"]
 mod write_domain_online_index;
+#[path = "table_manager/admission/domain/index_admission/backfill_record_scan.rs"]
+pub(crate) mod backfill_record_scan;
 #[path = "table_manager/admission/domain/barrier/write_domain_rename_admitted.rs"]
 mod write_domain_rename_admitted;
 
