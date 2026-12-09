@@ -93,7 +93,11 @@ describe('round C4hi slice additions: closed covered set and generated tables', 
     expect(structKeys.indexOf('DeleteOp')).toBe(structKeys.indexOf('InsertSelect') + 4); // C4j adds InsertOp, UpdateOp, SetOp in between
     expect(structKeys.indexOf('CallOp')).toBe(structKeys.indexOf('DeleteOp') + 2); // round 373 (`InsertOp.on_conflict` wire closure) adds `InsertConflict` in between (pure snapshot insertion right after `WriteResult`)
     expect(structKeys.indexOf('SubscriptionSource')).toBe(structKeys.indexOf('CallOp') + 1);
-    expect(structKeys.indexOf('GroupBy')).toBe(structKeys.indexOf('UnsubscribeOp') + 1);
+    // Round C4k remainder inserts `ReadQuery` and `Select` between
+    // `UnsubscribeOp` and `GroupBy` (pure snapshot key order: UnsubscribeOp,
+    // ReadQuery, Select, ... — both admitted by the C4k remainder closure),
+    // so `GroupBy` sits three keys past `UnsubscribeOp`.
+    expect(structKeys.indexOf('GroupBy')).toBe(structKeys.indexOf('UnsubscribeOp') + 3);
     expect(structKeys.indexOf('CreateRepoOp')).toBe(structKeys.indexOf('DropDbOp') + 1);
     expect(structKeys.indexOf('AlterRepoOp')).toBe(structKeys.indexOf('DropRepoOp') + 1);
     // Lower bound per brief: 97 + the six round additions (103); later

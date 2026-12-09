@@ -835,7 +835,11 @@ describe('round 373: the InsertOp.on_conflict additions', () => {
       fields: (conflict.fields ?? []).map((field, index) => ({
         index,
         wire: field.wire,
-        type: field.type,
+        // The generated table spells the `Vec<String>` terminal as the
+        // `string-array` tag (see `terminalTag` in `../generate-nested.ts`
+        // and the committed `string-array` rows, e.g. `GroupBy.fields`);
+        // the table spelling is the truth, so map it before comparing.
+        type: field.type === 'Vec<String>' ? 'string-array' : field.type,
         option: false,
         serde: (field.serde ?? []).map((fact) =>
           fact.value === undefined ? [fact.name] : [fact.name, fact.value],

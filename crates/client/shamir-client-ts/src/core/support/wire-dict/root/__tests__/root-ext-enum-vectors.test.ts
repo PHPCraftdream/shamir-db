@@ -195,26 +195,30 @@ describe('round C4a: exhaustiveness control', () => {
     // `SLICE_PAYLOAD_VARIANTS` values are Sets: spread them (`Object.keys`
     // over a Set yields no own enumerable keys).
     expect([...SLICE_PAYLOAD_VARIANTS.DbRequest].sort()).toEqual(
-      ['cancel_cursor', 'create_api_token', 'create_scram_user', 'fetch_next', 'get_ddl_op_status',
+      ['cancel_cursor', 'create_api_token', 'create_cursor', 'create_scram_user', 'fetch_next', 'get_ddl_op_status',
         'get_record', 'list_api_tokens', 'revoke_api_token', 'revoke_user_tokens', 'set_replicator', 'set_superuser',
         'tx_begin', 'tx_commit', 'tx_rollback', 'wait_for_visibility', 'change_password_challenge',
         'change_password_verify', 'repl'].sort(),
     );
     // Round C4c-2 item 2 adds the seeded adapter-riding `get_record`; round
-    // C4d adds the seeded `repl` frame over the `ReplRequest` ext enum.
-    expect(SLICE_PAYLOAD_VARIANTS.DbRequest.size).toBe(18);
+    // C4d adds the seeded `repl` frame over the `ReplRequest` ext enum; the
+    // cursor lanes add `create_cursor` (a real `DbRequest` variant in the
+    // snapshot `wire-dictionary.json`, id 17, payload-backed via
+    // `DB_REQUEST_PAYLOAD_FIELDS`).
+    expect(SLICE_PAYLOAD_VARIANTS.DbRequest.size).toBe(19);
     // Round C4c-2 item 4 adds the seeded adapter-riding `tx_committed`;
     // round C4f item 2 adds the slice-backed `activity_page` (over the
     // seeded `ActivityPage`) and the slice-backed `ddl_op_status` (over the
     // seeded base58-member `DdlOpStatus`); round C4f item 4 adds the
-    // slice-backed `status` (over the seeded `OperatorStatus`).
+    // slice-backed `status` (over the seeded `OperatorStatus`); the cursor
+    // lanes add the payload-backed `cursor_page` (id 22) and `record` (id 27).
     expect([...SLICE_PAYLOAD_VARIANTS.DbResponse].sort()).toEqual(
       ['activity_page', 'api_token_created', 'api_tokens_listed', 'api_user_tokens_revoked', 'as_of_visibility_timeout',
         'cancel_outcome', 'change_password_challenge', 'cursor_closed', 'ddl_op_status', 'error', 'replicator_set',
         'shape_stats_page', 'status', 'superuser_set', 'tx_committed', 'tx_opened', 'tx_rolled_back', 'user_created',
-        'visibility_observed'].sort(),
+        'visibility_observed', 'cursor_page', 'record'].sort(),
     );
-    expect(SLICE_PAYLOAD_VARIANTS.DbResponse.size).toBe(19);
+    expect(SLICE_PAYLOAD_VARIANTS.DbResponse.size).toBe(21);
   });
 
   it('every root accept vector is handled or in the explicit count-checked outside list', () => {
@@ -223,9 +227,10 @@ describe('round C4a: exhaustiveness control', () => {
     // 43 C3 root accepts + 4 round C4a frames + the 2 round C4c-2
     // adapter-riding frames + the round C4d `repl` frame + the 5 round C4f
     // item-5 DbResponse frames (`activity_page` ×2, `ddl_op_status` ×2,
-    // `status`) = 55 total, of which all but the execute frame (54) are
+    // `status`) + the 3 cursor-lane frames (`create_cursor`, `cursor_page`,
+    // `record`) = 58 total, of which all but the execute frame (57) are
     // handled.
-    expect(rootAccepts.length - outside.length).toBe(54);
+    expect(rootAccepts.length - outside.length).toBe(57);
   });
 
   it('every new root reject vector keeps its named class through the root codec', () => {

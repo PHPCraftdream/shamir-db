@@ -68,15 +68,22 @@ describe('round C4f controls: the base58 RecordId member widening', () => {
     expect(generateNestedTables(snapshot)).toBe(committedNested);
   });
 
-  it('the closed seed list is exactly the five types and agrees with the exact field map', () => {
+  it('the closed seed list is exactly the six types and agrees with the exact field map', () => {
     expect([...BASE58_MEMBER_STRUCT_SEEDS].sort()).toEqual([
       'CorruptRecordRef',
       'DdlOpStatus',
       'DropIndexOp',
+      'QueryResult',
       'RenameIndexOp',
       'SchemaMigrationTarget',
     ]);
-    // Audit hardening: the five-name set and the exact parent + field wire +
+    // `QueryResult` joined round C4k remainder: the `QueryResult.op_id`
+    // option base58 member (`query_result.rs` 196-203,
+    // `record_id_string::option`; the corrupt `id` member rides
+    // `CorruptRecordRef`), pinned by the FULL goldens of
+    // `query_result_tests.rs` (op_id = `b0` + 16 '1') — reachable through the
+    // cursor roots that the integration merge wired in.
+    // Audit hardening: the six-name set and the exact parent + field wire +
     // `with` fact + member type map (`BASE58_MEMBER_FIELD_SEEDS`) agree.
     expect(base58SeedSetsAgree()).toBe(true);
   });
@@ -476,17 +483,26 @@ describe('round C4f item 4 controls: the status-side admission', () => {
     // first entry `StatusRepository`. Round C4j adds `SetOp`/`UpdateOp`/
     // `InsertOp`; round C4j2 adds the two closed-value-validator structs
     // `ConstraintsDto`/`CreateIndexOp` (constraints_dto_wire_tests.rs,
-    // create_index_op_tests.rs 204-282) — 12 seeds in total.
+    // create_index_op_tests.rs 204-282); round C4k remainder adds the five
+    // cursor/DDL-closure structs `AddSchemaRuleOp`/`CreateTableOp`/
+    // `SetTableSchemaOp`/`ReadQuery`/`QueryResult` (oracle f1ec38025 pins
+    // their full reached shapes; `QueryResult` rides the cursor roots) —
+    // 17 seeds in total.
     expect([...ADAPTER_MEMBER_STRUCT_SEEDS].sort()).toEqual([
+      'AddSchemaRuleOp',
       'AlterRepoOp',
       'CallOp',
       'ConstraintsDto',
       'CreateIndexOp',
       'CreateRepoOp',
+      'CreateTableOp',
       'DeleteOp',
       'GroupBy',
       'InsertOp',
+      'QueryResult',
+      'ReadQuery',
       'SetOp',
+      'SetTableSchemaOp',
       'StatusRepository',
       'SubscriptionSource',
       'UpdateOp',
