@@ -1,4 +1,7 @@
 //! Read response row carrier.
+//!
+//! Untagged generic row payloads retain their named representation; the typed
+//! reply arm uses the pinned record-slot envelope in wire mode.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -67,7 +70,9 @@ impl Serialize for TypedReplyPayload<'_> {
     }
 }
 
-struct QueryRecordVisitor;
+struct QueryRecordVisitor {
+    wire_mode: bool,
+}
 
 impl<'de> Visitor<'de> for QueryRecordVisitor {
     type Value = QueryRecord;
@@ -139,7 +144,10 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
         };
         match key {
             QueryRecordMapKey::Field(first_key) => direct_record_map(first_key, map),
-            QueryRecordMapKey::ReplyType(id) => typed_reply_record(id, map),
+            QueryRecordMapKey::ReplyType(id) if self.wire_mode => typed_reply_record(id, map),
+            QueryRecordMapKey::ReplyType(_) => Err(de::Error::custom(
+                crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
+            )),
         }
     }
 }
@@ -287,9 +295,7 @@ fn direct_record_map<'de, A: de::MapAccess<'de>>(
     fields.insert(first_key, first_value);
     while let Some((key, value)) = map.next_entry::<String, QueryValue>()? {
         if fields.contains_key(&key) {
-            return Err(de::Error::custom(
-                crate::wire::codec::external_enum::EXTERNAL_ENUM_MULTIPLE_ENTRIES,
-            ));
+            return Err(de::Error::custom(format!("duplicate map key: {key:?}")));
         }
         fields.insert(key, value);
     }
@@ -341,7 +347,9 @@ impl<'de, A: de::MapAccess<'de>> de::MapAccess<'de> for ReplyTypeMapAccess<A> {
 
 impl<'de> Deserialize<'de> for QueryRecord {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(QueryRecordVisitor)
+        d.deserialize_any(QueryRecordVisitor {
+            wire_mode: is_wire_mode(),
+        })
     }
 }
 

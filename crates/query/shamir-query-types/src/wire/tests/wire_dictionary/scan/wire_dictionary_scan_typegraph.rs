@@ -757,7 +757,7 @@ pub(in super::super) fn reachable_syn(
                 }
             }
         }
-        if name == "QueryValue" || name == "QueryRecord" {
+        if name == "QueryValue" {
             continue;
         }
         let mut selected_entry = None;

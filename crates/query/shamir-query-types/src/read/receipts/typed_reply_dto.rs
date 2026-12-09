@@ -8,8 +8,7 @@ use crate::wire::codec::is_wire_mode;
 
 use super::typed_reply_id::ReplyTypeId;
 
-/// Typed payloads supported at the reply-record slot in this conversion step.
-/// Other pinned ids remain declared by [`ReplyTypeId`] but are not accepted.
+/// Typed payloads supported at the reply-record slot in this step. IDs 3-7 remain deferred.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypedReplyDto {
     /// Export-start receipt (reply id 0).
