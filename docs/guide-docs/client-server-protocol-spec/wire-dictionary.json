@@ -6265,6 +6265,59 @@
     }
    ]
   },
+  "TypedReplyDto": {
+   "crate": "shamir-query-types",
+   "path": "src/read/receipts/typed_reply_dto.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl: wire mode serializes as the one-entry externally tagged map {reply_type_id: payload}, named mode as the inner DTO payload projection; reply ids 0-2 (ExportStartReceipt / ExportStatusReceipt / ExportCancelReceipt) are supported, 3-7 deferred; the hand-written Deserialize half lives in the sibling file src/read/receipts/typed_reply_dto_decode.rs",
+   "serde": [],
+   "variants": [
+    {
+     "name": "ExportStartReceipt",
+     "wire": "ExportStartReceipt",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "ExportStartReceipt",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "ExportStatusReceipt",
+     "wire": "ExportStatusReceipt",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "ExportStatusReceipt",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "ExportCancelReceipt",
+     "wire": "ExportCancelReceipt",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "ExportCancelReceipt",
+       "serde": []
+      }
+     ]
+    }
+   ]
+  },
   "UpdateReturnMode": {
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
