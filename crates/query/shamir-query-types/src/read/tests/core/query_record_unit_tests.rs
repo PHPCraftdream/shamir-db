@@ -6,7 +6,11 @@ use shamir_types::types::common::new_map_wc;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
-use crate::read::QueryRecord;
+use crate::admin::types::migration_ops::{
+    ExportCancelReceipt, ExportFailure, ExportPhase, ExportStartReceipt, ExportStatusReceipt,
+};
+use crate::read::{QueryRecord, ReplyTypeId, TypedReplyDto};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::write::InsertedRecord;
 
 /// `Direct` and a freshly-deserialized copy of the same msgpack payload
@@ -128,4 +132,212 @@ fn partial_eq_direct_vs_inserted() {
     let ins = QueryRecord::Inserted(InsertedRecord { id: None, fields });
     // Both produce the same as_value(); they must be equal.
     assert_eq!(d, ins);
+}
+
+#[test]
+fn reply_type_ids_pin_export_and_reserved_slots() {
+    let ids = [
+        ReplyTypeId::ExportStartReceipt,
+        ReplyTypeId::ExportStatusReceipt,
+        ReplyTypeId::ExportCancelReceipt,
+        ReplyTypeId::SeedRepositoryStatusReserved,
+        ReplyTypeId::ChangesSinceResponseDeferred,
+        ReplyTypeId::SchemaMigrationApplyResultDeferred,
+        ReplyTypeId::SchemaMigrationPlanResultDeferred,
+        ReplyTypeId::SchemaMigrationStatusResultDeferred,
+    ];
+    assert_eq!(ids.map(ReplyTypeId::id), [0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn typed_export_records_keep_legacy_named_projection_bytes() {
+    let records = [
+        QueryRecord::TypedReply(TypedReplyDto::ExportStartReceipt(ExportStartReceipt {
+            export_id: "e".to_string(),
+        })),
+        QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
+            export_id: "e".to_string(),
+            phase: ExportPhase::Done,
+            sections: 1,
+            items: 2,
+            bytes: 3,
+            artifact_name: Some("n".to_string()),
+            failure: Some(ExportFailure::Io),
+        })),
+        QueryRecord::TypedReply(TypedReplyDto::ExportCancelReceipt(ExportCancelReceipt {
+            cancelled: true,
+        })),
+    ];
+    let projections = [
+        mpack!({ "export_id": "e" }),
+        mpack!({
+            "export_id": "e",
+            "phase": "done",
+            "sections": 1,
+            "items": 2,
+            "bytes": 3,
+            "artifact_name": "n",
+            "failure": "io"
+        }),
+        mpack!({ "cancelled": true }),
+    ];
+    for (record, projection) in records.iter().zip(projections.iter()) {
+        assert_eq!(
+            rmp_serde::to_vec_named(record).unwrap(),
+            rmp_serde::to_vec_named(projection).unwrap()
+        );
+    }
+}
+
+#[test]
+fn typed_export_records_use_numeric_golden_envelopes_and_roundtrip() {
+    let records = [
+        (
+            QueryRecord::TypedReply(TypedReplyDto::ExportStartReceipt(ExportStartReceipt {
+                export_id: "e".to_string(),
+            })),
+            vec![0x81, 0x00, 0xa1, b'e'],
+        ),
+        (
+            QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
+                export_id: "e".to_string(),
+                phase: ExportPhase::Done,
+                sections: 1,
+                items: 2,
+                bytes: 3,
+                artifact_name: Some("n".to_string()),
+                failure: Some(ExportFailure::Io),
+            })),
+            vec![
+                0x81, 0x01, 0x87, 0x00, 0xa1, b'e', 0x01, 0x03, 0x02, 0x01, 0x03, 0x02, 0x04, 0x03,
+                0x05, 0xa1, b'n', 0x06, 0x02,
+            ],
+        ),
+        (
+            QueryRecord::TypedReply(TypedReplyDto::ExportCancelReceipt(ExportCancelReceipt {
+                cancelled: true,
+            })),
+            vec![0x81, 0x02, 0x81, 0x00, 0xc3],
+        ),
+    ];
+    for (record, expected) in records {
+        let encoded = wire_encode(&record).unwrap();
+        assert_eq!(encoded, expected);
+        assert_eq!(wire_decode::<QueryRecord>(&encoded).unwrap(), record);
+    }
+}
+
+#[test]
+fn generic_record_data_maps_remain_direct_beside_typed_records() {
+    let mut payloads = Vec::new();
+    for value in [
+        TypedReplyDto::ExportStartReceipt(ExportStartReceipt {
+            export_id: "e".to_string(),
+        }),
+        TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
+            export_id: "e".to_string(),
+            phase: ExportPhase::Done,
+            sections: 1,
+            items: 2,
+            bytes: 3,
+            artifact_name: None,
+            failure: None,
+        }),
+        TypedReplyDto::ExportCancelReceipt(ExportCancelReceipt { cancelled: true }),
+    ] {
+        let mut map = new_map_wc(1);
+        map.insert("0".to_string(), QueryValue::Str("data".to_string()));
+        payloads.push(QueryRecord::TypedReply(value));
+        payloads.push(QueryRecord::Direct(QueryValue::Map(map)));
+    }
+    let response = crate::batch::BatchResponse {
+        id: QueryValue::Null,
+        results: {
+            let mut results = shamir_collections::TMap::default();
+            results.insert(
+                "start".to_string(),
+                crate::read::QueryResult::records_only(vec![
+                    payloads[0].clone(),
+                    payloads[1].clone(),
+                ]),
+            );
+            results.insert(
+                "status".to_string(),
+                crate::read::QueryResult::records_only(vec![
+                    payloads[2].clone(),
+                    payloads[3].clone(),
+                ]),
+            );
+            results.insert(
+                "cancel".to_string(),
+                crate::read::QueryResult::records_only(vec![
+                    payloads[4].clone(),
+                    payloads[5].clone(),
+                ]),
+            );
+            results
+        },
+        execution_plan: Vec::new(),
+        edge_provenance: shamir_collections::TMap::default(),
+        execution_time_us: 0,
+        transaction: None,
+        interner_delta: shamir_collections::TMap::default(),
+    };
+    let bytes = wire_encode(&response).unwrap();
+    let decoded: crate::batch::BatchResponse = wire_decode(&bytes).unwrap();
+    assert_eq!(decoded, response);
+    for alias in ["start", "status", "cancel"] {
+        assert!(matches!(
+            &decoded.results[alias].records[0],
+            QueryRecord::TypedReply(_)
+        ));
+        assert!(matches!(
+            &decoded.results[alias].records[1],
+            QueryRecord::Direct(_)
+        ));
+    }
+}
+
+#[test]
+fn typed_reply_decode_refuses_unknown_reserved_and_malformed_envelopes() {
+    assert!(matches!(
+        wire_decode::<QueryRecord>(&[0x81, 0x09, 0xc0]),
+        Err(StrictIdsError::InvalidIdentifier)
+    ));
+    for id in 3..=7 {
+        assert!(matches!(
+            wire_decode::<QueryRecord>(&[0x81, id, 0xc0]),
+            Err(StrictIdsError::InvalidIdentifier)
+        ));
+    }
+    assert!(matches!(
+        wire_decode::<TypedReplyDto>(&[0x80]),
+        Err(StrictIdsError::InvalidShape)
+    ));
+    assert!(matches!(
+        wire_decode::<TypedReplyDto>(&[0x81, 0xa1, b'0', 0xc0]),
+        Err(StrictIdsError::InvalidIdentifier)
+    ));
+    assert!(matches!(
+        wire_decode::<QueryRecord>(&[0x81, 0x00, 0xa1, b'x']),
+        Err(StrictIdsError::Decode(_))
+    ));
+    assert!(matches!(
+        wire_decode::<QueryRecord>(&[0x82, 0x00, 0x81, 0x00, 0xa1, b'e', 0x01, 0xc0]),
+        Err(StrictIdsError::MultipleEntries)
+    ));
+    assert!(matches!(
+        wire_decode::<TypedReplyDto>(&[0x81, 0x00, 0x81, 0x00, 0xa1, b'e', 0x01, 0xc0]),
+        Err(StrictIdsError::MultipleEntries)
+    ));
+    assert!(matches!(
+        wire_decode::<QueryRecord>(&[0x81, 0xd0, 0x00, 0xc0]),
+        Err(StrictIdsError::InvalidIdentifier)
+    ));
+}
+
+#[test]
+fn export_enum_numeric_variant_id_is_pinned() {
+    assert_eq!(wire_encode(&ExportPhase::Done).unwrap(), vec![0x03]);
+    assert_eq!(wire_encode(&ExportFailure::Io).unwrap(), vec![0x02]);
 }
