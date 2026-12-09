@@ -15,6 +15,13 @@
 //! they can reach the private token fixture WITHOUT widening any
 //! visibility: `matrix/token/mod.rs` stays byte-identical to base.
 
+// `legacy/` (#354) is wired as a DESCENDANT of `numeric` (files live in
+// `../legacy/`) so its legs can reach the private `native_wire` raw
+// client as a child module — no visibility is widened, and
+// `matrix/numeric/mod.rs` gains only this load.
+#[path = "../legacy/mod.rs"]
+mod legacy;
+
 mod literal_lengths;
 mod native;
 mod native_wire;
