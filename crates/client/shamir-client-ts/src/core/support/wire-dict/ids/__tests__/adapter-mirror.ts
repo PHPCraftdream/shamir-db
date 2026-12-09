@@ -118,6 +118,21 @@ export const QUALIFIED_SKIP_VALUES: ReadonlySet<string> = new Set([
  * `DbRequest` one joins the `<ROOT>_PAYLOAD_ENUMS` table. */
 export const ROOT_ENUM_PAYLOAD_SEEDS_MIRROR: ReadonlySet<string> = new Set(['DbRequest:repl']);
 
+// Round 373 (`InsertOp.on_conflict` wire closure) INDEPENDENT inventory
+// mirror of `C4L_SNAPSHOT_ADDITIONS` in `../../c4k-seeds.ts`: the closed
+// round additions, pinned from THIS file's own snapshot load. Both join the
+// nested slice through the generator's plain rules with NO widened fact —
+// `ConflictAction` is an all-unit plain derived enum (`SLICE_ENUMS`, bare
+// declaration index, `indexed_keys.rs` `serialize_unit_variant`) and
+// `InsertConflict` is a derived plain struct over the `string-array`
+// terminal and that enum (oracle `converted/roots_side/insert_conflict_tests.rs`
+// pins the REAL-encoder bytes) — so no selection gate widens; the fixed-point
+// `sliceSelection` above already reproduces both committed rows.
+export const C4L_SNAPSHOT_ADDITIONS_MIRROR: ReadonlySet<string> = new Set([
+  'InsertConflict',
+  'ConflictAction',
+]);
+
 /**
  * Mirror of the generator's `payloadEnumType` inner-type gate (round C4d):
  * the seeded NEWTYPE variant `<root>:${wire}` is an enum payload ONLY when

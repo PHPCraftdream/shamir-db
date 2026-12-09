@@ -44,6 +44,7 @@ export const SLICE_ENUMS = Object.freeze({
   'VisibilityPendingReason': Object.freeze(['timeout', 'reopen_required']),
   'EdgeKind': Object.freeze(['explicit', 'data_flow', 'both']),
   'UpdateReturnMode': Object.freeze(['all', 'changed', 'unchanged']),
+  'ConflictAction': Object.freeze(['select']),
   'EventMask': Object.freeze(['all', 'put', 'delete']),
   'AggFunc': Object.freeze(['count', 'sum', 'avg', 'min', 'max']),
   'OrderDirection': Object.freeze(['asc', 'desc']),
@@ -530,6 +531,7 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 1, wire: 'values', type: 'QueryValue', option: false, vec: true, serde: [] }),
       Object.freeze({ index: 2, wire: 'records_idmsgpack', type: 'ByteBuf', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }),
       Object.freeze({ index: 3, wire: 'select', type: 'InsertSelect', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
+      Object.freeze({ index: 4, wire: 'on_conflict', type: 'InsertConflict', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }),
     ]),
   }),
   'UpdateOp': Object.freeze({
@@ -551,6 +553,13 @@ export const SLICE_STRUCTS = Object.freeze({
     ]),
   }),
   'DeleteOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'delete_from', type: 'TableRef', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'where', type: 'Filter', option: false, serde: [['rename', 'where']] }), Object.freeze({ index: 2, wire: 'select', type: 'DeleteSelect', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 3, wire: 'expected_version', type: 'u64', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] })]) }),
+  'InsertConflict': Object.freeze({
+    deny: true,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'target', type: 'string-array', option: false, serde: [] }),
+      Object.freeze({ index: 1, wire: 'action', type: 'ConflictAction', option: false, serde: [] }),
+    ]),
+  }),
   'CallOp': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'call', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'params', type: 'FilterValue', option: false, vec: true, dv: [], serde: [['default'], ['skip_serializing_if', 'Vec::is_empty']] }), Object.freeze({ index: 2, wire: 'repo', type: 'string', option: false, dv: 'main', serde: [['default', 'default_repo']] })]) }),
   'SubscriptionSource': Object.freeze({ deny: true, fields: Object.freeze([Object.freeze({ index: 0, wire: 'table', type: 'TableRef', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'filter', type: 'Filter', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none']] }), Object.freeze({ index: 2, wire: 'events', type: 'EventMask', option: false, dv: 'all', serde: [['default']] })]) }),
   'UnsubscribeOp': Object.freeze({

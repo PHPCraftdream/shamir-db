@@ -239,7 +239,7 @@ describe('round C4gh slice additions: closed covered set', () => {
     // `RenameIndexOp`, `CorruptRecordRef`) plus item 2's `ActivityPage` and
     // item 4's `StatusRepository`/`OperatorStatus`; the sibling rounds grow
     // it further, so the shared-file total is a LOWER BOUND of this tree.
-    expect(structKeys.length).toBeGreaterThanOrEqual(116); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4f +5 +ActivityPage +StatusRepository +OperatorStatus (105), round C4hi +6 (111), round C4j +InsertOp +UpdateOp +UpdateSelect +SchemaMigrationStatusRequest (115), round C4k +Select (116)
+    expect(structKeys.length).toBeGreaterThanOrEqual(117); // grammar +3 (96), round C4d +SchemaMigrationPredecessor (97), round C4f +5 +ActivityPage +StatusRepository +OperatorStatus (105), round C4hi +6 (111), round C4j +InsertOp +UpdateOp +UpdateSelect +SchemaMigrationStatusRequest (115), round C4k +Select (116), round 373 +InsertConflict (`InsertOp.on_conflict` closure)
   });
 
   it('the DbRequest:repl seed pins the generated payload-enum table exactly (round C4d)', () => {
@@ -796,5 +796,70 @@ describe('round C4gh plain-Serde classes mirror the exact converted oracles', ()
     expectRejected([0x81, 0xc3, 0xc0], 'SubAction', 'decode'); // bool key; 3 bytes: map(1)+bool key 0xc3+nil = 1+1+1; Unsigned visitor has no bool override → Decode
     expectRejected([0x81, 0x90, 0xc0], 'SubAction', 'decode'); // array key; 3 bytes: map(1)+fixarray(1) key 0x90+nil = 1+1+1; Unsigned has no visit_seq → Decode (entry.rs:53-54)
     expectRejected([0x81, 0x80, 0xc0], 'SubAction', 'decode'); // map key; 3 bytes: map(1)+fixmap(1) key 0x80+nil = 1+1+1; Unsigned has no visit_map → Decode (entry.rs:53-54)
+  });
+});
+
+// ── Round 373 (`InsertOp.on_conflict` wire closure) ─────────────────────────
+// Independent controls over the round additions: every expectation below is
+// re-derived from THIS file's own snapshot load and compared against the
+// committed tables; the only seed-literal cross-check is the closed round
+// inventory itself (`C4L_SNAPSHOT_ADDITIONS` in `../../c4k-seeds.ts` versus
+// the independent mirror in `../__tests__/adapter-mirror.ts`), so the seed
+// cannot silently drift from the mirror or the snapshot. No selection gate
+// widens: `ConflictAction` is an all-unit plain derived enum and
+// `InsertConflict` a derived plain struct over the `string-array` terminal
+// and that enum — the generator's plain rules select both, and the numeric
+// bytes are the REAL-encoder goldens of
+// `converted/roots_side/insert_conflict_tests.rs`.
+describe('round 373: the InsertOp.on_conflict additions', () => {
+  it('the closed seed inventory equals the independent mirror and is exactly the two snapshot additions', async () => {
+    const { C4L_SNAPSHOT_ADDITIONS } = await import('../../c4k-seeds.js');
+    const { C4L_SNAPSHOT_ADDITIONS_MIRROR } = await import('./adapter-mirror.js');
+    expect([...C4L_SNAPSHOT_ADDITIONS].sort()).toEqual(['ConflictAction', 'InsertConflict']);
+    expect([...C4L_SNAPSHOT_ADDITIONS_MIRROR].sort()).toEqual([...C4L_SNAPSHOT_ADDITIONS].sort());
+    // Both names exist in the snapshot with the round's kinds and are slice-selected.
+    for (const name of C4L_SNAPSHOT_ADDITIONS) {
+      expect(snapshot.types[name], name).toBeDefined();
+    }
+    expect(snapshot.types['InsertConflict']!.kind).toBe('struct');
+    expect(snapshot.types['ConflictAction']!.kind).toBe('enum');
+    expect(SLICE_STRUCTS['InsertConflict']).toBeDefined();
+    expect(SLICE_ENUMS['ConflictAction']).toBeDefined();
+  });
+
+  it('the generated InsertConflict rows are exactly the snapshot rows, and ConflictAction is the bare-id enum', () => {
+    const conflict = snapshot.types['InsertConflict']!;
+    const deny = (conflict.serde ?? []).some((fact) => fact.name === 'deny_unknown_fields');
+    expect(SLICE_STRUCTS['InsertConflict']).toEqual({
+      deny,
+      fields: (conflict.fields ?? []).map((field, index) => ({
+        index,
+        wire: field.wire,
+        type: field.type,
+        option: false,
+        serde: (field.serde ?? []).map((fact) =>
+          fact.value === undefined ? [fact.name] : [fact.name, fact.value],
+        ),
+      })),
+    });
+    const action = snapshot.types['ConflictAction']!;
+    expect(SLICE_ENUMS['ConflictAction']).toEqual((action.variants ?? []).map((variant) => variant.wire));
+    expect(SLICE_ENUMS['ConflictAction']).toEqual(['select']);
+    // The append-only key-4 member of the already-slice `InsertOp` is exactly
+    // the seeded struct, with its pinned default/skip facts.
+    const onConflict = snapshot.types['InsertOp']!.fields![4]!;
+    expect(onConflict.wire).toBe('on_conflict');
+    expect(onConflict.type).toBe('Option<InsertConflict>');
+    const insertOpRow = (SLICE_STRUCTS['InsertOp'] as unknown as {
+      fields: readonly { index: number; wire: string; type: string; option: boolean; dv?: unknown; serde: readonly (readonly string[])[] }[];
+    }).fields[4]!;
+    expect(insertOpRow).toEqual({
+      index: 4,
+      wire: 'on_conflict',
+      type: 'InsertConflict',
+      option: true,
+      dv: null,
+      serde: [['default'], ['skip_serializing_if', 'Option::is_none']],
+    });
   });
 });

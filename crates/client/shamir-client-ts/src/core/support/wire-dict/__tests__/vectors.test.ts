@@ -156,13 +156,15 @@ describe('shared numeric vectors: fixture integrity', () => {
     // five admin/root rejects (three undeclared DDL member ids, one
     // two-entry create_cursor root and one nil Record payload), taking 171
     // rejects; then the three top-level QueryRecord non-finite-f64 rejects
-    // take the fixture total to 174.
+    // take the fixture total to 174. Round 373 (`InsertOp.on_conflict` wire
+    // closure) appends 3 InsertOp rejects (unknown action id, wrong slot,
+    // truncated) = 177.
     expect(rejects.map((vector) => vector.name).filter((name) => name.startsWith('queryrecord-reject-')).sort()).toEqual([
       'queryrecord-reject-infinity',
       'queryrecord-reject-nan',
       'queryrecord-reject-negative-infinity',
     ]);
-    expect(rejects.length).toBe(174);
+    expect(rejects.length).toBe(177);
   });
 
   it('every vector name is unique', () => {
