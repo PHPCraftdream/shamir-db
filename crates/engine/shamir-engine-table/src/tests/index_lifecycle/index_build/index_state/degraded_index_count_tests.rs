@@ -404,6 +404,11 @@ async fn degraded_index_count_unrelated_in_flight_create_does_not_mask_stuck_ind
         .find_by_name_interned(sorted_id)
         .expect("by_id sorted index registered");
     stuck.state = IndexState::Building;
+    // `register` is add-if-absent (#2205): drop first, as the doctor repair does.
+    tbl.sorted_indexes()
+        .drop_index(sorted_id, None, None)
+        .await
+        .unwrap();
     tbl.sorted_indexes().register(stuck).await.unwrap();
 
     assert_eq!(
