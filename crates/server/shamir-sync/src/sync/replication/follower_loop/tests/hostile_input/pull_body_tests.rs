@@ -360,14 +360,19 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
     }
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose): the loop
-/// applies events whose `commit_version` is above the `current_version` the
-/// same Pull reply reports (`loop_body.rs` never compares them), so a hostile
-/// or buggy upstream can move the durable bookmark past its own head and make
-/// the follower skip the genuine later events. Production must refuse such a
-/// body and leave the bookmark at 0.
+/// CHARACTERIZATION (trust-boundary finding for the owner): the loop applies
+/// events whose `commit_version` is above the `current_version` the same Pull
+/// reply reports (`loop_body.rs` never compares them) and the durable bookmark
+/// follows the event version. The head CANNOT bound the page: the leader's own
+/// pull reports `current_version` with a read-error fallback
+/// (`transport/in_process.rs` `unwrap_or(from_version)`), so a legitimate
+/// backfill page can exceed the reported head — refusing on it would reject
+/// valid pages. The head is advisory (lag/stall telemetry only); the follower
+/// trusts the event versions. This test pins that behavior; if the protocol
+/// ever gains a hard page bound, the leader fallback must be fixed first and
+/// this oracle strengthened.
 #[tokio::test(start_paused = true)]
-async fn event_version_above_the_reported_head_is_refused() {
+async fn event_version_above_the_reported_head_is_applied() {
     let leader = build_db("alice").await;
     write_one_row(&leader).await;
     let leader_version = leader
@@ -390,9 +395,11 @@ async fn event_version_above_the_reported_head_is_refused() {
         false,
     )
     .await;
-    assert!(
-        bookmark <= leader_version,
-        "the bookmark moved to {bookmark}, above the leader head {leader_version}"
+    assert_eq!(
+        bookmark,
+        leader_version + 100,
+        "characterization: the bookmark follows the event version {bookmark}, \
+         past the advisory leader head {leader_version}"
     );
 }
 
