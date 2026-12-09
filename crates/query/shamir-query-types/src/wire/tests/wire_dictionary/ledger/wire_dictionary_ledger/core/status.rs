@@ -20,18 +20,6 @@ pub(in crate::wire::tests::wire_dictionary) const PLAIN_STRUCT_DRIFT_PROOFS: &[(
         "TransactionInfo",
         "crates/query/shamir-query-types/src/wire/codec/tests/derive/converted/batch_side/transaction_info_tests.rs",
     ),
-    (
-        "ExportStartReceipt",
-        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/export_start_receipt_tests.rs",
-    ),
-    (
-        "ExportStatusReceipt",
-        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/export_status_receipt_tests.rs",
-    ),
-    (
-        "ExportCancelReceipt",
-        "crates/query/shamir-query-types/src/wire/tests/wire_dictionary/step7_leaf_tests/export_cancel_receipt_tests.rs",
-    ),
 ];
 
 pub(in crate::wire::tests::wire_dictionary) const PLAIN_UNIT_ENUM_DRIFT_PROOFS: &[(&str, &str)] = &[

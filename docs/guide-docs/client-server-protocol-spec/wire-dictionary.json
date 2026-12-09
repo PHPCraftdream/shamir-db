@@ -8189,7 +8189,7 @@
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "hand-written serde impl (also shared with QueryValue bridge): serializes as the inner payload (QueryValue / InsertedRecord / bin bytes); deserialize_any routes bytes to IdBytes Per-variant \"wire\" labels repeat the variant name for reference only: NO variant-name key is emitted on the wire - the impl is self-describing (raw scalars/sequences/maps or inner payload), not an externally tagged enum.",
+   "reason": "hand-written serde impl (also shared with QueryValue bridge): serializes as the inner payload (QueryValue / InsertedRecord / bin bytes), except TypedReply is named DTO projection in Named mode and {reply_type_id: DTO} in numeric mode; deserialize_any routes bytes to IdBytes and strict unsigned reply envelopes to typed DTOs; other maps/scalars/sequences remain Direct.",
    "serde": [],
    "variants": [
     {

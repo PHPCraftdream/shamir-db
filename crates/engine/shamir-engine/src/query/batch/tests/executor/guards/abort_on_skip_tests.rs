@@ -325,7 +325,7 @@ async fn run_true_when_case(flag_abort: bool) -> BatchResponse {
                         fields.shift_remove("_id");
                     }
                 }
-                QueryRecord::Direct(_) | QueryRecord::IdBytes(_) => {}
+                QueryRecord::Direct(_) | QueryRecord::IdBytes(_) | QueryRecord::TypedReply(_) => {}
             }
         }
     }
