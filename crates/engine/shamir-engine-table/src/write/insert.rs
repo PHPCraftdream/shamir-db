@@ -28,6 +28,96 @@ use crate::write::write_helpers::{
 };
 use crate::TableResolver;
 
+/// #2128 — reserved filter markers that must NEVER appear as record map keys
+/// on the id-keyed insert path. Spellings are authoritative from the
+/// name-keyed `FilterValue` decoder (`filter_value_decoder.rs`). Detection
+/// resolves each key id via the LIVE reverse interner (`get_str`) and
+/// compares EXACT names — no snapshot of marker ids is taken (a snapshot
+/// would race with concurrent interning and could miss or mislabel ids).
+const IDMSGPACK_RESERVED_MARKERS: [&str; 6] = ["$ref", "$query", "$fn", "$expr", "$cond", "$param"];
+
+/// #2128: resolve `id` to its reserved-marker spelling, memoizing the live
+/// reverse-interner lookup (`Interner::get_str` — a no-mint read; ids never
+/// change names) once per distinct id across this op. Exact-name comparison
+/// only.
+fn reserved_marker_for_id(
+    id: u64,
+    interner: &shamir_types::core::interner::Interner,
+    name_cache: &RefCell<FxHashMap<u64, Option<std::sync::Arc<str>>>>,
+) -> Option<&'static str> {
+    let mut cache = name_cache.borrow_mut();
+    if let Some(cached) = cache.get(&id) {
+        let name = cached.as_deref();
+        return IDMSGPACK_RESERVED_MARKERS
+            .iter()
+            .find(|marker| Some(**marker) == name)
+            .copied();
+    }
+    let resolved = interner.get_str(&InternerKey::new(id));
+    let marker = IDMSGPACK_RESERVED_MARKERS
+        .iter()
+        .find(|candidate| Some(**candidate) == resolved.as_deref())
+        .copied();
+    cache.insert(id, resolved);
+    marker
+}
+
+/// #2128: recursively inspect every resolved map key id in `view` (top-level
+/// fields, nested maps, maps nested inside arrays), resolving each id via
+/// the live reverse interner against the exact reserved marker names,
+/// WITHOUT decoding the record to `QueryValue`. On the first match, fail
+/// with a typed `DbError::Validation` carrying the reserved marker name and
+/// the zero-based index of the offending input record within
+/// `op.records_idmsgpack`.
+fn reject_reserved_marker_keys(
+    view: &RecordView<'_>,
+    interner: &shamir_types::core::interner::Interner,
+    name_cache: &RefCell<FxHashMap<u64, Option<std::sync::Arc<str>>>>,
+    record_index: usize,
+) -> Result<(), shamir_storage::error::DbError> {
+    for (key, value) in view.fields() {
+        let id = key.id();
+        if let Some(marker) = reserved_marker_for_id(id, interner, name_cache) {
+            return Err(shamir_storage::error::DbError::Validation(format!(
+                "execute_insert_tx (id-keyed): reserved filter marker '{marker}' used as a record key (record {record_index})"
+            )));
+        }
+        match value {
+            shamir_types::record_view::RecordValue::Map(nested) => {
+                reject_reserved_marker_keys(&nested, interner, name_cache, record_index)?;
+            }
+            shamir_types::record_view::RecordValue::Arr(seq) => {
+                reject_reserved_marker_keys_in_seq(&seq, interner, name_cache, record_index)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Recurse through (possibly nested) array elements, rejecting reserved
+/// marker keys inside any map found at ANY depth — arrays of arrays of maps
+/// included.
+fn reject_reserved_marker_keys_in_seq(
+    seq: &shamir_types::record_view::RawSeq<'_>,
+    interner: &shamir_types::core::interner::Interner,
+    name_cache: &RefCell<FxHashMap<u64, Option<std::sync::Arc<str>>>>,
+    record_index: usize,
+) -> Result<(), shamir_storage::error::DbError> {
+    for elem in seq.iter() {
+        match elem {
+            shamir_types::record_view::RecordValue::Map(nested) => {
+                reject_reserved_marker_keys(&nested, interner, name_cache, record_index)?;
+            }
+            shamir_types::record_view::RecordValue::Arr(inner) => {
+                reject_reserved_marker_keys_in_seq(&inner, interner, name_cache, record_index)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl TableManager {
     /// FG-2/FG-7: optimistic-concurrency (CAS) version check for
     /// `UpdateOp`/`DeleteOp::expected_version`.
@@ -112,6 +202,49 @@ impl TableManager {
     ) -> DbResult<WriteResult> {
         let start = Instant::now();
         let interner = self.interner().get().await?;
+
+        // #2128: idmsgpack PREFLIGHT — run the complete per-record
+        // validation pass (structural `RecordView` map check,
+        // `validate_keys_resolve_interner`, reserved-marker walk) BEFORE any
+        // named-values bytes are staged below, so an id-keyed failure can
+        // never leave partial staging behind. The validated `RecordView`s
+        // are preserved and reused by the id-keyed branch and the
+        // RETURNING assembly, so no late validation or redundant rebuild
+        // remains.
+        let idmsgpack_views: Vec<RecordView<'_>> = if op.records_idmsgpack.is_empty() {
+            Vec::new()
+        } else {
+            // #2128: live reverse-interner name cache, memoized once per
+            // distinct key id across this op (`get_str` is a no-mint read;
+            // ids do not change names).
+            let name_cache: RefCell<FxHashMap<u64, Option<std::sync::Arc<str>>>> =
+                RefCell::new(FxHashMap::default());
+            let mut views = Vec::with_capacity(op.records_idmsgpack.len());
+            for (record_index, buf) in op.records_idmsgpack.iter().enumerate() {
+                // 1. Structural validation — reject non-map bytes.
+                let view = RecordView::new(buf.as_ref()).map_err(|e| {
+                    shamir_storage::error::DbError::Validation(format!(
+                        "execute_insert_tx (id-keyed): malformed record bytes: {e}"
+                    ))
+                })?;
+                // 2. Security spine — reject if any key id is unresolved.
+                validate_keys_resolve_interner(&view, interner).map_err(|e| {
+                    shamir_storage::error::DbError::Validation(format!(
+                        "execute_insert_tx (id-keyed): unresolved interner key — {e}"
+                    ))
+                })?;
+                // 2a (#2128): reserved-filter-marker key rejection — a
+                // recursive, zero-copy `RecordView` walk over EVERY resolved
+                // key id (top-level fields, nested maps, maps inside
+                // arrays), each resolved through the live reverse interner
+                // and compared against the exact marker names. The full
+                // record is never decoded to `QueryValue` for this check.
+                // First hit rejects the whole op.
+                reject_reserved_marker_keys(&view, interner, &name_cache, record_index)?;
+                views.push(view);
+            }
+            views
+        };
 
         // Resolve inline `$fn` computed fields first (fail-closed), then
         // intern field names.
@@ -368,6 +501,10 @@ impl TableManager {
         } else {
             // Batch-scoped FK membership cache for the id-keyed rows
             // (L4-RV-ENGINE-3C71057D — see the `values` branch above).
+            //
+            // #2128: structural / interner-resolution / reserved-marker
+            // validation already ran in the preflight above — the preserved
+            // `RecordView`s are reused here verbatim.
             let idmsgpack_fk_cache = BatchFkCache::new();
             // Collect validated bytes — validate-before-collect so we never
             // stage any bytes whose keys don't resolve (security invariant).
@@ -392,29 +529,17 @@ impl TableManager {
             // decode here. If a future use case needs defaults on id-keyed,
             // gate a decode-stamp-reencode behind `has_defaults` (variant (i)).
             let _has_defaults = !defaults.is_empty();
-            for buf in &op.records_idmsgpack {
-                // 1. Structural validation — reject non-map bytes.
-                let view = RecordView::new(buf.as_ref()).map_err(|e| {
-                    shamir_storage::error::DbError::Validation(format!(
-                        "execute_insert_tx (id-keyed): malformed record bytes: {e}"
-                    ))
-                })?;
-                // 2. Security spine — reject if any key id is unresolved.
-                validate_keys_resolve_interner(&view, interner).map_err(|e| {
-                    shamir_storage::error::DbError::Validation(format!(
-                        "execute_insert_tx (id-keyed): unresolved interner key — {e}"
-                    ))
-                })?;
+            for (record_index, view) in idmsgpack_views.iter().enumerate() {
                 // 2b (#1205): capture referenced ids for A8 off the SAME
-                // zero-copy `RecordView` lens step 2 just validated with —
+                // zero-copy `RecordView` lens the preflight validated with —
                 // no extra decode, just also recording ids this time.
                 shamir_types::codecs::interned::collect_referenced_ids_from_view(
-                    &view,
+                    view,
                     &mut tx.referenced_interner_ids,
                 );
                 // 3. Validators — only decode when validators are actually bound.
                 if has_validators {
-                    let qv = record_view_to_query_value(&view, interner)?;
+                    let qv = record_view_to_query_value(view, interner)?;
                     self.run_validators_qv(
                         WriteOp::Insert,
                         Some(&qv),
@@ -429,7 +554,9 @@ impl TableManager {
                     .await
                     .map_err(validator_failure_to_db_error)?;
                 }
-                idmsgpack_staged.push(Bytes::copy_from_slice(buf.as_ref()));
+                idmsgpack_staged.push(Bytes::copy_from_slice(
+                    op.records_idmsgpack[record_index].as_ref(),
+                ));
             }
             let ids = self.insert_tx_many_bytes(&idmsgpack_staged, tx).await?;
             // #1205: ids captured above (step 2b) into
@@ -458,13 +585,8 @@ impl TableManager {
             // id-keyed — matching `all_ids`.
             if !op.records_idmsgpack.is_empty() {
                 let id_offset = resolved_values.len();
-                for (i, buf) in op.records_idmsgpack.iter().enumerate() {
-                    let view = RecordView::new(buf.as_ref()).map_err(|e| {
-                        shamir_storage::error::DbError::Validation(format!(
-                            "execute_insert_tx (id-keyed return_result): malformed record bytes: {e}"
-                        ))
-                    })?;
-                    let qv = record_view_to_query_value(&view, interner)?;
+                for (i, view) in idmsgpack_views.iter().enumerate() {
+                    let qv = record_view_to_query_value(view, interner)?;
                     records.push(InsertedRecord {
                         id: Some(all_ids[id_offset + i]),
                         fields: qv,

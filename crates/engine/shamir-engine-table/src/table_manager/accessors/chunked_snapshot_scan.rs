@@ -34,7 +34,13 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::StreamExt;
 use shamir_storage::error::DbResult;
+
+/// Physical-history probe batch size: each endpoint probe below fetches
+/// EXACTLY ONE element — a single-key range seek at the structural
+/// metadata cutoff (see `probe_history_bounds`) and nothing more.
+const HISTORY_PROBE_BATCH: usize = 1;
 
 /// Task #2200 — how many chunk streams may be polled CONCURRENTLY inside
 /// `committed_stream_tx`'s chunked snapshot branch.
@@ -98,22 +104,39 @@ impl ChunkedSnapshotScan {
     /// chunk bounds. Each chunk is scanned by
     /// `MvccStore::snapshot_stream_range` at the pinned `version`.
     ///
-    /// BOUNDS ARE INTENTIONALLY `None, None`: the MVCC history `Store`
-    /// exposes no first/last-record endpoints (only `iter_stream` /
-    /// `iter_range_stream` / `iter_range_stream_reverse` and a count
-    /// estimate), and the PINNED first/last visible record bounds for this
-    /// snapshot are unavailable without scanning — a full scan to fetch them
-    /// would defeat the point of the cheap estimate. Unknown bounds degrade
-    /// the split to the deterministic whole-key-space uniform grid (see
-    /// `range_split`'s module docs): coverage, contiguity and chunk count
-    /// are unaffected; only balance suffers.
+    /// BOUNDS come from `probe_history_bounds`: ONE element read from an
+    /// ascending `Store::iter_range_stream(Some(floor), None, 1)` seek and
+    /// one from a reverse `Store::iter_range_stream_reverse(Some(floor),
+    /// None, 1)` over the MVCC history store, decoded with
+    /// `shamir_tx::decode_version_key`. Each probe reads at most ONE physical
+    /// item — no retry loop over the timestamp namespace.
+    /// These are the CURRENT PHYSICAL-HISTORY endpoints, NOT the precise
+    /// at-`version` visible-record endpoints (history keys are
+    /// `original_record_key || 0xFF || version_be` and also include 9-byte
+    /// timestamp keys; a non-version key AT the structural floor makes that
+    /// single-endpoint probe unavailable, i.e. one `None` bound):
+    /// the first record key ever written and the last one currently in
+    /// history may differ from the pinned snapshot's visible bounds, and the probed
+    /// result can VARY if concurrent writes or a history drain happen during
+    /// the probes. Correctness is unaffected either way — the split's outer
+    /// edges are unbounded, so chunks always cover the whole key space — and
+    /// determinism holds only for identical sampled bounds and identical
+    /// table content without concurrent mutation. When EITHER probe is
+    /// unavailable (empty or erroring stream → `None` bound), the scan keeps
+    /// ONE whole-space chunk (serial-equivalent shape) instead of guessing a
+    /// bound: coverage is trivially complete and no uniform grid is built.
+    /// Only when BOTH bounds are known does the split proceed via
+    /// `split_key_space` (a sub-16-byte bound still degrades it to the
+    /// deterministic whole-key-space uniform grid there).
     ///
     /// `estimated_rows` is a cheap estimate (record counter — never a full
     /// count); `0` yields one whole-space chunk (serial-equivalent shape).
     /// The worker count is `max_workers` clamped to `available_parallelism`
     /// (`1` floor); the merge's active width is additionally capped at
     /// `SCAN_CHUNK_CONCURRENCY.min(max_workers)`.
-    pub(crate) fn split_over(
+    /// The bound probe runs inside the caller's async stream body, so this
+    /// is `async`.
+    pub(crate) async fn split_over(
         mvcc: Arc<shamir_tx::MvccStore>,
         batch: usize,
         version: u64,
@@ -125,8 +148,8 @@ impl ChunkedSnapshotScan {
         let workers = max_workers
             .max(1)
             .min(std::thread::available_parallelism().map_or(1, |n| n.get()));
-        let chunks =
-            shamir_storage::core::range_split::split_key_space(None, None, estimated_rows, workers);
+        let (first, last) = probe_history_bounds(&mvcc).await;
+        let chunks = chunks_for(first.as_deref(), last.as_deref(), estimated_rows, workers);
         Self::new(mvcc, batch, version, chunks, max_workers.max(1))
     }
 
@@ -189,6 +212,150 @@ pub(crate) fn new_for_test(
     chunks: Vec<shamir_storage::core::range_split::KeyChunk>,
 ) -> impl futures::Stream<Item = DbResult<Vec<(Bytes, Bytes)>>> + Unpin {
     ChunkedSnapshotScan::new_for_test(mvcc, batch, version, lifecycle, chunks)
+}
+
+/// Probe the MVCC history store ONCE per endpoint for the first and last
+/// RECORD-ID key bounds: one element from an ascending single-key range seek
+/// and one from the reverse seek, decoding EXACTLY the first physical item
+/// of each — no retry loop.
+///
+/// Why the seek floor (continuation 7): physical history keys are
+/// `original_record_key || 0xFF || version_be` PLUS 9-byte
+/// `[0x00][version_be]` timestamp metadata keys, one per commit. Those two
+/// namespaces OVERLAP byte-range-wise for 16-byte record ids, so no fixed
+/// constructor-domain floor can reliably exclude the metadata keys. Instead
+/// the floor is STRUCTURAL and DYNAMIC: just past the highest SETTLED
+/// metadata key `[0x00][be(current_committed_version() + 1)]`. A 9-byte
+/// candidate metadata key for that version is built first, then ONE `0x00`
+/// byte is appended to form a 10-byte lower bound: every timestamp metadata
+/// key is exactly 9 bytes (`[TS_TAG][version_be:8]`), so the candidate
+/// 9-byte key and every earlier timestamp key compare strictly below its
+/// 10-byte extension, including the candidate metadata key of the next
+/// version itself. Because `iter_range_stream` is inclusive, this length
+/// extension is what prevents the next version's own metadata key from
+/// being returned as the first physical item. Every timestamp key through
+/// the current committed version (and the candidate `+1`) sorts strictly
+/// below the floor, so the first physical item at/after the floor is a
+/// record version key (or nothing). This is a BEST-EFFORT cutoff, not a
+/// global exclusion of timestamp metadata: a concurrent commit that settles
+/// a NEWER version before/during the probes places its metadata key ABOVE
+/// the floor, and the single decoded item is then a non-version key — the
+/// probe returns `None` for that endpoint.
+///
+/// GATING and CAVEATS: if the history backend does NOT advertise a NATIVE
+/// reverse range cursor (`supports_native_reverse_range_scan()`), NO probe
+/// runs at all — the default reverse implementation would drain the entire
+/// forward range into memory. A `checked_add` overflow, a non-version item
+/// at a probe, an empty/drained stream or a storage error each yields
+/// `None` for that endpoint — the caller keeps ONE whole-space chunk (see
+/// `chunks_for`) rather than retrying. The sampled endpoints are the
+/// CURRENT physical-history bounds and can VARY under concurrent writes
+/// or drains during the probes (see `split_over`'s doc); the split's outer
+/// edges stay UNBOUNDED, so excluding record ids below the floor cannot
+/// lose coverage.
+async fn probe_history_bounds(mvcc: &shamir_tx::MvccStore) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    // Gate BEFORE any stream is built: a non-native reverse backend would
+    // otherwise pay the default reverse path's whole-range drain per probe.
+    if !mvcc.supports_native_range_scan() || !mvcc.supports_native_reverse_range_scan() {
+        return (None, None);
+    }
+    // Structural metadata cutoff: build the 9-byte candidate metadata key
+    // for `next_version` (`[0x00][version_be]`), then append one `0x00` to
+    // form a 10-byte floor just past that key — timestamp metadata keys are
+    // exactly 9 bytes, so all settled timestamp keys (through `next_version`)
+    // compare strictly below the extension. A future/concurrent metadata key
+    // at a higher version sorts above the floor and may still trigger the
+    // fallback. Likewise, record ids whose relative timestamp is below about
+    // `next_version / 256` (only possible with a system clock near the id
+    // epoch) sort below the floor; they fall into the unbounded first chunk.
+    // Both cases cost balance only, never coverage or order.
+    let Some(next_version) = mvcc.current_committed_version().checked_add(1) else {
+        return (None, None);
+    };
+    let mut floor = Vec::with_capacity(10);
+    floor.push(0x00u8);
+    floor.extend_from_slice(&next_version.to_be_bytes());
+    floor.push(0x00u8);
+    let floor = Bytes::from(floor);
+    let history = mvcc.history_store();
+    let mut ascending = history.iter_range_stream(Some(floor.clone()), None, HISTORY_PROBE_BATCH);
+    let first = probe_endpoint(&mut ascending).await;
+    let mut descending = history.iter_range_stream_reverse(Some(floor), None, HISTORY_PROBE_BATCH);
+    let last = probe_endpoint(&mut descending).await;
+    (first, last)
+}
+
+/// Decode EXACTLY the FIRST physical item of the stream (the stream yields
+/// one single-item batch at `HISTORY_PROBE_BATCH = 1`): `Some(decoded
+/// original key)` only for a nonempty record-version key; `None` on storage
+/// error, exhaustion, or any non-version / empty-original key. NO retry
+/// loop — one item per endpoint, full stop.
+async fn probe_endpoint<S>(stream: &mut S) -> Option<Vec<u8>>
+where
+    S: futures::Stream<
+            Item = Result<
+                Vec<(shamir_storage::types::RecordKey, Bytes)>,
+                shamir_storage::error::DbError,
+            >,
+        > + Unpin,
+{
+    let batch = stream.next().await?.ok()?; // Option ? then Result::ok then Option ? — errors become None
+    let key = batch.first()?.0.as_slice();
+    match shamir_tx::decode_version_key(key) {
+        Some((original, _version)) if !original.is_empty() => Some(original.to_vec()),
+        _ => None,
+    }
+}
+
+/// Shared chunk computation for `split_over` (and the test seam below):
+/// when EITHER probed bound is `None` (probe unavailable — empty, drained,
+/// or erroring history stream), keep ONE whole-space chunk rather than
+/// handing a missing bound to `split_key_space` and getting its uniform-grid
+/// fallback. With both bounds present, delegate to `split_key_space` (a
+/// sub-16-byte bound still degrades to the uniform grid inside it).
+fn chunks_for(
+    first: Option<&[u8]>,
+    last: Option<&[u8]>,
+    estimated_rows: u64,
+    workers: usize,
+) -> Vec<shamir_storage::core::range_split::KeyChunk> {
+    if first.is_none() || last.is_none() {
+        // A missing endpoint means the probe could not see ANY record side;
+        // guessing a bound would only produce the uniform grid. One
+        // whole-space chunk keeps the scan correct (and serial-shaped).
+        return vec![shamir_storage::core::range_split::KeyChunk { lo: None, hi: None }];
+    }
+    shamir_storage::core::range_split::split_key_space(first, last, estimated_rows, workers)
+}
+
+/// Test-only seam (#2200 continuation 7): call the REAL `split_over`
+/// (batch = 1, version = the store's current committed version) and capture
+/// the ACTUAL pending chunk list from the returned scan's `pending` queue
+/// before any poll has started chunks. This exercises the exact production
+/// probe + split wiring (including the `TEST_SPLIT_OVER_CALLS` traffic and
+/// the reverse-scan capability gate), so reverting the split to the
+/// `None, None` fallback fails the distribution regression. Because it
+/// increments the global `TEST_SPLIT_OVER_CALLS` counter, callers must be
+/// `#[serial_test::serial]`. No production API is widened.
+#[cfg(test)]
+pub(crate) async fn split_over_chunks_for_test(
+    mvcc: &std::sync::Arc<shamir_tx::MvccStore>,
+    estimated_rows: u64,
+    max_workers: usize,
+) -> Vec<shamir_storage::core::range_split::KeyChunk> {
+    let scan = ChunkedSnapshotScan::split_over(
+        std::sync::Arc::clone(mvcc),
+        1,
+        mvcc.current_committed_version(),
+        estimated_rows,
+        max_workers,
+    )
+    .await;
+    let mut chunks = Vec::new();
+    while let Some((_index, chunk)) = scan.pending.next_chunk() {
+        chunks.push(chunk);
+    }
+    chunks
 }
 
 /// One chunk's pinned row-batch stream: `MvccStore::snapshot_stream_range`

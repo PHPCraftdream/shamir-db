@@ -72,6 +72,18 @@ export function asBytes(v: unknown, what: string): Uint8Array {
   throw new Error(`${what}: expected binary, got ${typeof v}`);
 }
 
+/**
+ * Coerce a msgpack-decoded u64 (number or bigint) to `bigint`, else throw
+ * with a label. Rejects missing/null and fractional values with a typed
+ * `Error` instead of letting a bare `BigInt(...)` cast throw an untyped
+ * TypeError/RangeError. Shared by the `auth_ok` and `resume_ok` decoders.
+ */
+export function asIntegerNs(v: unknown, what: string): bigint {
+  if (typeof v === 'bigint') return v;
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);
+  throw new Error(`${what}: expected integer, got ${typeof v}`);
+}
+
 /** Result of a successful SCRAM handshake. */
 export interface HandshakeResult {
   sessionId: Uint8Array;
@@ -144,7 +156,13 @@ export async function runHandshake(
   // --- msg2: challenge ---
   // rmp_serde encodes structs as arrays: [salt, memory_kb, time, parallelism,
   // argon2_version, server_nonce]
-  const chArr = decode(await framer.recv()) as unknown[];
+  const chDecoded: unknown = decode(await framer.recv());
+  // Nil/garbage challenge: a non-array decode result (e.g. msgpack nil →
+  // null) must refuse typed, never reach the positional reads below.
+  if (!Array.isArray(chDecoded)) {
+    throw new Error('challenge: unexpected non-array response');
+  }
+  const chArr: unknown[] = chDecoded;
   const salt = asBytes(chArr[CH_SALT], 'challenge.salt');
   const serverNonce = asBytes(chArr[CH_SERVER_NONCE], 'challenge.server_nonce');
   const kdf: KdfParams = {
@@ -185,14 +203,19 @@ export async function runHandshake(
   // --- msg4: auth_ok | error ---
   // rmp_serde AuthOk array: [server_signature, server_pub_key, identity_sig,
   //                           session_id, expires_at_ns, ...]
-  const okRaw = decode(await framer.recv()) as unknown[] | { error?: string };
-  if (!Array.isArray(okRaw)) {
-    const errMap = okRaw as { error?: string };
-    if (typeof errMap.error === 'string') {
-      throw new Error(`authentication failed: ${errMap.error}`);
+  const okDecoded: unknown = decode(await framer.recv());
+  if (!Array.isArray(okDecoded)) {
+    // A nil frame decodes to null: reading `.error` on null would throw an
+    // untyped TypeError — guard the object shape before the error-map path.
+    if (okDecoded !== null && typeof okDecoded === 'object' &&
+        typeof (okDecoded as { error?: unknown }).error === 'string') {
+      throw new Error(
+        `authentication failed: ${(okDecoded as { error: string }).error}`,
+      );
     }
     throw new Error(`auth_ok: unexpected non-array response`);
   }
+  const okRaw: unknown[] = okDecoded;
   const serverSignature = asBytes(okRaw[OK_SERVER_SIG], 'auth_ok.server_signature');
   const sessionId = asBytes(okRaw[OK_SESSION_ID], 'auth_ok.session_id');
   const serverPubKey = asBytes(okRaw[OK_SERVER_PUB], 'auth_ok.server_pub_key');
@@ -208,14 +231,14 @@ export async function runHandshake(
     throw new Error('auth_ok.session_id must be 32 bytes');
   }
 
-  const expiresAtNs = BigInt(okRaw[OK_EXPIRES_AT_NS] as number | bigint);
+  const expiresAtNs = asIntegerNs(okRaw[OK_EXPIRES_AT_NS], 'auth_ok.expires_at_ns');
 
   // Optional trailing fields: resumption_ticket, resumption_expires_at_ns
   const resumptionTicket =
     okRaw[5] instanceof Uint8Array ? okRaw[5] : undefined;
   const resumptionExpiresAtNs =
     okRaw[6] !== undefined && okRaw[6] !== null
-      ? BigInt(okRaw[6] as number | bigint)
+      ? asIntegerNs(okRaw[6], 'auth_ok.resumption_expires_at_ns')
       : undefined;
 
   // Positional index 7: server_query_version (u8, default 0).

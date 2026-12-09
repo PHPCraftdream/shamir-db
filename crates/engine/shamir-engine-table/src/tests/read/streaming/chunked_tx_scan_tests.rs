@@ -930,3 +930,7 @@ async fn acceptance_serial_and_chunked_outputs_equivalent_at_same_pin() {
     }
     assert_serial_chunked_equivalent_at_same_pin(&tbl, &mvcc, &gate, 2, "label-derived ids").await;
 }
+
+// NOTE: the continuation-6 history-endpoint probe → chunk-distribution
+// regression (`split_over_probed_history_bounds_yield_balanced_populated_chunks`)
+// lives in the sibling module `staged_overlay_order_tests.rs`.

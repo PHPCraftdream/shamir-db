@@ -526,6 +526,22 @@ pub trait Store: Send + Sync {
         false
     }
 
+    /// Whether [`Self::iter_range_stream_reverse`] is a NATIVE reverse
+    /// range scan — i.e. the backend seeks directly to the bounds and
+    /// walks them high → low, instead of falling back to the default
+    /// implementation, which DRAINS the entire forward range into memory
+    /// (`default_reverse`, O(N) memory) before reversing it.
+    ///
+    /// Default: `false` (the honest answer — the default reverse impl IS
+    /// the drain-into-memory fallback). Backends with a genuine native
+    /// reverse cursor override to `true`; wrappers forward to the wrapped
+    /// store ONLY when the wrapper passes the range bounds through
+    /// unchanged. Additive and default-false so every existing backend
+    /// keeps its current (safe, if memory-heavy) behavior.
+    fn supports_native_reverse_range_scan(&self) -> bool {
+        false
+    }
+
     /// Same as `iter_range_stream`, but walks the range in
     /// REVERSE byte order — high → low. Used by reverse-iter
     /// sorted-index reads: `lookup_last_k`, `lookup_max`, and

@@ -162,6 +162,17 @@ fn challenge_trailing_byte_is_rejected() {
 }
 
 #[test]
+fn challenge_trailing_byte_and_incomplete_array_header_are_rejected() {
+    let mut one_byte = encode_challenge(&valid());
+    one_byte.push(0xc0);
+    assert_invalid_challenge(&one_byte);
+
+    let mut incomplete_array = encode_challenge(&valid());
+    incomplete_array.push(0x92);
+    assert_invalid_challenge(&incomplete_array);
+}
+
+#[test]
 fn challenge_non_map_input_is_rejected() {
     assert_invalid_challenge(&rmp_serde::to_vec(&valid()).unwrap());
     assert_invalid_challenge(&[]);
@@ -285,6 +296,17 @@ fn finish_rejects_trailing_byte_and_garbage() {
     assert_invalid_finish(&buf);
     assert_invalid_finish(&[]);
     assert_invalid_finish(&[0xc1]);
+}
+
+#[test]
+fn finish_trailing_byte_and_incomplete_array_header_are_rejected() {
+    let mut one_byte = rmp_serde::to_vec_named(&valid_finish()).unwrap();
+    one_byte.push(0xc0);
+    assert_invalid_finish(&one_byte);
+
+    let mut incomplete_array = rmp_serde::to_vec_named(&valid_finish()).unwrap();
+    incomplete_array.push(0x92);
+    assert_invalid_finish(&incomplete_array);
 }
 
 #[derive(Deserialize)]

@@ -31,7 +31,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use crate::table_manager::accessors::chunked_snapshot_scan::{
-    TestChunkStreamLifecycle, TEST_SPLIT_OVER_CALLS,
+    split_over_chunks_for_test, TestChunkStreamLifecycle, TEST_SPLIT_OVER_CALLS,
 };
 use crate::TableManager;
 
@@ -545,4 +545,102 @@ async fn all_empty_chunks_more_than_cap_complete_in_single_poll() {
     assert!(batches.is_empty(), "empty table must stream no rows");
     assert_eq!(lifecycle.started.load(AtomicOrdering::Relaxed), 6);
     assert_eq!(lifecycle.finished.load(AtomicOrdering::Relaxed), 6);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// History-endpoint probe → chunk distribution (continuation 6; moved here from
+// `chunked_tx_scan_tests.rs`, reusing THIS module's `make_mvcc_table` /
+// `insert_at_id` helpers)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Regression for the continuation-7 bound probe: the REAL `split_over`
+/// must read the FIRST/LAST record-key endpoints from the MVCC history store
+/// (one element from an ascending single-key range seek at the structural
+/// metadata cutoff just past the highest settled version + one from the
+/// reverse seek, decoded via `decode_version_key` — at most ONE physical
+/// item per endpoint) and interpolate chunks over them instead of falling
+/// back to the `None, None` whole-space chunk.
+///
+/// Fixture: 160 `RecordId::from_ts_seq` ids at uniformly stepped timestamps
+/// (1 day apart, i.e. 86_400_000_000 µs), written directly through the MVCC
+/// store and flushed with `drain_to_history` so the history store holds one
+/// version key (`id || 0xFF || version`) per row. With `estimated_rows = 160`
+/// and `workers = 4` (clamped to `available_parallelism`, so effectively
+/// `min(4, cores)`) the split targets `4 * workers` linearly spaced chunks
+/// over the probed `[first, last]` span; uniform timestamps therefore give
+/// ~10 rows per chunk (a generous max < N ceiling is asserted, plus > 1
+/// populated chunk — reverting the split to the `None, None` fallback
+/// yields exactly ONE whole-space chunk, failing both assertions).
+///
+/// The chunks are obtained through `split_over_chunks_for_test`, which runs
+/// the REAL production `split_over` (probe + split wiring, including the
+/// global `TEST_SPLIT_OVER_CALLS` traffic — hence the `#[serial_test::serial]`
+/// coordination) and captures its actual pending chunk list; distribution is
+/// counted with the public `KeyChunk::contains`.
+#[tokio::test]
+#[serial_test::serial]
+async fn split_over_probed_history_bounds_yield_balanced_populated_chunks() {
+    let (tbl, mvcc, _gate) = make_mvcc_table().await;
+    // Post-epoch (custom RecordId epoch 1_769_817_600_000_000) and small
+    // relative to it, so the big-endian timestamp prefixes are the realistic
+    // small positive bytes the production probe sees.
+    const TS_BASE: i64 = 1_800_000_000_000_000;
+    const STEP_US: i64 = 86_400_000_000; // one day
+    const N: u64 = 160;
+    let mut ids: Vec<Vec<u8>> = Vec::with_capacity(N as usize);
+    for i in 0..N {
+        let id = RecordId::from_ts_seq(TS_BASE + i as i64 * STEP_US, 1);
+        insert_at_id(&mvcc, &tbl, id, 4).await;
+        ids.push(id.as_bytes().to_vec());
+    }
+    ids.sort();
+    mvcc.drain_to_history().await.unwrap();
+
+    let chunks = split_over_chunks_for_test(&mvcc, N, 4).await;
+    // The production path clamps workers to `available_parallelism`, so no
+    // fixed chunk count is assumed here; only that the split is NOT the
+    // single `None, None` fallback chunk and covers fewer than all N rows
+    // in the largest populated chunk.
+    assert!(
+        chunks.len() > 1,
+        "probed bounds must produce a multi-chunk interpolated split (got {})",
+        chunks.len()
+    );
+    let populated: Vec<&KeyChunk> = chunks
+        .iter()
+        .filter(|c| ids.iter().any(|k| c.contains(k)))
+        .collect();
+    assert!(
+        populated.len() > 1,
+        "probed bounds must spread rows over multiple chunks (got {} populated)",
+        populated.len()
+    );
+    let max_chunk: usize = populated
+        .iter()
+        .map(|c| ids.iter().filter(|k| c.contains(k)).count())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_chunk < N as usize,
+        "largest populated chunk holds {max_chunk} of {N} rows; interpolated \
+         split must be better balanced than the whole-N ceiling"
+    );
+}
+
+/// Empty history store: BOTH probes come up `None`, so the fallback keeps ONE
+/// whole-space chunk (`lo: None, hi: None`) — never an interpolated grid over
+/// guessed bounds. Runs the REAL `split_over` through the seam, hence the
+/// `#[serial_test::serial]` coordination on `TEST_SPLIT_OVER_CALLS`.
+#[tokio::test]
+#[serial_test::serial]
+async fn split_over_empty_history_falls_back_to_single_whole_space_chunk() {
+    let (_tbl, mvcc, _gate) = make_mvcc_table().await;
+    let chunks = split_over_chunks_for_test(&mvcc, 160, 4).await;
+    assert_eq!(
+        chunks.len(),
+        1,
+        "empty history must yield exactly one chunk"
+    );
+    assert_eq!(chunks[0].lo, None);
+    assert_eq!(chunks[0].hi, None);
 }

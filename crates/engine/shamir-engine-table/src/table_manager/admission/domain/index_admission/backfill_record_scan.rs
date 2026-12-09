@@ -173,7 +173,8 @@ impl TableManager {
                         pin,
                         estimate,
                         shamir_tunables::store_defaults::MAX_SCAN_WORKERS,
-                    ),
+                    )
+                    .await,
                     strict_key_decode,
                 ))
             } else {
