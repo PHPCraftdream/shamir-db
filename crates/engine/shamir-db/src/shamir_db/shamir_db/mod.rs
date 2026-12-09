@@ -16,8 +16,8 @@ mod tests;
 pub(crate) use catalog::group_tables_by_repo;
 pub(crate) use catalog::{database_name_case_duplicate, database_name_duplicate_refusal};
 pub use catalog::{
-    database_name_refusal_rule, is_reserved_db_name, ArtifactKind, ExpiredOwnerWait, ShutdownReport,
-    ShutdownWaitStage, KIND_FIELD, RESERVED_DB_NAMES,
+    database_name_refusal_rule, is_reserved_db_name, ArtifactKind, ExpiredOwnerWait,
+    ShutdownReport, ShutdownWaitStage, KIND_FIELD, RESERVED_DB_NAMES,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use catalog::{

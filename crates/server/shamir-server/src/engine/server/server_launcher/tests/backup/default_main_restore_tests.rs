@@ -58,6 +58,7 @@ async fn run_restore() {
                     }
                     let _ = outcome_tx.send(ok);
                 },
+                || {},
             )
         })
         .await
