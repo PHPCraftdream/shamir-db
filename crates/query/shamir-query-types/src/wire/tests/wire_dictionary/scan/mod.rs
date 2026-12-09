@@ -1,4 +1,5 @@
 pub(super) mod fixtures;
+pub(super) mod operands;
 pub(super) use crate::wire::tests::wire_dictionary::ledger::wire_dictionary_ledger;
 pub(super) mod parts;
 #[path = "parts/wire_dictionary_scan_authorization.rs"]
