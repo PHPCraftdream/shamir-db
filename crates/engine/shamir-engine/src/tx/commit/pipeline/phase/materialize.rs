@@ -21,6 +21,43 @@ use super::commit_phases::{
 };
 
 #[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct PreVisibilityPublishHook {
+    pub(crate) reached: tokio::sync::Notify,
+    pub(crate) resume: tokio::sync::Notify,
+    pub(crate) armed: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl PreVisibilityPublishHook {
+    pub(crate) fn new() -> Self {
+        Self {
+            reached: tokio::sync::Notify::new(),
+            resume: tokio::sync::Notify::new(),
+            armed: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) static TEST_PRE_VISIBILITY_PUBLISH_HOOK: std::sync::OnceLock<
+    std::sync::Arc<PreVisibilityPublishHook>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+async fn fire_pre_visibility_publish_hook(_repo: &RepoCore) {
+    if let Some(hook) = TEST_PRE_VISIBILITY_PUBLISH_HOOK.get() {
+        if hook.armed.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            hook.reached.notify_one();
+            hook.resume.notified().await;
+        }
+    }
+}
+
+#[cfg(not(test))]
+async fn fire_pre_visibility_publish_hook(_repo: &RepoCore) {}
+
+#[cfg(test)]
 pub(in crate::tx) static TEST_PRE_MATERIALIZE_REPO: std::sync::OnceLock<String> =
     std::sync::OnceLock::new();
 
@@ -232,6 +269,7 @@ pub(in crate::tx) async fn materialize(
 
     // WAL acceptance is not completion: only fully visible projections let W
     // pass this version. Vector delta failure remains recovery bookkeeping.
+    fire_pre_visibility_publish_hook(repo).await;
     let changefeed_event = settle_visible(repo, version_guard, prepared_journal, visible);
 
     // Phase 6 settles inline success; on deferral the orphan remains pending.

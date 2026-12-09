@@ -7,7 +7,105 @@ use crate::query::batch::executor_traits::BatchResolver;
 use crate::query::TableRef;
 use crate::table::TableManager;
 
-/// B06 one-shot pause after graph acquisition, before an FK role decision.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct SetAfterBeginHook {
+    pub(crate) reached: tokio::sync::Notify,
+    pub(crate) resume: tokio::sync::Notify,
+    pub(crate) calls: std::sync::atomic::AtomicUsize,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl SetAfterBeginHook {
+    pub(crate) fn new() -> Self {
+        Self {
+            reached: tokio::sync::Notify::new(),
+            resume: tokio::sync::Notify::new(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            armed: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+
+    pub(crate) async fn fire(&self) {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self
+            .armed
+            .compare_exchange(
+                true,
+                false,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.reached.notify_one();
+            self.resume.notified().await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct SetRetryWaitHook {
+    pub(crate) reached: tokio::sync::Notify,
+    pub(crate) resume: tokio::sync::Notify,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl SetRetryWaitHook {
+    pub(crate) fn new() -> Self {
+        Self {
+            reached: tokio::sync::Notify::new(),
+            resume: tokio::sync::Notify::new(),
+            armed: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+
+    async fn fire(&self) {
+        if self
+            .armed
+            .compare_exchange(
+                true,
+                false,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.reached.notify_one();
+            self.resume.notified().await;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) static TEST_SET_RETRY_WAIT_HOOK: std::sync::OnceLock<std::sync::Arc<SetRetryWaitHook>> =
+    std::sync::OnceLock::new();
+
+#[cfg(test)]
+async fn fire_set_retry_wait_hook() {
+    if let Some(hook) = TEST_SET_RETRY_WAIT_HOOK.get() {
+        hook.fire().await;
+    }
+}
+
+#[cfg(not(test))]
+async fn fire_set_retry_wait_hook() {}
+
+#[cfg(test)]
+pub(crate) async fn fire_set_after_begin_hook() {
+    if let Some(hook) = TEST_SET_AFTER_BEGIN_HOOK.get() {
+        hook.fire().await;
+    }
+}
+
+#[cfg(test)]
+pub(crate) static TEST_SET_AFTER_BEGIN_HOOK: std::sync::OnceLock<
+    std::sync::Arc<SetAfterBeginHook>,
+> = std::sync::OnceLock::new();
+
 /// Each Notify has one waiter; notify_one retains an early permit.
 #[cfg(test)]
 #[derive(Debug)]
@@ -539,6 +637,138 @@ pub(in crate::query::batch) fn stage_unique_retry_cause(
             Some(UniqueRetryCause::TargetIndexMatch)
         }
         _ => None,
+    }
+}
+
+/// Retry an implicit single-op SET only after the repository's contiguous
+/// visible prefix covers the versions already allocated when the attempt
+/// failed (see [`wait_for_retry_snapshot`] for why that bound — and only
+/// that bound — guarantees the fresh snapshot sees the conflicting winner).
+/// Current-state index lookups can observe a row before that prefix advances.
+/// On budget exhaustion the LAST retryable error is returned unchanged — the
+/// same client-facing translation the INSERT wrapper has always produced.
+pub(in crate::query::batch) async fn retry_set_on_unique_violation<F, Fut, T>(
+    mut attempt: F,
+    repo: &crate::tx::RepoCore,
+    alias: &str,
+    cancel: Option<std::sync::Arc<shamir_tx::CancelHandle>>,
+) -> Result<T, BatchError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, (BatchError, Option<UniqueRetryCause>)>>,
+{
+    let mut last_err: Option<BatchError> = None;
+    for attempt_number in 0..UNIQUE_CONFLICT_RETRY_ATTEMPTS {
+        match attempt().await {
+            Ok(value) => return Ok(value),
+            Err((error, Some(UniqueRetryCause::TargetIndexMatch)))
+            | Err((error, Some(UniqueRetryCause::StaleSnapshotTarget))) => {
+                last_err = Some(error);
+                if attempt_number + 1 < UNIQUE_CONFLICT_RETRY_ATTEMPTS {
+                    fire_set_retry_wait_hook().await;
+                    wait_for_retry_snapshot(repo, alias, cancel.as_deref()).await?;
+                }
+            }
+            Err((error, None)) => return Err(error),
+        }
+    }
+    // Budget exhausted — surface the last retryable error unchanged (the
+    // caller's error translation, e.g. `QueryError { code: None,
+    // message: "implicit SET target row is outside the transaction snapshot"`
+    // } for the typed stale-snapshot race, is the client-facing contract).
+    #[expect(
+        clippy::expect_used,
+        reason = "guard: loop budget guarantees a prior error"
+    )]
+    Err(last_err.expect("loop runs at least once, so an exhausted budget always has an error"))
+}
+
+/// Timeout for the retry visibility wait. Generous enough for normal
+/// commit-pipeline settling (a stalled/unsettled commit is anomalous and
+/// surfaced to the client instead of stalling the request forever).
+const RETRY_VISIBILITY_WAIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait until every version ALLOCATED as of now is materialized or aborted.
+///
+/// The target is [`shamir_tx::RepoTxGate::version_allocation_high_water_mark`], read
+/// AFTER the failed attempt returned. That counter is incremented BEFORE any
+/// commit-phase work (`assign_next_version`, `core.rs`), so the conflicting
+/// winner — whether it caused a stage-time `ImplicitSetSnapshotRace` or a
+/// commit-time `UniqueViolation` — must already have a version ≤ this bound.
+/// A narrower bound such as `last_committed()` is NOT safe: the winner may
+/// still be mid-publish (data/index written, `settle_visible` not yet run)
+/// when the loser detects it, so only the allocation mark covers it.
+/// `await_visible` waits for the CONTIGUOUS completion watermark to pass the
+/// bound, so any preexisting gap between the old snapshot floor and the
+/// winner is also filled, and later allocations beyond the bound are simply
+/// excluded — the wait is bounded by already-started commits, never by
+/// unbounded future writers. The next `open_snapshot` registers at the
+/// completion watermark (`register_snapshot`, `snapshot.rs`), which by then
+/// is ≥ the winner's version, so the retry's snapshot sees the winner's row.
+/// BOUNDED: [`shamir_tx::RepoTxGate::await_visible`] polls indefinitely (50 ms slices,
+/// `progress.rs`) and only returns on visibility/reopen, so the wait is
+/// capped at [`RETRY_VISIBILITY_WAIT_BUDGET`]. On timeout (or `ReopenRequired`)
+/// NO further attempt is opened — the caller's `?` returns the typed
+/// `QueryError` to the client unchanged. Cancellation-aware: the wait races
+/// the request's cancel handle and returns `BatchError::Cancelled` first.
+/// `await_visible` is documented cancel-safe, so dropping its future on
+/// timeout/cancel only releases the waiter registration.
+async fn wait_for_retry_snapshot(
+    repo: &crate::tx::RepoCore,
+    alias: &str,
+    cancel: Option<&shamir_tx::CancelHandle>,
+) -> Result<(), BatchError> {
+    let gate = repo
+        .tx_gate()
+        .await
+        .map_err(|error| BatchError::QueryError {
+            alias: alias.to_string(),
+            message: format!("retry visibility gate: {error}"),
+            code: error.code().map(str::to_owned),
+        })?;
+    let visibility_target = gate.version_allocation_high_water_mark();
+    let visibility_wait = gate.await_visible(visibility_target);
+    tokio::pin!(visibility_wait);
+    let timeout = tokio::time::sleep(RETRY_VISIBILITY_WAIT_BUDGET);
+    tokio::pin!(timeout);
+    let outcome = if let Some(cancel) = cancel {
+        tokio::select! {
+            biased;
+            _ = cancel.wait_cancelled() => return Err(BatchError::Cancelled),
+            () = &mut timeout => {
+                return Err(BatchError::QueryError {
+                    alias: alias.to_string(),
+                    message: format!(
+                        "unique retry visibility wait exceeded {RETRY_VISIBILITY_WAIT_BUDGET:?} \
+                         for version {visibility_target}; no further attempt opened",
+                    ),
+                    code: Some("unique_retry_visibility_wait_timeout".to_string()),
+                });
+            }
+            outcome = &mut visibility_wait => outcome,
+        }
+    } else {
+        tokio::select! {
+            () = &mut timeout => {
+                return Err(BatchError::QueryError {
+                    alias: alias.to_string(),
+                    message: format!(
+                        "unique retry visibility wait exceeded {RETRY_VISIBILITY_WAIT_BUDGET:?} \
+                         for version {visibility_target}; no further attempt opened",
+                    ),
+                    code: Some("unique_retry_visibility_wait_timeout".to_string()),
+                });
+            }
+            outcome = &mut visibility_wait => outcome,
+        }
+    };
+    match outcome {
+        shamir_tx::repo_tx_gate::VisibleOutcome::Visible => Ok(()),
+        shamir_tx::repo_tx_gate::VisibleOutcome::ReopenRequired => Err(BatchError::QueryError {
+            alias: alias.to_string(),
+            message: "repository requires reopen before unique retry".to_string(),
+            code: Some("repo_requires_reopen".to_string()),
+        }),
     }
 }
 
