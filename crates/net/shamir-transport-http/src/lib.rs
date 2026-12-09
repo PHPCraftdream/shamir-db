@@ -14,10 +14,12 @@ pub mod server;
 mod tests;
 
 pub use budget::{BodyBudget, BodyReservation};
-pub use config::{Endpoint, EndpointSet, HttpLimits, HttpServerConfig};
+pub use config::{
+    Endpoint, EndpointSet, ForbiddenBodyFn, GateDenialResponse, HttpLimits, HttpServerConfig,
+};
 pub use gate::{
-    AuthHeader, ConnAdmission, ExecOutcome, ExecStatus, GateDecision, PeerInfo, RestExecutor,
-    TokenGate,
+    AuthHeader, ConnAdmission, ExecOutcome, ExecStatus, GateDecision, PeerInfo, RequestMetadata,
+    RestExecutor, TokenGate,
 };
 pub use server::accept::{serve, serve_with_login, serve_with_routes, serve_with_ws, ServeError};
 pub use server::routes::ws::{

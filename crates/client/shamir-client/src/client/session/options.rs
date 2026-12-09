@@ -8,6 +8,10 @@ use zeroize::Zeroizing;
 use crate::client::transport::token::TokenTrust;
 use crate::error::ClientError;
 
+/// Re-exported so callers of [`ConnectOptions::with_body_codec`] can name
+/// the codec without a direct dependency path (new additive item).
+pub use shamir_query_types::wire::preflight::BodyCodec;
+
 /// Connection parameters.
 #[derive(Clone)]
 pub struct ConnectOptions {
@@ -52,6 +56,28 @@ pub struct ConnectOptions {
     /// prior unbounded-wait behaviour. Mirrors the TS SDK's
     /// `requestTimeoutMs`.
     pub request_timeout: Option<std::time::Duration>,
+}
+
+/// Connection options plus an explicit request body codec (wire-dict-3).
+/// The codec is read ONCE per request and passed down as an explicit
+/// parameter; the default is `Named` (via `Client::connect`).
+#[derive(Clone)]
+pub struct BodyCodecOptions {
+    /// The unchanged connection options this wrapper owns.
+    pub inner: ConnectOptions,
+    /// Request body codec for every request of this session.
+    pub body_codec: BodyCodec,
+}
+
+impl ConnectOptions {
+    /// Selects the request body codec for the session (`Named` keeps
+    /// today's wire bytes; additive wrapper — `connect` stays unchanged).
+    pub fn with_body_codec(self, body_codec: BodyCodec) -> BodyCodecOptions {
+        BodyCodecOptions {
+            inner: self,
+            body_codec,
+        }
+    }
 }
 
 /// Race `fut` against an ABSOLUTE deadline (RV-CLIENT-NODE-1CFB3796 request

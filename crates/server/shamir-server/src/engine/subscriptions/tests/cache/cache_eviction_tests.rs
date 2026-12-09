@@ -15,6 +15,8 @@
 
 use std::sync::Arc;
 
+use shamir_query_types::wire::preflight::BodyCodec;
+
 use crate::subscriptions::decode_cache::{cache_evict_up_to, cache_get, cache_insert};
 use crate::subscriptions::deliver_cache::{
     deliver_cache_evict_up_to, deliver_cache_get, deliver_cache_insert,
@@ -74,7 +76,15 @@ fn deliver_cache_survivor_set_after_eviction_matches_retain_semantics() {
     for cv in 1..=20u64 {
         for change_idx in 0..3usize {
             for mode in [0u8, 1u8] {
-                deliver_cache_insert(db_id, &repo, cv, change_idx, mode, vec![cv as u8]);
+                deliver_cache_insert(
+                    db_id,
+                    &repo,
+                    cv,
+                    change_idx,
+                    mode,
+                    BodyCodec::Named,
+                    vec![cv as u8],
+                );
                 all_keys.push((cv, change_idx, mode));
             }
         }
@@ -84,7 +94,7 @@ fn deliver_cache_survivor_set_after_eviction_matches_retain_semantics() {
     deliver_cache_evict_up_to(10);
 
     for (cv, change_idx, mode) in &all_keys {
-        let got = deliver_cache_get(db_id, &repo, *cv, *change_idx, *mode);
+        let got = deliver_cache_get(db_id, &repo, *cv, *change_idx, *mode, BodyCodec::Named);
         if *cv <= 10 {
             assert!(
                 got.is_none(),
@@ -170,17 +180,165 @@ async fn deliver_cache_concurrent_insert_at_same_key_is_safe() {
     for i in 0u8..16 {
         let repo = Arc::clone(&repo);
         handles.push(tokio::spawn(async move {
-            deliver_cache_insert(db_id, &repo, 42, 0, 0, vec![i]);
+            deliver_cache_insert(db_id, &repo, 42, 0, 0, BodyCodec::Named, vec![i]);
         }));
     }
     for h in handles {
         h.await.unwrap();
     }
-    let got = deliver_cache_get(db_id, &repo, 42, 0, 0);
+    let got = deliver_cache_get(db_id, &repo, 42, 0, 0, BodyCodec::Named);
     assert!(
         got.is_some(),
         "concurrent inserts must leave at least one entry"
     );
     let bytes = got.unwrap();
     assert_eq!(bytes.len(), 1, "value shape preserved");
+}
+
+/// Records (mode 0) and Keys (mode 1) payloads built for Named vs Numeric
+/// codecs must live in distinct cache slots: inserting under one codec
+/// must not serve a hit for the other, for both deliver modes.
+#[test]
+fn deliver_cache_records_and_keys_payloads_stay_separate_per_codec() {
+    let repo = format!("deliver_codec_sep_{}", std::process::id());
+    let db_id: u64 = 0xC0DEC0DE;
+    let cv = 7u64;
+    let idx = 0usize;
+
+    for mode in [0u8, 1u8] {
+        let named = format!("named:{}", mode);
+        let numeric = format!("numeric:{}", mode);
+
+        // Fill order A: Named first, then Numeric.
+        deliver_cache_insert(
+            db_id,
+            &repo,
+            cv,
+            idx + mode as usize,
+            mode,
+            BodyCodec::Named,
+            named.clone().into_bytes(),
+        );
+        deliver_cache_insert(
+            db_id,
+            &repo,
+            cv,
+            idx + mode as usize,
+            mode,
+            BodyCodec::Numeric,
+            numeric.clone().into_bytes(),
+        );
+
+        let got_named = deliver_cache_get(
+            db_id,
+            &repo,
+            cv,
+            idx + mode as usize,
+            mode,
+            BodyCodec::Named,
+        )
+        .expect("named entry must be present");
+        let got_numeric = deliver_cache_get(
+            db_id,
+            &repo,
+            cv,
+            idx + mode as usize,
+            mode,
+            BodyCodec::Numeric,
+        )
+        .expect("numeric entry must be present");
+        assert_eq!(got_named.as_slice(), named.as_bytes());
+        assert_eq!(got_numeric.as_slice(), numeric.as_bytes());
+        assert_ne!(got_named.as_slice(), got_numeric.as_slice());
+    }
+}
+
+/// Same codec-separation contract, reverse fill order (Numeric first,
+/// then Named), so the contract is order-independent.
+#[test]
+fn deliver_cache_codec_separation_numeric_first_fill_order() {
+    let repo = format!("deliver_codec_sep_rev_{}", std::process::id());
+    let db_id: u64 = 0xC0DEC0DF;
+    let cv = 9u64;
+
+    for mode in [0u8, 1u8] {
+        let numeric = format!("numeric:{}", mode);
+        let named = format!("named:{}", mode);
+
+        deliver_cache_insert(
+            db_id,
+            &repo,
+            cv,
+            idx_slot(mode),
+            mode,
+            BodyCodec::Numeric,
+            numeric.clone().into_bytes(),
+        );
+        deliver_cache_insert(
+            db_id,
+            &repo,
+            cv,
+            idx_slot(mode),
+            mode,
+            BodyCodec::Named,
+            named.clone().into_bytes(),
+        );
+
+        let got_numeric =
+            deliver_cache_get(db_id, &repo, cv, idx_slot(mode), mode, BodyCodec::Numeric)
+                .expect("numeric entry must be present");
+        let got_named = deliver_cache_get(db_id, &repo, cv, idx_slot(mode), mode, BodyCodec::Named)
+            .expect("named entry must be present");
+        assert_eq!(got_numeric.as_slice(), numeric.as_bytes());
+        assert_eq!(got_named.as_slice(), named.as_bytes());
+        assert_ne!(got_numeric.as_slice(), got_named.as_slice());
+    }
+}
+
+fn idx_slot(mode: u8) -> usize {
+    mode as usize + 10
+}
+
+/// Eviction at a commit version must remove BOTH codec entries for that
+/// version while leaving the next version fully intact (both codecs,
+/// both deliver modes).
+#[test]
+fn deliver_cache_eviction_removes_both_codecs_and_keeps_next_version() {
+    let repo = format!("deliver_codec_evict_{}", std::process::id());
+    let db_id: u64 = 0xC0DEC0E1;
+    let evicted_cv = 21u64;
+    let next_cv = 22u64;
+
+    for cv in [evicted_cv, next_cv] {
+        for mode in [0u8, 1u8] {
+            for codec in [BodyCodec::Named, BodyCodec::Numeric] {
+                deliver_cache_insert(
+                    db_id,
+                    &repo,
+                    cv,
+                    0,
+                    mode,
+                    codec,
+                    vec![cv as u8, mode, codec as u8],
+                );
+            }
+        }
+    }
+
+    deliver_cache_evict_up_to(evicted_cv);
+
+    for mode in [0u8, 1u8] {
+        for codec in [BodyCodec::Named, BodyCodec::Numeric] {
+            assert!(
+                deliver_cache_get(db_id, &repo, evicted_cv, 0, mode, codec).is_none(),
+                "cv={evicted_cv} mode={mode} codec={:?} must be evicted",
+                codec
+            );
+            assert!(
+                deliver_cache_get(db_id, &repo, next_cv, 0, mode, codec).is_some(),
+                "cv={next_cv} mode={mode} codec={:?} must survive",
+                codec
+            );
+        }
+    }
 }

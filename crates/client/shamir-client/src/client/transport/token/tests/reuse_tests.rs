@@ -1,3 +1,4 @@
+use shamir_query_types::wire::preflight::BodyCodec;
 use std::time::Duration;
 
 use shamir_query_types::wire::DbResponse;
@@ -14,8 +15,22 @@ async fn keep_alive_reuses_one_connection() {
     let server = FakeServer::start(vec![Scripted::pong(), Scripted::pong()]).await;
     let transport = server.transport(None, None).await;
 
-    assert_eq!(transport.post_request(vec![1]).await.unwrap().status, 200);
-    assert_eq!(transport.post_request(vec![2]).await.unwrap().status, 200);
+    assert_eq!(
+        transport
+            .post_request(vec![1], BodyCodec::Named)
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+    assert_eq!(
+        transport
+            .post_request(vec![2], BodyCodec::Named)
+            .await
+            .unwrap()
+            .status,
+        200
+    );
 
     assert_eq!(server.accepts(), 1);
     assert_eq!(server.heads().len(), 2);
@@ -26,8 +41,22 @@ async fn connection_close_forces_a_fresh_connection() {
     let server = FakeServer::start(vec![Scripted::pong_closing(), Scripted::pong()]).await;
     let transport = server.transport(None, None).await;
 
-    assert_eq!(transport.post_request(vec![1]).await.unwrap().status, 200);
-    assert_eq!(transport.post_request(vec![2]).await.unwrap().status, 200);
+    assert_eq!(
+        transport
+            .post_request(vec![1], BodyCodec::Named)
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+    assert_eq!(
+        transport
+            .post_request(vec![2], BodyCodec::Named)
+            .await
+            .unwrap()
+            .status,
+        200
+    );
 
     assert_eq!(server.accepts(), 2);
     assert_eq!(server.heads().len(), 2);
@@ -41,7 +70,10 @@ async fn chunked_response_is_assembled() {
         FakeServer::start(vec![Scripted::chunked(200, &[MSGPACK], &[first, second])]).await;
     let transport = server.transport(None, None).await;
 
-    let reply = transport.post_request(vec![1]).await.unwrap();
+    let reply = transport
+        .post_request(vec![1], BodyCodec::Named)
+        .await
+        .unwrap();
 
     assert_eq!(&reply.body[..], full.as_slice());
     assert!(matches!(map_reply(reply).unwrap(), DbResponse::Pong));
@@ -53,7 +85,10 @@ async fn redirect_is_not_followed() {
     let server = FakeServer::start(vec![redirect, Scripted::pong()]).await;
     let transport = server.transport(None, None).await;
 
-    let reply = transport.post_request(vec![1]).await.unwrap();
+    let reply = transport
+        .post_request(vec![1], BodyCodec::Named)
+        .await
+        .unwrap();
 
     assert_eq!(reply.status, 307);
     let err = map_reply(reply).unwrap_err();
@@ -75,7 +110,10 @@ async fn oversized_declared_body_is_rejected() {
     let server = FakeServer::start(vec![oversized]).await;
     let transport = server.transport(None, None).await;
 
-    let err = transport.post_request(vec![1]).await.unwrap_err();
+    let err = transport
+        .post_request(vec![1], BodyCodec::Named)
+        .await
+        .unwrap_err();
 
     match err {
         ClientError::Protocol(message) => assert_eq!(message, "response body too large"),
@@ -89,7 +127,10 @@ async fn silent_server_hits_request_timeout() {
     let limit = Duration::from_millis(150);
     let transport = server.transport(None, Some(limit)).await;
 
-    let err = transport.post_request(vec![1]).await.unwrap_err();
+    let err = transport
+        .post_request(vec![1], BodyCodec::Named)
+        .await
+        .unwrap_err();
 
     assert!(matches!(err, ClientError::RequestTimeout(d) if d == limit));
 }

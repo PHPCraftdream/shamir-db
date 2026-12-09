@@ -55,6 +55,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::{CancelHandle, WaitState};
 use tokio::sync::Notify;
 
@@ -488,7 +489,19 @@ tokio::task_local! {
     /// in the same per-request dispatch task, scoped together by
     /// [`run_with_guard_slot`], so this is never shared across concurrent
     /// requests.
-    pub(crate) static PENDING_SERIALIZED_RESPONSE: RefCell<Option<Vec<u8>>>;
+    pub(crate) static PENDING_SERIALIZED_RESPONSE:
+        RefCell<Option<StashedSerializedResponse>>;
+}
+
+/// The bytes `ShamirDbHandler::execute` (or a cursor handler) already
+/// encoded, together with the [`BodyCodec`] they were encoded under.
+/// The consumer only reuses stashed bytes when the codec it is about to
+/// produce matches the codec the bytes were encoded with, so a Named
+/// reply is never served Numeric bytes (or vice versa).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StashedSerializedResponse {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) codec: BodyCodec,
 }
 
 /// Called from inside `ShamirDbHandler::execute` right after serializing the
@@ -499,21 +512,28 @@ tokio::task_local! {
 /// Outside a [`run_with_guard_slot`] scope this is a silent no-op — the
 /// bytes are simply dropped, and the caller falls back to serializing fresh
 /// (see [`take_stashed_serialized_response`]).
-pub fn stash_serialized_response(bytes: Vec<u8>) {
+pub fn stash_serialized_response(bytes: Vec<u8>, codec: BodyCodec) {
     let _ = PENDING_SERIALIZED_RESPONSE.try_with(|cell| {
-        *cell.borrow_mut() = Some(bytes);
+        *cell.borrow_mut() = Some(StashedSerializedResponse { bytes, codec });
     });
 }
 
 /// Called from `RequestHandler::handle` right before it would otherwise
-/// serialize `response` fresh for the wire. Returns the bytes
-/// `ShamirDbHandler::execute` already produced for this SAME response value
-/// — or `None` when the request never went through `execute`'s stash point
-/// (`Ping`, `CreateScramUser`, cursor ops, etc.), in which case the caller
-/// falls through to its existing fresh-serialize path.
-pub fn take_stashed_serialized_response() -> Option<Vec<u8>> {
+/// serialize `response` fresh for the wire. Takes the codec of the reply
+/// it is about to produce and returns the bytes
+/// `ShamirDbHandler::execute` already produced for this SAME response
+/// value, but only when they were encoded under the SAME codec — or
+/// `None` when the request never went through `execute`'s stash point
+/// (`Ping`, `CreateScramUser`, cursor ops, etc.) or the codecs mismatch,
+/// in which case the caller falls through to its existing fresh-serialize
+/// path. Either way the stash is always cleared — the take is one-shot, so
+/// a stale stash can never leak into a later response.
+pub fn take_stashed_serialized_response(codec: BodyCodec) -> Option<Vec<u8>> {
     PENDING_SERIALIZED_RESPONSE
-        .try_with(|cell| cell.borrow_mut().take())
+        .try_with(|cell| {
+            let stashed = cell.borrow_mut().take();
+            stashed.filter(|s| s.codec == codec).map(|s| s.bytes)
+        })
         .ok()
         .flatten()
 }

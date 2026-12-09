@@ -431,13 +431,38 @@ impl EchoExecutor {
 }
 
 impl RestExecutor<()> for EchoExecutor {
-    async fn execute(&self, _grant: &(), body: Bytes) -> ExecOutcome {
+    fn execute<'a>(
+        &'a self,
+        grant: &'a (),
+        body: Bytes,
+    ) -> impl std::future::Future<Output = ExecOutcome> + Send + 'a {
+        self.execute_body(grant, body)
+    }
+
+    fn execute_with_metadata<'a>(
+        &'a self,
+        grant: &'a (),
+        body: Bytes,
+        _: crate::gate::RequestMetadata,
+    ) -> impl std::future::Future<Output = ExecOutcome> + Send + 'a {
+        self.execute_body(grant, body)
+    }
+}
+
+impl EchoExecutor {
+    fn execute_body(
+        &self,
+        _grant: &(),
+        body: Bytes,
+    ) -> impl std::future::Future<Output = ExecOutcome> + Send + '_ {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        ExecOutcome {
-            status: ExecStatus::Ok,
-            body,
-            retry_after_secs: None,
-            hold: None,
+        async move {
+            ExecOutcome {
+                status: ExecStatus::Ok,
+                body,
+                retry_after_secs: None,
+                hold: None,
+            }
         }
     }
 }
@@ -471,7 +496,10 @@ pub(crate) async fn drive_with_budget(
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::new(),
     });
     let (hold_tx, _hold_rx) = mpsc::channel::<Box<dyn Send + Sync>>(1);

@@ -4,7 +4,8 @@ use serde::Deserialize;
 use shamir_query_types::wire::DbResponse;
 
 use super::http_conn::TokenReply;
-use crate::error::{decode_db_response_strict, decode_strict, ClientError};
+use crate::client::api::decode_db_response;
+use crate::error::{decode_strict, ClientError};
 
 const MIN_RETRY_AFTER_SECS: u64 = 1;
 const MAX_RETRY_AFTER_SECS: u64 = 3600;
@@ -32,7 +33,8 @@ pub(crate) fn map_reply(reply: TokenReply) -> Result<DbResponse, ClientError> {
                 "unexpected response content type".into(),
             ));
         }
-        return decode_db_response_strict(&reply.body);
+        let (response, _) = decode_db_response(&reply.body)?;
+        return Ok(response);
     }
     Err(map_failure(&reply))
 }
@@ -84,8 +86,8 @@ fn map_failure(reply: &TokenReply) -> ClientError {
 }
 
 fn decode_db_error(reply: &TokenReply) -> Option<(String, String)> {
-    match decode_db_response_strict(&reply.body) {
-        Ok(DbResponse::Error { code, message }) => Some((code, message)),
+    match decode_db_response(&reply.body) {
+        Ok((DbResponse::Error { code, message }, _)) => Some((code, message)),
         _ => None,
     }
 }

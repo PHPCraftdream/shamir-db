@@ -9,6 +9,7 @@ use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsR
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationAdminOp;
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::read::QueryResult;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::CursorId;
 use shamir_query_types::wire::DbResponse;
 use shamir_sync::subscriptions::SubscriptionRegistry;
@@ -65,6 +66,33 @@ fn batch_needs_maintenance_admission(batch: &BatchRequest) -> bool {
     needs_admission && !pure_backup_control
 }
 
+/// Per-request dispatch context for [`ShamirDbHandler::execute_with_rid`]
+/// (WIRE-DICT-2.4c): groups the transport-scoped parameters that ride
+/// unchanged through the request path. The trailing `codec` is an explicit
+/// per-request parameter by design (no hidden default).
+pub(super) struct ExecuteCtx<'a> {
+    session: &'a Session,
+    conn: &'a ConnectionServices,
+    client_rid: Option<u32>,
+    codec: BodyCodec,
+}
+
+impl<'a> ExecuteCtx<'a> {
+    pub(super) fn new(
+        session: &'a Session,
+        conn: &'a ConnectionServices,
+        client_rid: Option<u32>,
+        codec: BodyCodec,
+    ) -> Self {
+        Self {
+            session,
+            conn,
+            client_rid,
+            codec,
+        }
+    }
+}
+
 impl ShamirDbHandler {
     /// Run the version and admin checks, then execute the batch. Only
     /// maintenance-enrolled batches move execution to an owned task.
@@ -83,13 +111,15 @@ impl ShamirDbHandler {
     /// cancel-safe: NO — drive this future to completion once DB execution starts.
     pub(super) async fn execute_with_rid(
         &self,
-        session: &Session,
+        ctx: &ExecuteCtx<'_>,
         query_version: u32,
         db_name: &str,
         mut batch: BatchRequest,
-        conn: &ConnectionServices,
-        client_rid: Option<u32>,
     ) -> DbResponse {
+        let session = ctx.session;
+        let conn = ctx.conn;
+        let client_rid = ctx.client_rid;
+        let codec = ctx.codec;
         // Query-language version dispatch — fast reject before any DB work.
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return DbResponse::Error {
@@ -648,7 +678,7 @@ impl ShamirDbHandler {
         // before execution as part of FIXED_ERROR_ALLOWANCE; never grow a live guard.
         // All other replies, including resync/as-of errors with contextual
         // fields, are caller-capped. The guard is stashed until writer completion.
-        if let Ok(bytes) = rmp_serde::to_vec_named(&final_response) {
+        if let Ok(bytes) = encode_reply(&final_response, codec) {
             let fixed_refusal = typed_canonical_refusal;
             let size_cap = if fixed_refusal {
                 reserve_bytes
@@ -674,7 +704,7 @@ impl ShamirDbHandler {
             if let Some(guard) = budget_guard {
                 crate::byte_budget::stash_guard(guard);
             }
-            crate::byte_budget::stash_serialized_response(bytes);
+            crate::byte_budget::stash_serialized_response(bytes, codec);
         }
 
         final_response
@@ -721,13 +751,25 @@ impl ShamirDbHandler {
                     );
                 };
                 match service.start(session, op.clone(), connection_closed).await {
-                    Ok(receipt) => receipt_response(batch, alias, &receipt),
+                    Ok(receipt) => receipt_response(
+                        batch,
+                        alias,
+                        super::export_gate::typed_receipt(
+                            shamir_query_types::read::TypedReplyDto::ExportStartReceipt(receipt),
+                        ),
+                    ),
                     Err(e) => service_error_response(e),
                 }
             }
             super::export_gate::ExportDispatch::Status => {
                 match service.status_for(session, db_name) {
-                    Some(receipt) => receipt_response(batch, alias, &receipt),
+                    Some(receipt) => receipt_response(
+                        batch,
+                        alias,
+                        super::export_gate::typed_receipt(
+                            shamir_query_types::read::TypedReplyDto::ExportStatusReceipt(receipt),
+                        ),
+                    ),
                     None => static_error(
                         "online_export_not_found",
                         "no online export job is visible for this session",
@@ -736,7 +778,13 @@ impl ShamirDbHandler {
             }
             super::export_gate::ExportDispatch::Cancel => {
                 match service.cancel_for(session, db_name) {
-                    Some(receipt) => receipt_response(batch, alias, &receipt),
+                    Some(receipt) => receipt_response(
+                        batch,
+                        alias,
+                        super::export_gate::typed_receipt(
+                            shamir_query_types::read::TypedReplyDto::ExportCancelReceipt(receipt),
+                        ),
+                    ),
                     None => static_error(
                         "online_export_not_found",
                         "no online export job is visible for this session",
@@ -803,8 +851,20 @@ impl ShamirDbHandler {
         batch: BatchRequest,
         conn: &ConnectionServices,
     ) -> DbResponse {
-        self.execute_with_rid(session, query_version, db_name, batch, conn, None)
-            .await
+        // WIRE-DICT-2.4c — test-only compat shim: the byte-pinning tests
+        // assert named bytes, so the legacy 5-argument form stays Named.
+        self.execute_with_rid(
+            &ExecuteCtx {
+                session,
+                conn,
+                client_rid: None,
+                codec: BodyCodec::Named,
+            },
+            query_version,
+            db_name,
+            batch,
+        )
+        .await
     }
 }
 
@@ -862,26 +922,19 @@ fn service_error_response(e: ServiceError) -> DbResponse {
     static_error(code, message)
 }
 
-/// R3-2b — encode an export receipt DTO as the single result of the
-/// standalone batch: the typed receipt travels via the wire msgpack codec
-/// (`export_gate::receipt_value`) under the query's own alias (the
-/// existing batch result convention — see the export-gate module docs).
-/// Encoding failures surface as the fixed `internal_error` refusal.
-fn receipt_response<T: serde::Serialize>(
+/// Construct one export receipt batch record. The typed carrier chooses the
+/// named projection or strict numeric envelope when the reply is encoded.
+fn receipt_response(
     batch: &BatchRequest,
     alias: Option<&str>,
-    receipt: &T,
+    record: shamir_query_types::read::QueryRecord,
 ) -> DbResponse {
-    let value = match super::export_gate::receipt_value(receipt) {
-        Ok(v) => v,
-        Err(refusal) => return *refusal,
-    };
     let alias = alias.unwrap_or_default();
     let mut results = shamir_collections::TMap::default();
     results.insert(
         alias.to_string(),
         QueryResult {
-            records: vec![shamir_query_types::read::QueryRecord::Direct(value)],
+            records: vec![record],
             ..QueryResult::default()
         },
     );

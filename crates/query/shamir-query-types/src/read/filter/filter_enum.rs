@@ -4,14 +4,16 @@ use serde::{Deserialize, Serialize};
 
 use super::{FieldPath, FilterValue};
 use crate::read::SelectExpr;
+use crate::wire::codec::WireCodec;
 
 /// Maximum nesting depth for filter trees. Deeply-nested `$cond`/`not`/`and`/`or`
 /// beyond this cap will be rejected to prevent stack overflow post-handshake.
 pub const MAX_FILTER_DEPTH: usize = 64;
 
 /// A complete filter expression (WHERE/HAVING)
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, WireCodec)]
+#[serde(remote = "Self", tag = "op", rename_all = "snake_case")]
+#[wire_codec(crate = "crate")]
 pub enum Filter {
     // Comparison operators
     Eq {

@@ -75,6 +75,10 @@ pub struct Client {
     /// `auth_ok` KDF-upgrade request (spec §13).
     pub(in crate::client) kdf_upgrade_required: bool,
     pub(in crate::client) auth: AuthKind,
+    /// Request body codec chosen by the caller (wire-dict-3). Read ONCE per
+    /// request in `roundtrip`; `Named` (the default from every pre-existing
+    /// construction path) keeps today's wire bytes.
+    pub(in crate::client) body_codec: shamir_query_types::wire::preflight::BodyCodec,
     /// Test-only lifecycle hooks (P0 C1). The type is zero-sized in
     /// production; the fields (and this field's readers) are test-only.
     #[cfg(test)]
@@ -118,6 +122,7 @@ impl Client {
             rotation_in_progress: meta.rotation_in_progress,
             kdf_upgrade_required: meta.kdf_upgrade_required,
             auth: meta.auth,
+            body_codec: shamir_query_types::wire::preflight::BodyCodec::Named,
             #[cfg(test)]
             hooks,
         }
@@ -178,6 +183,27 @@ impl Client {
             },
             hooks,
         )
+    }
+
+    /// [`Self::for_test_with_auth`] with an explicit request body codec
+    /// (wire-dict-3): lets token-client tests exercise the `Numeric` session
+    /// codec without a real handshake. Goes through the SAME
+    /// [`Self::assemble`] path; only the post-assemble `body_codec` field
+    /// (the same field `connect_token_ws` sets) differs.
+    pub(crate) fn for_test_with_auth_and_codec<R, W>(
+        reader: R,
+        writer: W,
+        hooks: LifecycleHooks,
+        auth: AuthKind,
+        body_codec: shamir_query_types::wire::preflight::BodyCodec,
+    ) -> Self
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        let mut client = Self::for_test_with_auth(reader, writer, hooks, auth);
+        client.body_codec = body_codec;
+        client
     }
 
     /// Test accessor: take the reader task's join handle so tests can await
