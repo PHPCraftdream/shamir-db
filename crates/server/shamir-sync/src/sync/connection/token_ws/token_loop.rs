@@ -9,7 +9,7 @@ use shamir_connect::common::envelope::RequestEnvelopeView;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::token::Endpoint;
 use shamir_query_types::wire::preflight::{
-    decode_db_request, encode_reply, BodyCodec, DecodedRequest,
+    decode_db_request, encode_reply, sniff_root, BodyCodec, DecodedRequest,
 };
 use shamir_query_types::wire::DbResponse;
 use tokio::sync::{mpsc, Semaphore};
@@ -346,21 +346,50 @@ pub async fn run_token_halves<R, W>(
                     let _ = sender.send(message).await;
                     return;
                 }
-                // WIRE-DICT-2.5b — one strict decode entry: the sniff classifies
-                // the root, the matching codec-specific preflight and decoder
-                // run, and the sniffed codec travels with the decoded request.
-                // A refused body (sniff, preflight or decode failure under
-                // either codec) is answered by the codec-neutral outer
-                // `invalid_request` envelope and never touches the session.
-                let DecodedRequest { request, codec } = match decode_db_request(&request_bytes) {
-                    Ok(decoded) => decoded,
-                    Err(_) => {
-                        let Some(message) = error_message(request_id, "invalid_request") else {
-                            return;
-                        };
-                        let _ = sender.send(message).await;
+                // STRICT-DECODERS (#2203 part b) composed with WIRE-DICT-2.5b:
+                // the body is classified ONCE by the root sniff (an
+                // unclassifiable body is named). The DEPTH-ONLY iterative gate
+                // runs FIRST, refusing ONLY confirmed container nesting past
+                // the protocol limit (distinctive `request_depth_limit` reply)
+                // before any recursive stage: the alias-cap walk and typed
+                // decode of a NAMED body, or the numeric depth walk. A NAMED
+                // body then takes the strict path (alias caps, exactly one
+                // value, trailing bytes refused); a NUMERIC body takes the one
+                // numeric decoder. A refused body is answered by the
+                // codec-neutral outer `invalid_request` envelope and never
+                // touches the session; the sniffed codec travels with the
+                // decoded request.
+                if shamir_connect::common::msgpack_extent::depth_exceeds(
+                    &request_bytes,
+                    shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
+                    shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
+                ) {
+                    let Some(message) = error_message(request_id, "request_depth_limit") else {
                         return;
+                    };
+                    let _ = sender.send(message).await;
+                    return;
+                }
+                let decoded = match sniff_root(&request_bytes).unwrap_or(BodyCodec::Named) {
+                    BodyCodec::Named => {
+                        shamir_query_types::validate_request_alias_caps(&request_bytes)
+                            .and_then(|()| {
+                                super::super::strict_decode::decode_request_strict(&request_bytes)
+                            })
+                            .map(|request| DecodedRequest {
+                                request,
+                                codec: BodyCodec::Named,
+                            })
+                            .ok()
                     }
+                    BodyCodec::Numeric => decode_db_request(&request_bytes).ok(),
+                };
+                let Some(DecodedRequest { request, codec }) = decoded else {
+                    let Some(message) = error_message(request_id, "invalid_request") else {
+                        return;
+                    };
+                    let _ = sender.send(message).await;
+                    return;
                 };
                 let now = unix_now_ns();
                 if now >= deadline_ns || !service.still_valid(&grant, now) {

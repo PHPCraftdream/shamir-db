@@ -583,7 +583,9 @@ jobs:
   test:
     name: cargo test lib (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Windows runs the Fjall-heavy suites about 15x slower; the honest suite
+    # measured 24-29 min of test time there, so 30 min is not a budget.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 30 }}
     needs: [plan, affected, test-build]
     if: ${{ !cancelled() && needs.plan.outputs.full == 'true' && (needs.affected.outputs.run_lib == 'true' || needs.affected.outputs.run_engine == 'true') && needs.affected.outputs.tree_green != 'true' }}
     strategy:

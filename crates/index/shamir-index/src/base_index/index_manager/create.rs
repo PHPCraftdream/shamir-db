@@ -40,6 +40,8 @@ impl IndexManager {
     /// ограничена размером батча, а не размером всей таблицы.
     pub async fn create_index(&self, index_def: IndexDefinition) -> DbResult<()> {
         let name_interned = index_def.name_interned;
+        let mut index_def = index_def;
+        index_def.state = crate::state::IndexState::Building;
 
         // P0-3 (#959) sub-bug 3b: reject CREATE INDEX for a name whose DROP
         // is still in flight — a tombstoned name has had (or is having) its
@@ -111,6 +113,30 @@ impl IndexManager {
                     ))
                 })?;
                 let record_id = RecordId(arr);
+                // Strict-MessagePack preflight (trailing-bytes lane #2203):
+                // the scanner must succeed AND consume exactly the stored
+                // byte length before `InnerValue::from_bytes` is trusted. A
+                // well-formed first value followed by trailing garbage must
+                // fail CLOSED as a typed `DbError::Codec`, not index a row
+                // built off a torn write.
+                let stored_len = value_bytes.as_ref().len();
+                let scanned_len =
+                    crate::msgpack_scan::scan_first_value(value_bytes).map_err(|e| {
+                        shamir_storage::error::DbError::Codec(format!(
+                            "create_index backfill: record {record_id:?} value is not strict \
+                             MessagePack: {e} (fail-closed, aborting backfill rather than \
+                             silently skipping the row)"
+                        ))
+                    })?;
+                if scanned_len != stored_len {
+                    return Err(shamir_storage::error::DbError::Codec(format!(
+                        "create_index backfill: record {record_id:?} value has {} trailing \
+                         bytes after the first MessagePack value (strict scan consumed \
+                         {scanned_len} of {stored_len} bytes) (fail-closed, aborting \
+                         backfill rather than silently skipping the row)",
+                        stored_len - scanned_len
+                    )));
+                }
                 let value = InnerValue::from_bytes(value_bytes).map_err(|e| {
                     shamir_storage::error::DbError::Codec(format!(
                         "create_index backfill: record {record_id:?} value failed to decode: \
@@ -150,6 +176,8 @@ impl IndexManager {
                 self.posting_cache.remove(&ik);
             }
         }
+
+        self.flip_to_ready(name_interned).await?;
 
         log::info!(
             "Created index '{}' with {} entries (streamed)",

@@ -5,7 +5,7 @@ use shamir_query_types::wire::DbResponse;
 
 use super::http_conn::TokenReply;
 use crate::client::api::decode_db_response;
-use crate::error::ClientError;
+use crate::error::{decode_strict, ClientError};
 
 const MIN_RETRY_AFTER_SECS: u64 = 1;
 const MAX_RETRY_AFTER_SECS: u64 = 3600;
@@ -63,7 +63,7 @@ struct LoginErrorBody {
 /// Maps a non-200 answer of the password-login endpoints; the body is never
 /// copied into the error.
 pub(crate) fn map_login_failure(reply: &TokenReply) -> ClientError {
-    let code = rmp_serde::from_slice::<LoginErrorBody>(&reply.body)
+    let code = decode_strict::<LoginErrorBody>(&reply.body)
         .ok()
         .map(|b| b.error);
     let retry = match reply.status {

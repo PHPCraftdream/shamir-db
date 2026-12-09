@@ -1,9 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 
 import { ApplicationMigrationClient } from '../client.js';
 import { MigrationError } from '../error.js';
 import { ApplicationMigrationSet } from '../../canonical/set.js';
 import { schemaMigration, migrationDdl } from '../../model/index.js';
+import type { Socket, Platform } from '../../../../../support/platform.js';
+import { encode, decode } from '../../../../../protocol/framing.js';
+import { ShamirClient } from '../../../../../client/client.js';
+import type { ResumeOptions } from '../../../../../types/index.js';
 
 // Node-binding look-alike: same stable shape, DIFFERENT prototype (never
 // `instanceof` the TS `ShamirDbError` of `support/errors.js`).
@@ -168,6 +172,76 @@ describe('definitive server rejection across ShamirDbError runtimes', () => {
     }
   }, 120000);
 
+  it('malformedApplyRepliesAfterSendStayUnknownOutcomeWithAttempt', async () => {
+    // A nil reply record and a record without a `kind` field are both
+    // malformed protocol replies AFTER the send — the apply may already
+    // have taken effect, so both must surface `unknown_outcome` carrying
+    // the exact frozen attempt token, never a shape error without one.
+    for (const [label, record] of [
+      ['nil', null],
+      [
+        'kind-less',
+        { migration_id: M1, status: 'applied' } as Record<string, unknown>,
+      ],
+    ] as const) {
+      const caught = await applyError((alias) =>
+        alias === APPLY_ALIAS
+          ? { ok: true, record }
+          : { ok: true, record: emptyJournal() },
+      );
+      expect(caught, label).toBeInstanceOf(MigrationError);
+      expect((caught as MigrationError).code).toBe('unknown_outcome');
+      expect((caught as MigrationError).attempt?.migrationId).toBe(M1);
+      expect((caught as MigrationError).attempt?.ordinal).toBe(1n);
+      expect((caught as MigrationError).attempt?.databaseIdentity).toBe(
+        IDENTITY,
+      );
+      expect((caught as MigrationError).attempt?.checksum).toMatch(
+        /^[0-9a-f]{64}$/,
+      );
+    }
+  }, 120000);
+
+  it('protocolViolationAfterSendIsUnknownOutcomeNotServer', async () => {
+    // A coded `protocol_violation` ShamirDbError after the apply send is a
+    // malformed peer reply, not a definitive rejection: the apply may have
+    // taken effect, so it must follow the unknown-outcome path with the
+    // attempt token — never the `server` fallback.
+    const caught = await applyError((alias) =>
+      alias === APPLY_ALIAS
+        ? {
+            ok: false,
+            error: new NodeShamirDbError(
+              'protocol_violation',
+              'outer frame was not an envelope map',
+            ),
+          }
+        : { ok: true, record: emptyJournal() },
+    );
+    expect(caught).toBeInstanceOf(MigrationError);
+    expect(caught?.code).toBe('unknown_outcome');
+    expect(caught?.attempt?.migrationId).toBe(M1);
+    expect(caught?.attempt?.databaseIdentity).toBe(IDENTITY);
+  }, 120000);
+
+  it('genuineCodedRejectionStillMapsToServerUnchanged', async () => {
+    // The unknown-outcome widening must not swallow a genuine coded
+    // rejection: an unrecognized non-definitive carrier code still falls
+    // back to `server` with the original code preserved verbatim.
+    const caught = await applyError((alias) =>
+      alias === APPLY_ALIAS
+        ? {
+            ok: false,
+            error: new NodeShamirDbError('some_future_code', 'refused'),
+          }
+        : { ok: true, record: emptyJournal() },
+    );
+    expect(caught).toBeInstanceOf(MigrationError);
+    expect(caught?.code).toBe('server');
+    expect(caught?.serverCode).toBe('some_future_code');
+    expect(caught?.message).toBe('refused');
+  }, 120000);
+
   it('missingDetailCarrierStillDefiniteWithSafeFallback', async () => {
     const caught = await applyError((alias) =>
       alias === APPLY_ALIAS
@@ -207,5 +281,247 @@ describe('definitive server rejection across ShamirDbError runtimes', () => {
     );
     expect(other?.code).toBe('server');
     expect(other?.serverCode).toBe('invalid_request');
+  }, 120000);
+});
+
+// ─── REAL transport regression: ShamirClient over a fake WS socket ──────────
+//
+// The blocks above script a transport's thrown errors; the block below drives
+// a REAL `ShamirClient` (working readLoop + WsFramer) against the same
+// deferred-delivery fake socket fixture pattern used by
+// `core/client/__tests__/client.test.ts`: the apply request is actually SENT
+// as framed bytes, and the malformed replies are actual framed MessagePack
+// envelopes fed back through the socket.
+
+const openedClients: ShamirClient[] = [];
+afterEach(async () => {
+  while (openedClients.length > 0) {
+    const c = openedClients.pop()!;
+    try {
+      await c.close();
+    } catch {
+      /* socket may already be closed */
+    }
+  }
+});
+
+// Same fake-socket fixture shape as client.test.ts: DEFERRED frame delivery,
+// frames pushed before onMessage() are buffered and flushed on registration.
+class FakeSocket implements Socket {
+  sent: Uint8Array[] = [];
+  private messageHandler: (_data: Uint8Array) => void = () => {};
+  closeHandler: (_err?: Error) => void = () => {};
+  private pending: Uint8Array[] = [];
+  private _handlerRegistered = false;
+  private _closed = false;
+
+  send(data: Uint8Array): void {
+    if (this._closed) throw new Error('connection closed');
+    this.sent.push(data);
+  }
+  onMessage(h: (data: Uint8Array) => void): void {
+    this.messageHandler = h;
+    this._handlerRegistered = true;
+    const queued = this.pending;
+    this.pending = [];
+    for (const f of queued) this.messageHandler(f);
+  }
+  onClose(h: (err?: Error) => void): void {
+    this.closeHandler = h;
+  }
+  close(): Promise<void> {
+    this._closed = true;
+    this.closeHandler();
+    return Promise.resolve();
+  }
+
+  /** Push a length-prefixed frame as if received from the server. */
+  pushFrame(body: Uint8Array): void {
+    const buf = new Uint8Array(4 + body.length);
+    const len = body.length >>> 0;
+    buf[0] = (len >>> 24) & 0xff;
+    buf[1] = (len >>> 16) & 0xff;
+    buf[2] = (len >>> 8) & 0xff;
+    buf[3] = len & 0xff;
+    buf.set(body, 4);
+    if (this._handlerRegistered) {
+      this.messageHandler(buf);
+    } else {
+      this.pending.push(buf);
+    }
+  }
+}
+
+function platformWithSocket(): { platform: Platform; socket: FakeSocket } {
+  const socket = new FakeSocket();
+  const platform: Platform = {
+    hmacSha256: () => new Uint8Array(32),
+    sha256: () => new Uint8Array(32),
+    randomBytes: (n) => {
+      const out = new Uint8Array(n);
+      for (let i = 0; i < n; i++) out[i] = (i * 31 + 7) & 0xff;
+      return out;
+    },
+    timingSafeEqual: (a, b) => a.length === b.length,
+    argon2id: async () => new Uint8Array(32),
+    openSocket: async () => socket,
+  };
+  return { platform, socket };
+}
+
+function makeResumeOpts(): ResumeOptions {
+  return {
+    host: '127.0.0.1',
+    port: 9999,
+    ticket: new Uint8Array([1, 2, 3, 4]),
+    serverPubKey: new Uint8Array(32).fill(0xab),
+  };
+}
+
+/** resume_ok positional msgpack array (mirrors ResumeOkWire). */
+function resumeOkFrame(): Uint8Array {
+  return encode([
+    new Uint8Array(32).fill(0x01),
+    BigInt('1830000000000000000'),
+    new Uint8Array([10, 20, 30, 40]),
+    BigInt('9999999999999999999'),
+    2,
+  ]);
+}
+
+/** Decode the LAST sent frame's outer envelope `{ sid, rid, req }`. */
+function decodeLastEnvelope(socket: FakeSocket): Record<string, unknown> {
+  const frame = socket.sent[socket.sent.length - 1];
+  return decode(frame.subarray(4)) as Record<string, unknown>;
+}
+
+/** Push an actual framed reply envelope `{ rid, res }` for the given rid. */
+function pushReply(socket: FakeSocket, rid: number, nested: unknown): void {
+  socket.pushFrame(encode({ rid, res: encode(nested) }));
+}
+
+/**
+ * Run `applyNext` against a real resumed `ShamirClient` in its OWN session:
+ * a fresh socket, a fresh resumed client, a VALID framed preflight
+ * `application_schema_status` reply, then — once the APPLY frame is actually
+ * on the wire, decoded to prove the send and capture its rid — the exact
+ * observed rid is answered with `nested` (possibly malformed).
+ */
+async function realApplyOutcome(
+  nested: unknown,
+): Promise<MigrationError | undefined> {
+  const { platform, socket } = platformWithSocket();
+  socket.pushFrame(resumeOkFrame());
+  const client = await ShamirClient.resume(platform, makeResumeOpts());
+  openedClients.push(client);
+  const migrations = new ApplicationMigrationClient(
+    client,
+    { database_identity: IDENTITY },
+    makeSet(),
+  );
+  // applyNext sends its preflight status request synchronously before its
+  // first await, so record the baseline BEFORE it; the two frames we wait for
+  // AFTER it are the preflight status request and the apply request.
+  const baseline = socket.sent.length;
+  const pending = migrations.applyNext('db');
+  // Attach the rejection handler IMMEDIATELY so a harness failure (assertion
+  // throw / spin-loop bail) below can never leave an unhandled rejection;
+  // the outcome stays available for the final assertions.
+  let outcome: MigrationError | undefined;
+  pending.then(
+    () => {
+      outcome = undefined;
+    },
+    (error: unknown) => {
+      outcome = error as MigrationError;
+    },
+  );
+  // Valid preflight status reply for the first request (rid 1).
+  pushReply(socket, 1, {
+    kind: 'batch',
+    response: {
+      id: 1,
+      results: { [STATUS_ALIAS]: { records: [emptyJournal()] } },
+      execution_plan: [],
+      execution_time_us: 0,
+    },
+  });
+  // Wait until at least baseline + 2 request frames are actually on the
+  // wire (status + apply), bounded so a stalled client fails fast.
+  for (let spins = 0; socket.sent.length < baseline + 2; spins++) {
+    if (spins > 2000) throw new Error('apply request never sent');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const envelope = decodeLastEnvelope(socket);
+  const rid = envelope['rid'];
+  if (typeof rid !== 'number') throw new Error('apply envelope has no rid');
+  const req = decode(envelope['req'] as Uint8Array) as Record<string, unknown>;
+  // Prove the final sent frame IS the apply request before replying to it.
+  // Wire shape of a ShamirClient execute request:
+  //   { op: 'execute', query_version, db, batch: { id, queries } }
+  // so the aliases live under `req.batch.queries`, not `req.queries`.
+  const batch = (req as { batch?: unknown }).batch;
+  const queries =
+    batch !== null &&
+    typeof batch === 'object' &&
+    typeof (batch as { queries?: unknown }).queries === 'object' &&
+    (batch as { queries?: unknown }).queries !== null
+      ? ((batch as { queries: Record<string, unknown> }).queries as Record<
+          string,
+          unknown
+        >)
+      : undefined;
+  expect(queries, `apply frame req shape: ${JSON.stringify(req, (_key, value) =>
+    typeof value === 'bigint' ? value.toString() : value,
+  )}`).toBeDefined();
+  expect(req['op']).toBe('execute');
+  expect(req['db']).toBe('db');
+  expect(Object.keys(queries!)).toEqual([APPLY_ALIAS]);
+  // Answer the exact observed rid with the (possibly malformed) nested reply.
+  pushReply(socket, rid, nested);
+  // The rejection handler is already attached above; drain the promise so
+  // awaited errors surface identically while no rejection goes unobserved.
+  await pending.catch(() => {});
+  return outcome;
+}
+
+describe('real ShamirClient transport: malformed framed replies after the apply send', () => {
+  it('nil, kind-less and incomplete error replies stay unknown_outcome with the attempt token', async () => {
+    // Each malformed case runs in a SEPARATE session via realApplyOutcome:
+    // fresh socket, fresh resumed client, fresh valid preflight.
+    for (const [label, nested] of [
+      ['nil nested response', null],
+      [
+        'kind-less nested map',
+        { migration_id: M1, status: 'applied' } as Record<string, unknown>,
+      ],
+      ['error reply missing code', { kind: 'error', message: 'boom' }],
+      ['error reply missing message', { kind: 'error', code: 'validation' }],
+    ] as const) {
+      const caught = await realApplyOutcome(nested);
+      expect(caught, label).toBeInstanceOf(MigrationError);
+      expect((caught as MigrationError).code).toBe('unknown_outcome');
+      expect((caught as MigrationError).attempt?.migrationId).toBe(M1);
+      expect((caught as MigrationError).attempt?.ordinal).toBe(1n);
+      expect((caught as MigrationError).attempt?.databaseIdentity).toBe(
+        IDENTITY,
+      );
+      expect((caught as MigrationError).attempt?.checksum).toMatch(
+        /^[0-9a-f]{64}$/,
+      );
+    }
+  }, 120000);
+
+  it('control: a valid coded error reply still maps to server with code+message preserved', async () => {
+    const caught = await realApplyOutcome({
+      kind: 'error',
+      code: 'some_future_code',
+      message: 'refused',
+    });
+    expect(caught).toBeInstanceOf(MigrationError);
+    expect(caught?.code).toBe('server');
+    expect(caught?.serverCode).toBe('some_future_code');
+    expect(caught?.message).toBe('refused');
+    expect(caught?.attempt).toBeUndefined();
   }, 120000);
 });

@@ -79,7 +79,7 @@ use shamir_db::query::batch::BatchError;
 use shamir_db::ShamirDb;
 use shamir_query_types::hmac as canon;
 use shamir_query_types::wire::preflight::DecodedRequest;
-use shamir_query_types::wire::preflight::{decode_db_request, encode_reply, BodyCodec};
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::boot::config::diagnostics::logical::export_online::OnlineExport;
@@ -561,17 +561,18 @@ impl RequestHandler for ShamirDbHandler {
         request_id: Option<u32>,
     ) -> shamir_connect::server::dispatch::HandlerFuture<'a> {
         Box::pin(async move {
-            let DecodedRequest { request, codec } = match decode_db_request(req) {
-                Ok(decoded) => decoded,
-                Err(e) => {
-                    let response = DbResponse::Error {
-                        code: "invalid_request".into(),
-                        message: e.to_string(),
-                    };
-                    return encode_reply(&response, e.reply_codec())
-                        .map_err(|encode_err| format!("response encode: {}", encode_err));
-                }
-            };
+            let DecodedRequest { request, codec } =
+                match super::super::native_handler::decode_request_gated(req) {
+                    Ok(decoded) => decoded,
+                    Err((message, reply_codec)) => {
+                        let response = DbResponse::Error {
+                            code: "invalid_request".into(),
+                            message,
+                        };
+                        return encode_reply(&response, reply_codec)
+                            .map_err(|encode_err| format!("response encode: {}", encode_err));
+                    }
+                };
             self.decoded_requests
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.handle_decoded_with_request_id(session, request, conn, request_id, codec)

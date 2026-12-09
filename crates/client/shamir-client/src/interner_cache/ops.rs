@@ -331,8 +331,10 @@ impl Client {
     ///   (no `$fn`) INSERT record via [`query_value_to_storage_bytes`] into
     ///   `InsertOp.records_idmsgpack`; the original string-keyed values are
     ///   REMOVED from `values` (so they are not double-sent). Records containing
-    ///   a `$fn` marker stay on `values` unchanged. Sets `result_encoding = Id`
-    ///   so the server returns id-keyed rows; the client de-interns them
+    ///   a `$fn` marker stay on `values` unchanged. Requests `result_encoding = Id`
+    ///   so the server returns id-keyed rows (unless the batch carries refs or
+    ///   an `on_conflict` insert — those batches stay name-keyed; see the
+    ///   encoding gate below); the client de-interns them
     ///   transparently before returning (public API stays name-keyed). §9.4: key
     ///   interning goes through `FieldMap::id_of(name)` — `"42"` resolves to the
     ///   id the server assigned to the FIELD named "42", never the integer 42.
@@ -341,7 +343,8 @@ impl Client {
     ///   stay on `values` UNCHANGED (today's behaviour). No id-keyed encoding.
     ///
     /// # result_encoding choice
-    /// `execute_with_touch` always requests `result_encoding = Id` on v2. This
+    /// `execute_with_touch` requests `result_encoding = Id` on v2 (unless the
+    /// batch carries refs or an `on_conflict` insert — see below). This
     /// is the "smart-write path" that already pre-touches all fields, so the
     /// FieldMap is guaranteed warm and de-interning always succeeds without an
     /// extra roundtrip. The lower-level `execute` method does NOT set this —
@@ -408,6 +411,13 @@ impl Client {
             // of this function, before any network activity.)
             for entry in batch.queries.values_mut() {
                 if let BatchOp::Insert(ref mut op) = entry.op {
+                    // An insert with `on_conflict` must stay on `values`: the
+                    // server has to read the target fields of every record to
+                    // resolve the conflict, which it cannot do from
+                    // pass-through storage bytes.
+                    if op.on_conflict.is_some() {
+                        continue;
+                    }
                     let fm = self
                         .interner_cache()
                         .get_or_create(db, &op.insert_into.repo);
@@ -439,7 +449,17 @@ impl Client {
             // `shamir-engine … query_ref_does_not_resolve_under_id_encoding`).
             // This mirrors the TS client's `batchHasRefs` guard — keeping the
             // two clients aligned on the smart-write path.
-            if !batch_has_refs(&batch) {
+            //
+            // #2196: a batch containing ANY `on_conflict` insert also keeps
+            // name-keyed (`Name`) result encoding. On-conflict rows stay on
+            // `values`, so such batches mix server-resolved rows with
+            // pass-through rows; under `ResultEncoding::Id` the serializer
+            // rebuilds returned `InsertedRecord`s from `fields` only (dropping
+            // the separate `rec.id`), which would lose `_id` on the
+            // get-or-create response. Disabling smart Id encoding for the
+            // WHOLE batch keeps mixed results coherent; any stray IdBytes row
+            // is still de-interned transparently by `deintern_response`.
+            if !batch_has_refs(&batch) && !batch_has_conflict_insert(&batch) {
                 batch.result_encoding = ResultEncoding::Id;
             }
         }
@@ -463,8 +483,20 @@ fn collect_field_names<'a>(op: &'a BatchOp, out: &mut BTreeMap<&'a str, BTreeSet
         BatchOp::Insert(InsertOp {
             insert_into,
             values,
+            on_conflict,
             ..
-        }) => (insert_into.repo.as_str(), values.iter().collect()),
+        }) => {
+            // #2196: an `on_conflict` (get-or-create) insert must stay on
+            // `values` (the server has to read the target fields to resolve
+            // the conflict) and is NEVER pre-touched: its conflict candidate
+            // may carry brand-new field names that would otherwise receive a
+            // persisted interner touch before any server write confirmed the
+            // row. Skip the whole op from the touch-name walk.
+            if on_conflict.is_some() {
+                return;
+            }
+            (insert_into.repo.as_str(), values.iter().collect())
+        }
         BatchOp::Set(SetOp { set, key, value }) => {
             // Upsert: both the key map and the value map contribute field names.
             (set.repo.as_str(), vec![key, value])
@@ -542,6 +574,25 @@ fn qv_has_operand_marker(v: &QueryValue) -> bool {
 /// Mirrors the TS client's `batchHasRefs`.
 pub(crate) fn batch_has_refs(batch: &BatchRequest) -> bool {
     batch.queries.values().any(query_entry_has_refs)
+}
+
+/// #2196: `true` if any insert in the batch (recursing into nested
+/// sub-batches and ForEach bodies) carries an `on_conflict` clause. Such
+/// batches must NOT request `ResultEncoding::Id` — see the encoding gate in
+/// [`Client::execute_with_touch`].
+pub(crate) fn batch_has_conflict_insert(batch: &BatchRequest) -> bool {
+    batch.queries.values().any(query_entry_has_conflict_insert)
+}
+
+/// `true` if a single [`QueryEntry`] targets an `on_conflict` insert,
+/// recursing into sub-batches and ForEach bodies.
+fn query_entry_has_conflict_insert(entry: &QueryEntry) -> bool {
+    match &entry.op {
+        BatchOp::Insert(op) => op.on_conflict.is_some(),
+        BatchOp::Batch(sub) => batch_has_conflict_insert(&sub.batch),
+        BatchOp::ForEach(fe) => batch_has_conflict_insert(&fe.batch),
+        _ => false,
+    }
 }
 
 /// `true` if a single [`QueryEntry`] carries a `$query`/`$param` ref —
@@ -767,3 +818,6 @@ fn complete_value(value: &RecordValue<'_>) -> bool {
         _ => true,
     }
 }
+
+#[cfg(test)]
+mod hostile_input;

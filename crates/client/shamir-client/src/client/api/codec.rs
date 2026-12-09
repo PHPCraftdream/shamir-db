@@ -13,7 +13,7 @@ use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::client::api::request::encode_named_into;
-use crate::error::ClientError;
+use crate::error::{decode_db_response_strict, ClientError};
 
 /// Decode a reply body into a typed `DbResponse` and the codec it was
 /// written in.
@@ -24,25 +24,17 @@ use crate::error::ClientError;
 /// exact pre-split error or the exact pre-split accepted value.
 pub(crate) fn decode_db_response(body: &[u8]) -> Result<(DbResponse, BodyCodec), ClientError> {
     match sniff_root(body) {
-        // Sniff-failure path: the legacy named-only client decoded every body
-        // with `rmp_serde::from_slice::<DbResponse>`, so its exact error
-        // variants and messages are preserved by delegating to that same
-        // decoder here. If that decoder also rejects (e.g. the empty body),
-        // its error is returned verbatim; if it accepts, the old acceptance is
-        // preserved and the body is treated as Named (conservative
-        // compatibility choice: the sniff-failure path is byte-for-byte the
-        // pre-split behaviour, and nothing the legacy client accepted is newly
-        // rejected). Either way this is terminal — no retry under the other
+        // Sniff-failure path: an unclassifiable body is decoded by the strict
+        // named decoder (the same one every application peer uses), whose
+        // error is returned verbatim; if it accepts, the body is treated as
+        // Named. Either way this is terminal — no retry under the other
         // codec — so unclassifiable bodies never reach `wire_decode`.
-        Err(_) => {
-            let response: DbResponse = rmp_serde::from_slice(body)?;
-            Ok((response, BodyCodec::Named))
-        }
+        Err(_) => Ok((decode_db_response_strict(body)?, BodyCodec::Named)),
         Ok(BodyCodec::Named) => {
-            // EXACTLY the strict path used before the codec split: same
-            // decoder, same error variants and messages.
-            let response: DbResponse = rmp_serde::from_slice(body)?;
-            Ok((response, BodyCodec::Named))
+            // The strict named path of the application peers: one value,
+            // fully consumed, and the string-`kind` refusal of the
+            // DbResponse discriminator (`decode_db_response_strict`).
+            Ok((decode_db_response_strict(body)?, BodyCodec::Named))
         }
         Ok(BodyCodec::Numeric) => {
             // No fallback: a numeric body that fails strict decode is an

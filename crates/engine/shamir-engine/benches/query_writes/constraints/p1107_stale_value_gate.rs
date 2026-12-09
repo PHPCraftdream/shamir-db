@@ -168,6 +168,8 @@ fn main() {
                             values: insert_values,
                             records_idmsgpack: Vec::new(),
                             select: None,
+
+                            on_conflict: None,
                         }),
                         return_result: false,
                         abort_on_skip: false,

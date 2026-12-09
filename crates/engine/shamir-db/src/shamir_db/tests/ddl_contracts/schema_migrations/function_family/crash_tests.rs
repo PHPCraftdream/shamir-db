@@ -8,8 +8,8 @@ use shamir_query_types::WriteOp;
 
 use super::super::helpers::{checksum, on_big_stack};
 use super::helpers::{
-    apply_request, body, bounded, create_function, create_validator, history, identity,
-    init_waiting_for_locks, persistent_owner_db, run_apply, run_op, DB, OWNER, REPO,
+    apply_request, body, bounded, bounded_scenario, create_function, create_validator, history,
+    identity, init_waiting_for_locks, persistent_owner_db, run_apply, run_op, DB, OWNER, REPO,
 };
 use crate::shamir_db::execute::admin_db_schema_migration::{test_capture_intent, test_verify};
 use crate::shamir_db::system_store::{
@@ -169,7 +169,7 @@ fn function_create_resumes_all_three_crash_windows() {
             CrashWindow::AfterEffect,
             CrashWindow::BetweenOperations,
         ] {
-            bounded(async {
+            bounded_scenario(async {
                 let (dir, db) = bounded(persistent_owner_db()).await;
                 let create = create_function("created_function");
                 let migration = body(
@@ -209,7 +209,7 @@ fn validator_create_resumes_all_three_crash_windows() {
             CrashWindow::AfterEffect,
             CrashWindow::BetweenOperations,
         ] {
-            bounded(async {
+            bounded_scenario(async {
                 let (dir, db) = bounded(persistent_owner_db()).await;
                 let create = create_validator("created_validator");
                 let migration = body(
@@ -250,7 +250,7 @@ fn function_rename_resumes_all_three_crash_windows() {
             CrashWindow::AfterEffect,
             CrashWindow::BetweenOperations,
         ] {
-            bounded(async {
+            bounded_scenario(async {
                 let (dir, db) = bounded(persistent_owner_db()).await;
                 bounded(run_op(&db, create_function(SOURCE))).await.unwrap();
                 let original = bounded(function_row(&db, SOURCE)).await.unwrap();

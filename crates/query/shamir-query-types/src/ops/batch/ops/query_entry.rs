@@ -248,7 +248,14 @@ impl RequestMetadata {
             if let Some(table) = visit.entry.op.table_ref() {
                 metadata.repos.insert(table.repo.clone());
             }
-            if let Some(access) = visit.entry.op.required_access(db) {
+            // #2196: ops needing MORE than their primary action (an insert
+            // with `on_conflict` also READS the existing row) append their
+            // additional requirements here, deduplicated by the same `seen`
+            // set. `required_access` itself stays untouched, so plain
+            // inserts keep their Create-only classification.
+            let mut access: Vec<_> = visit.entry.op.required_access(db).into_iter().collect();
+            access.extend(visit.entry.op.additional_required_access(db));
+            for access in access {
                 if seen.insert(access.clone()) {
                     metadata.required_access.push(access);
                 }
@@ -298,6 +305,13 @@ pub fn collect_required_access(
     db: &str,
 ) -> Vec<(Action, ResourcePath)> {
     BatchTreeVisitor::new(queries)
-        .filter_map(|visit| visit.entry.op.required_access(db))
+        .flat_map(|visit| {
+            let mut access: Vec<_> = visit.entry.op.required_access(db).into_iter().collect();
+            // #2196: `on_conflict` inserts additionally READ the existing
+            // row — append the extra requirement (see
+            // `BatchOp::additional_required_access`).
+            access.extend(visit.entry.op.additional_required_access(db));
+            access
+        })
         .collect()
 }

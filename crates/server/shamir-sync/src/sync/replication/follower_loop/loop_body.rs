@@ -10,6 +10,7 @@ use shamir_query_types::wire::repl::ReplResponse;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::connection::strict_decode::decode_strict;
 use crate::replication::error::ReplError;
 use crate::replication::source;
 use crate::replication::source::seed::terminal::{clear_stall, note_swallowed_failure};
@@ -85,6 +86,11 @@ async fn apply_park_wait(
     } else {
         true
     }
+}
+
+/// Decode one strict producer event payload and preserve the typed loop refusal.
+pub(super) fn decode_events_strict(bytes: &[u8]) -> Result<Vec<ReplicatedEvent>, ReplError> {
+    decode_strict(bytes).map_err(|error| ReplError::Decode(error.to_string()))
 }
 
 /// Run the follower replication pull-loop for one `(db, repo)` against
@@ -587,11 +593,16 @@ pub(super) async fn run_follower_loop_internal(
             // `g < from_version` — the gap is behind us, ignore and proceed.
         }
 
-        // 7. decode + apply each event in order.
-        let events: Vec<ReplicatedEvent> = match rmp_serde::from_slice(&events_bytes) {
+        // 7. decode + apply each event in order. STRICT-DECODERS (#2203):
+        // the events payload is leader peer bytes on the wire transport;
+        // it must be exactly one MessagePack value spanning the whole
+        // payload. `rmp_serde::from_slice` would stop after the first
+        // value and silently ignore appended bytes; the strict decoder
+        // refuses them instead, surfacing through the existing typed
+        // `ReplError::Decode` transient-refusal flow unchanged.
+        let events: Vec<ReplicatedEvent> = match decode_events_strict(&events_bytes) {
             Ok(v) => v,
-            Err(e) => {
-                let re = ReplError::Decode(e.to_string());
+            Err(re) => {
                 warn!(node_id = %node_id, error = %re, "follower_loop: decode failed, backing off");
                 consecutive_failures += 1;
                 note_swallowed_failure(

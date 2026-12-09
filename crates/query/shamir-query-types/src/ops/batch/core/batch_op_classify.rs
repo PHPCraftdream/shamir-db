@@ -143,6 +143,37 @@ impl BatchOp {
         ))
     }
 
+    /// ADDITIONAL `(Action, ResourcePath)` requirements beyond
+    /// [`required_access`](Self::required_access) — the smallest additive
+    /// mechanism for ops that need MORE than their primary action (#2196).
+    ///
+    /// An `Insert` with `on_conflict` (atomic get-or-create) RETURNS the
+    /// existing row's contents when the unique key matches, so the caller
+    /// effectively READS records they may not have inserted. Authorization
+    /// must therefore require BOTH `Create` (from `required_access`, which
+    /// stays untouched so plain inserts keep today's semantics) and `Read`
+    /// (from this method, appended by `RequestMetadata::collect` /
+    /// `collect_required_access`). Never a downgrade: this only ADDS
+    /// requirements.
+    pub fn additional_required_access(&self, db: &str) -> Vec<(Action, ResourcePath)> {
+        match self {
+            BatchOp::Insert(i) if i.on_conflict.is_some() => {
+                let Some(tref) = self.table_ref() else {
+                    return Vec::new();
+                };
+                vec![(
+                    Action::Read,
+                    ResourcePath::Table {
+                        db: db.to_string(),
+                        store: tref.repo.clone(),
+                        table: tref.table.clone(),
+                    },
+                )]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Returns the table reference for data operations, None for admin ops.
     pub fn table_ref(&self) -> Option<&crate::TableRef> {
         match self {

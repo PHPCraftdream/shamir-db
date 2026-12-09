@@ -11,9 +11,24 @@
  */
 
 import { encode as msgpackEncode, decode as msgpackDecode } from '@msgpack/msgpack';
+import { ShamirDbError } from './errors.js';
 import type { FieldMap, InternerCacheRegistry } from './field-map.js';
 import type { BatchResponse, QueryResult } from '../types/write/batch.js';
 import type { WireValue } from '../types/write/write.js';
+
+/**
+ * Conservative nesting-depth ceiling for the hand-written decoder (both the
+ * id-keyed map recursion and the nested scalar/array/map scanner).
+ *
+ * Source-justified bound: the direct reference TS/Rust client decoder bounds
+ * this exact decode path with `rmp_serde`'s `decoder.set_max_depth(128)`
+ * (`crates/client/shamir-client/src/interner_cache/ops.rs`). Matching 128
+ * keeps the TS decoder exactly as permissive as the reference client: any
+ * input it accepts is accepted here, and anything deeper is refused with a
+ * typed `ShamirDbError` BEFORE any recursion that could overflow the native
+ * stack.
+ */
+const MAX_DECODE_DEPTH = 128;
 
 // ── encodeRecordIdMsgpack ───────────────────────────────────────────────────
 
@@ -208,10 +223,41 @@ function leBytesToId(bytes: Uint8Array): bigint {
       return BigInt(lo) | (BigInt(hi) << 32n);
     }
     default:
-      throw new Error(
+      throw deinternError(
         `invalid InternerKey length: ${bytes.length} (must be 1, 2, 4, or 8)`,
       );
   }
+}
+
+/** Typed refusal for a malformed id-keyed record (hostile decoded shape):
+ * every decode-side rejection is a `ShamirDbError` — never a raw `Error`,
+ * `RangeError` or `TypeError`. */
+function deinternError(detail: string): ShamirDbError {
+  return new ShamirDbError('invalid_request', `de-intern: ${detail}`);
+}
+
+/** Read `bytes[pos]`, refusing a truncated buffer instead of returning
+ * `undefined` (which previously surfaced as `TypeError` downstream). */
+function byteAt(bytes: Uint8Array, pos: number, what: string): number {
+  if (!(pos < bytes.length)) {
+    throw deinternError(`${what} truncated at offset ${pos} (length ${bytes.length})`);
+  }
+  return bytes[pos];
+}
+
+/** Big-endian u16/u32 with truncation refusal. */
+function u16beAt(bytes: Uint8Array, pos: number, what: string): number {
+  return (byteAt(bytes, pos, what) << 8) | byteAt(bytes, pos + 1, what);
+}
+
+function u32beAt(bytes: Uint8Array, pos: number, what: string): number {
+  return (
+    ((byteAt(bytes, pos, what) << 24) |
+      (byteAt(bytes, pos + 1, what) << 16) |
+      (byteAt(bytes, pos + 2, what) << 8) |
+      byteAt(bytes, pos + 3, what)) >>>
+    0
+  );
 }
 
 // ── qvHasOperandMarker ──────────────────────────────────────────────────────
@@ -369,7 +415,15 @@ function decodeIdKeyedRecord(
   repos: string[],
 ): Record<string, WireValue> {
   const cursor = { pos: 0 };
-  return decodeIdKeyedMapFromBytes(registry, db, bytes, cursor, repos);
+  const result = decodeIdKeyedMapFromBytes(registry, db, bytes, cursor, repos, 0);
+  // Full-consumption check: a valid record ends exactly at the last byte.
+  // Trailing garbage must be refused, not silently ignored.
+  if (cursor.pos !== bytes.length) {
+    throw deinternError(
+      `trailing bytes after record: parsed ${cursor.pos} of ${bytes.length} bytes`,
+    );
+  }
+  return result;
 }
 
 /** Read a msgpack map with bin keys from `bytes` starting at `cursor.pos`. */
@@ -379,30 +433,30 @@ function decodeIdKeyedMapFromBytes(
   bytes: Uint8Array,
   cursor: { pos: number },
   repos: string[],
+  depth: number,
 ): Record<string, WireValue> {
+  if (depth > MAX_DECODE_DEPTH) {
+    throw deinternError(`id-keyed map nesting exceeds the depth limit (${MAX_DECODE_DEPTH})`);
+  }
   const count = readMapLen(bytes, cursor);
   const result: Record<string, WireValue> = {};
 
   for (let i = 0; i < count; i++) {
     // Read key: expected to be bin (0xc4 = bin8).
-    const keyMarker = bytes[cursor.pos++];
+    const keyMarker = byteAt(bytes, cursor.pos++, 'bin key marker');
     if (keyMarker !== 0xc4 && keyMarker !== 0xc5 && keyMarker !== 0xc6) {
-      throw new Error(
-        `de-intern: expected bin key marker, got 0x${keyMarker.toString(16)}`,
+      throw deinternError(
+        `expected bin key marker, got 0x${keyMarker.toString(16)}`,
       );
     }
     let keyLen: number;
     if (keyMarker === 0xc4) {
-      keyLen = bytes[cursor.pos++];
+      keyLen = byteAt(bytes, cursor.pos++, 'bin8 key length');
     } else if (keyMarker === 0xc5) {
-      keyLen = (bytes[cursor.pos] << 8) | bytes[cursor.pos + 1];
+      keyLen = u16beAt(bytes, cursor.pos, 'bin16 key length');
       cursor.pos += 2;
     } else {
-      keyLen =
-        (bytes[cursor.pos] << 24) |
-        (bytes[cursor.pos + 1] << 16) |
-        (bytes[cursor.pos + 2] << 8) |
-        bytes[cursor.pos + 3];
+      keyLen = u32beAt(bytes, cursor.pos, 'bin32 key length');
       cursor.pos += 4;
     }
     const keyBytes = bytes.subarray(cursor.pos, cursor.pos + keyLen);
@@ -411,23 +465,47 @@ function decodeIdKeyedMapFromBytes(
 
     const name = resolveIdFromRepos(registry, db, id, repos);
     if (name === undefined) {
-      throw new Error(
-        `de-intern: field id ${id} not found in any FieldMap (db=${db})`,
+      throw deinternError(
+        `field id ${id} not found in any FieldMap (db=${db})`,
       );
     }
 
     // Read value: peek at the marker to decide how to decode.
-    const valMarker = bytes[cursor.pos];
+    const valMarker = byteAt(bytes, cursor.pos, 'map value');
     let value: WireValue;
     if (isMapMarker(valMarker)) {
-      // Nested map — recurse.
-      value = decodeIdKeyedMapFromBytes(registry, db, bytes, cursor, repos) as WireValue;
+      // Nested map — recurse with a depth bound (typed refusal before
+      // recursing, so the stack cannot be exhausted).
+      value =
+        decodeIdKeyedMapFromBytes(registry, db, bytes, cursor, repos, depth + 1) as WireValue;
     } else {
       // Non-map value: find value extent and decode with @msgpack/msgpack.
       const valStart = cursor.pos;
-      skipMsgpackValue(bytes, cursor);
+      // Scanner inherits THIS map's depth budget: resetting to 0 here would
+      // let containers nested inside the value recurse a fresh 128 levels
+      // on top of the maps already descended, silently doubling the real
+      // recursion budget. Wrappers inside the value increment from this
+      // base, and `skipMsgpackValueInner` refuses (typed) before recursing
+      // once a level exceeds MAX_DECODE_DEPTH.
+      skipMsgpackValue(bytes, cursor, depth);
+      if (!(cursor.pos <= bytes.length)) {
+        // A declared length (bin/str/ext/fixstr) overran the record.
+        throw deinternError(
+          `value overruns the record (end ${cursor.pos} > length ${bytes.length})`,
+        );
+      }
       const valBytes = bytes.subarray(valStart, cursor.pos);
-      value = msgpackDecode(valBytes) as WireValue;
+      // Untrusted decode boundary: @msgpack/msgpack raises raw library
+      // errors (`Error`, `RangeError`) on malformed payloads — convert to
+      // the typed refusal so every decode-side rejection is a
+      // `ShamirDbError`.
+      try {
+        value = msgpackDecode(valBytes) as WireValue;
+      } catch (e) {
+        throw deinternError(
+          `msgpack value decode failed at offset ${valStart}: ${(e as Error).message}`,
+        );
+      }
     }
 
     result[name] = value;
@@ -435,25 +513,32 @@ function decodeIdKeyedMapFromBytes(
   return result;
 }
 
-/** Read a msgpack map header length from `bytes` at `cursor.pos`. */
+/** Read a msgpack map header length from `bytes` at `cursor.pos`. The
+ * declared count is validated against the remaining bytes (each entry
+ * needs at least a key and a value marker) so a hostile map32 count of
+ * 2^32-1 is refused instead of silently underflowing to a negative loop
+ * bound. */
 function readMapLen(bytes: Uint8Array, cursor: { pos: number }): number {
-  const marker = bytes[cursor.pos++];
-  if ((marker & 0xF0) === 0x80) return marker & 0x0F; // FixMap
-  if (marker === 0xde) {
-    const n = (bytes[cursor.pos] << 8) | bytes[cursor.pos + 1];
+  const marker = byteAt(bytes, cursor.pos++, 'map header');
+  let count: number;
+  if ((marker & 0xF0) === 0x80) {
+    count = marker & 0x0F; // FixMap
+  } else if (marker === 0xde) {
+    count = u16beAt(bytes, cursor.pos, 'map16 count');
     cursor.pos += 2;
-    return n;
-  }
-  if (marker === 0xdf) {
-    const n =
-      (bytes[cursor.pos] << 24) |
-      (bytes[cursor.pos + 1] << 16) |
-      (bytes[cursor.pos + 2] << 8) |
-      bytes[cursor.pos + 3];
+  } else if (marker === 0xdf) {
+    count = u32beAt(bytes, cursor.pos, 'map32 count');
     cursor.pos += 4;
-    return n;
+  } else {
+    throw deinternError(`expected map marker, got 0x${marker.toString(16)}`);
   }
-  throw new Error(`de-intern: expected map marker, got 0x${marker.toString(16)}`);
+  const remaining = bytes.length - cursor.pos;
+  if (!(count >= 0) || count * 2 > remaining) {
+    throw deinternError(
+      `map count ${count} exceeds the ${remaining} remaining bytes`,
+    );
+  }
+  return count;
 }
 
 /** Check if a msgpack marker is a map marker. */
@@ -464,8 +549,37 @@ function isMapMarker(marker: number): boolean {
 /**
  * Skip a single msgpack value in `bytes` starting at `cursor.pos`,
  * advancing the cursor past the entire value (including nested structures).
+ *
+ * `depth` bounds the recursion: any value nesting deeper than
+ * {@link MAX_DECODE_DEPTH} is refused with a typed error BEFORE recursing,
+ * which also guarantees the value handed to `@msgpack/msgpack.decode()` by
+ * the caller has already been fully validated within the bound (so the
+ * library decoder sees only shallow, structurally sound extents).
  */
-function skipMsgpackValue(bytes: Uint8Array, cursor: { pos: number }): void {
+function skipMsgpackValue(bytes: Uint8Array, cursor: { pos: number }, depth: number): void {
+  // Boundary wrapper: run the recursion, then validate that every branch
+  // (including early-return scalar/fixstr/fixmap/fixarray paths) consumed
+  // bytes within the record. Hostile length fields can push `cursor.pos`
+  // past `bytes.length` (or make it NaN); both comparisons fail and are
+  // refused with the typed error. Every recursive level passes through
+  // this wrapper, so container returns are bounds-checked too.
+  const start = cursor.pos;
+  skipMsgpackValueInner(bytes, cursor, depth);
+  if (!(cursor.pos <= bytes.length)) {
+    throw deinternError(
+      `value overruns the record (end ${cursor.pos} > length ${bytes.length}, start ${start})`,
+    );
+  }
+}
+
+function skipMsgpackValueInner(bytes: Uint8Array, cursor: { pos: number }, depth: number): void {
+  if (depth > MAX_DECODE_DEPTH) {
+    throw deinternError(`msgpack value nesting exceeds the depth limit (${MAX_DECODE_DEPTH})`);
+  }
+  // `!(pos < len)` also catches a NaN position from a hostile length.
+  if (!(cursor.pos < bytes.length)) {
+    throw deinternError(`value truncated at offset ${cursor.pos}`);
+  }
   const marker = bytes[cursor.pos++];
 
   // Positive fixint / negative fixint
@@ -481,8 +595,8 @@ function skipMsgpackValue(bytes: Uint8Array, cursor: { pos: number }): void {
   if ((marker & 0xf0) === 0x80) {
     const count = marker & 0x0f;
     for (let i = 0; i < count; i++) {
-      skipMsgpackValue(bytes, cursor); // key
-      skipMsgpackValue(bytes, cursor); // value
+      skipMsgpackValue(bytes, cursor, depth + 1); // key
+      skipMsgpackValue(bytes, cursor, depth + 1); // value
     }
     return;
   }
@@ -491,7 +605,7 @@ function skipMsgpackValue(bytes: Uint8Array, cursor: { pos: number }): void {
   if ((marker & 0xf0) === 0x90) {
     const count = marker & 0x0f;
     for (let i = 0; i < count; i++) {
-      skipMsgpackValue(bytes, cursor);
+      skipMsgpackValue(bytes, cursor, depth + 1);
     }
     return;
   }
@@ -502,18 +616,13 @@ function skipMsgpackValue(bytes: Uint8Array, cursor: { pos: number }): void {
     case 0xc3: // true
       return;
     case 0xc4: // bin8
-      cursor.pos += bytes[cursor.pos] + 1;
+      cursor.pos += byteAt(bytes, cursor.pos, 'bin8 length') + 1;
       return;
     case 0xc5: // bin16
-      cursor.pos += ((bytes[cursor.pos] << 8) | bytes[cursor.pos + 1]) + 2;
+      cursor.pos += u16beAt(bytes, cursor.pos, 'bin16 length') + 2;
       return;
     case 0xc6: // bin32
-      cursor.pos +=
-        ((bytes[cursor.pos] << 24) |
-          (bytes[cursor.pos + 1] << 16) |
-          (bytes[cursor.pos + 2] << 8) |
-          bytes[cursor.pos + 3]) +
-        4;
+      cursor.pos += u32beAt(bytes, cursor.pos, 'bin32 length') + 4;
       return;
     case 0xca: // float32
       cursor.pos += 4;
@@ -546,54 +655,41 @@ function skipMsgpackValue(bytes: Uint8Array, cursor: { pos: number }): void {
       cursor.pos += 8;
       return;
     case 0xd9: // str8
-      cursor.pos += bytes[cursor.pos] + 1;
+      cursor.pos += byteAt(bytes, cursor.pos, 'str8 length') + 1;
       return;
     case 0xda: // str16
-      cursor.pos += ((bytes[cursor.pos] << 8) | bytes[cursor.pos + 1]) + 2;
+      cursor.pos += u16beAt(bytes, cursor.pos, 'str16 length') + 2;
       return;
     case 0xdb: // str32
-      cursor.pos +=
-        ((bytes[cursor.pos] << 24) |
-          (bytes[cursor.pos + 1] << 16) |
-          (bytes[cursor.pos + 2] << 8) |
-          bytes[cursor.pos + 3]) +
-        4;
+      cursor.pos += u32beAt(bytes, cursor.pos, 'str32 length') + 4;
       return;
     case 0xdc: { // array16
-      const count = (bytes[cursor.pos] << 8) | bytes[cursor.pos + 1];
+      const count = u16beAt(bytes, cursor.pos, 'array16 count');
       cursor.pos += 2;
-      for (let i = 0; i < count; i++) skipMsgpackValue(bytes, cursor);
+      for (let i = 0; i < count; i++) skipMsgpackValue(bytes, cursor, depth + 1);
       return;
     }
     case 0xdd: { // array32
-      const count =
-        (bytes[cursor.pos] << 24) |
-        (bytes[cursor.pos + 1] << 16) |
-        (bytes[cursor.pos + 2] << 8) |
-        bytes[cursor.pos + 3];
+      const count = u32beAt(bytes, cursor.pos, 'array32 count');
       cursor.pos += 4;
-      for (let i = 0; i < count; i++) skipMsgpackValue(bytes, cursor);
+      for (let i = 0; i < count; i++) skipMsgpackValue(bytes, cursor, depth + 1);
       return;
     }
     case 0xde: { // map16
-      const count = (bytes[cursor.pos] << 8) | bytes[cursor.pos + 1];
+      const count = u16beAt(bytes, cursor.pos, 'map16 count');
       cursor.pos += 2;
       for (let i = 0; i < count; i++) {
-        skipMsgpackValue(bytes, cursor);
-        skipMsgpackValue(bytes, cursor);
+        skipMsgpackValue(bytes, cursor, depth + 1);
+        skipMsgpackValue(bytes, cursor, depth + 1);
       }
       return;
     }
     case 0xdf: { // map32
-      const count =
-        (bytes[cursor.pos] << 24) |
-        (bytes[cursor.pos + 1] << 16) |
-        (bytes[cursor.pos + 2] << 8) |
-        bytes[cursor.pos + 3];
+      const count = u32beAt(bytes, cursor.pos, 'map32 count');
       cursor.pos += 4;
       for (let i = 0; i < count; i++) {
-        skipMsgpackValue(bytes, cursor);
-        skipMsgpackValue(bytes, cursor);
+        skipMsgpackValue(bytes, cursor, depth + 1);
+        skipMsgpackValue(bytes, cursor, depth + 1);
       }
       return;
     }
@@ -604,18 +700,18 @@ function skipMsgpackValue(bytes: Uint8Array, cursor: { pos: number }): void {
     case 0xd7: cursor.pos += 9; return;
     case 0xd8: cursor.pos += 17; return;
     // ext8/16/32
-    case 0xc7: cursor.pos += bytes[cursor.pos] + 2; return;
-    case 0xc8: cursor.pos += ((bytes[cursor.pos] << 8) | bytes[cursor.pos + 1]) + 3; return;
+    case 0xc7: cursor.pos += byteAt(bytes, cursor.pos, 'ext8 length') + 2; return;
+    case 0xc8: cursor.pos += u16beAt(bytes, cursor.pos, 'ext16 length') + 3; return;
     case 0xc9:
-      cursor.pos +=
-        ((bytes[cursor.pos] << 24) |
-          (bytes[cursor.pos + 1] << 16) |
-          (bytes[cursor.pos + 2] << 8) |
-          bytes[cursor.pos + 3]) +
-        5;
+      cursor.pos += u32beAt(bytes, cursor.pos, 'ext32 length') + 5;
       return;
     default:
-      throw new Error(`de-intern: unknown msgpack marker 0x${marker.toString(16)}`);
+      throw deinternError(`unknown msgpack marker 0x${marker.toString(16)}`);
+  }
+  if (!(cursor.pos <= bytes.length)) {
+    throw deinternError(
+      `value overruns the record (end ${cursor.pos} > length ${bytes.length})`,
+    );
   }
 }
 

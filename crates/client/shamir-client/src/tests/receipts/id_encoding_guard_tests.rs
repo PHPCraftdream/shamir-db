@@ -318,6 +318,8 @@ async fn rv_client_5212ed16_id_refs_write_batch_with_uncached_fields_never_touch
                 values: vec![QueryValue::Map(record)],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             after: Vec::new(),

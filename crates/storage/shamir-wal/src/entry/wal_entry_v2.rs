@@ -21,6 +21,8 @@
 //! cleaner than reverse-extracting MetaEnvelope into shamir-types.
 //! See architectural-decisions.md if we revisit.
 
+use std::io::{self, Write};
+
 use bincode::Options;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
@@ -103,6 +105,30 @@ pub enum WalOpV2 {
     /// Net counter delta to apply (e.g. +N for batch insert, -K for
     /// batch delete). Per (interned) table id.
     CounterDelta { table_id_interned: u64, delta: i64 },
+}
+
+impl WalOpV2 {
+    /// Exact bincode length of this operation in a `WalEntryV2::ops` vector.
+    pub fn encoded_len(&self) -> usize {
+        let mut writer = CountingWriter::default();
+        bincode::serialize_into(&mut writer, self)
+            .expect("counting writer cannot fail while serializing WalOpV2");
+        writer.0
+    }
+}
+
+#[derive(Default)]
+struct CountingWriter(usize);
+
+impl Write for CountingWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Helper that serializes `bytes::Bytes` through serde_bytes
@@ -267,6 +293,14 @@ impl WalEntryV2 {
         self
     }
 
+    /// Exact length of `encode()` without materializing the encoded body.
+    pub fn encoded_len(&self) -> DbResult<usize> {
+        let mut writer = CountingWriter::default();
+        bincode::serialize_into(&mut writer, self)
+            .map_err(|e| DbError::Codec(format!("wal_v2 encode: {e}")))?;
+        Ok(5 + writer.0)
+    }
+
     /// Encode as `[magic][version][bincode body]`.
     ///
     /// Writes the 5-byte header then serialises directly into the same
@@ -308,8 +342,11 @@ impl WalEntryV2 {
     ///
     /// Supports both historical version-1 layouts: pre-HIGH-5 (without
     /// `commit_version`) and post-HIGH-5 (with it), plus version 2 and 3.
-    /// Trailing bytes are rejected for version 1; versions 2 and 3 retain
-    /// their historical trailing-byte behavior.
+    /// All versions decode STRICTLY: the bincode body must consume exactly
+    /// the remaining bytes (`reject_trailing_bytes`), matching the
+    /// canonical `encode` writer (`bincode::serialize_into` with the
+    /// default fixint configuration) — trailing bytes never again decode
+    /// as the same entry.
     pub fn decode(bytes: &[u8]) -> DbResult<Self> {
         if bytes.len() < 5 {
             return Err(DbError::Codec("wal_v2 decode: too short".into()));
@@ -324,7 +361,11 @@ impl WalEntryV2 {
         match version {
             WAL_V2_VERSION_LEGACY => decode_legacy_v1(&bytes[5..]),
             WAL_V2_VERSION_PRE_EVENT => {
-                let pre: WalEntryV2PreEvent = bincode::deserialize(&bytes[5..])
+                let options = bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes();
+                let pre: WalEntryV2PreEvent = options
+                    .deserialize(&bytes[5..])
                     .map_err(|e| DbError::Codec(format!("wal_v2 decode v2: {e}")))?;
                 Ok(Self {
                     txn_id: pre.txn_id,
@@ -336,8 +377,14 @@ impl WalEntryV2 {
                     event: None,
                 })
             }
-            WAL_V2_VERSION => bincode::deserialize(&bytes[5..])
-                .map_err(|e| DbError::Codec(format!("wal_v2 decode v3: {e}"))),
+            WAL_V2_VERSION => {
+                let options = bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes();
+                options
+                    .deserialize(&bytes[5..])
+                    .map_err(|e| DbError::Codec(format!("wal_v2 decode v3: {e}")))
+            }
             _ => Err(DbError::Codec(format!(
                 "wal_v2 decode: unsupported version {version}"
             ))),

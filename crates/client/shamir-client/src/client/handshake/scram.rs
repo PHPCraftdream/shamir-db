@@ -13,7 +13,7 @@ use shamir_transport_tcp::framing::{read_frame, write_frame};
 use super::auth_ok::{verify_auth_ok, VerifiedAuthOk};
 use super::wire::{WireAuthInit, WireAuthOk, WireChallenge, WireClientProof};
 use crate::client::transport::ChannelBinding;
-use crate::error::ClientError;
+use crate::error::{decode_strict, ClientError};
 
 pub(in crate::client) const PHASE_SCRAM: u8 = 3;
 pub(in crate::client) const PHASE_KDF: u8 = 4;
@@ -76,7 +76,7 @@ where
     let ch_bytes = read_frame(&mut *r, MAX_PRE_AUTH_FRAME)
         .await
         .map_err(|e| ClientError::transport("read challenge", e))?;
-    let ch_wire: WireChallenge = rmp_serde::from_slice(&ch_bytes)?;
+    let ch_wire: WireChallenge = decode_strict(&ch_bytes)?;
     let salt: [u8; 16] = ch_wire
         .salt
         .as_slice()
@@ -134,7 +134,7 @@ where
     let ok_bytes = read_frame(&mut *r, MAX_PRE_AUTH_FRAME)
         .await
         .map_err(|e| ClientError::transport("read auth_ok", e))?;
-    let ok_wire: WireAuthOk = rmp_serde::from_slice(&ok_bytes)?;
+    let ok_wire: WireAuthOk = decode_strict(&ok_bytes)?;
     let verified = verify_auth_ok(&mut hs, &ok_wire, &derived, &auth_message, req.trusted_pin)?;
 
     Ok(ScramOutcome {

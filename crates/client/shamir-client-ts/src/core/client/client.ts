@@ -27,7 +27,7 @@ import type {
   FetchNextRequest,
   CancelCursorRequest,
 } from '../types/read/cursor.js';
-import { ShamirTimeoutError } from '../support/errors.js';
+import { ShamirTimeoutError, ShamirDbError } from '../support/errors.js';
 import { CursorIterator } from './cursor-iterator.js';
 import type { QueryBuildable } from './cursor-iterator.js';
 import { WsFramer, encode, decode } from '../protocol/framing.js';
@@ -104,6 +104,15 @@ export class ShamirClient {
   /** Pin of the server identity this session is bound to: SHA256(serverPubKey). */
   private readonly _trustedPin: Uint8Array;
   private nextRequestId = 1;
+  /**
+   * Terminal error recorded when the outer frame parse/shape check fails.
+   * Explicit fatal protocol violations (malformed frame) are `ShamirDbError`;
+   * an existing library refusal `Error` is preserved unchanged per lane
+   * convention. Once set, the framer is closed and every future
+   * `sendDbRequest` rejects immediately with this SAME error — the client is
+   * unusable, regardless of `requestTimeoutMs`.
+   */
+  private _terminalError: Error | undefined;
 
   /**
    * In-flight requests keyed by `rid`. Concurrent callers each get their own
@@ -274,12 +283,54 @@ export class ShamirClient {
 
       let frame: Record<string, unknown>;
       try {
-        frame = decode(frameBytes) as Record<string, unknown>;
+        const decoded: unknown = decode(frameBytes);
+        // Validate the decoded shape ONCE at the read loop: a frame whose
+        // body is msgpack nil (or an array) must never reach the property
+        // reads below — reading `.rid` on null would throw a TypeError
+        // OUTSIDE this catch and kill the loop with the pending request
+        // hanging. A non-map frame is a fatal protocol violation: every
+        // pending request rejects with a typed ShamirDbError and the loop
+        // stops cleanly (same semantics as a parse failure).
+        // Accept ONLY a plain object: an ordinary record with `Object.prototype`
+        // or a null-prototype map. Null, arrays, ArrayBuffer views, and any
+        // other exotic prototype (e.g. `Date`, `Map`, `ArrayBuffer` itself)
+        // are non-map protocol violations.
+        const isPlainObject =
+          decoded !== null &&
+          typeof decoded === 'object' &&
+          (Object.getPrototypeOf(decoded) === Object.prototype ||
+            Object.getPrototypeOf(decoded) === null);
+        if (!isPlainObject) {
+          // ArrayBuffer views (msgpack `bin` decodes to a Uint8Array) are as
+          // non-map a protocol violation as null or an array.
+          throw new ShamirDbError(
+            'protocol_violation',
+            'response frame is not a msgpack map',
+          );
+        }
+        frame = decoded as Record<string, unknown>;
       } catch (err) {
-        // Malformed frame — treat as fatal.
-        const parseErr =
-          err instanceof Error ? err : new Error(String(err));
-        this.rejectAll(parseErr);
+        // Malformed frame — fatal and TERMINAL. Library refusals (e.g. a
+        // @msgpack `DecodeError` or a `RangeError` from an oversized frame)
+        // are already typed Errors and must be preserved UNCHANGED — wrapping
+        // them again would erase their identity for callers. Shape failures
+        // (nil / binary / non-map) throw a ShamirDbError above and are kept
+        // as that SAME instance; a non-Error throw is boxed into a typed
+        // ShamirDbError.
+        const fatal = err instanceof Error
+          ? err
+          : new ShamirDbError(
+              'protocol_violation',
+              `malformed response frame: ${String(err)}`,
+            );
+        // Terminal state: record it as THE terminal error, reject every
+        // pending request with that same error, close the framer, and stop
+        // the loop. Every FUTURE request rejects immediately with the same
+        // terminal error (see `sendDbRequest`) — the client is dead, not
+        // merely quiet.
+        this._terminalError = fatal;
+        this.rejectAll(fatal);
+        void this.framer.close().catch(() => undefined);
         return;
       }
 
@@ -301,7 +352,17 @@ export class ShamirClient {
           }
         } else {
           // Fatal protocol error — no rid to route to; tear down everything.
-          this.rejectAll(new Error(`protocol error: ${errorMsg}`));
+          // TERMINAL, same semantics as a malformed-frame failure: typed
+          // ShamirDbError recorded, all pending rejected with that instance,
+          // framer closed, loop stops, and every future request rejects with
+          // the same terminal error.
+          const fatal = new ShamirDbError(
+            'protocol_violation',
+            `protocol error: ${errorMsg}`,
+          );
+          this._terminalError = fatal;
+          this.rejectAll(fatal);
+          void this.framer.close().catch(() => undefined);
           return;
         }
         continue;
@@ -320,18 +381,62 @@ export class ShamirClient {
               );
               continue;
             }
-            if (waiter.expectedResponse !== undefined &&
-                dbResponse?.kind !== waiter.expectedResponse && dbResponse?.kind !== 'error') {
-              waiter.reject(new ActivityProtocolError('unexpected_response', 'Expected an activity page response'));
+            if (waiter.expectedResponse !== undefined) {
+              // Activity-specific validation runs BEFORE the generic missing/
+              // non-string `kind` guard: for an `expectedResponse` request a
+              // non-map nested response (e.g. msgpack nil) is classified as
+              // ActivityProtocolError('unexpected_response'), not as the
+              // generic ShamirDbError an ordinary request would see.
+              const kind = dbResponse !== null &&
+                  typeof dbResponse === 'object' && !Array.isArray(dbResponse)
+                ? (dbResponse as Record<string, unknown>).kind
+                : undefined;
+              if (kind !== waiter.expectedResponse && kind !== 'error') {
+                waiter.reject(new ActivityProtocolError('unexpected_response', 'Expected an activity page response'));
+                continue;
+              }
+            } else if (
+              dbResponse === null || typeof dbResponse !== 'object' ||
+              Array.isArray(dbResponse) ||
+              typeof dbResponse.kind !== 'string'
+            ) {
+              // Finding: a nested response whose `kind` is absent or not a
+              // string must never be delivered to the caller: reject typed
+              // instead of resolving with an unclassifiable record.
+              waiter.reject(
+                new ShamirDbError(
+                  'protocol_violation',
+                  'response is not a record with a string `kind`',
+                ),
+              );
               continue;
             }
-            if (dbResponse.kind === 'error' || dbResponse.kind === 'as_of_visibility_timeout') {
+            if (
+              dbResponse.kind === 'error' ||
+              dbResponse.kind === 'as_of_visibility_timeout'
+            ) {
               // Finding 2.1: surface a typed ShamirDbError carrying the
               // server's `code` + a `retryable` classification, instead of an
               // opaque interpolated-string Error the caller has to regex.
-              waiter.reject(
-                responseError(dbResponse),
-              );
+              //
+              // Finding: a coded error reply MUST carry both `code` and
+              // `message` as strings. `responseError` would silently fall
+              // back to the opaque code `unknown` / an empty message, which
+              // a definitive-rejection classifier may mistake for a
+              // well-formed definitive reply; a malformed peer reply is a
+              // protocol violation instead.
+              const code = dbResponse.code;
+              const message = dbResponse.message;
+              if (typeof code !== 'string' || typeof message !== 'string') {
+                waiter.reject(
+                  new ShamirDbError(
+                    'protocol_violation',
+                    'error response is not a record with string `code` and `message`',
+                  ),
+                );
+              } else {
+                waiter.reject(responseError(dbResponse));
+              }
             } else {
               waiter.resolve(dbResponse);
             }
@@ -390,6 +495,12 @@ export class ShamirClient {
    * promise rejects with the send error.
    */
   private sendDbRequest(req: object, expectedResponse?: PendingRequest['expectedResponse']): Promise<Record<string, unknown>> {
+    // Terminal client: a fatal outer-frame failure already closed the framer;
+    // every future request rejects IMMEDIATELY with that same typed error —
+    // no send, no pending slot, and no dependence on `requestTimeoutMs`.
+    if (this._terminalError !== undefined) {
+      return Promise.reject(this._terminalError);
+    }
     const rid = this.nextRequestId++;
 
     return new Promise<Record<string, unknown>>((resolve, reject) => {

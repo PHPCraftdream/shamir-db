@@ -7,7 +7,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{Endpoint as TokenEndpoint, Verified};
 use shamir_query_types::wire::preflight::{
-    decode_db_request, encode_reply, BodyCodec, DecodedRequest,
+    decode_db_request, encode_reply, sniff_root, BodyCodec, DecodedRequest,
 };
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{ExecOutcome, ExecStatus, RestExecutor};
@@ -20,6 +20,19 @@ use super::scope::{classify_request, Decision};
 use super::RestGateRails;
 
 type OwnerName = dyn Fn(&[u8; 16]) -> String + Send + Sync;
+
+/// STRICT-DECODERS (#2203 part b): a NAMED REST peer request must be exactly
+/// one value: the strict full-extent scan (linear, non-recursive) accepts only
+/// a body whose single value consumes the whole input. The DEPTH-ONLY gate in
+/// `execute` (`msgpack_extent::depth_exceeds`) runs BEFORE the classified
+/// decode below (whose named arm walks the alias caps recursively), so no
+/// recursive stage starts on a nesting bomb. A numeric body is already
+/// consumed exactly by `wire_decode`. Trailing bytes and malformed, truncated,
+/// oversize or over-deep input keep the typed `BadRequest` / `invalid_request`
+/// refusal; valid single-value bodies behave exactly as before.
+fn named_body_is_one_value(body: &[u8]) -> bool {
+    shamir_connect::common::msgpack_extent::scan_depth(body) == Some(body.len())
+}
 pub type NativeHandler = dyn for<'a> Fn(
         &'a Session,
         DbRequest,
@@ -216,9 +229,35 @@ impl RestHandler {
     }
 
     fn error(code: &'static str, status: ExecStatus, codec: BodyCodec) -> ExecOutcome {
+        Self::error_with_message(code, code, status, codec)
+    }
+
+    /// Gate-specific refusal: SAME code and status as the generic
+    /// invalid_request helper, but a distinctive message so tests and
+    /// logs can pin the EARLY depth-gate refusal against any later
+    /// decode/preflight refusal of the same code. The reply is encoded in
+    /// the codec the request body classifies as (named when unclassifiable).
+    fn depth_limit_error(codec: BodyCodec) -> ExecOutcome {
+        Self::error_with_message(
+            "invalid_request",
+            &format!(
+                "request container nesting exceeds the protocol depth limit ({})",
+                shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH
+            ),
+            ExecStatus::BadRequest,
+            codec,
+        )
+    }
+
+    fn error_with_message(
+        code: &'static str,
+        message: &str,
+        status: ExecStatus,
+        codec: BodyCodec,
+    ) -> ExecOutcome {
         let response = DbResponse::Error {
             code: code.to_string(),
-            message: code.to_string(),
+            message: message.to_string(),
         };
         let body = encode_reply(&response, codec)
             .map(Bytes::from)
@@ -241,12 +280,27 @@ impl RestExecutor<Verified> for RestHandler {
         if !self.service.still_valid(grant, now_ns) {
             return Self::error("unauthorized", ExecStatus::Unauthorized, BodyCodec::Named);
         }
+        // DEPTH-ONLY gate FIRST: refuses ONLY confirmed container nesting
+        // past the protocol limit, before the recursive alias-cap walk of the
+        // named decode below; malformed/truncated/oversize bodies keep
+        // reaching the classified decode with their prior specific refusals.
+        let reply_codec = sniff_root(&body).unwrap_or(BodyCodec::Named);
+        if shamir_connect::common::msgpack_extent::depth_exceeds(
+            &body,
+            shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
+            shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
+        ) {
+            return Self::depth_limit_error(reply_codec);
+        }
         let DecodedRequest { request, codec } = match decode_db_request(&body) {
             Ok(decoded) => decoded,
             Err(err) => {
                 return Self::error("invalid_request", ExecStatus::BadRequest, err.reply_codec())
             }
         };
+        if matches!(codec, BodyCodec::Named) && !named_body_is_one_value(&body) {
+            return Self::error("invalid_request", ExecStatus::BadRequest, codec);
+        }
         let record = grant.state.record();
         let decision = classify_request(
             &request,
