@@ -124,14 +124,17 @@ fn http_server_config_mapping_uses_limits_and_messagepack_bodies() {
         external_tls: false,
         login: Default::default(),
     };
-    let forbidden = std::sync::Arc::new(|code: &str| {
-        bytes::Bytes::from(
-            rmp_serde::to_vec_named(&DbResponse::Error {
-                code: code.to_owned(),
-                message: "request forbidden".to_owned(),
-            })
-            .expect("encode forbidden response"),
-        )
+    let forbidden = std::sync::Arc::new(|code: &str, _: shamir_transport_http::RequestMetadata| {
+        shamir_transport_http::GateDenialResponse {
+            status: axum::http::StatusCode::FORBIDDEN,
+            body: bytes::Bytes::from(
+                rmp_serde::to_vec_named(&DbResponse::Error {
+                    code: code.to_owned(),
+                    message: "request forbidden".to_owned(),
+                })
+                .expect("encode forbidden response"),
+            ),
+        }
     });
     let ping = bytes::Bytes::from(rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode ping"));
     let config = to_http_server_config(
@@ -175,9 +178,13 @@ fn http_server_config_mapping_uses_limits_and_messagepack_bodies() {
         rmp_serde::from_slice::<DbRequest>(&config.ping_body).expect("decode ping"),
         DbRequest::Ping
     ));
-    let body = (config.forbidden_body)("token_request_denied");
+    let body = (config.forbidden_body)(
+        "token_request_denied",
+        shamir_transport_http::RequestMetadata::default(),
+    );
+    assert_eq!(body.status, axum::http::StatusCode::FORBIDDEN);
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&body).expect("decode forbidden"), DbResponse::Error { code, .. } if code == "token_request_denied")
+        matches!(rmp_serde::from_slice::<DbResponse>(&body.body).expect("decode forbidden"), DbResponse::Error { code, .. } if code == "token_request_denied")
     );
 }
 
@@ -194,7 +201,12 @@ fn mapping_tls_true_propagates_tls_hsts_and_write_timeout() {
         allow_plaintext_write: false,
         ..HttpListenerSettings::default()
     };
-    let forbidden = std::sync::Arc::new(|_: &str| bytes::Bytes::new());
+    let forbidden = std::sync::Arc::new(|_: &str, _: shamir_transport_http::RequestMetadata| {
+        shamir_transport_http::GateDenialResponse {
+            status: axum::http::StatusCode::FORBIDDEN,
+            body: bytes::Bytes::new(),
+        }
+    });
     let ping = bytes::Bytes::from(rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode ping"));
     let config = to_http_server_config(
         &settings,
@@ -234,7 +246,12 @@ fn mapping_rejects_tls_configuration_mismatch() {
         std::sync::Arc::clone(&body_budget),
         5000,
         None,
-        std::sync::Arc::new(|_: &str| bytes::Bytes::new()),
+        std::sync::Arc::new(|_: &str, _: shamir_transport_http::RequestMetadata| {
+            shamir_transport_http::GateDenialResponse {
+                status: axum::http::StatusCode::FORBIDDEN,
+                body: bytes::Bytes::new(),
+            }
+        }),
         bytes::Bytes::new(),
     );
     assert!(result
@@ -253,7 +270,12 @@ fn mapping_rejects_tls_configuration_mismatch() {
         std::sync::Arc::clone(&body_budget),
         5000,
         None,
-        std::sync::Arc::new(|_: &str| bytes::Bytes::new()),
+        std::sync::Arc::new(|_: &str, _: shamir_transport_http::RequestMetadata| {
+            shamir_transport_http::GateDenialResponse {
+                status: axum::http::StatusCode::FORBIDDEN,
+                body: bytes::Bytes::new(),
+            }
+        }),
         bytes::Bytes::new(),
     );
     assert!(result.is_ok(), "disabled TLS without config agrees");
@@ -265,7 +287,12 @@ fn mapping_rejects_tls_configuration_mismatch() {
         body_budget,
         5000,
         None,
-        std::sync::Arc::new(|_: &str| bytes::Bytes::new()),
+        std::sync::Arc::new(|_: &str, _: shamir_transport_http::RequestMetadata| {
+            shamir_transport_http::GateDenialResponse {
+                status: axum::http::StatusCode::FORBIDDEN,
+                body: bytes::Bytes::new(),
+            }
+        }),
         bytes::Bytes::new(),
     );
     assert!(result

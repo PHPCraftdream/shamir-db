@@ -5,6 +5,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, BatchTreeVisitor};
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_types::types::value::QueryValue;
 
 use crate::subscriptions::{bridge, SubscriptionRegistry};
@@ -82,6 +83,8 @@ pub(crate) async fn activate_subscriptions(
         return false;
     };
 
+    // Decode points will pass the sniffed codec; this round always selects Named.
+    let body_codec = BodyCodec::Named;
     let request_activation_gate = Arc::new(bridge::RequestActivationGate::new());
     let mut activation_gate_guard =
         RequestActivationGateReleaseGuard::new(Arc::clone(&request_activation_gate));
@@ -143,6 +146,7 @@ pub(crate) async fn activate_subscriptions(
                         initial: op.initial,
                         query_limits: batch.limits.clone(),
                         registry: Arc::clone(&registry),
+                        codec: body_codec,
                     },
                     Arc::clone(&request_activation_gate),
                 ));

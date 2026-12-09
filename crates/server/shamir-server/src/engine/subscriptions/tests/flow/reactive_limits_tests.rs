@@ -14,6 +14,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::batch::{BatchLimits, SubBatchOp};
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::changefeed::RecordChange;
 use shamir_tx::ChangeOp;
 
@@ -73,6 +74,7 @@ async fn reactive_batch_honours_restrictive_query_limits() {
         &change,
         1,
         &restrictive,
+        BodyCodec::Named,
     )
     .await;
 
@@ -86,6 +88,7 @@ async fn reactive_batch_honours_restrictive_query_limits() {
         &change,
         1,
         &BatchLimits::default(),
+        BodyCodec::Named,
     )
     .await;
 

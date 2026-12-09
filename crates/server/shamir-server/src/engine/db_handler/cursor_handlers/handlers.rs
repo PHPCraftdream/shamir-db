@@ -8,6 +8,7 @@ use shamir_types::types::common::{new_map, TMap};
 
 use crate::byte_budget::stash_serialized_response;
 use crate::cursor_registry::{Cursor, CursorActivity, CursorRegistryError, PaginationMode};
+use shamir_query_types::wire::preflight::BodyCodec;
 
 use super::budget::{
     enforce_page_budget, error_response, reserve_page_budget_upfront, wrap_engine_err,
@@ -34,11 +35,12 @@ impl ShamirDbHandler {
         db_name: &str,
         query: ReadQuery,
         page_size: u32,
+        codec: BodyCodec,
     ) -> DbResponse {
         let repo = query.from.repo.clone();
         let table = query.from.table.clone();
         let response = self
-            .create_cursor_inner(session, query_version, db_name, query, page_size)
+            .create_cursor_inner(session, query_version, db_name, query, page_size, codec)
             .await;
         if let (Some(audit), DbResponse::Error { code, .. }) = (&self.audit, &response) {
             drop(enqueue_refused_read_audit(
@@ -60,6 +62,7 @@ impl ShamirDbHandler {
         db_name: &str,
         query: ReadQuery,
         page_size: u32,
+        codec: BodyCodec,
     ) -> DbResponse {
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return DbResponse::Error {
@@ -475,7 +478,7 @@ impl ShamirDbHandler {
         // still has to clear `cursor_registry.register`, which can itself
         // fail and produce a DIFFERENT response; stashing here would leak
         // stale `CursorPage` bytes into that failure's wire response.
-        let bytes = match enforce_page_budget(self, &response, budget_guard).await {
+        let bytes = match enforce_page_budget(self, &response, budget_guard, codec).await {
             Ok(bytes) => bytes,
             Err(e) => return error_response(&e),
         };
@@ -497,7 +500,7 @@ impl ShamirDbHandler {
             //
             // This `response` IS the final return value — safe to stash now.
             if let Some(bytes) = bytes {
-                stash_serialized_response(bytes);
+                stash_serialized_response(bytes, codec);
             }
             return response;
         }
@@ -544,7 +547,7 @@ impl ShamirDbHandler {
             Ok(_) => {
                 // `response` is now confirmed final — safe to stash.
                 if let Some(bytes) = bytes {
-                    stash_serialized_response(bytes);
+                    stash_serialized_response(bytes, codec);
                 }
                 response
             }

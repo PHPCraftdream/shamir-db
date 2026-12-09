@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::batch::options::deserialize_optional_field;
+use crate::wire::codec::WireCodec;
 
 use crate::admin::{ActivityPage, CancelOutcome, ShapeStatsPage};
 
@@ -56,8 +57,9 @@ fn default_query_version() -> u32 {
 /// [`ChangePasswordSecrets`], whose manual `Debug` redacts every byte
 /// field — so the derived `Debug` here is safe for logging on every
 /// variant.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[derive(Debug, Clone, WireCodec)]
+#[serde(remote = "Self", tag = "op", rename_all = "snake_case")]
+#[wire_codec(crate = "crate")]
 #[allow(clippy::large_enum_variant)] // dispatch enum: rarely on the stack; mirrors BatchOp::Read(ReadQuery)
 pub enum DbRequest {
     /// Health check — no DB lookup, no version negotiation.
@@ -418,8 +420,9 @@ mod record_id_wire {
 }
 
 /// Application-layer DB response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, WireCodec)]
+#[serde(remote = "Self", tag = "kind", rename_all = "snake_case")]
+#[wire_codec(crate = "crate")]
 pub enum DbResponse {
     /// Reply to [`DbRequest::Ping`].
     Pong,

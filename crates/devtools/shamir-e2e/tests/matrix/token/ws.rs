@@ -1,5 +1,7 @@
 //! Token-authenticated native WebSocket client against a live HTTP listener.
 
+mod numeric;
+
 use std::time::{Duration, Instant};
 
 use shamir_connect::server::token::TokenMode;

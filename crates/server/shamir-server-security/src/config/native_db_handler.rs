@@ -3,6 +3,7 @@ use std::pin::Pin;
 
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::DbRequest;
 
 /// Open internal workspace contract for native database dispatch and session cleanup.
@@ -12,6 +13,7 @@ pub trait NativeDbHandler: Send + Sync {
         session: &'a Session,
         request: DbRequest,
         conn: &'a ConnectionServices,
+        codec: BodyCodec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>;
 
     /// R4b-1 — rid-carrying variant of [`Self::handle_decoded`]. The client's
@@ -25,9 +27,10 @@ pub trait NativeDbHandler: Send + Sync {
         request: DbRequest,
         conn: &'a ConnectionServices,
         client_rid: Option<u32>,
+        codec: BodyCodec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>> {
         let _ = client_rid;
-        self.handle_decoded(session, request, conn)
+        self.handle_decoded(session, request, conn, codec)
     }
 
     fn cleanup_session(&self, sid: &[u8; 32]);

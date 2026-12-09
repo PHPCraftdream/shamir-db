@@ -70,6 +70,25 @@ pub trait TokenGate: Send + Sync + 'static {
     }
 }
 
+/// Request-local metadata forwarded from the HTTP request head to the application.
+///
+/// The transport preserves raw selector values and does not interpret the
+/// selector. `bodyless` describes the received request body, not any synthetic
+/// body the application may supply (for example the configured Ping request).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RequestMetadata {
+    /// Raw values of `X-Shamir-Body-Codec`, preserving duplicate cardinality.
+    pub body_codec_values: Vec<Vec<u8>>,
+    /// Whether this is the synthetic bodyless request path (for example GET /ping).
+    pub bodyless: bool,
+    /// Whether this request is selector-eligible: the exact REST DB routes
+    /// with their intended methods (synthetic `GET /shamir/v1/ping` and
+    /// `POST /shamir/v1/request`). The selector applies only to these.
+    pub selector_eligible: bool,
+    /// Complete raw request-body bytes when available, for application-coded denials.
+    pub request_body: Option<Bytes>,
+}
+
 /// REST execution result.
 pub struct ExecOutcome {
     /// Application response status.
@@ -97,6 +116,8 @@ pub enum ExecStatus {
     RateLimited,
     /// The service is unavailable.
     Unavailable,
+    /// The server could not encode an application response.
+    InternalServerError,
 }
 
 /// Generic application executor; the method returns an explicit Send future.
@@ -107,6 +128,16 @@ pub trait RestExecutor<G>: Send + Sync + 'static {
         grant: &'a G,
         body: Bytes,
     ) -> impl Future<Output = ExecOutcome> + Send + 'a;
+    /// Executes a request with request-local transport metadata. Implementors
+    /// may override this to apply application-specific metadata semantics.
+    fn execute_with_metadata<'a>(
+        &'a self,
+        grant: &'a G,
+        body: Bytes,
+        _metadata: RequestMetadata,
+    ) -> impl Future<Output = ExecOutcome> + Send + 'a {
+        self.execute(grant, body)
+    }
 }
 
 /// Per-connection admission hook. A TCP dependency is also transitively needed by `shamir-transport-tcp` for its TLS material helpers and bind policy; there is no direct application dependency.

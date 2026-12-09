@@ -15,6 +15,8 @@ use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
@@ -23,7 +25,7 @@ use zeroize::Zeroizing;
 use bytes::Bytes;
 use shamir_transport_http::{
     AuthHeader, Endpoint as HttpEndpoint, ExecOutcome, ExecStatus, GateDecision, PeerInfo,
-    RestExecutor, TokenGate,
+    RequestMetadata, RestExecutor, TokenGate,
 };
 
 use super::super::super::executor::{RestHandler, ScopedHandler};
@@ -217,6 +219,7 @@ type NativeHandlerFn = Arc<
             &'a shamir_connect::server::session::Session,
             DbRequest,
             &'a shamir_connect::server::conn_services::ConnectionServices,
+            BodyCodec,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'a>,
         > + Send
@@ -230,7 +233,7 @@ pub(crate) fn recording_executor(f: &Fixture) -> RecordingExecutor {
     let calls_in_handler = Arc::clone(&calls);
     let requests = Arc::new(Mutex::new(Vec::new()));
     let requests_in_handler = Arc::clone(&requests);
-    let handler: NativeHandlerFn = Arc::new(move |_session, request, _conn| {
+    let handler: NativeHandlerFn = Arc::new(move |_session, request, _conn, _codec| {
         calls_in_handler.fetch_add(1, Ordering::SeqCst);
         requests_in_handler
             .lock()
@@ -268,16 +271,28 @@ pub(crate) async fn execute_bounded(
     body: Vec<u8>,
     bound: Duration,
 ) -> ExecuteOutcome {
-    let outcome: ExecOutcome =
-        match tokio::time::timeout(bound, executor.execute(grant, Bytes::from(body.clone()))).await
-        {
-            Ok(outcome) => outcome,
-            Err(_) => panic!(
+    let outcome: ExecOutcome = match tokio::time::timeout(
+        bound,
+        executor.execute_with_metadata(
+            grant,
+            Bytes::from(body.clone()),
+            RequestMetadata::default(),
+        ),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(_) => panic!(
             "case {case}: execute exceeded {bound:?} (watchdog only fires at await points); hex {}",
             hex_head(&body)
         ),
-        };
-    let response = rmp_serde::from_slice::<DbResponse>(&outcome.body).ok();
+    };
+    // A refusal is encoded in the codec its body classified as: numeric
+    // bodies answer numeric, everything else (named, unclassifiable) named.
+    let response = match sniff_root(&outcome.body) {
+        Ok(BodyCodec::Numeric) => wire_decode::<DbResponse>(&outcome.body).ok(),
+        _ => rmp_serde::from_slice::<DbResponse>(&outcome.body).ok(),
+    };
     ExecuteOutcome {
         status: outcome.status,
         response,

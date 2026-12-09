@@ -27,7 +27,9 @@ pub use order_by::{NullsOrder, OrderBy, OrderByItem, OrderDirection};
 pub use query_record::QueryRecord;
 pub use query_result::{CorruptRecordRef, ExplainPlan, PlanType, QueryResult, QueryStats};
 pub use read_query::ReadQuery;
-pub use receipts::{VisibilityDependencyCode, VisibilityDependencyPending};
+pub use receipts::{
+    ReplyTypeId, TypedReplyDto, VisibilityDependencyCode, VisibilityDependencyPending,
+};
 pub use select::{Select, SelectItem};
 pub use select_expr::{SelectExpr, SelectExprValue};
 pub use temporal::{At, Temporal};
