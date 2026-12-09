@@ -3735,5 +3735,6 @@
   {"name": "queryrecord-bin-idbytes", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "c4020102"},
   {"name": "queryrecord-reject-nan", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "cb7ff8000000000000"},
   {"name": "queryrecord-reject-infinity", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "cb7ff0000000000000"},
-  {"name": "queryrecord-reject-negative-infinity", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "cbfff0000000000000"}
+  {"name": "queryrecord-reject-negative-infinity", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "cbfff0000000000000"},
+  {"name": "queryrecord-inserted-id-map-b-seven", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "82a35f6964b031313131313131313131313131313131a16207"}
 ]

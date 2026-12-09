@@ -65,6 +65,14 @@ export const C4K_NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
   { name: 'queryrecord-direct-list-null', type: 'QueryRecord', expected: [null] },
   { name: 'queryrecord-direct-map-a-one', type: 'QueryRecord', expected: { entries: [{ key: 'a', value: 1 }] } },
   { name: 'queryrecord-inserted-map-b-seven', type: 'QueryRecord', expected: { entries: [{ key: 'b', value: 7 }] } },
+  // Oracle `query_record_inserted_with_id_injects_sorted_key_and_folds_on_decode`
+  // (branch `wire-dict-4-oracle-c4k2b`, f1ec38025): `Inserted(Some(id))` with
+  // `RecordId::try_from_bytes(&[0u8;16])` serializes the sorted map
+  // {`_id`: base58 "1111111111111111", `b`: 7}; decoding folds `_id` into the
+  // QueryValue map (`InsertedRecord::deserialize` yields `id: None`), so the
+  // TS named form is `Direct(QueryValue map)` with `_id` first.
+  { name: 'queryrecord-inserted-id-map-b-seven', type: 'QueryRecord', expected: {
+      entries: [{ key: '_id', value: '1111111111111111' }, { key: 'b', value: 7 }] } },
   { name: 'queryrecord-bin-idbytes', type: 'QueryRecord', expected: Uint8Array.of(1, 2) },
   // ── Round C4k REMAINDER (oracle branch f1ec38025): the admitted read/DDL
   // structs and the `Temporal` ext enum; every hex below is the exact
