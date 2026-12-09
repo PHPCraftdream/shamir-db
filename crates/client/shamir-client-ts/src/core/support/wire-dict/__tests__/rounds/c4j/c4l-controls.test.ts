@@ -132,7 +132,9 @@ describe('round 373: the shared InsertOp.on_conflict vectors', () => {
   it('the JSON families are exactly the oracle-pinned accept plus the three typed refusals', () => {
     const accepts = vectors.filter((vector) => vector.type === 'InsertOp' && vector.kind === 'accept');
     const rejects = vectors.filter((vector) => vector.type === 'InsertOp' && vector.kind === 'reject');
-    expect(accepts.map((vector) => vector.name)).toEqual(['insertop-onconflict-select']);
+    // `insertop-values` is the earlier C3 InsertOp accept (no on_conflict slot); the
+    // round-373 accept is the select-form vector.
+    expect(accepts.map((vector) => vector.name)).toEqual(['insertop-values', 'insertop-onconflict-select']);
     expect(rejects.map((vector) => vector.name).sort()).toEqual([
       'insertop-reject-onconflict-truncated',
       'insertop-reject-onconflict-unknown-action',
