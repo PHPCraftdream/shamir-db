@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use shamir_private_dir::create_private_dir;
+use shamir_test_diag::FlakeGuard;
 use tempfile::TempDir;
 
 use crate::boot::config::diagnostics::backup_online::schedule::retention::prune;
@@ -169,23 +170,25 @@ fn owner_sidecar_bytes() -> Vec<u8> {
 /// writes the owner tag (observable authorization), deleting nothing.
 #[test]
 fn control_untagged_fresh_copy_passes_and_is_tagged() {
-    run_case("control", b"", move || {
-        let (_temp, root) = managed_root();
-        let fresh = build_copy(&root, "20260101_000000", 1_000);
-        let before = sidecar_bytes(&fresh);
-        let (failed, deleted) = prune_once(&root, &fresh);
-        assert_eq!(failed, 0, "untagged fresh copy must verify cleanly");
-        assert_eq!(deleted, 0, "single owned copy must not be deleted");
-        assert!(fresh.is_dir(), "fresh copy must survive the pass");
-        let after = sidecar_bytes(&fresh);
-        assert_ne!(
-            after, before,
-            "the pass must write the owner tag over the initial sidecar"
-        );
-        let tag: serde_json::Value =
-            serde_json::from_slice(&after).expect("tagged sidecar must be JSON");
-        assert_eq!(tag["scheduled_retention"]["owner"], OWNER);
+    let (_temp, root) = managed_root();
+    let fresh = build_copy(&root, "20260101_000000", 1_000);
+    let before = sidecar_bytes(&fresh);
+    let subject_root = root.clone();
+    let subject_fresh = fresh.clone();
+    let (failed, deleted) = run_case("control", b"", move || {
+        prune_once(&subject_root, &subject_fresh)
     });
+    assert_eq!(failed, 0, "untagged fresh copy must verify cleanly");
+    assert_eq!(deleted, 0, "single owned copy must not be deleted");
+    assert!(fresh.is_dir(), "fresh copy must survive the pass");
+    let after = sidecar_bytes(&fresh);
+    assert_ne!(
+        after, before,
+        "the pass must write the owner tag over the initial sidecar"
+    );
+    let tag: serde_json::Value =
+        serde_json::from_slice(&after).expect("tagged sidecar must be JSON");
+    assert_eq!(tag["scheduled_retention"]["owner"], OWNER);
 }
 
 /// One refusal case plus its same-instance valid control (lesson 14) and
@@ -225,92 +228,107 @@ fn must_refuse(mutated: &[u8], producer: &[u8]) -> bool {
 
 fn damaged_case(case: &str, mutated: &[u8], strict: bool) {
     let snapshot = mutated.to_vec();
-    // Separate diagnostic clone: `run_case` borrows its input argument, the
-    // closure must capture a different value (E0505).
+    // Separate diagnostic clone: `run_case` borrows its input argument.
     let diag = snapshot.clone();
     let label = case.to_owned();
-    run_case(case, &diag, move || {
-        let (_temp, root) = managed_root();
-        // Sibling with REAL producer sidecar bytes (captured, not authored).
-        let sibling = build_copy(&root, "20250101_000000", 500);
-        let sibling_producer = owner_sidecar_bytes();
-        fs::write(sibling.join(BACKUP_META_FILE_NAME), &sibling_producer)
-            .expect("write producer sibling sidecar");
-        let sibling_before = sidecar_bytes(&sibling);
-        assert_eq!(
-            sibling_before, sibling_producer,
-            "sibling seed must be the captured producer bytes"
-        );
-        let fresh = build_copy(&root, "20260101_000000", 1_000);
-        fs::write(fresh.join(BACKUP_META_FILE_NAME), &snapshot).expect("write mutated sidecar");
-        let (failed, deleted) = prune_keep(&root, &fresh, 1);
-        if !strict && failed == 0 {
-            // Accepted (valid object, tag absent or intact): the pass must
-            // then be a genuine producer pass that authorizes exactly the
-            // eligible sibling and leaves the producer owner tag.
-            assert_eq!(
-                deleted, 1,
-                "{label}: an accepted sidecar must authorize only the eligible sibling"
-            );
-            assert!(
-                fresh.is_dir(),
-                "{label}: the fresh copy must stay protected"
-            );
-            assert!(
-                !sibling.is_dir(),
-                "{label}: the eligible sibling must be pruned"
-            );
-            let after: serde_json::Value = serde_json::from_slice(&sidecar_bytes(&fresh))
-                .expect("accepted sidecar must stay JSON");
-            let clean: serde_json::Value =
-                serde_json::from_slice(&sibling_producer).expect("producer sidecar must be JSON");
-            assert_eq!(
-                after[TAG_KEY], clean[TAG_KEY],
-                "{label}: an accepted pass must leave the producer owner tag"
-            );
-            return;
-        }
-        assert_eq!(failed, 1, "{label}: damaged sidecar must fail the pass");
-        assert_eq!(
-            deleted, 0,
-            "{label}: damaged sidecar must authorize no pruning"
-        );
-        assert!(fresh.is_dir(), "{label}: fresh copy must survive");
-        assert!(
-            sibling.is_dir(),
-            "{label}: the deletion-eligible sibling must survive the refusal"
-        );
-        assert_eq!(
-            sidecar_bytes(&sibling),
-            sibling_before,
-            "{label}: sibling sidecar bytes must remain unchanged"
-        );
-        assert_eq!(
-            sidecar_bytes(&fresh),
-            snapshot,
-            "{label}: refusal must not rewrite the damaged sidecar with an owner tag"
-        );
-        // Same instance: restore the producer bytes; the pass verifies again
-        // and now the deletion-eligible sibling (oldest of two owned copies
-        // with keep_last 1) is actually deleted, proving eligibility absent
-        // damage.
-        let producer = owner_sidecar_bytes();
-        fs::write(fresh.join(BACKUP_META_FILE_NAME), &producer).expect("restore producer bytes");
-        let (failed, deleted) = prune_keep(&root, &fresh, 1);
-        assert_eq!(failed, 0, "{label}: restored producer sidecar must verify");
+    let guard = FlakeGuard::new(format!("hostile sidecar authorization {label}"));
+
+    // Keep fixture creation and disk I/O outside the 2-second subject bound.
+    let (_temp, root) = managed_root();
+    // Sibling with REAL producer sidecar bytes (captured, not authored).
+    let sibling = build_copy(&root, "20250101_000000", 500);
+    let sibling_producer = owner_sidecar_bytes();
+    fs::write(sibling.join(BACKUP_META_FILE_NAME), &sibling_producer)
+        .expect("write producer sibling sidecar");
+    let sibling_before = sidecar_bytes(&sibling);
+    assert_eq!(
+        sibling_before, sibling_producer,
+        "sibling seed must be the captured producer bytes"
+    );
+    let fresh = build_copy(&root, "20260101_000000", 1_000);
+    fs::write(fresh.join(BACKUP_META_FILE_NAME), &snapshot).expect("write mutated sidecar");
+
+    guard.mark("fixture ready");
+    guard.mark("subject started");
+    let first_root = root.clone();
+    let first_fresh = fresh.clone();
+    let (failed, deleted) = run_case(case, &diag, move || {
+        prune_keep(&first_root, &first_fresh, 1)
+    });
+    guard.mark("subject returned");
+    if !strict && failed == 0 {
+        // Accepted (valid object, tag absent or intact): the pass must
+        // then be a genuine producer pass that authorizes exactly the
+        // eligible sibling and leaves the producer owner tag.
         assert_eq!(
             deleted, 1,
-            "{label}: repaired control pass must delete the eligible sibling"
-        );
-        assert!(
-            !sibling.is_dir(),
-            "{label}: the eligible sibling must be gone after the repaired pass"
+            "{label}: an accepted sidecar must authorize only the eligible sibling"
         );
         assert!(
             fresh.is_dir(),
-            "{label}: the fresh copy must stay protected from deletion"
+            "{label}: the fresh copy must stay protected"
         );
+        assert!(
+            !sibling.is_dir(),
+            "{label}: the eligible sibling must be pruned"
+        );
+        let after: serde_json::Value = serde_json::from_slice(&sidecar_bytes(&fresh))
+            .expect("accepted sidecar must stay JSON");
+        let clean: serde_json::Value =
+            serde_json::from_slice(&sibling_producer).expect("producer sidecar must be JSON");
+        assert_eq!(
+            after[TAG_KEY], clean[TAG_KEY],
+            "{label}: an accepted pass must leave the producer owner tag"
+        );
+        return;
+    }
+    assert_eq!(failed, 1, "{label}: damaged sidecar must fail the pass");
+    assert_eq!(
+        deleted, 0,
+        "{label}: damaged sidecar must authorize no pruning"
+    );
+    assert!(fresh.is_dir(), "{label}: fresh copy must survive");
+    assert!(
+        sibling.is_dir(),
+        "{label}: the deletion-eligible sibling must survive the refusal"
+    );
+    assert_eq!(
+        sidecar_bytes(&sibling),
+        sibling_before,
+        "{label}: sibling sidecar bytes must remain unchanged"
+    );
+    assert_eq!(
+        sidecar_bytes(&fresh),
+        snapshot,
+        "{label}: refusal must not rewrite the damaged sidecar with an owner tag"
+    );
+    // Same instance: restore the producer bytes; the pass verifies again
+    // and now the deletion-eligible sibling (oldest of two owned copies
+    // with keep_last 1) is actually deleted, proving eligibility absent
+    // damage.
+    let producer = owner_sidecar_bytes();
+    fs::write(fresh.join(BACKUP_META_FILE_NAME), &producer).expect("restore producer bytes");
+    guard.mark("fixture ready");
+    guard.mark("subject started");
+    let repaired_root = root.clone();
+    let repaired_fresh = fresh.clone();
+    let (failed, deleted) = run_case(&format!("{label}_restored"), &producer, move || {
+        prune_keep(&repaired_root, &repaired_fresh, 1)
     });
+    guard.mark("subject returned");
+    assert_eq!(failed, 0, "{label}: restored producer sidecar must verify");
+    assert_eq!(
+        deleted, 1,
+        "{label}: repaired control pass must delete the eligible sibling"
+    );
+    assert!(
+        !sibling.is_dir(),
+        "{label}: the eligible sibling must be gone after the repaired pass"
+    );
+    assert!(
+        fresh.is_dir(),
+        "{label}: the fresh copy must stay protected from deletion"
+    );
 }
 
 /// Corpus: empty input, sampled proper prefixes, single-byte replacements

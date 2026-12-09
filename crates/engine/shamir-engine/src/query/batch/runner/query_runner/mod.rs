@@ -27,9 +27,12 @@ pub(crate) use helpers::{effective_max_iterations, ABSOLUTE_MAX_FOR_EACH_ITERATI
 pub use runner::QueryRunner;
 
 #[cfg(test)]
-pub(crate) use fk_isolation::FkRoleDecisionHook;
-#[cfg(test)]
 pub(in crate::query::batch) use fk_isolation::UniqueRetryCause;
+#[cfg(test)]
+pub(crate) use fk_isolation::{
+    FkRoleDecisionHook, SetAfterBeginHook, SetRetryWaitHook, TEST_SET_AFTER_BEGIN_HOOK,
+    TEST_SET_RETRY_WAIT_HOOK,
+};
 // #2196 C3: test-only re-exports of the pure production classifier pieces so
 // the counted-closure tests in `batch::tests` invoke the ACTUAL classifier
 // (`set_target_index_ids` = the pre-error target-index-id derivation;
