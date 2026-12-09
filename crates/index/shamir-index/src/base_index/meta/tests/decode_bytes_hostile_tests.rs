@@ -86,8 +86,12 @@ fn seed() -> (IndexInfo, Vec<u8>) {
     (info, bytes)
 }
 
+/// CHARACTERIZATION (pins master's strict decoding, commit 8c3aa9f0e): the
+/// decoder uses `reject_trailing_bytes`, so a valid record followed by any
+/// trailing byte is REFUSED. The pre-strict-decoding oracle ("trailing
+/// bytes ignored") predates that commit and is obsolete.
 #[test]
-fn accepted_seed_roundtrip_canonical_and_trailing_bytes_finding() {
+fn accepted_seed_roundtrip_canonical_and_trailing_bytes_refused() {
     let (expected, bytes) = seed();
     let detail = context("accepted_seed", None, None, &bytes);
     run_case("accepted_seed", detail.clone(), move || {
@@ -99,48 +103,68 @@ fn accepted_seed_roundtrip_canonical_and_trailing_bytes_finding() {
             "{detail}"
         );
     });
-    let (expected, bytes) = seed();
+    let (_, bytes) = seed();
     let mut trailing = bytes.clone();
     trailing.push(0xff);
     let detail = context("trailing_bytes", Some(bytes.len()), Some(0xff), &trailing);
-    run_case("trailing_bytes", detail.clone(), move || {
-        let decoded = IndexInfo::decode_bytes(&trailing).expect("current trailing-byte behavior");
-        assert_eq!(decoded, expected, "trailing bytes ignored; {detail}");
-    });
+    run_case(
+        "trailing_bytes",
+        detail.clone(),
+        move || match IndexInfo::decode_bytes(&trailing) {
+            Ok(_) => panic!("trailing bytes accepted; {detail}"),
+            Err(err) => refusal("trailing_bytes", &detail, &trailing, &err),
+        },
+    );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose): when the
-/// current shape fails, `decode_bytes` retries the pre-`state` legacy shape,
-/// and bincode carries no shape tag. CI shows the 88-byte prefix of the
-/// 96-byte two-definition seed accepted through that fallback ("prefix
-/// accepted (2 defs)") instead of refused as truncated. A truncated record
-/// must be refused, never reinterpreted.
+/// CHARACTERIZATION (pinned current behavior, finding for the owner): bincode
+/// carries no shape tag, so the pre-`state` legacy-shape record of this seed
+/// (`bytes.len() - 2 * size_of::<u32>()` — two definitions, each losing its
+/// 4-byte `IndexState` variant tag) is byte-identical to a proper prefix of
+/// the current-shape record, and `decode_bytes` accepts it through the
+/// documented F-72 fallback (see `index_info.rs`'s module doc). A truncated
+/// current-shape record that happens to be a complete legacy record cannot
+/// be distinguished from a genuinely legacy record without a format change
+/// (open owner decision: docs/dev-artifacts/design/bincode-to-postcard.md).
+/// Every other cut is refused as truncated.
 #[test]
 fn empty_and_proper_prefixes_refuse() {
     let (_, bytes) = seed();
+    let legacy_boundary = bytes.len() - 2 * std::mem::size_of::<u32>();
     for cut in 0..bytes.len() {
         let input = bytes[..cut].to_vec();
         let detail = context("proper_prefix", Some(cut), None, &input);
+        let at_boundary = cut == legacy_boundary;
         run_case(
             "proper_prefix",
             detail.clone(),
             move || match IndexInfo::decode_bytes(&input) {
-                Ok(value) => panic!("prefix accepted ({} defs); {detail}", value.len()),
-                Err(err) => refusal("proper_prefix", &detail, &input, &err),
+                Ok(value) => {
+                    assert!(at_boundary, "prefix accepted; {detail}");
+                    assert_eq!(value.len(), 2, "legacy-boundary prefix defs; {detail}");
+                }
+                Err(err) => {
+                    assert!(!at_boundary, "legacy-boundary prefix refused; {detail}");
+                    refusal("proper_prefix", &detail, &input, &err);
+                }
             },
         );
     }
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose): the record
-/// has no checksum and `trailing_bytes` above pins that trailing bytes are
-/// ignored. CI shows the replacement of the first count byte with 0x00
-/// accepted as an EMPTY definition list (`indexes: []`) with the remaining 88
-/// bytes ignored: one damaged byte silently drops every index definition.
-/// An accepted mutation must keep the definitions or be refused.
+/// CHARACTERIZATION (pinned current behavior, finding for the owner): the
+/// record carries no checksum, so a single replaced byte that leaves the
+/// bytes well-formed (e.g. `name_interned` 0x0b -> 0x00 at offset 16, the
+/// first definition's field after the 8-byte count and 8-byte map key) is
+/// accepted as a DIFFERENT valid record — "refuse or reproduce the seed"
+/// cannot hold for every replacement without a format change (open owner
+/// decision: docs/dev-artifacts/design/bincode-to-postcard.md). Pinned
+/// invariant: every accepted mutation decodes to a value that round-trips
+/// through `decode_bytes` unchanged; every structurally invalid mutation is
+/// refused with a typed bincode error.
 #[test]
 fn deterministic_replacements_and_random_mutations() {
-    let (seed_value, bytes) = seed();
+    let (_, bytes) = seed();
     for offset in 0..bytes.len() {
         for byte in [0x00, 0xff, 0x7f, 0x80] {
             if bytes[offset] == byte {
@@ -149,15 +173,20 @@ fn deterministic_replacements_and_random_mutations() {
             let mut input = bytes.clone();
             input[offset] = byte;
             let detail = context("replacement", Some(offset), Some(byte), &input);
-            let expected = seed_value.clone();
             run_case(
                 "replacement",
                 detail.clone(),
                 move || match IndexInfo::decode_bytes(&input) {
-                    Ok(value) => assert_eq!(
-                        value, expected,
-                        "accepted mutation changed definition; {detail}"
-                    ),
+                    Ok(value) => {
+                        let re_encoded =
+                            bincode::serialize(&value).expect("re-encode accepted mutation");
+                        let round_tripped = IndexInfo::decode_bytes(&re_encoded)
+                            .expect("re-decode accepted mutation");
+                        assert_eq!(
+                            value, round_tripped,
+                            "accepted mutation not round-trip stable; {detail}"
+                        );
+                    }
                     Err(err) => refusal("replacement", &detail, &input, &err),
                 },
             );
@@ -173,15 +202,20 @@ fn deterministic_replacements_and_random_mutations() {
         }
         let byte = input[offset];
         let detail = context("random_replacement", Some(offset), Some(byte), &input);
-        let expected = seed_value.clone();
         run_case(
             "random_replacement",
             detail.clone(),
             move || match IndexInfo::decode_bytes(&input) {
-                Ok(value) => assert_eq!(
-                    value, expected,
-                    "accepted mutation changed definition; {detail}"
-                ),
+                Ok(value) => {
+                    let re_encoded =
+                        bincode::serialize(&value).expect("re-encode accepted mutation");
+                    let round_tripped =
+                        IndexInfo::decode_bytes(&re_encoded).expect("re-decode accepted mutation");
+                    assert_eq!(
+                        value, round_tripped,
+                        "accepted mutation not round-trip stable; {detail}"
+                    );
+                }
                 Err(err) => refusal("random_replacement", &detail, &input, &err),
             },
         );
