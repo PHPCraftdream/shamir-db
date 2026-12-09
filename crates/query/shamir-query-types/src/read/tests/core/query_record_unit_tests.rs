@@ -196,7 +196,7 @@ fn typed_export_records_use_numeric_golden_envelopes_and_roundtrip() {
             QueryRecord::TypedReply(TypedReplyDto::ExportStartReceipt(ExportStartReceipt {
                 export_id: "e".to_string(),
             })),
-            vec![0x81, 0x00, 0xa1, b'e'],
+            vec![0x81, 0x00, 0x81, 0x00, 0xa1, b'e'],
         ),
         (
             QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
@@ -327,7 +327,7 @@ fn typed_reply_decode_refuses_unknown_reserved_and_malformed_envelopes() {
         Err(StrictIdsError::MultipleEntries)
     ));
     assert!(matches!(
-        wire_decode::<TypedReplyDto>(&[0x81, 0x00, 0x81, 0x00, 0xa1, b'e', 0x01, 0xc0]),
+        wire_decode::<TypedReplyDto>(&[0x82, 0x00, 0x81, 0x00, 0xa1, b'e', 0x01, 0xc0]),
         Err(StrictIdsError::MultipleEntries)
     ));
     assert!(matches!(
