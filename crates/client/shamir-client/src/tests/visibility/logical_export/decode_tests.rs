@@ -343,8 +343,9 @@ async fn non_direct_record_fails_closed() {
         panic!("expected a typed protocol failure");
     };
     assert!(
-        text.contains("not a direct record") && text.contains("export_status"),
-        "the failure names the local alias and the shape: {text}"
+        text.contains("export_status")
+            && text.contains("export_status payload is not a typed receipt record"),
+        "the failure names the local alias and exact shape refusal: {text}"
     );
     bound(peer).await.expect("peer task");
 }

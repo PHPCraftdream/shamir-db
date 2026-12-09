@@ -28,7 +28,7 @@ use shamir_query_builder::ddl::migration::{
 };
 use shamir_query_types::admin::{ExportCancelReceipt, ExportStartReceipt, ExportStatusReceipt};
 use shamir_query_types::batch::{BatchOp, BatchResponse};
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{QueryRecord, TypedReplyDto};
 use shamir_types::types::value::QueryValue;
 
 use crate::client::Client;
@@ -163,7 +163,7 @@ impl Client {
 /// record, undecodable payload) fails CLOSED with a STATIC message that
 /// carries only the local operation alias; serde decode detail is dropped
 /// because rmp-serde error text can embed untrusted wire values.
-fn export_receipt<T: DeserializeOwned>(
+fn export_receipt<T: DeserializeOwned + ExportReceiptDto>(
     response: &BatchResponse,
     alias: &str,
 ) -> Result<T, ClientError> {
@@ -180,18 +180,58 @@ fn export_receipt<T: DeserializeOwned>(
             "{alias} must carry exactly one record"
         )));
     };
-    let QueryRecord::Direct(payload) = record else {
-        return Err(ClientError::Protocol(format!(
-            "{alias} payload is not a direct record"
-        )));
-    };
-    let QueryValue::Map(payload) = payload else {
-        return Err(ClientError::Protocol(format!(
-            "{alias} payload is not a direct map record"
-        )));
-    };
-    let bytes = rmp_serde::to_vec_named(payload)
-        .map_err(|_| ClientError::Protocol(format!("{alias} payload encode failed")))?;
-    rmp_serde::from_slice(&bytes)
-        .map_err(|_| ClientError::Protocol(format!("{alias} payload decode failed")))
+    match record {
+        QueryRecord::Direct(payload) => {
+            let QueryValue::Map(payload) = payload else {
+                return Err(ClientError::Protocol(format!(
+                    "{alias} payload is not a direct map record"
+                )));
+            };
+            let bytes = rmp_serde::to_vec_named(payload)
+                .map_err(|_| ClientError::Protocol(format!("{alias} payload encode failed")))?;
+            rmp_serde::from_slice(&bytes)
+                .map_err(|_| ClientError::Protocol(format!("{alias} payload decode failed")))
+        }
+        QueryRecord::TypedReply(reply) => T::from_typed_reply(reply.clone()),
+        QueryRecord::IdBytes(_) | QueryRecord::Inserted(_) => Err(ClientError::Protocol(format!(
+            "{alias} payload is not a typed receipt record"
+        ))),
+    }
+}
+
+trait ExportReceiptDto: DeserializeOwned {
+    fn from_typed_reply(reply: TypedReplyDto) -> Result<Self, ClientError>;
+}
+
+impl ExportReceiptDto for ExportStartReceipt {
+    fn from_typed_reply(reply: TypedReplyDto) -> Result<Self, ClientError> {
+        match reply {
+            TypedReplyDto::ExportStartReceipt(value) => Ok(value),
+            _ => Err(ClientError::Protocol(
+                "start_export reply type mismatch".to_string(),
+            )),
+        }
+    }
+}
+
+impl ExportReceiptDto for ExportStatusReceipt {
+    fn from_typed_reply(reply: TypedReplyDto) -> Result<Self, ClientError> {
+        match reply {
+            TypedReplyDto::ExportStatusReceipt(value) => Ok(value),
+            _ => Err(ClientError::Protocol(
+                "export_status reply type mismatch".to_string(),
+            )),
+        }
+    }
+}
+
+impl ExportReceiptDto for ExportCancelReceipt {
+    fn from_typed_reply(reply: TypedReplyDto) -> Result<Self, ClientError> {
+        match reply {
+            TypedReplyDto::ExportCancelReceipt(value) => Ok(value),
+            _ => Err(ClientError::Protocol(
+                "cancel_export reply type mismatch".to_string(),
+            )),
+        }
+    }
 }

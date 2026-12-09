@@ -7,6 +7,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use shamir_connect::server::admin::UserDirectory;
+use shamir_query_types::wire::preflight::{
+    encode_reply, parse_body_codec_header, sniff_root, BodyCodec,
+};
 use shamir_query_types::wire::DbRequest;
 use shamir_transport_http::{
     serve_with_routes, BodyBudget, ConnAdmission, EndpointSet, NoLogin, RouteServices,
@@ -172,19 +175,46 @@ pub(in crate::engine::server::server_launcher) async fn start_http_listener(
             return Err(error);
         }
     };
-    let forbidden_body = Arc::new(|code: &str| {
-        let response = shamir_query_types::wire::DbResponse::Error {
-            code: code.to_string(),
-            message: code.to_string(),
-        };
-        rmp_serde::to_vec_named(&response)
-            .map(bytes::Bytes::from)
-            .unwrap_or_else(|_| {
-                bytes::Bytes::from_static(
-                    b"\x83\xa4kind\xa5error\xa4code\xabserver_busy\xa7message\xabserver_busy",
-                )
-            })
-    });
+    let forbidden_body = Arc::new(
+        |code: &str, metadata: shamir_transport_http::RequestMetadata| {
+            // O6 scope: the selector applies only to selector-eligible
+            // requests without a complete body; complete POST bytes stay
+            // authoritative for late denials; everything else falls back to
+            // the named encoding.
+            let codec = match metadata.request_body.as_deref() {
+                Some(body) => sniff_root(body).unwrap_or(BodyCodec::Named),
+                None if metadata.selector_eligible => {
+                    match parse_body_codec_header(
+                        metadata.body_codec_values.iter().map(Vec::as_slice),
+                    ) {
+                        Ok(Some(codec)) => codec,
+                        Ok(None) => BodyCodec::Named,
+                        Err(_) => {
+                            return shamir_transport_http::GateDenialResponse {
+                                status: axum::http::StatusCode::BAD_REQUEST,
+                                body: bytes::Bytes::new(),
+                            };
+                        }
+                    }
+                }
+                None => BodyCodec::Named,
+            };
+            let response = shamir_query_types::wire::DbResponse::Error {
+                code: code.to_string(),
+                message: code.to_string(),
+            };
+            match encode_reply(&response, codec) {
+                Ok(body) => shamir_transport_http::GateDenialResponse {
+                    status: axum::http::StatusCode::FORBIDDEN,
+                    body: bytes::Bytes::from(body),
+                },
+                Err(_) => shamir_transport_http::GateDenialResponse {
+                    status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    body: bytes::Bytes::new(),
+                },
+            }
+        },
+    );
     let ping = rmp_serde::to_vec_named(&DbRequest::Ping)
         .map(bytes::Bytes::from)
         .map_err(|error| BootError::Bind(format!("HTTP ping encoding: {error}")));

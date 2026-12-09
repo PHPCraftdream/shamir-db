@@ -212,8 +212,49 @@ impl Harness {
 /// `seed_owner` drops its stores just before the launch; fjall releases the
 /// directory locks from background handles, so the first attempt can observe
 /// `Locked`. That is transient: retry until the release lands.
+/// `seed_owner` drops its stores just before the launch and fjall releases the
+/// directory locks from background handles. A launch that meets a store still
+/// locked by that seed fails, and its rollback cannot PROVE the release of a
+/// store it did not open, so the data-directory lock stays held for the rest of
+/// the process (`AlreadyRunning` on the next attempt). Wait until every seeded
+/// fjall store root has dropped its lock BEFORE the first launch.
+async fn wait_seed_stores_released(data_dir: &std::path::Path) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while seed_store_locked(data_dir) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "seed stores kept their fjall locks for 30 s"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// True while any store root directly under `data_dir` (a directory holding
+/// fjall's `lock` and `version` markers) still has its directory lock held.
+fn seed_store_locked(data_dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let root = entry.path();
+        let lock = root.join("lock");
+        if !root.join("version").is_file() || !lock.is_file() {
+            return false;
+        }
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock)
+        {
+            Ok(file) => matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            Err(_) => false,
+        }
+    })
+}
+
 async fn launch_through_fjall_release(config: Config) -> ServerHandle {
     let guard = FlakeGuard::new("http_rest server launch");
+    wait_seed_stores_released(&config.data_dir).await;
     for _ in 0..200 {
         let launched = ServerLauncher {
             config: config.clone(),

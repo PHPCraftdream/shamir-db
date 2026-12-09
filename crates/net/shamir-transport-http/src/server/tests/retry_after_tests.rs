@@ -129,7 +129,10 @@ async fn setup(gate: GateDecision<u8>, status: ExecStatus, retry: Option<u64>) -
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::new(),
     });
     let shutdown = CancellationToken::new();
@@ -284,7 +287,10 @@ async fn post_body_revalidation_unavailable_closes_without_executor() {
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|_| Bytes::new()),
+        forbidden_body: Arc::new(|_, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::new(),
+        }),
         ping_body: Bytes::new(),
     });
     let shutdown = CancellationToken::new();
@@ -345,7 +351,10 @@ async fn post_body_revalidation_forbidden_preserves_configured_code_body() {
         },
         tls: None,
         hsts: false,
-        forbidden_body: Arc::new(|code| Bytes::copy_from_slice(code.as_bytes())),
+        forbidden_body: Arc::new(|code, _| crate::config::GateDenialResponse {
+            status: http::StatusCode::FORBIDDEN,
+            body: Bytes::copy_from_slice(code.as_bytes()),
+        }),
         ping_body: Bytes::new(),
     });
     let shutdown = CancellationToken::new();

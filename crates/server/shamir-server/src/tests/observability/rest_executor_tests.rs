@@ -13,6 +13,7 @@ use shamir_connect::server::TokenSessionStore;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::{Batch, IntoBatchOp, Subscribe};
 use shamir_query_builder::write::{doc, insert};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_transport_http::{
     AuthHeader, Endpoint as HttpEndpoint, ExecStatus, GateDecision, PeerInfo, RestExecutor,
@@ -144,15 +145,31 @@ async fn executor_ping_returns_pong_and_malformed_bytes_are_400() {
         response(&outcome),
         shamir_query_types::wire::DbResponse::Pong
     ));
-    let malformed = executor
+    // A NAMED body that fails the named decode: a one-entry map whose key is the
+    // secret-shaped text (36 bytes, `str8`), so the error body must not echo it.
+    let mut named_malformed = vec![0x81, 0xd9, 36];
+    named_malformed.extend_from_slice(b"shk1-secret-shaped-sensitive-payload");
+    named_malformed.push(0xc0);
+    let malformed = executor.execute(&grant, Bytes::from(named_malformed)).await;
+    assert!(matches!(malformed.status, ExecStatus::BadRequest));
+    assert!(matches!(
+        response(&malformed),
+        shamir_query_types::wire::DbResponse::Error { code, message }
+            if code == "invalid_request" && message == "invalid_request"
+    ));
+    // Raw text is not a named body: its first byte (`s`, 0x73) is a bare
+    // unsigned id, so the root sniff classifies it NUMERIC, the strict numeric
+    // decode refuses it and the 400 body is a NUMERIC error reply.
+    let raw_text = executor
         .execute(
             &grant,
             Bytes::from_static(b"shk1-secret-shaped-sensitive-payload"),
         )
         .await;
-    assert!(matches!(malformed.status, ExecStatus::BadRequest));
+    assert!(matches!(raw_text.status, ExecStatus::BadRequest));
     assert!(matches!(
-        response(&malformed),
+        wire_decode::<shamir_query_types::wire::DbResponse>(&raw_text.body)
+            .expect("numeric error reply"),
         shamir_query_types::wire::DbResponse::Error { code, message }
             if code == "invalid_request" && message == "invalid_request"
     ));
@@ -312,7 +329,7 @@ async fn executor_denies_rest_scope_requests_before_native_dispatch_or_audit() {
     );
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&calls);
-    let scoped = ScopedHandler::with_handler(Arc::new(move |_, _, _| {
+    let scoped = ScopedHandler::with_handler(Arc::new(move |_, _, _, _| {
         observed.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             Ok(
@@ -668,7 +685,7 @@ async fn executor_clock_failure_is_503_and_revocation_is_401() {
 async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
     let denied_calls = Arc::new(AtomicUsize::new(0));
     let denied_count = Arc::clone(&denied_calls);
-    let scoped = ScopedHandler::with_handler(Arc::new(move |_, _, _| {
+    let scoped = ScopedHandler::with_handler(Arc::new(move |_, _, _, _| {
         denied_count.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { panic!("denied request reached native handler") })
     }));
@@ -693,6 +710,7 @@ async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
             },
             Endpoint::Rest,
             &conn,
+            shamir_query_types::wire::preflight::BodyCodec::Named,
         )
         .await;
     assert_eq!(
@@ -703,7 +721,7 @@ async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
 
     let native_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&native_calls);
-    let allowed_handler = ScopedHandler::with_handler(Arc::new(move |_, _, _| {
+    let allowed_handler = ScopedHandler::with_handler(Arc::new(move |_, _, _, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             rmp_serde::to_vec_named(&shamir_query_types::wire::DbResponse::Pong)
@@ -716,6 +734,7 @@ async fn scoped_handler_cannot_call_native_handler_for_denied_scope() {
             shamir_query_types::wire::DbRequest::Ping,
             Endpoint::Rest,
             &conn,
+            shamir_query_types::wire::preflight::BodyCodec::Named,
         )
         .await;
     assert!(matches!(

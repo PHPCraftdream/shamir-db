@@ -11,6 +11,7 @@ use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
+use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_tunables::instance_defaults::SLOW_CONSUMER_THRESHOLD;
 
 use super::reactive::{execute_reactive_batch, execute_reactive_call};
@@ -44,10 +45,17 @@ pub(crate) async fn make_deliver_data(
     value_qv: Option<&QueryValue>,
     commit_version: u64,
     query_limits: &BatchLimits,
+    codec: BodyCodec,
 ) -> Vec<u8> {
     match deliver {
-        DeliverMode::Records => make_event_data(change, value_qv, commit_version),
-        DeliverMode::Keys => make_keys_data(&change.table, &change.op, &change.key, commit_version),
+        DeliverMode::Records => make_event_data(change, value_qv, commit_version, codec),
+        DeliverMode::Keys => make_keys_data(
+            &change.table,
+            &change.op,
+            &change.key,
+            commit_version,
+            codec,
+        ),
         DeliverMode::Batch(sub_batch) => {
             execute_reactive_batch(
                 db,
@@ -57,6 +65,7 @@ pub(crate) async fn make_deliver_data(
                 change,
                 commit_version,
                 query_limits,
+                codec,
             )
             .await
         }
@@ -69,6 +78,7 @@ pub(crate) async fn make_deliver_data(
                 change,
                 commit_version,
                 query_limits,
+                codec,
             )
             .await
         }
@@ -119,7 +129,7 @@ pub(crate) async fn push_required_gated(
         data: None,
         gap_at: None,
     };
-    if let Ok(frame) = rmp_serde::to_vec_named(&slow_consumer) {
+    if let Ok(frame) = encode_reply(&slow_consumer, BodyCodec::Named) {
         if let Some(accepted) = gate.try_with_delivery(|| push.try_push(frame).is_ok()) {
             if accepted {
                 seq.fetch_add(1, Ordering::Relaxed);
@@ -145,7 +155,7 @@ pub(crate) async fn try_push_event_gated(
         data: Some(data),
         gap_at: None,
     };
-    let frame = match rmp_serde::to_vec_named(&envelope) {
+    let frame = match encode_reply(&envelope, BodyCodec::Named) {
         Ok(frame) => frame,
         Err(error) => {
             tracing::warn!(sub_id, %error, "event serialization failed - closing subscription");
@@ -185,7 +195,7 @@ pub(crate) async fn push_required(
         data: None,
         gap_at: None,
     };
-    if let Ok(sc_frame) = rmp_serde::to_vec_named(&sc) {
+    if let Ok(sc_frame) = encode_reply(&sc, BodyCodec::Named) {
         // Terminal notification only: rejection cannot keep the bridge alive.
         if push.try_push(sc_frame).is_ok() {
             seq.fetch_add(1, Ordering::Relaxed);
@@ -212,7 +222,7 @@ pub(crate) async fn try_push_event(
         data: Some(data),
         gap_at: None,
     };
-    let frame = match rmp_serde::to_vec_named(&envelope) {
+    let frame = match encode_reply(&envelope, BodyCodec::Named) {
         Ok(frame) => frame,
         Err(error) => {
             tracing::warn!(sub_id, %error, "event serialization failed - closing subscription");

@@ -11,6 +11,8 @@
 //!
 //! Run via: `./scripts/test.sh -p shamir-server -- cache_depth_probe`
 
+use shamir_query_types::wire::preflight::BodyCodec;
+
 use crate::subscriptions::decode_cache::{cache_evict_up_to, cache_get, cache_insert};
 use crate::subscriptions::deliver_cache::{
     deliver_cache_evict_up_to, deliver_cache_get, deliver_cache_insert,
@@ -46,7 +48,7 @@ fn deliver_survivors(
     for cv in lo_cv..=hi_cv {
         for idx in 0..changes_per_commit {
             for mode in [0u8, 1u8] {
-                if deliver_cache_get(db_id, repo, cv, idx, mode).is_some() {
+                if deliver_cache_get(db_id, repo, cv, idx, mode, BodyCodec::Named).is_some() {
                     count += 1;
                 }
             }
@@ -135,7 +137,15 @@ fn probe_deliver_cache_depth_healthy_consumer() {
     for cv in 1..=commits {
         for idx in 0..changes_per_commit {
             for &mode in &[0u8, 1u8] {
-                deliver_cache_insert(db_id, &repo, cv, idx, mode, vec![cv as u8]);
+                deliver_cache_insert(
+                    db_id,
+                    &repo,
+                    cv,
+                    idx,
+                    mode,
+                    BodyCodec::Named,
+                    vec![cv as u8],
+                );
             }
         }
 
