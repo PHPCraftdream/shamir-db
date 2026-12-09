@@ -249,7 +249,7 @@ async fn insert_on_conflict_select(db: &ShamirDb, name: &str, payload: &str) -> 
 
 /// Strategy 6: interactive transaction query, conditional insert, and commit.
 async fn transaction_select_insert(db: &ShamirDb, name: &str, payload: &str) -> Attempt {
-    let (mut tx, _snapshot) = db.tx_begin(DB, REPO, "snapshot").await?;
+    let (mut tx, _snapshot, _tx_repo) = db.tx_begin(DB, REPO, "snapshot").await?;
     let existing = db.tx_execute(DB, &select_by_name(name), &mut tx).await?;
     if !records(&existing, "select").is_empty() {
         let _ = db.tx_commit(DB, REPO, tx).await?;
