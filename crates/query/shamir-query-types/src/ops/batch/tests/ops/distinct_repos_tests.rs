@@ -47,6 +47,8 @@ fn insert_into(repo: &str, table: &str) -> BatchOp {
         values: vec![QueryValue::Map(Default::default())],
         records_idmsgpack: Vec::new(),
         select: None,
+
+        on_conflict: None,
     })
 }
 

@@ -175,6 +175,8 @@ fn rv_db_c2dcac96_insert_builder_equals_old_request() {
             values: vec![doc],
             records_idmsgpack: Vec::new(),
             select: None::<InsertSelect>,
+
+            on_conflict: None,
         }),
     );
     assert_eq!(built, old);

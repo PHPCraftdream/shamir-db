@@ -29,6 +29,7 @@ use crate::framer::Framer;
 use super::request_loop::request_loop;
 use super::session::auth_ok_hints::auth_ok_hints;
 use super::session::resume::{run_resume, run_resume_proof};
+use super::strict_decode::decode_strict;
 use super::wire;
 use super::ConnectionContext;
 
@@ -162,7 +163,7 @@ async fn run_handshake<F: Framer>(
     // 1. Decode auth_init from the already-read first frame.
     //    HIGH-1: the frame was already bounded to MAX_PRE_AUTH_FRAME (4 KiB)
     //    by the caller — no second size check needed here.
-    let init: wire::AuthInit = match rmp_serde::from_slice(first_frame) {
+    let init: wire::AuthInit = match decode_strict(first_frame) {
         Ok(v) => v,
         Err(_) => return Err(HandshakeError::Decode),
     };
@@ -299,7 +300,7 @@ async fn run_handshake<F: Framer>(
     {
         return Err(HandshakeError::Framer(error));
     }
-    let proof_msg: wire::ClientProof = match rmp_serde::from_slice(&proof_frame_buf) {
+    let proof_msg: wire::ClientProof = match decode_strict(&proof_frame_buf) {
         Ok(v) => v,
         Err(_) => return Err(HandshakeError::Decode),
     };
@@ -794,7 +795,7 @@ pub async fn handle_connection<F>(
     // server's pinned Ed25519 identity BEFORE disclosing the bearer ticket;
     // after answering, the NEXT frame is dispatched exactly like a first
     // frame. Any other frame shape (arity-decoded) skips this branch.
-    if let Ok(proof_init) = rmp_serde::from_slice::<wire::ResumeProofInit>(&frame_buf) {
+    if let Ok(proof_init) = decode_strict::<wire::ResumeProofInit>(&frame_buf) {
         if proof_init.client_nonce.len() != 32
             || run_resume_proof(&ctx, &proof_init, &mut framer, &mut write_scratch, exporter)
                 .await
@@ -824,7 +825,7 @@ pub async fn handle_connection<F>(
     // A `ResumeInit` has a non-empty `ticket` field. Try to decode it first
     // (cheap msgpack sniff); on any failure fall through to the SCRAM path.
     // Unknown-frame shape → shutdown without leaking timing.
-    let is_resume = matches!(rmp_serde::from_slice::<wire::ResumeInit>(&frame_buf), Ok(r) if !r.ticket.is_empty());
+    let is_resume = super::strict_decode::is_resume_init_frame(&frame_buf);
 
     let session_id = if is_resume {
         // Resume fast-path — success is deliberately UNPADDED (the ticket is

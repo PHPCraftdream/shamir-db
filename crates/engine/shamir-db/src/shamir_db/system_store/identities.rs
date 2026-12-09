@@ -43,6 +43,8 @@ impl SystemStore {
             values: vec![record.clone()],
             records_idmsgpack: Vec::new(),
             select: None,
+
+            on_conflict: None,
         };
         let repo = self.system_repo()?;
         let owned_table = table.clone();

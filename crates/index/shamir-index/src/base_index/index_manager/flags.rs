@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use bincode::Options;
 use bytes::Bytes;
 use futures::StreamExt;
 use shamir_storage::error::DbResult;
@@ -115,15 +116,23 @@ impl IndexManager {
                     return Ok(Vec::new());
                 }
                 // Try new format first: Vec<(u64, Option<String>)>
-                match bincode::deserialize::<Vec<(u64, Option<String>)>>(&bytes) {
+                match bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes()
+                    .deserialize::<Vec<(u64, Option<String>)>>(&bytes)
+                {
                     Ok(new_format) => Ok(new_format),
                     Err(_) => {
                         // Fall back to old format: Vec<u64> (pre-#1051)
-                        let old_format: Vec<u64> = bincode::deserialize(&bytes).map_err(|e| {
-                            shamir_storage::error::DbError::Codec(format!(
-                                "system:{key_str} decode failed: {e}"
-                            ))
-                        })?;
+                        let old_format: Vec<u64> = bincode::DefaultOptions::new()
+                            .with_fixint_encoding()
+                            .reject_trailing_bytes()
+                            .deserialize(&bytes)
+                            .map_err(|e| {
+                                shamir_storage::error::DbError::Codec(format!(
+                                    "system:{key_str} decode failed: {e}"
+                                ))
+                            })?;
                         // Convert to new format with op_id = None
                         Ok(old_format.into_iter().map(|id| (id, None)).collect())
                     }
@@ -395,11 +404,15 @@ impl IndexManager {
                 if bytes.is_empty() {
                     return Ok(Vec::new());
                 }
-                bincode::deserialize::<Vec<HashRenameTombstone>>(&bytes).map_err(|e| {
-                    shamir_storage::error::DbError::Codec(format!(
-                        "system:{key_str} decode failed: {e}"
-                    ))
-                })
+                bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes()
+                    .deserialize::<Vec<HashRenameTombstone>>(&bytes)
+                    .map_err(|e| {
+                        shamir_storage::error::DbError::Codec(format!(
+                            "system:{key_str} decode failed: {e}"
+                        ))
+                    })
             }
             Err(shamir_storage::error::DbError::NotFound(_)) => Ok(Vec::new()),
             Err(e) => Err(e),

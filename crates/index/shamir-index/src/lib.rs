@@ -21,6 +21,7 @@
 pub mod backends;
 pub mod base_index;
 pub mod fts;
+mod msgpack_scan;
 pub use shamir_index_core::model;
 pub use shamir_vector as vector;
 

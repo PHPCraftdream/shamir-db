@@ -6,6 +6,9 @@ use shamir_storage::types::Store;
 
 use crate::changefeed::{clean_horizon_key, gap_marker_key, version_key, ChangelogEvent};
 
+#[cfg(test)]
+mod hostile_input;
+
 /// Read exactly the event at `version`; missing records return `Ok(None)`.
 pub async fn read_event(store: &dyn Store, version: u64) -> DbResult<Option<ChangelogEvent>> {
     match store.get(KeyBytes::from(version_key(version))).await {
@@ -31,8 +34,18 @@ pub fn encode_event(event: &ChangelogEvent) -> DbResult<Bytes> {
 }
 
 fn decode_event(bytes: Bytes) -> DbResult<ChangelogEvent> {
-    rmp_serde::from_slice(&bytes)
-        .map_err(|error| DbError::Storage(format!("decode changelog event: {error}")))
+    let mut reader = std::io::Cursor::new(&bytes[..]);
+    let mut de = rmp_serde::Deserializer::new(&mut reader);
+    let event = serde::Deserialize::deserialize(&mut de)
+        .map_err(|error| DbError::Storage(format!("decode changelog event: {error}")))?;
+    let consumed = reader.position() as usize;
+    if consumed != bytes.len() {
+        return Err(DbError::Storage(format!(
+            "decode changelog event: {} trailing byte(s) after the MessagePack value",
+            bytes.len() - consumed
+        )));
+    }
+    Ok(event)
 }
 
 pub(super) fn key_version(key: &[u8]) -> DbResult<Option<u64>> {

@@ -43,6 +43,8 @@ fn insert_order_and_user_body(bind_row: &str) -> BatchRequest {
                 values: vec![QueryValue::Map(order_value)],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -58,6 +60,8 @@ fn insert_order_and_user_body(bind_row: &str) -> BatchRequest {
                 values: vec![QueryValue::Map(user_value)],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,

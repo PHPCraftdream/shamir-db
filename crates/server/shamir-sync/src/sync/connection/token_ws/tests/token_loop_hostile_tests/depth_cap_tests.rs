@@ -1,0 +1,242 @@
+//! Token-WebSocket loop depth-gate boundary pair: the iterative extent
+//! gate in `token_loop.rs` runs BEFORE the recursive `IgnoredAny` alias
+//! preflight and typed decode. At cap the real entrance must traverse the
+//! gate without a stack overflow on a nominal 2 MiB production worker
+//! stack; at cap+1 the gate must refuse with its DISTINCTIVE
+//! `request_depth_limit` reply (zero handler executions) before any
+//! recursion, with the shallow valid control still dispatching on the
+//! same loop.
+
+use super::*;
+
+/// Producer-encoded `DbRequest::Execute` WITHOUT building a deep Rust
+/// value: a real depth-1 producer request is spliced with raw repeated
+/// fixarray(1) markers around its own null leaf (no recursive
+/// `FilterValue` construction, clone, serialization or drop).
+fn spliced_execute_request(depth: usize) -> Vec<u8> {
+    let mut batch = Batch::new();
+    batch.query(
+        "t",
+        Query::from("t").where_eq(
+            "f",
+            shamir_query_types::filter::FilterValue::Array(vec![
+                shamir_query_types::filter::FilterValue::Null,
+            ]),
+        ),
+    );
+    let request = batch.try_build().expect("build typed batch");
+    let shallow = rmp_serde::to_vec_named(&DbRequest::Execute {
+        query_version: 0,
+        db: "main".to_owned(),
+        batch: request,
+    })
+    .expect("encode shallow DbRequest::Execute");
+    let needle = [0x91_u8, 0xc0_u8]; // fixarray(1) + Null leaf
+    let hits: Vec<usize> = shallow
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| *w == needle)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "depth-1 producer request must contain exactly one array+null filter value"
+    );
+    let at = hits[0];
+    let mut out = Vec::with_capacity(shallow.len() - 2 + depth + 1);
+    out.extend_from_slice(&shallow[..at]);
+    out.extend(std::iter::repeat_n(0x91_u8, depth));
+    out.push(0xc0_u8);
+    out.extend_from_slice(&shallow[at + 2..]);
+    out
+}
+
+/// Scanner-derived boundary fixtures (#2203 part b): the wrapper overhead
+/// around the spliced filter arrays is MEASURED with
+/// `msgpack_extent::max_container_depth` on the depth-1 producer fixture
+/// (never hardcoded), then the at-cap fixture is asserted to measure
+/// EXACTLY `DEFAULT_MAX_DEPTH` and the cap+1 fixture one past it.
+fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
+    // The probe is deep enough that the spliced branch is the deepest one
+    // (a shallow probe is dominated by the default projection branch and
+    // would overstate the overhead by one).
+    const PROBE_LEVELS: usize = 16;
+    let probe = spliced_execute_request(PROBE_LEVELS);
+    let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
+        .expect("producer probe fixture must scan")
+        - PROBE_LEVELS; // the spliced filter arrays are PROBE_LEVELS of the levels
+    let at_cap = spliced_execute_request(
+        shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH - overhead,
+    );
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&at_cap),
+        Some(shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH),
+        "at-cap fixture must measure EXACTLY the protocol depth"
+    );
+    let above_cap = spliced_execute_request(
+        shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH - overhead + 1,
+    );
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
+        Some(shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH + 1),
+        "cap+1 fixture must measure EXACTLY one past the protocol depth"
+    );
+    (at_cap, above_cap)
+}
+
+/// At-cap boundary at the REAL token-WebSocket entrance: a valid OUTER
+/// envelope whose `req` puts the total wire depth exactly at
+/// `msgpack_extent::DEFAULT_MAX_DEPTH` must traverse the loop's
+/// iterative gate WITHOUT a stack overflow on a thread matching the
+/// nominal production Tokio worker stack. EXACT verdict: the fixture is
+/// `TokenMode::ReadWrite` with NO database allowlist (token_fixture.rs),
+/// so scope classifies the read `Execute` as allowed and the fixture's
+/// `PongHandler` answers `b"pong"` (token_loop_hostile_tests.rs:83-96) —
+/// the reply must be a `SuccessReply` echoing rid Some(7) with res
+/// `pong` and the handler executed EXACTLY once; never a
+/// `request_depth_limit` gate refusal.
+#[test]
+fn inner_req_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
+    let case = "inner req depth cap at".to_owned();
+    let watchdog_case = case.clone();
+    let (done, worker_finished) = std::sync::mpsc::channel::<()>();
+    let handle = std::thread::Builder::new()
+        // Matches the nominal production Tokio worker stack (2 MiB): the
+        // at-cap decode must be survivable where production runs it.
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("case runtime");
+                runtime.block_on(async {
+                    let fixture = TokenFixture::open().await;
+                    let (req, _above) = cap_boundary_fixtures();
+                    let frame = RequestEnvelope::new(fixture.sid, Some(7), req)
+                        .to_msgpack()
+                        .expect("encode outer envelope");
+                    RequestEnvelopeView::from_msgpack(&frame)
+                        .expect("outer envelope strictly valid");
+                    let exec_before = fixture.executions();
+                    let mut harness = open_loop(&fixture);
+                    harness.feed(&case, frame).await;
+                    match harness.wait_reply(&case).await {
+                        Some(Reply::Success(success)) => {
+                            assert_eq!(success.rid, Some(7), "{case}: trusted rid not preserved");
+                            assert_eq!(
+                                success.res.as_slice(),
+                                b"pong".as_slice(),
+                                "{case}: at-cap legal bytes must dispatch to the exact \
+                                 fixture verdict (pong), got {:?}",
+                                success.res
+                            );
+                        }
+                        Some(other) => panic!(
+                            "{case}: at-cap legal bytes must NOT be refused (no \
+                             request_depth_limit), got {other:?}"
+                        ),
+                        None => panic!("{case}: no typed reply at cap"),
+                    }
+                    assert_eq!(
+                        fixture.executions() - exec_before,
+                        1,
+                        "{case}: at-cap request must execute the handler exactly once"
+                    );
+                    harness.assert_no_more_replies(&case);
+                    // Shallow valid control on the SAME loop: still dispatches.
+                    harness.feed(&case, ping_envelope(fixture.sid)).await;
+                    let ctrl = harness.wait_reply(&case).await;
+                    assert!(
+                        is_success(ctrl.as_ref()),
+                        "{case}: no control dispatch: {ctrl:?}"
+                    );
+                    harness.assert_no_more_replies(&case);
+                    harness.shutdown(&case).await;
+                });
+            }));
+            if let Err(inner) = result {
+                let message = inner
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| inner.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| String::from("non-string at-cap worker panic"));
+                panic!("at-cap worker panicked: {message}");
+            }
+            done.send(())
+                .expect("at-cap worker: completion handoff to the watchdog failed");
+        })
+        .expect("spawn at-cap worker");
+    match worker_finished.recv_timeout(CASE_BUDGET) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
+            "case {watchdog_case}: worker exceeded the {CASE_BUDGET:?} external watchdog \
+             deadline; the worker thread cannot be forcibly cancelled and continues to run"
+        ),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!(
+            "case {watchdog_case}: worker thread dropped the completion channel without \
+             sending (worker panicked before reporting)"
+        ),
+    }
+    handle.join().expect("at-cap worker join");
+}
+
+/// Cap+1 boundary at the REAL token-WebSocket entrance: one more array
+/// level puts the total wire depth one past the scanner bound; the loop's
+/// iterative gate must refuse with its DISTINCTIVE `request_depth_limit`
+/// reply PRESERVING rid Some(7) with ZERO executions BEFORE the recursive
+/// `IgnoredAny` alias preflight and the recursive typed decode, then the
+/// same loop dispatches valid Ping (the shallow control proves the
+/// refusal is the depth gate, not a broken loop).
+#[test]
+fn inner_req_past_encoded_depth_cap_is_invalid_request_without_dispatch() {
+    let case = "inner req depth cap".to_owned();
+    with_watchdog(case.clone(), move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("case runtime");
+        runtime.block_on(async {
+            let fixture = TokenFixture::open().await;
+            let (_at, req) = cap_boundary_fixtures();
+            let frame = RequestEnvelope::new(fixture.sid, Some(7), req)
+                .to_msgpack()
+                .expect("encode outer envelope");
+            RequestEnvelopeView::from_msgpack(&frame).expect("outer envelope strictly valid");
+            let exec_before = fixture.executions();
+            let mut harness = open_loop(&fixture);
+            harness.feed(&case, frame).await;
+            match harness.wait_reply(&case).await {
+                Some(Reply::Error(ErrorMirror { rid, error })) => {
+                    assert_eq!(rid, Some(7), "{case}: trusted rid not preserved");
+                    assert_eq!(
+                        error, "request_depth_limit",
+                        "{case}: refusal must be the gate's DISTINCTIVE reply, got {error}"
+                    );
+                }
+                other => panic!("{case}: over-depth req not refused: {other:?}"),
+            }
+            harness.assert_no_more_replies(&case);
+            assert_eq!(
+                fixture.executions() - exec_before,
+                0,
+                "{case}: refusal ran handler"
+            );
+            // Shallow valid control on the SAME loop: still dispatches.
+            harness.feed(&case, ping_envelope(fixture.sid)).await;
+            let ctrl = harness.wait_reply(&case).await;
+            assert!(
+                is_success(ctrl.as_ref()),
+                "{case}: no control dispatch: {ctrl:?}"
+            );
+            assert_eq!(
+                fixture.executions() - exec_before,
+                1,
+                "{case}: control ran once"
+            );
+            harness.assert_no_more_replies(&case);
+            harness.shutdown(&case).await;
+        });
+    });
+}

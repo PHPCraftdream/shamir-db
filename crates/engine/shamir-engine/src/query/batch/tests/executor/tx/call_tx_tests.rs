@@ -164,6 +164,8 @@ async fn call_in_transactional_batch_rejected() {
             values: vec![mpack!({ "name": "seed" })],
             records_idmsgpack: Vec::new(),
             select: None,
+
+            on_conflict: None,
         }),
         return_result: false,
         abort_on_skip: false,
@@ -244,6 +246,8 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
             values: vec![mpack!({ "name": "seed" })],
             records_idmsgpack: Vec::new(),
             select: None,
+
+            on_conflict: None,
         }),
         return_result: false,
         abort_on_skip: false,
@@ -332,6 +336,8 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
                 values: vec![insert_value],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,

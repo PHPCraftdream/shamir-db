@@ -7,6 +7,7 @@ use serde_bytes::ByteBuf;
 use shamir_types::types::value::QueryValue;
 
 use crate::filter::Filter;
+use crate::write::insert_conflict::InsertConflict;
 use crate::TableRef;
 
 // ============================================================================
@@ -79,6 +80,14 @@ pub struct InsertSelect {
 ///
 /// Returned records follow input order within each channel: `values` first,
 /// then `records_idmsgpack`.
+///
+/// Conflict handling: when `on_conflict` is `Some(InsertConflict)` with
+/// `ConflictAction::Select`, an insert becomes an atomic get-or-create — a
+/// row whose target columns match an existing row (via the named unique
+/// index) is returned instead of inserted (nothing is written); otherwise the
+/// record is inserted as usual. In implicit (non-interactive) batches a
+/// commit-time unique violation on the target index is retried; explicit
+/// transactions never retry and surface `unique_violation` as today.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InsertOp {
@@ -106,6 +115,12 @@ pub struct InsertOp {
     /// each returned row is restricted to the named fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub select: Option<InsertSelect>,
+
+    /// Optional conflict handling (atomic get-or-create). Backward-
+    /// compatible: absent (`None`) on the wire by default, and the old
+    /// serialized bytes are unchanged. See [`InsertConflict`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_conflict: Option<InsertConflict>,
 }
 
 /// Update operation - updates records matching a filter.
@@ -143,6 +158,12 @@ pub struct UpdateOp {
 }
 
 /// Set operation - upsert by key (update if exists, insert if not).
+///
+/// Upsert has no `on_conflict` option: its semantics are already
+/// "on conflict do update". Unlike [`InsertOp`] with
+/// `ConflictAction::Select`, a concurrent commit-time unique violation on
+/// the upsert key inside an implicit batch is retried (re-run merges into
+/// the committed row); explicit transactions surface `unique_violation`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetOp {

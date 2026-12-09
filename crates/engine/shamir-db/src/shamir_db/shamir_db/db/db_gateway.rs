@@ -275,6 +275,8 @@ impl DbGateway for FacadeDbGateway {
             values: vec![doc],
             records_idmsgpack: Vec::new(),
             select: None,
+
+            on_conflict: None,
         };
         let request = Self::request("i", "db_insert", BatchOp::Insert(insert));
         let response = self

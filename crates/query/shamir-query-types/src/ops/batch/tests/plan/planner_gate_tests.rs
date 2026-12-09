@@ -310,6 +310,8 @@ fn insert_op_with_marker_field(table: &str, field: &str, fv: &FilterValue) -> In
         values: vec![QueryValue::Map(row)],
         records_idmsgpack: Vec::new(),
         select: None,
+
+        on_conflict: None,
     }
 }
 

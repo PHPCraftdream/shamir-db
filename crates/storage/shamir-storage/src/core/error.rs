@@ -108,6 +108,12 @@ pub enum DbError {
     #[error("Validator invalid: {0}")]
     ValidatorInvalid(String),
 
+    /// An implicit SET lookup found a committed target row that is absent from
+    /// the transaction snapshot. The engine may retry this narrowly-scoped
+    /// stale-snapshot upsert race from a fresh implicit transaction.
+    #[error("implicit SET target row is outside the transaction snapshot")]
+    ImplicitSetSnapshotRace,
+
     /// A transactional conflict aborted the operation. Carries a
     /// human-readable description of the conflict (e.g. wound-wait abort,
     /// lock contention that could not be resolved). The engine maps this
@@ -312,6 +318,8 @@ impl DbError {
             DbError::AsOfFutureVersion { .. } => Some("as_of_future_version"),
             DbError::AsOfReopenRequired { .. } => Some("as_of_reopen_required"),
             DbError::MigrationFrozen { .. } => Some("table_migrating"),
+            DbError::Validation(_) => Some("validation"),
+            DbError::DuplicateKey(_) => Some("unique_violation"),
             DbError::VersionConflict(_) => Some("version_conflict"),
             DbError::Conflict(_) => Some("tx_conflict"),
             DbError::IndexDrainInProgress(_) => Some("index_drain_in_progress"),

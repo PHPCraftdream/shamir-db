@@ -340,6 +340,25 @@ pub async fn run_token_halves<R, W>(
                     let _ = sender.send(message).await;
                     return;
                 }
+                // STRICT-DECODERS (#2203 part b): the DEPTH-ONLY iterative
+                // gate runs FIRST, refusing ONLY confirmed container
+                // nesting past the protocol limit (distinctive
+                // `request_depth_limit` reply), before the recursive
+                // `IgnoredAny` walk in `validate_request_alias_caps` and
+                // the typed decode; malformed/truncated/oversize bodies
+                // keep reaching those stages with their prior
+                // `invalid_request` refusals.
+                if shamir_connect::common::msgpack_extent::depth_exceeds(
+                    &request_bytes,
+                    shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
+                    shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
+                ) {
+                    let Some(message) = error_message(request_id, "request_depth_limit") else {
+                        return;
+                    };
+                    let _ = sender.send(message).await;
+                    return;
+                }
                 if shamir_query_types::validate_request_alias_caps(&request_bytes).is_err() {
                     let Some(message) = error_message(request_id, "invalid_request") else {
                         return;
@@ -347,16 +366,20 @@ pub async fn run_token_halves<R, W>(
                     let _ = sender.send(message).await;
                     return;
                 }
-                let request: DbRequest = match rmp_serde::from_slice(&request_bytes) {
-                    Ok(request) => request,
-                    Err(_) => {
-                        let Some(message) = error_message(request_id, "invalid_request") else {
+                // STRICT-DECODERS: the peer request body must be exactly
+                // one MessagePack value; trailing bytes are refused as
+                // `invalid_request`, never silently ignored.
+                let request: DbRequest =
+                    match super::super::strict_decode::decode_request_strict(&request_bytes) {
+                        Ok(request) => request,
+                        Err(_) => {
+                            let Some(message) = error_message(request_id, "invalid_request") else {
+                                return;
+                            };
+                            let _ = sender.send(message).await;
                             return;
-                        };
-                        let _ = sender.send(message).await;
-                        return;
-                    }
-                };
+                        }
+                    };
                 let now = unix_now_ns();
                 if now >= deadline_ns || !service.still_valid(&grant, now) {
                     let code = if now >= deadline_ns { 4012 } else { 4011 };

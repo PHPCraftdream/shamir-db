@@ -197,6 +197,8 @@ fn insert_body_of(table: &str, field: &str, value: i64) -> BatchRequest {
                 values: vec![QueryValue::Map(insert_value)],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -641,6 +643,8 @@ async fn deadline_expired_before_commit_aborts_via_err_path_without_committing()
                 values: vec![mpack!({ "name": "must_not_commit" })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -749,6 +753,8 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
                 values: vec![mpack!({ "k": 1, "v": 0 })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: false,
             abort_on_skip: false,
@@ -807,6 +813,8 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
                 values: vec![mpack!({ "note": "blows_the_budget" })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: false,
             abort_on_skip: false,
@@ -822,6 +830,8 @@ async fn pessimistic_batch_timeout_releases_level3_locks_for_subsequent_tx() {
                 values: vec![mpack!({ "k": 99 })],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: false,
             abort_on_skip: false,

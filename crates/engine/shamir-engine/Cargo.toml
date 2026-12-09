@@ -327,6 +327,13 @@ harness = false
 required-features = ["test-util"]
 
 [[bench]]
+name = "scale_envelope"
+path = "benches/durability/scale_envelope.rs"
+harness = false
+# Reopen phase uses `BoxRepoFactory::fjall_raw` (gated by the feature).
+required-features = ["fjall"]
+
+[[bench]]
 name = "f78_writer_latency"
 path = "benches/durability/f78_writer_latency.rs"
 harness = false

@@ -26,12 +26,17 @@ const REPLACEMENTS: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
 
 /// Offset stride of the single-byte matrix. Every case builds fresh Fjall
 /// fixtures, which costs about 15x more on Windows; the decoder guards under
-/// test are OS-independent, so Windows walks every 4th offset and
+/// test are OS-independent, so Windows walks every 8th offset and
 /// Linux/macOS walk them all.
-const MATRIX_STRIDE: usize = if cfg!(windows) { 4 } else { 1 };
+const MATRIX_STRIDE: usize = if cfg!(windows) { 8 } else { 1 };
+/// Stride of the replacement matrix (`single_byte_replacements_differ_or_refuse`)
+/// only: Windows walks every 24th offset, still covering ALL FOUR
+/// replacement byte classes at the sampled offsets; Linux/macOS walk
+/// every offset.
+const REPLACEMENT_STRIDE: usize = if cfg!(windows) { 24 } else { 1 };
 const NEW_ROLE: &str = "mutated-role";
 const CONTROL_ROLE: &str = "control-role";
-const RANDOM_CASES: usize = 48;
+const RANDOM_CASES: usize = if cfg!(windows) { 12 } else { 48 };
 const RANDOM_BYTES: usize = 96;
 /// Nesting depth for the unknown-field hostile blob: rmp-serde 1.3.1's
 /// `Deserializer::from_read_ref` defaults to `depth: 1024`
@@ -265,9 +270,10 @@ fn empty_and_every_proper_prefix_are_typed_refusals() {
     }
 }
 
-/// Single-byte replacement by 00/ff/7f/80 at every offset (no-op flips
-/// skipped — a replacement that changes no bytes is excluded by
-/// definition): accepted cases assert canonical decode/encode/decode
+/// Single-byte replacement by 00/ff/7f/80 at sampled offsets (all four
+/// byte classes represented; `REPLACEMENT_STRIDE` widens the Windows
+/// sample; no-op flips skipped — a replacement that changes no bytes is
+/// excluded by definition): accepted cases assert canonical decode/encode/decode
 /// stability on the actual mutated bytes and the real consumer outcome;
 /// a changed byte decoding to the seed value is a documented same-value
 /// outcome (lesson 21), never a failure. Refusals are typed
@@ -281,7 +287,7 @@ fn single_byte_replacements_differ_or_refuse() {
         &rmp_serde::from_slice::<PersistedUser>(&seeded.damaged_bytes).expect("seed decode"),
     );
     let total = seeded.damaged_bytes.len();
-    for offset in (0..total).step_by(MATRIX_STRIDE) {
+    for offset in (0..total).step_by(REPLACEMENT_STRIDE) {
         for byte in REPLACEMENTS {
             if seeded.damaged_bytes[offset] == byte {
                 continue; // no-op flip: excluded by the oracle

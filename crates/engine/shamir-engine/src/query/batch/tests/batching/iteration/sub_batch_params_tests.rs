@@ -64,6 +64,8 @@ async fn param_in_insert_values() {
                 values: vec![inner_insert_value],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -199,6 +201,8 @@ async fn param_in_insert_nested() {
                 values: vec![inner_value],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,
@@ -342,6 +346,8 @@ async fn param_in_insert_missing_param_errors() {
                 values: vec![inner_value],
                 records_idmsgpack: Vec::new(),
                 select: None,
+
+                on_conflict: None,
             }),
             return_result: true,
             abort_on_skip: false,

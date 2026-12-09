@@ -494,6 +494,25 @@ fn vis1_tx_execute_rejects_commit_only_override_without_staging() {
     });
 }
 
+#[test]
+fn validation_query_error_passes_through_to_wire_code() {
+    use crate::db_handler::cursor_handlers::error_response;
+    use crate::db_handler::handler::error_code;
+
+    let e = BatchError::QueryError {
+        alias: "ins".into(),
+        message: "Validation error: invalid write".into(),
+        code: shamir_db::DbError::Validation("invalid write".into())
+            .code()
+            .map(str::to_owned),
+    };
+    assert_eq!(error_code(&e), "validation");
+    match error_response(&e) {
+        DbResponse::Error { code, .. } => assert_eq!(code, "validation"),
+        other => panic!("expected wire Error, got {other:?}"),
+    }
+}
+
 // S5c-X: the engine's implicit-commit receipt mapping tags a retention-gate
 // refusal with the structured `code: Some("wal_retention_exceeded")`; the
 // server's `error_code` mapper must pass it verbatim to the wire (same shape

@@ -342,8 +342,11 @@ impl WalEntryV2 {
     ///
     /// Supports both historical version-1 layouts: pre-HIGH-5 (without
     /// `commit_version`) and post-HIGH-5 (with it), plus version 2 and 3.
-    /// Trailing bytes are rejected for version 1; versions 2 and 3 retain
-    /// their historical trailing-byte behavior.
+    /// All versions decode STRICTLY: the bincode body must consume exactly
+    /// the remaining bytes (`reject_trailing_bytes`), matching the
+    /// canonical `encode` writer (`bincode::serialize_into` with the
+    /// default fixint configuration) — trailing bytes never again decode
+    /// as the same entry.
     pub fn decode(bytes: &[u8]) -> DbResult<Self> {
         if bytes.len() < 5 {
             return Err(DbError::Codec("wal_v2 decode: too short".into()));
@@ -358,7 +361,11 @@ impl WalEntryV2 {
         match version {
             WAL_V2_VERSION_LEGACY => decode_legacy_v1(&bytes[5..]),
             WAL_V2_VERSION_PRE_EVENT => {
-                let pre: WalEntryV2PreEvent = bincode::deserialize(&bytes[5..])
+                let options = bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes();
+                let pre: WalEntryV2PreEvent = options
+                    .deserialize(&bytes[5..])
                     .map_err(|e| DbError::Codec(format!("wal_v2 decode v2: {e}")))?;
                 Ok(Self {
                     txn_id: pre.txn_id,
@@ -370,8 +377,14 @@ impl WalEntryV2 {
                     event: None,
                 })
             }
-            WAL_V2_VERSION => bincode::deserialize(&bytes[5..])
-                .map_err(|e| DbError::Codec(format!("wal_v2 decode v3: {e}"))),
+            WAL_V2_VERSION => {
+                let options = bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes();
+                options
+                    .deserialize(&bytes[5..])
+                    .map_err(|e| DbError::Codec(format!("wal_v2 decode v3: {e}")))
+            }
             _ => Err(DbError::Codec(format!(
                 "wal_v2 decode: unsupported version {version}"
             ))),

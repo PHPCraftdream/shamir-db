@@ -327,10 +327,8 @@ async fn longer_doc_gets_lower_score() {
 }
 
 #[tokio::test]
-async fn rebuild_restores_stats_from_data_store() {
+async fn rebuild_restores_stats_from_valid_data_store() {
     let i = Interner::new();
-    let (_guard, logs) = capture_session().await;
-    logs.clear();
     // Separate stores: data_store holds records, info_store holds postings.
     let data_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
@@ -350,41 +348,13 @@ async fn rebuild_restores_stats_from_data_store() {
             .set(rid.to_bytes().into(), rec.to_bytes().unwrap())
             .await
             .unwrap();
-        // Also feed into FTS so postings exist (rebuild only updates stats).
-        apply_insert(&fts, &info_store, rid, rec).await;
     }
-
-    // Verify stats are correct after inserts.
-    assert_eq!(
-        fts.stats.snapshot(),
-        FtsStatsSnapshot {
-            doc_count: 4,
-            sum_doc_len: 14,
-        }
-    );
 
     // Reset stats to zero (simulates reopen where counters start at 0).
     fts.stats.reset();
 
-    assert_eq!(fts.stats.doc_count(), 0);
-
-    let malformed_rid = RecordId::new();
-    // 0xc1 is the MessagePack "never used" byte; prove the row genuinely
-    // fails storage decode before inserting it (a positive-fixint-looking
-    // payload like b"malformed row" would decode as the integer 0x6d).
-    assert!(InnerValue::from_bytes([0xc1_u8]).is_err());
-    data_store
-        .set(
-            malformed_rid.to_bytes().into(),
-            Bytes::from_static(&[0xc1_u8]),
-        )
-        .await
-        .unwrap();
-
-    // Rebuild from data_store.
+    // Rebuild from a valid-only data_store: must succeed and restore stats.
     fts.rebuild(Arc::clone(&data_store)).await.unwrap();
-    assert!(logs.contains("skipping malformed FTS rebuild row for index 20"));
-    // Stats must be restored.
     assert_eq!(
         fts.stats.snapshot(),
         FtsStatsSnapshot {
@@ -393,6 +363,61 @@ async fn rebuild_restores_stats_from_data_store() {
         }
     );
     assert!((fts.stats.avg_doc_len() - 3.5).abs() < 0.01); // 14/4
+}
+
+#[tokio::test]
+async fn rebuild_aborts_on_invalid_msgpack_row() {
+    let i = Interner::new();
+    // Trailing-bytes lane #2203: a stored row the strict scanner rejects
+    // (the legacy `0xc1` MessagePack "never used" byte) must fail the whole
+    // `rebuild` with a typed `IndexError::Backend` — it must not be silently
+    // skipped or counted into FTS stats.
+    assert!(InnerValue::from_bytes([0xc1_u8]).is_err());
+    let data_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let fts = make_backend(&i, Arc::clone(&info_store));
+
+    data_store
+        .set(
+            RecordId::new().to_bytes().into(),
+            Bytes::from_static(&[0xc1_u8]),
+        )
+        .await
+        .unwrap();
+
+    let result = IndexBackend::rebuild(&fts, Arc::clone(&data_store)).await;
+    assert!(
+        matches!(result, Err(IndexError::Backend(_))),
+        "rebuild over an invalid-MessagePack row must return Err(IndexError::Backend), got \
+         {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn rebuild_fails_closed_on_trailing_bytes_after_valid_msgpack() {
+    // Trailing-bytes lane #2203: a stored row that is a valid `InnerValue`
+    // MessagePack encoding followed by ONE trailing byte must fail the whole
+    // `rebuild` with a typed `IndexError::Backend` — a torn write must not be
+    // silently skipped or counted into FTS stats.
+    let i = Interner::new();
+    let data_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let fts = make_backend(&i, Arc::clone(&info_store));
+
+    let rec = make_rec(&i, "alpha beta");
+    let mut torn = rec.to_bytes().unwrap().to_vec();
+    torn.push(0xAB); // exactly one trailing byte after a valid encoding
+    data_store
+        .set(RecordId::new().to_bytes().into(), Bytes::from(torn))
+        .await
+        .unwrap();
+
+    let result = IndexBackend::rebuild(&fts, Arc::clone(&data_store)).await;
+    assert!(
+        matches!(result, Err(IndexError::Backend(_))),
+        "rebuild over a trailing-byte record must return Err(IndexError::Backend), got \
+         {result:?}"
+    );
 }
 
 #[tokio::test]

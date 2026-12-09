@@ -1,3 +1,4 @@
+use bincode::Options;
 use bytes::Bytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -5,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::SortedIndexDefinition;
 use crate::base_index::sorted_index_definition::{
-    SortedIndexDefinitionNoState, SortedIndexDefinitionV1,
+    SortedIndexDefinitionLegacyCovering, SortedIndexDefinitionNoState, SortedIndexDefinitionV1,
 };
 use shamir_storage::error::DbResult;
 use shamir_storage::types::Store;
@@ -658,48 +659,74 @@ impl SortedIndexManager {
         if bytes.is_empty() {
             return Ok(());
         }
-        // F-72 (#899): three-tier decode, try current shape first, falling
+        // F-72 (#899): four-tier decode, try current shape first, falling
         // back to progressively older shapes — mirrors
         // `persistence::load_index2_metadata`'s pattern (see
         // `sorted_index_definition.rs`'s `state` field doc for why
         // `#[serde(default)]` alone does NOT rescue a pre-`state` blob under
         // this workspace's pinned bincode). Tier 2 (`SortedIndexDefinitionNoState`)
-        // handles a blob written after covering indexes but before F-72's
-        // `state` field; tier 3 (`SortedIndexDefinitionV1`) handles the
-        // original pre-covering-index shape. A legacy tier's definitions are
-        // lifted to `state = Ready` — every pre-`state` persisted index was,
-        // by definition, fully built.
-        let defs: Vec<SortedIndexDefinition> =
-            match bincode::deserialize::<Vec<SortedIndexDefinition>>(bytes.as_ref()) {
-                Ok(d) => d,
-                Err(new_err) => {
-                    match bincode::deserialize::<Vec<SortedIndexDefinitionNoState>>(bytes.as_ref())
-                    {
-                        Ok(no_state) => {
-                            log::warn!(
-                                "sorted-index defs: decoded with pre-`state` legacy fallback \
+        // handles covering records from before `state`; tier 3 handles the
+        // pre-F-71 covering layout without `ready_at_version`; tier 4
+        // (`SortedIndexDefinitionV1`) handles the original pre-covering shape.
+        // Each legacy tier lifts definitions to `state = Ready` — every
+        // pre-`state` persisted index was, by definition, fully built.
+        let defs: Vec<SortedIndexDefinition> = match bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .reject_trailing_bytes()
+            .deserialize::<Vec<SortedIndexDefinition>>(bytes.as_ref())
+        {
+            Ok(d) => d,
+            Err(new_err) => {
+                match bincode::DefaultOptions::new()
+                    .with_fixint_encoding()
+                    .reject_trailing_bytes()
+                    .deserialize::<Vec<SortedIndexDefinitionNoState>>(bytes.as_ref())
+                {
+                    Ok(no_state) => {
+                        log::warn!(
+                            "sorted-index defs: decoded with pre-`state` legacy fallback \
                                  ({} definition(s) lifted to state=Ready). New-shape decode \
                                  error: {}",
-                                no_state.len(),
-                                new_err
+                            no_state.len(),
+                            new_err
+                        );
+                        no_state
+                            .into_iter()
+                            .map(SortedIndexDefinition::from)
+                            .collect()
+                    }
+                    Err(_) => match bincode::DefaultOptions::new()
+                        .with_fixint_encoding()
+                        .reject_trailing_bytes()
+                        .deserialize::<Vec<SortedIndexDefinitionLegacyCovering>>(bytes.as_ref())
+                    {
+                        Ok(legacy_covering) => {
+                            log::warn!(
+                                "sorted-index defs: decoded with pre-F-71 covering legacy fallback \
+                                     ({} definition(s) lifted to ready_at_version=0, state=Ready).",
+                                legacy_covering.len(),
                             );
-                            no_state
+                            legacy_covering
                                 .into_iter()
                                 .map(SortedIndexDefinition::from)
                                 .collect()
                         }
                         Err(_) => {
-                            let v1s: Vec<SortedIndexDefinitionV1> =
-                                bincode::deserialize(bytes.as_ref()).map_err(|e| {
+                            let v1s: Vec<SortedIndexDefinitionV1> = bincode::DefaultOptions::new()
+                                .with_fixint_encoding()
+                                .reject_trailing_bytes()
+                                .deserialize(bytes.as_ref())
+                                .map_err(|e| {
                                     shamir_storage::error::DbError::Codec(format!(
                                         "sorted-index defs decode: {e}"
                                     ))
                                 })?;
                             v1s.into_iter().map(SortedIndexDefinition::from).collect()
                         }
-                    }
+                    },
                 }
-            };
+            }
+        };
         // Last-write-wins dedup by name_interned (matches the previous
         // DashMap::insert loop, on disk Vec is already deduped via
         // persist_defs / iter_indexes but we defensively dedup here too).
