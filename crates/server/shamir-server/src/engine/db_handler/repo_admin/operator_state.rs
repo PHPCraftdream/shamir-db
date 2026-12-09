@@ -318,7 +318,7 @@ impl ShamirDbHandler {
         codec: BodyCodec,
     ) -> DbResponse {
         let response = self
-            .get_record_inner(session, db_name, repo_name, table_name, key)
+            .get_record_inner(session, db_name, repo_name, table_name, key, codec)
             .await;
         if let (Some(audit), DbResponse::Error { code, .. }) = (&self.audit, &response) {
             drop(enqueue_refused_read_audit(
@@ -340,6 +340,7 @@ impl ShamirDbHandler {
         repo_name: &str,
         table_name: &str,
         key: RecordId,
+        codec: BodyCodec,
     ) -> DbResponse {
         let started = Instant::now();
         // 1. Bound every caller-supplied name BEFORE anything can echo or

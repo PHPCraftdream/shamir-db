@@ -40,7 +40,7 @@ impl ShamirDbHandler {
         let repo = query.from.repo.clone();
         let table = query.from.table.clone();
         let response = self
-            .create_cursor_inner(session, query_version, db_name, query, page_size)
+            .create_cursor_inner(session, query_version, db_name, query, page_size, codec)
             .await;
         if let (Some(audit), DbResponse::Error { code, .. }) = (&self.audit, &response) {
             drop(enqueue_refused_read_audit(
@@ -62,6 +62,7 @@ impl ShamirDbHandler {
         db_name: &str,
         query: ReadQuery,
         page_size: u32,
+        codec: BodyCodec,
     ) -> DbResponse {
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return DbResponse::Error {

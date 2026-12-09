@@ -382,6 +382,7 @@ async fn cross_user_admin_cancel_blocks_nonfinal_page_publication() {
             "app",
             ReadQuery::with_repo("main", "items"),
             1,
+            shamir_query_types::wire::preflight::BodyCodec::Named,
         )
         .await
     {
@@ -406,7 +407,12 @@ async fn cross_user_admin_cancel_blocks_nonfinal_page_publication() {
     let fetch_owner = session(1, 1);
     let fetch = tokio::spawn(async move {
         fetch_handler
-            .fetch_next(&fetch_owner, cursor_id, Some(1))
+            .fetch_next(
+                &fetch_owner,
+                cursor_id,
+                Some(1),
+                shamir_query_types::wire::preflight::BodyCodec::Named,
+            )
             .await
     });
     let page_built = tokio::time::timeout(TIMEOUT, reached.wait()).await.is_ok();

@@ -210,7 +210,7 @@ impl ShamirDbHandler {
             "unknown".to_owned(),
         );
         let response = self
-            .fetch_next_inner(session, cursor_id, page_size, &mut scope)
+            .fetch_next_inner(session, cursor_id, page_size, &mut scope, codec)
             .await;
         if let (Some(audit), DbResponse::Error { code, .. }) = (&self.audit, &response) {
             drop(enqueue_refused_read_audit(
@@ -233,6 +233,7 @@ impl ShamirDbHandler {
         cursor_id: CursorId,
         page_size: Option<u32>,
         scope: &mut (String, String, String),
+        codec: BodyCodec,
     ) -> DbResponse {
         let max_page_size = self.cursor_limits.max_cursor_page_size;
         if let Some(requested) = page_size {
