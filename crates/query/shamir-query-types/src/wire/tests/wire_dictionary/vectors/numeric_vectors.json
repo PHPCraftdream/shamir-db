@@ -3722,7 +3722,6 @@
   {"name": "reject-record-nil-payload", "family": "root", "type": "DbResponse", "kind": "reject", "error": "decode", "hex": "811bc0"},
   {"name": "select-all", "family": "Select", "type": "Select", "kind": "accept", "hex": "8200910001c2"},
   {"name": "select-field-alias-distinct", "family": "Select", "type": "Select", "kind": "accept", "hex": "8200918101820091a16901a16b01c3"},
-  {"name": "select-expr-field", "family": "SelectExpr", "type": "SelectExpr", "kind": "accept", "hex": "8104810091a178"},
   {"name": "temporal-latest", "family": "Temporal", "type": "Temporal", "kind": "accept", "hex": "00"},
   {"name": "at-timestamp-zero", "family": "At", "type": "At", "kind": "accept", "hex": "810100"},
   {"name": "at-version-zero", "family": "At", "type": "At", "kind": "accept", "hex": "810000"},

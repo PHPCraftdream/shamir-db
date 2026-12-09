@@ -13,6 +13,7 @@ use super::support::{
     shutdown_gate, spliced_nested_execute_request, verified_grant,
 };
 use shamir_query_types::filter::MAX_FILTER_DEPTH;
+use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::DbResponse;
 use shamir_transport_http::ExecStatus;
 
@@ -556,6 +557,30 @@ fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
     (at_cap, above_cap)
 }
 
+/// Boundary fixtures for the shared decoder's iterative raw walk: depth
+/// exactly [`MAX_RAW_WIRE_DEPTH`] (accepted) and one past it (refused by the
+/// walk, BELOW the connect-level `DEFAULT_MAX_DEPTH` gate).
+fn raw_cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
+    const PROBE_LEVELS: usize = 16;
+    let probe = spliced_nested_execute_request(PROBE_LEVELS);
+    let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
+        .expect("producer probe fixture must scan")
+        - PROBE_LEVELS;
+    let at_cap = spliced_nested_execute_request(MAX_RAW_WIRE_DEPTH - overhead);
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&at_cap),
+        Some(MAX_RAW_WIRE_DEPTH),
+        "raw at-cap fixture must measure EXACTLY the raw-walk depth"
+    );
+    let above_cap = spliced_nested_execute_request(MAX_RAW_WIRE_DEPTH - overhead + 1);
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
+        Some(MAX_RAW_WIRE_DEPTH + 1),
+        "raw cap+1 fixture must measure EXACTLY one past the raw-walk depth"
+    );
+    (at_cap, above_cap)
+}
+
 /// At-cap bytes must NOT be refused by the EARLY depth gate: if the
 /// entrance refuses them at all it must be a LATER typed reason, never
 /// the gate's distinctive `depth limit` message.
@@ -595,8 +620,9 @@ fn assert_depth_gate_refusal(outcome: &super::support::ExecuteOutcome, case: &st
 
 /// At-cap boundary at the REAL REST entrance: a producer-encoded request
 /// whose spliced filter arrays put the total wire depth exactly at
-/// `msgpack_extent::DEFAULT_MAX_DEPTH` must traverse the iterative gate
-/// WITHOUT a stack overflow on a thread matching the nominal production
+/// `MAX_RAW_WIRE_DEPTH` (the shared decoder's iterative raw walk, the
+/// effective request cap below the connect-level `DEFAULT_MAX_DEPTH`) must
+/// traverse the iterative gate WITHOUT a stack overflow on a thread matching the nominal production
 /// Tokio worker stack. EXACT verdict: these are valid legal producer
 /// bytes, so the seed's acceptance path applies — `ExecStatus::Ok` with
 /// the native handler run EXACTLY once; never a `depth limit` gate
@@ -622,7 +648,7 @@ fn request_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
                         let token = mint_rest_token(&f, "entry-at-cap").await;
                         let grant = verified_grant(&f, &token).await;
                         let recording = recording_executor(&f);
-                        let (at_cap, _above_cap) = cap_boundary_fixtures();
+                        let (at_cap, _above_cap) = raw_cap_boundary_fixtures();
                         let outcome =
                             execute(&recording.handler, &grant, "depth_cap_at", at_cap.clone())
                                 .await;
@@ -717,6 +743,40 @@ async fn request_above_encoded_depth_cap_refuses_typed_before_any_recursion() {
         recording.calls(),
         1,
         "control must execute after the refusal"
+    );
+    shutdown_gate(&f).await;
+}
+
+/// Depth one past the shared raw walk but still under the connect-level
+/// gate: the request is refused as a typed `invalid_request` by the
+/// iterative walk (no recursion started, native handler never run) and the
+/// refusal is NOT the early gate's distinctive `depth limit` message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_above_raw_walk_cap_refuses_typed_below_the_protocol_gate() {
+    let f = fixture().await;
+    let token = mint_rest_token(&f, "entry-raw-cap").await;
+    let grant = verified_grant(&f, &token).await;
+    let recording = recording_executor(&f);
+    let (_at_cap, above_cap) = raw_cap_boundary_fixtures();
+    let outcome = execute(
+        &recording.handler,
+        &grant,
+        "raw_cap_above",
+        above_cap.clone(),
+    )
+    .await;
+    assert_status(
+        &outcome.status,
+        ExecStatus::BadRequest,
+        "raw_cap_above",
+        &above_cap,
+    );
+    assert_invalid_request_code(&outcome, "raw_cap_above", &above_cap);
+    assert_not_depth_gate(&outcome, "raw_cap_above", &above_cap);
+    assert_eq!(
+        recording.calls(),
+        0,
+        "case raw_cap_above: over-bound nesting must never reach the native handler"
     );
     shutdown_gate(&f).await;
 }

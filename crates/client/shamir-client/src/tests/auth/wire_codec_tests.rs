@@ -111,14 +111,10 @@ fn reply_entry_accepts_numeric_tx_rolled_back() {
 /// an error — never a panic and never a decode under the other codec.
 ///
 /// The numeric trailing-bytes vector is additionally checked against the
-/// *selected* strict numeric decoder's own diagnostic: `wire_decode` of the
-/// body yields `StrictIdsError::Decode(Syntax("trailing bytes after
-/// MessagePack value"))` (`codec/entry.rs`), whose `Display` is
-/// "MessagePack decoding failed: <message>" (`strict_ids.rs`); the client
-/// maps that verbatim into `ClientError::Decode` (`api/codec.rs`
-/// `map_strict_ids_error`). Asserting the exact string proves the failure
-/// came from the numeric path — a Named fallback would produce a different
-/// `rmp_serde` message.
+/// strict reply entry's own typed refusal (`error.rs` `refuse_decode`): the
+/// whole-buffer scan refuses the body with "strict decode refused: <reason>"
+/// before any typed decode, so the failure comes from the shared strict
+/// entry — a Named fallback would produce a different `rmp_serde` message.
 #[test]
 fn reply_entry_rejects_shared_root_reject_vectors() {
     // numeric_vectors.json family `reject`:
@@ -133,20 +129,19 @@ fn reply_entry_rejects_shared_root_reject_vectors() {
         assert!(result.is_err(), "{name}: expected an error");
     }
 
-    // Trailing bytes: the numeric decoder's diagnostic, exactly. The body
-    // sniffs as Numeric (bare id 0), so `wire_decode` runs, decodes the
-    // valid `00` prefix, then fails the whole-buffer strictness check; the
-    // strict-ids Display text must survive `map_strict_ids_error` verbatim.
+    // Trailing bytes: the strict entry's typed refusal, exactly. The body
+    // is a valid `00` prefix followed by a stray byte, so the whole-buffer
+    // strictness check refuses it with the shared diagnostic.
     let err = match decode_db_response(&[0x00, 0xff]) {
         Err(crate::error::ClientError::Decode(e)) => e,
         other => panic!("expected ClientError::Decode, got {other:?}"),
     };
     let expected =
-        "MessagePack decoding failed: trailing bytes after MessagePack value".to_string();
+        "strict decode refused: malformed messagepack marker or trailing bytes".to_string();
     assert_eq!(
         err.to_string(),
         expected,
-        "trailing bytes must surface the strict numeric decoder's diagnostic, not a Named fallback"
+        "trailing bytes must surface the strict entry's typed refusal, not a Named fallback"
     );
 }
 
