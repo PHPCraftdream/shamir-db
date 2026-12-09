@@ -3,10 +3,11 @@
 //! mutations, allocation behavior, post-refusal state.
 //!
 //! Cap notes observed in production code: `MAX_RECEIPT_EVENTS` /
-//! `MAX_RECEIPT_OPS` (receipt.rs:22-24) are checked in `validate`
-//! (receipt.rs:145-185) AFTER bincode decode; `MAX_RECEIPT_BYTES`
+//! `MAX_RECEIPT_OPS` (receipt.rs:22-24) are enforced by the allocation-free
+//! declared-count pre-scan BEFORE bincode decode, then re-checked in
+//! `validate`; `MAX_RECEIPT_BYTES`
 //! (receipt.rs:28) is NOT enforced anywhere in this codec — the caller
-//! `load_outstanding_receipt` (receipt.rs:272-277) reads store bytes with
+//! `load_outstanding_receipt` (receipt.rs:411-416) reads store bytes with
 //! no byte cap and must enforce it (or the storage layer must).
 //!
 //! Allocation bound derivation: serde's Vec visitor reserves at most
@@ -184,16 +185,14 @@ fn declared_counts_above_policy_are_refused() {
                 }
                 Err(other) => refused("receipt:counts:events-over-policy", 0, 0, &bytes, &other),
             }
-            // RED ORACLE (suspected production defect, kept red on purpose):
-            // decode allocates vector element buffers proportional to the
-            // declared vector counts before the policy check in `validate`
-            // (deserialize at receipt.rs:211, validate later), so large
-            // (>4 KiB) reservations are expected here.
+            // Green oracle: the declared counts are validated by the
+            // allocation-free pre-scan before deserialize, so no event
+            // element buffer is reserved for a refused count.
             assert_eq!(
-            large_allocation_count() - element_allocs,
-            0,
-            "event policy refusal allocated event element buffers before validation (receipt.rs:211,244)"
-        );
+                large_allocation_count() - element_allocs,
+                0,
+                "event policy refusal allocated event element buffers before validation"
+            );
             // Bounded either way: serde's initial reserves are capped at
             // 1 MiB per vector and geometric growth stays under 2x the
             // final size, for both the decode and the strict re-encode.
@@ -276,13 +275,12 @@ fn declared_counts_above_policy_are_refused() {
             }
             Err(other) => refused("receipt:counts:ops-over-policy", 0, 0, &bytes, &other),
         }
-        // RED ORACLE (suspected production defect, kept red on purpose):
-        // deserialize (receipt.rs:211,244) reserves op buffers before the
-        // policy check in `validate` sees the declared op count.
+        // Green oracle: the declared op count is validated by the
+        // allocation-free pre-scan before deserialize.
         assert_eq!(
             large_allocation_count() - element_allocs,
             0,
-            "op policy refusal allocated op element buffers before validation (receipt.rs:211,244)"
+            "op policy refusal allocated op element buffers before validation"
         );
         assert!(
             allocated_bytes() - spent <= 4 * bytes.len() as u64 + 8 * 1_048_576 + 64 * 1024,
@@ -454,7 +452,7 @@ fn eight_mib_body_allocates_and_byte_cap_is_unenforced() {
     });
 
     // Torn record: one appended byte must be refused as trailing
-    // (strict re-encoding length check, receipt.rs:244-255).
+    // (strict re-encoding length check, receipt.rs:371-380).
     encoded.push(0xAA);
     run_case("receipt:8mib-trailing", &head, {
         let encoded = encoded.clone();
