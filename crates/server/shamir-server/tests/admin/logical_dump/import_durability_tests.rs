@@ -8,9 +8,12 @@
 //! records or [`RECORD_TX_MAX_BYTES`] staged bytes) instead of one serialized
 //! batch commit per record, and the driver's single `flush_all_waiting`
 //! before the staged engine drop + reopen + publish rename must remain the
-//! durability point.
+//! durability point. The tail of the file also pins the DEFAULT (parallel)
+//! load path: a full multi-repo round trip and the whole-import abort on an
+//! injected chunk failure.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -30,7 +33,9 @@ use shamir_query_builder::write;
 use shamir_server::logical_import;
 use shamir_server::logical_import::CommitBoundary;
 use shamir_server_security::user_directory::FjallUserDirectory;
-use shamir_sync::replication_seed::{into_query_value, DumpReader, PortableItem, RecordItem};
+use shamir_sync::replication_seed::{
+    into_query_value, DumpReader, LogicalValue, PortableItem, RecordItem,
+};
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
@@ -41,7 +46,9 @@ use zeroize::Zeroizing;
 
 use crate::logical_dump::fixture;
 use crate::logical_dump::fixture::{
-    build_streaming_fixture_scaled, export_args, export_on, import_args, runtime, system_store_path,
+    assert_no_stage_leftovers, build_small_fixture, build_streaming_fixture_scaled, export_args,
+    export_now, export_on, import_args, import_now, runtime, stage_directory_present,
+    system_store_path,
 };
 
 /// Canonical complete-entry cap retained for production imports.
@@ -846,4 +853,86 @@ fn import_cancelled_before_the_tail_commit_issues_no_commit() {
         !target.join("shamir_db_meta.redb").exists(),
         "the target must never be published by a cancelled import"
     );
+}
+
+type ParallelRecords = Vec<(String, String, Vec<u8>, LogicalValue)>;
+
+fn read_parallel_records(path: &Path) -> ParallelRecords {
+    let mut reader = DumpReader::new(File::open(path).unwrap()).unwrap();
+    let mut records = Vec::new();
+    while let Some(item) = reader.next_item().unwrap() {
+        if let PortableItem::Record(record) = item {
+            records.push((
+                record.repository,
+                record.table,
+                record.raw_key,
+                record.value,
+            ));
+        }
+    }
+    records
+}
+
+/// The default load path is the parallel one (no test commit boundary): the
+/// small multi-repository fixture must round trip so every repository's
+/// worker stage produces exactly the artifact's records — proven by
+/// re-exporting the published target and comparing the record frames.
+#[test]
+fn parallel_import_round_trips_every_record_of_every_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let fixture = runtime().block_on(build_small_fixture(&root));
+    drop(fixture.home);
+
+    let artifact = root.join("source.mpack");
+    export_now(&root, &export_args("app", &artifact, false));
+    let target = root.join("target");
+    let report = import_now(&import_args(&artifact, &target), CancellationToken::new()).unwrap();
+    assert!(report.published);
+    assert!(report.items > 0);
+
+    let reexport = root.join("target-export.mpack");
+    export_now(&target, &export_args("app", &reexport, false));
+    let mut source = read_parallel_records(&artifact);
+    let mut imported = read_parallel_records(&reexport);
+    source.sort();
+    imported.sort();
+    assert_eq!(source, imported);
+    assert!(
+        !root.join("target.import.lock").exists(),
+        "the import lock file must be removed after a published import"
+    );
+    assert!(
+        !stage_directory_present(&root),
+        "a stage directory was left behind"
+    );
+}
+
+/// Without the whole-import cancellation a failing chunk worker would leave
+/// the other repositories' committed data published (or a stage behind). The
+/// injected failure in one repository's chunk load must abort the whole
+/// import: typed load error, no published target, no stage, no lock file
+/// left behind.
+#[test]
+fn injected_chunk_failure_aborts_the_parallel_import_with_no_leftovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let fixture = runtime().block_on(build_small_fixture(&root));
+    drop(fixture.home);
+
+    let artifact = root.join("source.mpack");
+    export_now(&root, &export_args("app", &artifact, false));
+    let target = root.join("target");
+    let error = runtime()
+        .block_on(logical_import::import_with_parallel_fault(
+            import_args(&artifact, &target),
+            CancellationToken::new(),
+            "cold".to_string(),
+        ))
+        .unwrap_err();
+    assert!(
+        matches!(error, logical_import::LogicalImportError::Load(_)),
+        "expected a typed load failure, got {error:#}"
+    );
+    assert_no_stage_leftovers(&root, &target);
 }

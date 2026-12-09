@@ -5,7 +5,7 @@ use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
 use shamir_wal::{WalEntryV2, WalOpV2};
 
-use super::super::stage_load::{admission_for, Admission};
+use super::super::record::{admission_for, Admission};
 
 const CAP: u64 = 32 * 1024 * 1024;
 fn put(body_len: usize) -> WalOpV2 {
