@@ -59,10 +59,11 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   QueryValue: 'query-value',
   // Round C4k (task #2030, prompt 277): the flat 21-field `FieldRuleDto`
   // mode-aware pair (exact numeric goldens `field_rule_tests.rs` lines
-  // 94-199/290-446). `QueryRecord` stays OUT: no converted oracle pins its
-  // exact numeric bytes with golden literals (`response_tests.rs` variant
-  // 27 asserts against `wire_encode` and prefix/roundtrip only).
+  // 94-199/290-446) and the `QueryRecord` passthrough record terminal
+  // (exact golden literals `query_record_tests.rs`: six round-trip Direct
+  // slots, the encode-only Bin slot and the IdBytes bin routing).
   FieldRuleDto: 'field-rule-dto',
+  QueryRecord: 'query-record',
 };
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADAPTER_MODULE_NAMES));
 // Round C4f item 4: the FIRST adapter-membership parent seed (mirror of
@@ -79,6 +80,12 @@ export const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   // Round C4j2: the two structs riding the adapter-owned `QueryValue`/`FilterValue`
   // members (constraints_dto_wire_tests.rs 92-347, create_index_op_tests.rs 92-302).
   'ConstraintsDto', 'CreateIndexOp',
+  // Round C4k remainder mirrors: the five read/DDL structs riding adapter-owned
+  // members — `ReadQuery` (TableRef; read_query_tests.rs 21-432), `QueryResult`
+  // (TransactionInfo/QueryRecord/QueryValue; query_result_tests.rs 44-279) and
+  // `AddSchemaRuleOp`/`CreateTableOp`/`SetTableSchemaOp` (FieldRuleDto;
+  // ddl_ops_side/*_op_tests.rs exact literals).
+  'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp',
 ]);
 // Round C4hi MEMBER-LEVEL pair gate (independent mirror of
 // `VEC_FIELD_PATH_MEMBER_SEEDS` in `../nested-seeds.ts`): exact
@@ -97,7 +104,13 @@ export const PINNED_DESERIALIZE_WITH: Readonly<Record<string, string>> = {
   deserialize_aggregate_input: 'Option<FilterValue>', deserialize_fts_tokenizer: 'Option<String>',
   deserialize_vector_metric: 'Option<String>', deserialize_vector_quantization: 'Option<String>',
 };
-export const QUALIFIED_SKIP_VALUES: ReadonlySet<string> = new Set(['crate::admin::types::schema_ops::is_false']);
+export const QUALIFIED_SKIP_VALUES: ReadonlySet<string> = new Set([
+  'crate::admin::types::schema_ops::is_false',
+  // Round C4k remainder mirror: the three read-chain predicates pinned by the
+  // ReadQuery/QueryResult goldens (read_query_tests.rs 21-432,
+  // query_result.rs 131-207).
+  'Pagination::is_none', 'Temporal::is_latest', 'std::ops::Not::not',
+]);
 
 /** Round C4d INDEPENDENT root-qualified enum-payload seed mirror (must mirror
  * `ROOT_ENUM_PAYLOAD_SEEDS` in `../nested-seeds.ts`): keys are `<root>:<wire>`
@@ -303,7 +316,11 @@ function structNeedsC4C1Seed(fields: readonly { readonly type: string; readonly 
  * `../pinned-member-facts.ts`): `Select` closes over the seeded `SelectItem`
  * ext enum and `ReadQuery` over `Pagination`; neither carries a converted
  * exact-byte struct oracle, so both fail closed and stay OUT of the
- * generated tables (the +308/42064 drift of task #2140).
+ * generated tables (the +308/42064 drift of task #2140). Round C4k then
+ * ADMITTED `Select` once the owner budget decision moved the derived
+ * `SLICE_DEPTH_BUDGET` from 4 to 5 (seeded in `STRUCT_ORACLE_SEEDS`
+ * below); the C4k remainder ADMITTED `ReadQuery` too (oracle f1ec38025,
+ * `read_query_tests.rs` 21-432, seeded in `STRUCT_ORACLE_SEEDS`).
  */
 const C4J2_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['Pagination', 'SelectItem']);
 
@@ -336,6 +353,9 @@ export function structMemberAdmissible(
   // Round grammar: the pinned tuple-pair member is a terminal-per-element form;
   // the double-option member only with its exact pinned fact (memberTag parity).
   if (field.type === 'Vec<(u64, String)>') return true;
+  // Round C4k remainder: the exact `Option<Vec<u64>>` member form (the
+  // `QueryResult.versions` member; query_result_tests.rs FULL goldens).
+  if (field.type === 'Option<Vec<u64>>') return true;
   if (
     field.type === 'Option<Option<u64>>' &&
     (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')
@@ -384,6 +404,11 @@ const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // `select_item_tests.rs` 109-617 pin every accept and reject frame.
   'Pagination',
   'SelectItem',
+  // Round C4k remainder mirror: the ReadQuery goldens (`read_query_tests.rs`
+  // 21-432) pin the `Temporal` frames (FULL_NUMERIC bytes
+  // `07 81 01 81 00 81 00 09` = `AsOf{at: Version(9)}`, FULL_NAMED
+  // `"temporal":{"kind":"as_of","at":{"version":9}}`).
+  'Temporal',
 ]);
 
 const C4C1_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
@@ -432,9 +457,17 @@ const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
   // `CreateIndexOp` carries the exact `Vec<Vec<String>>` member form
   // (create_index_op_tests.rs MINIMAL_NUMERIC 92-103, FULL_NUMERIC 139-162).
   'ConstraintsDto', 'CreateIndexOp',
-  // Round C4k: `Select` is BLOCKED (see `../../c4k-seeds.ts`): its closure
-  // would push the slice graph longest path / `SLICE_DEPTH_BUDGET` to 5 —
-  // an owner budget decision is required first, so it is NOT seeded here.
+  // Round C4k mirror: `Select` rides the C4j2 addition `SelectItem`; its
+  // exact bytes are the `Select::all()` sub-frame of the ReadQuery golden
+  // (read_query_tests.rs NUMERIC bytes 10-15 `82 00 91 00 01 c2`). The
+  // owner budget decision moved the derived `SLICE_DEPTH_BUDGET` 4 -> 5.
+  'Select',
+  // Round C4k remainder mirrors: `ReadQuery` rides the C4j2 additions
+  // `Select`/`Pagination` plus the seeded `Temporal` (read_query_tests.rs
+  // 21-432: smallest 15 B / nested 58 B / full 162 B NUMERIC + 432 B NAMED);
+  // `QueryResult` rides the C4gh addition `DdlOpState` plus the exact
+  // `Option<Vec<u64>>` versions form (query_result_tests.rs 44-279).
+  'ReadQuery', 'QueryResult',
 ]);
 // Round C4f item 4 addition-gate mirror (of `C4F_SLICE_ADDITIONS` in
 // `../nested-seeds.ts`): a struct closing over `StatusRepository` OR the
@@ -451,6 +484,8 @@ const GRAMMAR_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['BufferConfigPatch
 // are cited there).
 const BASE58_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   'SchemaMigrationTarget', 'DdlOpStatus', 'DropIndexOp', 'RenameIndexOp', 'CorruptRecordRef',
+  // Round C4k remainder mirror: the `QueryResult.op_id` option base58 member.
+  'QueryResult',
 ]);
 // The exact base58 member forms the closed rule covers (mirror of
 // `BASE58_WITH_FACTS` in `../nested-seeds.ts`): fact value → exact type.
@@ -471,6 +506,7 @@ const BASE58_MEMBER_FIELD_SEEDS: Readonly<Record<string, Readonly<Record<string,
   DropIndexOp: { request_id: { fact: 'crate::wire::record_id_string::option', type: 'Option<RecordId>' } },
   RenameIndexOp: { request_id: { fact: 'crate::wire::record_id_string::option', type: 'Option<RecordId>' } },
   CorruptRecordRef: { id: { fact: 'id_as_base58_string', type: 'RecordId' } },
+  QueryResult: { op_id: { fact: 'crate::wire::record_id_string::option', type: 'Option<RecordId>' } },
 };
 function fieldRidesBase58(field: { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }): boolean {
   // Exactly ONE `with` fact — a valid first fact never masks an unsupported
@@ -544,6 +580,9 @@ const PINNED_DEFAULT_FNS: ReadonlySet<string> = new Set([
   'default_repo', 'default_query_version', 'default_max_queries', 'default_max_dependency_depth',
   'default_max_execution_time_secs', 'default_max_result_size', 'default_max_nesting_depth', 'default_max_iterations',
   'default_max_total_queries', 'default_max_total_work', 'default_max_page_size', 'default_max_offset',
+  // Round C4k remainder mirror: `default_select` (read_query.rs 51-53,
+  // `Select::all()`; pinned by the ReadQuery goldens, read_query_tests.rs).
+  'default_select',
 ]);
 
 /** Structural admissibility of an externally tagged enum candidate (mirror). */
@@ -666,7 +705,9 @@ export function memberAdmissible<F extends {
         inner === 'ReplDirection' ||
         inner === 'ReplMode' ||
         inner === 'OrderDirection' || // round C4gh: `#[default] asc`, `order_by_tests.rs` 23/26/75-86
-        inner === 'EventMask'; // round C4hi: `#[default] All`, `subscription_tests.rs` 103-107
+        inner === 'EventMask' || // round C4hi: `#[default] All`, `subscription_tests.rs` 103-107
+        inner === 'Pagination' || // round C4k remainder: `#[default] None`, the ReadQuery skip (read_query_tests.rs SMALLEST_NUMERIC)
+        inner === 'Temporal'; // round C4k remainder: `#[default] Latest`, the ReadQuery skip (temporal.rs 26-31)
       if (!pinnedBare) return false;
     }
     // Mirror of `memberTag`'s pinned `with` rules: serde_bytes on the exact
@@ -690,6 +731,9 @@ export function memberAdmissible<F extends {
   if (newtypeTerminal(type) || /^\[String; \d+\]$/.test(type) || /^\[u8; \d+\]$/.test(type)) return true;
   if (type === 'Vec<u8>') return facts.some((fact) => fact.name === 'with' && fact.value === 'serde_bytes');
   if (field.type === 'Vec<(u64, String)>') return true; // round grammar
+  // Round C4k remainder: the exact `Option<Vec<u64>>` member form (the
+  // `QueryResult.versions` member; query_result_tests.rs FULL goldens).
+  if (field.type === 'Option<Vec<u64>>') return true;
   // Round C4f item 3: the EXACT recursive member of the SelectExpr
   // Add/Sub/Mul/Div variants (mirror of `memberTag` in
   // `../generate-nested.ts`; select_expr_tests.rs lines 58-113 pin the

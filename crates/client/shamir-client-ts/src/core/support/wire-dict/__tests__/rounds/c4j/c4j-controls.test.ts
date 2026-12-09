@@ -181,15 +181,19 @@ describe('round C4j: the write-op and data-terminal controls', () => {
     expect(write('QueryValue', decoded)).toBe('b43138343436373434303733373039353531363135');
   });
 
-  it('a repeated QueryValue map key keeps its first position with the last value', () => {
-    // TMap is an IndexMap (shamir-collections lib.rs line 72): insert keeps
-    // the FIRST position and replaces the value. INPUT `82 a1 "a" 01 a1
-    // "a" 02` = 8 bytes; the decoded map has ONE entry and the canonical
-    // re-encode is `81 a1 "a" 02` = 5 bytes (second recount: 10 hex digits,
-    // even).
-    const decoded = read('82a16101a16102', 'QueryValue') as { entries: { key: string; value: unknown }[] };
-    expect(decoded.entries).toEqual([{ key: 'a', value: 2 }]);
-    expect(write('QueryValue', decoded)).toBe('81a16102');
+  it('a repeated QueryValue map key is refused as decode (master insert_strict)', () => {
+    // insert_strict (master value.rs ~292-315): persisted and untrusted
+    // bytes are STRICT — a duplicate map member is a typed decode error
+    // (`duplicate map key: "a"`), never a collapse or override. INPUT
+    // `82 a1 "a" 01 a1 "a" 02` = 8 bytes; the decode throws `decode` for
+    // both the QueryValue and InsertedRecord decodes. The separate alias
+    // occurrence cap is a different rule and is unchanged.
+    expect(() => read('82a16101a16102', 'QueryValue')).toThrowError(
+      expect.objectContaining({ kind: 'decode' }),
+    );
+    expect(() => read('82a16101a16102', 'InsertedRecord')).toThrowError(
+      expect.objectContaining({ kind: 'decode' }),
+    );
   });
 
   it('InsertedRecord sorts the top-level map keys on encode', () => {

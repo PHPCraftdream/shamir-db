@@ -26,11 +26,14 @@ import { BYTE_BUF_ADAPTER } from './impl/c4hi/byte-buf.js';
 // Round C4j: the two data-terminal adapters (the round subfolder `impl/c4j/`).
 import { INSERTED_RECORD_ADAPTER } from './impl/c4j/inserted-record.js';
 import { QUERY_VALUE_ADAPTER } from './impl/c4j/query-value.js';
-// Round C4k: the FieldRuleDto flat-21-field adapter (the round subfolder
-// `impl/c4k/`). `QueryRecord` stays OUT on this base: no converted oracle
-// pins its exact numeric bytes with golden literals (response_tests.rs
-// variant 27 asserts against `wire_encode` and prefix/roundtrip only).
+// Round C4k: the FieldRuleDto flat-21-field adapter and the QueryRecord
+// passthrough record terminal (the round subfolder `impl/c4k/`; the
+// QueryRecord exact literals are `converted/read_side/core/
+// query_record_tests.rs`). The adapter scope stays the QueryRecord
+// TERMINAL only; the `record` ROOT variant is owned by the root codec
+// (cursor_roots_tests.rs RECORD_NUMERIC pins its exact bytes).
 import { FIELD_RULE_DTO_ADAPTER } from './impl/c4k/field-rule-dto.js';
+import { QUERY_RECORD_ADAPTER } from './impl/c4k/query-record.js';
 
 const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,
@@ -51,8 +54,10 @@ const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   // Round C4j: the two data-terminal adapters.
   [INSERTED_RECORD_ADAPTER.typeName]: INSERTED_RECORD_ADAPTER,
   [QUERY_VALUE_ADAPTER.typeName]: QUERY_VALUE_ADAPTER,
-  // Round C4k: the flat-21-field `FieldRuleDto` adapter.
+  // Round C4k: the flat-21-field `FieldRuleDto` adapter and the
+  // `QueryRecord` passthrough record terminal.
   [FIELD_RULE_DTO_ADAPTER.typeName]: FIELD_RULE_DTO_ADAPTER,
+  [QUERY_RECORD_ADAPTER.typeName]: QUERY_RECORD_ADAPTER,
 };
 
 /**

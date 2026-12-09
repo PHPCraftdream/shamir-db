@@ -328,9 +328,13 @@ describe('round C3 nested slice: transparent newtypes and struct recursion', () 
   });
 
   it('the depth budget is computed from the generated table graph, not from input', () => {
-    // The longest slice-struct chain in the snapshot is 3 nested struct
-    // levels; a root payload adds exactly one more level.
-    expect(sliceDepthBudget()).toBe(4);
+    // Round C4k remainder admitted `ReadQuery`: the longest generated
+    // chain is now ReadQuery -> Select -> SelectItem -> SelectExpr ->
+    // SelectExprValue = 5 graph levels; a root payload adds exactly one
+    // more level (still graph-DERIVED by computeSliceDepthBudget, never
+    // copied from the Rust library default; boundary controls in
+    // `__tests__/rounds/c4j/c4k-controls.test.ts`).
+    expect(sliceDepthBudget()).toBe(6);
   });
 
   it('get_record decodes and encodes the Rust GetRecord oracle frame exactly', () => {

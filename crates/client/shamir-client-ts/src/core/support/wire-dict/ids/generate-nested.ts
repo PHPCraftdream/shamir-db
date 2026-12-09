@@ -1,126 +1,59 @@
 /**
  * Pure generator for the nested slice tables of the wire dictionary (round
- * C3, task #2030; round C4a adds the externally tagged enum family; round
- * C4c-1 adds the NEWTYPE variant of the externally tagged family, the
- * `usize`/`f64` terminals, fixed-size string arrays `[String; N]`, the
- * `FieldPath` alias and the pinned `BatchLimits` default functions; round
- * C4c-2 adds the adapter-owned family `SLICE_ADAPTERS` and admits
- * adapter-owned base types as struct members behind a closed, EMPTY seed
- * gate).
+ * C3; C4a adds the externally tagged enum family; C4c-1 the NEWTYPE variant,
+ * `usize`/`f64` terminals, fixed string arrays, the `FieldPath` alias and the
+ * pinned `BatchLimits` default fns; C4c-2 the adapter-owned family
+ * `SLICE_ADAPTERS`; C4gh the plain-Serde `plain` flag and the compact
+ * emission form; C4j2 the closed decode-only validators; C4k remainder the
+ * exact `Option<Vec<u64>>` versions form of `QueryResult`).
  *
  * `generateNestedTables(snapshot)` recomputes the SELECTION RULE over the
- * parsed snapshot and returns the exact text of the generated module
- * `nested.gen.ts`:
- * - `SLICE_ENUMS`: for every plain unit enum in the slice, its variant wire
- *   names in declaration order (the value on the wire is the bare unsigned
- *   declaration index, pinned by `shamir-wire-derive/src/lib.rs:121`
- *   `serialize_u64(#id)` / `indexed_keys.rs` `serialize_unit_variant`);
- * - `SLICE_EXT_ENUMS`: for every externally tagged derived enum of the slice
- *   (unit and struct variants only), the `deny_unknown_fields` flag and the
- *   ordered variant table (declaration index, wire name, unit flag, and for a
- *   struct variant its member table in declaration order with the same
- *   member facts as C3). The wire form is the Rust
- *   externally-tagged-enum grammar (`shamir-wire-derive/src/lib.rs:117-147`:
- *   a unit variant is the bare id, every payload variant the one-entry map
- *   `{id: payload}`, pinned by `converted/read_side/visibility_tests.rs` and
+ * parsed snapshot and returns the exact text of `nested.gen.ts`:
+ * - `SLICE_ENUMS`: every plain unit enum of the slice (bare declaration index
+ *   on the wire, `indexed_keys.rs` `serialize_unit_variant`);
+ * - `SLICE_EXT_ENUMS`: every externally tagged derived enum of the slice —
+ *   unit and NEWTYPE and struct variants only, `deny_unknown_fields` flag,
+ *   ordered variant table with per-variant member tables (unit variant = the
+ *   bare id, payload variant = the one-entry map `{id: payload}`,
+ *   `shamir-wire-derive/src/lib.rs` 117-147, pinned by
+ *   `converted/read_side/visibility_tests.rs` and
  *   `converted/read_side/untagged/aggregate_field_tests.rs`);
- * - `SLICE_NEWTYPES`: for every transparent newtype over a terminal, the
- *   inner terminal tag (`CursorId`/`RequestExecId` over `u64`); `SecretString`
- *   joins as `'string'` (hand-written transparent pass-through, pinned by
- *   `crates/foundation/shamir-types/src/entries/secret.rs` serialize/
- *   deserialize);
- * - `SLICE_STRUCTS`: for every plain struct in the slice, the
- *   `deny_unknown_fields` flag and the member table in declaration order
- *   (index, wire name, a type tag — a terminal tag or another slice type —
- *   the `option` flag, an optional `vec: true` for `Vec` of a slice type, an
- *   optional pinned fixed length `len` for a `[String; N]` member (round
- *   C4c-1, pinned by the `ResourceRef` Store/Table goldens in
- *   `converted/batch_side/resource_ref_tests.rs`), an optional pinned default
- *   value `dv` and the serde facts);
- * - `SLICE_ADAPTERS` (round C4c-2): for every ADAPTER-OWNED type of the
- *   closed `ADAPTER_ORACLE_SEEDS` list (a hand-written type whose exact
- *   numeric bytes a converted oracle pins but whose byte rule is bespoke and
- *   can never be expressed by the table grammar), one row naming the adapter
- *   module (`adapter`, derived from the type name) and the snapshot member
- *   count (`members`, read from the snapshot — the drift controls prove the
- *   rows come from the snapshot, not from a hard-coded table). The family is
- *   DATA ONLY: no adapter is registered by generation; the runtime registry
- *   (`wire-dict/adapters/registry.ts`) is filled by later rounds, one file
- *   per adapter.
+ * - `SLICE_NEWTYPES`: every transparent newtype over a terminal;
+ * - `SLICE_STRUCTS`: every derived plain struct of the slice (`deny` flag,
+ *   ordered member rows with the same member facts as C3);
+ * - `SLICE_ADAPTERS`: the closed ADAPTER-OWNED family (adapter module name +
+ *   snapshot member count; DATA ONLY, the registry lives in
+ *   `wire-dict/adapters/registry.ts`).
  *
  * SELECTION RULE (fixed point over `types`): verdict `indexed` AND (a plain
  * unit enum | a transparent newtype over a terminal | a DERIVED plain struct
  * with at least one field, no `flatten`, no `deserialize_with`, no `with`
  * other than `serde_bytes` on `Vec<u8>`, whose every member's unwrapped base
- * type is terminal or in the slice) | an EXTERNALLY TAGGED derived enum whose
- * variants are all `unit`, NEWTYPE or `struct`, whose enum-level `tag`/`content`/
- * `untagged` metadata describes the NAMED form and does not exclude, with no
- * `flatten` representation and no byte-changing `with` / `deserialize_with`
- * (except `serde_bytes` on `Vec<u8>`), whose struct/newtype-variant
- * members are terminal, `Option`/`Vec` of terminal or another slice type, AND
- * whose numeric bytes a Rust oracle in `wire/codec/tests/derive/converted/`
- * pins with exact golden literals — that last clause is external knowledge, so
- * the admissible enums are SEEDED in `EXT_ENUM_ORACLE_SEEDS` below and the
- * seed list is closed. The same oracle rule governs the STRUCT closure: a
- * struct whose eligibility DEPENDS on a widened fact (round C4c-1: a
- * `usize`/`f64`/fixed `[String; N]` terminal, or a member whose type is one
- * of that round's own slice additions; round C4gh: `Vec<T>` members over
- * C4c-1 slice additions and widened fixed-length array pins) is admitted
- * only through the closed `STRUCT_ORACLE_SEEDS` list below, whose seed sets
- * name the exact structs. Round C4c-1 admitted the widened `ResourceRef`
- * grammar (so the `ChmodOp`/`ChownOp`/`ChgrpOp` closures over it enter the
- * slice); round C4gh adds SEVEN own exact-byte seeds, each pinned in its
- * own cited converted oracle — NOT one oracle for all:
- * - `OrderBy`: `converted/read_side/clause/order_by_clause_tests.rs`
- *   (`ORDER_EMPTY` line 24, `ORDER_TWO_ITEMS` lines 28-31);
- * - `OrderByItem`: `converted/read_side/clause/order_by_tests.rs`
- *   (`ITEM_FULL` line 19, `ITEM_ABSENT` line 26);
- * - `ChgrpOp`/`ChmodOp`/`ChownOp`:
- *   `converted/batch_side/small_ops/access_ops_tests/chmod_chown_tests.rs`
- *   lines 18-31, 42-91;
- * - `PurgeHistoryOp`: `converted/batch_side/small_ops/purge_tests.rs`
- *   (nested frames from line 127 on);
- * - `AlterSubscriptionOp`:
- *   `converted/ddl_side/repo_repl_source_tests/subscription_tests.rs`
- *   lines 52-57 (see `STRUCT_ORACLE_SEEDS` for the full list).
- * A widened-eligibility struct without a pinning oracle fails closed and
- * stays OUT (`ActivityPage` closes over `ActivityRow`, and it has no
- * converted exact-byte oracle: plan §1.3, and it appears only as a
- * roundtrip sample in `converted/roots_side/response_tests.rs:236-240`;
- * it remains the ONLY unseeded exclusion). Hand-written `indexed` types stay
- * out of the generic struct table; the ones whose exact bytes a converted
- * oracle pins with golden literals join the closed adapter family instead
- * (`ADAPTER_ORACLE_SEEDS` in `./nested-seeds.ts` — round C4c-2 re-evaluated
- * the `DurabilityOverride` oracle and admitted it), while the rest (`ByteBuf`)
- * stays out entirely. `Option`/`Vec` wrappers are transparent for membership;
- * round C4c-2 additionally admits an ADAPTER-OWNED base type as a struct
- * member (resolving through the runtime registry), and a struct whose
- * eligibility rides that widening joins only through the closed (round C4f
- * item 4 seeds `StatusRepository` into it) `ADAPTER_MEMBER_STRUCT_SEEDS`
- * list, so the selection changes ONLY by that closed seeding. `SecretString`
- * is seeded in (see the oracle above).
+ * type is terminal or in the slice) | an EXTERNALLY TAGGED derived enum
+ * whose variants are all unit/NEWTYPE/struct and whose numeric bytes a
+ * converted oracle pins — external knowledge, so the admissible enums are
+ * SEEDED in `EXT_ENUM_ORACLE_SEEDS` (closed). Structs whose eligibility rides
+ * a WIDENED fact (C4c-1/C4gh/C4f/C4j2 additions, the double-option, the
+ * tuple-pair, the base58 `RecordId` forms, the `Vec<FieldPath>`/
+ * `Vec<Vec<String>>`/exact `Option<Vec<u64>>` member forms) join ONLY behind
+ * their closed gates (`STRUCT_ORACLE_SEEDS`, `DOUBLE_OPTION_STRUCT_SEEDS`,
+ * `TUPLE_PAIR_STRUCT_SEEDS`, `BASE58_MEMBER_STRUCT_SEEDS` + the exact field
+ * map, `VEC_FIELD_PATH_MEMBER_SEEDS`, `VEC_VEC_STRING_MEMBER_SEEDS`).
+ * Adapter-owned members ride the closed `ADAPTER_MEMBER_STRUCT_SEEDS` gate
+ * (C4c-2); root payload variants behind `ROOT_ADAPTER_PAYLOAD_SEEDS`
+ * (`generate-ids.ts`). A widened-eligibility struct without a pinning oracle
+ * fails closed and stays out. Hand-written `indexed` types stay out of the
+ * derived tables; the oracle-pinned ones join the adapter family instead.
+ * `Option`/`Vec` wrappers are transparent for membership.
  *
- * The function FAILS CLOSED: an unpinned `skip_serializing_if` value (only
- * `Option::is_none`, `is_false`, `Vec::is_empty`,
- * `FkAction::is_no_action` are pinned), an unpinned default (only
- * `default_repo` = "main", `default_query_version` = 0, the Rust `Default`
- * of `Option`/`Vec`/`bool`/integers/`String`, the `#[default]` variants
- * of `FkAction` (`no_action`, fk_action.rs:44-52), `UpdateReturnMode`
- * (`changed`, ops/write/types.rs:17-25), `ReplDirection` (`pull`) and
- * `ReplMode` (`read_only`), admin/types/repl/repl_ops.rs:68-94, and — round
- * C4c-1 — the ten `BatchLimits` default functions of
- * `src/ops/batch/req/batch_limits.rs` (50, 10, 30, 10485760, 4, 1000,
- * 10000, 1000000, 100000, 1000000; pinned byte for byte by the
- * `LIMITS_NUMERIC`/`LIMITS_NAMED` goldens of
- * `converted/roots_side/execute_oracle_tests.rs` lines 200-220, asserted at
- * lines 618-632) or a member outside the slice aborts the generation instead
- * of guessing a byte rule. A member type the snapshot does not define is
- * equally fail-closed EXCEPT for the single closed `MEMBER_TYPE_ALIASES`
- * entry below: `FieldPath` is a plain `pub type FieldPath = Vec<String>`
- * alias (read/core/field_path.rs:2, NOT a snapshot type), and the alias is
- * pinned by the `AggregateField` goldens (the `Field` payload is a bare
- * string array: `0x91 0xa1 78` for `["x"]` and `0x90` for the empty vector,
- * `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27).
+ * The function FAILS CLOSED: an unpinned `skip_serializing_if` (only
+ * `Option::is_none`, `is_false`, `Vec::is_empty`, `FkAction::is_no_action`
+ * and the `QUALIFIED_SKIP_VALUES` aliases are pinned), an unpinned default
+ * (see `DEFAULT_FNS`/`ENUM_DEFAULTS`) or a member outside the slice aborts
+ * the generation instead of guessing a byte rule; a member type the snapshot
+ * does not define is equally fail-closed EXCEPT for the single closed
+ * `MEMBER_TYPE_ALIASES` entry (`FieldPath = Vec<String>`,
+ * `read/core/field_path.rs:2`, pinned by the `AggregateField` goldens).
  *
  * The function is pure and never mutates its input; the drift test
  * `ids/__tests__/ids-drift.test.ts` regenerates this text and asserts
@@ -410,6 +343,14 @@ function structMemberAdmissible(field: SnapshotField, slice: ReadonlySet<string>
   // Round grammar: the pinned tuple-pair member is a terminal-per-element
   // `Vec` form (`u64-string`); see `memberTag`.
   if (field.type === TUPLE_PAIR_TYPE) return true;
+  // Round C4k remainder: the exact `Option<Vec<u64>>` member form of the
+  // `QueryResult.versions` member (`query_result.rs` 181-190, the
+  // `Option<Vec<u64>>` per-record versions; pinned by the FULL goldens of
+  // `query_result_tests.rs`: versions = `{7: 92 03 04}` numeric /
+  // `"versions":[3,4]` named). The parent is gated by its own
+  // `STRUCT_ORACLE_SEEDS` + `ADAPTER_MEMBER_STRUCT_SEEDS` + base58 seeds;
+  // the form itself is a plain terminal array under a pinned `Option` nil.
+  if (field.type === 'Option<Vec<u64>>') return true;
   // Round C4hi: the exact `Vec<FieldPath>` alias-element form (the seeded
   // `GroupBy` widening; memberTag parity — see the mirror in
   // `adapter-mirror.ts`); round C4j2: the exact `Vec<Vec<String>>` form too.
@@ -782,6 +723,14 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>): { o
     // terminal tag carried as a `Vec` (an array of 2-element arrays).
     if (field.type === TUPLE_PAIR_TYPE) {
       return { option, vec: true, tag: 'u64-string' };
+    }
+    // Round C4k remainder: the exact `Option<Vec<u64>>` member form (the
+    // `QueryResult.versions` per-record versions, query_result.rs 181-190;
+    // pinned by the `query_result_tests.rs` FULL goldens) — a plain array of
+    // `u64` terminals under the pinned `Option` nil, same grammar as the
+    // tuple-pair form above; the parent carries the seed gates.
+    if (field.type === 'Option<Vec<u64>>') {
+      return { option, vec: true, tag: 'u64' };
     }
     const base = shortName(vecMatch[1]!);
     // Round C4c-2: Option/Vec wrappers are transparent — a Vec of an
