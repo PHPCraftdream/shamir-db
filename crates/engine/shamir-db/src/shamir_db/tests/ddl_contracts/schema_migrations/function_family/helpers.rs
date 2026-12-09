@@ -30,6 +30,15 @@ pub(super) async fn bounded<T>(step: impl Future<Output = T>) -> T {
         .expect("function-family fixture step timed out")
 }
 
+/// Bound one whole scenario made of several `bounded` steps: it must stay
+/// wider than a single step, or three honest steps of a slow Windows runner
+/// (about 13 s per scenario there, 30 s once under load) trip it first.
+pub(super) async fn bounded_scenario<T>(scenario: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(120), Box::pin(scenario))
+        .await
+        .expect("function-family fixture scenario timed out")
+}
+
 /// Reopen the persistent system store. A just-dropped engine can keep its
 /// fjall lock until its background tasks finish (`FjallError: Locked`, seen on
 /// Windows), so retry that one error for a bounded time; any other error
