@@ -57,13 +57,9 @@ impl<'ast> Visit<'ast> for OperandSegmentFinder {
     fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
         if !self.found
             && path.qself.is_none()
-            && path
-                .path
-                .segments
-                .iter()
-                .any(|segment| {
-                    OPERAND_TYPE_NAMES.contains(&segment.ident.unraw().to_string().as_str())
-                })
+            && path.path.segments.iter().any(|segment| {
+                OPERAND_TYPE_NAMES.contains(&segment.ident.unraw().to_string().as_str())
+            })
         {
             self.found = true;
         }
@@ -190,8 +186,10 @@ pub(super) fn scan_entries_from_source(
         return Err(format!(
             "synthetic operand-edge source has scan errors:
 {}",
-            errors.join("
-")
+            errors.join(
+                "
+"
+            )
         ));
     }
     Ok(scan)
