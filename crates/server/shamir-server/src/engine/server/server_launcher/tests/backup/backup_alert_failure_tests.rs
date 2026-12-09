@@ -67,6 +67,7 @@ async fn run_alert_failure(guard: &FlakeGuard) {
                 move |ok| {
                     let _ = send.send(ok);
                 },
+                || {},
             )
         })
         .await

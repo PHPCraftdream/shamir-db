@@ -1,7 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use once_cell::sync::Lazy;
 use scc::TreeIndex;
 use shamir_collections::THasher;
 
@@ -21,7 +20,7 @@ use shamir_collections::THasher;
 /// identifying the database instance (prevents cross-instance cache pollution
 /// in tests where multiple in-memory DBs share repo names and version ranges).
 /// Mode discriminant: 0 = Records, 1 = Keys.
-static GLOBAL: Lazy<DeliverCache> = Lazy::new(DeliverCache::new);
+static GLOBAL: LazyLock<DeliverCache> = LazyLock::new(DeliverCache::new);
 
 type CacheKey = (u64, u64, u64, usize, u8);
 
