@@ -306,24 +306,21 @@ fn assert_interior_whitespace_refused(name: &'static str, value: &[u8]) {
     let (extracted, diagnostic) = shaped(name, value, |header| outcome(name, header));
     assert!(
         extracted.is_none(),
-        "RED oracle: {name} must not extract ({diagnostic}; \
-         bearer at gate.rs:115-126 returns the full suffix)"
+        "{name} must not extract ({diagnostic}; bearer refuses any value \
+         carrying a whitespace byte)"
     );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose): `bearer`
-/// (http_rest/gate.rs:115-126) checks only the FIRST value byte, so an
-/// interior space after a non-whitespace prefix is accepted although no
-/// successful slice may contain whitespace. Production is NOT changed here.
+/// Interior whitespace after a non-whitespace token prefix: no valid token
+/// contains whitespace, so the extractor must refuse the value.
 #[test]
 fn interior_space_in_the_value_is_not_extracted() {
     assert_interior_whitespace_refused("interior space", b"Bearer tok en");
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose): same
-/// defect as the interior-space case, for a tab (valid in an HTTP header
-/// value, so it reaches the extractor). Separate test so one red case never
-/// hides the other.
+/// Interior tab (valid in an HTTP header value, so it reaches the
+/// extractor) is refused like any other whitespace byte. Separate test so
+/// one failure never hides the other.
 #[test]
 fn interior_tab_in_the_value_is_not_extracted() {
     assert_interior_whitespace_refused("interior tab", b"Bearer tok\ten");
