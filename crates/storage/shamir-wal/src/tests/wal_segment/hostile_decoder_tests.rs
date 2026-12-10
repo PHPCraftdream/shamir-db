@@ -1,11 +1,8 @@
 //! Hostile-input tests for `WalEntryV2::decode` and the bounded `FrameReader`
 //! (deterministic mutation suite; seeds derived from the crate's own encoder).
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::io::Cursor;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -14,6 +11,7 @@ use bytes::Bytes;
 use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
 
+use crate::entry::segment_meta::hostile_input::alloc::armed_live_peak;
 use crate::event_header::{WalEventHeader, WalExtraChange};
 use crate::segment::frame_reader::{FrameRead, FrameReader, MAX_FRAME_BYTES};
 use crate::wal_entry_v2::{WalEntryV2, WalOpV2};
@@ -53,63 +51,11 @@ const EVENT_TAG_OFF: usize = INTERNER_COUNT_OFF + U64_W;
 /// Offset of the event header's `repo: String` length.
 const REPO_LEN_OFF: usize = EVENT_TAG_OFF + 1;
 
-// --- Test-only counting global allocator (std only; wraps System). -------
-// Tracks peak LIVE bytes of the measuring thread only, so parallel tests in
-// the same binary do not pollute a probe. Probes run inside the per-case
-// worker thread of `sync_case`, so the measured thread IS the decoder thread.
-
-static LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
-static PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
-static MEASURE_ON: AtomicBool = AtomicBool::new(false);
-
-thread_local! {
-    static MEASURE_THREAD: Cell<bool> = const { Cell::new(false) };
-}
-
-struct CountingAlloc;
-
-fn tracked() -> bool {
-    if !MEASURE_ON.load(Ordering::Relaxed) {
-        return false;
-    }
-    MEASURE_THREAD.try_with(|c| c.get()).unwrap_or(false)
-}
-
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let measured = tracked();
-        let ptr = System.alloc(layout);
-        if measured && !ptr.is_null() {
-            let size = layout.size() as i64;
-            let live = LIVE_BYTES.fetch_add(size, Ordering::Relaxed) + size;
-            PEAK_BYTES.fetch_max(live.max(0) as u64, Ordering::Relaxed);
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if tracked() {
-            LIVE_BYTES.fetch_sub(layout.size() as i64, Ordering::Relaxed);
-        }
-        System.dealloc(ptr, layout);
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountingAlloc = CountingAlloc;
-
-fn begin_alloc_probe() {
-    MEASURE_THREAD.with(|c| c.set(true));
-    LIVE_BYTES.store(0, Ordering::Relaxed);
-    PEAK_BYTES.store(0, Ordering::Relaxed);
-    MEASURE_ON.store(true, Ordering::Relaxed);
-}
-
-fn end_alloc_probe() -> u64 {
-    MEASURE_ON.store(false, Ordering::Relaxed);
-    MEASURE_THREAD.with(|c| c.set(false));
-    PEAK_BYTES.load(Ordering::Relaxed)
-}
+// --- Allocation probes go through the crate's single global allocator ---
+// (`crate::entry::segment_meta::hostile_input::alloc`; a test binary may
+// define only one `#[global_allocator]`). The probe runs inside the
+// per-case worker thread of `sync_case`, so the measured thread IS the
+// decoder thread.
 
 // --- Deterministic xorshift PRNG (fixed seeds, no external crate). -------
 
@@ -563,9 +509,7 @@ fn hostile_decode_alloc_bounds() {
         let mut input = seed.to_vec();
         input[off..off + 8].copy_from_slice(&u64::MAX.to_le_bytes());
         let (is_err, peak) = sync_case(&name, off, 0xff, &input, |b| {
-            begin_alloc_probe();
-            let r = WalEntryV2::decode(b);
-            let peak = end_alloc_probe();
+            let (r, peak) = armed_live_peak(|| WalEntryV2::decode(b));
             (r.is_err(), peak)
         });
         assert!(
@@ -640,15 +584,14 @@ fn hostile_frame_reader_inflated_lengths() {
             // Declared length exceeds the bytes actually present: the reader
             // must return Incomplete and allocate nothing for the payload.
             let (outcome_ok, peak) = sync_case(&case, offset, byte, &input, |b| {
-                begin_alloc_probe();
-                let mut reader = FrameReader::new(
-                    Cursor::new(b.to_vec()),
-                    b.len() as u64,
-                    "hostile".to_string(),
-                );
-                let outcome = reader.next();
-                let peak = end_alloc_probe();
-                (outcome, peak)
+                armed_live_peak(|| {
+                    let mut reader = FrameReader::new(
+                        Cursor::new(b.to_vec()),
+                        b.len() as u64,
+                        "hostile".to_string(),
+                    );
+                    reader.next()
+                })
             });
             match outcome_ok {
                 Ok(FrameRead::Incomplete { header: false, .. }) => {}
