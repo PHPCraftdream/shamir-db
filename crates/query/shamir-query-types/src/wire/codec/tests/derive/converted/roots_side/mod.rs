@@ -1,4 +1,3 @@
-mod cursor_roots_tests;
 mod execute_oracle_tests;
 mod insert_conflict_tests;
 mod request_tests;

@@ -1,5 +1,5 @@
 use crate::read::{QueryRecord, QueryResult, ReadQuery};
-use crate::wire::codec::{wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::{CursorId, DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
 
