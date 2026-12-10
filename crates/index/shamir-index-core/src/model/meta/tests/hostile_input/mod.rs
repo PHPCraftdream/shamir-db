@@ -5,3 +5,4 @@
 //! visibility just for tests is out of scope for #2156.
 
 pub mod index_options_hostile_tests;
+pub mod meta_envelope_hostile_tests;
