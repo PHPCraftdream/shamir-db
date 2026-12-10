@@ -123,7 +123,7 @@ impl<'de> Visitor<'de> for SeqVisitor {
 }
 /// Validate capped collections directly from raw DbRequest MessagePack bytes.
 pub fn validate_request_alias_caps(bytes: &[u8]) -> Result<(), rmp_serde::decode::Error> {
-    let mut de = rmp_serde::Deserializer::new(bytes);
+    let mut de = rmp_serde::Deserializer::new(std::io::Cursor::new(bytes));
     Walk(Shape::Request).deserialize(&mut de)?;
     if de.position() != bytes.len() as u64 {
         return Err(serde::de::Error::custom(

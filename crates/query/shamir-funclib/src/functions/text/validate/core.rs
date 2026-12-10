@@ -235,7 +235,7 @@ impl TextFormatParser<'_> {
                             for _ in 0..4 {
                                 match self.b.get(self.i) {
                                     Some(h) if h.is_ascii_hexdigit() => {
-                                        cp = cp * 16 + (h as char).to_digit(16).unwrap_or(0);
+                                        cp = cp * 16 + (*h as char).to_digit(16).unwrap_or(0);
                                         self.i += 1;
                                     }
                                     _ => return false,
@@ -257,7 +257,7 @@ impl TextFormatParser<'_> {
                                 for _ in 0..4 {
                                     match self.b.get(self.i) {
                                         Some(h) if h.is_ascii_hexdigit() => {
-                                            lo = lo * 16 + (h as char).to_digit(16).unwrap_or(0);
+                                            lo = lo * 16 + (*h as char).to_digit(16).unwrap_or(0);
                                             self.i += 1;
                                         }
                                         _ => return false,
