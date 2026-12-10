@@ -18,14 +18,11 @@
 //! `PeerInfo` inside shamir-server (the raw-header producer lives in
 //! the `shamir-transport-http` crate's private `service::peer`).
 //!
-//! Allocator measurement: this library test binary has no other
-//! `#[global_allocator]` (`src/main.rs` and the benches are separate
-//! binary targets), so a counting allocator below is safe here. It
-//! counts REQUESTED BYTES only on the thread that armed its
+//! Allocator measurement goes through the crate's single lib-test
+//! counting allocator (`crate::tests::boot::config::hostile_input::alloc`):
+//! it counts REQUESTED BYTES only on the thread that armed its
 //! thread-local flag, so parallel tests cannot disturb a measurement.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::mpsc;
 use std::thread;
@@ -34,6 +31,7 @@ use std::time::Duration;
 use shamir_transport_http::PeerInfo;
 
 use super::super::super::proxy::{parse_cidr, resolve_peer, Cidr};
+use crate::tests::boot::config::hostile_input::alloc::armed_bytes;
 
 const TRUSTED_8: &[&str] = &["10.0.0.0/8"];
 const TRUSTED_MULTI: &[&str] = &["10.0.0.0/8", "172.16.0.0/12"];
@@ -41,70 +39,6 @@ const TRUSTED_V6: &[&str] = &["2001:db8::/32"];
 const UNTRUSTED_PEER: &str = "192.0.2.1:55";
 const WATCHDOG: Duration = Duration::from_secs(2);
 const MAX_FORWARD_HEADER_BYTES: usize = 8 * 1024;
-
-thread_local! {
-    /// Set around exactly one measured synchronous call on this thread.
-    static ARMED: Cell<bool> = const { Cell::new(false) };
-    /// Requested bytes observed while armed, on this thread only.
-    static MEASURED: Cell<u64> = const { Cell::new(0) };
-}
-
-struct CountingAlloc;
-
-// SAFETY: every allocator method is a plain forwarding call to the
-// corresponding `System` (std) method with identical arguments, so all
-// allocation/deallocation safety and global-allocator uniqueness rules
-// are upheld by `System` itself; the extra bookkeeping only touches
-// non-allocating thread-local `Cell`s and never dereferences pointers.
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ARMED.with(|armed| {
-            if armed.get() {
-                MEASURED.with(|measured| measured.set(measured.get() + layout.size() as u64));
-            }
-        });
-        // SAFETY: plain forwarding to the system allocator.
-        System.alloc(layout)
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ARMED.with(|armed| {
-            if armed.get() {
-                MEASURED.with(|measured| measured.set(measured.get() + layout.size() as u64));
-            }
-        });
-        // SAFETY: plain forwarding to the system allocator.
-        System.alloc_zeroed(layout)
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        // SAFETY: plain forwarding to the system allocator.
-        System.dealloc(pointer, layout)
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ARMED.with(|armed| {
-            if armed.get() {
-                MEASURED.with(|measured| measured.set(measured.get() + new_size as u64));
-            }
-        });
-        // SAFETY: plain forwarding to the system allocator.
-        System.realloc(pointer, layout, new_size)
-    }
-}
-
-#[global_allocator]
-static COUNTING_ALLOC: CountingAlloc = CountingAlloc;
-
-fn arm_measurement() {
-    ARMED.with(|armed| armed.set(true));
-    MEASURED.with(|measured| measured.set(0));
-}
-
-fn disarm_measurement() -> u64 {
-    ARMED.with(|armed| armed.set(false));
-    MEASURED.with(Cell::get)
-}
 
 #[derive(Clone, Copy)]
 enum Want {
@@ -786,9 +720,7 @@ fn over_cap_header_requests_zero_allocator_bytes_before_refusal() {
         .stack_size(32 * 1024 * 1024)
         .name("resolve-peer-alloc".to_string())
         .spawn(move || {
-            arm_measurement();
-            let resolved = resolve_peer(&peer, &trusted);
-            let measured = disarm_measurement();
+            let (resolved, measured) = armed_bytes(|| resolve_peer(&peer, &trusted));
             let _ = sender.send((measured, resolved));
         })
         .expect("spawn allocation worker");
