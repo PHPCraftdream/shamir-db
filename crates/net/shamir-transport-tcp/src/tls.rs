@@ -126,13 +126,11 @@ fn has_complete_pem_sections(pem: &str, expected_label: &str) -> bool {
     let end = format!("-----END {expected_label}-----");
     let mut inside_section = false;
 
-    for line in pem.split(|character| character == '\n' || character == '\r') {
+    for line in pem.split(['\n', '\r']) {
         if inside_section {
             if line == end {
                 inside_section = false;
-            } else if line.starts_with("-----BEGIN ") {
-                return false;
-            } else if line.starts_with("-----END ") {
+            } else if line.starts_with("-----BEGIN ") || line.starts_with("-----END ") {
                 return false;
             }
         } else if line.starts_with("-----BEGIN ") {

@@ -395,6 +395,7 @@ fn pem_hostile_swapped_cert_and_key_is_typed_refusal() {
             let r = make_server_config_from_pem(&key, &cert);
             match r {
                 Err(TlsConfigError::NoKeyInPem)
+                | Err(TlsConfigError::InvalidPemStructure)
                 | Err(TlsConfigError::Pem(_))
                 | Err(TlsConfigError::Rustls(_)) => {}
                 Ok(_) => panic!("case swapped: swapped cert/key must not build a config"),

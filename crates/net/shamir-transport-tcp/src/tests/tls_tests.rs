@@ -87,7 +87,7 @@ fn server_config_rejects_unfinished_later_pem_sections() {
         Err(TlsConfigError::InvalidPemStructure)
     ));
 
-    let incomplete_later_key = format!("{key}-----BEGIN PRIVATE KEY-----\nAAAA");
+    let incomplete_later_key = format!("{}-----BEGIN PRIVATE KEY-----\nAAAA", key.as_str());
     assert!(matches!(
         make_server_config_from_pem(&cert, &incomplete_later_key),
         Err(TlsConfigError::InvalidPemStructure)
