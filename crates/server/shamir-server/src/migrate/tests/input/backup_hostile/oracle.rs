@@ -1,5 +1,5 @@
 //! Accepted-seed control, typed-result and read-only-snapshot proofs, case
-//! diagnostics, and the red manifest-cap oracle for `assess_backup`.
+//! diagnostics, and the manifest-cap oracle for `assess_backup`.
 
 use std::fs;
 
@@ -84,16 +84,13 @@ fn refusal_diagnostics_name_the_manifest_file() {
     assert!(error.contains("manifest.json"), "diagnostic: {error}");
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-/// `assess_backup` reads the manifest with an unbounded `fs::read`
-/// (backup_gate.rs:43-44) before its own decode (backup_gate.rs:45),
-/// although the rest of the program caps one raw manifest read at
-/// `MAX_MANIFEST: u64 = 16 << 20`
-/// (boot/config/diagnostics/backup_online/schedule/retention_pass.rs:46).
-/// A manifest padded above that cap must be refused before allocation;
-/// today it is read, decoded and ACCEPTED, so this assertion fails.
+/// `assess_backup` must refuse a manifest padded above the program-wide
+/// 16 MiB raw-read cap (`MAX_MANIFEST` in
+/// boot/config/diagnostics/backup_online/schedule/retention_pass.rs,
+/// mirrored as `MAX_MANIFEST_BYTES` in backup_gate.rs) before reading it
+/// into memory.
 #[test]
-fn red_oracle_manifest_above_the_program_wide_16mib_cap_is_refused() {
+fn manifest_above_the_program_wide_16mib_cap_is_refused() {
     let fixture = gate_fixture();
     let cap: usize = 16 << 20;
     let target = cap + (1 << 20);
