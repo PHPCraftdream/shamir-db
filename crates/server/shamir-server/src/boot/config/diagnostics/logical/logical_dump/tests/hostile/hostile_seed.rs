@@ -337,10 +337,10 @@ pub(crate) fn out_of_order_keys() -> Vec<u8> {
     assemble(importable_header(&expected_of(&sections)), &sections, false)
 }
 
-/// Schema-only header carrying record items; the preflight must refuse it.
-/// The header scope alone is already a refusal (`check_header` rejects a
-/// schema-only header against `--schema-only=false`) BEFORE the item scan
-/// would reject the record items, so the typed refusal is `Preflight`.
+/// Schema-only header carrying record items; the import must refuse it.
+/// The stream verifier rejects a record item under a schema-only scope while
+/// the artifact is verified, before `check_header` runs, so the typed refusal
+/// is `Artifact`.
 pub(crate) fn schema_only_with_records() -> Vec<u8> {
     let sections = importable_sections(&[1]);
     let mut scope = importable_scope();

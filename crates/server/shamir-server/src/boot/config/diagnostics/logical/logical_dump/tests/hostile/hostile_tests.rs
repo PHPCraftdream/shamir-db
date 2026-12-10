@@ -375,13 +375,13 @@ fn refused_imports_never_publish_a_target_or_stage() {
             "OutOfOrderRecordKey",
         ),
         (
-            // The scope mismatch fires in `check_header` (scope-only header
-            // against `--schema-only=false`) before the item scan, so the
-            // typed refusal is `Preflight`, not `Artifact`.
+            // The stream verifier refuses a record item under a schema-only
+            // scope (`stream/state.rs`) while the artifact is verified, which
+            // runs before `check_header`, so the typed refusal is `Artifact`.
             "schema_only_with_records",
             schema_only_with_records(),
             false,
-            "Preflight",
+            "Artifact",
         ),
         (
             "schema_only_mismatch",
