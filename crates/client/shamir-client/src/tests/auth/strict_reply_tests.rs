@@ -88,7 +88,7 @@ fn spawn_depth_child(codec: BodyCodec) -> (std::process::ExitStatus, String) {
         BodyCodec::Named => "named",
         BodyCodec::Numeric => "numeric",
     };
-    let mut child = Command::new(executable)
+    let child = Command::new(executable)
         .args([
             "--exact",
             "tests::auth::strict_reply_tests::reply_depth_child_entrypoint",
