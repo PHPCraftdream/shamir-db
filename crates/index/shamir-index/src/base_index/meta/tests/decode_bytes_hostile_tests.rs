@@ -3,6 +3,7 @@ use super::IndexInfo;
 use crate::base_index::index_definition::IndexDefinition;
 use crate::base_index::index_info_item::IndexInfoItem;
 use bincode::ErrorKind;
+use serde::Serialize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
 use std::thread;
@@ -117,51 +118,57 @@ fn accepted_seed_roundtrip_canonical_and_trailing_bytes_refused() {
     );
 }
 
-/// CHARACTERIZATION (pinned current behavior, finding for the owner): bincode
-/// carries no shape tag, so the pre-`state` legacy-shape record of this seed
-/// (`bytes.len() - 2 * size_of::<u32>()` — two definitions, each losing its
-/// 4-byte `IndexState` variant tag) is byte-identical to a proper prefix of
-/// the current-shape record, and `decode_bytes` accepts it through the
-/// documented F-72 fallback (see `index_info.rs`'s module doc). A truncated
-/// current-shape record that happens to be a complete legacy record cannot
-/// be distinguished from a genuinely legacy record without a format change
-/// (open owner decision: docs/dev-artifacts/design/bincode-to-postcard.md).
-/// Every other cut is refused as truncated.
+/// A state-less legacy record is byte-identical to the corresponding prefix
+/// of a current-shape record, so it must be refused just like every other
+/// proper prefix. The full current record remains the valid control.
 #[test]
 fn empty_and_proper_prefixes_refuse() {
     let (_, bytes) = seed();
     let legacy_boundary = bytes.len() - 2 * std::mem::size_of::<u32>();
+    let legacy_shadow = bytes[..legacy_boundary].to_vec();
+    let legacy_map: std::collections::BTreeMap<u64, LegacyDefinitionShadow> =
+        bincode::deserialize(&legacy_shadow).expect("state-less prefix is characterized");
+    assert_eq!(legacy_map.len(), 2);
+    let detail = context(
+        "state_less_prefix",
+        Some(legacy_boundary),
+        None,
+        &legacy_shadow,
+    );
+    run_case(
+        "state_less_prefix",
+        detail.clone(),
+        move || match IndexInfo::decode_bytes(&legacy_shadow) {
+            Ok(_) => panic!("state-less legacy prefix accepted; {detail}"),
+            Err(err) => refusal("state_less_prefix", &detail, &legacy_shadow, &err),
+        },
+    );
+
     for cut in 0..bytes.len() {
+        if cut == legacy_boundary {
+            continue;
+        }
         let input = bytes[..cut].to_vec();
         let detail = context("proper_prefix", Some(cut), None, &input);
-        let at_boundary = cut == legacy_boundary;
         run_case(
             "proper_prefix",
             detail.clone(),
             move || match IndexInfo::decode_bytes(&input) {
-                Ok(value) => {
-                    assert!(at_boundary, "prefix accepted; {detail}");
-                    assert_eq!(value.len(), 2, "legacy-boundary prefix defs; {detail}");
-                }
-                Err(err) => {
-                    assert!(!at_boundary, "legacy-boundary prefix refused; {detail}");
-                    refusal("proper_prefix", &detail, &input, &err);
-                }
+                Ok(_) => panic!("proper prefix accepted; {detail}"),
+                Err(err) => refusal("proper_prefix", &detail, &input, &err),
             },
         );
     }
 }
 
-/// CHARACTERIZATION (pinned current behavior, finding for the owner): the
-/// record carries no checksum, so a single replaced byte that leaves the
-/// bytes well-formed (e.g. `name_interned` 0x0b -> 0x00 at offset 16, the
-/// first definition's field after the 8-byte count and 8-byte map key) is
-/// accepted as a DIFFERENT valid record — "refuse or reproduce the seed"
-/// cannot hold for every replacement without a format change (open owner
-/// decision: docs/dev-artifacts/design/bincode-to-postcard.md). Pinned
-/// invariant: every accepted mutation decodes to a value that round-trips
-/// through `decode_bytes` unchanged; every structurally invalid mutation is
-/// refused with a typed bincode error.
+/// A single changed byte can still form a different valid current record;
+/// accepted mutations must round-trip, while structurally invalid ones refuse.
+#[derive(Serialize, serde::Deserialize)]
+struct LegacyDefinitionShadow {
+    name_interned: u64,
+    paths: Vec<IndexInfoItem>,
+}
+
 #[test]
 fn deterministic_replacements_and_random_mutations() {
     let (_, bytes) = seed();

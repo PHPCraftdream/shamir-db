@@ -27,18 +27,18 @@ pub struct IndexDefinition {
     /// registry uses) rather than a parallel enum. A freshly-registered
     /// definition starts `Building` (set explicitly by the CREATE INDEX call
     /// site) and is flipped to `Ready` once its backfill fully completes —
-    /// see `IndexManager::create_index_from_records`. `Ready` is the
-    /// `#[default]`/`#[serde(default)]` value so every freshly-constructed
-    /// definition (and, via `IndexInfo`'s own decode fallback — see
-    /// `index_info.rs`'s module doc — every PRE-`state` on-disk definition)
-    /// is `Ready` unless a CREATE explicitly marks it `Building`.
+    /// see `IndexManager::create_index_from_records`.
+    ///
+    /// `Ready` is the default for freshly-constructed definitions. State-less
+    /// persisted records are refused because they can be truncated
+    /// current-shape records; only a complete current `IndexInfo` shape is
+    /// accepted by `decode_bytes`.
     ///
     /// bincode forward-compat NOTE: `#[serde(default)]` on this NEW trailing
-    /// field does NOT by itself rescue a read of pre-`state` on-disk bytes
-    /// (see `shamir_index::state`'s module doc for the proven bincode
-    /// landmine) — `IndexInfo`'s custom `Deserialize` impl provides the real
-    /// fallback (try current shape, then a pre-`state` shadow shape lifted to
-    /// `Ready`), mirroring `persistence::load_index2_metadata`.
+    /// field does NOT rescue a read of pre-`state` on-disk bytes (see
+    /// `shamir_index::state`'s module doc for the positional-format ambiguity).
+    /// `IndexInfo::decode_bytes` requires the complete current shape and
+    /// propagates decode failures.
     #[serde(default)]
     pub state: IndexState,
 
@@ -52,10 +52,9 @@ pub struct IndexDefinition {
     /// `SortedIndexDefinition::included_fields_interned` precedent: never
     /// persisted, only needs to survive within one process's uptime.
     /// `default = "next_instance_epoch"` mints a FRESH value on every
-    /// deserialize path too (derive-based `Deserialize`, including the
-    /// `IndexDefinitionNoState`/legacy-shape `From` conversions in
-    /// `index_info.rs`), so a definition reloaded from disk on restart never
-    /// collides with a stale in-memory epoch from before the restart.
+    /// deserialize path too (derive-based `Deserialize`), so a definition
+    /// reloaded from disk on restart never collides with a stale in-memory
+    /// epoch from before the restart.
     #[serde(skip, default = "next_instance_epoch")]
     pub instance_epoch: u64,
 }
