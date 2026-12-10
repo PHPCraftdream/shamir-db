@@ -1,3 +1,4 @@
+mod hostile;
 mod offline_tests;
 mod parallel_tests;
 mod security_tests;
