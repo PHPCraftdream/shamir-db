@@ -1,10 +1,10 @@
 //! Differential oracle: for every seed text and its mutations (empty prefix,
 //! every proper prefix, single-byte replacements, pseudo-random byte swaps)
 //! `is_json(s)` must agree with `serde_json::from_str::<Value>(s).is_ok()`
-//! within the common safe depth limit 127. The one known depth-128
-//! disagreement is kept as ONE targeted deliberate red-oracle test below
-//! (`red_oracle_depth_128_disagreement`). Each other documented
-//! disagreement class is also kept as one targeted red-oracle test.
+//! within the common safe depth limit 127. The historical disagreement
+//! classes (depth 128, lone surrogate escapes, out-of-range numbers) were
+//! fixed in the production validator; each has ONE targeted agreement test
+//! below pinning that the oracle now holds.
 
 use crate::registry::ScalarRegistry;
 use shamir_types::types::value::QueryValue;
@@ -36,11 +36,11 @@ fn check(case: &str, text: &str, r: &ScalarRegistry) {
     let serde_ok = serde_json::from_str::<serde_json::Value>(text).is_ok();
     // The equality oracle itself stays STRICT. A generated case skips the
     // generic assertion ONLY when the classifier below PROVES it belongs to
-    // one of the three disagreement classes that already have dedicated
-    // red-oracle tests (number overflow, lone surrogate, depth 128). Those
-    // three red oracles still assert each disagreement independently.
+    // one of the three disagreement classes that have dedicated targeted
+    // tests (number overflow, lone surrogate, depth 128). Those three tests
+    // still assert each class independently.
     if let Some(_class) = classify_covered_divergence(text) {
-        return; // covered by the targeted red oracle for this class
+        return; // covered by the targeted agreement test for this class
     }
     assert_eq!(
         ours,
@@ -52,23 +52,21 @@ fn check(case: &str, text: &str, r: &ScalarRegistry) {
 
 // --- covered-disagreement classifier ----------------------------------------
 
-/// The three disagreement classes that already have targeted red-oracle
-/// tests in this file. Nothing else may be exempted from the strict
-/// differential assertion.
+/// The three disagreement classes that have targeted tests in this file.
+/// Nothing else may be exempted from the strict equality assertion.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum CoveredDivergence {
     /// A valid JSON number token OUTSIDE quoted strings whose Rust `f64`
-    /// parse is infinite (serde_json: NumberOutOfRange; red oracle
-    /// `red_oracle_number_out_of_range_divergence`).
+    /// parse is infinite (serde_json: NumberOutOfRange;
+    /// `number_out_of_range_agrees_with_serde_json`).
     NumberOutOfRange,
     /// An unpaired UTF-16 surrogate in a `\uXXXX` string escape: a high
     /// surrogate D800-DBFF not immediately paired with a valid DC00-DFFF
-    /// escape, or a lone DC00-DFFF (red oracle
-    /// `red_oracle_lone_surrogate_escape_divergence`).
+    /// escape, or a lone DC00-DFFF (`lone_surrogate_escape_agrees_with_serde_json`).
     LoneSurrogateEscape,
     /// Structural `{`/`[` nesting reaching 128 outside quoted/escaped
-    /// string content (serde_json: RecursionLimitExceeded; red oracle
-    /// `red_oracle_depth_128_disagreement`).
+    /// string content (serde_json: RecursionLimitExceeded;
+    /// `depth_128_refusal_agrees_with_serde_json`).
     Depth128,
 }
 
@@ -350,7 +348,7 @@ fn classify_covered_divergence(text: &str) -> Option<CoveredDivergence> {
 }
 
 /// Classifier control: number-overflow class and its near misses. The
-/// positives are the exact red-oracle input shapes; each near miss (finite
+/// positives are the exact targeted-test input shapes; each near miss (finite
 /// f64::MAX-like boundary `1.7976931348623157e+308`, other finite numbers,
 /// the number inside a quoted string, a leading-zero-shape lexeme, trailing
 /// garbage after the lexeme, and a truncated document `[1e999999` with an
@@ -523,7 +521,7 @@ fn differential_corpus_prefixes_replacements() {
 /// Depth AGREEMENT at the common safe limit: both the hand-written
 /// recognizer and serde_json 1.0.149 accept nesting depth 127, so the
 /// differential oracle must hold. Depth 128 (and beyond) is covered by the
-/// dedicated red oracle below — not here.
+/// dedicated agreement test below — not here.
 #[test]
 fn differential_depth_127_agreement() {
     let ok127 = format!("{}{}", "[".repeat(127), "]".repeat(127));
@@ -535,89 +533,72 @@ fn differential_depth_127_agreement() {
     });
 }
 
-// --- red oracles: one targeted test per documented disagreement class -------
+// --- targeted agreement tests: one per historical disagreement class -------
 
-/// RED ORACLE (suspected production defect, kept red on purpose): depth-128
-/// disagreement. The hand-written recognizer accepts nesting depth 128:
-/// `MAX_JSON_DEPTH = 128` (text/validate/core.rs:106) is enforced in the
-/// `value()` guard arms (core.rs:142-148) as `depth < MAX_JSON_DEPTH`, so
-/// the 128th bracket is still descended into before the check fails at
-/// depth 129. serde_json 1.0.149 refuses depth 128: its recursion counter
-/// (de.rs:63) starts at 128 and is decremented BEFORE entering each
-/// container, so the 128th nested container exceeds it
-/// (RecursionLimitExceeded, de.rs:1372-1377). This is the ONLY test for
-/// this disagreement class.
+/// Depth agreement at the refusal boundary: the validator refuses nesting
+/// depth 128 exactly like serde_json (which fails when the 128th nested
+/// container is attempted). This pins the `MAX_JSON_DEPTH = 127` fix of the
+/// former depth-128 disagreement.
 #[test]
-fn red_oracle_depth_128_disagreement() {
+fn depth_128_refusal_agrees_with_serde_json() {
     let deep128 = format!("{}{}", "[".repeat(128), "]".repeat(128));
     guarded(
-        "red_oracle_depth_128".to_string(),
+        "depth_128_refusal".to_string(),
         deep128.clone(),
         move || {
             let r = reg();
-            let ours = is_json(&r, &deep128, "red_oracle_depth_128");
+            let ours = is_json(&r, &deep128, "depth_128_refusal");
             let serde_ok = serde_json::from_str::<serde_json::Value>(&deep128).is_ok();
             assert_eq!(
                 ours, serde_ok,
-                "RED ORACLE (suspected production defect, kept red on purpose): \
-             depth-128 disagreement — is_json accepts (MAX_JSON_DEPTH, \
-             text/validate/core.rs:106, guards core.rs:142-148) while \
-             serde_json 1.0.149 refuses (recursion counter de.rs:63, \
-             RecursionLimitExceeded de.rs:1372-1377)"
+                "depth-128 disagreement: is_json must refuse like serde_json \
+             (MAX_JSON_DEPTH = 127, text/validate/core.rs)"
             );
         },
     );
 }
 
-/// KNOWN DIVERGENCE, red oracle (deliberately failing): the hand-written
-/// recognizer accepts any `\u` followed by 4 hex digits, including a lone
-/// surrogate (`string()`, text/validate/core.rs:229-237), while serde_json
-/// rejects `"\\ud800"` with `UnexpectedEndOfHexEscape` (serde_json
-/// 1.0.149 src/read.rs:927-932: after decoding a high surrogate the reader
-/// requires the immediately following second `\u` escape, and a missing or
-/// invalid low surrogate surfaces as that error, NOT as
-/// `LoneLeadingSurrogateInHexEscape`). RFC 8259 §7's
-/// grammar syntactically allows this escape form (4 hex digits, any value),
-/// and §8.2 explicitly says parsers MAY accept such escapes but behavior
-/// for unpaired surrogates is UNPREDICTABLE: some implementations reject,
-/// some preserve the escape. The two implementations simply differ, and the
-/// RFC leaves this case implementation-dependent — neither is clearly
-/// nonconformant. The targeted differential red oracle is kept on purpose.
+/// Lone-surrogate agreement: the validator refuses an unpaired surrogate
+/// `\uXXXX` escape exactly like serde_json, which requires a valid low
+/// surrogate after a high one (serde_json 1.0.149 src/read.rs:927-932).
+/// This pins the paired-surrogate fix of the former divergence; RFC 8259
+/// §8.2 leaves unpaired-surrogate behavior implementation-defined, and the
+/// crate's own `parse_json` refuses the same text.
 #[test]
-fn red_oracle_lone_surrogate_escape_divergence() {
+fn lone_surrogate_escape_agrees_with_serde_json() {
     let text = "\"\\ud800\"".to_string();
     guarded(
-        "red_oracle_lone_surrogate".to_string(),
+        "lone_surrogate_agreement".to_string(),
         text.clone(),
         move || {
             let r = reg();
-            let ours = is_json(&r, &text, "red_oracle_lone_surrogate");
+            let ours = is_json(&r, &text, "lone_surrogate_agreement");
             let serde_ok = serde_json::from_str::<serde_json::Value>(&text).is_ok();
             assert_eq!(
                 ours, serde_ok,
-                "red oracle: is_json accepts lone-surrogate escape \\ud800 that serde_json refuses"
+                "lone-surrogate disagreement: is_json must refuse \\ud800 like serde_json"
             );
         },
     );
 }
 
-/// KNOWN DIVERGENCE, red oracle (deliberately failing): `number()` accepts
-/// any digit/exponent shape (text/validate/core.rs `number()`, about lines
-/// 249-288) while serde_json refuses floats that overflow to infinity with
-/// NumberOutOfRange (serde_json de.rs `f64_from_parts`).
+/// Out-of-range number agreement: the validator refuses a syntactically
+/// valid numeric lexeme whose f64 parse is infinite exactly like serde_json
+/// (NumberOutOfRange, de.rs `f64_from_parts`) and like the crate's own
+/// `parse_json`. This pins the finiteness fix of the former divergence.
 #[test]
-fn red_oracle_number_out_of_range_divergence() {
+fn number_out_of_range_agrees_with_serde_json() {
     let text = "1e999999".to_string();
     guarded(
-        "red_oracle_out_of_range".to_string(),
+        "number_out_of_range_agreement".to_string(),
         text.clone(),
         move || {
             let r = reg();
-            let ours = is_json(&r, &text, "red_oracle_out_of_range");
+            let ours = is_json(&r, &text, "number_out_of_range_agreement");
             let serde_ok = serde_json::from_str::<serde_json::Value>(&text).is_ok();
             assert_eq!(
                 ours, serde_ok,
-                "red oracle: is_json accepts out-of-range number 1e999999 that serde_json refuses"
+                "out-of-range disagreement: is_json must refuse 1e999999 like serde_json"
             );
         },
     );
