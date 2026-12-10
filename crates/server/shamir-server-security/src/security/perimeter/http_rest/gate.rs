@@ -298,5 +298,5 @@ impl TokenGate for RestGate {
 }
 
 #[cfg(test)]
-#[path = "tests/hostile_input/mod.rs"]
-mod gate_hostile_input_tests;
+#[path = "tests/entry_fuzz/bearer_tests.rs"]
+mod gate_bearer_tests;

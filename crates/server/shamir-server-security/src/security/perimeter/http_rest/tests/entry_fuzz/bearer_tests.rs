@@ -3,7 +3,7 @@
 //! Scope notes:
 //! - `bearer` is private (`http_rest/gate.rs:110`); visibility is NOT widened.
 //!   This module is declared from `gate.rs` as a test-only child module
-//!   (`#[cfg(test)] #[path = "tests/hostile_input/mod.rs"]`), so the private
+//!   (`#[cfg(test)] #[path = "tests/entry_fuzz/bearer_tests.rs"]`), so the private
 //!   item stays reachable strictly inside the `gate` subtree.
 //! - The positive control uses a REAL token produced by `TokenService::create`
 //!   (`shk1.` prefix, exactly 71 ASCII bytes), mirroring the gate test fixture
@@ -159,7 +159,7 @@ fn outcome(name: &'static str, header: OwnedHeader) -> Option<Vec<u8>> {
     let diagnostic = header.diagnostic(name);
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sender.send(super::super::RestGate::bearer(header.borrowed()).map(<[u8]>::to_vec));
+        let _ = sender.send(super::RestGate::bearer(header.borrowed()).map(<[u8]>::to_vec));
     });
     receiver
         .recv_timeout(WATCHDOG)

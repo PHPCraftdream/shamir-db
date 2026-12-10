@@ -4,7 +4,7 @@ mod owners;
 mod service;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use model::{CreatedToken, TokenCounters, TokenCreateError, TokenView};
 pub use owners::DirectoryOwnerFloors;

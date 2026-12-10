@@ -1,6 +1,7 @@
 //! Shared support for the hostile-input wire suite: a deterministic xorshift
 //! PRNG, typed seed encoders (named MessagePack via `rmp-serde`), the per-case
-//! watchdog and a counting allocator.
+//! watchdog and adapters over the crate's single lib-test counting allocator
+//! (`tokens::tests::hostile_input::alloc_probe`).
 //!
 //! Watchdog note: this test binary runs cases synchronously; a synchronous CPU
 //! loop cannot be preempted by the watchdog below. It can only observe an
@@ -11,79 +12,33 @@
 //! through the process-global recorder; this crate has no local-recorder
 //! dev-dependency, so metric deltas are not asserted in this suite.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use crate::http_login::wire::{
     BeginRequest, FinishRequest, TokenScope, TokenScopeChannels, TokenScopeMode, WireError,
 };
+use crate::security::tokens::tests::hostile_input::alloc_probe;
 use serde_bytes::Bytes;
 use shamir_connect::server::http_login::{
     encode_scope, HttpLoginChannels, HttpLoginMode, HttpLoginScope,
 };
 
 // ---------------------------------------------------------------------------
-// Counting allocator, scoped to an armed thread-local flag so that parallel
-// tests cannot perturb a synchronous case's count.
+// Allocation counting goes through the crate's single `#[global_allocator]`
+// (`alloc_probe`): byte totals count `alloc`/`alloc_zeroed` at `layout.size()`
+// and `realloc` at its new size. The cap tests here assert a ZERO-byte parse,
+// which is invariant under that accounting model.
 // ---------------------------------------------------------------------------
 
-struct CountingAllocator;
-
-thread_local! {
-    static ARMED: Cell<bool> = const { Cell::new(false) };
-    static COUNTED_BYTES: Cell<u64> = const { Cell::new(0) };
-}
-
-fn record_allocation(size: usize) {
-    let _ = ARMED.try_with(|armed| {
-        if armed.get() {
-            COUNTED_BYTES.set(
-                COUNTED_BYTES
-                    .get()
-                    .saturating_add(u64::try_from(size).unwrap_or(u64::MAX)),
-            );
-        }
-    });
-}
-
-#[global_allocator]
-static TEST_ALLOCATOR: CountingAllocator = CountingAllocator;
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_allocation(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) }
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_allocation(new_size.saturating_sub(layout.size()));
-        unsafe { System.realloc(pointer, layout, new_size) }
-    }
-}
-
-/// Arm per-thread allocation counting. Calling this first also initializes the
-/// counting TLS cells before any measurement, so the harness TLS is ready
-/// before the zero-allocation assertions in the cap tests.
+/// Arm per-thread allocation counting for the calling thread.
 pub(super) fn arm_allocation_counting() {
-    // Initialize both TLS cells while unarmed, reset the count, and only then
-    // arm: from the moment the flag is set, every counted byte belongs to the
-    // parser, not to harness TLS initialization.
-    ARMED.with(|armed| armed.set(false));
-    COUNTED_BYTES.with(|counted| counted.set(0));
-    ARMED.with(|armed| armed.set(true));
+    alloc_probe::arm();
 }
 
-/// Disarm counting before any value is observed, then return the bytes
-/// allocated while armed. Disarming first keeps the count stable even if the
-/// caller's subsequent assertion fails.
+/// Disarm counting and return the bytes allocated while armed.
 pub(super) fn collected_allocation_bytes() -> u64 {
-    ARMED.with(|armed| armed.set(false));
-    COUNTED_BYTES.with(Cell::take)
+    let (_, bytes) = alloc_probe::disarm();
+    bytes
 }
 
 // ---------------------------------------------------------------------------
