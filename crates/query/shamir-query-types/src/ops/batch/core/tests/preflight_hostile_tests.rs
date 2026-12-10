@@ -4,16 +4,11 @@
 //! truncated-wire `InvalidMarkerRead`/`InvalidDataRead`, structural
 //! `Syntax`, `DepthLimitExceeded`, shape/semantic variants), with the cap
 //! `Syntax` kind reserved for the true over-cap cases; a documented `Ok`
-//! whose decoded value is verified is asserted for acceptances. Exactly one
-//! red oracle for a suspected production defect is kept failing on purpose
-//! and listed in the lane report.
+//! whose decoded value is verified is asserted for acceptances.
 
 use rmp_serde::decode::Error as RmpError;
 
 use shamir_types::types::value::QueryValue;
-
-use crate::batch::BatchOp;
-use crate::wire::DbRequest;
 
 use super::preflight_harness::{
     compact_seed, compact_seed_with_bin, compact_seed_with_bin8_tail, decode_typed,
@@ -819,15 +814,14 @@ fn q302_huge_duplicate_map_and_alias_array_terminate_fast() {
 /// ops/batch/ops/batch_op.rs:398-425): an actual request whose NESTED
 /// sub-batch carries 1001 identical wire keys. The raw preflight walks
 /// Shape::Op → "batch" → Shape::Batch → queries and rejects at its raw
-/// wire counter (1001 > 1000). Typed decoding instead buffers the nested
-/// `BatchOp` into a `QueryValue` (batch_op.rs:398-425) whose `TMap`
-/// collapses the duplicate keys BEFORE `decode_caps` ever sees them, so
-/// the nested typed cap is bypassed and the typed decode ACCEPTS — this is
-/// exactly the buffering window documented at decode_caps.rs:11-16, kept
-/// here as documented behavior (not an additional red oracle): the
-/// accepted value is verified as a collapsed single "dup" entry.
+/// wire counter (1001 > 1000). Typed decoding buffers the nested `BatchOp`
+/// through `QueryValue` (batch_op.rs:398-425), whose STRICT map decode
+/// (shamir-types value.rs insert_strict) refuses a duplicate key outright —
+/// the buffering window can never collapse duplicates into an accepted
+/// value, so preflight and typed decode AGREE on refusal (different error
+/// classes: cap vs duplicate-key `Syntax`).
 #[test]
-fn q302_nested_duplicate_alias_preflight_refuses_typed_buffers_and_collapses() {
+fn q302_nested_duplicate_alias_preflight_and_typed_decode_both_refuse() {
     let wire = nested_dup_queries_wire(CAP + 1);
     let case = "q302_nested_dup_1001";
     let err = refused(
@@ -843,42 +837,31 @@ fn q302_nested_duplicate_alias_preflight_refuses_typed_buffers_and_collapses() {
          got {err:?}: {}",
         diag(case, None, None, &wire),
     );
-    // Typed decode: buffering collapses the duplicates before the typed
-    // cap, so the decode ACCEPTS (documented behavior); verify the
-    // accepted value carries exactly one collapsed nested entry.
-    let decoded = watched(&format!("{case}/typed"), &wire, decode_typed);
-    let ok = decoded.unwrap_or_else(|err| {
-        panic!(
-            "typed decode buffers the nested BatchOp into QueryValue and collapses the \
-             duplicates before the typed cap, so it must ACCEPT, got {err:?}: {}",
-            diag(&format!("{case}/typed"), None, None, &wire),
-        )
-    });
-    let DbRequest::Execute { batch, .. } = ok else {
-        panic!(
-            "producer is an Execute request: {}",
-            diag(case, None, None, &wire)
-        );
-    };
-    let entry = batch
-        .queries
-        .get("sub")
-        .expect("outer alias 'sub' must survive");
-    let BatchOp::Batch(sub) = &entry.op else {
-        panic!(
-            "nested entry must be a Batch op: {}",
-            diag(case, None, None, &wire)
-        );
-    };
-    assert_eq!(
-        sub.batch.queries.len(),
-        1,
-        "the nested 1001 duplicate wire keys must collapse to one typed entry: {}",
-        diag(case, None, None, &wire),
+    // Typed decode: the buffered QueryValue's strict map decode refuses
+    // the duplicate key before any collapse — the refusal must be the
+    // duplicate-key Syntax error, NOT a cap error (the typed cap is not
+    // what fires here; asserting the precise class keeps the agreement
+    // oracle meaningful).
+    let typed_err = refused(
+        &format!("{case}/typed"),
+        &wire,
+        watched(&format!("{case}/typed"), &wire, decode_typed),
     );
     assert!(
-        sub.batch.queries.contains_key("dup"),
-        "the surviving collapsed alias is the duplicate alias 'dup': {}",
+        !is_cap_refusal(&typed_err),
+        "the typed refusal must be the strict duplicate-key error, not the \
+         typed cap (preflight and typed decode disagree otherwise): {typed_err:?}: {}",
+        diag(case, None, None, &wire),
+    );
+    let RmpError::Syntax(msg) = &typed_err else {
+        panic!(
+            "the duplicate-key refusal must surface as Syntax: {typed_err:?}: {}",
+            diag(case, None, None, &wire)
+        );
+    };
+    assert!(
+        msg.contains("duplicate map key"),
+        "the typed refusal must name the duplicate key (insert_strict): {typed_err:?}: {}",
         diag(case, None, None, &wire),
     );
 }
@@ -909,31 +892,22 @@ fn q302_pseudo_random_inputs_each_under_named_watchdog() {
     );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose): the
-/// preflight deserializes a single value from the slice and never checks
-/// that the whole input was consumed, so a valid request followed by
-/// arbitrary trailing bytes is ACCEPTED (rmp_serde::Deserializer::new at
-/// wire_preflight.rs:125-126 has no remaining-bytes check; typed
-/// `rmp_serde::from_slice` shows the same leniency). The trailing value is
-/// generated by this crate's own serializer (`QueryValue::Null` via
-/// rmp_serde), never hand-typed. This test asserts the desired behavior
-/// and is expected to fail until production closes the trailing-byte
-/// window. Do not weaken. It is the ONLY red oracle in this lane.
+/// The trailing bytes are generated by this crate's own serializer
+/// (`QueryValue::Null` via rmp_serde), never hand-typed.
 #[test]
-fn q302_red_oracle_trailing_bytes_must_be_refused() {
+fn q302_trailing_bytes_after_request_are_refused() {
     let seed = request_seed();
     let mut with_trailing = seed.clone();
     let trailing = rmp_serde::to_vec_named(&QueryValue::Null)
         .expect("this crate's serializer produces the trailing value");
     with_trailing.extend_from_slice(&trailing);
-    let verdict = watched("q302_trailing_bytes_red_oracle", &with_trailing, |bytes| {
+    let verdict = watched("q302_trailing_bytes_refused", &with_trailing, |bytes| {
         crate::validate_request_alias_caps(bytes)
     });
     assert!(
         verdict.is_err(),
-        "RED ORACLE (suspected production defect, kept red on purpose): unvalidated \
-         trailing bytes after a valid request must be refused \
-         (wire_preflight.rs:125-126); {}",
-        diag("q302_trailing_bytes_red_oracle", None, None, &with_trailing),
+        "unvalidated trailing bytes after a valid request must be refused \
+         (wire_preflight.rs consume-entirety check); {}",
+        diag("q302_trailing_bytes_refused", None, None, &with_trailing),
     );
 }
