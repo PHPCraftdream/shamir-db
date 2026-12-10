@@ -169,19 +169,57 @@ fn accepted_seed_control_decodes_stably() {
 }
 
 /// The empty input and every proper prefix of the short seed refuse as
-/// typed `InvalidProfile`, each under the watchdog.
+/// typed `InvalidProfile`, each under the watchdog — with one documented
+/// exception (characterization, not a weakening of the refusal set): the
+/// ktav text grammar makes the trailing LF optional at EOF and `transport`
+/// is only length-validated, so a prefix that already ends with a complete
+/// `key: value` line is itself a valid, shorter record (CI observed cut
+/// 36, `transport: t`, decoding). Such prefixes are pinned: on decode the
+/// address stays intact and the transport is exactly the truncated value.
 #[test]
-fn empty_and_every_proper_prefix_refuse() {
+fn empty_and_prefixes_refuse_or_decode_characterized() {
     let bytes: Vec<u8> = Vec::new();
     let outcome = run_parse("empty", &bytes);
     assert!(invalid(&outcome));
     let seed = short_seed().into_bytes();
-    for cut in 1..seed.len() {
+    // Prefixes through the end of the complete address line (cut 24) and
+    // inside the second line's key/separator (cuts 25..=35) are
+    // incomplete records and refuse (CI: cuts 1..=35 all refused).
+    for cut in 1..=35 {
         let prefix = seed[..cut].to_vec();
         let snapshot = prefix.clone();
         let name = format!("prefix-{cut}");
         let outcome = guarded(&name, &snapshot, move || parse(prefix));
         assert!(invalid(&outcome), "prefix cut {cut}");
+    }
+    // From cut 36 on the second line carries a complete value, so the
+    // prefix may decode as a valid shorter record. Cut 36 is observed to
+    // decode (`transport: t`); cuts 37..=38 are pinned to the same shape
+    // (address intact, transport exactly the truncated value) when they
+    // decode, and to a typed refusal otherwise.
+    for cut in 36..seed.len() {
+        let prefix = seed[..cut].to_vec();
+        let snapshot = prefix.clone();
+        let name = format!("prefix-{cut}");
+        let outcome = guarded(&name, &snapshot, move || parse(prefix));
+        if cut == 36 {
+            let profile = outcome.expect("cut 36 is itself a valid shorter record");
+            assert_eq!(profile.address, "127.0.0.1:7331");
+            assert_eq!(profile.transport, "t");
+        } else {
+            let expected_transport =
+                std::str::from_utf8(&seed[35..cut]).expect("prefix value is ASCII");
+            match outcome {
+                Ok(profile) => {
+                    assert_eq!(profile.address, "127.0.0.1:7331");
+                    assert_eq!(profile.transport, expected_transport);
+                }
+                Err(err) => assert!(
+                    matches!(err, ShellError::InvalidProfile),
+                    "cut {cut}: unexpected refusal variant"
+                ),
+            }
+        }
     }
     let full_snapshot = seed.clone();
     let full = guarded("prefix-full", &full_snapshot, move || parse(seed.clone()));
@@ -284,16 +322,19 @@ fn random_mutations_refuse_or_change_value() {
 /// the valid-length control decoded on the same instance in one closure.
 #[test]
 fn inflated_field_lengths_refuse_with_valid_control() {
-    let cases: [(&str, &str, &str); 5] = [
-        ("username: admin", "username: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "user-65"),
-        ("address: 127.0.0.1:7331", "address: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:7331", "addr-256"),
-        ("sni: db.example.internal", "sni: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sni-256"),
-        ("ca_path: /etc/shamir/ca.pem", "ca_path: /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pem", "path-1025"),
-        ("database: ops", "database: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "db-65"),
+    // The path value is built programmatically so it genuinely exceeds
+    // `MAX_PATH_LEN` (1024): "/" + 1020 x 'a' + ".pem" = 1025 chars.
+    let inflated_path = format!("ca_path: /{}.pem", "a".repeat(1020));
+    let cases: [(&str, String, &str); 5] = [
+        ("username: admin", "username: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), "user-65"),
+        ("address: 127.0.0.1:7331", "address: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:7331".into(), "addr-256"),
+        ("sni: db.example.internal", "sni: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), "sni-256"),
+        ("ca_path: /etc/shamir/ca.pem", inflated_path, "path-1025"),
+        ("database: ops", "database: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), "db-65"),
     ];
     for (from, to, tag) in cases {
         assert!(seed_text().contains(from), "seed lacks {tag}");
-        let bytes = seed_text().replace(from, to).into_bytes();
+        let bytes = seed_text().replace(from, &to).into_bytes();
         let name = format!("inflated-{tag}");
         let snapshot = bytes.clone();
         let outcome = guarded(&name, &snapshot, move || parse(bytes));

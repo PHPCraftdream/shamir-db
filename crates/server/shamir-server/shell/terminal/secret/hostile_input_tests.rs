@@ -93,23 +93,17 @@ fn secret_line(payload: Vec<u8>) -> Result<Zeroizing<Vec<u8>>, ShellError> {
     read_line_bounded(|| Ok(bytes.next()))
 }
 
-// ── RED ORACLE: post-refusal stream position of the secret reader ────
+// ── Post-refusal stream position of the secret reader ────────────────
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
 /// One shared iterator feeds TWO `read_line_bounded` calls: first an
-/// oversized (cap+1) line terminated by LF, then a known next line. The
-/// natural invariant is that after the typed `SecretTooLong` refusal the
-/// reader has consumed the oversized line UP TO ITS LF, so the next call
-/// reads exactly `next-line`. Source reading (shell/terminal/secret.rs,
-/// refusal on the byte past `SECRET_MAX_BYTES`) says the LF is left
-/// unconsumed, so the next call swallows the leftover byte + LF and
-/// returns the WRONG line — this test documents that defect as a red
-/// oracle; production code is deliberately not changed.
+/// oversized (cap+1) line terminated by LF, then a known next line. After
+/// the typed `SecretTooLong` refusal the reader has consumed the oversized
+/// line UP TO ITS LF (the refusal drains the remainder), so the next call
+/// reads exactly `next-line`.
 #[test]
-fn red_secret_too_long_then_next_line_from_shared_iterator() {
+fn secret_too_long_then_next_line_from_shared_iterator() {
     guarded(
-        "red_secret_too_long_then_next_line_from_shared_iterator",
+        "secret_too_long_then_next_line_from_shared_iterator",
         || {
             let mut stream = vec![b'a'; super::SECRET_MAX_BYTES + 1];
             stream.push(b'\n');
