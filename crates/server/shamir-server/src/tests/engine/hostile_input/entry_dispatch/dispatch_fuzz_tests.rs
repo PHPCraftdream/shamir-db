@@ -351,11 +351,8 @@ fn deep_nested_where_value_decodes_within_stack_budget() {
     handle.join().expect("nesting worker join");
 }
 
-/// Scanner-derived boundary fixtures (#2203 part b): the wrapper overhead
-/// around the spliced filter arrays is MEASURED with
-/// `msgpack_extent::max_container_depth` on the depth-1 producer fixture
-/// (never hardcoded), then the at-cap fixture is asserted to measure
-/// EXACTLY `DEFAULT_MAX_DEPTH` and the cap+1 fixture one past it.
+/// Scanner-measured boundary fixtures: the producer request is spliced at a
+/// nested filter value and the encoded depth is measured from the body root.
 fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
     // The probe is deep enough that the spliced branch is the deepest one
     // (a shallow probe is dominated by the default projection branch and
@@ -365,20 +362,17 @@ fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
     let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
         .expect("producer probe fixture must scan")
         - PROBE_LEVELS; // the spliced filter arrays are PROBE_LEVELS of the levels
-    let at_cap = deep_execute_request_spliced(
-        shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH - overhead,
-    );
+    let cap = shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
+    let at_cap = deep_execute_request_spliced(cap - overhead);
     assert_eq!(
         shamir_connect::common::msgpack_extent::max_container_depth(&at_cap),
-        Some(shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH),
+        Some(cap),
         "at-cap fixture must measure EXACTLY the protocol depth"
     );
-    let above_cap = deep_execute_request_spliced(
-        shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH - overhead + 1,
-    );
+    let above_cap = deep_execute_request_spliced(cap - overhead + 1);
     assert_eq!(
         shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
-        Some(shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH + 1),
+        Some(cap + 1),
         "cap+1 fixture must measure EXACTLY one past the protocol depth"
     );
     (at_cap, above_cap)
@@ -425,15 +419,8 @@ fn assert_not_depth_gate(case: &str, req: &[u8], response: &DbResponse) {
     }
 }
 
-/// At-cap boundary at the REAL native entrance: a producer-encoded
-/// request whose spliced filter arrays put the total wire depth exactly
-/// at `msgpack_extent::DEFAULT_MAX_DEPTH` must traverse the iterative
-/// gate WITHOUT a stack overflow on a thread matching the nominal
-/// production Tokio worker stack. EXACT verdict: the bytes decode (gate
-/// passed) and the DB-name lookup answers `unknown_db` for the fixture's
-/// nonexistent database (db_execute.rs:148) — never a
-/// `protocol depth limit` gate refusal; any panic or watchdog expiry is
-/// a test failure.
+/// At-cap boundary at the real native entrance: the builder-produced request
+/// is measured at 256 containers from the inner body root and reaches DB lookup.
 ///
 /// The 20 s external watchdog cannot preempt a CPU-only loop; a std
 /// thread cannot be forcibly cancelled after an expiry (disclosed).
@@ -454,6 +441,11 @@ fn request_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
                     .block_on(async {
                         let (handler, _session) = fixture().await;
                         let (at_cap, _above_cap) = cap_boundary_fixtures();
+                        assert_eq!(
+                            shamir_connect::common::msgpack_extent::max_container_depth(&at_cap),
+                            Some(256),
+                            "named at-cap body must contain 256 physical containers"
+                        );
                         let response =
                             dispatch(&handler, &session(), "depth_cap_at", &at_cap).await;
                         assert!(
@@ -466,6 +458,31 @@ fn request_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
                             hex_head(&at_cap)
                         );
                         assert_not_depth_gate("depth_cap_at", &at_cap, &response);
+                        let (numeric_at_cap, _numeric_above_cap) =
+                            numeric_cap_boundary_fixtures();
+                        assert_eq!(
+                            shamir_connect::common::msgpack_extent::max_container_depth(
+                                &numeric_at_cap,
+                            ),
+                            Some(256),
+                            "numeric request body must be exactly 256 containers deep"
+                        );
+                        let numeric_response = dispatch(
+                            &handler,
+                            &session(),
+                            "numeric_depth_cap_at",
+                            &numeric_at_cap,
+                        )
+                        .await;
+                        assert!(
+                            matches!(
+                                &numeric_response,
+                                DbResponse::Error { code, .. } if code == "unknown_db"
+                            ),
+                            "numeric at-cap request must decode and reach DB layer, got \
+                             {numeric_response:?}; hex {}",
+                            hex_head(&numeric_at_cap)
+                        );
                         // Valid control on the SAME handler instance: a
                         // shallow request still decodes and reaches the DB layer.
                         let shallow =
@@ -475,9 +492,20 @@ fn request_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
                                 .await;
                         assert!(
                             matches!(&control, DbResponse::Error { code, .. } if code == "unknown_db"),
-                            "case control_after_at_cap: shallow control must decode and reach \
-                             the DB layer (unknown_db), got {control:?}; hex {}",
-                            hex_head(&shallow)
+                            "shallow control must reach DB after cap-boundary requests"
+                        );
+                        let numeric_shallow = shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping)
+                            .expect("numeric Ping request");
+                        let numeric_control = dispatch(
+                            &handler,
+                            &session(),
+                            "numeric_control_after_at_cap",
+                            &numeric_shallow,
+                        )
+                        .await;
+                        assert!(
+                            matches!(numeric_control, DbResponse::Pong),
+                            "numeric shallow control must dispatch after at-cap request"
                         );
                     })
             }));
@@ -522,7 +550,7 @@ async fn truncated_under_cap_request_reaches_later_decoder_not_the_gate() {
         !shamir_connect::common::msgpack_extent::depth_exceeds(
             truncated,
             shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
-            shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
+            shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH,
         ),
         "truncated under-cap bytes must not be a depth decision"
     );
@@ -551,25 +579,58 @@ async fn truncated_under_cap_request_reaches_later_decoder_not_the_gate() {
     }
 }
 
-/// Cap+1 boundary at the REAL native entrance: one more array level puts
-/// the total wire depth one past the scanner bound; the iterative gate
-/// must refuse typed `invalid_request` carrying the gate's distinctive
-/// `protocol depth limit` text BEFORE the recursive `IgnoredAny` alias
-/// preflight and the recursive `rmp_serde::from_slice` traversal (the
-/// production `decode_request_gated` order in
-/// `repo_admin/native_handler.rs`). A later decode or alias-preflight
-/// refusal of these otherwise-valid producer bytes would carry different
-/// message text, so the message pins the EARLY refusal; the shallow
-/// control on the SAME handler still
-/// decodes and reaches the DB layer (`unknown_db`).
+/// Cap+1 boundary: the named and numeric bodies are exactly 257 containers
+/// deep; each refusal is typed and followed by a working shallow control.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_above_encoded_depth_cap_refuses_typed_before_recursion() {
     let (handler, _session) = fixture().await;
     let (_at_cap, above_cap) = cap_boundary_fixtures();
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
+        Some(257),
+        "named over-limit body must contain 257 physical containers"
+    );
     let response = dispatch(&handler, &session(), "depth_cap_above", &above_cap).await;
     assert_depth_gate_refusal("depth_cap_above", &above_cap, &response);
-    // Valid control on the SAME handler instance: a shallow (filter-bound)
-    // deep request still decodes and reaches the DB layer.
+    let (numeric_at_cap, numeric_above_cap) = numeric_cap_boundary_fixtures();
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&numeric_at_cap),
+        Some(256),
+        "numeric at-cap body must contain 256 physical containers"
+    );
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&numeric_above_cap),
+        Some(257),
+        "numeric over-limit body must contain 257 physical containers"
+    );
+    let numeric_response = dispatch(
+        &handler,
+        &session(),
+        "numeric_depth_cap_above",
+        &numeric_above_cap,
+    )
+    .await;
+    assert_depth_gate_refusal(
+        "numeric_depth_cap_above",
+        &numeric_above_cap,
+        &numeric_response,
+    );
+    let numeric_response = dispatch(
+        &handler,
+        &session(),
+        "numeric_depth_cap_at",
+        &numeric_at_cap,
+    )
+    .await;
+    assert!(
+        matches!(
+            &numeric_response,
+            DbResponse::Error { code, .. } if code == "unknown_db"
+        ),
+        "numeric at-cap request must decode and reach DB layer, got \
+         {numeric_response:?}; hex {}",
+        hex_head(&numeric_at_cap)
+    );
     let shallow = deep_execute_request(shamir_query_types::filter::MAX_FILTER_DEPTH);
     let control = dispatch(&handler, &session(), "control_after_depth_cap", &shallow).await;
     assert!(
@@ -578,4 +639,42 @@ async fn request_above_encoded_depth_cap_refuses_typed_before_recursion() {
          layer (unknown_db), got {control:?}; hex {}",
         hex_head(&shallow)
     );
+    let numeric_depth = shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping)
+        .expect("numeric Ping request");
+    let encoded_depth = shamir_connect::common::msgpack_extent::max_container_depth(&numeric_depth);
+    assert_eq!(encoded_depth, Some(0), "numeric Ping is a scalar root body");
+    let numeric_control = dispatch(
+        &handler,
+        &session(),
+        "numeric_control_after_depth_cap",
+        &numeric_depth,
+    )
+    .await;
+    assert!(
+        matches!(numeric_control, DbResponse::Pong),
+        "numeric shallow control must dispatch after refusal"
+    );
+}
+
+/// Scanner-measured numeric boundary fixtures for the real native entry.
+fn numeric_cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
+    const PROBE_LEVELS: usize = 16;
+    let probe = super::support::deep_execute_request_spliced_numeric(PROBE_LEVELS);
+    let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
+        .expect("numeric producer probe fixture must scan")
+        - PROBE_LEVELS;
+    let cap = shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
+    let at_cap = super::support::deep_execute_request_spliced_numeric(cap - overhead);
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&at_cap),
+        Some(cap),
+        "numeric at-cap fixture must measure exactly 256 containers from the body root"
+    );
+    let above_cap = super::support::deep_execute_request_spliced_numeric(cap - overhead + 1);
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
+        Some(cap + 1),
+        "numeric cap+1 fixture must measure exactly 257 containers from the body root"
+    );
+    (at_cap, above_cap)
 }

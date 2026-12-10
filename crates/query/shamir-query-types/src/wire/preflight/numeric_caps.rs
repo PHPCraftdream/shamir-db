@@ -110,9 +110,10 @@ impl core::fmt::Display for NumericPreflightError {
                 f,
                 "{collection} exceeds the {MAX_ALIAS_ENTRIES}-entry alias cap"
             ),
-            NumericPreflightError::DepthExceeded => {
-                f.write_str("messagepack container nesting exceeds raw wire depth bound")
-            }
+            NumericPreflightError::DepthExceeded => write!(
+                f,
+                "messagepack container nesting exceeds raw wire depth bound ({MAX_RAW_WIRE_DEPTH})"
+            ),
             NumericPreflightError::Truncated => f.write_str("truncated messagepack frame"),
             NumericPreflightError::Malformed => f.write_str("malformed numeric request shape"),
         }

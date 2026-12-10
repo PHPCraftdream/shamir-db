@@ -210,7 +210,7 @@ In short: numeric *classification*, but a **raw-preflight** refusal
 
 | Limit | Applies to | Rule |
 |---|---|---|
-| Raw depth walker | **numeric request bodies only** | every container is bounded by `MAX_RAW_WIRE_DEPTH = 256` from the body root; deeper nesting is refused (`messagepack container nesting exceeds raw wire depth bound`) |
+| Raw depth walker | **named and numeric request bodies** | every container is bounded by `MAX_RAW_WIRE_DEPTH = 256` from the body root; deeper nesting is refused (`messagepack container nesting exceeds raw wire depth bound (256)`) |
 | Alias caps (1000 entries) | **both named and numeric request bodies**, each via its own preflight | `BatchRequest` field collections — numeric fields 7 (`queries`), 11 (`interner_epochs`) and 9 (`return_only`) — allow at most `BatchLimits::CEILING.max_queries` = 1000 occurrences per collection; on the numeric path the **alias walker** refuses at the 1001st occurrence before reading that entry's value (`… exceeds the 1000-entry alias cap`) — note this early stop is within the alias walk only; the earlier whole-body structural pass has already scanned the full body (below) — and the count resets per collection and per nested batch |
 
 The **named path also enforces the same 1000-entry alias caps**, through its
@@ -242,21 +242,16 @@ full-body raw pass, and strict decode (`request_decode.rs:100-103`,
 **not** skipped by ingress: the first structural pass has already traversed
 them structurally.
 
-**The named path has no raw depth walker.** The named decode arm runs only
-named alias-cap validation and `rmp_serde::from_slice`; whether a physical depth
-bound should also exist on the named path is an **open decision**, not a
-feature of this protocol version. Evidence: `decode_db_request` named arm
-versus numeric arm
-(`request_decode.rs`: named = `validate_request_alias_caps` +
-`from_slice`; numeric = `walk_raw_body` + `validate_numeric_request_caps` +
-`wire_decode`); `MAX_RAW_WIRE_DEPTH` in
-`crates/query/shamir-query-types/src/wire/preflight/raw_cursor.rs`;
-`MAX_ALIAS_ENTRIES = BatchLimits::CEILING.max_queries`, the 1001st-
-occurrence rule, per-collection/per-batch reset, and composition (alias
-walk first, then whole-body raw-depth pass) in
-`crates/query/shamir-query-types/src/wire/preflight/numeric_caps.rs`;
-`BatchLimits::CEILING { max_queries: 1000 }` in
-`crates/query/shamir-query-types/src/ops/batch/req/batch_limits.rs`.
+**Both request codecs enforce the same raw physical depth bound.** The
+named decode arm first runs `walk_raw_body` and refuses over-depth input
+before its alias-cap validation and `rmp_serde::from_slice`; the numeric
+arm runs the same structural walk before schema-aware alias caps and
+`wire_decode` (`request_decode.rs:103-129`). The named entrance's raw walk
+preserves its alias-cap diagnostic precedence for malformed or under-cap
+bodies, while an observed over-depth prefix is refused before recursive
+validation. `MAX_RAW_WIRE_DEPTH = 256` counts containers from the inner body
+root (scalar = 0, root container = 1); transport byte limits and semantic
+filter/batch depth limits remain separate.
 
 ## 7. The `x-shamir-body-codec` header
 

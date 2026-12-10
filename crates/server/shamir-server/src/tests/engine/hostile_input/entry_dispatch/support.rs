@@ -12,7 +12,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
@@ -119,7 +119,19 @@ pub(crate) fn deep_execute_request(depth: usize) -> Vec<u8> {
 /// recursive `FilterValue` is constructed, cloned, serialized or
 /// dropped beyond depth 1 and the bytes grow iteratively.
 pub(crate) fn deep_execute_request_spliced(depth: usize) -> Vec<u8> {
-    let shallow = deep_execute_request(1);
+    splice_nested_value(deep_execute_request(1), depth)
+}
+
+/// Numeric-codec equivalent of [`deep_execute_request_spliced`], using the
+/// same query-builder-produced request before encoding its numeric wire form.
+pub(crate) fn deep_execute_request_spliced_numeric(depth: usize) -> Vec<u8> {
+    let request = rmp_serde::from_slice::<DbRequest>(&deep_execute_request(1))
+        .expect("decode builder-produced request");
+    let shallow = wire_encode(&request).expect("encode numeric builder request");
+    splice_nested_value(shallow, depth)
+}
+
+fn splice_nested_value(shallow: Vec<u8>, depth: usize) -> Vec<u8> {
     let needle = [0x91_u8, 0xc0_u8]; // fixarray(1) + Null leaf
     let hits: Vec<usize> = shallow
         .windows(2)
