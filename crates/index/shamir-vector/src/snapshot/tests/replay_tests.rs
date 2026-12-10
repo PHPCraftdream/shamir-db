@@ -132,7 +132,7 @@ async fn replay_rejects_nonfinite_delta_vector_without_mutating_adapter() {
     let adapter = HnswAdapter::new(1, VectorMetric::L2, HnswConfig::default());
     let result = replay_delta(&store, "nonfinite", 0, &adapter).await;
     assert!(
-        matches!(result, Err(SnapshotError::Backend(message)) if message.contains("non-finite vector body")),
+        matches!(&result, Err(SnapshotError::Backend(message)) if message.contains("non-finite vector body")),
         "expected non-finite delta refusal, got {result:?}"
     );
     assert_eq!(adapter.len(), 0);

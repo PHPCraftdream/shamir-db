@@ -17,8 +17,8 @@ use crate::snapshot::manifest::{integrity_bytes, integrity_key};
 use crate::snapshot::{SnapshotSidecar, HNSW_RS_VERSION, SNAPSHOT_FORMAT_VERSION};
 
 use super::support::{
-    assert_load_rejects, empty_chunk, input_prefix, manifest_bytes, quant_manifest_bytes,
-    quantized_entries, run_case, sidecar_bytes, store_with, ASYNC_CASE_TIMEOUT, DIM, KS,
+    assert_load_rejects, empty_chunk, manifest_bytes, quant_manifest_bytes, quantized_entries,
+    run_case, sidecar_bytes, store_with, ASYNC_CASE_TIMEOUT, DIM, KS,
 };
 
 // ===========================================================================
