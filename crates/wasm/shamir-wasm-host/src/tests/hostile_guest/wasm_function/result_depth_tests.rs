@@ -1,30 +1,18 @@
-//! RED ORACLE — suspected production defect.
+//! Regression test — guest result decode nesting cap.
 //!
-//! The guest result decoder at `call_exec.rs:250-253` is
-//! `QueryValue::from_bytes` = plain `rmp_serde::from_slice`
-//! (shamir-types/src/types/value.rs:55-57) with NO tree-depth cap and NO
-//! decoded-value budget: the inventory (lane 5 / rows 111-113) lists the
-//! guest MP -> QueryValue surface with "no local tree cap". A guest may
-//! therefore return arbitrarily deep MessagePack and the host recurses
-//! unboundedly on the async worker stack.
+//! The guest result decoder previously called `QueryValue::from_bytes`
+//! (a recursive serde descent) with NO tree-depth cap, so a guest could
+//! return an arbitrarily deep MessagePack payload and overflow the worker
+//! stack. Fixed by an iterative pre-scan of the payload bytes
+//! (`msgpack_max_depth` in `call_exec.rs`) that refuses nesting past
+//! `MAX_RESULT_NESTING` (256) before the recursive decode runs.
 //!
-//! CORRECTION of the previous oracle: the old input (`vec![0x91; 8192]`)
-//! was a TRUNCATED payload — nested array headers with no final child byte
-//! — so `is_err()` could pass purely on EOF even for an uncapped decoder.
-//! The input below is a COMPLETE, valid 8192-level nested value built from
-//! real encoder output (`QueryValue::to_bytes` for `List([Null])` supplies
-//! both the one-element fixarray header and the scalar terminator; see
+//! The input is a COMPLETE, valid 8192-level nested value built from real
+//! encoder output (`QueryValue::to_bytes` for `List([Null])` supplies both
+//! the one-element fixarray header and the scalar terminator; see
 //! `mutations::nested_fixarray`), driven through the REAL guest result path
 //! (`WasmFunction::call` -> `call_exec` pointer+length -> result decode)
 //! via an in-process test guest whose data segment IS the payload.
-//!
-//! Documented-bound report: NO depth bound is documented anywhere on this
-//! path. `value.rs` has only `SANE_PREALLOC_CAP` (a Vec pre-allocation cap,
-//! not a depth cap); rmp_serde itself documents no recursion-depth limit.
-//! Because production has no depth limit, decoding this complete valid
-//! nested value is expected to SUCCEED today and the assertion FAILS — that
-//! red CI run is the defect evidence. Do not weaken this test or "fix"
-//! production here; the finding belongs to production.
 
 use crate::runtime::ShamirFunction;
 use crate::tests::hostile_guest::wasm_function::mutations::nested_fixarray;
@@ -72,15 +60,13 @@ fn build(wat: &str) -> Arc<WasmFunction> {
 }
 
 #[test]
-fn result_decode_refuses_nesting_beyond_any_bound() {
+fn result_decode_refuses_deep_nesting() {
     const CASE: &str = "result_depth/nesting-8192-must-refuse";
     // 8192 nested one-element fixarrays terminating in a real encoded Null:
     // a COMPLETE, valid MessagePack value. A decoder with a real depth cap
-    // refuses it in O(depth); today's uncapped rmp_serde recursion instead
-    // decodes it. Run on a 32 MiB worker so the recursion (if the decode
-    // path ever becomes an abort rather than a clean refusal) stays off the
-    // main test thread — the oracle stays a clean red assertion, not a
-    // crash.
+    // refuses it in O(depth). Run on a 32 MiB worker so any regression to
+    // unbounded recursion stays off the main test thread — the oracle stays
+    // a clean assertion, not a crash.
     let bytes = nested_fixarray(8_192);
     let payload_hex = hex_prefix(&bytes);
     let wat = echo_wat(&bytes);
@@ -106,9 +92,8 @@ fn result_decode_refuses_nesting_beyond_any_bound() {
         );
         match outcome {
             Ok(value) => panic!(
-                "RED ORACLE: {diag} was ACCEPTED by the guest result decode \
-                 (call_exec.rs:251) with no depth refusal — unbounded recursion \
-                 (suspected defect); decoded = {value:?}"
+                "{diag} was ACCEPTED by the guest result decode with no \
+                 depth refusal — unbounded recursion regression; decoded = {value:?}"
             ),
             Err(FunctionError::Compute(message)) => {
                 assert!(
@@ -116,11 +101,8 @@ fn result_decode_refuses_nesting_beyond_any_bound() {
                     "{diag}: refusal '{message}' is not the typed result-decode refusal \
                      (missing marker 'result decode error')"
                 );
-                // Still red until a depth cap exists: rmp_serde refuses deep
-                // VALID nesting today only by aborting/overflowing, never via
-                // a typed depth error, so reaching here with a successful
-                // decode is the expected red path; a Compute refusal WITHOUT
-                // a depth-cap cause would also be a wrong refusal, so name it.
+                // A Compute refusal WITHOUT a depth-cap cause would be a
+                // wrong refusal, so name it.
                 assert!(
                     message.contains("recursion limit")
                         || message.contains("depth")
