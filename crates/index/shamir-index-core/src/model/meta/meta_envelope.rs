@@ -4,6 +4,7 @@
 //! `[magic="SDB2"][version: u16][written_at_nanos: u64][payload: T]`
 //! so future migrations can dispatch on `version` without ambiguity.
 
+use bincode::Options;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,6 +29,16 @@ pub enum MetaError {
     Decode(String),
     #[error("encode error: {0}")]
     Encode(String),
+}
+
+/// bincode config identical to `bincode::deserialize` except that bytes
+/// after a complete value are a decode error, not silently ignored.
+fn deserialize_no_trailing<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, MetaError> {
+    bincode::options()
+        .with_fixint_encoding()
+        .reject_trailing_bytes()
+        .deserialize(bytes)
+        .map_err(|e| MetaError::Decode(e.to_string()))
 }
 
 /// Leading header fields only — deserialized first so a future version
@@ -91,8 +102,7 @@ where
         if !versions.contains(&header.version) {
             return Err(MetaError::UnsupportedVersion(header.version));
         }
-        let env: MetaEnvelope<T> =
-            bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?;
+        let env: MetaEnvelope<T> = deserialize_no_trailing(bytes)?;
         Ok((header.version, env.payload))
     }
 
@@ -110,8 +120,7 @@ where
         if header.version != ENVELOPE_VERSION {
             return Err(MetaError::UnsupportedVersion(header.version));
         }
-        let env: MetaEnvelope<T> =
-            bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?;
+        let env: MetaEnvelope<T> = deserialize_no_trailing(bytes)?;
         Ok(env.payload)
     }
 }
