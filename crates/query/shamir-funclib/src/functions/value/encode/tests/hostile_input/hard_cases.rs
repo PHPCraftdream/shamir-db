@@ -119,8 +119,8 @@ fn invalid_utf16_escape_refused() {
     // `UnexpectedEndOfHexEscape` for this exact fixture `"\\ud800"`
     // (serde_json-1.0.149 src/read.rs:927-932: after decoding a high
     // surrogate the reader requires the immediately following second `\u`
-    // escape); recorded as a divergence (red oracle) against the
-    // hand-written validator in the /validate lane.
+    // escape); the hand-written validator behind `is_json` now refuses the
+    // same text (paired-surrogate fix), so both implementations agree.
     let t = "\"\\ud800\"".to_string();
     guarded("lone_surrogate_ud800".to_string(), t.clone(), move || {
         assert_refused("lone_surrogate_ud800", &t, &r);
@@ -128,23 +128,29 @@ fn invalid_utf16_escape_refused() {
 }
 
 #[test]
-fn duplicate_keys_last_wins() {
+fn duplicate_keys_refused_strict() {
     let r = reg();
     let t = "{\"a\":1,\"a\":2}".to_string();
     guarded("duplicate_keys".to_string(), t.clone(), move || {
-        let v = r.call("parse_json", &[s(&t)]).unwrap_or_else(|e| {
-            panic!(
-                "duplicate_keys: refused, hex={}: {e:?}",
+        // CHARACTERIZATION (deliberate strictness, not a defect): serde_json
+        // parses duplicate object members last-wins into a Value, but
+        // parse_json decodes into QueryValue, whose map deserializer refuses
+        // a duplicate key outright (insert_strict,
+        // shamir-types/src/types/value.rs:298-311: "persisted and untrusted
+        // bytes must be STRICT: a duplicate map member must never silently
+        // collapse or override"). The typed refusal is pinned here; changing
+        // it to last-wins would be a wire-semantics decision for the owner.
+        let err = match r.call("parse_json", &[s(&t)]) {
+            Ok(v) => panic!(
+                "duplicate_keys: FINDING refused input accepted: {v:?} hex={}",
                 hex_head(t.as_bytes())
-            )
-        });
-        let QueryValue::Map(m) = v else {
-            panic!("duplicate_keys: not Map, hex={}", hex_head(t.as_bytes()));
+            ),
+            Err(e) => e,
         };
         assert_eq!(
-            m.get("a"),
-            Some(&QueryValue::Int(2)),
-            "duplicate_keys: last key must win, hex={}",
+            err.code,
+            "decode_failed",
+            "duplicate_keys: unexpected error code, hex={}",
             hex_head(t.as_bytes())
         );
     });
@@ -396,9 +402,8 @@ fn whitespace_variant() -> (String, String) {
 /// `parse_json`. This is normal, documented JSON grammar behavior, NOT a
 /// production defect — no deliberate failing assertion here. The generic
 /// differential (`mutation_lattice.rs`) stays strict and green for these
-/// cases; the ONLY intentional parser-disagreement red oracles in this
-/// suite remain: lone surrogate, out-of-range exponent, depth 128 (kept in
-/// text/validate/tests/hostile_input/differential.rs).
+/// cases; the historical validator disagreement classes (lone surrogate,
+/// out-of-range exponent, depth 128) are fixed in the validator.
 #[test]
 fn whitespace_variant_both_encodings_accepted() {
     let (seed, variant) = whitespace_variant();
