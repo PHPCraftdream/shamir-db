@@ -39,7 +39,7 @@ fn msgpack_max_depth(bytes: &[u8]) -> Option<usize> {
         i += 1;
         // (bytes to skip for scalars / length-prefixed payloads, container count)
         let (skip, count) = match b {
-            0x00..=0x7f | 0xc0..=0xc3 | 0xe0..=0xff => (0, None),
+            0x00..=0x7f | 0xc0 | 0xc2..=0xc3 | 0xe0..=0xff => (0, None),
             0x80..=0x8f => (0, Some(((b & 0x0f) as u64) * 2)),
             0x90..=0x9f => (0, Some((b & 0x0f) as u64)),
             0xa0..=0xbf => ((b & 0x1f) as usize, None),
