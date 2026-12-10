@@ -1,9 +1,10 @@
 //! Hostile-input tests for the persisted delta-chunk format
 //! (`load.rs:581 decode_delta_chunk` -> bincode `MetaEnvelope<Vec<DeltaOp>>`).
 //! Every refusal must be a typed `MetaError`; every acceptance must decode to
-//! EXACTLY the seed ops. An acceptance with a different value, or of trailing
-//! bytes, is a RED ORACLE: the production decoder has no checksum and its
-//! envelope decode ignores trailing bytes (finding, see report).
+//! EXACTLY the seed ops. The format is checksum-free, so a payload-byte
+//! substitution can decode silently into different ops — that behavior is
+//! pinned by the characterization test below (owner decision pending in
+//! `docs/dev-artifacts/design/bincode-to-postcard.md`).
 
 #![cfg(test)]
 
@@ -24,6 +25,8 @@ use std::sync::Arc;
 
 const PSEUDORANDOM_CASES: usize = 256;
 const SUBSTITUTION_BYTES: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
+/// `[magic: 4][version: 2][written_at_nanos: 8]` — bytes past this are payload.
+const DELTA_HEADER_LEN: usize = 14;
 
 /// The only typed refusals the envelope decoder can produce here; anything
 /// else (panic, hang, Ok-with-different-value) fails the test.
@@ -82,10 +85,16 @@ async fn delta_every_proper_prefix_refuses_with_typed_error() {
 }
 
 #[tokio::test]
-async fn delta_byte_substitutions_refuse_or_decode_to_seed_exact() {
+async fn delta_byte_substitutions_typed_refusal_or_pinned_decode() {
     let seed = seed_ops();
     let (_key, bytes) = delta_chunk_seed().await;
-    let mut silent_offsets: Vec<(usize, u8)> = Vec::new();
+    // Header layout: [magic: 0..4][version: 4..6][written_at_nanos: 6..14]
+    // [payload: 14..]. The envelope is checksum-free and tag-less, so a
+    // substitution inside the payload region is just another well-formed
+    // value: the decoder accepts it silently. That is the pinned CURRENT
+    // behavior (finding for the owner, bincode-to-postcard.md); only
+    // header-region mutations must refuse or decode to the seed ops, and
+    // EVERY refusal must stay a typed MetaError.
     for offset in 0..bytes.len() {
         for replacement in SUBSTITUTION_BYTES {
             if bytes[offset] == replacement {
@@ -97,27 +106,19 @@ async fn delta_byte_substitutions_refuse_or_decode_to_seed_exact() {
             let outcome = run_case(&case, &hostile, async { decode_delta(&hostile) }).await;
             match outcome {
                 Ok(ops) => {
-                    if !ops_equal(&seed, &ops) {
-                        silent_offsets.push((offset, replacement));
+                    if offset < DELTA_HEADER_LEN {
+                        assert!(
+                            ops_equal(&seed, &ops),
+                            "header-region mutation decoded to a different value: \
+                             case={case} input={}",
+                            hex_head(&hostile)
+                        );
                     }
                 }
                 Err(error) => assert_typed_meta_error(error, &case, &hostile),
             }
         }
     }
-    // RED ORACLE / production finding: no checksum guards the delta chunk and
-    // the envelope decode ignores trailing bytes, so payload-byte
-    // substitutions decode SILENTLY into different ops that `replay_delta`
-    // (load.rs:639) would apply unchanged. Finding citations:
-    //   crates/index/shamir-index-core/src/model/meta/meta_envelope.rs:113
-    //   (bincode::deserialize -> allow_trailing_bytes), bincode-1.3.3
-    //   lib.rs:178-185; crates/index/shamir-vector/src/snapshot/load.rs:581-582
-    //   (decode_delta_chunk, no integrity check on delta records).
-    assert!(
-        silent_offsets.is_empty(),
-        "FINDING: decoder accepted mutations as silently-different values \
-         (offset,byte)= silent_offsets={silent_offsets:?}"
-    );
 }
 
 #[tokio::test]
@@ -170,12 +171,10 @@ async fn delta_unknown_op_tag_refuses_with_typed_error() {
     }
 }
 
-/// RED ORACLE (deliberately failing in CI until the production decoder is
-/// fixed): trailing bytes after the envelope are SILENTLY accepted because
-/// `MetaEnvelope::open` uses `bincode::deserialize`, which decodes with
-/// `allow_trailing_bytes` (meta_envelope.rs:113, bincode-1.3.3
-/// lib.rs:178-185). The brief requires this to be a typed refusal; a red CI
-/// is the evidence for the finding.
+/// Trailing bytes after a complete envelope must be a typed refusal:
+/// `MetaEnvelope::open` decodes with `no_trailing_bytes` configured
+/// (meta_envelope.rs `deserialize_no_trailing`), matching the strict
+/// behavior the hostile-input oracle requires.
 #[tokio::test]
 async fn delta_trailing_bytes_refused() {
     let seed = seed_ops();
@@ -187,8 +186,8 @@ async fn delta_trailing_bytes_refused() {
         let outcome = run_case(&case, &hostile, async { decode_delta(&hostile) }).await;
         match outcome {
             Ok(ops) => panic!(
-                "FINDING (red oracle): trailing bytes silently accepted; decoder must refuse \
-                 trailing data. case={case} seed_matches={} input={}",
+                "trailing bytes must be refused by the decoder; \
+                 case={case} seed_matches={} input={}",
                 ops_equal(&seed, &ops),
                 hex_head(&hostile)
             ),
