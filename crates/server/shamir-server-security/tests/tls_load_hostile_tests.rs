@@ -16,8 +16,8 @@
 //! to `System` untouched otherwise, and stays disarmed by default so parallel
 //! tests cannot disturb a measured case. The 1 MiB padding case asserts the
 //! requested bytes reach at least the padded file size, derived from the
-//! unbounded whole-file read (`fs::read_to_string` at tls.rs:78 returns an
-//! owned `String` of the complete file; no cap constant exists in the crate).
+//! whole-file read in `read_pem_file` (tls.rs); the crate's size cap sits at
+//! 1 MiB exactly, so this file is read in full.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -545,11 +545,12 @@ fn one_mib_pem_padding_stays_bounded_typed() {
     let input = padded.clone();
 
     run_case("1mib-padding", &input, move || {
-        // Whitespace padding to 1 MiB: whatever the typed outcome, no size cap
-        // fires below 1 MiB. Measure requested allocation bytes around the
-        // synchronous call only, after the fixture is written and outside the
-        // accepted-control reload: tls.rs:78 reads the whole file into an
-        // owned String, so the total must reach the padded file size.
+        // Whitespace padding to 1 MiB: the crate's size cap is 1 MiB exactly,
+        // so no size-cap refusal fires here. Measure requested allocation
+        // bytes around the synchronous call only, after the fixture is written
+        // and outside the accepted-control reload: read_pem_file reads the
+        // whole file into an owned String, so the total must reach the padded
+        // file size.
         fs::write(dir2.join("cert.pem"), &padded).expect("write padded cert");
         let guard = ArmedAllocGuard::arm();
         let outcome = load_or_generate(&dir2.join("cert.pem"), &dir2.join("key.pem"), vec![]);
@@ -557,7 +558,7 @@ fn one_mib_pem_padding_stays_bounded_typed() {
         assert!(
             requested >= 1024 * 1024,
             "1mib-padding: requested allocation {requested} < 1 MiB; the whole \
-             file was not allocated (tls.rs:78 unbounded read)"
+             file was not allocated (tls.rs whole-file read)"
         );
         match outcome {
             Err(TlsError::Build(_)) => {}
@@ -670,22 +671,11 @@ fn generated_key_mode_is_0600() {
     assert_eq!(mode, 0o600, "generated key file mode is not 0600");
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose).
-///
-/// Unbounded whole-file read: `load_or_generate` reads the operator's
-/// certificate with `fs::read_to_string` with NO size limit, so a file of
-/// attacker-chosen size in the configured path is read fully into memory
-/// before the PEM parse rejects it.
-///
-/// Finding: crates/server/shamir-server-security/src/security/perimeter/tls.rs:78
-/// (`let cert = fs::read_to_string(cert_path)?;`); the same unbounded read for
-/// the key file is at line 79. The crate defines no size-cap constant and no
-/// cap is enforced before either read, so no allocation bound can hold and the
-/// asserted size-cap refusal below cannot exist. The 1 MiB padding control
-/// above shows no cap fires below 1 MiB either; a 16 MiB hostile cert is read
-/// whole and then merely fails to parse as `TlsError::Build`.
+/// A certificate file over the crate's documented size cap (1 MiB,
+/// `MAX_PEM_FILE_BYTES` in tls.rs) must be refused with the typed size-limit
+/// build error before its content is read into memory.
 #[test]
-fn red_oracle_unbounded_16mib_cert_read() {
+fn oversize_16mib_cert_refused_with_size_limit() {
     let tmp = tempdir().expect("tempdir");
     let dir = tmp.path().join("pair");
     let control = seed_pair(&dir);
@@ -699,18 +689,17 @@ fn red_oracle_unbounded_16mib_cert_read() {
     let hostile_prefix = hostile[..128].to_vec();
     let dir2 = dir.clone();
 
-    run_case("red-16mib-cert", &hostile_prefix, move || {
+    run_case("16mib-cert", &hostile_prefix, move || {
         fs::write(dir2.join("cert.pem"), &hostile).expect("write 16 mib cert");
         match load_or_generate(&dir2.join("cert.pem"), &dir2.join("key.pem"), vec![]) {
             Err(TlsError::Build(msg)) => assert!(
                 msg.contains("size limit"),
-                "RED ORACLE: no size-cap refusal for a 16 MiB cert; the file \
-                 was read whole (tls.rs:78); build error was: {msg}"
+                "no size-cap refusal for a 16 MiB cert; build error was: {msg}"
             ),
-            Err(e) => panic!("RED ORACLE: expected Build, got {e:?}"),
-            Ok(_) => panic!("RED ORACLE: 16 MiB hostile cert accepted"),
+            Err(e) => panic!("expected size-limit Build refusal, got {e:?}"),
+            Ok(_) => panic!("16 MiB hostile cert accepted"),
         }
-        assert_pair_untouched(&dir2, &hostile, &key_snap2, "red-16mib");
-        expect_control_reload(&dir2, &control2, "red-16mib-preserve");
+        assert_pair_untouched(&dir2, &hostile, &key_snap2, "16mib");
+        expect_control_reload(&dir2, &control2, "16mib-preserve");
     });
 }
