@@ -104,9 +104,12 @@ pub(crate) fn validate_head(
 
 /// Validates a syntactically valid 16-byte Sec-WebSocket-Key.
 fn valid_key(value: &[u8]) -> bool {
-    base64::engine::general_purpose::STANDARD
-        .decode(value)
-        .is_ok_and(|decoded| decoded.len() == 16)
+    // 16 raw bytes encode to exactly 24 padded base64 chars under STANDARD;
+    // the length gate bounds the decode allocation before it happens.
+    value.len() == 24
+        && base64::engine::general_purpose::STANDARD
+            .decode(value)
+            .is_ok_and(|decoded| decoded.len() == 16)
 }
 
 /// Converts a failed security check into a close-after-response rejection.

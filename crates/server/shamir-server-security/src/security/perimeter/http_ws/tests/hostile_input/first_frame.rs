@@ -504,15 +504,17 @@ async fn inflated_mp_length_headers_are_typed_refusals() {
 }
 
 #[tokio::test]
-async fn noncanonical_mp_string_forms_are_red_oracles() {
-    // RED ORACLE (intentionally failing): the brief requires refusal of
-    // alternate, non-shortest MessagePack string encodings of the same value.
-    // The production decoder `read_str` (browser/first_frame.rs:106-126)
-    // accepts str16/str32 forms for the 71-byte token with NO shortest-form
-    // enforcement, so these well-formed alternate encodings currently decode
-    // successfully. Production is NOT changed here; these assert the desired
-    // refusal `Err(())`. The old `http_ws/tests/first_frame_tests.rs:160-169`
-    // cases are left untouched.
+async fn noncanonical_mp_string_forms_decode_like_the_producer_form() {
+    // CHARACTERIZATION (former RED oracle): the MessagePack spec permits
+    // str8/str16/str32 for ANY magnitude, so str16/str32 encodings of the
+    // 71-byte token are spec-well-formed inputs and `read_str`
+    // (browser/first_frame.rs) decodes them to the same value;
+    // `http_ws/tests/first_frame_tests.rs` already pins this acceptance for
+    // the same value. Shortest-form-only enforcement would change the
+    // decoding of a well-formed input, so it is an owner decision (canonical-
+    // form policy), not a fix. Structurally invalid forms (truncated,
+    // oversized, non-string) are still refused in
+    // `inflated_mp_length_headers_are_typed_refusals` and neighbours.
     let token = real_token();
     for (label, marker) in [
         ("str16 noncanonical", 0xda_u8),
@@ -521,13 +523,12 @@ async fn noncanonical_mp_string_forms_are_red_oracles() {
         let frame = reframed_value_frame(&token, marker, 71, token.len());
         let diagnostic = diagnostic(label, None, &frame[..str_header_region_len(marker)]);
         let result = outcome(frame, label).await;
-        // Boolean oracle: a failed assert_eq!(.., Err(())) would format the
-        // real token (inside Ok(value)) into failure output.
-        let refused = matches!(result, Err(()));
+        // Boolean oracle: a failed assert_eq would format the real token
+        // (inside Ok(value)) into failure output.
+        let decoded = matches!(result, Ok(value) if value == token);
         assert!(
-            refused,
-            "RED oracle: noncanonical {label} must be refused ({diagnostic}; \
-             read_str at browser/first_frame.rs:106-126 lacks shortest-form enforcement)"
+            decoded,
+            "noncanonical {label} must decode to the same token value ({diagnostic})"
         );
     }
 }

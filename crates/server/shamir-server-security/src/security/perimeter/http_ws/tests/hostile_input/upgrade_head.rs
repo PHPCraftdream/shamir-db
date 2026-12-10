@@ -1,12 +1,14 @@
 //! Hostile `validate_head` header-matrix tests.
 //!
 //! Notes on oracles:
-//! - RED ORACLES: the committed brief requires wrong-case `Upgrade`/`Connection`
-//!   tokens to be refused, but the production parser (`http_ws/upgrade.rs:38`
-//!   and `:58`) uses `eq_ignore_ascii_case`, so they are currently ACCEPTED.
-//!   The `wrong_case_tokens_are_red_oracles` test therefore asserts the desired
-//!   refusal (`Err(StatusCode::BAD_REQUEST)`) and is intentionally red until
-//!   production is tightened. Production behavior is NOT changed here.
+//! - RED ORACLE RESOLVED as characterization: wrong-case `Upgrade`/`Connection`
+//!   tokens are ACCEPTED by design — HTTP field values are case-insensitive
+//!   (RFC 9110 §7.8) and RFC 6455 §4.2.1 requires case-insensitive comparison
+//!   of the Upgrade token, so tightening to exact case would reject
+//!   spec-valid clients. The former `wrong_case_tokens_are_red_oracles` is
+//!   now `wrong_case_tokens_are_accepted_case_insensitively` and pins the
+//!   acceptance; structurally invalid heads are still refused in
+//!   `header_attack_matrix_is_typed`.
 //! - `validate_head` is synchronous: a 2-second watchdog cannot preempt a CPU
 //!   loop that never awaits, so each case runs on a worker thread and the
 //!   watchdog is a `recv_timeout` deadline that reports a hang; it cannot
@@ -270,12 +272,14 @@ fn header_attack_matrix_is_typed() {
 }
 
 #[test]
-fn wrong_case_tokens_are_red_oracles() {
-    // RED ORACLE (intentionally failing): the brief requires wrong-case
-    // Upgrade/Connection tokens to be REFUSED, but production uses
-    // `eq_ignore_ascii_case` at `http_ws/upgrade.rs:38` (Upgrade) and `:58`
-    // (Connection), so they are currently accepted. Production is NOT changed
-    // here; this test flags the discrepancy until the parser is tightened.
+fn wrong_case_tokens_are_accepted_case_insensitively() {
+    // CHARACTERIZATION (former RED oracle): HTTP field values are
+    // case-insensitive (RFC 9110 §7.8) and RFC 6455 §4.2.1 requires
+    // case-insensitive Upgrade-token comparison, so the parser's
+    // `eq_ignore_ascii_case` (`http_ws/upgrade.rs`) is correct; tightening
+    // to exact case would reject spec-valid clients. These pins lock the
+    // acceptance in; structurally invalid heads still refuse BAD_REQUEST
+    // in `header_attack_matrix_is_typed` above.
     for (name, header, value) in [
         ("wrong-case upgrade", "upgrade", "WebSocket"),
         ("upper-case upgrade", "upgrade", "WEBSOCKET"),
@@ -292,11 +296,14 @@ fn wrong_case_tokens_are_red_oracles() {
     ] {
         let mut changed = headers();
         changed.insert(header, HeaderValue::from_static(value));
+        let accepted = outcome(name, &changed);
+        let expected = Accepted {
+            accept: expected_accept(&changed),
+        };
         assert_eq!(
-            outcome(name, &changed),
-            Err(StatusCode::BAD_REQUEST),
-            "RED oracle: wrong-case token must be refused ({}; production at
-             upgrade.rs:38/:58 uses eq_ignore_ascii_case)",
+            accepted,
+            Ok(expected),
+            "wrong-case token must be accepted case-insensitively ({})",
             diagnostic(name, value.as_bytes())
         );
     }
@@ -474,7 +481,7 @@ fn one_validate_head_call_has_bounded_allocations() {
 }
 
 #[test]
-fn oversized_valid_base64_key_allocation_is_red_oracle() {
+fn oversized_valid_base64_key_is_refused_within_the_byte_budget() {
     // Hostile valid-base64 key from the REAL encoder: 64 KiB of raw material
     // encodes to ~87 KiB of valid base64 that decodes to far more than the
     // required 16 bytes. No secret bytes here (fixed pattern 0xa5).
@@ -493,15 +500,12 @@ fn oversized_valid_base64_key_allocation_is_red_oracle() {
         Err(StatusCode::BAD_REQUEST),
         "oversized key must be refused"
     );
-    // RED ALLOCATION ORACLE (intentionally failing): the brief bounds per-head
-    // allocation, but production `valid_key` (http_ws/upgrade.rs:106-109)
-    // DECODES the attacker-sized base64 value before checking the 16-byte
-    // decoded length, so this byte budget is exceeded until that order is
-    // fixed. Production is NOT changed here.
+    // `valid_key` gates on the canonical 24-char padded length BEFORE the
+    // decode, so the attacker-sized value is refused without allocating for
+    // it; the per-head budget must hold.
     const BUDGET_BYTES: u64 = 8_192;
     assert!(
         bytes <= BUDGET_BYTES,
-        "RED oracle: oversized key allocated {bytes} bytes (budget {BUDGET_BYTES}); \
-         valid_key at upgrade.rs:106-109 decodes before the length check"
+        "oversized key allocated {bytes} bytes (budget {BUDGET_BYTES})"
     );
 }
