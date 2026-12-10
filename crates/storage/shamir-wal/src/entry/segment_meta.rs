@@ -179,7 +179,7 @@ pub(crate) fn set_remove_fail_for_test(on: bool) {
 }
 
 #[cfg(test)]
-mod hostile_input;
+pub(crate) mod hostile_input;
 
 /// Best-effort removal of a segment's sidecar. A missing sidecar is fine; any
 /// other error is logged and swallowed rather than treated as fatal — the
