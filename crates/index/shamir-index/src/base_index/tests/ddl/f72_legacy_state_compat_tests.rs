@@ -28,7 +28,7 @@ struct IndexDefinitionNoStateShadow {
 #[test]
 fn regular_index_pre_state_blob_is_refused() {
     let map = BTreeMap::from([(
-        4001,
+        4001_u64,
         IndexDefinitionNoStateShadow {
             name_interned: 4001,
             paths: vec![IndexInfoItem::new(vec![10, 20])],
@@ -177,7 +177,7 @@ async fn index_manager_state_less_unique_metadata_is_refused() {
     let data_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let state_less = bincode::serialize(&BTreeMap::from([(
-        4401,
+        4401_u64,
         IndexDefinitionNoStateShadow {
             name_interned: 4401,
             paths: vec![IndexInfoItem::new(vec![41])],

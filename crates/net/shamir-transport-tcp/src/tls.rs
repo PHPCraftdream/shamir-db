@@ -91,9 +91,12 @@ pub fn make_server_config_from_pem(
     cert_pem: &str,
     key_pem: &str,
 ) -> Result<Arc<ServerConfig>, TlsConfigError> {
+    if !has_complete_pem_sections(cert_pem, "CERTIFICATE") {
+        return Err(TlsConfigError::InvalidPemStructure);
+    }
     let certs =
         CertificateDer::pem_slice_iter(cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
-    if !has_complete_pem_sections(cert_pem, "CERTIFICATE") || certs.is_empty() {
+    if certs.is_empty() {
         return Err(TlsConfigError::InvalidPemStructure);
     }
     let key_pem_bytes = Zeroizing::new(key_pem.as_bytes().to_vec());
