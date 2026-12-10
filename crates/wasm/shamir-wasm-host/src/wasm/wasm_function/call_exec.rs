@@ -19,6 +19,99 @@ use super::state::HostState;
 #[cfg(test)]
 use crate::wasm::fuel::FuelObserver;
 
+/// Maximum MessagePack nesting depth accepted in a guest result payload.
+/// `QueryValue::from_bytes` descends recursively; without a cap a guest
+/// could return an arbitrarily deep payload and overflow the worker stack.
+/// 256 is far above any legitimate result and matches the scale of
+/// `FnCtx::DEFAULT_DEPTH_LIMIT` for stored-call recursion.
+const MAX_RESULT_NESTING: usize = 256;
+
+/// Maximum container nesting depth of one MessagePack value, or `None` when
+/// the bytes are malformed (the caller lets `from_bytes` report that).
+fn msgpack_max_depth(bytes: &[u8]) -> Option<usize> {
+    let mut stack: Vec<u64> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        while stack.last() == Some(&0) {
+            stack.pop();
+        }
+        let b = bytes[i];
+        i += 1;
+        // (bytes to skip for scalars / length-prefixed payloads, container count)
+        let (skip, count) = match b {
+            0x00..=0x7f | 0xc0..=0xc3 | 0xe0..=0xff => (0, None),
+            0x80..=0x8f => (0, Some(((b & 0x0f) as u64) * 2)),
+            0x90..=0x9f => (0, Some((b & 0x0f) as u64)),
+            0xa0..=0xbf => ((b & 0x1f) as usize, None),
+            0xc4 | 0xd9 => (read_msgpack_len(bytes, &mut i, 1)? as usize, None),
+            0xc5 | 0xda => (read_msgpack_len(bytes, &mut i, 2)? as usize, None),
+            0xc6 | 0xdb => (read_msgpack_len(bytes, &mut i, 4)? as usize, None),
+            // ext payloads carry one extra byte for the ext type tag.
+            0xc7 => (read_msgpack_len(bytes, &mut i, 1)? as usize + 1, None),
+            0xc8 => (read_msgpack_len(bytes, &mut i, 2)? as usize + 1, None),
+            0xc9 => (read_msgpack_len(bytes, &mut i, 4)? as usize + 1, None),
+            0xca => (4, None),
+            0xcb => (8, None),
+            0xcc => (1, None),
+            0xcd => (2, None),
+            0xce => (4, None),
+            0xcf => (8, None),
+            0xd0 => (1, None),
+            0xd1 => (2, None),
+            0xd2 => (4, None),
+            0xd3 => (8, None),
+            0xd4 => (2, None),
+            0xd5 => (3, None),
+            0xd6 => (5, None),
+            0xd7 => (9, None),
+            0xd8 => (17, None),
+            0xdc => (0, Some(read_msgpack_len(bytes, &mut i, 2)?)),
+            0xdd => (0, Some(read_msgpack_len(bytes, &mut i, 4)?)),
+            0xde => (0, Some(read_msgpack_len(bytes, &mut i, 2)? * 2)),
+            0xdf => (0, Some(read_msgpack_len(bytes, &mut i, 4)? * 2)),
+            0xc1 => return None,
+        };
+        match count {
+            Some(c) => {
+                // The container element itself is consumed by its parent;
+                // its own count is then consumed by its children.
+                if let Some(top) = stack.last_mut() {
+                    *top -= 1;
+                }
+                stack.push(c);
+                if stack.len() > MAX_RESULT_NESTING {
+                    return Some(stack.len());
+                }
+            }
+            None => {
+                let end = i.checked_add(skip)?;
+                if end > bytes.len() {
+                    return None;
+                }
+                i = end;
+                if let Some(top) = stack.last_mut() {
+                    *top -= 1;
+                }
+            }
+        }
+    }
+    Some(stack.len())
+}
+
+/// Reads a big-endian `width`-byte length field at `*i`, advancing it.
+fn read_msgpack_len(bytes: &[u8], i: &mut usize, width: usize) -> Option<u64> {
+    let end = *i + width;
+    if end > bytes.len() {
+        return None;
+    }
+    let mut value = 0_u64;
+    for &byte in &bytes[*i..end] {
+        value = (value << 8) | u64::from(byte);
+    }
+    *i = end;
+    Some(value)
+}
+
 // ── ShamirFunction impl ──────────────────────────────────────────────
 
 #[async_trait]
@@ -251,6 +344,14 @@ impl ShamirFunction for WasmFunction {
             }
             .await;
             let out = raw?;
+            if let Some(depth) = msgpack_max_depth(&out) {
+                if depth > MAX_RESULT_NESTING {
+                    return Err(FunctionError::Compute(format!(
+                        "result decode error: nesting depth {depth} exceeds \
+                         the limit {MAX_RESULT_NESTING}"
+                    )));
+                }
+            }
             QueryValue::from_bytes(&out)
                 .map_err(|e| FunctionError::Compute(format!("result decode error: {e}")))
             // `accounted` drops here on every path (success, `?`, or future
