@@ -30,11 +30,13 @@ fn constructors_deserializers_and_clone_share_cached_topology() {
     )]);
     let legacy_bytes = bincode::serialize(&legacy).unwrap();
     assert!(bincode::deserialize::<IndexInfo>(&legacy_bytes).is_err());
-    let legacy_decoded = IndexInfo::decode_bytes(&legacy_bytes).unwrap();
-    for info in [&empty, &from, &cloned, &decoded, &legacy_decoded] {
+    assert!(
+        IndexInfo::decode_bytes(&legacy_bytes).is_err(),
+        "state-less IndexInfo bytes must be refused, not lifted to Ready"
+    );
+    for info in [&empty, &from, &cloned, &decoded] {
         assert!(Arc::ptr_eq(info.indexes.topology(), &expected));
     }
-    assert_eq!(legacy_decoded.len(), 1);
 }
 
 #[test]
@@ -59,15 +61,4 @@ fn decode_bytes_refuses_trailing_byte() {
         IndexInfo::decode_bytes(&hostile).is_err(),
         "trailing byte must be refused by IndexInfo::decode_bytes"
     );
-    // Valid legacy control (neighboring compatibility fixture): the old
-    // `BTreeMap<u64, LegacyDefinition>` shape still loads.
-    let legacy = BTreeMap::from([(
-        7_u64,
-        LegacyDefinition {
-            name_interned: 7,
-            paths: Vec::new(),
-        },
-    )]);
-    let legacy_bytes = bincode::serialize(&legacy).unwrap();
-    assert_eq!(IndexInfo::decode_bytes(&legacy_bytes).unwrap().len(), 1);
 }

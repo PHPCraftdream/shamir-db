@@ -483,25 +483,16 @@ impl IndexManager {
         // Загружаем обычные индексы или создаём пустую структуру
         let indexes = match info_store.get(indexes_key.clone().into()).await {
             Ok(bytes) => {
-                // F-72 (#899): `decode_bytes` tries the current shape first,
-                // falling back to the pre-`state` legacy shape (lifted to
-                // Ready) before giving up — see `index_info.rs`'s module doc.
-                //
-                // F-83 (#911): a decode failure here is NECESSARILY genuine
-                // corruption — `decode_bytes` already handles both the current
-                // shape AND the legacy pre-`state` shape internally and
-                // returns `Ok` for each. Surfacing the error as a hard failure
-                // (rather than the prior `unwrap_or_else(|_| IndexInfo::new())`,
-                // which silently discarded the caller's existing index
-                // definitions) is the documented promise in `decode_bytes`'s
-                // own doc comment. The `NotFound` arm below is the ONLY
-                // legitimate "no info yet" case (a brand-new table whose blob
-                // was never written). Mirrors `sorted_index_manager::load`'s
-                // corruption→`DbError::Codec` propagation.
+                // F-72 (#899): `IndexInfo::decode_bytes` accepts only the
+                // complete current shape. State-less metadata is refused
+                // because its bytes can also be a truncated current record;
+                // propagate the failure rather than inferring `Ready`.
+                // The `NotFound` arm below is the ONLY legitimate "no info yet"
+                // case. Mirrors `sorted_index_manager::load`'s corruption →
+                // `DbError::Codec` propagation.
                 IndexInfo::decode_bytes(&bytes).map_err(|e| {
                     shamir_storage::error::DbError::Codec(format!(
-                        "system:indexes decode failed (genuine corruption — \
-                         neither current nor pre-`state` legacy shape): {e}"
+                        "system:indexes decode failed: {e}"
                     ))
                 })?
             }
@@ -523,8 +514,7 @@ impl IndexManager {
                 // disk, making the loss permanent. Propagate the error.
                 IndexInfo::decode_bytes(&bytes).map_err(|e| {
                     shamir_storage::error::DbError::Codec(format!(
-                        "system:indexes_unique decode failed (genuine corruption — \
-                         neither current nor pre-`state` legacy shape): {e}"
+                        "system:indexes_unique decode failed: {e}"
                     ))
                 })?
             }

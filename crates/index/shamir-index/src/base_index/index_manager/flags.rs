@@ -44,9 +44,7 @@ impl IndexManager {
     // Tombstone shape: `Vec<(u64, Option<String>)>` (id, op_id — #1051)
     // serialized via bincode under `system:idx_drop` (regular) /
     // `system:uidx_drop` (unique). A separate key was chosen over extending
-    // `IndexInfo`'s serialized shape to avoid touching `IndexInfo::decode_bytes`'s delicate
-    // bincode forward-compat fallback chain (current-shape → pre-`state`
-    // legacy shape). An absent key or empty vec means "no in-progress drops".
+    // `IndexInfo`'s serialized shape to avoid changing its persisted record.
     //
     // **CRITICAL**: the key names `"idx_drop"` and `"uidx_drop"` are short by
     // design — `RecordId::system(name)` truncates `name` to 12 bytes, so the
