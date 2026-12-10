@@ -10,7 +10,7 @@ from a STOPPED server, install it into a NEW follower data directory, and
 Resume from the seed version + 1. Cold open first reconciles derivable
 journal events from surviving WAL; an unclean shutdown alone no longer
 implies a gap or a seed. This remains the supported operator-driven recovery
-path for residual gaps. It is "R2-lite": an offline, whole-repository
+path for residual gaps. A seed is a point-in-time artifact, not a pin on source history. If the source has advanced beyond retained catch-up history, reseed; the seed artifact does not make the source retain events. It is "R2-lite": an offline, whole-repository
 logical seed — NOT an online snapshot, NOT automatic reseeding,
 NOT promotion/failover, and NOT full-server disaster recovery.
 

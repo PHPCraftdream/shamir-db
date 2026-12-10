@@ -57,7 +57,7 @@ The `TypedReplyDto` enum is NEW; its declaration order is pinned here as the des
 | 0 | `ExportStartReceipt` | convertible (round R3) |
 | 1 | `ExportStatusReceipt` | convertible (round R3) |
 | 2 | `ExportCancelReceipt` | convertible (round R3) |
-| 3 | `SeedRepositoryStatus` | declared but PENDING/not live: no traced producer or reader (`wire-dict-2-step-7-reply-dtos.md:70,98`) |
+| 3 | `SeedRepositoryStatus` | reserved; neither emitted nor accepted. No traced producer or reader; do not assign this id to live `replication_status` until its typed envelope and rows have a selected producer/reader contract (`wire-dict-2-step-7-reply-dtos.md:70,98`; `wire-dict-2-reply-boundary-review.md:8`) |
 | 4 | `ChangesSinceResponse` | convertible (round R4) |
 | 5 | `SchemaMigrationApplyResult` | convertible after checksum/enum oracles (round R5) |
 | 6 | `SchemaMigrationPlanResult` | convertible after warning-string mapping oracle (round R5) |

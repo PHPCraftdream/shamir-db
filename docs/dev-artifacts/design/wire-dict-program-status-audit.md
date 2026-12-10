@@ -112,13 +112,13 @@ Missing: registry gate + per-slot grammar + protocol operand extension + the ser
 | Part | State | Evidence |
 |---|---|---|
 | Root grammar + sniff | DONE | OBSERVED `wire/preflight/root_sniff.rs`; spec §§2-3; roots converted (`db_message.rs:60-62,423-425`) |
-| One `encode_reply` with the request's codec | DONE | OBSERVED `wire/preflight/reply_encode.rs`; all native reply/stash sites use it (`handler/core.rs:571,616,840`) |
+| One `encode_reply` with the request's codec | DONE | OBSERVED `wire/preflight/reply/encode.rs`; all native reply/stash sites use it (`handler/core.rs:571,616,840`) |
 | Delivery cache split + subscription codec capture | DONE | OBSERVED `crates/server/shamir-server/src/engine/subscriptions/cache/deliver_cache.rs:17-30` (key carries `codec_discriminant`, CacheKey 6-tuple), `:52-68,75-111` (get/insert with codec); `core/bridge.rs:373-416` (codec consulted pre-fetch); commit `eb291d647` "codec in the delivery cache key, captured subscription codec, codec-stamped response stash, still Named on the wire (task #2063, reply round R2)" in current-branch history |
 | Push data payload producers accept the codec | DONE | OBSERVED `WIRE_BODY_CODEC.md:37-43` (`make_event_data`/`make_keys_data` take `codec: BodyCodec`, encode via `encode_reply(&payload, codec)`) |
 | Reply mirroring | DONE | OBSERVED `WIRE_BODY_CODEC.md:121-157` and per-site commits `fbb412d72`, `6eda4cc31`, `63c123834` |
 | Outer push envelope stays named | DONE (ruling as implemented) | OBSERVED `WIRE_BODY_CODEC.md:28-35` (`PushEnvelope` encoded with `BodyCodec::Named` in `push.rs`, outside the body selector); commit `eb291d647` message "still Named on the wire"; the numeric outer-push switch belongs to #2029 |
 | Replication | DONE | OBSERVED `wire/repl.rs:32-35,105-108` (`WireCodec` + remote) with numeric codec tests `wire/tests/repl_tests.rs:43-244`; the nested event/seed blobs keep their own named/versioned encoder (`WIRE_BODY_CODEC.md` scope; `wire-keyword-dictionary.md:92`) |
-| HTTP selector for bodyless requests | NOT DONE (server side) | OBSERVED `wire/preflight/reply_encode.rs:71-80`: "Nothing reads the header yet: it is wired into request handling in a later round"; `WIRE_BODY_CODEC.md:276-280`; the client already sends it on REST numeric (`WIRE_BODY_CODEC.md:270-275`) |
+| HTTP selector for bodyless requests | NOT DONE (server side) | OBSERVED `wire/preflight/reply/encode.rs:71-80`: "Nothing reads the header yet: it is wired into request handling in a later round"; `WIRE_BODY_CODEC.md:276-280`; the client already sends it on REST numeric (`WIRE_BODY_CODEC.md:270-275`) |
 Ledger: keep open until the selector wiring and numeric outer push envelopes land.
 
 ### #2072 WIRE-DICT-2.2g — typed reply DTOs
@@ -140,6 +140,12 @@ Missing per family (from the review, OBSERVED citations): export family blocked 
 | Named-compatibility fixtures for section-A consumers | NOT DONE | INFERRED absence; design target at `wire-keyword-dictionary.md:344` (step 8) and `wire-dict-2-step-7-reply-dtos.md:299` |
 Ledger: #2073 not startable as a close; its fixtures can be authored incrementally. Blocker: #2072 completion.
 
+**Reply contract decisions (release policy):**
+- O1 is decided: typed replies use the existing result-record slot with pinned IDs; the designated protocol slots require typed replies, while generic slots retain ordinary user data.
+- O2 is decided: preserve `in_doubt_reason` in the first numeric status contract; do not ship a dropped-field intermediate form.
+- O3 is decided: reserve reply ID 3; neither emit nor accept `SeedRepositoryStatus` until the real live status envelope and row shape have an agreed typed contract.
+- Implementation facts stay distinct from policy: step-7 conversions and the typed carrier remain pending in the audit's implementation inventory; this ruling is not evidence they shipped.
+
 ## 3. Ledger state (read from this branch's ledger code and shards)
 
 | Measure | Value | Evidence |
@@ -155,7 +161,7 @@ Ledger: #2073 not startable as a close; its fixtures can be authored incremental
 
 What the ledger tests enforce (OBSERVED, test names): three-way pending/converted/classified state with stale-pending rejection (`status.rs:101-121,215-236`; fixture `ledger_fixture_tests.rs:50`); duplicate and cross-shard duplicate rejection (`ledger_fixture_tests.rs:20-31`); every named snapshot type must have a state, every ledger entry must be a named snapshot type (`status.rs:198-213`); classified terminals/helpers must be named snapshot types (`status.rs:105-166`); detector accepts `WireCodec` derive in the pinned definition file or a complete `is_wire_mode()` pair, rejecting half pairs (`ledger_fixture_tests.rs:81-102`); moved definitions must report the exact snapshot pin to update (`pin_fixture_tests.rs:6,25`); adapter lint rejects `IndexedKeys`/`StrictIds` constructors outside codec source (`adapter_lint.rs`); round11–15 fixture tests gate the current mechanics (`round11_fixture_tests.rs` … `round15_fixture_tests.rs`, ls). Hooks inventory: `ledger/hooks.txt`, 89 lines (OBSERVED wc).
 
-## 4. Owner questions (open vs resolved)
+## 4. Decisions and open questions
 
 Resolved decisions (do NOT re-ask):
 - Mode vs mirrors, and the generator mechanism: proc-macro derive `shamir-wire-derive` with `remote="Self"` / `named_with` is merged and in use (OBSERVED `repl.rs:32-35`, `db_message.rs:60-62`; `wire-keyword-dictionary.md:356`).
@@ -165,42 +171,40 @@ Resolved decisions (do NOT re-ask):
 - Push outer-envelope named during rollout: orchestrator default, implemented as such (OBSERVED `wire-dict-2-reply-boundary-review.md:9` decision 3; `WIRE_BODY_CODEC.md:28-35`; commit `eb291d647` "still Named on the wire"). Resolved as a default; revisit only if a numeric subscriber must read outer frames.
 - STANDING decision: napi and the shell stay named (OBSERVED brief line 13).
 
-Still open (formal owner ratification INFERRED where the docs assign it to the owner but no recorded answer exists on this branch):
-| # | Question | Owning doc:line | Options | Written recommendation | Blocks | Ratification |
-|---|---|---|---|---|---|---|
-| O1 | Typed reply envelope: id table, discriminator, expected-slot rule (typed required at export-like slots in numeric mode; generic slots keep `"0"`/empty map as data) | `wire-dict-2-reply-boundary.md:173`; `wire-dict-2-reply-boundary-review.md:14,29` | record-slot `TypedReply` envelope vs root variants vs QueryValue key rewrite | envelope with pinned ids (`wire-dict-2-reply-boundary.md:53-66`) | #2072 all families, #2028 close, #2030 step-7 coverage | INFERRED open (review lists it "needs the owner") |
-| O2 | `in_doubt_reason`: preserve in the first numeric status contract vs ship dropped-field form | `wire-dict-2-reply-boundary.md:175`; review `:15,42` | (i) numeric DTO only; (ii) add field first | review: preserve it; never ship the drop as an intermediate format | #2072 migration family, #2028 close | INFERRED open |
-| O3 | SeedRepositoryStatus ownership: retire / typed `replication_status` contract / compatibility-only | `wire-dict-2-reply-boundary.md:176`; review `:44` | retire vs type the real envelope vs keep pending | orchestrator default: reserve reply-id 3, neither emit nor accept, shard row stays pending (`wire-dict-2-reply-boundary-review.md:8`) | #2072 (1 of the 10), #2063 replication-status typing | INFERRED open (default recorded) |
-| O4 | Exception list (string-valued DSL spellings, enumerated `FieldRuleDto.type`/`vector_metric`) | `wire-keyword-dictionary.md:22,164` | accept as enumerated vs overrule | design asks the owner to accept; no later doc rescinds it | #2031 strictness wording, #2030 terminal pins | INFERRED stands de facto (no string-DSL conversion in code) |
-| O5 | Named-path raw depth guard | `WIRE_BODY_CODEC.md:245-249` ("open decision"); `wire-dict-2-decode-points.md:180` | (a) raw walker on named too; (b) post-decode guards only; (c) rmp default 1024 | decode-points/operands: walker, threshold 256 proposed (`wire-dict-2-operands-preflight.md:56,143`); owner picks the constant | #2063 close, named ingress posture | OBSERVED labelled open by spec |
-| O6 | Bodyless HTTP selector API + compatibility error surfaces (pre-body 403s, WS-upgrade refusal, REST final-encode failure) | `WIRE_BODY_CODEC.md:276-280`; `wire-dict-2-reply-boundary.md:144-153`; review `:31,46` | extend `RestExecutor` vs context field vs service-side re-encode; which refusals mirror | header, request-scoped, body wins; owner sign-off on the listed exception surfaces | #2063 close, #2029, #2031 flip | INFERRED open |
-| O7 | Full generator/home/drift CI requirements beyond the landed ids tables (generated-code home for the full codec under the 7-entry layout limit; generator-drift CI step; doc/vector-only diffs do not trigger `ts-unit`) | `wire-dict-4-ts-codec.md:250,253` (q 1, q 4; `src/core/protocol/` measured at 7; `affected_crates.py` selector behaviour `:198-215`) | committed generated module + drift CI step vs build-time gen vs runtime interpreter; treat generator/vector dirs as `run_ts` inputs vs fallback vs always run | (a) and selector-input change | #2030 C4b | INFERRED open (design-stage; no merged ruling found) |
-| O8 | Operand extension allocation + per-slot executable grammar (`$ref`, marker siblings) + server-side literal-only check on `records_idmsgpack` | `wire-dict-4-ts-codec.md:254` (q 5); `wire-dict-2-operands-preflight.md:142-146` | ext-in-snapshot vs negotiated; per-slot grammar vs blanket `$` rejection vs preserve recognizer disagreement; typed error class for forged id-rows | fixed allocation + per-slot registry; literal-only check tied to the registry | #2062 remainder, #2030 operand vectors/TS `execute` | INFERRED open |
-| O9 | Push snapshot root graph: extend snapshot roots vs field-closure only | `wire-dict-4-ts-codec.md:255` (q 6) | new roots vs closure | (a) extend roots | #2030 push decode, #2029 numeric outer pushes | INFERRED open |
-| O10 | TS cutover mode and scalar API (`bigint` strictness / safe-range `number`) | `wire-dict-4-ts-codec.md:251-252` (q 2, q 3) | hard switch vs dual decoder; strict `bigint` vs `number\|bigint` | hard switch; strict `bigint`, recorded in API docs | #2030, #2031 | INFERRED open |
-| O11 | Final strict flip: whether/when named is removed and the flag mechanism | `WIRE_BODY_CODEC.md:410-411` ("separate, later owner decision"); `wire-dict-2-decode-points.md:187` (item 8) | compile-time feature vs runtime config | runtime config with the legacy e2e probe as the gate | #2031 entirely | OBSERVED spec defers it to the owner |
+## 4.1 Resolved release dispositions
 
-## 5. Critical path to programme close
+These policy decisions are settled; related coding and verification remain owned by their implementation tasks:
+- Typed replies use the result-record slot with pinned IDs; require the typed envelope at designated protocol slots, while preserving generic user data.
+- Preserve `in_doubt_reason` in the initial numeric status contract; do not ship a dropped-field intermediate form.
+- Reserve reply ID 3. Do not treat `SeedRepositoryStatus` as the live status DTO until a typed producer/reader contract is selected; that contract remains implementation work.
+- Keep string-valued DSL exceptions narrow, limited to the enumerated fields.
+- A complete HTTP body selects its own codec; only bodyless HTTP requests use the request-scoped selector. Exact refusal/error cases remain implementation details.
+- Keep generated TypeScript tables checked in with drift checks and explicit push roots.
+- Use fixed snapshot-tracked operand allocation, per-slot grammar, and literal-only id rows; do not reject arbitrary user keys globally.
+- Use a hard TypeScript cutover only after parity and rollout gates; accept safe integers as `number`, require `bigint` above `Number.MAX_SAFE_INTEGER`.
+- Keep named compatibility until Rust/TypeScript parity, consumer rollout, and the legacy probe are green; no permanent second codec or unconditional flip. Cutover mechanics remain implementation work.
 
-Rough size in rounds of one executor session. "Owner" items need an owner answer before the executor work they gate.
 
-| Order | Item | Who | Depends on | Size |
-|---|---|---|---|---|
-| 1 | Ratify O1 (envelope id table + expected-slot rule), O2 (`in_doubt_reason`), O3 (seed ownership; default known), O6 (selector API + error surfaces) | Owner | — | owner session |
-| 2 | Typed reply boundary: `TypedReply` carrier, `QueryRecord`/`QueryResult.value` grant carrier, snapshot/ratchet bookkeeping — NOT started today (no `TypedReply` symbol in the tree, INFERRED) | Executor after O1 | O1 | 1–2 |
-| 3 | Export family R3 (5 DTOs, one per commit, producer→reader traces) | Executor after 2 | O1, 2 | 2 |
-| 4 | Changes-since family R4 (4 DTOs) with high-u64 controls | Executor after 2 | 2 | 1–2 |
-| 5 | Seed gate commit (O3 decision, not conversion) + migration family R5/R6 (6 DTOs) | Executor after O2/O3 | O2, O3, 2–4 | 2–3 |
-| 6 | Bodyless HTTP header selector server wiring (after O6); named-depth guard implementation (after O5) | Executor after O5/O6 | O5, O6 | 1 |
-| 7 | Operand registry scanner gate + per-slot grammar + protocol operand extension + server-side `records_idmsgpack` literal-only check (scanner part can start now) | Executor; grammar part after O8 | O8 | 2–3 |
-| 8 | TS codec C4b: full type graph, parity vectors for Filter/BatchOp/step-7 DTOs, switch TS network paths to numeric — scope per brief lives on another branch, NOT read here; no "ready plan" claim is made | Executor after its branch plan is read in an allowed round | O7, O8, O10; vectors from 3–5 | 4–6 |
-| 9 | #2029 remainder: `TokenWsOptions.with_body_codec` parity; numeric outer push envelopes (after O9) | Executor now (WS option); pushes after O9 | O9 | 1–2 |
-| 10 | #2073 close: ratchet to zero pending (needs 3–5), named-compat fixtures for section-A consumers | Executor after 3–5 | 3–5 | 1 |
-| 11 | #2031: remove named decode/reply paths, old-protocol fixture, current-client nested-named/named-reply tests, live TS+napi suites by dispatch with recorded runs, spec/guide, re-measure #2026 | Executor after 8–10 + owner O11 | O11; CI dispatch | 2–3 + CI |
+|---|---|---|---|
 
-Executor-now items (no owner input needed): item 4, the registry-scanner part of 7, the WS-option part of 9, item 10 (fixtures), and authoring the #2031 legacy fixture. Everything gated by O1/O2/O3 (typed replies), O5/O6 (ingress), O8 (operand grammar) and O11 (flip) waits for the owner. This path does NOT assume any of the six step-7 DTO families is already converted (INFERRED from the pending shard; the ordering itself is INFERRED framing).
+## Historical implementation notes
 
-## 6. Calibration notes
+The release-policy decisions above are settled. Historical implementation findings below describe the state recorded in the 2026-12-02 audit only; current implementation status remains with #416.
+
+
+|
+| Previous audit item | Recorded implementation finding | Settled release disposition |
+|---|---|---|
+
+
+
+
+
+
+## Historical audit notes (recorded on 2026-12-02; not current release decisions)
+
+The release-policy dispositions are in §4.1. Prior implementation status is preserved here only as historical context, not as a current-progress assertion.
+
 
 - Revision 2 (2026-12-02) corrected: #2062 five-marker classification is implemented (commit `c87011508`, verified in current-branch history); the effective-id snapshot claim narrowed to the preflight subset; #2063 cache/subscription-codec rows re-evidenced from current source; #2072 drift-proof framing and the migration-forms treatment corrected; owner-question list split into resolved-by-code/default vs open; critical path rebuilt without a pre-existing typed carrier.
 - Commit `e056cb474` (numeric e2e legs, task #2090) is an ancestor of this branch's HEAD: OBSERVED `git merge-base --is-ancestor e056cb474 HEAD` succeeds, merged by `8f27ea1e8`.

@@ -323,6 +323,8 @@ Accounting is per pair only. On quota exhaustion, evict the lowest-count then ol
 
 ### 5.3. Client verifies
 
+Release policy: the SCRAM end state requires identity verification before the client releases `client_proof`. This document describes the current, different order: `client_proof` is sent before `auth_ok` and its `identity_sig` is received (see §2.3–2.4 and `crates/client/shamir-client/src/client/handshake/scram.rs:125–138`). This policy note does not change the handshake fields or order; do not start the held rollout or change protocol version without the owner's protocol decision.
+
 ```
 // 1. SCRAM mutual auth
 expected = HMAC-SHA256(server_key, auth_message)
