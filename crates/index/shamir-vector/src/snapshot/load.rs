@@ -132,6 +132,13 @@ pub(crate) async fn load_snapshot_with_intent(
             "invalid dimensions or HNSW parameters".into(),
         ));
     }
+    if sidecar
+        .vectors
+        .iter()
+        .any(|(_, vector)| vector.iter().any(|coordinate| !coordinate.is_finite()))
+    {
+        return Err(SnapshotError::Corrupt("non-finite vector body".into()));
+    }
     let quantized = sidecar.quantization.is_some();
     if quantized != (manifest.qgraph_chunks > 0 && manifest.qdata_chunks > 0)
         || (!quantized && (manifest.qgraph_chunks != 0 || manifest.qdata_chunks != 0))

@@ -122,13 +122,14 @@ fn watchdog(case: &str, input: &str, body: impl FnOnce() + Send + 'static) {
 }
 
 /// Typed-outcome assertion: any `TlsConfigError` variant or a documented `Ok`
-/// is acceptable; the point is that the outcome is one of the four typed
-/// variants, never an opaque panic or silent discard.
+/// is acceptable; the point is that every outcome is a typed variant, never
+/// an opaque panic or silent discard.
 fn assert_typed_outcome<T>(result: Result<T, TlsConfigError>) {
     match result {
         Ok(_) => {}
         Err(e) => match e {
             TlsConfigError::Pem(_)
+            | TlsConfigError::InvalidPemStructure
             | TlsConfigError::NoKeyInPem
             | TlsConfigError::Rustls(_)
             | TlsConfigError::Rcgen(_) => {}
@@ -159,13 +160,8 @@ fn replace_at(src: &str, off: usize, repl: char) -> Option<String> {
     Some(out)
 }
 
-/// Every proper prefix of the seed cert PEM ends in a typed outcome. PEM
-/// contract: `CertificateDer::pem_slice_iter` accepts a final section whose
-/// END line is present but followed by no trailing newline, so a prefix that
-/// removed ONLY the final newline still parses the complete certificate and
-/// the build succeeds (`Ok`) — that is an accepted, structurally complete
-/// input, not a corruption being waved through. Any shorter prefix must be a
-/// typed refusal.
+/// Any incomplete certificate prefix is refused; the only complete prefix
+/// without its final LF retains the matching key and builds a config.
 #[test]
 fn pem_hostile_every_cert_prefix_is_typed() {
     let (cert, key) = seed();
@@ -176,30 +172,26 @@ fn pem_hostile_every_cert_prefix_is_typed() {
             break;
         }
         let prefix: String = chars[..idx + 1].iter().map(|(_, c)| c).collect();
+        let is_complete_without_lf =
+            prefix.trim_end_matches(['\n', '\r']) == cert.trim_end_matches(['\n', '\r']);
         let case_in = format!("cert-prefix@{off}:{ch:?}");
         watchdog(&case_in, &prefix, {
             let key = key.clone();
             let prefix = prefix.clone();
             move || {
-                let r = make_server_config_from_pem(&prefix, &key);
-                match r {
-                    // Complete section retained (newline optional at EOF).
-                    Ok(_) => {}
-                    Err(e) => match e {
-                        TlsConfigError::Pem(_)
-                        | TlsConfigError::NoKeyInPem
-                        | TlsConfigError::Rustls(_) => {}
-                        other => panic!("case cert-prefix@{off}: unexpected Rcgen: {other:?}"),
-                    },
+                let result = make_server_config_from_pem(&prefix, &key);
+                if is_complete_without_lf {
+                    assert!(result.is_ok(), "complete PEM without LF must build");
+                } else {
+                    assert!(result.is_err(), "incomplete PEM prefix must be refused");
                 }
             }
         });
     }
 }
 
-/// Every proper prefix of the seed key PEM: typed outcome, same PEM contract
-/// as the cert prefixes (a prefix keeping the whole PKCS#8 section minus the
-/// final newline is accepted; anything shorter is a typed refusal).
+/// Any incomplete PKCS#8 prefix is refused; a complete section without its
+/// final LF remains accepted.
 #[test]
 fn pem_hostile_every_key_prefix_is_typed() {
     let (cert, key) = seed();
@@ -210,18 +202,18 @@ fn pem_hostile_every_key_prefix_is_typed() {
             break;
         }
         let prefix: String = chars[..idx + 1].iter().map(|(_, c)| c).collect();
+        let is_complete_without_lf =
+            prefix.trim_end_matches(['\n', '\r']) == key.trim_end_matches(['\n', '\r']);
         let case_in = format!("key-prefix@{off}");
         watchdog(&case_in, &prefix, {
             let cert = cert.clone();
             let prefix = prefix.clone();
             move || {
-                let r = make_server_config_from_pem(&cert, &prefix);
-                match r {
-                    Ok(_) => {}
-                    Err(e) => match e {
-                        TlsConfigError::Pem(_) | TlsConfigError::NoKeyInPem => {}
-                        other => panic!("case key-prefix@{off}: unexpected {other:?}"),
-                    },
+                let result = make_server_config_from_pem(&cert, &prefix);
+                if is_complete_without_lf {
+                    assert!(result.is_ok(), "complete PEM without LF must build");
+                } else {
+                    assert!(result.is_err(), "incomplete PEM prefix must be refused");
                 }
             }
         });
@@ -368,7 +360,7 @@ fn pem_hostile_crlf_line_endings_still_accepted() {
 }
 
 /// Missing END line: a cert section opened but never closed is a structurally
-/// invalid PEM document and must be a typed refusal (`Pem` parse error).
+/// invalid PEM document and must be a typed `InvalidPemStructure` refusal.
 #[test]
 fn pem_hostile_missing_end_line_is_typed_refusal() {
     let (cert, key) = seed();
@@ -382,8 +374,10 @@ fn pem_hostile_missing_end_line_is_typed_refusal() {
         move || {
             let r = make_server_config_from_pem(&open, &key);
             match r {
-                Err(TlsConfigError::Pem(_)) => {}
-                other => panic!("case missing-end: expected Pem error, got {other:?}"),
+                Err(TlsConfigError::InvalidPemStructure) => {}
+                other => {
+                    panic!("case missing-end: expected InvalidPemStructure, got {other:?}")
+                }
             }
         }
     });
@@ -405,6 +399,7 @@ fn pem_hostile_swapped_cert_and_key_is_typed_refusal() {
             let r = make_server_config_from_pem(&key, &cert);
             match r {
                 Err(TlsConfigError::NoKeyInPem)
+                | Err(TlsConfigError::InvalidPemStructure)
                 | Err(TlsConfigError::Pem(_))
                 | Err(TlsConfigError::Rustls(_)) => {}
                 Ok(_) => panic!("case swapped: swapped cert/key must not build a config"),
@@ -530,7 +525,9 @@ fn pem_hostile_error_display_does_not_echo_private_key() {
                 .err()
                 .unwrap_or_else(|| panic!("NUL-mutated key must be refused"));
             match err {
-                TlsConfigError::Pem(_) | TlsConfigError::NoKeyInPem => {}
+                TlsConfigError::Pem(_)
+                | TlsConfigError::InvalidPemStructure
+                | TlsConfigError::NoKeyInPem => {}
                 other => panic!("expected Pem/NoKeyInPem refusal, got variant {other:?}"),
             }
             let display = format!("{err}");
@@ -601,8 +598,9 @@ fn pem_hostile_empty_cert_is_typed_no_certificates() {
     watchdog("empty-cert", "", move || {
         let err = make_server_config_from_pem("", &key).expect_err("empty cert must be refused");
         match err {
-            TlsConfigError::Rustls(rustls::Error::NoCertificatesPresented) => {}
-            other => panic!("case empty-cert: expected NoCertificatesPresented, got {other:?}"),
+            TlsConfigError::Rustls(rustls::Error::NoCertificatesPresented)
+            | TlsConfigError::InvalidPemStructure => {}
+            other => panic!("case empty-cert: expected typed refusal, got {other:?}"),
         }
     });
 }
@@ -629,7 +627,9 @@ fn pem_hostile_whitespace_key_is_typed_refusal() {
     watchdog("ws-key", &cert_in, move || {
         let err = make_server_config_from_pem(&cert, " \r\n\t ").expect_err("must be refused");
         match err {
-            TlsConfigError::NoKeyInPem | TlsConfigError::Pem(_) => {}
+            TlsConfigError::NoKeyInPem
+            | TlsConfigError::InvalidPemStructure
+            | TlsConfigError::Pem(_) => {}
             other => panic!("case ws-key: expected Pem/NoKeyInPem, got {other:?}"),
         }
     });

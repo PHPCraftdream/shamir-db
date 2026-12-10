@@ -1,0 +1,79 @@
+use crate::admin::{AddSchemaRuleOp, ConstraintsDto, FieldRuleDto};
+use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
+use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+
+fn value() -> AddSchemaRuleOp {
+    AddSchemaRuleOp {
+        add_schema_rule: "users".into(),
+        repo: "main".into(),
+        rule: FieldRuleDto {
+            path: vec!["name".into()],
+            r#type: "string".into(),
+            constraints: ConstraintsDto {
+                required: Some(true),
+                min_len: Some(2),
+                ..ConstraintsDto::default()
+            },
+            keyset_safe: false,
+        },
+    }
+}
+
+const NAMED: &[u8] = &[
+    0x83, 0xaf, b'a', b'd', b'd', b'_', b's', b'c', b'h', b'e', b'm', b'a', b'_', b'r', b'u', b'l',
+    b'e', 0xa5, b'u', b's', b'e', b'r', b's', 0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm', b'a', b'i',
+    b'n', 0xa4, b'r', b'u', b'l', b'e', 0x84, 0xa4, b'p', b'a', b't', b'h', 0x91, 0xa4, b'n', b'a',
+    b'm', b'e', 0xa4, b't', b'y', b'p', b'e', 0xa6, b's', b't', b'r', b'i', b'n', b'g', 0xa8, b'r',
+    b'e', b'q', b'u', b'i', b'r', b'e', b'd', 0xc3, 0xa7, b'm', b'i', b'n', b'_', b'l', b'e', b'n',
+    0x02,
+];
+
+const NUMERIC: &[u8] = &[
+    0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0xa4, b'm', b'a', b'i', b'n', 0x02, 0x84,
+    0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0xa6, b's', b't', b'r', b'i', b'n', b'g', 0x03,
+    0xc3, 0x0a, 0x02,
+];
+
+#[test]
+fn add_schema_rule_exact_named_and_numeric_bytes() {
+    let value = value();
+    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), NAMED);
+    assert_eq!(
+        rmp_serde::from_slice::<AddSchemaRuleOp>(NAMED).unwrap(),
+        value
+    );
+    assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
+    assert_eq!(wire_decode::<AddSchemaRuleOp>(NUMERIC).unwrap(), value);
+    assert!(!is_wire_mode());
+}
+
+#[test]
+fn add_schema_rule_rejects_unknown_and_positional_payloads() {
+    let named_unknown = [
+        0x84, 0xaf, b'a', b'd', b'd', b'_', b's', b'c', b'h', b'e', b'm', b'a', b'_', b'r', b'u',
+        b'l', b'e', 0xa1, b't', 0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm', b'a', b'i', b'n', 0xa4,
+        b'r', b'u', b'l', b'e', 0x84, 0xa4, b'p', b'a', b't', b'h', 0x90, 0xa4, b't', b'y', b'p',
+        b'e', 0xa6, b's', b't', b'r', b'i', b'n', b'g', 0xa5, b'b', b'o', b'g', b'u', b's', 0xc2,
+    ];
+    assert!(rmp_serde::from_slice::<AddSchemaRuleOp>(&named_unknown).is_err());
+    let unknown_id = [
+        0x84, 0x00, 0xa1, b't', 0x01, 0xa4, b'm', b'a', b'i', b'n', 0x02, 0x84, 0x00, 0x91, 0xa4,
+        b'n', b'a', b'm', b'e', 0x01, 0xa6, b's', b't', b'r', b'i', b'n', b'g', 0x03, 0xc3, 0x0a,
+        0x02, 0x03, 0xc0,
+    ];
+    let error = wire_decode::<AddSchemaRuleOp>(&unknown_id).unwrap_err();
+    assert!(
+        typed_error_contract::matches(&error, Expected::Decode),
+        "{error:?}"
+    );
+    assert!(format!("{error:?}")
+        .contains("invalid value: integer `3`, expected field index 0 <= i < 3"));
+    let error =
+        wire_decode::<AddSchemaRuleOp>(&[0x93, 0xa1, b't', 0xa4, b'm', b'a', b'i', b'n', 0x80])
+            .unwrap_err();
+    assert!(
+        matches!(error, StrictIdsError::PositionalStruct),
+        "{error:?}"
+    );
+    assert!(!is_wire_mode());
+}
