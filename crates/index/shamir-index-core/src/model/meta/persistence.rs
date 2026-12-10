@@ -194,11 +194,11 @@ pub(crate) fn decode_persisted_indexes_with_version(
     bytes: &[u8],
 ) -> Result<(u16, PersistedIndexes), shamir_storage::error::DbError> {
     let (version, mut persisted) =
-        match MetaEnvelope::<PersistedIndexes>::open_accepting(bytes, &[1, 2]) {
+        match MetaEnvelope::<PersistedIndexes>::open_accepting_exact(bytes, &[1, 2]) {
             Ok((version, p)) => Ok((version, p)),
             Err(MetaError::Decode(new_err)) => {
                 // Possible pre-`state` blob — try the legacy shadow shape.
-                match MetaEnvelope::<forward_compat::PersistedIndexesNoState>::open(bytes) {
+                match MetaEnvelope::<forward_compat::PersistedIndexesNoState>::open_exact(bytes) {
                     Ok(legacy) => {
                         log::warn!(
                             "index2 metadata: decoded with pre-`state` legacy fallback \

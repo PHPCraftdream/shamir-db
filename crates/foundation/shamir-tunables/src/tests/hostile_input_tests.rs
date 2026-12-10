@@ -11,11 +11,9 @@
 //!
 //! Documented policy being asserted:
 //! * value is `raw`, whitespace-trimmed, parsed as a base-10 `u64`;
-//! * parse failure, `None`, or (for the two interner knobs only)
-//!   an accepted-but-zero value falls back to the compiled-in default;
-//! * `parse_vector_snapshot_delta_threshold` intentionally does NOT
-//!   filter zero (inventory line for `lib.rs:198`: "does not filter
-//!   zero").
+//! * parse failure, `None`, or an accepted-but-zero value falls back to
+//!   the compiled-in default (the two interner knobs and the vector
+//!   delta threshold: a zero threshold would snapshot on every commit).
 //!
 //! Every case runs on a dedicated watchdog worker thread (32 MiB
 //! stack, 2 s deadline). NOTE: the watchdog is a *join deadline*, not
@@ -125,7 +123,7 @@ fn alloc_armed<R>(body: impl FnOnce() -> R) -> (R, u64) {
 // ---------------------------------------------------------------------------
 
 /// Reference for the documented trim/parse/fallback policy.
-/// `reject_zero == true` models the interner parsers' `.filter(|v| *v > 0)`.
+/// `reject_zero == true` models the parsers' `.filter(|v| *v > 0)`.
 fn policy_reference(raw: Option<&str>, default: u64, reject_zero: bool) -> u64 {
     match raw.and_then(|s| s.trim().parse::<u64>().ok()) {
         Some(v) if reject_zero && v == 0 => default,
@@ -209,7 +207,7 @@ fn assert_case(parser_kind: ParserKind, case: &str, raw: &str) {
         }
         ParserKind::VectorDelta => (
             VECTOR_SNAPSHOT_DELTA_THRESHOLD,
-            false,
+            true,
             parse_vector_snapshot_delta_threshold,
         ),
     };

@@ -39,9 +39,9 @@ pub(super) fn seed_ops() -> Vec<DeltaOp> {
 }
 
 /// Decode through the production delta-chunk decoder
-/// (`load.rs:581 decode_delta_chunk` wraps exactly this `MetaEnvelope::open`).
+/// (`load.rs:581 decode_delta_chunk` wraps exactly this `MetaEnvelope::open_exact`).
 pub(super) fn decode_delta(bytes: &[u8]) -> Result<Vec<DeltaOp>, MetaError> {
-    MetaEnvelope::<Vec<DeltaOp>>::open(bytes)
+    MetaEnvelope::<Vec<DeltaOp>>::open_exact(bytes)
 }
 
 pub(super) fn ops_equal(expected: &[DeltaOp], actual: &[DeltaOp]) -> bool {
