@@ -7,15 +7,16 @@ use shamir_index_core::kind::VectorMetric;
 use shamir_index_core::meta_envelope::MetaEnvelope;
 
 use crate::snapshot::codec::chunk_key;
+use crate::snapshot::codec::{manifest_key, sidecar_key};
 use crate::snapshot::legacy::decode_sidecar;
+use crate::snapshot::manifest::{integrity_bytes, integrity_key};
 use crate::snapshot::{
     SnapshotManifest, SnapshotSidecar, HNSW_RS_VERSION, SNAPSHOT_FORMAT_VERSION,
 };
 
 use super::support::{
-    assert_load_rejects, chunk_with, empty_chunk, integrity_bytes, integrity_key, manifest_bytes,
-    manifest_key, run_case, sidecar_bytes, sidecar_key, store_with, valid_entries, valid_vectors,
-    DIM, KS,
+    assert_load_rejects, chunk_with, empty_chunk, manifest_bytes, run_case, sidecar_bytes,
+    store_with, valid_entries, valid_vectors, DIM, KS,
 };
 
 // ===========================================================================

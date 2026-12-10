@@ -5,13 +5,14 @@
 
 use shamir_index_core::meta_envelope::{MetaEnvelope, MetaError};
 
+use crate::snapshot::codec::{manifest_key, sidecar_key};
 use crate::snapshot::legacy::decode_manifest;
-use crate::snapshot::{SnapshotError, SnapshotManifest, SNAPSHOT_FORMAT_VERSION};
+use crate::snapshot::manifest::{integrity_bytes, integrity_key};
+use crate::snapshot::{SnapshotError, SnapshotManifest, HNSW_RS_VERSION, SNAPSHOT_FORMAT_VERSION};
 
 use super::support::{
-    assert_read_manifest_rejects, integrity_bytes, integrity_key, manifest_bytes, manifest_key,
-    manifest_with_version, run_case, sidecar_bytes, sidecar_key, store_with, valid_vectors,
-    HNSW_RS_VERSION, KS,
+    assert_read_manifest_rejects, manifest_bytes, manifest_with_version, run_case, sidecar_bytes,
+    store_with, valid_vectors, KS,
 };
 
 // ===========================================================================

@@ -10,17 +10,15 @@ use shamir_index_core::kind::VectorMetric;
 use shamir_index_core::meta_envelope::MetaEnvelope;
 
 use crate::quant::quant_meta::QuantMeta;
-use crate::snapshot::codec::{chunk_key, QUANT_METHOD_SQ8};
+use crate::snapshot::codec::{chunk_key, manifest_key, sidecar_key, QUANT_METHOD_SQ8};
 use crate::snapshot::legacy::decode_sidecar;
 use crate::snapshot::load_snapshot;
-use crate::snapshot::{
-    SnapshotManifest, SnapshotSidecar, HNSW_RS_VERSION, SNAPSHOT_FORMAT_VERSION,
-};
+use crate::snapshot::manifest::{integrity_bytes, integrity_key};
+use crate::snapshot::{SnapshotSidecar, HNSW_RS_VERSION, SNAPSHOT_FORMAT_VERSION};
 
 use super::support::{
-    assert_load_rejects, empty_chunk, input_prefix, integrity_bytes, integrity_key, manifest_bytes,
-    manifest_key, quant_manifest_bytes, quantized_entries, run_case, sidecar_bytes, sidecar_key,
-    store_with, ASYNC_CASE_TIMEOUT, DIM, KS,
+    assert_load_rejects, empty_chunk, input_prefix, manifest_bytes, quant_manifest_bytes,
+    quantized_entries, run_case, sidecar_bytes, store_with, ASYNC_CASE_TIMEOUT, DIM, KS,
 };
 
 // ===========================================================================
