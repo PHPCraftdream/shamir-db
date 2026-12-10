@@ -360,7 +360,7 @@ fn pem_hostile_crlf_line_endings_still_accepted() {
 }
 
 /// Missing END line: a cert section opened but never closed is a structurally
-/// invalid PEM document and must be a typed refusal (`Pem` parse error).
+/// invalid PEM document and must be a typed `InvalidPemStructure` refusal.
 #[test]
 fn pem_hostile_missing_end_line_is_typed_refusal() {
     let (cert, key) = seed();
@@ -374,8 +374,10 @@ fn pem_hostile_missing_end_line_is_typed_refusal() {
         move || {
             let r = make_server_config_from_pem(&open, &key);
             match r {
-                Err(TlsConfigError::Pem(_)) => {}
-                other => panic!("case missing-end: expected Pem error, got {other:?}"),
+                Err(TlsConfigError::InvalidPemStructure) => {}
+                other => {
+                    panic!("case missing-end: expected InvalidPemStructure, got {other:?}")
+                }
             }
         }
     });
