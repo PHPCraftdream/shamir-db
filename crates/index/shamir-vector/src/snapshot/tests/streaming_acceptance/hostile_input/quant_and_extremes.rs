@@ -17,8 +17,8 @@ use crate::snapshot::manifest::{integrity_bytes, integrity_key};
 use crate::snapshot::{SnapshotSidecar, HNSW_RS_VERSION, SNAPSHOT_FORMAT_VERSION};
 
 use super::support::{
-    assert_load_rejects, empty_chunk, input_prefix, manifest_bytes, quant_manifest_bytes,
-    quantized_entries, run_case, sidecar_bytes, store_with, ASYNC_CASE_TIMEOUT, DIM, KS,
+    assert_load_rejects, empty_chunk, manifest_bytes, quant_manifest_bytes, quantized_entries,
+    run_case, sidecar_bytes, store_with, ASYNC_CASE_TIMEOUT, DIM, KS,
 };
 
 // ===========================================================================
@@ -162,14 +162,10 @@ async fn quant_meta_nonfinite_params_are_rejected_before_graph_load() {
     .await;
 }
 
-/// SUSPECTED FINDING probe (documented, not asserted either way): a fully
-/// consistent store whose ONLY hostile property is NaN vector bodies.
-/// Earlier cases paired NaN/Inf with unrelated quantizer/manifest
-/// mismatches, which made them vacuous. Here the outcome is reported in the
-/// test log; the case asserts only that the load completes without panic
-/// and within the 2s timeout. Run with --nocapture to read the finding.
+/// This consistent sidecar reaches the finite-body gate before the deliberately
+/// empty graph sections can be passed to the graph loader.
 #[tokio::test]
-async fn nan_vector_bodies_load_outcome_is_reported() {
+async fn nan_vector_bodies_are_rejected_before_graph_load() {
     let nan_vectors = vec![(0, vec![f32::NAN, 2.0]), (1, vec![3.0, 4.0])];
     let manifest = manifest_bytes();
     let sidecar = sidecar_bytes(nan_vectors, None, HNSW_RS_VERSION);
@@ -184,34 +180,17 @@ async fn nan_vector_bodies_load_outcome_is_reported() {
         ),
     ])
     .await;
-    let case_owned = "nan_bodies_probe".to_string();
-    let detail_owned =
-        "fully consistent store, only hostile property is NaN vector bodies".to_string();
-    let mut handle = tokio::spawn(async move { load_snapshot(&store, KS).await.err() });
-    let joined = tokio::time::timeout(ASYNC_CASE_TIMEOUT, &mut handle).await;
-    match joined {
-        Ok(Ok(Some(error))) => eprintln!(
-            "SUSPECTED FINDING: load_snapshot with NaN vector bodies was REJECTED \
-             with {error:?} (rejection cause may be the empty graph sections, \
-             NOT the NaN values — this probe does not attribute the cause)"
-        ),
-        Ok(Ok(None)) => eprintln!(
-            "SUSPECTED FINDING: load_snapshot ACCEPTED NaN vector bodies — \
-             no is_finite guard on vector data at the load path"
-        ),
-        Ok(Err(join)) => panic!(
-            "case {case_owned} panicked: {join} \
-             (detail={detail_owned} input_prefix={})",
-            input_prefix(&sidecar)
-        ),
+    let mut handle = tokio::spawn(async move { load_snapshot(&store, KS).await });
+    match tokio::time::timeout(ASYNC_CASE_TIMEOUT, &mut handle).await {
+        Ok(Ok(Err(crate::snapshot::SnapshotError::Corrupt(message)))) => {
+            assert_eq!(message, "non-finite vector body");
+        }
+        Ok(Ok(Err(error))) => panic!("unexpected snapshot refusal: {error:?}"),
+        Ok(Ok(Ok(_))) => panic!("NaN vector body was accepted"),
+        Ok(Err(join)) => panic!("snapshot load task failed: {join}"),
         Err(_) => {
             handle.abort();
-            panic!(
-                "case {case_owned} TIMED OUT after {:?} — possible hang \
-                 (detail={detail_owned} input_prefix={})",
-                ASYNC_CASE_TIMEOUT,
-                input_prefix(&sidecar)
-            );
+            panic!("snapshot load timed out after {ASYNC_CASE_TIMEOUT:?}");
         }
     }
 }

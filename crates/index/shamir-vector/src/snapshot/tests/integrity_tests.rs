@@ -17,6 +17,7 @@ use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{KvOp, RecordKey, Store};
 use shamir_types::types::record_id::RecordId;
+use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -173,6 +174,68 @@ async fn assert_semantic_rejection(
             Ok(_) => panic!("{case}, checked={checked}: corrupt snapshot accepted"),
         }
     }
+}
+
+fn vector_bodies(adapter: &HnswAdapter) -> BTreeMap<usize, Vec<f32>> {
+    let mut bodies = BTreeMap::new();
+    adapter.for_each_vector(|internal, vector| {
+        bodies.insert(internal, vector.to_vec());
+    });
+    bodies
+}
+
+#[tokio::test]
+async fn writer_snapshot_load_rejects_nonfinite_vector_bodies_and_accepts_finite_bodies() {
+    let (store, _) = fixture(false).await;
+    let (manifest, original) = metadata(&store).await;
+    let original_contents: BTreeMap<_, _> = original
+        .vectors
+        .iter()
+        .map(|(internal, vector)| (*internal, vector.clone()))
+        .collect();
+    assert_eq!(
+        vector_bodies(&load_snapshot(&store, KS).await.unwrap()),
+        original_contents
+    );
+    assert!(original_contents
+        .values()
+        .flatten()
+        .any(|coordinate| *coordinate == 0.0));
+    assert!(original_contents
+        .values()
+        .flatten()
+        .any(|coordinate| coordinate.is_finite() && *coordinate != 0.0));
+
+    for (label, coordinate) in [
+        ("nan", f32::NAN),
+        ("positive infinity", f32::INFINITY),
+        ("negative infinity", f32::NEG_INFINITY),
+    ] {
+        let mut sidecar = original.clone();
+        sidecar.vectors[1].1[0] = coordinate;
+        publish_metadata(&store, &manifest, &sidecar, true).await;
+        match load_snapshot(&store, KS).await {
+            Err(SnapshotError::Corrupt(message)) => {
+                assert_eq!(message, "non-finite vector body", "{label}");
+            }
+            Err(error) => panic!("{label}: unexpected error {error:?}"),
+            Ok(_) => panic!("{label}: non-finite vector body accepted"),
+        }
+        assert_eq!(read_manifest(&store, KS).await.unwrap().gen, manifest.gen);
+    }
+
+    publish_metadata(&store, &manifest, &original, true).await;
+    assert_eq!(
+        vector_bodies(&load_snapshot(&store, KS).await.unwrap()),
+        original_contents
+    );
+
+    let mut with_zero = original.clone();
+    with_zero.vectors[1].1[0] = 0.0;
+    publish_metadata(&store, &manifest, &with_zero, true).await;
+    let reopened = load_snapshot(&store, KS).await.unwrap();
+    let expected: BTreeMap<_, _> = with_zero.vectors.into_iter().collect();
+    assert_eq!(vector_bodies(&reopened), expected);
 }
 
 #[tokio::test]
