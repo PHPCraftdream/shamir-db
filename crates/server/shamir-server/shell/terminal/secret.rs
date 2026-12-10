@@ -339,6 +339,17 @@ fn read_env_secret(name: &'static str) -> Result<Zeroizing<Vec<u8>>, ShellError>
     })
 }
 
+/// Consumes bytes up to and including the next LF (or EOF/error), so an
+/// over-long line's refusal leaves the stream positioned at the start of
+/// the next line; no allocation.
+fn drain_to_lf(mut next_byte: impl FnMut() -> Result<Option<u8>, ShellError>) {
+    while let Ok(Some(byte)) = next_byte() {
+        if byte == b'\n' {
+            return;
+        }
+    }
+}
+
 /// The one bounded reader every source uses: 4096-byte cap (overflow is a
 /// typed error, never a truncated secret), the buffer is allocated once at
 /// `SECRET_MAX_BYTES + 1` capacity (a growing secret never reallocates and
@@ -349,7 +360,9 @@ fn read_env_secret(name: &'static str) -> Result<Zeroizing<Vec<u8>>, ShellError>
 /// strips EXACTLY ONE LF or CRLF line terminator and nothing else: a bare
 /// CR at EOF is content and is kept, and in CRCRLF only the second CR (the
 /// one paired with the LF) is popped — the first CR stays. Interior CR/LF
-/// bytes are never touched.
+/// bytes are never touched. A `SecretTooLong` refusal drains the rest of
+/// the over-long line to its LF (or EOF/error), so the caller's next read
+/// starts exactly on the following line.
 /// Validation borrows
 /// the accumulated bytes (`str::from_utf8`) — no unzeroized clone or temp
 /// `String` is created. The accumulator is zeroized on every path, including
@@ -376,6 +389,10 @@ pub(crate) fn read_line_bounded(
         // The check runs BEFORE the push, so rejection never allocates,
         // while an exact-cap CR is still accepted (its LF pops it).
         if bytes.len() > SECRET_MAX_BYTES || (bytes.len() == SECRET_MAX_BYTES && byte != b'\r') {
+            // The overflowing byte is already consumed; drain the rest of
+            // the over-long line (to its LF or EOF, parser/input.rs
+            // convention) so the next call reads exactly the next line.
+            drain_to_lf(&mut next_byte);
             return Err(ShellError::SecretTooLong);
         }
         bytes.push(byte);
