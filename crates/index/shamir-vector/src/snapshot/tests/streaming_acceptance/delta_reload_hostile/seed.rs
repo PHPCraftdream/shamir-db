@@ -169,10 +169,14 @@ pub(super) struct SnapshotSeed {
 pub(super) async fn snapshot_seed() -> SnapshotSeed {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let adapter = HnswAdapter::new(DIM as u32, VectorMetric::L2, HnswConfig::default());
-    let items: Vec<(RecordId, Vec<f32>)> = (0..VECTOR_COUNT as u8)
-        .map(|i| (rid(i), vec![f32::from(i), f32::from(i) * 0.5]))
-        .collect();
-    adapter.upsert_batch(&items).await.unwrap();
+    // One insert at a time: a batch goes through rayon `parallel_insert`, so
+    // the graph (and whether the first point has a neighbour) is racy.
+    for i in 0..VECTOR_COUNT as u8 {
+        adapter
+            .upsert(rid(i), &[f32::from(i), f32::from(i) * 0.5])
+            .await
+            .unwrap();
+    }
     dump_snapshot_with_gen(&adapter, &store, KEYSPACE_SNAP, 0)
         .await
         .unwrap();
