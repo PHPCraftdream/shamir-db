@@ -54,7 +54,7 @@ fn server_config_rejects_cut_pem_body_and_footer() {
     let (cert, key) = generate_self_signed_server_cert(vec!["localhost".into()]).unwrap();
     let body_start = cert.find('\n').expect("certificate has a PEM header") + 1;
     let body_end = cert[body_start..]
-        .find('\n')
+        .find(['\r', '\n'])
         .map(|offset| body_start + offset)
         .expect("certificate has a PEM body line");
     let mut cut_body = cert.clone();

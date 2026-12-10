@@ -172,7 +172,8 @@ fn pem_hostile_every_cert_prefix_is_typed() {
             break;
         }
         let prefix: String = chars[..idx + 1].iter().map(|(_, c)| c).collect();
-        let is_complete_without_lf = prefix == cert.trim_end_matches('\n').trim_end_matches('\r');
+        let is_complete_without_lf =
+            prefix.trim_end_matches(['\n', '\r']) == cert.trim_end_matches(['\n', '\r']);
         let case_in = format!("cert-prefix@{off}:{ch:?}");
         watchdog(&case_in, &prefix, {
             let key = key.clone();
@@ -201,7 +202,8 @@ fn pem_hostile_every_key_prefix_is_typed() {
             break;
         }
         let prefix: String = chars[..idx + 1].iter().map(|(_, c)| c).collect();
-        let is_complete_without_lf = prefix == key.trim_end_matches('\n').trim_end_matches('\r');
+        let is_complete_without_lf =
+            prefix.trim_end_matches(['\n', '\r']) == key.trim_end_matches(['\n', '\r']);
         let case_in = format!("key-prefix@{off}");
         watchdog(&case_in, &prefix, {
             let cert = cert.clone();
