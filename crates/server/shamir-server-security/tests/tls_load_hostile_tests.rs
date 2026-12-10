@@ -422,6 +422,11 @@ fn every_proper_cert_prefix_refuses_typed() {
     });
 
     for off in 1..len {
+        // A cut that only drops the trailing line break leaves the complete
+        // certificate: it is not a truncated record and loads as usual.
+        if control[..off].trim_ascii_end() == control.trim_ascii_end() {
+            continue;
+        }
         let label = format!("prefix-{off}");
         let dir2 = dir.clone();
         let prefix = control[..off].to_vec();
