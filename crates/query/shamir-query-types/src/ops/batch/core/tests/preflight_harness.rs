@@ -522,7 +522,7 @@ struct DupNestedEnvelope {
 /// queries map holds `n` wire entries all sharing the alias "dup". The
 /// raw preflight counts them (Shape::Op → "batch" → Shape::Batch →
 /// queries), while typed decoding buffers the nested `BatchOp` into a
-/// `QueryValue` first, which collapses duplicates before any typed cap.
+/// `QueryValue` first, whose strict map decode refuses the duplicate keys.
 pub fn nested_dup_queries_wire(n: usize) -> Vec<u8> {
     rmp_serde::to_vec_named(&DupNestedEnvelope {
         op: "execute",
