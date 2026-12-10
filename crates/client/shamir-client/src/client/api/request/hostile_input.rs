@@ -25,9 +25,15 @@ use shamir_transport_tcp::framing::write_frame;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 
+use crate::client::api::codec;
 use crate::client::{HookPoint, LifecycleHooks};
-use crate::error::{decode_db_response_strict, ClientError, CloseCause};
+use crate::error::{ClientError, CloseCause};
 use crate::tests::schema_migration::harness::{bound, client_on, read_request};
+
+/// The production reply decode, reduced to the response value.
+fn decode_db_response_strict(bytes: &[u8]) -> Result<DbResponse, ClientError> {
+    codec::decode_db_response(bytes).map(|(response, _)| response)
+}
 
 /// Peer half of a fresh `Client::for_test` duplex pair. Destructured into
 /// its halves so the client call and the peer script can run under one

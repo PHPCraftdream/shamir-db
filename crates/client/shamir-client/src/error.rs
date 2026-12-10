@@ -3,7 +3,6 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use shamir_query_types::wire::preflight::ReplyDecodeError;
-use shamir_query_types::wire::DbResponse;
 use thiserror::Error;
 
 /// Maximum scanner depth for generic peer protocols.
@@ -123,8 +122,8 @@ fn refuse_decode(reason: &str) -> ClientError {
 /// Compute the leading value's extent with [`scan_value`] for the generic
 /// peer protocols served by [`decode_strict`]. The scan enforces the shared
 /// physical MessagePack depth bound before recursive deserialization.
-/// (`decode_db_response_strict` instead uses the shared iterative
-/// `walk_raw_body` whole-body validator.)
+/// (Database replies use the shared `decode_db_response` entry of
+/// `shamir-query-types` instead.)
 fn strict_scan(bytes: &[u8]) -> Result<usize, ClientError> {
     scan_value(bytes, 0)
         .ok_or_else(|| refuse_decode("strict decode refused: malformed or truncated payload"))
@@ -164,13 +163,6 @@ fn strict_decode_full<T: DeserializeOwned>(bytes: &[u8], end: usize) -> Result<T
 pub(crate) fn decode_strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ClientError> {
     let end = strict_scan(bytes)?;
     strict_decode_full(bytes, end)
-}
-
-/// DbResponse-specific adapter to the shared peer-byte reply decoder.
-pub(crate) fn decode_db_response_strict(bytes: &[u8]) -> Result<DbResponse, ClientError> {
-    shamir_query_types::wire::preflight::decode_db_response(bytes)
-        .map(|(response, _)| response)
-        .map_err(reply_decode_refusal)
 }
 
 pub(crate) fn reply_decode_refusal(error: ReplyDecodeError) -> ClientError {

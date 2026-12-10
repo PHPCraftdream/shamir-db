@@ -16,7 +16,6 @@ use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::client::{decode_db_response, encode_request_into};
-use crate::error::decode_db_response_strict;
 
 /// A request with a payload: the fielded `DbRequest::GetDdlOpStatus`
 /// variant (declaration index 20, plain-string fields only).
@@ -145,27 +144,23 @@ fn reply_entry_rejects_shared_root_reject_vectors() {
     );
 }
 
-/// The sniff-failure path is the named strict decoder's verdict, verbatim:
-/// for the empty body, `decode_db_response` fails with the very same
-/// `ClientError::Decode` message as `decode_db_response_strict`, the decoder
-/// every application peer uses since the strict-decoding landing (no
-/// synthetic "body codec sniff failed" wrapper, no retry under the other
-/// codec). The unclassifiable case is preserved as Named: whatever the
-/// strict named decoder accepts, the entry still accepts.
+/// The sniff-failure path is the named decoder's verdict, verbatim: for the
+/// empty body, `decode_db_response` fails with the very same message as the
+/// plain named `DbResponse` decoder (no synthetic "body codec sniff failed"
+/// wrapper, no retry under the other codec). The unclassifiable case is
+/// preserved as Named: whatever the named decoder accepts, the entry still
+/// accepts.
 #[test]
 fn sniff_failure_preserves_strict_named_error() {
-    let strict = decode_db_response_strict(&[]);
+    let named = rmp_serde::from_slice::<DbResponse>(&[])
+        .expect_err("the named decoder must refuse the empty body");
     let err = match decode_db_response(&[]) {
         Err(crate::error::ClientError::Decode(e)) => e,
         other => panic!("expected ClientError::Decode, got {other:?}"),
     };
-    let strict_err = match strict {
-        Err(crate::error::ClientError::Decode(e)) => e,
-        other => panic!("strict decoder must refuse the empty body, got {other:?}"),
-    };
     assert_eq!(
         err.to_string(),
-        strict_err.to_string(),
-        "sniff-failure error must match the strict named decoder's error exactly"
+        named.to_string(),
+        "sniff-failure error must match the named decoder's error exactly"
     );
 }

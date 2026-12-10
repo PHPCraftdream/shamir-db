@@ -100,10 +100,10 @@ fn spawn_depth_child(codec: BodyCodec) -> (std::process::ExitStatus, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn reply-depth child");
-    wait_child(&mut child)
+    wait_child(child)
 }
 
-fn wait_child(child: &mut Child) -> (std::process::ExitStatus, String) {
+fn wait_child(mut child: Child) -> (std::process::ExitStatus, String) {
     let started = Instant::now();
     loop {
         if child
