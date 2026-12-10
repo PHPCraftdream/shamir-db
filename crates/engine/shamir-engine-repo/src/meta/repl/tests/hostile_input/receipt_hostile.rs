@@ -459,7 +459,7 @@ fn eight_mib_body_allocates_and_byte_cap_is_unenforced() {
     // Torn record: one appended byte must be refused as trailing
     // (strict re-encoding length check, receipt.rs:371-380).
     encoded.push(0xAA);
-    run_case("receipt:8mib-trailing", &head, {
+    run_case_within("receipt:8mib-trailing", &head, EIGHT_MIB_BUDGET, {
         let encoded = encoded.clone();
         move || match decode_receipt(&id, &encoded) {
             Ok(_) => case_fail(
