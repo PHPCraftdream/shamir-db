@@ -19,7 +19,7 @@ use crate::base_index::index_manager::IndexManager;
 use crate::base_index::sorted_index_manager::{SortedIndexDefinition, SortedIndexManager};
 use crate::state::IndexState;
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct IndexDefinitionNoStateShadow {
     name_interned: u64,
     paths: Vec<IndexInfoItem>,

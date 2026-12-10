@@ -163,7 +163,7 @@ fn empty_and_proper_prefixes_refuse() {
 
 /// A single changed byte can still form a different valid current record;
 /// accepted mutations must round-trip, while structurally invalid ones refuse.
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 struct LegacyDefinitionShadow {
     name_interned: u64,
     paths: Vec<IndexInfoItem>,
