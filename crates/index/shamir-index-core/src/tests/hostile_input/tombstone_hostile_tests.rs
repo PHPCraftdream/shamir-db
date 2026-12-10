@@ -79,14 +79,13 @@ fn assert_canonical_acceptance<T: serde::Serialize>(name: &str, input: &[u8], en
     );
 }
 
-/// RENAME decoding ignores trailing bytes (the red oracle below pins that
-/// defect), so an accepted mutated blob is canonical OR the canonical
-/// re-encoding is a strict prefix of it: any other shape is a new finding.
-fn assert_canonical_or_trailing<T: serde::Serialize>(name: &str, input: &[u8], entries: &T) {
+/// RENAME decoding is strict (reject-trailing-bytes), so an accepted
+/// mutated blob is canonical: any other shape is a new finding.
+fn assert_canonical_decode<T: serde::Serialize>(name: &str, input: &[u8], entries: &T) {
     let encoded = bincode::serialize(entries).unwrap();
     assert!(
-        encoded == input || (encoded.len() < input.len() && input.starts_with(&encoded)),
-        "{name}: accepted decode is neither canonical nor a canonical prefix; input={}",
+        encoded == input,
+        "{name}: accepted decode is not canonical; input={}",
         crate::tests::hostile_input::case::hex_prefix(input)
     );
 }
@@ -196,19 +195,13 @@ fn mutation_matrix_replacements_and_prefixes() {
                         result.diagnostic("decode")
                     );
                 } else {
-                    // RENAME decoder (persistence.rs:752) is plain
-                    // `bincode::deserialize` and ACCEPTS trailing bytes: a
-                    // count over-read refuses as Codec, an under-read (e.g.
-                    // count 0) is accepted as an empty list with the entry
-                    // bytes silently ignored — the trailing-accept defect
-                    // covered by the trailing-byte red oracle below.
+                    // RENAME decoder (persistence.rs `load_renaming_index2`)
+                    // uses the strict reject-trailing decoder: any count
+                    // != 1 (over-read EOF or under-read trailing bytes)
+                    // must be a typed Codec refusal.
                     assert!(
-                        result.refused_as(&[DbErrorKind::Codec])
-                            || (result.accepted()
-                                && load_rename(&store)
-                                    .map(|entries| entries.is_empty())
-                                    .unwrap_or(false)),
-                        "{name}: count-window mutation must refuse typed or decode empty; {}",
+                        result.refused_as(&[DbErrorKind::Codec]),
+                        "{name}: count-window mutation must be a typed Codec refusal; {}",
                         result.diagnostic("decode")
                     );
                 }
@@ -233,7 +226,7 @@ fn mutation_matrix_replacements_and_prefixes() {
                     load_rename(&store)
                 });
                 if result.accepted() {
-                    assert_canonical_or_trailing(&name, &mutated, &load_rename(&store).unwrap());
+                    assert_canonical_decode(&name, &mutated, &load_rename(&store).unwrap());
                 } else {
                     assert!(
                         result.refused_as(&[DbErrorKind::Codec]),
@@ -268,14 +261,13 @@ fn mutation_matrix_replacements_and_prefixes() {
     }
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose):
-/// `load_renaming_index2` (crates/index/shamir-index-core/src/model/meta/persistence.rs:752) decodes with plain `bincode::deserialize`,
-/// which ALLOWS trailing bytes, so a RENAME tombstone with a trailing
-/// byte decodes successfully today and this refusal assertion stays
-/// red until production switches to a reject-trailing decoder (the
-/// DROP lane already uses `strict_decode_dropping_entries`).
+/// GREEN regression (strict production path): `load_renaming_index2`
+/// decodes through the strict reject-trailing decoder, so a RENAME
+/// tombstone with a trailing byte is refused with the typed
+/// `DbError::Codec` variant, mirroring the DROP lane's strict refusal
+/// below.
 #[test]
-fn rename_tombstone_trailing_bytes_red_oracle() {
+fn rename_tombstone_trailing_bytes_strictly_refused() {
     let store = new_store();
     let seed = seed_rename(&store);
     let mut trailing = seed.clone();

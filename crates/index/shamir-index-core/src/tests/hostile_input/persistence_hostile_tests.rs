@@ -474,20 +474,16 @@ fn bad_magic_and_future_version_refused_typed() {
     );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-/// file: crates/index/shamir-index-core/src/model/meta/meta_envelope.rs:94-95
-/// and meta_envelope.rs:113-115 — `MetaEnvelope::open_accepting` (used by
-/// the persisted index-list decoder) and `open` both finish with plain
-/// `bincode::deserialize`, which ALLOWS trailing bytes, so a persisted
-/// envelope with a trailing byte decodes successfully today and this
-/// refusal assertion stays red until production rejects trailing bytes
-/// the way the DROP tombstone lane already does.
+/// GREEN regression (strict production path): `MetaEnvelope::open_accepting`
+/// and `open` (meta_envelope.rs) decode with a reject-trailing decoder, so
+/// a persisted envelope with a trailing byte is refused as a typed
+/// Internal error instead of silently decoding the payload prefix.
 #[test]
-fn persisted_envelope_trailing_bytes_red_oracle() {
+fn persisted_envelope_trailing_bytes_strictly_refused() {
     let seeded = seed_persisted();
     let mut trailing = persist_bytes(seeded);
     trailing.push(0xff);
-    let outcome = assert_case("envelope-trailing-red-oracle", None, &trailing, || {
+    let outcome = assert_case("envelope-trailing", None, &trailing, || {
         run_decode(trailing.clone())
     });
     assert!(
@@ -497,16 +493,13 @@ fn persisted_envelope_trailing_bytes_red_oracle() {
     );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
 /// A v1 writer seed truncated at a parsed state-field start + 1 keeps the
 /// pre-`state` legacy payload PLUS the first stray state byte. The
-/// decoder's fallback (persistence.rs:195-220) must refuse this — the
-/// stray byte is not a legacy shape — but bincode's trailing-byte
-/// leniency (plain `deserialize`, meta_envelope.rs:94-95,113-115) lets
-/// the fallback accept it today, so this stays red until the decoder
-/// rejects trailing bytes.
+/// decoder's fallback (persistence.rs) uses the strict reject-trailing
+/// envelope open (meta_envelope.rs), so the stray byte is a typed
+/// Internal refusal — not an accepted "legacy shape".
 #[test]
-fn pre_state_stray_first_state_byte_red_oracle() {
+fn pre_state_stray_first_state_byte_strictly_refused() {
     let bytes = persist_bytes(seed_persisted());
     let (_, state_offsets) = parse_state_field_offsets(&bytes);
     let state_start = state_offsets[0];
@@ -527,54 +520,52 @@ fn pre_state_stray_first_state_byte_red_oracle() {
     );
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-/// Lifecycle-state loss: a v1 writer seed whose descriptor state is
-/// `Building` or `Failed` (model/runtime/state.rs:54-73) is truncated at
-/// its fieldwise-parsed `state` field start. The natural contract: the
-/// decode either refuses, or the accepted descriptor's state equals the
-/// original. Production's legacy fallback (persistence.rs:262-282) lifts
-/// every unfinished state to `Ready` today, silently converting a
-/// not-yet-served `Building`/`Failed` backend into a served `Ready` one,
-/// so the assertion stays red until that lift is fixed. The Ready seed
-/// (model/runtime/state.rs:49-53) is included as the control that must
-/// never mismatch. This is distinct from the green
-/// `pre_state_legacy_fallback_is_accepted_and_lifted` fixture proof,
-/// which covers only the pre-`state` shape, not truncation of a
-/// state-carrying writer blob.
+/// PINNED current behavior (characterization, NOT a defect oracle): a v1
+/// writer seed truncated at its fieldwise-parsed `state` field start is
+/// byte-identical to a genuine pre-`state` legacy blob (the format is
+/// tag-less and checksum-free), so the decoder cannot refuse it without
+/// also rejecting real legacy data — and the state bytes themselves are
+/// gone, so it cannot preserve them either. The prefix decodes through
+/// the legacy fallback with every surviving field preserved and the
+/// state lifted to `Ready` (the documented F-50 Step 3a lift). A
+/// `Building`/`Failed` blob truncated exactly there is therefore served
+/// as `Ready` — disambiguating that case needs a format change
+/// (bincode-to-postcard, an open owner decision), not a decoder tweak.
 #[test]
-fn lifecycle_state_loss_on_state_truncation_red_oracle() {
-    let mut mismatches: Vec<String> = Vec::new();
+fn state_truncation_at_field_start_decodes_as_legacy_shape_with_ready_lift() {
     for state in [
         crate::IndexState::Ready,
         crate::IndexState::Building,
         crate::IndexState::Failed,
     ] {
-        let seeded = seed_persisted_with_state(state);
-        let bytes = persist_bytes(seeded);
+        let bytes = persist_bytes(seed_persisted_with_state(state));
         let (_, state_offsets) = parse_state_field_offsets(&bytes);
         assert_eq!(state_offsets.len(), 1);
         let state_start = state_offsets[0];
         let truncated = bytes[..state_start].to_vec();
-        match run_decode(truncated.clone()) {
-            Err(_) => {}
-            Ok((_, decoded)) => {
-                assert_eq!(decoded.descriptors.len(), 1);
-                let decoded_state = decoded.descriptors[0].state;
-                if decoded_state != state {
-                    mismatches.push(format!(
-                        "state={state:?} decoded_state={decoded_state:?} truncated_len={} truncated_hex={} full_len={}",
-                        truncated.len(),
-                        crate::tests::hostile_input::case::hex_prefix(&truncated),
-                        bytes.len()
-                    ));
-                }
-            }
-        }
+        let outcome = assert_case(
+            "state-truncation-at-field-start",
+            Some((state_start, None)),
+            &truncated,
+            || run_decode(truncated.clone()),
+        );
+        assert!(
+            outcome.accepted(),
+            "state-truncation-at-field-start: the exact legacy-shape prefix must decode; {}",
+            outcome.diagnostic(&format!("{outcome:?}"))
+        );
+        let (version, decoded) = run_decode(truncated.clone()).unwrap();
+        assert_eq!(version, 1);
+        assert_eq!(decoded.descriptors.len(), 1);
+        assert_eq!(
+            decoded.descriptors[0].state,
+            crate::IndexState::Ready,
+            "state-truncation-at-field-start: the state is lifted to Ready regardless of the seed state; seed state was {state:?}"
+        );
+        assert_eq!(decoded.descriptors[0].id, 71);
+        assert_eq!(decoded.descriptors[0].name, "hostile_seed_idx");
+        assert_eq!(decoded.next_id, 72);
     }
-    assert!(
-        mismatches.is_empty(),
-        "lifecycle-state-loss red oracle: truncation at the state-field start must refuse or preserve the original state; observed mismatches: {mismatches:?}"
-    );
 }
 
 #[test]
@@ -633,11 +624,10 @@ fn mutation_matrix_replacements_and_prefixes() {
                     outcome.diagnostic("decode")
                 );
                 // An ACCEPTED count or name window mutation decodes to a different
-                // list (a shortened count drops the rest of the payload through the
-                // envelope's trailing-byte leniency, meta_envelope.rs:94-95,113-115).
-                // That finding is pinned by its own red oracle,
-                // `persisted_envelope_trailing_bytes_red_oracle`, so the matrix only
-                // requires the typed-or-accepted outcome asserted above.
+                // list (a shortened count drops the rest of the payload; the
+                // strict reject-trailing envelope open — meta_envelope.rs —
+                // refuses such a prefix as typed Internal). That refusal is
+                // required by the matrix branch below.
                 return;
             }
             if offset >= next_id_offset {
@@ -708,41 +698,28 @@ fn mutation_matrix_replacements_and_prefixes() {
                 ),
             }
         });
-        // Prefix classes derived from the ACTUAL bytes: for v1, each
-        // per-descriptor `state` field start offset `s` through `s + 3`
-        // inclusive (bounded by the real serialized blob) is a prefix whose
-        // trailing 1..3 stray state bytes bincode's trailing-byte leniency
-        // lets the legacy pre-`state` fallback accept (meta_envelope.rs:94-95,113-115
-        // plain `deserialize` allows trailing bytes; persistence.rs:195-220
-        // fallback decodes the prefix as `PersistedIndexesNoState`). Those
-        // windows are the expected legacy-fallback acceptance class; every
-        // other prefix — including all v2 prefixes — must refuse typed.
+        // Prefix classes derived from the ACTUAL bytes: for v1, the prefix
+        // at each per-descriptor `state` field start offset `s` is EXACTLY
+        // the pre-`state` legacy shape (zero trailing bytes) and decodes
+        // through the legacy fallback. Longer prefixes carry stray state
+        // bytes and are refused by the strict reject-trailing envelope
+        // open (meta_envelope.rs), as is every v2 prefix.
         let (descriptor_count, state_offsets) = if seed_name == "v1" {
             let (count, offsets) = parse_state_field_offsets(seed_bytes);
             (Some(count), Some(offsets))
         } else {
             (None, None)
         };
-        let legacy_accept_windows: Vec<usize> = match &state_offsets {
-            Some(offsets) => offsets
-                .iter()
-                .flat_map(|&s| {
-                    (s..=s + 3)
-                        .take_while(|&kept| kept <= seed_bytes.len())
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        let legacy_accept_offsets: Vec<usize> = state_offsets.unwrap_or_default();
         for_each_prefix(seed_bytes, |kept, mutated| {
-            if legacy_accept_windows.contains(&kept) {
+            if legacy_accept_offsets.contains(&kept) {
                 let name = format!("v1-legacy-fallback-prefix@{kept}");
                 let outcome = assert_case(&name, Some((kept, None)), &mutated, || {
                     run_decode(mutated.clone())
                 });
                 assert!(
                     outcome.accepted(),
-                    "{name}: v1 prefix within the state-start..=+3 legacy-fallback window (bincode trailing-byte leniency) is the expected acceptance class and must decode; prefix_len={kept} full_len={} hex={} details: {}",
+                    "{name}: v1 prefix at the exact state-start (the pre-`state` legacy shape, zero trailing bytes) is the expected acceptance class and must decode; prefix_len={kept} full_len={} hex={} details: {}",
                     seed_bytes.len(),
                     crate::tests::hostile_input::case::hex_prefix(&mutated),
                     outcome.diagnostic(&format!("{outcome:?}"))

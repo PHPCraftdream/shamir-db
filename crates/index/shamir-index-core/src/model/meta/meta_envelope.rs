@@ -4,6 +4,7 @@
 //! `[magic="SDB2"][version: u16][written_at_nanos: u64][payload: T]`
 //! so future migrations can dispatch on `version` without ambiguity.
 
+use bincode::Options;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -78,7 +79,7 @@ where
     /// Header-first open that ACCEPTS an explicit set of envelope versions
     /// and returns the version with the payload (identity v2 reads
     /// `_m.idx` written with version 1 or 2). Strict [`MetaEnvelope::open`]
-    /// is unchanged.
+    /// accepts only version 1.
     pub fn open_accepting(bytes: &[u8], versions: &[u16]) -> Result<(u16, T), MetaError> {
         let header: MetaEnvelopeHeader =
             bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?;
@@ -91,8 +92,7 @@ where
         if !versions.contains(&header.version) {
             return Err(MetaError::UnsupportedVersion(header.version));
         }
-        let env: MetaEnvelope<T> =
-            bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?;
+        let env: MetaEnvelope<T> = strict_deserialize(bytes)?;
         Ok((header.version, env.payload))
     }
 
@@ -110,8 +110,19 @@ where
         if header.version != ENVELOPE_VERSION {
             return Err(MetaError::UnsupportedVersion(header.version));
         }
-        let env: MetaEnvelope<T> =
-            bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?;
+        let env: MetaEnvelope<T> = strict_deserialize(bytes)?;
         Ok(env.payload)
     }
+}
+
+/// Strict (reject-trailing-bytes) decode with `bincode::serialize`'s
+/// default fixint encoding: a full-envelope or legacy-payload decode must
+/// consume the whole blob, never silently drop a suffix (plain
+/// `bincode::deserialize` allows trailing bytes).
+fn strict_deserialize<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, MetaError> {
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes()
+        .deserialize(bytes)
+        .map_err(|e| MetaError::Decode(e.to_string()))
 }
