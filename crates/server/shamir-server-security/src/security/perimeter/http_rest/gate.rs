@@ -123,7 +123,16 @@ impl RestGate {
         {
             return None;
         }
-        Some(&value[1..])
+        let value = &value[1..];
+        // A token is ASCII with no whitespace (token::format TOKEN_LEN);
+        // any interior whitespace byte means the value is not a token.
+        if value
+            .iter()
+            .any(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+        {
+            return None;
+        }
+        Some(value)
     }
 
     fn failed(&self, ip: IpAddr, now: u64, endpoint: TokenEndpoint) -> GateDecision<Verified> {
@@ -296,3 +305,7 @@ impl TokenGate for RestGate {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/entry_fuzz/bearer_tests.rs"]
+mod gate_bearer_tests;

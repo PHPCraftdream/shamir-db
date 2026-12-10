@@ -4,6 +4,7 @@
 //! `[magic="SDB2"][version: u16][written_at_nanos: u64][payload: T]`
 //! so future migrations can dispatch on `version` without ambiguity.
 
+use bincode::Options;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -78,8 +79,31 @@ where
     /// Header-first open that ACCEPTS an explicit set of envelope versions
     /// and returns the version with the payload (identity v2 reads
     /// `_m.idx` written with version 1 or 2). Strict [`MetaEnvelope::open`]
-    /// is unchanged.
+    /// accepts only version 1. Bytes after the payload are tolerated: a
+    /// payload type may probe only the leading fields of a larger record.
     pub fn open_accepting(bytes: &[u8], versions: &[u16]) -> Result<(u16, T), MetaError> {
+        Self::open_versions(bytes, versions, false)
+    }
+
+    /// [`MetaEnvelope::open_accepting`] for a payload that is the WHOLE
+    /// record: any byte after the payload is a typed decode refusal.
+    pub fn open_accepting_exact(bytes: &[u8], versions: &[u16]) -> Result<(u16, T), MetaError> {
+        Self::open_versions(bytes, versions, true)
+    }
+
+    pub fn open(bytes: &[u8]) -> Result<T, MetaError> {
+        Self::open_versions(bytes, &[ENVELOPE_VERSION], false).map(|(_, payload)| payload)
+    }
+
+    /// [`MetaEnvelope::open`] for a payload that is the WHOLE record: any
+    /// byte after the payload is a typed decode refusal.
+    pub fn open_exact(bytes: &[u8]) -> Result<T, MetaError> {
+        Self::open_versions(bytes, &[ENVELOPE_VERSION], true).map(|(_, payload)| payload)
+    }
+
+    fn open_versions(bytes: &[u8], versions: &[u16], exact: bool) -> Result<(u16, T), MetaError> {
+        // Header-first so a future version reports UnsupportedVersion,
+        // not a misleading payload Decode under today's schema.
         let header: MetaEnvelopeHeader =
             bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?;
         if header.magic != ENVELOPE_MAGIC {
@@ -91,27 +115,23 @@ where
         if !versions.contains(&header.version) {
             return Err(MetaError::UnsupportedVersion(header.version));
         }
-        let env: MetaEnvelope<T> =
-            bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?;
+        let env: MetaEnvelope<T> = if exact {
+            strict_deserialize(bytes)?
+        } else {
+            bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?
+        };
         Ok((header.version, env.payload))
     }
+}
 
-    pub fn open(bytes: &[u8]) -> Result<T, MetaError> {
-        // Header-first so a future version reports UnsupportedVersion,
-        // not a misleading payload Decode under today's schema.
-        let header: MetaEnvelopeHeader =
-            bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?;
-        if header.magic != ENVELOPE_MAGIC {
-            return Err(MetaError::BadMagic {
-                expected: ENVELOPE_MAGIC,
-                got: header.magic,
-            });
-        }
-        if header.version != ENVELOPE_VERSION {
-            return Err(MetaError::UnsupportedVersion(header.version));
-        }
-        let env: MetaEnvelope<T> =
-            bincode::deserialize(bytes).map_err(|e| MetaError::Decode(e.to_string()))?;
-        Ok(env.payload)
-    }
+/// Strict (reject-trailing-bytes) decode with `bincode::serialize`'s
+/// default fixint encoding: a full-envelope or legacy-payload decode must
+/// consume the whole blob, never silently drop a suffix (plain
+/// `bincode::deserialize` allows trailing bytes).
+fn strict_deserialize<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, MetaError> {
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes()
+        .deserialize(bytes)
+        .map_err(|e| MetaError::Decode(e.to_string()))
 }

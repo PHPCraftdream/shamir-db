@@ -42,7 +42,8 @@ use crate::batch::sub_batch_op::SubBatchOp;
 /// Batch operation - can be a read or a write operation.
 ///
 /// Untrusted request bytes must pass `validate_request_alias_caps` before typed
-/// decoding: nested batch aliases may collapse while buffering into QueryValue.
+/// decoding: buffering into QueryValue refuses duplicate nested aliases via
+/// its strict map decode, while the raw preflight owns the entry-cap guarantee.
 ///
 /// Detected by unique key in the wire map:
 /// - `from` → Read

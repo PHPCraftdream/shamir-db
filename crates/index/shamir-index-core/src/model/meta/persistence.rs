@@ -43,6 +43,7 @@
 
 use crate::descriptor::IndexDescriptor;
 use crate::{MetaEnvelope, MetaError};
+use bincode::Options;
 use bytes::Bytes;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -193,11 +194,11 @@ pub(crate) fn decode_persisted_indexes_with_version(
     bytes: &[u8],
 ) -> Result<(u16, PersistedIndexes), shamir_storage::error::DbError> {
     let (version, mut persisted) =
-        match MetaEnvelope::<PersistedIndexes>::open_accepting(bytes, &[1, 2]) {
+        match MetaEnvelope::<PersistedIndexes>::open_accepting_exact(bytes, &[1, 2]) {
             Ok((version, p)) => Ok((version, p)),
             Err(MetaError::Decode(new_err)) => {
                 // Possible pre-`state` blob — try the legacy shadow shape.
-                match MetaEnvelope::<forward_compat::PersistedIndexesNoState>::open(bytes) {
+                match MetaEnvelope::<forward_compat::PersistedIndexesNoState>::open_exact(bytes) {
                     Ok(legacy) => {
                         log::warn!(
                             "index2 metadata: decoded with pre-`state` legacy fallback \
@@ -528,16 +529,14 @@ pub async fn clear_identity_markers(
 /// admission path.
 const INDEX2_DROP_TOMBSTONE_VERSION: u8 = 0x81;
 
-/// Strict (reject-trailing-bytes) `bincode` decode of the tombstone entry
+/// Strict (reject-trailing-bytes) `bincode` decode of any tombstone entry
 /// list. `bincode::deserialize`'s top-level convenience function defaults
-/// to ALLOWING trailing bytes, which this key cannot afford: the
+/// to ALLOWING trailing bytes, which these keys cannot afford: the
 /// version-byte disambiguation in `decode_dropping_index2` relies on a
 /// structurally-invalid decode attempt failing outright rather than
-/// silently succeeding against a truncated prefix of the wrong shape.
-fn strict_decode_dropping_entries(
-    bytes: &[u8],
-) -> Result<Vec<(u32, String, Option<String>)>, bincode::Error> {
-    use bincode::Options;
+/// silently succeeding against a truncated prefix of the wrong shape, and
+/// a RENAME tombstone must never ignore a suffix of its entry list.
+fn strict_decode_bincode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, bincode::Error> {
     bincode::DefaultOptions::new()
         .with_fixint_encoding()
         .reject_trailing_bytes()
@@ -598,15 +597,17 @@ fn decode_dropping_index2(
         return Ok(Vec::new());
     }
     if bytes[0] == INDEX2_DROP_TOMBSTONE_VERSION {
-        return strict_decode_dropping_entries(&bytes[1..]).map_err(|e| {
-            shamir_storage::error::DbError::Codec(format!(
-                "system:_m.idx.drop: versioned ({INDEX2_DROP_TOMBSTONE_VERSION:#04x}) \
+        return strict_decode_bincode::<Vec<(u32, String, Option<String>)>>(&bytes[1..]).map_err(
+            |e| {
+                shamir_storage::error::DbError::Codec(format!(
+                    "system:_m.idx.drop: versioned ({INDEX2_DROP_TOMBSTONE_VERSION:#04x}) \
                  payload decode failed: {e}"
-            ))
-        });
+                ))
+            },
+        );
     }
     // Legacy tier: pre-#1204 unversioned Vec<(u32, String, Option<String>)>.
-    strict_decode_dropping_entries(bytes).map_err(|e| {
+    strict_decode_bincode::<Vec<(u32, String, Option<String>)>>(bytes).map_err(|e| {
         shamir_storage::error::DbError::Codec(format!(
             "system:_m.idx.drop: first byte {:#04x} is not the current version \
              ({INDEX2_DROP_TOMBSTONE_VERSION:#04x}) and the blob does not decode as the \
@@ -749,7 +750,7 @@ pub async fn load_renaming_index2(
             if bytes.is_empty() {
                 return Ok(Vec::new());
             }
-            bincode::deserialize::<Vec<(u32, String, String, Option<String>)>>(&bytes).map_err(
+            strict_decode_bincode::<Vec<(u32, String, String, Option<String>)>>(&bytes).map_err(
                 |e| {
                     shamir_storage::error::DbError::Codec(format!(
                         "system:_m.idx.ren decode failed: {e}"

@@ -579,7 +579,7 @@ pub async fn append_delta(
 /// Decode a delta chunk's bytes into its `Vec<DeltaOp>`. Shared by the
 /// restart-replay path and the tests.
 fn decode_delta_chunk(bytes: &[u8]) -> Result<Vec<DeltaOp>, SnapshotError> {
-    MetaEnvelope::<Vec<DeltaOp>>::open(bytes).map_err(map_meta_err)
+    MetaEnvelope::<Vec<DeltaOp>>::open_exact(bytes).map_err(map_meta_err)
 }
 
 /// Replay every delta chunk with index greater than or equal to

@@ -15,8 +15,9 @@ use crate::batch::result_encoding::ResultEncoding;
 /// Batch request containing multiple queries.
 ///
 /// Untrusted wire bytes MUST pass `validate_request_alias_caps` before typed
-/// `BatchRequest` decoding. Typed capped visitors do not detect duplicate
-/// aliases collapsed while `BatchOp` buffers nested sub-batches.
+/// `BatchRequest` decoding. Duplicate nested aliases are refused by the
+/// buffered `QueryValue` decode, but the wire-entry caps are enforced only
+/// by the raw preflight.
 ///
 /// # Wire Format
 ///

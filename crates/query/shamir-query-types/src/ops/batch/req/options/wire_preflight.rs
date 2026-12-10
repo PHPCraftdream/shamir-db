@@ -1,8 +1,9 @@
 //! Streaming raw-wire preflight for capped request collections. Only known
 //! request/batch/op contexts are traversed; other values use `IgnoredAny`.
 //! This MUST run on untrusted request bytes before typed decoding: nested
-//! `BatchOp` decoding buffers through `QueryValue`, which can collapse duplicate
-//! map keys before `decode_caps` sees their original wire-entry count.
+//! `BatchOp` decoding buffers through `QueryValue`, whose strict map decode
+//! refuses duplicate keys but does not count wire entries, so the entry caps
+//! are enforced here before any buffering.
 use crate::batch::batch_limits::BatchLimits;
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Deserializer;
