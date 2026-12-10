@@ -1,5 +1,6 @@
 //! Request-body raw-depth, exact-consumption and cap-layer boundary tests
-//! for both wire codecs (task #365).
+//! for both wire codecs (task #365), extended with the shared gated reply
+//! decoder (brief 433 / #2216).
 //!
 //! Every refusal control asserts the exact typed error variant — the
 //! control proves a typed refusal, never a panic or a fallback decode.
@@ -14,8 +15,10 @@ use shamir_query_types::batch::{BatchRequest, QueryEntry};
 use shamir_query_types::wire::codec::{wire_encode, StrictIdsError};
 use shamir_query_types::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
-use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec, RequestDecodeError};
-use shamir_query_types::wire::DbRequest;
+use shamir_query_types::wire::preflight::{
+    decode_db_request, decode_db_response, BodyCodec, ReplyDecodeError, RequestDecodeError,
+};
+use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
 
 fn request_with_nested_id(depth: usize) -> DbRequest {
@@ -44,6 +47,13 @@ fn request_with_nested_id(depth: usize) -> DbRequest {
         query_version: 4,
         db: "main".to_string(),
         batch,
+    }
+}
+
+fn deep_record(depth: usize) -> DbResponse {
+    let value = (0..depth).fold(QueryValue::Null, |value, _| QueryValue::List(vec![value]));
+    DbResponse::Record {
+        record: shamir_query_types::read::QueryRecord::Direct(value),
     }
 }
 
@@ -95,6 +105,59 @@ fn numeric_request_accepts_exact_depth_and_rejects_one_deeper() {
         Err(RequestDecodeError::NumericDepth(
             RawCursorError::DepthExceeded
         ))
+    ));
+}
+
+#[test]
+fn shared_reply_decoder_accepts_256_and_refuses_257_by_codec() {
+    let named_at_limit =
+        rmp_serde::to_vec_named(&deep_record(MAX_RAW_WIRE_DEPTH - 1)).expect("named depth 256");
+    let (named, codec) = decode_db_response(&named_at_limit).expect("named depth 256 reply");
+    assert!(matches!(named, DbResponse::Record { .. }));
+    assert_eq!(codec, BodyCodec::Named);
+    let named_over =
+        rmp_serde::to_vec_named(&deep_record(MAX_RAW_WIRE_DEPTH)).expect("named depth 257");
+    assert!(matches!(
+        decode_db_response(&named_over),
+        Err(ReplyDecodeError::Raw(RawCursorError::DepthExceeded))
+    ));
+
+    let numeric_at_limit =
+        wire_encode(&deep_record(MAX_RAW_WIRE_DEPTH - 2)).expect("numeric depth 256");
+    let (numeric, codec) = decode_db_response(&numeric_at_limit).expect("numeric depth 256 reply");
+    assert!(matches!(numeric, DbResponse::Record { .. }));
+    assert_eq!(codec, BodyCodec::Numeric);
+    let numeric_over = wire_encode(&deep_record(MAX_RAW_WIRE_DEPTH - 1)).expect("numeric 257");
+    assert!(matches!(
+        decode_db_response(&numeric_over),
+        Err(ReplyDecodeError::Raw(RawCursorError::DepthExceeded))
+    ));
+}
+
+#[test]
+fn shared_reply_decoder_rejects_trailing_bytes_and_wrong_named_kind() {
+    let mut named_trailing = rmp_serde::to_vec_named(&DbResponse::Pong).expect("named Pong");
+    named_trailing.push(0xff);
+    assert!(matches!(
+        decode_db_response(&named_trailing),
+        Err(ReplyDecodeError::Raw(RawCursorError::Malformed))
+    ));
+
+    let mut numeric_trailing = wire_encode(&DbResponse::Pong).expect("numeric Pong");
+    numeric_trailing.push(0xff);
+    assert!(matches!(
+        decode_db_response(&numeric_trailing),
+        Err(ReplyDecodeError::Raw(RawCursorError::Malformed))
+    ));
+
+    assert!(matches!(
+        decode_db_response(&[0x81, 0xa4, b'k', b'i', b'n', b'd', 0x00]),
+        Err(ReplyDecodeError::NamedKindTag)
+    ));
+
+    assert!(matches!(
+        decode_db_response(&[0x81, 0x63, 0xc0]),
+        Err(ReplyDecodeError::NumericDecode(_))
     ));
 }
 
