@@ -587,33 +587,19 @@ fn tun_hostile_b3a9d6_parser_makes_no_heap_allocation() {
     }
 }
 
-/// RED ORACLE (suspected production defect, kept red on purpose)
-///
-/// `parse_vector_snapshot_delta_threshold` accepts `"0"` verbatim (no
-/// `.filter(|v| *v > 0)` unlike the two interner parsers). Its only
-/// consumer, `VectorBackend::trigger_snapshot_check_impl`
+/// Zero is refused: `VectorBackend::trigger_snapshot_check_impl`
 /// (`crates/index/shamir-vector/src/vector_backend/maintenance.rs:859`)
-/// compares `count < threshold` before attempting a single-flight
-/// snapshot, so a stored threshold of `0` makes the comparison always
-/// false (`count >= 0` always) and the background snapshot fires on
-/// EVERY commit. Neither the parser's doc comment, the
-/// `VECTOR_SNAPSHOT_DELTA_THRESHOLD` constant docs, nor the consumer
-/// docs anywhere document zero as a meaningful "always snapshot"
-/// setting. The natural expectation — mirroring the interner parsers
-/// and the fallback policy — is that zero falls back to the
-/// compiled-in `VECTOR_SNAPSHOT_DELTA_THRESHOLD` default.
+/// compares `count < threshold`, so an accepted `0` would disable the
+/// guard and fire a background snapshot on EVERY commit. The parser
+/// mirrors the interner parsers' `.filter(|v| *v > 0)` fallback policy.
 #[test]
-fn tun_hostile_2f88c1_zero_threshold_should_fall_back_to_default() {
-    // The red oracle also runs under the 2 s / 32 MiB watchdog worker
-    // like every other case; the assertion below is expected to fail
-    // until the production defect is fixed.
-    run_in_watchdog("red_oracle_zero_threshold", "0", || {
+fn tun_hostile_2f88c1_zero_threshold_falls_back_to_default() {
+    run_in_watchdog("zero_threshold_falls_back", "0", || {
         let got = parse_vector_snapshot_delta_threshold(Some("0"));
         assert_eq!(
             got, VECTOR_SNAPSHOT_DELTA_THRESHOLD,
-            "RED ORACLE: threshold 0 is accepted verbatim and disables the \
-             `count < threshold` guard (snapshot on every commit); expected \
-             fallback to VECTOR_SNAPSHOT_DELTA_THRESHOLD"
+            "threshold 0 must fall back to VECTOR_SNAPSHOT_DELTA_THRESHOLD, \
+             not disable the `count < threshold` guard"
         );
     });
 }

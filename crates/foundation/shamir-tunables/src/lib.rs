@@ -207,9 +207,12 @@ pub mod instance_defaults {
     pub const VECTOR_SNAPSHOT_DELTA_THRESHOLD_ENV: &str = "SHAMIR_VECTOR_SNAPSHOT_DELTA_THRESHOLD";
 
     /// Pure so tests can cover the parse policy without touching process-global
-    /// env: trimmed u64 parse, else fall back to the compiled-in default.
+    /// env: trimmed positive u64 parse, else fall back to the compiled-in
+    /// default. Zero is refused: the consumer's `count < threshold` guard
+    /// would be always false and snapshot on every commit.
     pub fn parse_vector_snapshot_delta_threshold(raw: Option<&str>) -> u64 {
         raw.and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|v| *v > 0)
             .unwrap_or(VECTOR_SNAPSHOT_DELTA_THRESHOLD)
     }
 
