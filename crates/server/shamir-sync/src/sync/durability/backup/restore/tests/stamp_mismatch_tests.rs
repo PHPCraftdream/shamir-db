@@ -206,7 +206,7 @@ fn verify_bytes(raw: &[u8]) -> Result<u64, BackupError> {
 
 /// The parity oracle expects only the malformed-manifest refusal class;
 /// deliberately avoid exhaustively classifying unrelated variants.
-fn is_manifest_invalid(outcome: &Result<u64, BackupError>) -> bool {
+fn is_manifest_invalid<T>(outcome: &Result<T, BackupError>) -> bool {
     matches!(outcome, Err(BackupError::ManifestInvalid(_)))
 }
 
