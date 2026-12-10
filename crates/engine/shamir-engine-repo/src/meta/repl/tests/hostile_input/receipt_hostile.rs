@@ -25,7 +25,7 @@ use crate::meta::repl::tests::hostile_input::mutations::{
 };
 use crate::meta::repl::tests::hostile_input::prng::SEED_RECEIPT;
 use crate::meta::repl::tests::hostile_input::watchdog::{
-    allocated_bytes, case_fail, large_allocation_count, run_case,
+    allocated_bytes, case_fail, large_allocation_count, run_case, run_case_within,
 };
 use crate::meta::repl::{
     decode_receipt, encode_receipt, receipt_id, ReceiptOp, ReceiptPhase, ReceiptVersionMapping,
@@ -405,6 +405,11 @@ fn pseudo_random_inputs_refuse_typed() {
     }
 }
 
+/// Budget of the 8 MiB case: the body is decoded and re-encoded element by
+/// element by serde in an unoptimized test build, so its honest cost scales
+/// with the body (3.5 s on a loaded runner) and is far from a hang.
+const EIGHT_MIB_BUDGET: Duration = Duration::from_secs(30);
+
 #[test]
 fn eight_mib_body_allocates_and_byte_cap_is_unenforced() {
     // 8 MiB + 1 value payload: MAX_RECEIPT_BYTES (receipt.rs:28) is NOT
@@ -425,7 +430,7 @@ fn eight_mib_body_allocates_and_byte_cap_is_unenforced() {
         "body not over the byte cap"
     );
     let head: Vec<u8> = encoded[..128].to_vec();
-    run_case("receipt:8mib-body", &head, {
+    run_case_within("receipt:8mib-body", &head, EIGHT_MIB_BUDGET, {
         let encoded = encoded.clone();
         move || {
             let spent = allocated_bytes();

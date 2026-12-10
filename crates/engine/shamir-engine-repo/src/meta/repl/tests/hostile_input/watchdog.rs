@@ -93,6 +93,17 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    run_case_within(name, input, WATCHDOG, body)
+}
+
+/// [`run_case`] with an explicit budget, for a case whose honest cost scales
+/// with its input (a multi-MiB body decoded element by element in an
+/// unoptimized test build).
+pub fn run_case_within<T, F>(name: &str, input: &[u8], budget: Duration, body: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
     let name = name.to_string();
     let input: Vec<u8> = input.to_vec();
     let (done, wait) = mpsc::channel::<()>();
@@ -106,7 +117,7 @@ where
             result
         })
         .expect("spawn decode worker");
-    match wait.recv_timeout(WATCHDOG) {
+    match wait.recv_timeout(budget) {
         Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
             Ok(Ok(value)) => value,
             Ok(Err(panic)) => {
@@ -134,7 +145,7 @@ where
             panic!(
                 "watchdog: case '{}' exceeded {:?} at offset 0 byte {:#04x}; input(hex, <=128): {}",
                 name,
-                WATCHDOG,
+                budget,
                 input.first().copied().unwrap_or(0),
                 hex_prefix(&input)
             );
