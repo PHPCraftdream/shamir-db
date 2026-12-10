@@ -17,6 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::super::super::upgrade::validate_head;
+use crate::security::tokens::tests::hostile_input::alloc_probe;
 use shamir_transport_http::server::routes::ws::{UpgradeHead, WsRoute};
 use tokio_tungstenite::tungstenite::handshake::client::{generate_key, Request};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -421,61 +422,12 @@ fn prng_header_mutations_are_typed() {
 }
 
 // ---------------------------------------------------------------------------
-// Test-only thread-local counting allocator (armed per thread). Counts BYTES
-// (not call counts): alloc and alloc_zeroed add layout.size(), realloc adds
-// new_size, so growth via realloc is included. Counting is active ONLY between
-// arm/disarm on the current thread, so parallel tests on other threads are
-// unaffected. Counter overflow is saturating (never wraps). Used for the
-// valid-head byte-budget case and one hostile oversized-key allocation case.
+// Allocation measurement goes through the crate's single `#[global_allocator]`
+// (`tokens::tests::hostile_input::alloc_probe`, armed per thread): bytes count
+// `alloc`/`alloc_zeroed` at `layout.size()` and `realloc` at its new size,
+// exactly the accounting model this suite was written against, so the
+// documented byte budgets below carry over unchanged.
 // ---------------------------------------------------------------------------
-mod counting_alloc {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    thread_local! {
-        static ARMED: Cell<Option<u64>> = const { Cell::new(None) };
-    }
-
-    fn bump(bytes: u64) {
-        ARMED.with(|armed| {
-            if let Some(count) = armed.get() {
-                armed.set(Some(count.saturating_add(bytes)));
-            }
-        });
-    }
-
-    pub struct Counting;
-
-    impl Counting {
-        pub fn arm() {
-            ARMED.with(|armed| armed.set(Some(0)));
-        }
-        pub fn disarm() -> u64 {
-            ARMED.with(|armed| armed.take()).expect("allocator armed")
-        }
-    }
-
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            bump(layout.size() as u64);
-            unsafe { System.alloc(layout) }
-        }
-        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(pointer, layout) }
-        }
-        unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            bump(new_size as u64);
-            unsafe { System.realloc(pointer, layout, new_size) }
-        }
-        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            bump(layout.size() as u64);
-            unsafe { System.alloc_zeroed(layout) }
-        }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: counting_alloc::Counting = counting_alloc::Counting;
 
 /// Runs `validate_head` with the counting allocator armed on the worker
 /// thread; returns the typed status and the measured ALLOCATION BYTES.
@@ -490,11 +442,11 @@ fn counted_outcome(name: &'static str, headers: &HeaderMap) -> (Result<(), Statu
             method: &Method::GET,
             headers: &headers,
         };
-        counting_alloc::Counting::arm();
+        alloc_probe::arm();
         let result = validate_head(WsRoute::Browser, head, false, &origins, &hosts)
             .map(|_| ())
             .map_err(|reject| reject.status);
-        let bytes = counting_alloc::Counting::disarm();
+        let bytes = alloc_probe::disarm().1;
         let _ = sender.send((result, bytes));
     });
     receiver

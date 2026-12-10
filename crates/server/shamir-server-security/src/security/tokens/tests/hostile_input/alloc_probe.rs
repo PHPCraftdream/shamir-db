@@ -1,7 +1,8 @@
 //! Test-only counting allocator: counts allocations ONLY on the thread that
 //! armed it around one synchronous case, so parallel tests cannot disturb the
-//! per-case budget. This is the single `#[global_allocator]` of this crate's
-//! lib test binary (none existed before; verified by search) and it delegates
+//! per-case budget. This is the crate's single `#[global_allocator]` of the
+//! lib test binary (shared with the wire hostile and http_ws hostile suites,
+//! which measure through it) and it delegates
 //! everything to `std::alloc::System`. `realloc` is counted using its new
 //! size, matching the allocation budget's accounting model.
 
