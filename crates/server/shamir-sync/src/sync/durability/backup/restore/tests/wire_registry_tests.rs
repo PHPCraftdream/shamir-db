@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use super::super::wire_registry::validate_staged_wire_tables;
 use crate::sync::durability::backup::restore::RestoreError;
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
 use shamir_types::types::value::QueryValue;
 use tempfile::TempDir;
 
@@ -543,4 +545,238 @@ async fn non_string_values_refuse_typed_consistency() {
         }
         other => panic!("expected RestoreError::Consistency, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Hostile-input cases for `validate_staged_wire_tables` (task #2152 port).
+// Every seed comes from the crate's own serde MessagePack encoder; the
+// oracle for damaged or random bytes is the SAME shape decode the boot
+// decoder performs, because this module's documented scope is shape
+// compatibility with the boot decoder — nothing stricter.
+// ---------------------------------------------------------------------------
+
+/// Registry seed used by the hostile-input cases below.
+fn seed_map() -> std::collections::BTreeMap<String, Vec<String>> {
+    std::collections::BTreeMap::from([
+        (String::from("db.alpha"), vec![String::from("users")]),
+        (
+            String::from("db.beta"),
+            vec![String::from("sessions"), String::from("roles")],
+        ),
+    ])
+}
+
+/// Write `bytes` as the staged registry in a fresh temporary stage.
+fn stage_with(bytes: &[u8]) -> TempDir {
+    let stage = TempDir::new().expect("temp dir");
+    std::fs::write(stage.path().join("wire_tables.mpack"), bytes).expect("write registry");
+    stage
+}
+
+async fn validate_case(
+    stage: &TempDir,
+) -> Result<Result<(), RestoreError>, tokio::time::error::Elapsed> {
+    tokio::time::timeout(CALL_TIMEOUT, validate_staged_wire_tables(stage.path())).await
+}
+
+/// The only production refusal for a bad staged registry: typed
+/// `Consistency` naming the `(wire_tables)` pseudo-repository.
+fn refused(result: &Result<(), RestoreError>) -> bool {
+    matches!(result, &Err(RestoreError::Consistency { ref repo, .. }) if repo == "(wire_tables)")
+}
+
+/// Independent shape-decode oracle mirroring the boot decoder's acceptance:
+/// a MessagePack map of string keys to arrays of table-name strings.
+fn shape_decode(bytes: &[u8]) -> bool {
+    rmp_serde::from_slice::<std::collections::BTreeMap<String, Vec<String>>>(bytes).is_ok()
+}
+
+/// Deterministic xorshift64* byte strings (std only; the fixed seed keeps
+/// every case reproducible).
+fn random_registry_inputs(seed: u64, count: usize, max_len: usize) -> Vec<Vec<u8>> {
+    let mut state = (seed ^ 0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    };
+    (0..count)
+        .map(|_| {
+            let len = (next() as usize) % (max_len + 1);
+            (0..len).map(|_| next() as u8).collect()
+        })
+        .collect()
+}
+
+/// Serializer declaring a huge map length but emitting a single pair, via
+/// serde's real map API — no MessagePack tag or offset is authored here.
+struct HugeDeclaredMap;
+impl Serialize for HugeDeclaredMap {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(u32::MAX as usize))?;
+        map.serialize_entry("db.alpha", &["users"])?;
+        map.end()
+    }
+}
+
+#[tokio::test]
+async fn declared_huge_map_refuses() {
+    let bytes = {
+        let mut buf = Vec::new();
+        rmp_serde::encode::write(&mut buf, &HugeDeclaredMap).expect("serde MessagePack encode");
+        buf
+    };
+    let stage = stage_with(&bytes);
+    let outcome = validate_case(&stage).await.expect("watchdog");
+    assert!(
+        refused(&outcome),
+        "a declared-huge map must fail the shape decode and refuse typed: {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn non_string_key_refuses() {
+    let bytes = {
+        let mut buf = Vec::new();
+        rmp_serde::encode::write(
+            &mut buf,
+            &std::collections::BTreeMap::from([(7u32, vec![String::from("users")])]),
+        )
+        .expect("encoding cannot fail");
+        buf
+    };
+    let stage = stage_with(&bytes);
+    let outcome = validate_case(&stage).await.expect("watchdog");
+    assert!(
+        refused(&outcome),
+        "a numeric map key must be typed Consistency (wire_tables): {outcome:?}"
+    );
+}
+
+/// FINDING for the owner (task #2152, deliberate behavior — characterization):
+/// duplicate table names WITHIN one repo's array decode fine both here and
+/// at boot, and this module's documented scope is shape compatibility with
+/// the boot decoder only, so a staged registry with a duplicated name is
+/// ACCEPTED. This test pins that current mirror behavior; tightening
+/// duplicate-name validation belongs to the boot decoder's owner, not to
+/// this mirror.
+#[tokio::test]
+async fn duplicate_table_names_are_accepted_by_the_shape_mirror() {
+    let value = std::collections::BTreeMap::from([(
+        String::from("db.dup"),
+        vec![String::from("same"), String::from("same")],
+    )]);
+    let bytes = {
+        let mut buf = Vec::new();
+        rmp_serde::encode::write(&mut buf, &value).expect("encoding cannot fail");
+        buf
+    };
+    let stage = stage_with(&bytes);
+    let outcome = validate_case(&stage).await.expect("watchdog");
+    assert!(
+        outcome.is_ok(),
+        "the shape mirror must accept exactly what the boot decoder accepts: {outcome:?}"
+    );
+}
+
+/// FINDING for the owner (task #2152, deliberate behavior — characterization):
+/// `rmp_serde::from_slice` (the boot decoder's decode) tolerates TRAILING
+/// bytes after the top-level map, and the mirror inherits that tolerance by
+/// design. Pins the current behavior.
+#[tokio::test]
+async fn trailing_bytes_are_accepted_by_the_shape_mirror() {
+    let mut bytes = {
+        let mut buf = Vec::new();
+        rmp_serde::encode::write(&mut buf, &seed_map()).expect("encoding cannot fail");
+        buf
+    };
+    let tail = {
+        let mut buf = Vec::new();
+        rmp_serde::encode::write(&mut buf, &7u32).expect("encoding cannot fail");
+        buf
+    };
+    bytes.extend_from_slice(&tail);
+    let stage = stage_with(&bytes);
+    let outcome = validate_case(&stage).await.expect("watchdog");
+    assert!(
+        outcome.is_ok(),
+        "the shape mirror must tolerate trailing bytes like the boot decoder: {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn prefix_and_replacement_matrices_match_the_shape_oracle() {
+    let raw = {
+        let mut buf = Vec::new();
+        rmp_serde::encode::write(&mut buf, &seed_map()).expect("encoding cannot fail");
+        buf
+    };
+    let mut cases: Vec<(String, Vec<u8>)> = Vec::new();
+    for end in 0..raw.len() {
+        cases.push((format!("prefix/{end}"), raw[..end].to_vec()));
+    }
+    for (offset, original) in raw.iter().enumerate() {
+        for replacement in [0x00u8, 0xFF, 0x7F, 0x80] {
+            if replacement == *original {
+                continue;
+            }
+            let mut mutated = raw.clone();
+            mutated[offset] = replacement;
+            cases.push((format!("replace/{offset}/0x{replacement:02x}"), mutated));
+        }
+    }
+    for (name, bytes) in cases {
+        let stage = stage_with(&bytes);
+        let outcome = validate_case(&stage).await.expect("case watchdog");
+        let accepted = bytes.is_empty() || shape_decode(&bytes);
+        assert!(
+            (accepted && outcome.is_ok()) || (!accepted && refused(&outcome)),
+            "case `{name}`: expected accepted={accepted}, observed {outcome:?} (len {})",
+            bytes.len()
+        );
+    }
+}
+
+#[tokio::test]
+async fn random_inputs_match_the_shape_oracle() {
+    for (index, bytes) in random_registry_inputs(0x5EED_2152, 64, 64)
+        .into_iter()
+        .enumerate()
+    {
+        let stage = stage_with(&bytes);
+        let outcome = validate_case(&stage).await.expect("case watchdog");
+        let accepted = bytes.is_empty() || shape_decode(&bytes);
+        assert!(
+            (accepted && outcome.is_ok()) || (!accepted && refused(&outcome)),
+            "case `random/{index}`: expected accepted={accepted}, observed {outcome:?} (len {})",
+            bytes.len()
+        );
+    }
+}
+
+#[tokio::test]
+async fn refusal_leaves_the_staged_registry_unchanged() {
+    let mut bytes = {
+        let mut buf = Vec::new();
+        rmp_serde::encode::write(&mut buf, &seed_map()).expect("encoding cannot fail");
+        buf
+    };
+    bytes.pop();
+    let stage = stage_with(&bytes);
+    let outcome = validate_case(&stage).await.expect("watchdog");
+    assert!(
+        refused(&outcome),
+        "a truncated registry must refuse typed Consistency: {outcome:?}"
+    );
+    let entries: Vec<_> = std::fs::read_dir(stage.path())
+        .expect("read staged dir")
+        .map(|entry| entry.expect("dir entry").file_name())
+        .collect();
+    assert_eq!(entries.len(), 1, "refusal must not write into the stage");
+    assert_eq!(
+        std::fs::read(stage.path().join("wire_tables.mpack")).expect("read back"),
+        bytes,
+        "registry bytes unchanged after refusal"
+    );
 }
