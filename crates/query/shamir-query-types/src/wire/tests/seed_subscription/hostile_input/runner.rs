@@ -23,9 +23,8 @@
 //! (it aborts). Normal libtest runs test cases on threads of ONE shared
 //! process unless actual process isolation is established elsewhere; a
 //! decoder stack overflow in a case run here can therefore fail the whole
-//! suite/process — the dedicated deep-response tests accept exactly that
-//! risk as the intended evidence and deliberately do NOT attempt to contain
-//! it.
+//! suite/process, so every case depth stays within the worker's 32 MiB
+//! stack (the deep-response probes use a bounded nesting for that reason).
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};

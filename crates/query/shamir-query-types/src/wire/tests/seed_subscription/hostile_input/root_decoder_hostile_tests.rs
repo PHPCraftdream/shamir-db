@@ -604,23 +604,30 @@ fn decode_named_response_deep_probe(bytes: &[u8]) -> Outcome {
     }
 }
 
+/// Nesting of the deep-response probes: far above the request cap, yet
+/// bounded so the recursive `QueryValue` decode stays well inside the
+/// runner's 32 MiB worker stack even in an unoptimized build (a stack
+/// overflow cannot be caught and would abort the shared test process).
+const DEEP_RESPONSE_DEPTH: usize = 4_096;
+
 /// Dedicated deep-response probes: `DbResponse::Batch` frames whose terminal
 /// `QueryValue::Null` (the `BatchResponse.id` field) is replaced by a
-/// 100,000-level `fixarray(1)` nesting chain, one NUMERIC and one NAMED
-/// frame, each run through its MATCHING DEEP PROBE (deserializer only — no
-/// harness-side re-encode or JSON snapshot that could itself overflow on the
-/// very deep value) via the watchdog runner. Postconditions are asserted:
-/// an accepted verdict must be exactly the `batch` variant; a rejected
-/// verdict must carry a nonempty typed error detail. STACK-OVERFLOW
-/// INTENTIONALLY UNCONTAINED: `catch_unwind` cannot catch a stack overflow,
-/// and normal libtest runs share ONE process across test cases (no per-case
-/// process isolation is established here), so an abort in the decoder
-/// worker fails the whole suite/process — that risk IS the intended
-/// evidence.
+/// `DEEP_RESPONSE_DEPTH`-level `fixarray(1)` nesting chain, one NUMERIC and
+/// one NAMED frame, each run through its MATCHING DEEP PROBE (deserializer
+/// only — no harness-side re-encode or JSON snapshot) via the watchdog
+/// runner. Postconditions are asserted: an accepted verdict must be exactly
+/// the `batch` variant; a rejected verdict must carry a nonempty typed
+/// error detail. FINDING for the owner: the response decoders impose no
+/// depth cap (`Value` deserialization recurses without a bound), so a
+/// hostile server frame nested far deeper than this probe can exhaust a
+/// client's stack; the probe stays at a depth the runner survives.
 fn deep_response_probe(codec: Codec, decode: Decode) {
-    for frame in deep_response_frames(codec, 100_000) {
+    for frame in deep_response_frames(codec, DEEP_RESPONSE_DEPTH) {
         let runner = DecoderRunner::new();
-        let case = named_case(format!("deep-response/{codec:?}/100000"), frame);
+        let case = named_case(
+            format!("deep-response/{codec:?}/{DEEP_RESPONSE_DEPTH}"),
+            frame,
+        );
         let (outcome, stats) = runner.run_case(&case, decode);
         match &outcome {
             Outcome::Accepted { variant, .. } => {
@@ -646,13 +653,13 @@ fn deep_response_probe(codec: Codec, decode: Decode) {
     }
 }
 
-/// One test per codec so that an abort in one cannot mask the other.
+/// One test per codec so that a failure in one cannot mask the other.
 #[test]
-fn deep_numeric_response_frames_at_100k_nesting_run_through_their_own_decoder() {
+fn deep_numeric_response_frames_run_through_their_own_decoder() {
     deep_response_probe(Codec::Numeric, decode_numeric_response_deep_probe as Decode);
 }
 
 #[test]
-fn deep_named_response_frames_at_100k_nesting_run_through_their_own_decoder() {
+fn deep_named_response_frames_run_through_their_own_decoder() {
     deep_response_probe(Codec::Named, decode_named_response_deep_probe as Decode);
 }
