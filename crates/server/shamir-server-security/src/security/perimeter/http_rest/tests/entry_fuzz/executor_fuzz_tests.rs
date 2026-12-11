@@ -576,9 +576,13 @@ fn numeric_spliced_nested_execute_request(depth: usize) -> Vec<u8> {
     )
     .expect("decode builder-produced named request");
     let shallow = wire_encode(&request).expect("encode numeric builder request");
-    let needle = [0x91_u8, 0xc0_u8]; // fixarray(1) + Null leaf
+    // Numeric filter values nest as `{6: [..]}` (two containers per array
+    // level) and end in `0` (Null, no container) or `{1: true}` (one
+    // container); `depth` is the number of containers added over the bare
+    // Null leaf, so any physical depth is reachable.
+    let needle = [0x81_u8, 0x06_u8, 0x91_u8, 0x00_u8]; // {Array: [Null]}
     let hits: Vec<usize> = shallow
-        .windows(2)
+        .windows(4)
         .enumerate()
         .filter(|(_, window)| *window == needle)
         .map(|(at, _)| at)
@@ -589,11 +593,17 @@ fn numeric_spliced_nested_execute_request(depth: usize) -> Vec<u8> {
         "numeric producer body must contain exactly one array+null filter value"
     );
     let at = hits[0];
-    let mut out = Vec::with_capacity(shallow.len() - 2 + depth + 1);
+    let mut out = Vec::with_capacity(shallow.len() + 3 * (depth / 2) + 3);
     out.extend_from_slice(&shallow[..at]);
-    out.extend(std::iter::repeat_n(0x91_u8, depth));
-    out.push(0xc0_u8);
-    out.extend_from_slice(&shallow[at + 2..]);
+    for _ in 0..depth / 2 {
+        out.extend_from_slice(&[0x81, 0x06, 0x91]);
+    }
+    if depth % 2 == 1 {
+        out.extend_from_slice(&[0x81, 0x01, 0xc3]); // {Bool: true} leaf
+    } else {
+        out.push(0x00); // Null leaf
+    }
+    out.extend_from_slice(&shallow[at + 4..]);
     out
 }
 

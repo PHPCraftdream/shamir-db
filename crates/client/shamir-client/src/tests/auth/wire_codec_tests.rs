@@ -144,23 +144,19 @@ fn reply_entry_rejects_shared_root_reject_vectors() {
     );
 }
 
-/// The sniff-failure path is the named decoder's verdict, verbatim: for the
-/// empty body, `decode_db_response` fails with the very same message as the
-/// plain named `DbResponse` decoder (no synthetic "body codec sniff failed"
-/// wrapper, no retry under the other codec). The unclassifiable case is
-/// preserved as Named: whatever the named decoder accepts, the entry still
-/// accepts.
+/// The sniff-failure path is the shared strict boundary's verdict, verbatim:
+/// the empty body is refused with the typed truncation diagnostic (no
+/// synthetic "body codec sniff failed" wrapper, no retry under the other
+/// codec, no plain-decoder IO error).
 #[test]
 fn sniff_failure_preserves_strict_named_error() {
-    let named = rmp_serde::from_slice::<DbResponse>(&[])
-        .expect_err("the named decoder must refuse the empty body");
     let err = match decode_db_response(&[]) {
         Err(crate::error::ClientError::Decode(e)) => e,
         other => panic!("expected ClientError::Decode, got {other:?}"),
     };
     assert_eq!(
         err.to_string(),
-        named.to_string(),
-        "sniff-failure error must match the named decoder's error exactly"
+        "strict decode refused: truncated messagepack frame",
+        "sniff-failure must surface the strict boundary's typed truncation refusal"
     );
 }
