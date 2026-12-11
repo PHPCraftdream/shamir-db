@@ -853,12 +853,12 @@ async fn request_above_encoded_depth_cap_refuses_typed_before_any_recursion() {
     );
 }
 
-/// Depth one past the shared raw walk but still under the connect-level
-/// gate: the request is refused as a typed `invalid_request` by the
-/// iterative walk (no recursion started, native handler never run) and the
-/// refusal is NOT the early gate's distinctive `depth limit` message.
+/// Depth one past the single physical cap (the raw walk and the protocol
+/// gate share the limit 256): the request is refused as a typed
+/// `invalid_request` carrying the gate's `depth limit` message, with no
+/// recursion started and the native handler never run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn request_above_raw_walk_cap_refuses_typed_below_the_protocol_gate() {
+async fn request_above_raw_walk_cap_is_refused_by_the_unified_depth_gate() {
     let f = fixture().await;
     let token = mint_rest_token(&f, "entry-raw-cap").await;
     let grant = verified_grant(&f, &token).await;
@@ -877,8 +877,7 @@ async fn request_above_raw_walk_cap_refuses_typed_below_the_protocol_gate() {
         "raw_cap_above",
         &above_cap,
     );
-    assert_invalid_request_code(&outcome, "raw_cap_above", &above_cap);
-    assert_not_depth_gate(&outcome, "raw_cap_above", &above_cap);
+    assert_depth_gate_refusal(&outcome, "raw_cap_above", &above_cap);
     assert_eq!(
         recording.calls(),
         0,
