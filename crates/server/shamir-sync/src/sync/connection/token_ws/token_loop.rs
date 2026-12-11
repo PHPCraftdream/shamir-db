@@ -8,6 +8,7 @@ use serde::Serialize;
 use shamir_connect::common::envelope::RequestEnvelopeView;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::token::Endpoint;
+use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::preflight::{
     decode_db_request, encode_reply, sniff_root, BodyCodec, DecodedRequest,
 };
@@ -362,7 +363,7 @@ pub async fn run_token_halves<R, W>(
                 if shamir_connect::common::msgpack_extent::depth_exceeds(
                     &request_bytes,
                     shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
-                    shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
+                    MAX_RAW_WIRE_DEPTH,
                 ) {
                     let Some(message) = error_message(request_id, "request_depth_limit") else {
                         return;

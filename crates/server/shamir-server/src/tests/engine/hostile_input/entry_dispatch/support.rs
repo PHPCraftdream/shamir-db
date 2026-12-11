@@ -12,7 +12,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::{sniff_root, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
@@ -119,7 +119,51 @@ pub(crate) fn deep_execute_request(depth: usize) -> Vec<u8> {
 /// recursive `FilterValue` is constructed, cloned, serialized or
 /// dropped beyond depth 1 and the bytes grow iteratively.
 pub(crate) fn deep_execute_request_spliced(depth: usize) -> Vec<u8> {
-    let shallow = deep_execute_request(1);
+    splice_nested_value(deep_execute_request(1), depth)
+}
+
+/// Numeric-codec equivalent of [`deep_execute_request_spliced`], using the
+/// same query-builder-produced request before encoding its numeric wire form.
+pub(crate) fn deep_execute_request_spliced_numeric(depth: usize) -> Vec<u8> {
+    let request = rmp_serde::from_slice::<DbRequest>(&deep_execute_request(1))
+        .expect("decode builder-produced request");
+    let shallow = wire_encode(&request).expect("encode numeric builder request");
+    splice_numeric_nested_value(shallow, depth)
+}
+
+/// Numeric filter values nest as `{6: [..]}` (two containers per array
+/// level) and end in `0` (Null, no container) or `{1: true}` (one
+/// container). `extra` is the number of containers added over the bare Null
+/// leaf, so any physical depth is reachable.
+fn splice_numeric_nested_value(shallow: Vec<u8>, extra: usize) -> Vec<u8> {
+    let needle = [0x81_u8, 0x06_u8, 0x91_u8, 0x00_u8]; // {Array: [Null]}
+    let hits: Vec<usize> = shallow
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == needle)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "numeric depth-1 producer request must contain exactly one array+null filter value"
+    );
+    let at = hits[0];
+    let mut out = Vec::with_capacity(shallow.len() + 3 * (extra / 2) + 3);
+    out.extend_from_slice(&shallow[..at]);
+    for _ in 0..extra / 2 {
+        out.extend_from_slice(&[0x81, 0x06, 0x91]);
+    }
+    if extra % 2 == 1 {
+        out.extend_from_slice(&[0x81, 0x01, 0xc3]); // {Bool: true} leaf
+    } else {
+        out.push(0x00); // Null leaf
+    }
+    out.extend_from_slice(&shallow[at + 4..]);
+    out
+}
+
+fn splice_nested_value(shallow: Vec<u8>, depth: usize) -> Vec<u8> {
     let needle = [0x91_u8, 0xc0_u8]; // fixarray(1) + Null leaf
     let hits: Vec<usize> = shallow
         .windows(2)

@@ -6,6 +6,7 @@ use bytes::Bytes;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{Endpoint as TokenEndpoint, Verified};
+use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::preflight::{
     decode_db_request, encode_reply, parse_body_codec_header, sniff_root, BodyCodec,
     BodyCodecHeaderError, DecodedRequest,
@@ -23,16 +24,17 @@ use super::RestGateRails;
 type OwnerName = dyn Fn(&[u8; 16]) -> String + Send + Sync;
 
 /// STRICT-DECODERS (#2203 part b): a NAMED REST peer request must be exactly
-/// one value: the strict full-extent scan (linear, non-recursive) accepts only
-/// a body whose single value consumes the whole input. The DEPTH-ONLY gate in
-/// `execute` (`msgpack_extent::depth_exceeds`) runs BEFORE the classified
-/// decode below (whose named arm walks the alias caps recursively), so no
-/// recursive stage starts on a nesting bomb. A numeric body is already
-/// consumed exactly by `wire_decode`. Trailing bytes and malformed, truncated,
-/// oversize or over-deep input keep the typed `BadRequest` / `invalid_request`
-/// refusal; valid single-value bodies behave exactly as before.
+/// one value and stays within [`MAX_RAW_WIRE_DEPTH`]. The early gate in
+/// `execute` uses the same cap before the classified decoder starts recursive
+/// alias validation; numeric bodies are independently checked by that decoder.
+/// Trailing bytes and malformed or truncated inputs preserve their typed
+/// `BadRequest` / `invalid_request` refusal.
 fn named_body_is_one_value(body: &[u8]) -> bool {
-    shamir_connect::common::msgpack_extent::scan_depth(body) == Some(body.len())
+    shamir_connect::common::msgpack_extent::scan_depth_bounded(
+        body,
+        shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
+        MAX_RAW_WIRE_DEPTH,
+    ) == Some(body.len())
 }
 pub type NativeHandler = dyn for<'a> Fn(
         &'a Session,
@@ -243,7 +245,7 @@ impl RestHandler {
             "invalid_request",
             &format!(
                 "request container nesting exceeds the protocol depth limit ({})",
-                shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH
+                MAX_RAW_WIRE_DEPTH
             ),
             ExecStatus::BadRequest,
             codec,
@@ -345,7 +347,7 @@ impl RestExecutor<Verified> for RestHandler {
             && shamir_connect::common::msgpack_extent::depth_exceeds(
                 decoded_body,
                 shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
-                shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
+                MAX_RAW_WIRE_DEPTH,
             )
         {
             return Self::depth_limit_error(request_codec);

@@ -1,6 +1,6 @@
 # Compatibility policy: observed facts and proposed guarantees
 
-This page separates checked-in implementation facts from promises that remain owner decisions. An alpha version does not imply cross-version compatibility.
+This page records checked-in implementation facts and the release policy settled below; implementation work may remain in progress. An alpha version does not itself imply cross-version compatibility.
 
 ## Current implementation facts
 
@@ -14,7 +14,7 @@ There are distinct protocol version axes:
 - The query language currently advertises version 4 (`CURRENT_QUERY_LANG_VERSION`, `crates/query/shamir-query-types/src/wire/db_message.rs:23–39`); the server supports `[4]` only (`SUPPORTED_QUERY_LANG_VERSIONS`, `crates/server/shamir-sync/src/version.rs:40–48`). Unsupported versions receive a typed error before database execution. Version 4 introduced typed options and strict unknown-field handling; older versions are rejected (`db_message.rs:32–39`; `version.rs:62–68`).
 - The HTTP password-login transcript separately accepts protocol version 1 (`crates/net/shamir-connect/src/server/auth/http_login/transcript.rs:36–40`).
 
-These are current supported versions, not a promise that the server supports current and previous versions across future releases. No general multi-version deprecation window is encoded in the release workflow.
+These are current supported versions, not a promise that the server supports current and previous versions across future releases. For each release, only handshake and query-language versions with compatibility tests are supported; no automatic current-plus-previous policy applies. No general multi-version deprecation window is encoded in the release workflow.
 
 ### On-disk and interchange formats
 
@@ -35,9 +35,9 @@ The code has component-level markers, not one universal compatibility guarantee.
 
 ### Public APIs, query/OQL and configuration
 
-Rust, TypeScript, Node/napi and WASM clients exist, but the release workflow does not define a public API compatibility window. The version-consistency check scans Cargo.toml files under its stated glob, including the Node crate's Cargo version (`crates/client/shamir-client-node/Cargo.toml:1–4`); it explicitly excludes only the Node native package's `package.json` version field. There is no npm publish step (`.github/workflows/release.yml:345–380`).
+Rust, TypeScript, Node/napi and WASM clients exist. For the Rust API actually distributed, compare compatibility against the previous released source tag, not crates.io; the first released source establishes the baseline, and internal-only crates are excluded. A crate need not be published for this comparison. Acquiring or versioning a CI comparison tool remains an owner decision. The current release workflow does not define a public API compatibility window or perform this comparison.
 
-The query wire format has the explicit `query_version` mechanism above. This does not establish a general compatibility ledger for query builders or OQL. Configuration is strict in observed areas: unknown top-level config sections and invalid logging levels are rejected; batch request types deny unknown fields (`crates/server/shamir-server/src/boot/config.rs:520–525`; `crates/query/shamir-query-types/src/ops/batch/req/batch_limits.rs:32–34`). Do not assume that an older binary ignores a newer key.
+The query wire format has the explicit `query_version` mechanism above. This does not establish a general compatibility ledger for query builders or OQL. Configuration is strict in observed areas: unknown top-level config sections and invalid logging levels are rejected; batch request types deny unknown fields (`crates/server/shamir-server/src/boot/config.rs:520–525`; `crates/query/shamir-query-types/src/ops/batch/req/batch_limits.rs:32–34`). Do not assume that an older binary ignores a newer key. Announce breaking public API, OQL, or configuration changes in the changelog with migration instructions before removal; there is no fixed deprecation period across these different surfaces.
 
 ### Upgrade and downgrade evidence
 
@@ -45,18 +45,18 @@ The release-1 plan requires a compatibility promise beginning at the first-relea
 
 Rollback means restoring the verified pre-upgrade copy, not opening a modified newer-format data directory with an older binary (`docs/dev-artifacts/release-1/01-versioning-and-migrations.md:130–134`; deferred-work requirement `06-deferred-and-non-goals.md:67–75`). Replication seed is offline recovery into a new follower repository, explicitly not promotion or failover (`docs/guide-docs/guide/09-seed-recovery.md:5–15,30–42`).
 
-## Proposed compatibility policy — owner decision pending
+## Compatibility boundary — settled release policy
 
-These are proposals, not current guarantees:
+Data compatibility begins at the first released format epoch. Arbitrary pre-release catalogs are not covered; use logical export/import for data from before the first release. Restore a verified pre-upgrade copy to roll back; do not open a modified newer-format data directory with an older binary. See [operations](./guide/07-operations.md) and [first-release boundaries](./guide/first-release-boundaries.md).
 
-- **PROPOSED, owner decision pending — first compatibility boundary:** promise data compatibility from the first-release epoch only with an epoch fixture and CI open/migration check. The current epoch is 1 and migration registry is empty; do not extend the promise to arbitrary pre-release catalogs without evidence.
-- **PROPOSED, owner decision pending — release stages:** keep `0.1.0-alpha.N` and any `0.1.0-rc.N` outside stable compatibility guarantees; start stable promises at `0.1.0`. Whether to publish RCs remains undecided.
-- **PROPOSED, owner decision pending — protocol:** publish supported handshake/query-language versions for each release. A current-plus-previous query version policy is a possible default, only after compatibility tests and migration notes; no such window is promised today.
-- **PROPOSED, owner decision pending — upgrade and downgrade:** keep forward-only migration as the default; downgrade by restoring a verified pre-upgrade copy. Do not promise rollback migration in place.
-- **PROPOSED, owner decision pending — client APIs, query/OQL and config:** apply stable SemVer expectations and document breaking builder/OQL/config-key changes; choose the deprecation period and whether it is uniform across surfaces.
-- **PROPOSED, owner decision pending — announcements:** use release-specific changelog entries and migration notes for breaking stable changes. No fixed release count or elapsed-time deprecation window is approved.
-- **PROPOSED, owner decision pending — client distribution:** select which client packages and distribution channels are supported. The Node package is not published by the current release workflow.
+- The first released format epoch is the data-compatibility baseline. It does not cover arbitrary pre-release catalogs; migrate those by logical export/import. The current epoch and empty migration registry do not establish compatibility with every earlier catalog.
+- **Release stages:** current alpha status is not a compatibility promise. Only handshake and query-language versions covered by compatibility tests are supported for a release; there is no automatic current-plus-previous promise. RC or release publication and setting versions remain owner decisions.
+- **Protocol:** publish the tested handshake/query-language versions for each release. Support is limited to versions with compatibility tests; there is no automatic current-plus-previous window.
+- Backward in-place data migration is not supported as a rollback path; restore the verified pre-upgrade copy. See [operations](./guide/07-operations.md) and [first-release boundaries](./guide/first-release-boundaries.md).
+- **Client APIs, query/OQL and config:** compare the Rust API actually distributed against the previous released source tag (not crates.io), exclude internal-only crates, and use the first released source as the baseline. Publication is not a prerequisite. For breaking public API, OQL, or configuration changes, announce them in the changelog with migration instructions before removal. No fixed deprecation time applies across unrelated surfaces.
+- **Announcements:** breaking public API, OQL, and configuration changes are announced in the changelog with migration instructions before removal. No fixed deprecation time is set across these surfaces.
+- Release distribution: prepare checksummed release attachments and test clean-consumer installation for the Rust source bundle, TypeScript package, and native Node package. Archive target availability is stated separately from runtime support; the currently built archive triples are listed in the release reference. This preparation does not authorize registry publication.
 - **PROPOSED, owner decision pending — bincode:** decide between retaining the dependency with a documented maintenance exception and migrating durable formats. Neither is adopted as policy here.
-- **PROPOSED, owner decision pending — supported platforms and documentation language:** choose the promised runtime platform matrix and language policy; CI build targets do not settle runtime support.
+- **Supported platforms and documentation language:** use English as the release reference for installation, recovery, and limits; retain the existing Russian guides. Advertise the archive targets listed in [First-release boundaries](./guide/first-release-boundaries.md), without inferring a runtime floor. Declare a runtime floor only after ABI inspection and execution on that floor.
 
 Related documents: [first-release boundaries](./guide/first-release-boundaries.md), [hard-limit reference](./LIMITS_REFERENCE.md), [known limitations](./KNOWN_LIMITATIONS.md), [operator facts](./guide/operator-facts.md).

@@ -3,6 +3,7 @@ use std::pin::Pin;
 
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
+use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::preflight::{
     decode_db_request, sniff_root, BodyCodec, DecodedRequest,
 };
@@ -37,7 +38,11 @@ pub(in crate::engine::db_handler) fn decode_db_request_strict(
 pub(in crate::engine::db_handler) fn request_extent_precheck(
     req: &[u8],
 ) -> Result<(), rmp_serde::decode::Error> {
-    let scanned = shamir_connect::common::msgpack_extent::scan_depth(req);
+    let scanned = shamir_connect::common::msgpack_extent::scan_depth_bounded(
+        req,
+        shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
+        MAX_RAW_WIRE_DEPTH,
+    );
     match scanned {
         Some(len) if len == req.len() => Ok(()),
         Some(_) => Err(rmp_serde::decode::Error::Syntax(
@@ -49,18 +54,10 @@ pub(in crate::engine::db_handler) fn request_extent_precheck(
     }
 }
 
-/// STRICT gate ORDER (#2203 part b) composed with the body-codec routing:
-/// the body is classified ONCE ([`sniff_root`]; an unclassifiable body is
-/// treated as named, keeping its specific typed refusals) and the DEPTH-ONLY
-/// iterative gate runs FIRST — refusing ONLY confirmed container nesting past
-/// the protocol limit, with a distinctive `depth limit` message, in the codec
-/// the body classifies as — so no recursive stage starts on a nesting bomb.
-/// A NAMED body then takes the strict path unchanged (alias caps before typed
-/// materialization, then [`decode_db_request_strict`]: full extent, trailing
-/// bytes refused); a NUMERIC body takes the one numeric decoder of
-/// [`decode_db_request`] (its own raw depth walk, caps and exact
-/// consumption). No retry under the other codec. The error is the message
-/// and the codec the failure reply is encoded in.
+/// Database request bodies are gated at `MAX_RAW_WIRE_DEPTH` before either
+/// codec enters recursive validation or decode. The codec is classified once,
+/// over-depth input returns the existing typed refusal, and valid named input
+/// retains strict full-extent checking after alias validation.
 pub(in crate::engine::db_handler) fn decode_request_gated(
     req: &[u8],
 ) -> Result<DecodedRequest, (String, BodyCodec)> {
@@ -73,12 +70,12 @@ pub(in crate::engine::db_handler) fn decode_request_gated(
     if shamir_connect::common::msgpack_extent::depth_exceeds(
         req,
         shamir_connect::common::msgpack_extent::DEFAULT_MAX_INPUT,
-        shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH,
+        MAX_RAW_WIRE_DEPTH,
     ) {
         return Err((
             format!(
                 "request container nesting exceeds the protocol depth limit ({})",
-                shamir_connect::common::msgpack_extent::DEFAULT_MAX_DEPTH
+                MAX_RAW_WIRE_DEPTH
             ),
             codec,
         ));

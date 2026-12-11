@@ -48,11 +48,7 @@ tables/<ordinal>/rows-<ordinal>.mpack
 | `tables` | Vec<TableRecord> | ordered table inventory (includes EMPTY tables) |
 | `files` | Vec<FileRecord> | strict file inventory: path, bytes, sha256, owning table ordinal, row count |
 
-The **artifact digest** is `SHA-256(manifest.mpack bytes)`. It is the
-value printed by export, checked by verify/install via the operator's
-trusted `--manifest-digest`, and stored in the installation receipt.
-SHA-256 gives INTEGRITY relative to a trusted digest — not
-authentication; the digest must travel out-of-band.
+The digest detects mismatch against a trusted value; it is not an origin signature, and it cannot detect a well-formed substituted artifact if an attacker also controls the trusted digest channel. Keep the digest out-of-band and verify its source.
 
 ## Table record
 

@@ -124,7 +124,7 @@ The reply body of a **normally returned** `DbResponse` is encoded under the
 codec the request was decoded with
 (`encode_reply`; named → `rmp_serde::to_vec_named`, numeric → the shared
 numeric `wire_encode`; no fallback between codecs —
-`crates/query/shamir-query-types/src/wire/preflight/reply_encode.rs`).
+`crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs`).
 
 | Transport | Request decode point | Reply body codec | Outer envelope |
 |---|---|---|---|
@@ -206,62 +206,33 @@ In short: numeric *classification*, but a **raw-preflight** refusal
 (`NumericDepth`) — not a strict numeric decode or any
 "unowned identifier" judgement; the body is never strictly decoded.
 
-## 6. Limits on request bodies today
+**The bodyless selector and payload codec are distinct:** a complete body determines its own codec; for a bodyless HTTP request only, the request selector chooses the synthesized reply codec. The alias-cap preflight belongs to request ingress; it is not the owner of trailing-byte policy for replication payloads or persisted records.
+## 6. Limits on request bodies
 
 | Limit | Applies to | Rule |
 |---|---|---|
-| Raw depth walker | **numeric request bodies only** | every container is bounded by `MAX_RAW_WIRE_DEPTH = 256` from the body root; deeper nesting is refused (`messagepack container nesting exceeds raw wire depth bound`) |
+| Raw depth walker | **named and numeric request bodies** | every container is bounded by `MAX_RAW_WIRE_DEPTH = 256` from the body root; deeper nesting is refused (`messagepack container nesting exceeds raw wire depth bound (256)`) |
 | Alias caps (1000 entries) | **both named and numeric request bodies**, each via its own preflight | `BatchRequest` field collections — numeric fields 7 (`queries`), 11 (`interner_epochs`) and 9 (`return_only`) — allow at most `BatchLimits::CEILING.max_queries` = 1000 occurrences per collection; on the numeric path the **alias walker** refuses at the 1001st occurrence before reading that entry's value (`… exceeds the 1000-entry alias cap`) — note this early stop is within the alias walk only; the earlier whole-body structural pass has already scanned the full body (below) — and the count resets per collection and per nested batch |
 
-The **named path also enforces the same 1000-entry alias caps**, through its
-own raw named preflight (`validate_request_alias_caps`, wired into
-`decode_db_request`'s named arm as `NamedPreflight`); evidence:
-`crates/query/shamir-query-types/src/ops/batch/req/options/wire_preflight.rs`
-and `crates/query/shamir-query-types/src/ops/batch/req/options/decode_caps.rs`
-("Untrusted request bytes MUST pass `validate_request_alias_caps` first").
+Both paths run the raw-depth walk before recursive decoding. The named path then runs `validate_request_alias_caps`; the numeric path runs its schema-aware alias-cap walk before `wire_decode` (`request_decode.rs:100-129`). On named requests, an over-depth result takes precedence over alias-preflight errors; otherwise the raw walk's result is returned after alias validation (`request_decode.rs:106-119`).
 
-**Where the numeric passes run, and what the early stop covers.** In
-`decode_db_request`'s numeric arm the raw structural pass runs **first**:
-`walk_raw_body(body)` (whole-body raw-depth scan) precedes
-`validate_numeric_request_caps(body)` (`request_decode.rs:100-103`).
-Inside `validate_numeric_request_caps` the alias traversal likewise runs
-before the second whole-body `walk_raw_body` pass, and a cap error returns
-immediately: the raw-depth pass never runs and the 1001st collection
-entry's value and everything after it are never read
-(`numeric_caps.rs:374-404`; the counter is checked against
-`MAX_ALIAS_ENTRIES` **before** the entry's value is read,
-`numeric_caps.rs:550-570`; `raw_cursor.rs:28,418`). So the "stop before the
-over-cap entry's value" early stop is a property of the alias walker's
-traversal — it happens **after** the initial full-depth structural pass has
-already scanned the whole body once, not instead of it. The first pass
-structurally validates the whole body (it skips scalar payloads by their
-declared length rather than reading every byte) and the alias walk adds a
-bounded prefix; what the cap skips is the rest of the **alias walk**, the **second**
-full-body raw pass, and strict decode (`request_decode.rs:100-103`,
-`numeric_caps.rs:374-403`) — the suffix bytes beyond the cap boundary are
-**not** skipped by ingress: the first structural pass has already traversed
-them structurally.
+On the numeric path the whole-body raw walk runs first, before the alias-cap pass. The alias walker refuses at the 1001st collection entry before reading that entry's value (`numeric_caps.rs:382-385,550-570`; `request_decode.rs:121-129`). The walk therefore stops the alias traversal there, but not before the preceding raw-depth pass has structurally scanned the body.
 
-**The named path has no raw depth walker.** The named decode arm runs only
-named alias-cap validation and `rmp_serde::from_slice`; whether a physical depth
-bound should also exist on the named path is an **open decision**, not a
-feature of this protocol version. Evidence: `decode_db_request` named arm
-versus numeric arm
-(`request_decode.rs`: named = `validate_request_alias_caps` +
-`from_slice`; numeric = `walk_raw_body` + `validate_numeric_request_caps` +
-`wire_decode`); `MAX_RAW_WIRE_DEPTH` in
-`crates/query/shamir-query-types/src/wire/preflight/raw_cursor.rs`;
-`MAX_ALIAS_ENTRIES = BatchLimits::CEILING.max_queries`, the 1001st-
-occurrence rule, per-collection/per-batch reset, and composition (alias
-walk first, then whole-body raw-depth pass) in
-`crates/query/shamir-query-types/src/wire/preflight/numeric_caps.rs`;
-`BatchLimits::CEILING { max_queries: 1000 }` in
-`crates/query/shamir-query-types/src/ops/batch/req/batch_limits.rs`.
+**Both request codecs enforce the same raw physical depth bound.** The
+named decode arm first runs `walk_raw_body` and refuses over-depth input
+before its alias-cap validation and `rmp_serde::from_slice`; the numeric
+arm runs the same structural walk before schema-aware alias caps and
+`wire_decode` (`request_decode.rs:103-129`). The named entrance's raw walk
+preserves its alias-cap diagnostic precedence for malformed or under-cap
+bodies, while an observed over-depth prefix is refused before recursive
+validation. `MAX_RAW_WIRE_DEPTH = 256` counts containers from the inner body
+root (scalar = 0, root container = 1); transport byte limits and semantic
+filter/batch depth limits remain separate.
 
 ## 7. The `x-shamir-body-codec` header
 
 - Name: `x-shamir-body-codec` (`BODY_CODEC_HEADER`,
-  `crates/query/shamir-query-types/src/wire/preflight/reply_encode.rs`).
+  `crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs`).
 - Grammar (`parse_body_codec_header`, same file): no value → absent
   (`None`); exactly one value which, after trimming ASCII whitespace and
   ASCII-case-insensitively, equals `named` or `numeric` → that codec; any
@@ -276,7 +247,7 @@ walk first, then whole-body raw-depth pass) in
 - The **server does not read this header yet**. No server code calls
   `parse_body_codec_header`; its own documentation states "Nothing reads
   the header yet: it is wired into request handling in a later round"
-  (`reply_encode.rs`). The body decides which decoder runs (§3), not the
+  (`reply/encode.rs`). The body decides which decoder runs (§3), not the
   header.
 
 ## 8. Rollout state

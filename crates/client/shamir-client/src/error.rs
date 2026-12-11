@@ -2,12 +2,11 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use shamir_query_types::wire::preflight::raw_cursor::{walk_raw_body, MAX_RAW_WIRE_DEPTH};
-use shamir_query_types::wire::DbResponse;
+use shamir_query_types::wire::preflight::ReplyDecodeError;
 use thiserror::Error;
 
-/// Maximum scanner depth, matching the shared raw MessagePack wire bound.
-const MAX_SCAN_DEPTH: usize = MAX_RAW_WIRE_DEPTH;
+/// Maximum scanner depth for generic peer protocols.
+const MAX_SCAN_DEPTH: usize = shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 
 /// Big-endian `n`-byte integer starting at `skip`, or `None` on truncation.
 fn be_int(bytes: &[u8], skip: usize, n: usize) -> Option<u64> {
@@ -120,19 +119,11 @@ fn refuse_decode(reason: &str) -> ClientError {
     <rmp_serde::decode::Error as serde::de::Error>::custom(reason).into()
 }
 
-/// Map a shared raw-walk refusal (depth, truncation, malformed marker,
-/// trailing bytes) into the typed decode error every peer-byte surface uses.
-pub(crate) fn strict_walk_refusal(
-    error: shamir_query_types::wire::preflight::raw_cursor::RawCursorError,
-) -> ClientError {
-    refuse_decode(&format!("strict decode refused: {error}"))
-}
-
 /// Compute the leading value's extent with [`scan_value`] for the generic
 /// peer protocols served by [`decode_strict`]. The scan enforces the shared
 /// physical MessagePack depth bound before recursive deserialization.
-/// (`decode_db_response_strict` instead uses the shared iterative
-/// `walk_raw_body` whole-body validator.)
+/// (Database replies use the shared `decode_db_response` entry of
+/// `shamir-query-types` instead.)
 fn strict_scan(bytes: &[u8]) -> Result<usize, ClientError> {
     scan_value(bytes, 0)
         .ok_or_else(|| refuse_decode("strict decode refused: malformed or truncated payload"))
@@ -174,79 +165,19 @@ pub(crate) fn decode_strict<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Clie
     strict_decode_full(bytes, end)
 }
 
-/// Total consumed bytes of the ONE string value (fixstr / str8 / str16 /
-/// str32) at `offset`, plus a borrow of its contents; `None` when the value
-/// is not a string or is malformed.
-fn str_value_at(frame: &[u8], offset: usize) -> Option<(usize, &[u8])> {
-    let marker = *frame.get(offset)?;
-    let (head, len) = match marker {
-        0xa0..=0xbf => (1usize, usize::from(marker & 0x1f)),
-        0xd9 => (2usize, usize::try_from(be_int(frame, offset + 1, 1)?).ok()?),
-        0xda => (3usize, usize::try_from(be_int(frame, offset + 1, 2)?).ok()?),
-        0xdb => (5usize, usize::try_from(be_int(frame, offset + 1, 4)?).ok()?),
-        _ => return None,
-    };
-    let start = offset.checked_add(head)?;
-    let end = start.checked_add(len)?;
-    Some((head + len, frame.get(start..end)?))
-}
-
-/// `Some(true)` only when `frame` (the leading scanned value) is a map
-/// (fixmap / map16 / map32) whose top-level key `kind` — string or not —
-/// carries a NON-string MessagePack value. Keys are inspected one at a
-/// time: a string key equal to `b"kind"` ends the scan at its value's
-/// marker; any other key (string or arbitrary type) is skipped together
-/// with its value via [`scan_value`]. Any other shape — non-map root,
-/// string `kind` value — yields `None`/`false` and is left to serde.
-/// Pure offset arithmetic over the already scan-validated prefix;
-/// nothing is copied.
-fn numeric_kind_tag(frame: &[u8]) -> Option<bool> {
-    let (mut count, mut offset) = match frame.first()? {
-        0x80..=0x8f => (u64::from(frame[0] & 0x0f), 1usize),
-        0xde => (be_int(frame, 1, 2)?, 3usize),
-        0xdf => (be_int(frame, 1, 4)?, 5usize),
-        _ => return Some(false),
-    };
-    while count > 0 {
-        count -= 1;
-        if let Some((key_total, key)) = str_value_at(frame, offset) {
-            offset += key_total;
-            if key == b"kind" {
-                let value_marker = *frame.get(offset)?;
-                return Some(!matches!(value_marker, 0xa0..=0xbf | 0xd9 | 0xda | 0xdb));
-            }
-        } else {
-            offset += scan_value(&frame[offset..], 1)?;
+pub(crate) fn reply_decode_refusal(error: ReplyDecodeError) -> ClientError {
+    match error {
+        ReplyDecodeError::Raw(error) => {
+            refuse_decode(&format!("strict decode refused: {error}"))
         }
-        offset += scan_value(&frame[offset..], 1)?;
-    }
-    Some(false)
-}
-
-/// DbResponse-specific strict decode for every application peer surface.
-/// Same strictness contract as [`decode_strict`] (one value, fully
-/// consumed, borrowed slices) PLUS one narrow out-of-contract refusal: the
-/// spec (`CURSORS.md` §5.1) defines `DbResponse`'s discriminator as a
-/// STRING (`"kind": "cursor_page"`), but rmp-serde's variant identifier can
-/// accept a numeric variant INDEX, so a frame like `{kind: 0}` would alias
-/// `Pong`. When the top-level `kind` value is a non-string MessagePack
-/// value, this helper refuses with [`ClientError::Decode`] BEFORE serde
-/// sees the alias; everything else (missing tag, unknown tag, wrong
-/// payload) is decided by serde exactly as under [`decode_strict`].
-pub(crate) fn decode_db_response_strict(bytes: &[u8]) -> Result<DbResponse, ClientError> {
-    // One whole-body iterative walk enforces the shared physical depth bound,
-    // truncation, malformed markers and exact consumption; a successful walk
-    // by definition consumed every byte, so the recursive decode runs over the
-    // complete body. The string-`kind` refusal and the exact trailing-byte
-    // refusal texts are unchanged.
-    walk_raw_body(bytes).map_err(strict_walk_refusal)?;
-    let end = bytes.len();
-    if numeric_kind_tag(&bytes[..end]) == Some(true) {
-        return Err(refuse_decode(
+        ReplyDecodeError::NamedKindTag => refuse_decode(
             "strict decode refused: DbResponse `kind` tag must be a string (numeric variant index is out of contract)",
-        ));
+        ),
+        ReplyDecodeError::NamedDecode(error) => ClientError::Decode(error),
+        ReplyDecodeError::NumericDecode(error) => {
+            ClientError::Decode(rmp_serde::decode::Error::Syntax(error.to_string()))
+        }
     }
-    strict_decode_full(bytes, end)
 }
 
 /// All errors surfaced by the SDK.

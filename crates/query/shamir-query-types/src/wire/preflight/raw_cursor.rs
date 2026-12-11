@@ -42,14 +42,16 @@ pub enum RawCursorError {
 
 impl core::fmt::Display for RawCursorError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let msg = match self {
-            RawCursorError::Truncated => "truncated messagepack frame",
-            RawCursorError::Malformed => "malformed messagepack marker or trailing bytes",
-            RawCursorError::DepthExceeded => {
-                "messagepack container nesting exceeds raw wire depth bound"
+        match self {
+            RawCursorError::Truncated => f.write_str("truncated messagepack frame"),
+            RawCursorError::Malformed => {
+                f.write_str("malformed messagepack marker or trailing bytes")
             }
-        };
-        f.write_str(msg)
+            RawCursorError::DepthExceeded => write!(
+                f,
+                "messagepack container nesting exceeds raw wire depth bound ({MAX_RAW_WIRE_DEPTH})"
+            ),
+        }
     }
 }
 

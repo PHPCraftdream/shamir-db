@@ -5,7 +5,7 @@ Status: review record of `wire-dict-2-reply-boundary.md` and `wire-dict-2-step-7
 ## Orchestrator decisions taken from it (defaults, no owner answer needed)
 
 1. O2 (deliver cache): extend the `DeliverCache` key with a separate codec component; update both key constructors and the eviction upper bound; test both codecs in both modes, both fill orders and at the eviction boundary.
-2. O4 (`SeedRepositoryStatus`): reserve reply-type id 3, neither emit nor accept it; the shard row stays pending until the real typed `replication_status` envelope exists.
+2. O4 (`SeedRepositoryStatus`): reserve reply-type id 3, neither emit nor accept it; the shard row stays pending until the real typed `replication_status` envelope exists. This is a reservation, not a decision to use the DTO for the live status shape.
 3. O5 (errors): mirror the codec of CLASSIFIED inner DB bodies, keep outer errors neutral, default contextless DB bodies to named until the old form is removed; use the HTTP selector header only for the synthetic Ping and eligible pre-body DB errors.
 4. Round order: start with a named-only extraction slice of R1 (shared encoder and selector type in a crate that `shamir-server`, `shamir-sync` and `shamir-server-security` can all reach, not under `db_handler`; no numeric emission yet); split Step 6 root definitions and oracles from live dispatch; add reply-type ids incrementally with explicit reserved ids.
 
