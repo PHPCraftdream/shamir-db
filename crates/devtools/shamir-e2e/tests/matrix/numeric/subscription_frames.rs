@@ -122,7 +122,7 @@ pub(super) fn grant_prefix() -> Vec<u8> {
 pub(super) fn count_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
     haystack
         .windows(needle.len())
-        .filter(|window| window == needle)
+        .filter(|window| *window == needle)
         .count()
 }
 
@@ -277,6 +277,7 @@ impl<'a> Cur<'a> {
 
 /// One classified mux frame payload: either a `{rid, res}` reply envelope
 /// or a named outer push frame.
+#[derive(Clone)]
 pub(super) enum Frame {
     Reply { rid: u64, res: Vec<u8> },
     Push(NamedPush),
@@ -285,6 +286,7 @@ pub(super) enum Frame {
 /// The strict parse of one named outer push frame (the legacy
 /// `PushEnvelope`): keys in declaration order `push, sub, seq`, then
 /// exactly one `data` bin for Event, none for the control kinds.
+#[derive(Clone)]
 pub(super) struct NamedPush {
     pub(super) kind: String,
     pub(super) sub: u64,

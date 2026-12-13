@@ -33,7 +33,7 @@ use shamir_client::{BatchRequest, BodyCodec, Client, ClientError};
 use shamir_connect::common::push_envelope::PushKind;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
-use shamir_query_types::wire::preflight::{encode_reply, sniff_root, BodyCodec};
+use shamir_query_types::wire::preflight::{encode_reply, sniff_root};
 use shamir_query_types::TableRef;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
@@ -46,7 +46,7 @@ use crate::numeric::native_wire::RawNative;
 use super::subscription_frames::{
     assert_control_frame, assert_event_frame, capture_grant_sub, count_occurrences, grant_prefix,
     named_grant_slice, named_ping_envelope, named_unsubscribe_slice, next_frame, next_push,
-    next_reply,
+    next_reply, Frame, Stash,
 };
 
 /// Bound for every await in this module.
