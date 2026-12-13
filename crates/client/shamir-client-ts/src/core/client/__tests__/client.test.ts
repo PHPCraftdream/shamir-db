@@ -554,7 +554,7 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
     const first = client.ping();
     const second = client.ping();
     // Push BEFORE both acks; acks resolve out of order (second first).
-    socket.pushFrame(encodePush({ kind: 'event', sub: 7, seq: 2, data: hexToBytes('010203') }));
+    socket.pushFrame(encodePush({ kind: 'event', kindId: 0, sub: 7, seq: 2, data: hexToBytes('010203') }));
     socket.pushFrame(encode({ rid: 2, res: encode({ kind: 'pong', n: 2 }) }));
     socket.pushFrame(hexToBytes(NUMERIC_GAP_HEX));
     socket.pushFrame(encode({ rid: 1, res: encode({ kind: 'pong', n: 1 }) }));

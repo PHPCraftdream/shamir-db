@@ -18,7 +18,7 @@
 import { WireStrictError } from '../../../../primitives/errors.js';
 import { StrictReader, type WireMap, type WireMapEntry } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
-import { QUERY_VALUE_ADAPTER } from '../c4j/query-value.js';
+import { QUERY_VALUE_ADAPTER } from '../../c4j/query-value.js';
 import { decodeGrantReader, type SubscribeGrant, type SubscriptionResultValue } from './grant.js';
 import { normalizeSubId, subIdsEqual, type SubId } from './ids.js';
 

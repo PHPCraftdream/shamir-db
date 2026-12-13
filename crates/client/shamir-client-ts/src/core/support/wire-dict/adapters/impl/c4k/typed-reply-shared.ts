@@ -58,6 +58,7 @@ export type ReplyKind =
   | 'unsupportedOption' // an Option member with no TS payload reader
   // ── the 0/1/2/4/8 family additions (same semantics as above) ──
   | 'checksum16' // `[u8; 16]`: the numeric array-of-16 form (`Uint8Array`)
+  | 'optChecksum16' // present-nil `Option<[u8; 16]>` (decoded `null`, written `c0`)
   | 'u64Wire' // `u64_wire::deserialize`: uint, non-negative int or decimal string
   | 'optU64' | 'optStr' // present-nil `Option`s (decoded `null`, written `c0`)
   | 'bin' // a MessagePack bin frame (`Uint8Array`), any length
@@ -202,37 +203,11 @@ export function readU64Wire(reader: StrictReader, wire: string): number | bigint
 }
 
 /** A signed MessagePack integer (`i64`) as `bigint` (the catalogue
- * `QueryValue::Int` leaves and the signed `u64_wire` form). */
+ * `QueryValue::Int` leaves and the signed `u64_wire` form). Callers
+ * pre-check the signed marker (negative fixint, int8/16/32/64), where
+ * the public `readI64` decodes byte-for-byte identically. */
 export function readSignedI64(reader: StrictReader): bigint {
-  const marker = reader.readU8();
-  if (marker >= 0xe0) {
-    return BigInt(marker) - 0x100n;
-  }
-  switch (marker) {
-    case 0xd0: {
-      const byte = reader.readU8();
-      return byte >= 0x80 ? BigInt(byte) - 0x100n : BigInt(byte);
-    }
-    case 0xd1: {
-      const half = reader.readU16();
-      return half >= 0x8000 ? BigInt(half) - 0x10000n : BigInt(half);
-    }
-    case 0xd2: {
-      const word = reader.readU32();
-      return word >= 0x8000_0000 ? BigInt(word) - 0x1_0000_0000n : BigInt(word);
-    }
-    case 0xd3: {
-      let value = 0n;
-      for (let i = 0; i < 8; i += 1) {
-        value = (value << 8n) | BigInt(reader.readU8());
-      }
-      return value >= 0x8000_0000_0000_0000n
-        ? value - 0x1_0000_0000_0000_0000n
-        : value;
-    }
-    default:
-      throw decodeError('expected a signed MessagePack integer');
-  }
+  return reader.readI64();
 }
 
 /** `Option` guard: consume a present nil and return `null`, else `false`
@@ -351,6 +326,55 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
       return items;
     }
   }
+}
+
+/** The member-id keyed payload struct: required holes and unknown or
+ * duplicate member ids are the `decode` class (`deny_unknown_fields`). */
+export function readFieldMap(reader: StrictReader, fields: readonly ReplyField[], what: string, depth: number): Record<string, unknown> {
+  if (depth <= 0) throw decodeError('nested slice depth budget exceeded');
+  let count: number;
+  try {
+    count = reader.readStructHeader();
+  } catch (error) {
+    if (error instanceof WireStrictError && error.kind === 'invalid-shape') {
+      throw decodeError(`${what} payload must be a keyed member map, not a scalar`);
+    }
+    throw error;
+  }
+  const seen = new Set<number>();
+  const values = new Map<number, unknown>();
+  for (let entry = 0; entry < count; entry += 1) {
+    const key = readUnsignedId(reader, `${what} member id`);
+    if (typeof key !== 'number' || !Number.isSafeInteger(key) || key < 0) {
+      throw decodeError(`${what} denies the member index ${String(key)}`);
+    }
+    const field = fields.find((candidate) => candidate.index === key);
+    if (field === undefined) {
+      throw decodeError(`${what} denies the unknown member index ${key}`);
+    }
+    if (seen.has(key)) throw decodeError(`${what} duplicate member index ${key}`);
+    seen.add(key);
+    values.set(key, readMember(reader, field, depth - 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (!seen.has(field.index)) {
+      if (field.req) {
+        // `Vec` members with `skip_serializing_if = Vec::is_empty` decode an
+        // absent member as the empty vec; true `Option`s as `null`.
+        if (typeof field.kind === 'object' && 'vec' in field.kind) {
+          out[field.wire] = [];
+        } else {
+          throw decodeError(`${what} missing required member "${field.wire}"`);
+        }
+        continue;
+      }
+      out[field.wire] = null;
+      continue;
+    }
+    out[field.wire] = values.get(field.index);
+  }
+  return out;
 }
 
 function requireNumberOrBigint(raw: unknown, wire: string): number | bigint {

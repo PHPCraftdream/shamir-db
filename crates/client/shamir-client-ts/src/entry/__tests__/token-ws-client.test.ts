@@ -203,7 +203,7 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
     const socket = new MemorySocket();
     const lifecycle = await connect(socket);
     // Early pushes for sub 3 BEFORE registration.
-    socket.receive(encodePush({ kind: 'event', sub: 3, seq: 2, data: hexToBytes('010203') }));
+    socket.receive(encodePush({ kind: 'event', kindId: 0, sub: 3, seq: 2, data: hexToBytes('010203') }));
     socket.receive(hexToBytes(NUMERIC_GAP_HEX));
     const pending = lifecycle.request({ op: 'ping' });
     socket.receive({ rid: 1, res: encode({ kind: 'pong' }) });
@@ -230,7 +230,7 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
     const lifecycle = await connect(socket);
     // Early queue for sub 5 while sub 3's request later fails.
     socket.receive(hexToBytes(NUMERIC_EVENT_HEX));
-    const failing = lifecycle.request({ op: 'execute' });
+    const failing = lifecycle.request({ op: 'ping' });
     socket.receive({ rid: 1, error: 'rate_limited' });
     await expect(failing).rejects.toMatchObject({ code: 'rate_limited' });
     const seen: number[] = [];

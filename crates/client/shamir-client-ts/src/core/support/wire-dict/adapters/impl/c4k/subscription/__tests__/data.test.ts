@@ -42,7 +42,7 @@ function vectorBytes(name: string): Uint8Array {
 
 /** The PRODUCTION receive path: outer push frame → router event → handle. */
 function receiveThroughHandle(data: Uint8Array): ReturnType<SubscriptionHandle['decodeData']> {
-  const frame = encodePush({ kind: 'event', sub: 1, seq: 2, data });
+  const frame = encodePush({ kind: 'event', kindId: 0, sub: 1, seq: 2, data });
   const push = decodePush(frame);
   const handle = new SubscriptionHandle(1, new SubscriptionRouter());
   return handle.decodeData({ kind: push.kind, seq: push.seq, data: push.data });
@@ -144,7 +144,7 @@ describe('inner SubscriptionData union', () => {
 
   it('two_layer_event: the outer bin payload decodes as the union root', () => {
     const frame = decodePush(
-      encodePush({ kind: 'event', sub: 1, seq: 2, data: vectorBytes('subdata-live-records') }),
+      encodePush({ kind: 'event', kindId: 0, sub: 1, seq: 2, data: vectorBytes('subdata-live-records') }),
     );
     expect(frame.data).toBeDefined();
     const inner = decodeSubscriptionData(frame.data as Uint8Array);
