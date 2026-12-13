@@ -21,6 +21,7 @@
 //! module emits to the network.
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use std::collections::BTreeSet;
 use std::fmt;

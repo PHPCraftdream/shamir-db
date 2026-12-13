@@ -130,7 +130,7 @@ pub fn check_grant(
             }
             Ok(())
         }
-        (ExpectedGrant::Subscribe { .. }, SubscriptionResultValue::Unsubscribe(grant)) => Err(
+        (ExpectedGrant::Subscribe { .. }, SubscriptionResultValue::Unsubscribe(_)) => Err(
             SubscriptionWireError::InvalidValue("expected a subscribe grant, found tag 10"),
         ),
         (ExpectedGrant::Unsubscribe { sub_id }, SubscriptionResultValue::Unsubscribe(grant)) => {
