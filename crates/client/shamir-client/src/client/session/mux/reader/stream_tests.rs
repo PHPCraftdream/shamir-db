@@ -236,8 +236,7 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
     // Track the write progress: a mid-loop transport failure (the peer's
     // read half dropped = the reader task ended early) MUST name how far
     // the stream got and WHY the reader terminated.
-    let mut written = 0usize;
-    for seq in 0..257u64 {
+    for (written, seq) in (0..257u64).enumerate() {
         // Event, sub 5, seq = seq, data bin [seq low byte]. The seq VALUE
         // uses the shortest-width unsigned marker (fixint below 128,
         // uint16 `cd` with exactly 2 bytes above).
@@ -262,7 +261,6 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
                  reader task finished={finished}; reader terminal cause: {cause}"
             );
         }
-        written += 1;
     }
 
     // Register BEFORE the writer closes so the early buffer flushes.
