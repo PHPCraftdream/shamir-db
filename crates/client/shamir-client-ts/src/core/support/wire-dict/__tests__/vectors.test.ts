@@ -159,8 +159,11 @@ describe('shared numeric vectors: fixture integrity', () => {
     // take the fixture total to 174. Round 373 (`InsertOp.on_conflict` wire
     // closure) appends 3 InsertOp rejects (unknown action id, wrong slot,
     // truncated) = 177. The wn8 merge appends the three typed-reply rejects
-    // (reserved reply id 3 and unknown reply id 8, both `invalid-identifier`,
-    // and the empty typed plan payload, `decode`) = 180.
+    // (reserved reply id 3, `invalid-identifier`, and the empty typed plan
+    // payload, `decode`) plus the pre-ID-8 frame `8108c0` = 180. Task #454
+    // implements reply ID 8, so the `8108c0` frame is re-classified `decode`
+    // in the TS harness (stale JSON annotation; see the reject contract
+    // below) — the COUNT is unchanged and the shared JSON is untouched.
     expect(rejects.map((vector) => vector.name).filter((name) => name.startsWith('queryrecord-reject-')).sort()).toEqual([
       'queryrecord-reject-infinity',
       'queryrecord-reject-nan',
@@ -429,7 +432,19 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
    * variant), so they cannot all match the generic contract shape; they run
    * through the typed root codecs. Every other family keeps the contract
    * shape (unit id 0, payload id 1).
+   *
+   * STALE JSON ANNOTATION (task #454): `queryrecord-reject-unknown-id-8`
+   * (`8108c0`) predates reply ID 8 going live (d316d6f47, #2072). The frame
+   * now reaches the `SeedSubscriptionLiveStatus` struct site, whose nil
+   * payload is the serde invalid-type `decode` class — the Rust parity pin
+   * is `query_record_unit_tests.rs` (`81 04 c0` and the ids 5/6/7 loop are
+   * `Decode`). The bytes still refuse; the JSON's `invalid-identifier`
+   * annotation is overridden here, byte-exact, until the shared JSON is
+   * re-pinned.
    */
+  const STALE_ANNOTATIONS: Readonly<Record<string, WireStrictErrorKind>> = {
+    'queryrecord-reject-unknown-id-8': 'decode',
+  };
   function observeReject(vector: VectorRecord): { kind?: WireStrictErrorKind; message?: string } {
     const bytes = bytesOfHex(vector.hex);
     try {
@@ -483,7 +498,7 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
         failures.push(`${vector.name}: ${observed.message}`);
       } else if (observed.kind === undefined) {
         failures.push(`${vector.name}: expected ${String(vector.error)}, decoded successfully`);
-      } else if (observed.kind !== vector.error) {
+      } else if (observed.kind !== (STALE_ANNOTATIONS[vector.name] ?? vector.error)) {
         failures.push(`${vector.name}: expected kind ${String(vector.error)}, got ${observed.kind}`);
       }
     }

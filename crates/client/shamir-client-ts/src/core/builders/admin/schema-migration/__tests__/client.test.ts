@@ -605,3 +605,146 @@ describe('application-schema migration client (deterministic fixture)', () => {
     }
   });
 });
+
+// ── typed numeric replies (brief G consumer matrix, round wn9) ───────
+
+/**
+ * The typed reply records below are the adapter's projected envelope form
+ * `{typedReply: <kind>, ...wire members}` (reply IDs 5/6/7, see
+ * `core/support/wire-dict/adapters/impl/c4k/query-record.ts`): checksums as
+ * `Uint8Array`, enums as their wire names, absent optionals as `null`. Every flow
+ * must produce the SAME public result as the named records used above.
+ */
+describe('application-schema migration client over typed numeric replies', () => {
+  /** Typed status of a truly empty journal (adapter projected form). */
+  function typedEmptyJournal(identity: string): Record<string, unknown> {
+    return {
+      typedReply: 7,
+      protocol_version: 1,
+      target: { database_identity: identity },
+      last_applied_ordinal: 0,
+      checksum_validation: 'valid',
+      fence_generation: 0,
+      applied: [],
+    };
+  }
+
+  it('typed status, plan and apply replies produce the named-form results', async () => {
+    const f = await fixture();
+    try {
+      const set = makeSet();
+      const migrations = runner(f.client, set);
+
+      // status: the typed empty-journal record is coverage `empty`.
+      const statusPromise = migrations.status('db');
+      await answer(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
+      const view = await statusPromise;
+      expect(view.coverage.kind).toBe('empty');
+
+      // plan: typed status preflight, then a typed plan reply echoing M1.
+      const planPromise = migrations.plan('db');
+      await answer(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
+      await answer(f, PLAN_ALIAS, {
+        typedReply: 6,
+        protocol_version: 1,
+        migration: {
+          id: M1,
+          ordinal: 1,
+          display_name: 'create items table',
+          canonical_version: 1,
+        },
+        checksum: set.entries[0]!.checksum,
+        predecessor: { migration_id: null, ordinal: 0, checksum: new Uint8Array(32) },
+        operations: [
+          {
+            operation_index: 0,
+            operation_kind: 'create_table',
+            target: 'mig_items',
+            dependent_functions: [],
+            affected_database_registrations: [],
+          },
+        ],
+        warnings: [],
+        total_work_bound: null,
+        recovery_summary: null,
+        requires_server_wide_fence: null,
+      });
+      const plan = await planPromise;
+      expect(plan.migration.id).toBe(M1);
+      expect(plan.predecessor.ordinal).toBe(0n);
+      expect(plan.warnings).toBeUndefined();
+      expect(countAlias(f.requests, APPLY_ALIAS)).toBe(0);
+
+      // apply: typed status preflight, then the typed `applied` echo.
+      const applyPromise = migrations.applyNext('db');
+      await answer(
+        f,
+        STATUS_ALIAS,
+        journalAt(IDENTITY, 1, [appliedEntry(M1, 1, set.entries[0]!.checksum)], 1, M1, set.entries[0]!.checksum),
+      );
+      const applyRequest = await f.nextRequest();
+      expectSchemaEntry(applyRequest, APPLY_ALIAS);
+      f.respond({
+        kind: 'batch',
+        response: {
+          id: 1,
+          results: {
+            [APPLY_ALIAS]: {
+              records: [
+                {
+                  typedReply: 5,
+                  protocol_version: 1,
+                  migration_id: M2,
+                  ordinal: 2,
+                  checksum: set.entries[1]!.checksum,
+                  status: 'applied',
+                  fence_generation: 1,
+                  applied_at_unix_micros: null,
+                  error: null,
+                },
+              ],
+            },
+          },
+          execution_plan: [],
+          execution_time_us: 0,
+        },
+      });
+      const applied = await applyPromise;
+      expect(applied.migration_id).toBe(M2);
+      expect(applied.ordinal).toBe(2n);
+      expect(applied.status).toBe('applied');
+      expect(applied.error).toBeUndefined();
+    } finally {
+      await f.client.close();
+    }
+  });
+
+  it('a typed record of the WRONG reply kind fails the client typed', async () => {
+    const f = await fixture();
+    try {
+      const migrations = runner(f.client, makeSet());
+      // A plan record (typedReply 6) answered to the status reader.
+      const statusPromise = migrations.status('db');
+      await answer(f, STATUS_ALIAS, {
+        typedReply: 6,
+        protocol_version: 1,
+        migration: { id: M1, ordinal: 1, display_name: '', canonical_version: 1 },
+        checksum: new Uint8Array(32),
+        predecessor: { ordinal: 0, checksum: new Uint8Array(32) },
+        operations: [],
+        warnings: [],
+      });
+      let error: unknown;
+      try {
+        await statusPromise;
+      } catch (e) {
+        error = e;
+      }
+      expect(error).toBeInstanceOf(MigrationError);
+      expect((error as MigrationError).code).toBe('shape_mismatch');
+      expect(noApplySent(f.requests)).toBe(true);
+    } finally {
+      await f.client.close();
+    }
+  });
+});
