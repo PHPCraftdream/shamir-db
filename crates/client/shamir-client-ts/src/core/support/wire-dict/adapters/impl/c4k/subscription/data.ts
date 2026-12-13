@@ -15,6 +15,11 @@
  * the shared `QueryValue` adapter.
  */
 
+// The reactive payloads decode through the c4l `BatchResponse` adapter,
+// which resolves the root slice codec lazily (fail-closed when unpublished):
+// importing the wire dictionary root here publishes it before any decode
+// (`root/index` re-exports `root/nested`, the publisher).
+import '../../../../root/index.js';
 import { WireStrictError } from '../../../../primitives/errors.js';
 import { SLICE_DEPTH_BUDGET, StrictReader } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';

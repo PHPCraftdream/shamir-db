@@ -92,7 +92,21 @@ export function readGrantResultSlot(
       for (let r = 0; r < rows; r += 1) reader.skipValue(64, 'grant slot records row');
     } else if (id === 4) {
       if (checked !== undefined) throw slotError('duplicate QueryResult value member');
-      checked = checkGrant(expectation, decodeGrantReader(reader));
+      let value: SubscriptionResultValue;
+      try {
+        value = decodeGrantReader(reader);
+      } catch (error) {
+        // A named lookalike (e.g. the `{sub:7}` data map) is not a typed
+        // grant union: the union's identifier site refuses it, but at a
+        // DESIGNATED slot the oracle class is the expectation mismatch
+        // (context_tests.rs `data_lookalike_never_registers`), never a
+        // silently reinterpreted grant.
+        if (error instanceof WireStrictError && error.kind === 'invalid-identifier') {
+          throw expectationMismatch('the designated slot does not carry a typed grant union');
+        }
+        throw error;
+      }
+      checked = checkGrant(expectation, value);
     } else {
       reader.skipValue(64, 'QueryResult member');
     }

@@ -119,7 +119,10 @@ describe('subscription grant union (tags 9/10)', () => {
 
   it('accepts a wider unsigned marker (no shortest-form requirement)', () => {
     // refusal_tests "wider marker" control, mirror of the push `cc` case.
-    const value = decodeGrant(hex('8109cc008200c30101'));
+    // The wide union tag rides the ENVELOPE key site (`81 cc 09 82 …`), the
+    // wide form of the shared `subresultvalue-grant-marker` row
+    // (`81 09 82 00 c3 01 01`).
+    const value = decodeGrant(hex('81cc098200c30101'));
     if (value.tag !== 9) throw new Error('expected tag 9');
     expect(value.grant.subscriptionGrant).toBe(true);
   });

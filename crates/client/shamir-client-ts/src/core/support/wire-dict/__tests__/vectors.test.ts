@@ -41,7 +41,7 @@ import { decodeGrant } from '../adapters/impl/c4k/subscription/grant.js';
 import { decodeSubscriptionData } from '../adapters/impl/c4k/subscription/data.js';
 import { decodePush } from '../adapters/impl/c4k/subscription/push.js';
 import { QUERY_RECORD_ADAPTER } from '../adapters/impl/c4k/query-record.js';
-import { readCatalogueLiveStatus, readRepositoryLiveStatus } from '../adapters/impl/c4k/seed-status-reply.js';
+import { readCatalogueLiveStatus, readRepositoryLiveStatus, readSeedStatusReply } from '../adapters/impl/c4k/seed-status-reply.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
 import { WireWriter } from '../primitives/writer.js';
 
@@ -466,7 +466,13 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id > 8 || id === 3) {
       throw new WireStrictError('invalid-identifier', 'no typed reply owns this reply_type_id');
     }
-    const value = QUERY_RECORD_ADAPTER.read(reader, 5);
+    // Reply id 8 rides the REAL seed-status reader (the production typed
+    // reply path): the generic carrier would classify the seed-status
+    // payload shapes `positional-struct`, but the shared rows pin
+    // `decode` / `invalid-identifier` through the row reader.
+    const value = id === 8
+      ? readSeedStatusReply(reader, 5)
+      : QUERY_RECORD_ADAPTER.read(reader, 5);
     reader.finish();
     return value;
   }
