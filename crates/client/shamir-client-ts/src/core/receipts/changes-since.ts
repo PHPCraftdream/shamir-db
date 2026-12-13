@@ -56,14 +56,46 @@ function decodeEvent(raw: unknown): ChangesSinceEvent {
   };
 }
 
+/** The reply ID of the typed changes-since record (the Rust
+ * `ReplyTypeId::ChangesSinceResponse`). The wire-dict adapter refuses ID 4
+ * today (the migration consumer lane, `c4k/query-record.ts`), so the typed
+ * form accepted here is the adapter's PROJECTED envelope
+ * `{typedReply: 4, ...wire member names}`; the member names are the
+ * declaration names the named projection already uses, and the optional
+ * members (`gap_at` / `visible_through`) normalize present-nil to the same
+ * `null` the named form decodes to. */
+const CHANGES_SINCE_REPLY_KIND = 4;
+
+/** Strict mode of the decoder: with `requireTyped`, a Direct numeric-slot
+ * substitute — a plain member map without the typed reply envelope — is
+ * the malformed-payload failure, never silently accepted. */
+export interface DecodeChangesSinceOptions {
+  readonly requireTyped?: boolean;
+}
+
 /** Decode the admin payload record (the server's msgpack round-trip of the
  * response map) into the typed result. Positions decode losslessly as
- * `bigint` via the framing decoder's `useBigInt64`. */
-export function decodeChangesSince(payload: unknown): ChangesSinceResult {
+ * `bigint` via the framing decoder's `useBigInt64`. BOTH reply forms are
+ * accepted: the legacy named record and the typed reply envelope, whose
+ * `typedReply` marker must carry EXACTLY reply ID 4 — a wrong reply kind
+ * (e.g. a migration status record offered here) is the malformed-payload
+ * failure, never a guess. */
+export function decodeChangesSince(
+  payload: unknown,
+  options: DecodeChangesSinceOptions = {},
+): ChangesSinceResult {
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('malformed changes_since payload');
   }
   const p = payload as Record<string, unknown>;
+  const marker = p['typedReply'];
+  if (marker === undefined) {
+    if (options.requireTyped === true) {
+      throw new Error('malformed changes_since payload');
+    }
+  } else if (marker !== CHANGES_SINCE_REPLY_KIND) {
+    throw new Error('malformed changes_since payload');
+  }
   return {
     changes_since: position(p.changes_since),
     events: Array.isArray(p.events) ? p.events.map(decodeEvent) : [],

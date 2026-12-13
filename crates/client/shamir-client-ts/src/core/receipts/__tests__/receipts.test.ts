@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fixture } from '../../visibility/__tests__/fixture.js';
 import { insert } from '../../builders/index.js';
+import { decodeChangesSince } from '../changes-since.js';
 import { reconcileReceipts } from '../reconcile.js';
 import type { AliasReceipt } from '../types.js';
 
@@ -472,5 +473,90 @@ describe('typed changesSince (VIS-5b)', () => {
       });
       expect((await run).changes_since).toBe(41n);
     } finally { await f.client.close(); }
+  });
+});
+
+// ── typed changes_since reply record (reply ID 4, brief G consumer matrix)
+
+// The typed changes_since record is the projected envelope
+// `{typedReply: 4, ...wire members}` (the wire-dict adapter refuses ID 4
+// today, `c4k/query-record.ts` — the reader-level contract is pinned here).
+// It must decode to EXACTLY the result the legacy named record produces.
+describe('typed changes_since reply record (ID 4)', () => {
+  const NAMED = {
+    changes_since: 41,
+    gap_at: 38,
+    visible_through: 5,
+    events: [
+      {
+        repo: 'archive',
+        commit_version: 41,
+        tx_id: 7,
+        actor: { User: 42 },
+        timestamp_ns: 41,
+        changes: [
+          // key as msgpack bin (framing Uint8Array), value absent (nil).
+          { table: 'items', key: new Uint8Array([1, 2]), op: 'Put', value: null },
+          // the optional value arrives as the byte-integer array form.
+          { table: 'logs', key: [3, 4], op: 'Delete', value: [9, 0, 8] },
+        ],
+      },
+    ],
+  };
+
+  it('decodes the typed envelope to the same result as the named record', () => {
+    const typed = { typedReply: 4, ...NAMED };
+    const fromNamed = decodeChangesSince(NAMED);
+    const fromTyped = decodeChangesSince(typed);
+    expect(fromTyped).toEqual(fromNamed);
+    expect(fromTyped).toEqual({
+      changes_since: 41n,
+      events: [
+        {
+          repo: 'archive',
+          commit_version: 41n,
+          tx_id: 7n,
+          actor: { User: 42 },
+          timestamp_ns: 41n,
+          changes: [
+            { table: 'items', key: new Uint8Array([1, 2]), op: 'Put', value: null },
+            { table: 'logs', key: new Uint8Array([3, 4]), op: 'Delete', value: new Uint8Array([9, 0, 8]) },
+          ],
+        },
+      ],
+      gap_at: 38n,
+      visible_through: 5n,
+    });
+    // Present-nil vs missing: an omitted optional and an explicit nil both
+    // decode to `null` on both forms.
+    const omitted = decodeChangesSince({ changes_since: 41, events: [] });
+    const typedNil = decodeChangesSince({
+      typedReply: 4,
+      changes_since: 41,
+      events: [],
+      gap_at: null,
+      visible_through: null,
+    });
+    expect(typedNil).toEqual(omitted);
+    expect(omitted.gap_at).toBeNull();
+    expect(omitted.visible_through).toBeNull();
+  });
+
+  it('a WRONG reply kind and a Direct numeric-slot substitute fail malformed', () => {
+    // A migration status record (typedReply 7) offered to this reader.
+    expect(() => decodeChangesSince({ typedReply: 7, changes_since: 41, events: [] })).toThrow(
+      'malformed changes_since payload',
+    );
+    // requireTyped: the legacy named record without the envelope fails.
+    expect(() => decodeChangesSince(NAMED, { requireTyped: true })).toThrow(
+      'malformed changes_since payload',
+    );
+    // The typed envelope itself passes strict mode.
+    expect(decodeChangesSince({ typedReply: 4, ...NAMED }, { requireTyped: true })).toEqual(
+      decodeChangesSince(NAMED),
+    );
+    // A missing payload record fails too.
+    expect(() => decodeChangesSince(undefined)).toThrow('malformed changes_since payload');
+    expect(() => decodeChangesSince(null)).toThrow('malformed changes_since payload');
   });
 });
