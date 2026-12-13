@@ -5,6 +5,7 @@ use super::super::super::registry::SubscriptionRegistry;
 use super::pausing_sink::PausingSink;
 use super::quarantine_termination_tests::{bridge_database, quarantine, write_user};
 use crate::subscriptions::tests::bridge::bridge_snapshot_cut_tests::{Hook, HOOK};
+use crate::subscriptions::BridgeProfile;
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_connect::server::conn_services::{PushRejected, PushSink};
 use shamir_db::access::Actor;
@@ -54,7 +55,7 @@ async fn event_page_read_before_flip_is_discarded_after_resume() {
                 true,
                 BatchLimits::default(),
                 registry_task,
-                BodyCodec::Named,
+                BridgeProfile::with_inner(BodyCodec::Named),
             ),
         )
         .await;
@@ -96,7 +97,7 @@ async fn bridge_is_revoked_while_event_retries_backpressure() {
         true,
         BatchLimits::default(),
         bridge_registry,
-        BodyCodec::Named,
+        BridgeProfile::with_inner(BodyCodec::Named),
     ));
     assert_eq!(observed.recv().await.unwrap().push, PushKind::Event);
     assert_eq!(observed.recv().await.unwrap().push, PushKind::Ready);
@@ -141,7 +142,7 @@ async fn materialized_snapshot_read_cannot_deliver_after_flip() {
                 true,
                 BatchLimits::default(),
                 registry_task,
-                BodyCodec::Named,
+                BridgeProfile::with_inner(BodyCodec::Named),
             ),
         )
         .await;

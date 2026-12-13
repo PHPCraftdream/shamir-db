@@ -76,7 +76,8 @@ async fn reactive_batch_honours_restrictive_query_limits() {
         &restrictive,
         BodyCodec::Named,
     )
-    .await;
+    .await
+    .expect("restrictive reactive batch encode");
 
     // Default (permissive) limit: the same wrapper must NOT be rejected on
     // the query-count limit.
@@ -90,7 +91,8 @@ async fn reactive_batch_honours_restrictive_query_limits() {
         &BatchLimits::default(),
         BodyCodec::Named,
     )
-    .await;
+    .await
+    .expect("default reactive batch encode");
 
     // "Too many queries" is the exact `BatchError::TooManyQueries` Display
     // text — it appears ONLY on the max_queries-limit rejection path, so it
