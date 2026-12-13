@@ -65,11 +65,13 @@ async fn create_fallback_subscription(client: &Client, db: &str, guard: &FlakeGu
         client,
         db,
         "create-profile",
-        replication_profile("fallback-prof").stream(
-            repl_scope(db).repo("nowhere").build(),
-            ReplDirection::Pull,
-            ReplMode::ReadOnly,
-        ),
+        replication_profile("fallback-prof")
+            .stream(
+                repl_scope(db).repo("nowhere").build(),
+                ReplDirection::Pull,
+                ReplMode::ReadOnly,
+            )
+            .into(),
     )
     .await;
     run_step(
