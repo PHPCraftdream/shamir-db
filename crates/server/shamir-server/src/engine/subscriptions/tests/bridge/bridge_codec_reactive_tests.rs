@@ -22,11 +22,15 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchLimits, SubBatchOp};
 use shamir_query_types::subscribe::DeliverMode;
+use shamir_query_types::subscription_wire::{
+    decode_subscription_data, ReactiveError, SubscriptionData, SubscriptionDataOp,
+};
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::preflight::BodyCodec;
 
 use crate::subscriptions::bridge::bridge_task;
 use crate::subscriptions::registry::SubscriptionRegistry;
+use crate::subscriptions::BridgeProfile;
 
 #[derive(Debug, serde::Deserialize)]
 struct SnapshotRow {
@@ -37,10 +41,28 @@ struct SnapshotRow {
     commit_version: u64,
 }
 
+fn op_str(op: SubscriptionDataOp) -> &'static str {
+    match op {
+        SubscriptionDataOp::Put => "put",
+        SubscriptionDataOp::Delete => "delete",
+    }
+}
+
 fn decode_snapshot(bytes: &[u8], codec: BodyCodec) -> SnapshotRow {
     let mut row: SnapshotRow = match codec {
         BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
-        BodyCodec::Numeric => wire_decode(bytes).unwrap(),
+        BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
+            SubscriptionData::Records(record) => SnapshotRow {
+                table: record.table,
+                op: op_str(record.op),
+                key: record.key,
+                value: record.value,
+                commit_version: record.commit_version,
+            },
+            other => {
+                panic!("numeric snapshot payload must be the tagged Records variant: {other:?}")
+            }
+        },
     };
     row.key = decode_storage_key(bytes, &row.key);
     row
@@ -158,7 +180,7 @@ async fn reactive_batch_success_payloads_stay_per_codec() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            codec,
+            BridgeProfile::with_inner(codec),
         ));
         let ready = tokio::select! {
             biased;
@@ -186,7 +208,17 @@ async fn reactive_batch_success_payloads_stay_per_codec() {
         // this decode, so a cache or routing mix-up breaks the test.
         let response: shamir_query_types::batch::BatchResponse = match codec {
             BodyCodec::Named => rmp_serde::from_slice(event.data.as_deref().unwrap()).unwrap(),
-            BodyCodec::Numeric => wire_decode(event.data.as_deref().unwrap()).unwrap(),
+            // DELIBERATE RE-PIN: the numeric inner payload was the bare
+            // BatchResponse; it is now the tagged `SubscriptionData`
+            // ReactiveSuccess root (variant 2).
+            BodyCodec::Numeric => {
+                match decode_subscription_data(event.data.as_deref().unwrap()).unwrap() {
+                    SubscriptionData::ReactiveSuccess(response) => *response,
+                    other => panic!(
+                    "numeric reactive success must be the tagged ReactiveSuccess variant: {other:?}"
+                ),
+                }
+            }
         };
         let result = response.results.get("r").expect("reactive result");
         assert!(
@@ -241,7 +273,7 @@ async fn reactive_batch_failure_is_visible_and_per_codec() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            codec,
+            BridgeProfile::with_inner(codec),
         ));
         let ready = tokio::select! {
             biased;
@@ -279,15 +311,31 @@ async fn reactive_batch_failure_is_visible_and_per_codec() {
                 None => panic!("reactive result alias missing from the failure payload"),
             }
         }
-        let payload = decode_payload(bytes, codec);
-        let QueryValue::Map(fields) = &payload else {
-            panic!("failure payload must be a map, got {payload:?}");
-        };
-        match fields.get("error") {
-            Some(QueryValue::Str(message)) => {
-                assert!(!message.is_empty(), "the failure reason must be present");
+        // DELIBERATE RE-PIN: the previous numeric error-map oracle decoded
+        // the bare `{error: …}` map (named keys under Numeric); the numeric
+        // failure payload is now the tagged strict `SubscriptionData`
+        // ReactiveError root (variant 3). The named twin keeps the map decode.
+        match codec {
+            BodyCodec::Named => {
+                let payload = decode_payload(bytes, codec);
+                let QueryValue::Map(fields) = &payload else {
+                    panic!("failure payload must be a map, got {payload:?}");
+                };
+                match fields.get("error") {
+                    Some(QueryValue::Str(message)) => {
+                        assert!(!message.is_empty(), "the failure reason must be present");
+                    }
+                    other => panic!("missing top-level error in the failure payload: {other:?}"),
+                }
             }
-            other => panic!("missing top-level error in the failure payload: {other:?}"),
+            BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
+                SubscriptionData::ReactiveError(ReactiveError { error }) => {
+                    assert!(!error.is_empty(), "the failure reason must be present");
+                }
+                other => {
+                    panic!("numeric failure must be the tagged ReactiveError variant: {other:?}")
+                }
+            },
         }
         drop(bridge);
         let mut released = false;
@@ -328,7 +376,7 @@ async fn denied_and_oversize_acks_close_and_release_per_codec() {
                 true,
                 BatchLimits::default(),
                 registry.clone(),
-                codec,
+                BridgeProfile::with_inner(codec),
             ));
             let mut seqs = Vec::new();
             // Fuse: once the bridge future has completed it must never be

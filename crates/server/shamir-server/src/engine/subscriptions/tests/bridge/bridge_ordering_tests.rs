@@ -20,7 +20,9 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
-use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::subscription_wire::{
+    decode_subscription_data, SubscriptionData, SubscriptionDataOp,
+};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::{ChangelogEvent, JournalRead};
 use tokio::sync::{broadcast, mpsc, Notify};
@@ -31,6 +33,7 @@ use crate::subscriptions::journal_source::JournalSource;
 use crate::subscriptions::payload::hex_encode;
 use crate::subscriptions::push::try_push_event;
 use crate::subscriptions::registry::SubscriptionRegistry;
+use crate::subscriptions::BridgeProfile;
 
 // Controllable source, not an ordering implementation: each response and expected
 // range start is supplied by the test. Engine hooks are cfg(test)/pub(crate) in
@@ -405,10 +408,28 @@ struct RecordsEvent {
     commit_version: u64,
 }
 
+fn op_str(op: SubscriptionDataOp) -> &'static str {
+    match op {
+        SubscriptionDataOp::Put => "put",
+        SubscriptionDataOp::Delete => "delete",
+    }
+}
+
 fn decode_records(bytes: &[u8], codec: BodyCodec) -> RecordsEvent {
     let mut row: RecordsEvent = match codec {
         BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
-        BodyCodec::Numeric => wire_decode(bytes).unwrap(),
+        BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
+            SubscriptionData::Records(record) => RecordsEvent {
+                table: record.table,
+                op: op_str(record.op),
+                key: record.key,
+                value: record.value,
+                commit_version: record.commit_version,
+            },
+            other => {
+                panic!("numeric records payload must be the tagged Records variant: {other:?}")
+            }
+        },
     };
     row.key = decode_storage_key(bytes, &row.key);
     row
@@ -436,7 +457,15 @@ fn decode_keys(frame: &PushEnvelope, codec: BodyCodec) -> KeysEvent {
     let bytes = frame.data.as_deref().unwrap();
     let mut row: KeysEvent = match codec {
         BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
-        BodyCodec::Numeric => wire_decode(bytes).unwrap(),
+        BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
+            SubscriptionData::Keys(record) => KeysEvent {
+                table: record.table,
+                op: op_str(record.op),
+                key: record.key,
+                commit_version: record.commit_version,
+            },
+            other => panic!("numeric keys payload must be the tagged Keys variant: {other:?}"),
+        },
     };
     row.key = decode_storage_key(bytes, &row.key);
     row
@@ -500,7 +529,7 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BodyCodec::Named,
+        BridgeProfile::with_inner(BodyCodec::Named),
     ));
     let numeric_snapshot_sink = Arc::new(SnapshotSink {
         entered: Notify::new(),
@@ -519,7 +548,7 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BodyCodec::Numeric,
+        BridgeProfile::with_inner(BodyCodec::Numeric),
     ));
     // Ordering guard: the numeric bridge starts with `initial`, so its snapshot
     // event precedes Ready on the same channel; never read past it blindly.
@@ -809,7 +838,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BodyCodec::Named,
+            BridgeProfile::with_inner(BodyCodec::Named),
         )));
         assert_eq!(observed.recv().await.unwrap().push, PushKind::Ready);
         receivers.push(observed);
@@ -873,7 +902,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             false,
             BatchLimits::default(),
             registry.clone(),
-            BodyCodec::Named,
+            BridgeProfile::with_inner(BodyCodec::Named),
         )));
         for version in expected {
             let frame = observed.recv().await.unwrap();

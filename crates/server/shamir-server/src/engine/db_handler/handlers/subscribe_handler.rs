@@ -8,7 +8,7 @@ use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, BatchTreeV
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_types::types::value::QueryValue;
 
-use crate::subscriptions::{bridge, SubscriptionRegistry};
+use crate::subscriptions::{bridge, BridgeProfile, SubscriptionRegistry};
 
 #[cfg(test)]
 use crate::subscriptions::core::test_hooks as activation_test_hooks;
@@ -84,10 +84,10 @@ pub(crate) async fn activate_subscriptions(
         return false;
     };
 
-    let body_codec = match body_codec {
-        BodyCodec::Named => BodyCodec::Named,
-        BodyCodec::Numeric => BodyCodec::Named,
-    };
+    // Rollout hold (report 451 §3.4): the request's codec selects the legacy
+    // named emission triple — nothing here turns a bridge numeric. Lane 4's
+    // cohort selector replaces this snapshot with the opted-in profile.
+    let profile = BridgeProfile::from_request(body_codec);
     let request_activation_gate = Arc::new(bridge::RequestActivationGate::new());
     let mut activation_gate_guard =
         RequestActivationGateReleaseGuard::new(Arc::clone(&request_activation_gate));
@@ -149,7 +149,7 @@ pub(crate) async fn activate_subscriptions(
                         initial: op.initial,
                         query_limits: batch.limits.clone(),
                         registry: Arc::clone(&registry),
-                        codec: body_codec,
+                        profile,
                     },
                     Arc::clone(&request_activation_gate),
                 ));

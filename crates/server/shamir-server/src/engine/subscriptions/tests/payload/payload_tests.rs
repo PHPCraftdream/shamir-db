@@ -43,7 +43,8 @@ fn put_change() -> shamir_tx::changefeed::RecordChange {
 fn event_data_named_bytes_match_to_vec_named_with_value() {
     let change = put_change();
     let value = QueryValue::Int(42);
-    let built = make_event_data(&change, Some(&value), 7, BodyCodec::Named);
+    let built =
+        make_event_data(&change, Some(&value), 7, BodyCodec::Named).expect("named records encode");
     let key = rmp_serde::from_slice::<QueryValue>(&change.key).unwrap();
     let expected = ExpectedEventData {
         table: "users",
@@ -58,7 +59,7 @@ fn event_data_named_bytes_match_to_vec_named_with_value() {
 #[test]
 fn event_data_named_bytes_match_to_vec_named_without_value() {
     let change = put_change();
-    let built = make_event_data(&change, None, 3, BodyCodec::Named);
+    let built = make_event_data(&change, None, 3, BodyCodec::Named).expect("named records encode");
     let key = rmp_serde::from_slice::<QueryValue>(&change.key).unwrap();
     let expected = ExpectedEventData {
         table: "users",
@@ -73,7 +74,8 @@ fn event_data_named_bytes_match_to_vec_named_without_value() {
 #[test]
 fn keys_data_named_bytes_match_to_vec_named() {
     let key = rmp_serde::encode::to_vec("k").unwrap();
-    let built = make_keys_data("users", &ChangeOp::Delete, &key, 9, BodyCodec::Named);
+    let built = make_keys_data("users", &ChangeOp::Delete, &key, 9, BodyCodec::Named)
+        .expect("named keys encode");
     let key_value = rmp_serde::from_slice::<QueryValue>(&key).unwrap();
     let expected = ExpectedKeysData {
         table: "users",
@@ -88,7 +90,8 @@ fn keys_data_named_bytes_match_to_vec_named() {
 fn keys_data_named_bytes_match_to_vec_named_for_unparseable_key() {
     // 0xc1 is the one MessagePack marker that is never used, so it cannot parse.
     let key = [0xc1];
-    let built = make_keys_data("users", &ChangeOp::Put, &key, 1, BodyCodec::Named);
+    let built = make_keys_data("users", &ChangeOp::Put, &key, 1, BodyCodec::Named)
+        .expect("named keys encode");
     let expected = ExpectedKeysData {
         table: "users",
         op: "put",

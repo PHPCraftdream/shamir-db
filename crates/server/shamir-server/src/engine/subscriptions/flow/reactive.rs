@@ -7,10 +7,26 @@ use shamir_query_types::batch::{
 };
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::QueryResult;
+use shamir_query_types::subscription_wire::{
+    encode_subscription_data, SubscriptionData, SubscriptionWireError,
+};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_tx::ChangeOp;
 
-use crate::subscriptions::payload::hex_encode;
+use crate::subscriptions::payload::{hex_encode, make_reactive_error_data};
+
+fn encode_reactive_success(
+    response: BatchResponse,
+    codec: BodyCodec,
+) -> Result<Vec<u8>, SubscriptionWireError> {
+    if matches!(codec, BodyCodec::Numeric) {
+        // Tagged bare-BatchResponse root (variant 2), no DB wrapper.
+        encode_subscription_data(&SubscriptionData::ReactiveSuccess(Box::new(response)))
+    } else {
+        encode_reply(&response, codec)
+            .map_err(|error| SubscriptionWireError::Encode(error.to_string()))
+    }
+}
 
 /// Inject `$event.*` bindings into a cloned bind map.
 fn inject_event_bindings(
@@ -49,7 +65,7 @@ pub(crate) async fn execute_reactive_batch(
     commit_version: u64,
     query_limits: &BatchLimits,
     codec: BodyCodec,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, SubscriptionWireError> {
     let mut merged_bind = sub_batch.bind.clone();
     inject_event_bindings(&mut merged_bind, change, commit_version);
 
@@ -119,13 +135,9 @@ pub(crate) async fn execute_reactive_batch(
                 }
                 _ => response,
             };
-            encode_reply(&payload, codec).unwrap_or_default()
+            encode_reactive_success(payload, codec)
         }
-        Err(e) => {
-            let mut m = TMap::default();
-            m.insert("error".to_string(), QueryValue::Str(e.to_string()));
-            encode_reply(&QueryValue::Map(m), codec).unwrap_or_default()
-        }
+        Err(e) => make_reactive_error_data(&e.to_string(), codec),
     }
 }
 
@@ -141,7 +153,7 @@ pub(crate) async fn execute_reactive_call(
     commit_version: u64,
     query_limits: &BatchLimits,
     codec: BodyCodec,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, SubscriptionWireError> {
     // Wrap the call inside a sub-batch so $event.* params are available
     // to the function via the bind map → FilterContext.params resolution.
     let mut bind: TMap<String, FilterValue> = new_map();
@@ -208,11 +220,7 @@ pub(crate) async fn execute_reactive_call(
     };
 
     match db.execute_as(actor.clone(), db_name, &wrapper).await {
-        Ok(response) => encode_reply(&response, codec).unwrap_or_default(),
-        Err(e) => {
-            let mut m = TMap::default();
-            m.insert("error".to_string(), QueryValue::Str(e.to_string()));
-            encode_reply(&QueryValue::Map(m), codec).unwrap_or_default()
-        }
+        Ok(response) => encode_reactive_success(response, codec),
+        Err(e) => make_reactive_error_data(&e.to_string(), codec),
     }
 }

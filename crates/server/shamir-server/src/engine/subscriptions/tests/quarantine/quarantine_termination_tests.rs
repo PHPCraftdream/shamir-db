@@ -37,6 +37,7 @@ use tokio::sync::mpsc;
 
 use super::super::super::bridge::bridge_task;
 use super::super::super::registry::SubscriptionRegistry;
+use super::super::BridgeProfile;
 
 /// In-memory `ShamirDb` with db "app" and repo "main" (one "items" table) —
 /// same fixture style as `bridge_snapshot_cut_tests.rs::database`.
@@ -205,7 +206,7 @@ async fn live_bridge_terminates_on_quarantine_and_stops_delivery() {
         true, // initial: run the snapshot
         BatchLimits::default(),
         registry.clone(),
-        BodyCodec::Named,
+        BridgeProfile::with_inner(BodyCodec::Named),
     ));
 
     // Snapshot seed event, then Ready; the latter must precede the live write.
