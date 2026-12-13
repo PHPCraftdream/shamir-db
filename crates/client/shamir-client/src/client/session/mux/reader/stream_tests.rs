@@ -263,6 +263,18 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
         }
     }
 
+    // Barrier: the reader handles frames strictly in order, so an ordinary
+    // reply written AFTER the 257 events is delivered only once every event
+    // was buffered early or dropped (without it the single-threaded test
+    // registers the sub before the reader ran at all and sees 257 live pushes).
+    let barrier = register_pending(&state, 99);
+    write_named_response(&mut writer, 99, b"barrier").await;
+    tokio::time::timeout(WAIT, barrier)
+        .await
+        .expect("barrier reply timeout")
+        .expect("barrier reply dropped")
+        .expect("barrier reply is a success");
+
     // Register BEFORE the writer closes so the early buffer flushes.
     let (tx, mut rx, _t) = register_sub(&state, 5);
     // Mirror the real client: only the registry holds a live sender, so
