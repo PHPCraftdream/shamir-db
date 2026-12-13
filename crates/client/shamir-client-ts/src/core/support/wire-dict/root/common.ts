@@ -481,13 +481,32 @@ function unsupportedPayload(reader: StrictReader, wire: string): Record<string, 
   return { [UNSUPPORTED_MARKER]: wire } as Record<string, unknown>;
 }
 
-export function decodeRootValue(
+/**
+ * The immutable per-root decode structures (`idToWire` and the
+ * `ExternalEnumVariant` rows), built ONCE and reused by every message.
+ * Keyed by the `RootName`: the call shape is one fixed module-constant
+ * `(TABLE, PAYLOAD_READERS)` pair per root (`root/request.ts`,
+ * `root/response.ts`), so the root name uniquely identifies the pair and a
+ * `WeakMap` keyed by the table object would add nothing. Each entry is
+ * created once and never mutated afterwards (JS is single-threaded; no
+ * per-call state — reader, depth, error decision — lives here).
+ */
+interface RootDecodeTables {
+  readonly variants: readonly ExternalEnumVariant<Record<string, unknown>>[];
+  readonly idToWire: ReadonlyMap<number, string>;
+}
+
+const ROOT_DECODE_TABLES = new Map<RootName, RootDecodeTables>();
+
+function rootDecodeTables(
   root: RootName,
   table: RootVariantTable,
   payloadReaders: RootPayloadReaders,
-  tag: string,
-  bytes: Uint8Array,
-): Record<string, unknown> {
+): RootDecodeTables {
+  const cached = ROOT_DECODE_TABLES.get(root);
+  if (cached !== undefined) {
+    return cached;
+  }
   const idToWire = new Map<number, string>();
   const variants: ExternalEnumVariant<Record<string, unknown>>[] = [];
   for (const [wire, entry] of Object.entries(table)) {
@@ -507,10 +526,23 @@ export function decodeRootValue(
     }
     variants.push({ id: entry.id, unit: false, readPayload: payload });
   }
+  const built: RootDecodeTables = { variants: Object.freeze(variants), idToWire };
+  ROOT_DECODE_TABLES.set(root, built);
+  return built;
+}
+
+export function decodeRootValue(
+  root: RootName,
+  table: RootVariantTable,
+  payloadReaders: RootPayloadReaders,
+  tag: string,
+  bytes: Uint8Array,
+): Record<string, unknown> {
+  const cached = rootDecodeTables(root, table, payloadReaders);
   const reader = new StrictReader(bytes);
-  const decoded = readExternalEnum(reader, variants, root);
+  const decoded = readExternalEnum(reader, cached.variants, root);
   reader.finish();
-  const wire = idToWire.get(decoded.id);
+  const wire = cached.idToWire.get(decoded.id);
   if (wire === undefined) {
     throw new WireStrictError('invalid-identifier', 'no wire variant owns this identifier');
   }
