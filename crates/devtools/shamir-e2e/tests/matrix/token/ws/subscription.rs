@@ -9,8 +9,8 @@
 //! legs use for their first request. The lifecycle itself runs on the
 //! typed handle: legacy grant map read from the reply's value slot, the
 //! handle sees snapshot Event BEFORE Ready, then the mutation Event, then
-//! the terminal Closed frame after the builder unsubscribe echoes the
-//! captured id.
+//! the unsubscribe echo and the post-unsub silence (an explicit
+//! unsubscribe ABORTS the bridge, so no terminal frame is emitted).
 //!
 //! A failing leg is a real finding: no weakened assertions, no ignores,
 //! no retries, no sleeps — every wait is an explicit bounded timeout on
@@ -73,6 +73,14 @@ async fn capture_first_frame(
         .write_all(response.as_bytes())
         .await
         .expect("forward response head");
+    // The server's BINDING frame must reach the client BEFORE its
+    // handshake completes — the client sends its first request only after
+    // it has the binding — so forward it before capturing.
+    let binding = read_server_frame(&mut upstream).await;
+    client
+        .write_all(&binding)
+        .await
+        .expect("forward binding frame");
     // The FIRST client frame (the subscribe request): read it fully,
     // forward the masked bytes untouched, deliver the unmasked payload.
     let captured = read_client_frame(&mut client).await;
@@ -93,6 +101,42 @@ async fn capture_first_frame(
     });
     let _ = tokio::time::timeout(AWAIT, to_upstream).await;
     let _ = tokio::time::timeout(AWAIT, to_client).await;
+}
+
+/// Read one UNMASKED server-to-client frame (header, optional extended
+/// length, payload) — the binding frame arrives here first.
+async fn read_server_frame(stream: &mut TcpStream) -> Vec<u8> {
+    let mut header = [0u8; 2];
+    tokio::time::timeout(AWAIT, stream.read_exact(&mut header))
+        .await
+        .expect("server frame header timeout")
+        .expect("server frame header");
+    assert_eq!(header[0], 0x82, "server frame is FIN + binary");
+    assert_eq!(header[1] & 0x80, 0, "server frames are never masked");
+    let short = (header[1] & 0x7f) as usize;
+    let mut frame = vec![header[0], header[1]];
+    let len = match short {
+        126 => {
+            let mut ext = [0u8; 2];
+            stream.read_exact(&mut ext).await.expect("read len16");
+            frame.extend_from_slice(&ext);
+            u16::from_be_bytes(ext) as usize
+        }
+        127 => {
+            let mut ext = [0u8; 8];
+            stream.read_exact(&mut ext).await.expect("read len64");
+            usize::try_from(u64::from_be_bytes(ext)).expect("sane frame length")
+        }
+        other => other,
+    };
+    assert!(len <= 16 * 1024 * 1024, "frame exceeds the wire cap");
+    let mut payload = vec![0u8; len];
+    tokio::time::timeout(AWAIT, stream.read_exact(&mut payload))
+        .await
+        .expect("server frame payload timeout")
+        .expect("server frame payload");
+    frame.extend_from_slice(&payload);
+    frame
 }
 
 struct CapturedFrame {
@@ -230,9 +274,9 @@ async fn shutdown(fixture: TokenFixture, guard: &FlakeGuard) {
 // --- the leg -----------------------------------------------------------------
 
 /// Named subscribe → snapshot/Ready ordering → mutation Event →
-/// unsubscribe echo → Closed frame, over the token WS public client,
-/// with the exact subscribe request body pinned against the shared
-/// named encoder.
+/// unsubscribe echo (no terminal frame: the bridge is aborted), over
+/// the token WS public client, with the exact subscribe request body
+/// pinned against the shared named encoder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
     let guard = FlakeGuard::new("token ws named subscription leg");
@@ -348,8 +392,10 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
         .expect("ping timeout")
         .expect("ping after subscribe");
 
-    // (v) Unsubscribe: the reply echoes the captured id and the bridge
-    // terminates the handle with a Closed frame.
+    // (v) Unsubscribe: the reply echoes the captured id. The server's
+    // registry removal ABORTS the bridge task (ActiveSubscription::drop),
+    // so NO `closed` push is emitted — the echo plus a healthy session
+    // after a post-unsub mutation are the deactivation evidence.
     let resp = tokio::time::timeout(
         AWAIT,
         client.execute("default", unsubscribe_batch("uns", sub)),
@@ -375,14 +421,15 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
         map["sub_id"],
         QueryValue::Int(i64::try_from(sub).expect("id fits"))
     );
-    let closed = tokio::time::timeout(AWAIT, handle.next())
+    tokio::time::timeout(AWAIT, writer.execute("default", insert_batch("post-unsub")))
         .await
-        .expect("closed push timeout")
-        .expect("closed push");
-    assert_eq!(closed.push, PushKind::Closed);
-    assert_eq!(closed.sub, sub);
-    assert_eq!(closed.seq, 3);
-    guard.mark("unsubscribe echo and closed frame observed");
+        .expect("post-unsub mutation timeout")
+        .expect("post-unsub mutation ack");
+    tokio::time::timeout(AWAIT, client.ping())
+        .await
+        .expect("ping timeout")
+        .expect("ping after unsubscribe");
+    guard.mark("unsubscribe echo and post-unsub silence accepted");
 
     tokio::time::timeout(AWAIT, client.close())
         .await

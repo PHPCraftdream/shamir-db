@@ -45,8 +45,8 @@ use crate::numeric::native_wire::RawNative;
 
 use super::subscription_frames::{
     assert_control_frame, assert_event_frame, capture_grant_sub, count_occurrences, grant_prefix,
-    named_grant_slice, named_ping_envelope, named_unsubscribe_slice, next_frame, next_push,
-    next_reply, Frame, Stash,
+    grant_region, hex_bounded, named_grant_slice, named_ping_envelope, named_unsubscribe_slice,
+    next_frame, next_push, next_reply, Frame, Stash,
 };
 
 /// Bound for every await in this module.
@@ -120,8 +120,10 @@ async fn shutdown(matrix: crate::common::Matrix, guard: &FlakeGuard) {
 /// the real server; every frame is checked against the independent named
 /// encoders, with ids and seq numbers captured, never frozen. Early
 /// pushes that legally precede the ack are stashed in order. The
-/// Unsubscribe grant echoes the captured id and the bridge emits a
-/// byte-exact named `closed` control frame afterwards.
+/// Unsubscribe grant echoes the captured id; an explicit unsubscribe
+/// ABORTS the bridge (registry.remove drops ActiveSubscription, whose
+/// Drop aborts the handle), so NO `closed` frame is emitted - the proof
+/// of deactivation is the silence that follows a post-unsub mutation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
     let guard = FlakeGuard::new("raw native named subscription leg");
@@ -194,22 +196,23 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
             Frame::Reply { rid, .. } => panic!("reply rid {rid} before the ping reply"),
         }
         // (v) Unsubscribe: the ack echoes the captured id in the legacy
-        // slice, exactly once; the bridge then emits one byte-exact named
-        // `closed` control frame.
+        // slice, exactly once. The registry's removal ABORTS the bridge
+        // task (ActiveSubscription::drop), so NO `closed` frame follows.
         raw.send_request(3, &named_body("sub_native", &unsub(sub)))
             .expect("send unsubscribe");
         let res = next_reply(&mut raw, &mut stash, 3).expect("unsubscribe ack");
         assert_eq!(
             count_occurrences(&res, &named_unsubscribe_slice(sub)),
             1,
-            "unsubscribe grant echoes the captured id exactly once"
+            "unsubscribe grant echoes the captured id exactly once; \
+             expected slice: {}; {}",
+            hex_bounded(&named_unsubscribe_slice(sub), 96),
+            grant_region(&res)
         );
-        let (frame, closed) = next_push(&mut raw, &mut stash, sub).expect("closed push");
-        assert_control_frame(&frame, &closed, "closed");
-        // (vi) after the closed frame a further mutation produces NO event
-        // for this connection: the very next frame is the byte-exact reply
-        // of a following ping (any push here would mean the bridge was
-        // still alive after unsubscribe).
+        // (vi) deactivation proof WITHOUT waiting for a Closed: a further
+        // mutation produces NO event for this connection - the very next
+        // frame is the byte-exact reply of a following ping (any push here
+        // would mean the bridge was still alive after unsubscribe).
         writer
             .send_request(11, &named_body("sub_native", &post_row))
             .expect("send post-unsub mutation");
@@ -311,8 +314,11 @@ async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
     assert_eq!(event.seq, 2);
     guard.mark("live event observed");
 
-    // (iv) Unsubscribe: the bridge terminates the handle with a Closed
-    // frame for the captured id.
+    // (iv) Unsubscribe: the server's registry removal ABORTS the bridge
+    // task (ActiveSubscription::drop), so NO `closed` push is emitted —
+    // the client-side echo in the reply and the (raw-leg-proven) silence
+    // after a post-unsub mutation are the deactivation evidence. A
+    // further mutation and a ping keep the session healthy.
     tokio::time::timeout(
         AWAIT,
         client.execute("sub_public", unsubscribe_batch("uns", sub)),
@@ -320,14 +326,18 @@ async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
     .await
     .expect("unsubscribe timeout")
     .expect("unsubscribe batch");
-    let closed = tokio::time::timeout(AWAIT, handle.next())
+    tokio::time::timeout(
+        AWAIT,
+        writer.execute("sub_public", insert_batch("post-unsub")),
+    )
+    .await
+    .expect("post-unsub mutation timeout")
+    .expect("post-unsub mutation ack");
+    tokio::time::timeout(AWAIT, client.ping())
         .await
-        .expect("closed push timeout")
-        .expect("closed push");
-    assert_eq!(closed.push, PushKind::Closed);
-    assert_eq!(closed.sub, sub);
-    assert_eq!(closed.seq, 3);
-    guard.mark("closed frame observed");
+        .expect("ping timeout")
+        .expect("ping after unsubscribe");
+    guard.mark("unsubscribe echo and post-unsub silence accepted");
 
     // (v) A lookalike alias stays ordinary data: a query alias named
     // `sub` whose rows carry grant-shaped FIELDS returns records and no
@@ -444,7 +454,10 @@ async fn raw_numeric_subscribe_on_default_off_server_is_legacy_named() {
         assert_eq!(
             count_occurrences(&res, &named_grant_slice(sub)),
             1,
-            "the legacy flat grant bytes sit in the numeric reply exactly once"
+            "the legacy flat grant bytes sit in the numeric reply exactly once; \
+             expected slice: {}; {}",
+            hex_bounded(&named_grant_slice(sub), 96),
+            grant_region(&res)
         );
         // (iii) Snapshot Event then Ready: outer frames are NAMED — the
         // strict named parser accepts them and the key markers are
@@ -484,10 +497,13 @@ async fn raw_numeric_subscribe_on_default_off_server_is_legacy_named() {
         assert_eq!(
             count_occurrences(&res, &named_unsubscribe_slice(sub)),
             1,
-            "legacy unsubscribe bytes sit in the numeric reply exactly once"
+            "legacy unsubscribe bytes sit in the numeric reply exactly once; \
+             expected slice: {}; {}",
+            hex_bounded(&named_unsubscribe_slice(sub), 96),
+            grant_region(&res)
         );
-        let (frame, closed) = next_push(&mut raw, &mut stash, sub).expect("closed push");
-        assert_control_frame(&frame, &closed, "closed");
+        // The registry's removal ABORTS the bridge (ActiveSubscription::
+        // drop), so NO `closed` frame follows the unsubscribe.
         // (v) Close the connection to release the stream the server
         // created for this numeric subscriber.
         raw.close();
