@@ -16776,7 +16776,7 @@
      "serde": []
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
   },
   "SecretString": {
    "crate": "shamir-types",
@@ -16794,14 +16794,14 @@
      "note": "private field; (de)serialized transparently"
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
   },
   "QueryValue": {
    "crate": "shamir-types",
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "shared with QueryValue bridge; type alias of Value<String> with a hand-written serde impl — NOT a tagged enum on the wire: it serializes raw scalars, sequences and maps. It is a TERMINAL for dictionary KEYS (self-describing shapes; user data keys stay strings), so the completeness closure deliberately stops here Per-variant \"wire\" labels repeat the variant name for reference only: NO variant-name key is emitted on the wire - the impl is self-describing (raw scalars/sequences/maps or inner payload), not an externally tagged enum.",
+   "reason": "shared with QueryValue bridge; type alias of Value<String> with a hand-written serde impl â€” NOT a tagged enum on the wire: it serializes raw scalars, sequences and maps. It is a TERMINAL for dictionary KEYS (self-describing shapes; user data keys stay strings), so the completeness closure deliberately stops here Per-variant \"wire\" labels repeat the variant name for reference only: NO variant-name key is emitted on the wire - the impl is self-describing (raw scalars/sequences/maps or inner payload), not an externally tagged enum.",
    "serde": [],
    "variants": [
     {
@@ -16956,7 +16956,7 @@
      "note": "serialized as map with dynamic (user-data) keys"
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
   },
   "TMap": {
    "crate": "shamir-collections",
@@ -16966,7 +16966,7 @@
    "reason": "generic type alias TMap<K, V> = IndexMap<K, V, THasher>; wire instantiations: TMap<String, QueryEntry>, TMap<String, u64>, TMap<String, QueryResult>, TMap<String, TMap<String, EdgeKind>>, TMap<String, InternerDelta>, TMap<String, FilterValue>; insertion-order map with string keys",
    "serde": [],
    "fields": [],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
   },
   "TSet": {
    "crate": "shamir-collections",
@@ -16977,7 +16977,7 @@
    "unreachable_reason": "external: reached only through QueryValue::Set, whose members the completeness closure does not follow (QueryValue is a terminal node)",
    "serde": [],
    "fields": [],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
   },
   "ByteBuf": {
    "crate": "serde_bytes",
@@ -17040,7 +17040,7 @@
      ]
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
   },
   "ApiTokenMode": {
    "crate": "shamir-query-types",
