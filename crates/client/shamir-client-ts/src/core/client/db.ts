@@ -19,6 +19,7 @@ import type { ExecCtx } from '../support/exec-ctx.js';
 import { Batch } from '../builders/write/batch.js';
 import { Query } from '../builders/read/query.js';
 import { SubscriptionHandle } from './subscription-handle.js';
+import { namedGrantFromValue } from '../support/wire-dict/adapters/impl/c4k/subscription/grant.js';
 import { CursorIterator } from './cursor-iterator.js';
 import * as ddl from '../builders/ddl/index.js';
 
@@ -123,19 +124,38 @@ export class Db {
    * stream is returned, even for sources that would individually be readable.
    */
   async runLive(batch: Batch): Promise<RunLiveResult> {
+    // Bind the immutable request description at send: which aliases are
+    // subscribe ops and with how many sources (the grant's
+    // `sources_count` must echo it exactly). Used to refuse lookalikes
+    // and count mismatches BEFORE any handle is created.
+    const request = batch.build();
+    const subscribeSources = new Map<string, number>();
+    for (const [alias, entry] of Object.entries(request.queries)) {
+      const op = entry as { subscribe?: unknown };
+      if (Array.isArray(op.subscribe)) {
+        subscribeSources.set(alias, op.subscribe.length);
+      }
+    }
     const response = await batch.run();
     const subs: Record<string, SubscriptionHandle> = {};
     for (const [alias, result] of Object.entries(response.results)) {
-      const value = result.value;
+      // STRICT grant reader (report 451 §2): the value must be the legacy
+      // named grant map `{subscription_grant:true, sources_count,
+      // sub?, error?}` — never a data lookalike such as a row `{sub:7}`.
+      const named = namedGrantFromValue(result.value);
+      if (named === undefined) continue;
+      const expectedSources = subscribeSources.get(alias);
       if (
-        value !== null &&
-        typeof value === 'object' &&
-        !Array.isArray(value) &&
-        typeof (value as { sub?: unknown }).sub === 'number'
+        expectedSources !== undefined &&
+        named.sourcesCount !== expectedSources
       ) {
-        const subId = (value as { sub: number }).sub;
+        throw new Error(
+          `subscription grant for alias "${alias}" reports ${String(named.sourcesCount)} sources, the batch subscribed ${expectedSources}`,
+        );
+      }
+      if (named.sub !== undefined) {
         subs[alias] = new SubscriptionHandle(
-          subId,
+          named.sub,
           this.client.subscriptions,
           this.client,
           this.name,

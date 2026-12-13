@@ -711,3 +711,71 @@ describe('Db.run edge cases', () => {
     expect(sent).toEqual(rawOp);
   });
 });
+
+// ─── runLive strict grant reader (report 451 §2, lane 3) ────────────────────
+
+describe('db.runLive strict grant reader', () => {
+  /** A fake live client whose `messages` alias carries `value`. */
+  function liveClientWithValue(value: unknown) {
+    const router = new SubscriptionRouter();
+    const resp: BatchResponse = {
+      id: 1 as WireValue,
+      results: { messages: { records: [], value: value as WireValue } },
+      execution_plan: [],
+      execution_time_us: 0,
+    };
+    return {
+      router,
+      client: {
+        execute: async (): Promise<BatchResponse> => resp,
+        executeWithTouch: async (): Promise<BatchResponse> => resp,
+        get subscriptions(): SubscriptionRouter {
+          return router;
+        },
+      },
+    };
+  }
+
+  it('a data lookalike `{sub: 7}` is NOT registered as a grant', async () => {
+    const { client } = liveClientWithValue({ sub: 7 });
+    const db = new Db(client as unknown as import('../client.js').ShamirClient, 'live_db');
+    const { subs } = await db.runLive(
+      db.batch('lookalike').subscribe('messages', { store: 'main', table: 'messages' }),
+    );
+    expect(Object.keys(subs)).toEqual([]);
+  });
+
+  it('a grant whose sources_count mismatches the op refuses', async () => {
+    const { client } = liveClientWithValue({ subscription_grant: true, sources_count: 3, sub: 7 });
+    const db = new Db(client as unknown as import('../client.js').ShamirClient, 'live_db');
+    await expect(db.runLive(
+      db.batch('mismatch').subscribe('messages', { store: 'main', table: 'messages' }),
+    )).rejects.toThrow(/sources/i);
+  });
+
+  it('a bigint u64 sub id past 2^53 registers exactly', async () => {
+    const { client } = liveClientWithValue({
+      subscription_grant: true,
+      sources_count: 1,
+      sub: 9007199254740993n,
+    });
+    const db = new Db(client as unknown as import('../client.js').ShamirClient, 'live_db');
+    const { subs } = await db.runLive(
+      db.batch('big').subscribe('messages', { store: 'main', table: 'messages' }),
+    );
+    expect(subs.messages.subId).toBe(9007199254740993n);
+  });
+
+  it('a per-alias refusal (error, no sub) is neither a handle nor a throw', async () => {
+    const { client } = liveClientWithValue({
+      subscription_grant: true,
+      sources_count: 1,
+      error: 'subscription limit reached (1 per connection)',
+    });
+    const db = new Db(client as unknown as import('../client.js').ShamirClient, 'live_db');
+    const { subs } = await db.runLive(
+      db.batch('cap').subscribe('messages', { store: 'main', table: 'messages' }),
+    );
+    expect(Object.keys(subs)).toEqual([]);
+  });
+});

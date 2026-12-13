@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decode, encode } from '../../core/protocol/framing.js';
+import { encodePush } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/push.js';
 import { decodeTokenBinding, encodeBrowserTokenFrame } from '../../core/protocol/token/ws.js';
 import { TokenTransportError } from '../../core/protocol/token/errors.js';
 import { ShamirDbError } from '../../core/support/errors.js';
@@ -171,5 +172,100 @@ describe('token websocket codec and lifecycle', () => {
     socket.receive({ rid: 2, res: encode({ kind: 'pong' }) });
     await noTimeout;
     await lifecycle.close();
+  });
+});
+
+describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
+  const hexToBytes = (s: string): Uint8Array =>
+    Uint8Array.from((s.match(/.{2}/g) as string[]).map((h) => parseInt(h, 16)));
+
+  // Frozen lane-1 literals (envelope_tests.rs), re-verified by decoder.
+  const NUMERIC_EVENT_HEX = '8400000101020203c403010203';
+  const NUMERIC_GAP_HEX = '840001010102640432';
+  const NUMERIC_CLOSED_SAME_SEQ_HEX = '83000401010264';
+  const NUMERIC_ROUTING_WIDTH_HEX = '83000301cf002000000000000102cfffffffffffffffff';
+
+  it('routes raw numeric push bytes by exact sub, bigints exact', async () => {
+    const socket = new MemorySocket();
+    const lifecycle = await connect(socket);
+    const seen: Array<{ push: string; sub: unknown; seq: unknown; gap_at?: unknown }> = [];
+    lifecycle.registerSubscription(1, { terminate: () => undefined }, (push) => seen.push({ push: push.push, sub: push.sub, seq: push.seq, gap_at: push.gap_at }));
+    socket.receive(hexToBytes(NUMERIC_EVENT_HEX));
+    socket.receive(hexToBytes(NUMERIC_ROUTING_WIDTH_HEX));
+    expect(seen).toEqual([
+      { push: 'event', sub: 1, seq: 2, gap_at: undefined },
+      { push: 'ready', sub: 9007199254740993n, seq: 0xffff_ffff_ffff_ffffn, gap_at: undefined },
+    ]);
+    await lifecycle.close();
+  });
+
+  it('buffers early pushes and flushes FIFO on register, before and after ack', async () => {
+    const socket = new MemorySocket();
+    const lifecycle = await connect(socket);
+    // Early pushes for sub 3 BEFORE registration.
+    socket.receive(encodePush({ kind: 'event', sub: 3, seq: 2, data: hexToBytes('010203') }));
+    socket.receive(hexToBytes(NUMERIC_GAP_HEX));
+    const pending = lifecycle.request({ op: 'ping' });
+    socket.receive({ rid: 1, res: encode({ kind: 'pong' }) });
+    await pending; // ack AFTER the early pushes — nothing lost
+    const seen: number[] = [];
+    lifecycle.registerSubscription(3, { terminate: () => undefined }, (push) => seen.push(push.seq as number));
+    expect(seen).toEqual([2, 100]); // FIFO, gap retained
+    await lifecycle.close();
+  });
+
+  it('a malformed numeric frame terminates the session with protocol_error', async () => {
+    const socket = new MemorySocket();
+    const lifecycle = await connect(socket);
+    const terminal: Error[] = [];
+    lifecycle.onTerminal((error) => terminal.push(error));
+    socket.receive(hexToBytes('83000501010202')); // unknown kind 5
+    expect(terminal).toHaveLength(1);
+    expect(terminal[0]).toMatchObject({ code: 'protocol_error' });
+    await lifecycle.close().catch(() => undefined);
+  });
+
+  it('a failed ack never purges another pending subscription queue', async () => {
+    const socket = new MemorySocket();
+    const lifecycle = await connect(socket);
+    // Early queue for sub 5 while sub 3's request later fails.
+    socket.receive(hexToBytes(NUMERIC_EVENT_HEX));
+    const failing = lifecycle.request({ op: 'execute' });
+    socket.receive({ rid: 1, error: 'rate_limited' });
+    await expect(failing).rejects.toMatchObject({ code: 'rate_limited' });
+    const seen: number[] = [];
+    lifecycle.registerSubscription(5, { terminate: () => undefined }, (push) => seen.push(push.seq as number));
+    expect(seen).toEqual([2]); // sub 5's queue untouched by the failed ack
+    await lifecycle.close();
+  });
+
+  it('Gap buffered before the terminal flushes BEFORE the terminal (no lost Gap)', async () => {
+    const socket = new MemorySocket();
+    const lifecycle = await connect(socket);
+    socket.receive(hexToBytes(NUMERIC_GAP_HEX));
+    socket.receive(hexToBytes(NUMERIC_CLOSED_SAME_SEQ_HEX));
+    const order: string[] = [];
+    lifecycle.registerSubscription(1, {
+      terminate: () => undefined,
+    }, (push) => { order.push(push.push); });
+    // Both queued frames flush in order; the terminal may stop further
+    // flushing but must not erase the Gap that precedes it.
+    expect(order[0]).toBe('gap');
+    await lifecycle.close();
+  });
+
+  it('disconnect tears down subscriptions, handlers and early queues', async () => {
+    const socket = new MemorySocket();
+    const lifecycle = await connect(socket);
+    socket.receive(hexToBytes(NUMERIC_EVENT_HEX)); // early, sub 1
+    const terminated: boolean[] = [];
+    const seen: number[] = [];
+    lifecycle.registerSubscription(1, { terminate: () => { terminated.push(true); } }, (push) => seen.push(push.seq as number));
+    expect(seen).toHaveLength(1);
+    await lifecycle.close();
+    expect(terminated).toHaveLength(1);
+    // After termination a late push must not resurrect anything.
+    expect(() => socket.receive(hexToBytes(NUMERIC_EVENT_HEX))).not.toThrow();
+    expect(seen).toHaveLength(1);
   });
 });

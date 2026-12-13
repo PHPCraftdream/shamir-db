@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { SubscriptionRouter } from '../subscription-router.js';
 import { SubscriptionHandle } from '../subscription-handle.js';
+import type { SubId } from '../../types/stream/subscribe.js';
+
+const hex = (s: string): Uint8Array =>
+  Uint8Array.from((s.match(/.{2}/g) as string[]).map((h) => parseInt(h, 16)));
+
+// data_tests.rs RECORDS_HEX — the 19-byte Records literal.
+const RECORDS_HEX = '81008500a57573657273010002a16b032a0407';
 
 describe('SubscriptionHandle', () => {
   it('yields events via async iteration', async () => {
@@ -83,5 +90,80 @@ describe('SubscriptionHandle', () => {
     await handle.return();
     const result = await handle.next();
     expect(result.done).toBe(true);
+  });
+});
+
+describe('SubscriptionHandle — bounds and terminal semantics (report 451 §3)', () => {
+  it('a terminal does not erase the queued Gap: drain in order, then done', async () => {
+    const router = new SubscriptionRouter();
+    const handle = new SubscriptionHandle(1, router);
+    // Gap arrives, is queued; Closed follows immediately (same seq, per §1).
+    router.route({ push: 'gap', sub: 1, seq: 100, gap_at: 50 });
+    router.route({ push: 'closed', sub: 1, seq: 100 });
+    const ev = await handle.next();
+    expect(ev.done).toBe(false);
+    expect(ev.value.kind).toBe('gap');
+    expect(ev.value.gap_at).toBe(50);
+    const end = await handle.next();
+    expect(end.done).toBe(true);
+  });
+
+  it('resolves waiting consumers from the queued items before done', async () => {
+    const router = new SubscriptionRouter();
+    const handle = new SubscriptionHandle(2, router);
+    router.route({ push: 'event', sub: 2, seq: 1 }); // queued (no waiter yet)
+    const pending = handle.next(); // waiter registered
+    router.route({ push: 'closed', sub: 2, seq: 2 }); // terminal while waiting
+    const first = await pending;
+    expect(first.done).toBe(false);
+    expect(first.value.seq).toBe(1);
+    expect((await handle.next()).done).toBe(true);
+  });
+
+  it('caps the live queue at 256 (drop NEW, observable)', async () => {
+    const router = new SubscriptionRouter();
+    const handle = new SubscriptionHandle(3, router);
+    const drops: number[] = [];
+    handle.onOverflow = (total) => drops.push(total);
+    for (let i = 0; i < 258; i++) router.route({ push: 'event', sub: 3, seq: i });
+    expect(handle.dropped).toBe(2);
+    expect(drops).toEqual([1, 2]);
+    const seqs: number[] = [];
+    for (let i = 0; i < 256; i++) {
+      const r = await handle.next();
+      if (!r.done) seqs.push(r.value.seq as number);
+    }
+    expect(seqs).toEqual(Array.from({ length: 256 }, (_, i) => i));
+  });
+
+  it('carries exact bigint ids through the handle (routing-width oracle)', async () => {
+    const router = new SubscriptionRouter();
+    const bigSub: SubId = 9007199254740993n;
+    const handle = new SubscriptionHandle(bigSub, router);
+    // seq u64::MAX arrives on the bigint sub.
+    router.route({
+      push: 'ready',
+      sub: 9007199254740993n,
+      seq: 0xffff_ffff_ffff_ffffn,
+    });
+    const r = await handle.next();
+    expect(r.done).toBe(false);
+    expect(handle.subId).toBe(9007199254740993n);
+    await handle.unsubscribe();
+    expect((await handle.next()).done).toBe(true);
+  });
+
+  it('decodeData types the raw records bin additively', async () => {
+    const router = new SubscriptionRouter();
+    const handle = new SubscriptionHandle(5, router);
+    const ev = { kind: 'event' as const, seq: 1, data: hex(RECORDS_HEX) };
+    const data = handle.decodeData(ev);
+    expect(data).toBeDefined();
+    expect(data?.variant).toBe('records');
+    if (data?.variant === 'records') {
+      expect(data.table).toBe('users');
+      expect(data.value).toBe(42);
+    }
+    expect(handle.decodeData({ kind: 'closed', seq: 1 })).toBeUndefined();
   });
 });

@@ -46,6 +46,33 @@ import { type WireWriter } from '../../../primitives/writer.js';
 import { sliceCodec } from '../../slice-codec.js';
 import type { WireDictAdapter } from '../../adapter.js';
 import { QUERY_VALUE_ADAPTER } from '../c4j/query-value.js';
+import { readGrantResultSlot, encodeGrantResultSlot, type CheckedGrant, type GrantExpectation } from '../c4k/subscription/grant-slot.js';
+
+/**
+ * Subscription-specific context hook (task #2030, lane 3): the request
+ * description of WHICH result aliases carry typed subscription grants
+ * at their value slot. Bound BEFORE the reply is decoded and cleared in
+ * a `finally` by the demux; a designated alias decodes its value slot
+ * through the strict grant union reader instead of the generic
+ * `QueryResult` carrier, refusing lookalikes and mismatches. Empty by
+ * default — the named-only profile never designates a slot.
+ */
+let batchGrantSlotExpectations: ReadonlyMap<string, GrantExpectation> = new Map();
+
+/** Bind the immutable per-alias grant expectations for the next decode. */
+export function bindBatchGrantSlots(expectations: ReadonlyMap<string, GrantExpectation>): void {
+  batchGrantSlotExpectations = expectations;
+}
+
+/** Clear the bound grant expectations (the demux's `finally` duty). */
+export function clearBatchGrantSlots(): void {
+  batchGrantSlotExpectations = new Map();
+}
+
+/** Read access for tests and the demux (the currently bound set). */
+export function boundBatchGrantSlots(): ReadonlyMap<string, GrantExpectation> {
+  return batchGrantSlotExpectations;
+}
 
 /** The u64 member bound shared by `execution_time_us`. */
 const U64_MAX = 0xffff_ffff_ffff_ffffn;
@@ -135,7 +162,7 @@ export const BATCH_RESPONSE_ADAPTER: WireDictAdapter = {
           values.set(id, QUERY_VALUE_ADAPTER.read(reader, budget));
           break;
         case 1:
-          values.set(id, readStringMap(reader, (entryReader) => sliceCodec().read(entryReader, 'QueryResult', budget)));
+          values.set(id, readResultsMember(reader, budget));
           break;
         case 2: {
           const outer = reader.readArrayHeader();
@@ -214,7 +241,7 @@ export const BATCH_RESPONSE_ADAPTER: WireDictAdapter = {
     writer.writeUnsigned(0);
     QUERY_VALUE_ADAPTER.write(writer, id, budget);
     writer.writeUnsigned(1);
-    writeStringMap(writer, record['results'] ?? {}, 'results', (valueWriter, item) => sliceCodec().write(valueWriter, 'QueryResult', item, budget));
+    writeResultsMember(writer, record['results'] ?? {}, budget);
     writer.writeUnsigned(2);
     writer.writeArrayHeader(executionPlan.length);
     for (const row of executionPlan as readonly string[][]) {
@@ -247,4 +274,46 @@ function readPlanRow(reader: StrictReader): string[] {
   const items: string[] = [];
   for (let i = 0; i < count; i += 1) items.push(reader.readStr());
   return items;
+}
+
+/**
+ * The `results` member: alias-directed. A designated grant alias
+ * decodes through the slot-qualified grant reader; every other alias
+ * keeps the generic slice `QueryResult` path unchanged.
+ */
+function readResultsMember(reader: StrictReader, budget: number): Record<string, unknown> {
+  const count = reader.readMapHeader();
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < count; i += 1) {
+    const alias = reader.readStr();
+    const expectation = batchGrantSlotExpectations.get(alias);
+    out[alias] = expectation !== undefined
+      ? readGrantResultSlot(reader, expectation)
+      : sliceCodec().read(reader, 'QueryResult', budget);
+  }
+  return out;
+}
+
+/** Encode the `results` member (designated grant aliases keep the slot rule). */
+function writeResultsMember(writer: WireWriter, value: unknown, budget: number): void {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('BatchResponse results requires an object map');
+  }
+  const record = value as Record<string, unknown>;
+  writer.writeMapHeader(Object.keys(record).length);
+  for (const alias of Object.keys(record)) {
+    writer.writeStr(alias);
+    const expectation = batchGrantSlotExpectations.get(alias);
+    const item = record[alias];
+    if (expectation !== undefined && isGrantCarrier(item)) {
+      encodeGrantResultSlot(writer, item);
+    } else {
+      sliceCodec().write(writer, 'QueryResult', item, budget);
+    }
+  }
+}
+
+function isGrantCarrier(item: unknown): item is CheckedGrant {
+  return typeof item === 'object' && item !== null &&
+    ((item as { kind?: unknown }).kind === 'subscribe' || (item as { kind?: unknown }).kind === 'unsubscribe');
 }
