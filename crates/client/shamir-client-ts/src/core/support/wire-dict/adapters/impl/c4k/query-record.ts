@@ -25,9 +25,11 @@
  *   (`reply_family_drift_tests.rs` APPLY_NUMERIC / PLAN_NUMERIC /
  *   STATUS_NUMERIC: declaration-index field maps with skip holes, checksums
  *   as arrays of 32 byte integers, bare enum ids, the base58 `RecordId`
- *   string of `SchemaMigrationTarget`, STATUS keyed
- *   {0,1,2,3,4,5,6,7,8} = pv/target/last_applied_id/ordinal/checksum_
- *   validation/in_flight/error/applied/fence_generation);
+ *   string of `SchemaMigrationTarget`. STATUS keys = the declaration indices
+ *   0..9 (pv/target/last_applied_id/ordinal/last_applied_checksum/checksum_
+ *   validation/in_flight/error/fence_generation/applied): the golden writes
+ *   keys {0,1,3,5,8} — the skipped options 2/4/6/7 and the empty `applied`
+ *   list leave holes; key 5 carries the bare `checksum_validation` enum id);
  * - a second envelope entry is `multiple-entries`.
  *
  * Exact golden literals (`converted/read_side/core/query_record_tests.rs`):
@@ -149,20 +151,22 @@ const APPLIED_ENTRY_FIELDS: readonly ReplyField[] = [
   { index: 2, wire: 'checksum', kind: 'checksum', req: true },
 ];
 
-// STATUS_NUMERIC numbering (reply_family_drift_tests.rs): the wire schema
-// orders `applied` BEFORE the R1c `fence_generation`, and the checksum-Option
-// member holds no wire slot.
+// STATUS keys are the declaration indices of `SchemaMigrationStatusResult`
+// (reply_family_drift_tests.rs STATUS_NUMERIC): the golden writes keys
+// {0,1,3,5,8} — the skipped options 2/4/6/7 and the empty `applied` list
+// leave holes; key 5 carries the bare `checksum_validation` enum id.
 const STATUS_FIELDS: readonly ReplyField[] = [
   { index: 0, wire: 'protocol_version', kind: 'u16', req: true },
   { index: 1, wire: 'target', kind: { struct: TARGET_FIELDS }, req: true },
   { index: 2, wire: 'last_applied_id', kind: 'string', req: false },
   { index: 3, wire: 'last_applied_ordinal', kind: 'u64', req: true },
-  { index: 4, wire: 'checksum_validation', kind: 'enumChecksumValidation', req: true },
-  { index: 5, wire: 'in_flight', kind: { struct: IN_FLIGHT_FIELDS }, req: false },
-  { index: 6, wire: 'error', kind: 'unsupportedOption', req: false },
-  // `skip_serializing_if = Vec::is_empty`: absent decodes as the empty vec.
-  { index: 7, wire: 'applied', kind: { vec: APPLIED_ENTRY_FIELDS }, req: true, skipEmpty: true },
+  { index: 4, wire: 'last_applied_checksum', kind: 'checksum', req: false },
+  { index: 5, wire: 'checksum_validation', kind: 'enumChecksumValidation', req: true },
+  { index: 6, wire: 'in_flight', kind: { struct: IN_FLIGHT_FIELDS }, req: false },
+  { index: 7, wire: 'error', kind: 'unsupportedOption', req: false },
   { index: 8, wire: 'fence_generation', kind: 'u64', req: true },
+  // `skip_serializing_if = Vec::is_empty`: absent decodes as the empty vec.
+  { index: 9, wire: 'applied', kind: { vec: APPLIED_ENTRY_FIELDS }, req: true, skipEmpty: true },
 ];
 
 const TYPED_REPLY_FIELDS: Readonly<Record<number, readonly ReplyField[]>> = {
