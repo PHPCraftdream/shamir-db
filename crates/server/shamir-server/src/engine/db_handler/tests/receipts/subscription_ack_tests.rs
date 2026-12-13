@@ -190,7 +190,7 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
         );
         let body = walk::projected_envelope_body(&projected)
             .expect("the emitted reply is the numeric DbResponse::Batch envelope");
-        let results = walk::results_field(&body).expect("the batch body carries the results map");
+        let results = walk::results_field(body).expect("the batch body carries the results map");
         let slot = walk::value_slot(walk::alias_result(results, "s").expect("the granted alias"))
             .expect("the granted alias has a typed value slot");
         let checked = walk::read_slot("s", slot, ExpectedGrant::Subscribe { sources_count: 1 })
