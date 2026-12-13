@@ -11,6 +11,11 @@
  */
 
 import { readFileSync } from 'node:fs';
+// Publishing side effect: the c4l `BatchResponse` adapter resolves the root
+// slice codec lazily and fails closed without it; this test drives the
+// adapter directly, so it imports the wire dictionary root first (the way
+// the sibling codec tests do).
+import '../../../../../root/index.js';
 import { describe, expect, it } from 'vitest';
 import { checkGrant, decodeBatchGrantRoot, readGrantResultSlot } from '../grant-slot.js';
 import { bindBatchGrantSlots, clearBatchGrantSlots, boundBatchGrantSlots } from '../../../c4l/batch-response.js';
@@ -200,18 +205,21 @@ describe('numeric DB root with designated grant slots (wrapper {3: {0: body}})',
   });
 
   it('refuses an absent (scalar) wrapper payload', () => {
+    // `{3: 7}`: the scalar sits where the field-0 wrapper map belongs.
     expect(() =>
-      decodeBatchGrantRoot(dbRoot(7), new Map([['s', { type: 'subscribe' }]])),
+      decodeBatchGrantRoot(bareBatchRoot(7), new Map([['s', { type: 'subscribe' }]])),
     ).toThrow(/wrapper/i);
   });
 
   it('refuses wrapper extra members and a wrong wrapper field id', () => {
     const decoded = batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active'));
+    // The fixtures ARE the wrapper map (`{0: body, 1: 0}` / `{1: body}`),
+    // so they ride the bare root (no extra field-0 wrap on top).
     expect(() =>
-      decodeBatchGrantRoot(dbRoot({ entries: [{ key: 0, value: decoded }, { key: 1, value: 0 }] }), new Map()),
+      decodeBatchGrantRoot(bareBatchRoot({ entries: [{ key: 0, value: decoded }, { key: 1, value: 0 }] }), new Map()),
     ).toThrow(/wrapper/i);
     expect(() =>
-      decodeBatchGrantRoot(dbRoot({ entries: [{ key: 1, value: decoded }] }), new Map()),
+      decodeBatchGrantRoot(bareBatchRoot({ entries: [{ key: 1, value: decoded }] }), new Map()),
     ).toThrow(/field 0/i);
   });
 

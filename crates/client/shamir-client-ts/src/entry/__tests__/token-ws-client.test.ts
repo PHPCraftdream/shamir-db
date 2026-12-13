@@ -235,8 +235,9 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
   it('a failed ack never purges another pending subscription queue', async () => {
     const socket = new MemorySocket();
     const lifecycle = await connect(socket);
-    // Early queue for sub 5 (seq 2, data bin) while sub 3's request later fails.
-    socket.receiveRaw(hexToBytes('8400050101020203c403010203'));
+    // Early queue for sub 5 (Event, kind 0, seq 2, data bin) while sub 3's
+    // request later fails — built by the same encoder the demux decodes.
+    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 5, seq: 2, data: hexToBytes('010203') }));
     const failing = lifecycle.request({ op: 'ping' });
     socket.receive({ rid: 1, error: 'rate_limited' });
     await expect(failing).rejects.toMatchObject({ code: 'rate_limited' });

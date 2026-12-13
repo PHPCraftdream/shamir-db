@@ -168,6 +168,7 @@ const SUBSCRIPTION_ACCEPT_FAMILIES: readonly string[] = [
   'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue',
   'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord',
   'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto',
+  'SeedSubscriptionLiveStatus', 'SeedRepositoryLiveStatus', 'SeedCatalogueLiveStatus',
 ];
 
 /** True when the generated slice tables own the type (any of the five kinds). */
@@ -570,7 +571,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // rows (all through the vectors.test adapter control). No accept vector
     // has any other family (asserted in the sibling test above), so the
     // union below is exhaustive.
-    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord', 'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue', 'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord', 'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto'] as const;
+    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord', 'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue', 'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord', 'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto', 'SeedSubscriptionLiveStatus', 'SeedRepositoryLiveStatus', 'SeedCatalogueLiveStatus'] as const;
     const expectedAcceptNames = [
       ...NESTED_ACCEPT_VECTORS.map((row) => row.name),
       ...accepts

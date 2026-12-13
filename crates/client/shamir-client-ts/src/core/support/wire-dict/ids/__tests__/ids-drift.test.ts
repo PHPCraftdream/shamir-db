@@ -730,8 +730,8 @@ describe('nested slice tables drift', () => {
         continue;
       }
       if (entry.kind === 'enum' && (entry.variants ?? []).length > 0 && (entry.variants ?? []).every((variant) => variant.shape === 'unit')) {
-        // Round SW6a: PushKind has no standalone serde impl (SubscriptionPush's hand-written map adapter).
-        const impl = name === 'PushKind' ? 'hand_written' : 'derived';
+        // Round SW6a: PushKind/SubscriptionDataOp have no standalone serde impl (the hand-written subscription adapters project their ids).
+        const impl = name === 'PushKind' || name === 'SubscriptionDataOp' ? 'hand_written' : 'derived';
         expect(entry.verdict, name).toBe('indexed'); expect(entry.impl, name).toBe(impl); expect(Object.hasOwn(SLICE_ENUMS, name), name).toBe(true);
         enums += 1; continue;
       }

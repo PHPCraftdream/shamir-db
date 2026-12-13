@@ -219,7 +219,9 @@ describe('typed reply families 0/1/2/4 (export receipts, changes-since)', () => 
     // 5: [{0: items, 1: bin 0001 02ff, 2: 0, 3: [9,0,8,255]},
     //     {0: items, 1: bin 0405, 2: 1, 3: nil}]}], 2: nil, 3: nil}}
     // (u64 leaves ride the 0xcf uint64 marker; the event struct is the
-    // 6-entry fixmap 0x86 of ChangesSinceEvent's declaration order).
+    // 6-entry fixmap 0x86 of ChangesSinceEvent's declaration order; the
+    // byte-integer-array value rides per-u8 unsigned integers, so 255 is
+    // the shortest-form `cc ff`, exactly what `writeUnsigned` re-encodes).
     const hex = '8104'
       + '8400' + '07'
       + '01' + '91'
@@ -230,7 +232,7 @@ describe('typed reply families 0/1/2/4 (export receipts, changes-since)', () => 
       + '03' + '81' + 'a541646d696e' + 'cf' + 'ff'.repeat(8)
       + '04' + 'cf' + 'ff'.repeat(7) + 'fd'
       + '05' + '92'
-      + '84' + '00' + 'a56974656d73' + '01' + 'c4' + '04' + '00' + '01' + '02' + 'ff' + '02' + '00' + '03' + '94' + '09' + '00' + '08' + 'ff'
+      + '84' + '00' + 'a56974656d73' + '01' + 'c4' + '04' + '00' + '01' + '02' + 'ff' + '02' + '00' + '03' + '94' + '09' + '00' + '08' + 'cc' + 'ff'
       + '84' + '00' + 'a56974656d73' + '01' + 'c4' + '02' + '04' + '05' + '02' + '01' + '03' + 'c0'
       + '02' + 'c0' + '03' + 'c0';
     const decoded = adapterRead(bytesOf(hex)) as Record<string, unknown>;
@@ -309,10 +311,11 @@ describe('typed reply family 8 (the real replication status)', () => {
     expectKind(vectorRow('typed-reply-seed-status-multiple-entries').hex, 'multiple-entries');
     expectKind(vectorRow('typed-reply-seed-status-trailing-bytes').hex, 'decode');
     expectKind(vectorRow('typed-reply-seed-status-bad-row-tag').hex, 'invalid-identifier');
-    // The string reply key is NOT a reject at the QueryRecord carrier: the
-    // record slot routes it to the Direct `QueryValue` map (the Rust
-    // carrier behavior — only `TypedReplyDto` refuses it). It must DECODE.
-    expect(() => adapterRead(bytesOf(vectorRow('typed-reply-seed-status-string-key').hex))).not.toThrow();
+    // The string reply key IS refused by the carrier too
+    // (`carrier_refuses_string_signed_and_multiple_keys_and_trailing_bytes`,
+    // seed_status_tests.rs:610): the Direct `QueryValue` map denies the
+    // integer map key inside the payload — the `decode` class.
+    expectKind(vectorRow('typed-reply-seed-status-string-key').hex, 'decode');
   });
 
   it('the Rust refuse frames keep their classes', () => {
