@@ -695,7 +695,13 @@ async fn frozen_legacy_started_event_reopens_with_exact_event_bytes() {
     assert_eq!(history.events.len(), 1);
     assert_eq!(history.applied.len(), 0);
     assert_eq!(history.unresolved.len(), 1);
-    assert!(!history.in_doubt);
+    // Production definition (`history.rs::validate_history`): a journal
+    // whose latest migration is active in ANY pre-resolution state —
+    // including `Started` under a held fence, exactly what
+    // `acquire_schema_migration_fence` leaves behind — is in doubt until an
+    // `Applied`/`FenceReleased` event lands. The frozen row must read back
+    // as in doubt.
+    assert!(history.in_doubt);
     assert_eq!(history.last_sequence, 1);
     assert_eq!(history.current_status, Some(JournalEventKind::Started));
 
