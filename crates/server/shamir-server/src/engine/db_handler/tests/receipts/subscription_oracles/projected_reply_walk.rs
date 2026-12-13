@@ -153,7 +153,8 @@ fn read_str(bytes: &[u8]) -> Result<(&str, usize), WalkError> {
         0xda => (3, usize::from(u16::from_be_bytes([bytes[1], bytes[2]]))),
         0xdb => (
             5,
-            usize::from(u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]])),
+            usize::try_from(u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]))
+                .map_err(|_| WalkError::Unsupported)?,
         ),
         _ => return Err(WalkError::Unsupported),
     };
@@ -180,7 +181,8 @@ pub(crate) fn raw_map_entries(bytes: &[u8]) -> Result<Vec<RawEntry<'_>>, WalkErr
         0xde => (3, usize::from(u16::from_be_bytes([bytes[1], bytes[2]]))),
         0xdf => (
             5,
-            usize::from(u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]])),
+            usize::try_from(u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]))
+                .map_err(|_| WalkError::Unsupported)?,
         ),
         _ => return Err(WalkError::Unsupported),
     };
@@ -214,7 +216,7 @@ pub(crate) fn raw_map_entries(bytes: &[u8]) -> Result<Vec<RawEntry<'_>>, WalkErr
     Ok(entries)
 }
 
-fn entry_by_id<'a>(entries: &'a [RawEntry<'a>], id: u64) -> Option<&'a [u8]> {
+fn entry_by_id<'b>(entries: &[RawEntry<'b>], id: u64) -> Option<&'b [u8]> {
     entries
         .iter()
         .find(|entry| entry.id == Some(id))

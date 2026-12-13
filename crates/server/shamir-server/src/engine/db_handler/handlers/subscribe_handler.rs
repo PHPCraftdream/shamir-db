@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::ser::{SerializeMap, Serializer};
+use serde::ser::{SerializeMap, SerializeStruct, SerializeStructVariant, Serializer};
 use serde::Serialize;
 
 use shamir_connect::server::conn_services::ConnectionServices;
