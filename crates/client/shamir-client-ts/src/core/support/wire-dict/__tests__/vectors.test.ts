@@ -34,6 +34,12 @@ import {
   sliceDepthBudget,
 } from '../root/nested.js';
 import { getAdapter } from '../adapters/registry.js';
+// Round SW6a: the typed readers of the numeric subscription path (lane 3,
+// #2030) — the shared corpus dispatches its subscription families through
+// them, byte for byte.
+import { decodeGrant } from '../adapters/impl/c4k/subscription/grant.js';
+import { decodeSubscriptionData } from '../adapters/impl/c4k/subscription/data.js';
+import { decodePush } from '../adapters/impl/c4k/subscription/push.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
 import { WireWriter } from '../primitives/writer.js';
 
@@ -172,7 +178,7 @@ describe('shared numeric vectors: fixture integrity', () => {
       'queryrecord-reject-typed-plan-empty-map',
       'queryrecord-reject-unknown-id-8',
     ]);
-    expect(rejects.length).toBe(180);
+    expect(rejects.length).toBe(213);
   });
 
   it('every vector name is unique', () => {
@@ -430,20 +436,15 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
   /**
    * Root-family rejects are variant-specific (a member of a concrete root
    * variant), so they cannot all match the generic contract shape; they run
-   * through the typed root codecs. Every other family keeps the contract
-   * shape (unit id 0, payload id 1).
-   *
-   * STALE JSON ANNOTATION (task #454): `queryrecord-reject-unknown-id-8`
-   * (`8108c0`) predates reply ID 8 going live (d316d6f47, #2072). The frame
-   * now reaches the `SeedSubscriptionLiveStatus` struct site, whose nil
-   * payload is the serde invalid-type `decode` class — the Rust parity pin
-   * is `query_record_unit_tests.rs` (`81 04 c0` and the ids 5/6/7 loop are
-   * `Decode`). The bytes still refuse; the JSON's `invalid-identifier`
-   * annotation is overridden here, byte-exact, until the shared JSON is
-   * re-pinned.
+   * through the typed root codecs. The SW6a subscription families run
+   * through the typed subscription readers (lane 3), whose strict classes
+   * match the re-pinned JSON rows byte for byte. Every other family keeps
+   * the contract shape (unit id 0, payload id 1).
    */
-  const STALE_ANNOTATIONS: Readonly<Record<string, WireStrictErrorKind>> = {
-    'queryrecord-reject-unknown-id-8': 'decode',
+  const SUBSCRIPTION_REJECT_READERS: Readonly<Record<string, (bytes: Uint8Array) => unknown>> = {
+    SubscriptionPush: decodePush,
+    SubscriptionData: decodeSubscriptionData,
+    SubscriptionResultValue: decodeGrant,
   };
   function observeReject(vector: VectorRecord): { kind?: WireStrictErrorKind; message?: string } {
     const bytes = bytesOfHex(vector.hex);
@@ -452,6 +453,8 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
         decodeRootForReject(bytes);
       } else if (vector.family === 'root' && vector.type === 'DbResponse') {
         decodeResponseForReject(bytes);
+      } else if (SUBSCRIPTION_REJECT_READERS[vector.type] !== undefined) {
+        SUBSCRIPTION_REJECT_READERS[vector.type]!(bytes);
       } else if (
         isSliceStruct(vector.type) ||
         isSliceEnum(vector.type) ||
@@ -498,7 +501,7 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
         failures.push(`${vector.name}: ${observed.message}`);
       } else if (observed.kind === undefined) {
         failures.push(`${vector.name}: expected ${String(vector.error)}, decoded successfully`);
-      } else if (observed.kind !== (STALE_ANNOTATIONS[vector.name] ?? vector.error)) {
+      } else if (observed.kind !== vector.error) {
         failures.push(`${vector.name}: expected kind ${String(vector.error)}, got ${observed.kind}`);
       }
     }

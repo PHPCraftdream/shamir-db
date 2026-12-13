@@ -381,3 +381,27 @@ of both roots and the payload variants listed in §8, while the TS
   kept open in §§6–7, not missing numeric forms.
 - Whether the named form is eventually removed is a separate, later owner
   decision; nothing here changes the named form's behaviour.
+
+## 11. The three independent subscription roots (registered; emission off)
+
+The fixed root set of the dictionary is now FIVE: the two DB roots plus the
+numeric subscription path's independent roots (report 451 §2):
+
+- `SubscriptionPush` — the outer push struct
+  `{0 kind, 1 sub, 2 seq, 3? data:bin, 4? gap_at}` with `PushKind`
+  Event 0 / Gap 1 / SlowConsumer 2 / Ready 3 / Closed 4 (declaration
+  order). `data` rides a bins-only adapter; optional members mean absent,
+  never nil.
+- `SubscriptionData` — the inner union inside that bin:
+  `{0 Records, 1 Keys, 2 ReactiveSuccess (bare BatchResponse),
+  3 ReactiveError}`.
+- `SubscriptionResultValue` — the grant union at `results[alias].value`:
+  `{9: SubscribeGrant}` / `{10: UnsubscribeGrant}` — tags 9/10 deliberately
+  skip the record-only hole 0..=8; `QueryResult.value` itself stays
+  `Option<QueryValue>`, so the grant interior is reachable only through the
+  typed slot reader at the executed alias, never as a graph edge.
+
+Full member tables, refusals and the shared byte corpus are in
+`SUBSCRIPTIONS.md` §15. These roots are registered readers only: no numeric
+subscription emission is enabled, and the named grant/push forms of
+`SUBSCRIPTIONS.md` §§6–9 are unchanged.
