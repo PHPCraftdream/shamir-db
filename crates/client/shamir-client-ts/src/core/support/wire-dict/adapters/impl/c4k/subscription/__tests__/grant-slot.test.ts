@@ -246,9 +246,14 @@ describe('BatchResponse adapter hook (c4l) — the demux receive path', () => {
       clearBatchGrantSlots();
     }
     expect(boundBatchGrantSlots().size).toBe(0);
-    // Without the binding the same bytes decode as the generic carrier.
+    // Without the binding the NUMERIC slot takes the generic carrier path,
+    // which REFUSES it: the QueryResult members are integer-keyed, and a
+    // Direct `QueryValue` map denies integer map keys (typed `decode`) —
+    // the numeric grant-slot grammar is the bound hook's business only.
     const reader = new StrictReader(body);
-    expect(() => BATCH_RESPONSE_ADAPTER.read(reader, 16)).not.toThrow();
+    expect(() => BATCH_RESPONSE_ADAPTER.read(reader, 16)).toThrowError(
+      expect.objectContaining({ name: 'WireStrictError' }),
+    );
   });
 
   it('an unbound lookalike slot stays on the generic path (no format bleed)', () => {

@@ -773,7 +773,7 @@ describe('nested slice tables drift', () => {
         throw new Error(`unexpected slice kind ${String(entry.kind)} on ${name}`);
       }
     }
-    expect(enums).toBe(56);
+    expect(enums).toBe(59); // 56 (the C4l pin) + SeedInstallationState + PushKind + SubscriptionDataOp (the generated SLICE_ENUMS additions of this batch)
     expect(newtypes).toBe(3);
     expect(structs).toBeGreaterThanOrEqual(124);
     expect(SLICE.has('ByteBuf')).toBe(false);
