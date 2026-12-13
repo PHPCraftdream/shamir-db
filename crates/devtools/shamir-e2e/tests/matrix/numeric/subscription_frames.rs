@@ -437,7 +437,11 @@ pub(super) fn assert_event_frame(
     version: u64,
 ) {
     assert_eq!(push.kind, "event", "outer kind");
-    assert_eq!(push.seq, seq, "outer seq");
+    assert_eq!(
+        push.seq, seq,
+        "outer seq: captured seq {} for sub {} (snapshot 0, ready 1, live 2..)",
+        push.seq, push.sub
+    );
     let data = push.data.as_deref().expect("event carries one data bin");
     // Whole-frame byte-exact: the encoder builds the COMPLETE frame with
     // the real data bin (no header arithmetic, no placeholder popping).
@@ -491,6 +495,8 @@ fn assert_marker(cur: &mut Cur<'_>, expected: &str) {
 pub(super) fn assert_control_frame(frame: &[u8], push: &NamedPush, kind: &str) {
     assert_eq!(push.kind, kind, "outer kind");
     assert!(push.data.is_none(), "control frame carries no data bin");
+    // Seq is captured, never frozen: the byte-exact compare below uses it.
+    // (snapshot Event s=0, Ready s=1, further pushes 2..)
     let expected = named_push_frame(kind, push.sub, push.seq, None);
     assert_eq!(frame, expected, "{kind} frame byte-exact");
 }
