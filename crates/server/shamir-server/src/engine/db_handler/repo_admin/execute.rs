@@ -114,11 +114,6 @@ impl<'a> ExecuteCtx<'a> {
     pub(super) fn codec(&self) -> BodyCodec {
         self.codec
     }
-
-    /// The request's default-off cohort selector snapshot.
-    pub(super) fn cohort(&self) -> CohortSelector {
-        self.cohort
-    }
 }
 
 impl ShamirDbHandler {
