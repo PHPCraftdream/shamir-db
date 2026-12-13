@@ -445,6 +445,25 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         "SetTableSchemaOp",
         roundtrip::<crate::admin::SetTableSchemaOp>,
     ),
+    // Round S8a (task #2072 reader side): the live replication-status reply
+    // family — the typed carrier at reply-record ID 8, the strict envelope,
+    // the 23-field repository row and the raw catalogue record whose
+    // numeric projection maps the modelled keys onto contract indexes.
+    // Exact bytes are pinned by the seed_status reply oracles and by the
+    // typed_slot client oracles.
+    ("TypedReplyDto", roundtrip::<crate::read::TypedReplyDto>),
+    (
+        "SeedSubscriptionLiveStatus",
+        roundtrip::<crate::admin::SeedSubscriptionLiveStatus>,
+    ),
+    (
+        "SeedRepositoryLiveStatus",
+        roundtrip::<crate::admin::SeedRepositoryLiveStatus>,
+    ),
+    (
+        "SeedCatalogueLiveStatus",
+        roundtrip::<crate::admin::SeedCatalogueLiveStatus>,
+    ),
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -687,6 +706,31 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     (
         "SetTableSchemaOp",
         observe_reject::<crate::admin::SetTableSchemaOp>,
+    ),
+    // Round S8a: the seed-status reply family rejects. `TypedReplyDto`
+    // refuses the reserved ID 3, string/signed reply keys and multiple
+    // reply entries as InvalidIdentifier/InvalidShape/MultipleEntries and
+    // the trailing bytes as Decode (the carrier visitor, receipts/
+    // typed_reply_dto_decode.rs); a bad row tag beyond {0,1} is
+    // InvalidIdentifier (seed_subscription/row.rs). The envelope refuses a
+    // string row element, the repository row refuses a missing member and
+    // a 15-byte lineage, and the catalogue record refuses the unmodelled
+    // index 14.
+    (
+        "TypedReplyDto",
+        observe_reject::<crate::read::TypedReplyDto>,
+    ),
+    (
+        "SeedSubscriptionLiveStatus",
+        observe_reject::<crate::admin::SeedSubscriptionLiveStatus>,
+    ),
+    (
+        "SeedRepositoryLiveStatus",
+        observe_reject::<crate::admin::SeedRepositoryLiveStatus>,
+    ),
+    (
+        "SeedCatalogueLiveStatus",
+        observe_reject::<crate::admin::SeedCatalogueLiveStatus>,
     ),
 ];
 

@@ -12,7 +12,13 @@
 use std::time::Duration;
 
 use num_bigint::BigInt;
-use shamir_query_types::read::{PaginationInfo, QueryRecord, QueryResult, QueryStats};
+use shamir_query_types::admin::{
+    SeedCatalogueLiveStatus, SeedInstallationState, SeedLineageIdentity, SeedRepositoryLiveStatus,
+    SeedSubscriptionLiveStatus,
+};
+use shamir_query_types::read::{
+    PaginationInfo, QueryRecord, QueryResult, QueryStats, TypedReplyDto,
+};
 use shamir_types::types::value::QueryValue;
 
 use super::super::state::{
@@ -564,5 +570,156 @@ fn optional_version_accepts_only_encoder_shapes() {
     assert!(
         !is_optional_version(&QueryValue::Str(String::from("18446744073709551616"))),
         "text above u64::MAX is not a version"
+    );
+}
+
+// ── S8 parity: the typed reply-record ID 8 renders EXACTLY like the named
+// ── Direct record at the SAME projector (unchanged 17-field allowlist and
+// ── redaction). The named twin is the typed envelope's strict NAMED
+// ── serialization decoded back into a `QueryValue` — the reader-side
+// ── convention (a named reply never produces a typed record), so both
+// ── inputs are the validated public projection of the same rows.
+
+/// The named twin of a typed envelope: named-mode encode, `QueryValue`
+/// decode, wrapped as the legacy one-record Direct result.
+fn named_twin(envelope: &SeedSubscriptionLiveStatus) -> QueryResult {
+    let bytes = rmp_serde::to_vec_named(envelope).expect("named encode");
+    let value: QueryValue = rmp_serde::from_slice(&bytes).expect("named decode");
+    result_with(vec![QueryRecord::Direct(value)])
+}
+
+fn typed_result(envelope: SeedSubscriptionLiveStatus) -> QueryResult {
+    result_with(vec![QueryRecord::TypedReply(
+        TypedReplyDto::SeedRepositoryStatusLive(envelope),
+    )])
+}
+
+fn one_repository_envelope() -> SeedSubscriptionLiveStatus {
+    SeedSubscriptionLiveStatus {
+        subscriptions: vec![shamir_query_types::admin::SeedStatusRow::Repository(
+            Box::new(SeedRepositoryLiveStatus {
+                db: String::from("main"),
+                repo: String::from("orders"),
+                name: String::from("sub"),
+                state: String::from("paused"),
+                subscription_state: String::from("paused"),
+                status_message: None,
+                last_terminal_reason: None,
+                recorded_identity: Some(SeedLineageIdentity {
+                    lineage_id: [0x5A; 16],
+                    history_epoch: 3,
+                }),
+                observed_identity: None,
+                upstream_bookmark: Some(7),
+                next_pull_version: Some(8),
+                local_consistent_version: Some(7),
+                certified_gap_first: None,
+                certified_gap_through: None,
+                artifact_digest: None,
+                source_db: None,
+                source_repo: None,
+                source_lineage_id: None,
+                source_history_epoch: None,
+                seed_source_version: None,
+                local_baseline_version: None,
+                schema_digest: None,
+                installation_state: SeedInstallationState::Ordinary,
+            }),
+        )],
+    }
+}
+
+/// Empty / enriched repository row / catalogue fallback row: the typed ID 8
+/// record and its named twin render IDENTICAL shell output.
+#[test]
+fn typed_id8_and_named_replies_render_identical_subscription_output() {
+    let empty = SeedSubscriptionLiveStatus {
+        subscriptions: Vec::new(),
+    };
+    assert_eq!(
+        project_subscriptions(&named_twin(&empty)).expect("named empty renders"),
+        project_subscriptions(&typed_result(empty)).expect("typed empty renders"),
+        "empty envelope parity"
+    );
+
+    let enriched = one_repository_envelope();
+    let named_out = project_subscriptions(&named_twin(&enriched)).expect("named row renders");
+    assert_eq!(
+        named_out,
+        project_subscriptions(&typed_result(enriched)).expect("typed row renders"),
+        "enriched repository-row parity"
+    );
+    assert_eq!(named_out["subscriptions"][0]["name"].as_str(), Some("sub"));
+    assert_eq!(
+        named_out["subscriptions"][0]["recorded_identity"]["history_epoch"].as_str(),
+        Some("3")
+    );
+
+    // Catalogue fallback: the fallback row is the raw ordered record; the
+    // typed wrapper must reproduce it unchanged on the named side (the
+    // reader's named classifier accepts the modelled keys).
+    let mut record = shamir_collections::new_map();
+    record.insert(String::from("name"), QueryValue::Str(String::from("sub2")));
+    record.insert(
+        String::from("upstream"),
+        QueryValue::Str(String::from("peer")),
+    );
+    record.insert(
+        String::from("publication"),
+        QueryValue::Str(String::from("pub")),
+    );
+    record.insert(
+        String::from("profile"),
+        QueryValue::Str(String::from("prof")),
+    );
+    record.insert(String::from("binding_version"), QueryValue::Int(1));
+    record.insert(String::from("binding_generation"), QueryValue::Int(1));
+    record.insert(
+        String::from("binding_destinations"),
+        QueryValue::List(vec![{
+            let mut pair = shamir_collections::new_map();
+            pair.insert(String::from("db"), QueryValue::Str(String::from("main")));
+            pair.insert(
+                String::from("repo"),
+                QueryValue::Str(String::from("orders")),
+            );
+            QueryValue::Map(pair)
+        }]),
+    );
+    record.insert(
+        String::from("state"),
+        QueryValue::Str(String::from("paused")),
+    );
+    let fallback = SeedSubscriptionLiveStatus {
+        subscriptions: vec![shamir_query_types::admin::SeedStatusRow::Catalogue(
+            SeedCatalogueLiveStatus::from_record(QueryValue::Map(record.clone()))
+                .expect("modelled record"),
+        )],
+    };
+    let mut named_root = shamir_collections::new_map();
+    named_root.insert(
+        String::from("subscriptions"),
+        QueryValue::List(vec![QueryValue::Map(record)]),
+    );
+    let named = result_with(vec![QueryRecord::Direct(QueryValue::Map(named_root))]);
+    assert_eq!(
+        project_subscriptions(&named).expect("named fallback renders"),
+        project_subscriptions(&typed_result(fallback)).expect("typed fallback renders"),
+        "catalogue-fallback parity"
+    );
+}
+
+/// A typed record that is NOT the ID 8 slot is the typed `Server` refusal —
+/// never silently read as status data.
+#[test]
+fn a_foreign_typed_record_is_not_the_subscription_slot() {
+    let foreign = result_with(vec![QueryRecord::TypedReply(
+        TypedReplyDto::ExportStartReceipt(shamir_query_types::admin::ExportStartReceipt {
+            export_id: String::from("e"),
+        }),
+    )]);
+    assert_eq!(
+        project_subscriptions(&foreign).expect_err("a foreign typed record is refused"),
+        ShellError::Server
     );
 }

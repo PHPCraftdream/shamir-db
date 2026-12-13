@@ -703,7 +703,10 @@ impl ShamirDbHandler {
                 tx_handle,
                 batch,
             } => {
-                self.tx_execute_with_rid(session, query_version, &db, tx_handle, batch, client_rid)
+                // S8: codec rides the dispatch ctx (additive admin reply
+                // codec selection, immutable per-request value).
+                let ctx = super::super::execute::ExecuteCtx::new(session, conn, client_rid, codec);
+                self.tx_execute_with_rid(session, query_version, &db, tx_handle, batch, &ctx)
                     .await
             }
             DbRequest::TxCommit {
