@@ -57,13 +57,11 @@ function decodeEvent(raw: unknown): ChangesSinceEvent {
 }
 
 /** The reply ID of the typed changes-since record (the Rust
- * `ReplyTypeId::ChangesSinceResponse`). The wire-dict adapter refuses ID 4
- * today (the migration consumer lane, `c4k/query-record.ts`), so the typed
- * form accepted here is the adapter's PROJECTED envelope
- * `{typedReply: 4, ...wire member names}`; the member names are the
- * declaration names the named projection already uses, and the optional
- * members (`gap_at` / `visible_through`) normalize present-nil to the same
- * `null` the named form decodes to. */
+ * `ReplyTypeId::ChangesSinceResponse`). The wire-dict adapter now DECODES
+ * ID 4 into exactly this envelope (`c4k/changes-since-reply.ts`, task
+ * #454); the member names are the declaration names the named projection
+ * already uses, and the optional members (`gap_at` / `visible_through`)
+ * normalize present-nil to the same `null` the named form decodes to. */
 const CHANGES_SINCE_REPLY_KIND = 4;
 
 /** Strict mode of the decoder: with `requireTyped`, a Direct numeric-slot

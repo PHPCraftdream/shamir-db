@@ -10,26 +10,21 @@
  * `IdBytes` (encode-only slot); numeric and named bytes are byte-identical
  * for every slot.
  *
- * Round wn8 (the typed reply family, `query_record.rs` visit_map + the
+ * Round wn8 + the 0/1/2/4/8 family (task #454, `typed_reply_record` + the
  * `QueryRecordMapKey` visitor): in wire mode a map whose FIRST key is an
  * UNSIGNED identifier is the typed reply record slot `{reply_type_id:
- * payload}` (`typed_reply_record` + `TypedReplyDto::deserialize`), NOT a
- * `Direct(QueryValue)` map:
- * - id 3 (the reserved seed-repository status) and every id > 7 are
+ * payload}` (`TypedReplyDto::deserialize`), NOT a `Direct(QueryValue)` map:
+ * - id 3 (the reserved seed-repository status) and every id > 8 are
  *   `invalid-identifier` (`ReplyTypeIdVisitor::visit_id`);
- * - ids 0/1/2/4 (the export receipts and the changes-since response) have no
- *   TypeScript payload reader — the migration consumer lane refuses them
- *   with the `decode` class instead of guessing;
- * - ids 5/6/7 carry the schema-migration apply/plan/status results, decoded
- *   member-by-member per the converted goldens
- *   (`reply_family_drift_tests.rs` APPLY_NUMERIC / PLAN_NUMERIC /
- *   STATUS_NUMERIC: declaration-index field maps with skip holes, checksums
- *   as arrays of 32 byte integers, bare enum ids, the base58 `RecordId`
- *   string of `SchemaMigrationTarget`. STATUS keys = the declaration indices
- *   0..9 (pv/target/last_applied_id/ordinal/last_applied_checksum/checksum_
- *   validation/in_flight/error/fence_generation/applied): the golden writes
- *   keys {0,1,3,5,8} — the skipped options 2/4/6/7 and the empty `applied`
- *   list leave holes; key 5 carries the bare `checksum_validation` enum id);
+ * - ids 0/1/2 (the export receipts, `export-receipt-reply.ts`), 4 (the
+ *   changes-since response, `changes-since-reply.ts`) and 8 (the real
+ *   replication status, `seed-status-reply.ts`) carry their family codecs
+ *   beside the ids 5/6/7 schema-migration apply/plan/status results —
+ *   every payload decoded member-by-member per the numeric goldens
+ *   (`query_record_unit_tests.rs`, `seed_status_tests.rs`, the shared
+ *   `queryrecord-typed-*` / `typed-reply-seed-status-*` vector rows);
+ *   a scalar payload at any struct family site (e.g. `{4: nil}`) is the
+ *   `decode` class, never an unknown identifier;
  * - a second envelope entry is `multiple-entries`.
  *
  * Exact golden literals (`converted/read_side/core/query_record_tests.rs`):
@@ -49,7 +44,8 @@
  * site's own rule and is NOT applied here), a raw `Uint8Array` for
  * `IdBytes`, or `{ typedReply: <id>, ...members }` for the typed reply
  * slots (checksum members as `Uint8Array`, enums as their wire names,
- * skipped members as `null` / absent).
+ * skipped members as `null` / absent; the ID 8 rows carry the `rowKind`
+ * discriminator of `seed-status-reply.ts`).
  */
 
 import { WireStrictError } from '../../../primitives/errors.js';
@@ -58,33 +54,13 @@ import type { StrictReader, WireValue } from '../../../primitives/reader.js';
 import type { WireWriter } from '../../../primitives/writer.js';
 import type { WireDictAdapter } from '../../adapter.js';
 import { readQueryValueTree, writeQueryValueTree } from '../c4j/query-value.js';
-import { normalizeInt } from '../../../root/common.js';
-
-/** The wire index → member spec of one typed reply payload struct. */
-interface ReplyField {
-  readonly index: number;
-  readonly wire: string;
-  readonly kind: ReplyKind;
-  /** Required members miss a hole with the `decode` class; optional members
-   * decode an absent member as `null` (the Rust `Option` + `skip`). */
-  readonly req: boolean;
-  /** `Vec` members with `skip_serializing_if = "Vec::is_empty"`: an empty
-   * array is OMITTED from the numeric map (never written as the empty
-   * array). Only the members with the skip attr carry this flag — e.g. the
-   * plan `operations` vec has NO skip attribute and the golden writes the
-   * empty array (`04 90`). */
-  readonly skipEmpty?: boolean;
-}
-
-type ReplyKind =
-  | 'u16' | 'u32' | 'u64' | 'string' | 'bool'
-  | 'checksum' // `[u8; 32]`: the numeric array-of-32-byte-integers form
-  | 'enumChecksumValidation' | 'enumWarning'
-  | 'base58' // `SchemaMigrationTarget.database_identity` (record_id_wire)
-  | 'strVec'
-  | { readonly struct: readonly ReplyField[] }
-  | { readonly vec: readonly ReplyField[] } // Vec of structs
-  | 'unsupportedOption'; // an Option member with no TS payload reader
+import {
+  decodeError, invalidIdentifier, readFieldMap, writeFieldMap, readUnsignedId,
+  isUnsignedMarker, isSignedMarker, isArrayMarker, type ReplyField,
+} from './typed-reply-shared.js';
+import { readExportReply, writeExportReply } from './export-receipt-reply.js';
+import { readChangesSinceReply, writeChangesSinceReply } from './changes-since-reply.js';
+import { readSeedStatusReply, writeSeedStatusReply } from './seed-status-reply.js';
 
 const APPLY_FIELDS: readonly ReplyField[] = [
   { index: 0, wire: 'protocol_version', kind: 'u16', req: true },
@@ -175,40 +151,6 @@ const TYPED_REPLY_FIELDS: Readonly<Record<number, readonly ReplyField[]>> = {
   7: STATUS_FIELDS,
 };
 
-const CHECKSUM_VALIDATION_NAMES: readonly string[] = [
-  'valid', 'missing_body', 'mismatch', 'unknown_version', 'not_checked',
-];
-
-const WARNING_NAMES: readonly string[] = [
-  'server_global_registration_blast_radius', 'maintenance_fence_required',
-  'recovery_requires_postcondition', 'dependency_list_must_be_reviewed',
-  'data_dml_not_admitted',
-];
-
-function decodeError(message: string): WireStrictError {
-  return new WireStrictError('decode', `QueryRecord: ${message}`);
-}
-
-function invalidIdentifier(message: string): WireStrictError {
-  return new WireStrictError('invalid-identifier', `QueryRecord: ${message}`);
-}
-
-/** True when the marker is an unsigned MessagePack integer (0x00-0x7f,
- * uint8/16/32/64). */
-function isUnsignedMarker(marker: number): boolean {
-  return (marker >= 0x00 && marker <= 0x7f) || marker === 0xcc || marker === 0xcd
-    || marker === 0xce || marker === 0xcf;
-}
-
-function isSignedMarker(marker: number): boolean {
-  return (marker >= 0xe0 && marker <= 0xff) || marker === 0xd0 || marker === 0xd1
-    || marker === 0xd2 || marker === 0xd3;
-}
-
-function isArrayMarker(marker: number): boolean {
-  return (marker >= 0x90 && marker <= 0x9f) || marker === 0xdc || marker === 0xdd;
-}
-
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** The direct record map (string / UTF-8 bin keys -> `Direct(QueryValue)`):
@@ -250,243 +192,56 @@ function readDirectRecordEntries(reader: StrictReader, count: number, depth: num
   return { entries };
 }
 
-function readUnsignedId(reader: StrictReader, what: string): number | bigint {
-  return reader.readIdentifier(what);
-}
-
-function readBoundedInt(reader: StrictReader, max: bigint, wire: string): number | bigint {
-  const value = reader.readU64();
-  if (value < 0n || value > max) {
-    throw decodeError(`member "${wire}" value ${value} out of range`);
-  }
-  return normalizeInt(value);
-}
-
-function readChecksum(reader: StrictReader, wire: string): Uint8Array {
-  const count = reader.readArrayHeader();
-  if (count !== 32) {
-    throw decodeError(`member "${wire}" checksum must hold exactly 32 bytes, got ${count}`);
-  }
-  const out = new Uint8Array(32);
-  for (let i = 0; i < 32; i += 1) {
-    const byte = reader.readU64();
-    if (byte < 0n || byte > 0xffn) {
-      throw decodeError(`member "${wire}" checksum byte ${i} out of range for u8`);
-    }
-    out[i] = Number(byte);
-  }
-  return out;
-}
-
-function readStringVector(reader: StrictReader, wire: string): string[] {
-  const count = reader.readArrayHeader();
-  const out: string[] = [];
-  for (let i = 0; i < count; i += 1) out.push(reader.readStr());
-  return out;
-}
-
-function enumName(table: readonly string[], value: number, wire: string): string {
-  if (!Number.isSafeInteger(value) || value < 0 || value >= table.length) {
-    throw decodeError(`member "${wire}" enum id ${value} outside the declaration order`);
-  }
-  return table[value]!;
-}
-
-/** Read one member value by kind (shared by every payload level). */
-function readMember(reader: StrictReader, field: ReplyField, depth: number): unknown {
-  switch (field.kind) {
-    case 'u16': return readBoundedInt(reader, 0xffffn, field.wire);
-    case 'u32': return readBoundedInt(reader, 0xffff_ffffn, field.wire);
-    case 'u64': return readBoundedInt(reader, 0xffff_ffff_ffff_ffffn, field.wire);
-    case 'string':
-    case 'base58': return reader.readStr();
-    case 'bool': return reader.readBool();
-    case 'checksum': return readChecksum(reader, field.wire);
-    case 'enumChecksumValidation': {
-      const raw = reader.readU64();
-      if (raw < 0n || raw > 4n) throw decodeError(`member "${field.wire}" enum id ${raw} outside the declaration order`);
-      return enumName(CHECKSUM_VALIDATION_NAMES, Number(raw), field.wire);
-    }
-    case 'enumWarning': {
-      const raw = reader.readU64();
-      if (raw < 0n || raw > 4n) throw decodeError(`member "${field.wire}" enum id ${raw} outside the declaration order`);
-      return enumName(WARNING_NAMES, Number(raw), field.wire);
-    }
-    case 'strVec': return readStringVector(reader, field.wire);
-    case 'unsupportedOption':
-      throw decodeError(`member "${field.wire}" has no TypeScript payload reader (migration consumer lane)`);
-    default: {
-      if ('struct' in field.kind) return readFieldMap(reader, field.kind.struct, field.wire, depth);
-      const count = reader.readArrayHeader();
-      const items: unknown[] = [];
-      for (let i = 0; i < count; i += 1) items.push(readFieldMap(reader, field.kind.vec, `${field.wire}[${i}]`, depth));
-      return items;
-    }
-  }
-}
-
-/** The member-id keyed payload struct: required holes and unknown or
- * duplicate member ids are the `decode` class (`deny_unknown_fields`). */
-function readFieldMap(reader: StrictReader, fields: readonly ReplyField[], what: string, depth: number): Record<string, unknown> {
-  if (depth <= 0) throw decodeError('nested slice depth budget exceeded');
-  let count: number;
-  try {
-    count = reader.readStructHeader();
-  } catch (error) {
-    if (error instanceof WireStrictError && error.kind === 'invalid-shape') {
-      throw decodeError(`${what} payload must be a keyed member map, not a scalar`);
-    }
-    throw error;
-  }
-  const seen = new Set<number>();
-  const values = new Map<number, unknown>();
-  for (let entry = 0; entry < count; entry += 1) {
-    const key = readUnsignedId(reader, `${what} member id`);
-    if (typeof key !== 'number' || !Number.isSafeInteger(key) || key < 0) {
-      throw decodeError(`${what} denies the member index ${String(key)}`);
-    }
-    const field = fields.find((candidate) => candidate.index === key);
-    if (field === undefined) {
-      throw decodeError(`${what} denies the unknown member index ${key}`);
-    }
-    if (seen.has(key)) throw decodeError(`${what} duplicate member index ${key}`);
-    seen.add(key);
-    values.set(key, readMember(reader, field, depth - 1));
-  }
-  const out: Record<string, unknown> = {};
-  for (const field of fields) {
-    if (!seen.has(field.index)) {
-      if (field.req) {
-        // `Vec` members with `skip_serializing_if = Vec::is_empty` decode an
-        // absent member as the empty vec; true `Option`s as `null`.
-        if (typeof field.kind === 'object' && 'vec' in field.kind) {
-          out[field.wire] = [];
-        } else {
-          throw decodeError(`${what} missing required member "${field.wire}"`);
-        }
-        continue;
-      }
-      out[field.wire] = null;
-      continue;
-    }
-    out[field.wire] = values.get(field.index);
-  }
-  return out;
-}
-
-/** Write one member value by kind (the exact inverse of `readMember`). */
-function writeMember(writer: WireWriter, field: ReplyField, raw: unknown, depth: number): void {
-  switch (field.kind) {
-    case 'u16': case 'u32': case 'u64':
-      if (typeof raw !== 'number' && typeof raw !== 'bigint') {
-        throw new TypeError(`QueryRecord member "${field.wire}" requires a number or bigint`);
-      }
-      writer.writeUnsigned(raw);
-      return;
-    case 'string': case 'base58':
-      if (typeof raw !== 'string') throw new TypeError(`QueryRecord member "${field.wire}" requires a string`);
-      writer.writeStr(raw);
-      return;
-    case 'bool':
-      if (typeof raw !== 'boolean') throw new TypeError(`QueryRecord member "${field.wire}" requires a boolean`);
-      writer.writeBool(raw);
-      return;
-    case 'checksum': {
-      if (!(raw instanceof Uint8Array) || raw.length !== 32) {
-        throw new TypeError(`QueryRecord member "${field.wire}" requires a 32-byte Uint8Array`);
-      }
-      writer.writeArrayHeader(32);
-      for (const byte of raw) writer.writeUnsigned(byte);
-      return;
-    }
-    case 'enumChecksumValidation': {
-      const index = CHECKSUM_VALIDATION_NAMES.indexOf(raw as string);
-      if (index < 0) throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${CHECKSUM_VALIDATION_NAMES.join(', ')}`);
-      writer.writeUnsigned(index);
-      return;
-    }
-    case 'enumWarning': {
-      const index = WARNING_NAMES.indexOf(raw as string);
-      if (index < 0) throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${WARNING_NAMES.join(', ')}`);
-      writer.writeUnsigned(index);
-      return;
-    }
-    case 'strVec': {
-      if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires a string array`);
-      writer.writeArrayHeader(raw.length);
-      for (const item of raw) writer.writeStr(item);
-      return;
-    }
-    case 'unsupportedOption':
-      throw new TypeError(`QueryRecord member "${field.wire}" has no TypeScript payload writer (migration consumer lane)`);
-    default: {
-      if ('struct' in field.kind) return writeFieldMap(writer, field.kind.struct, raw, depth);
-      if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires an array`);
-      writer.writeArrayHeader(raw.length);
-      for (const item of raw) writeFieldMap(writer, field.kind.vec, item, depth);
-      return;
-    }
-  }
-}
-
-/** The canonical member-map write: declaration order, skipped members
- * omitted (the `Vec::is_empty` vecs as absent), so the header count is the
- * written-entry count. */
-function writeFieldMap(writer: WireWriter, fields: readonly ReplyField[], value: unknown, depth: number): void {
-  if (depth <= 0) throw decodeError('nested slice depth budget exceeded');
-  if (typeof value !== 'object' || value === null) {
-    throw new TypeError(`QueryRecord typed reply payload requires an object named-form value`);
-  }
-  const record = value as Record<string, unknown>;
-  const entries: { field: ReplyField; raw: unknown }[] = [];
-  for (const field of fields) {
-    const present = field.wire in record;
-    const raw = record[field.wire];
-    const isVec = typeof field.kind === 'object' && 'vec' in field.kind;
-    if (!present || raw === null || raw === undefined) {
-      if (isVec) {
-        // `Vec::is_empty` skip: omitted; the no-skip vecs (plan `operations`)
-        // ALWAYS write, the golden's empty array `04 90`.
-        if (!field.skipEmpty) entries.push({ field, raw: [] });
-        continue;
-      }
-      if (!field.req) continue;
-      throw new TypeError(`QueryRecord typed reply payload requires "${field.wire}"`);
-    }
-    if (isVec && field.skipEmpty === true && Array.isArray(raw) && raw.length === 0) continue;
-    entries.push({ field, raw });
-  }
-  writer.writeMapHeader(entries.length);
-  for (const { field, raw } of entries) {
-    writer.writeUnsigned(field.index);
-    writeMember(writer, field, raw, depth - 1);
-  }
-}
-
 /** The typed reply slot: `{reply_type_id: payload}`. */
 function readTypedReply(reader: StrictReader, id: number | bigint, depth: number): Record<string, unknown> {
-  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id > 7 || id === 3) {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id > 8 || id === 3) {
     throw invalidIdentifier('no typed reply owns this reply_type_id');
   }
-  const fields = TYPED_REPLY_FIELDS[id];
-  if (fields === undefined) {
-    throw decodeError(`typed reply id ${id} has no TypeScript payload reader (migration consumer lane)`);
+  switch (id) {
+    case 0: case 1: case 2:
+      return readExportReply(reader, id, depth);
+    case 4:
+      return readChangesSinceReply(reader, depth);
+    case 8:
+      return readSeedStatusReply(reader, depth);
+    default: {
+      const fields = TYPED_REPLY_FIELDS[id];
+      if (fields === undefined) {
+        throw decodeError(`typed reply id ${id} has no TypeScript payload reader (migration consumer lane)`);
+      }
+      const payload = readFieldMap(reader, fields, `typed reply ${id}`, depth - 1);
+      return { typedReply: id, ...payload };
+    }
   }
-  const payload = readFieldMap(reader, fields, `typed reply ${id}`, depth - 1);
-  return { typedReply: id, ...payload };
 }
 
 function writeTypedReply(writer: WireWriter, value: Record<string, unknown>, depth: number): void {
   const id = value['typedReply'];
-  const fields = TYPED_REPLY_FIELDS[id as number];
-  if (fields === undefined) {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id > 8 || id === 3) {
     throw new TypeError(`QueryRecord typed reply value carries no implemented reply id`);
   }
   const payload: Record<string, unknown> = { ...value };
   delete payload['typedReply'];
   writer.writeMapHeader(1);
-  writer.writeUnsigned(id as number);
-  writeFieldMap(writer, fields, payload, depth - 1);
+  writer.writeUnsigned(id);
+  switch (id) {
+    case 0: case 1: case 2:
+      writeExportReply(writer, id, payload, depth);
+      return;
+    case 4:
+      writeChangesSinceReply(writer, payload, depth);
+      return;
+    case 8:
+      writeSeedStatusReply(writer, payload, depth);
+      return;
+    default: {
+      const fields = TYPED_REPLY_FIELDS[id];
+      if (fields === undefined) {
+        throw new TypeError(`QueryRecord typed reply value carries no implemented reply id`);
+      }
+      writeFieldMap(writer, fields, payload, depth - 1);
+    }
+  }
 }
 
 export const QUERY_RECORD_ADAPTER: WireDictAdapter = {

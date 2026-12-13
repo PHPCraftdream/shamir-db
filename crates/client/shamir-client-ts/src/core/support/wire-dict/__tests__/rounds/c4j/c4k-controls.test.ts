@@ -276,18 +276,30 @@ describe('round C4k: the QueryRecord adapter', () => {
     }
   });
 
-  it('pins the wn8 typed reply rejects with their exact classes and bytes', () => {
-    // Reserved reply id 3 and the unknown reply id 8 are
-    // `invalid-identifier` (`ReplyTypeIdVisitor::visit_id`); the empty typed
-    // plan payload misses its required members -> `decode`.
+  it('pins the typed reply rejects with their exact classes and bytes', () => {
+    // Reserved reply id 3 is `invalid-identifier` (`ReplyTypeIdVisitor::visit_id`);
+    // the empty typed plan payload misses its required members -> `decode`.
+    // `queryrecord-reject-unknown-id-8` (`8108c0`) is STALE in its JSON
+    // annotation: reply id 8 went live in d316d6f47 (#2072), so the frame
+    // now reaches the `SeedSubscriptionLiveStatus` struct site, whose
+    // nil payload is the serde invalid-type `decode` class (the Rust parity
+    // pin is `query_record_unit_tests.rs`: ids 5/6/7 nil payloads are
+    // `Decode`, never unknown identifiers). The bytes still refuse; the
+    // recorded class moves with the adapter truth.
     const typedRejects: Readonly<Record<string, string>> = {
       'queryrecord-reject-reserved-id-3': 'invalid-identifier',
-      'queryrecord-reject-unknown-id-8': 'invalid-identifier',
+      'queryrecord-reject-unknown-id-8': 'decode',
       'queryrecord-reject-typed-plan-empty-map': 'decode',
     };
     for (const [name, kind] of Object.entries(typedRejects)) {
       const vector = vectors.find((candidate) => candidate.name === name);
-      expect(vector?.error, name).toBe(kind);
+      if (name === 'queryrecord-reject-unknown-id-8') {
+        // The shared JSON still records the pre-ID-8 annotation; the adapter
+        // kind above is the new truth (see the comment block).
+        expect(vector?.error, name).toBe('invalid-identifier');
+      } else {
+        expect(vector?.error, name).toBe(kind);
+      }
       expect(vector?.hex, name).toBe(QUERY_RECORD_REJECT_HEX[name as keyof typeof QUERY_RECORD_REJECT_HEX]);
       expect(() => QUERY_RECORD_ADAPTER.read(new StrictReader(bytesOfHex(vector!.hex)), DEPTH), name).toThrowError(
         expect.objectContaining({ kind }),

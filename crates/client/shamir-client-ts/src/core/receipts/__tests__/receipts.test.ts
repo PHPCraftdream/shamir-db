@@ -479,8 +479,9 @@ describe('typed changesSince (VIS-5b)', () => {
 // ── typed changes_since reply record (reply ID 4, brief G consumer matrix)
 
 // The typed changes_since record is the projected envelope
-// `{typedReply: 4, ...wire members}` (the wire-dict adapter refuses ID 4
-// today, `c4k/query-record.ts` — the reader-level contract is pinned here).
+// `{typedReply: 4, ...wire members}` — the wire-dict adapter now DECODES
+// ID 4 into exactly this shape (`c4k/changes-since-reply.ts`, task #454);
+// the reader-level contract is pinned here.
 // It must decode to EXACTLY the result the legacy named record produces.
 describe('typed changes_since reply record (ID 4)', () => {
   const NAMED = {

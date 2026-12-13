@@ -366,7 +366,11 @@ describe('schema-migration reply consumer matrix (named vs typed, brief G)', () 
     expect(() => decodeMigrationStatus(fenceless, TARGET)).toThrow(MigrationError);
   });
 
-  it('the adapter itself still refuses reply ID 4 and the reserved ID 3 (documented lane boundary)', () => {
+  it('the reserved ID 3 stays refused and an ID 4 scalar payload fails as decode (documented lane boundary)', () => {
+    // Reply ID 4 is now IMPLEMENTED (`changes-since-reply.ts`): the frame
+    // `{4: nil}` still fails — a scalar at the struct site is the `decode`
+    // class (the Rust parity pin, `query_record_unit_tests.rs`), never a
+    // wrong-kind reader input reaching the migration readers.
     expect(() => adapterRead(bytesOf('810480'))).toThrow();
     expect(() => adapterRead(bytesOf('810380'))).toThrow();
   });
