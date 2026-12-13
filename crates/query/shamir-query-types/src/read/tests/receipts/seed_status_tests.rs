@@ -52,6 +52,48 @@ fn h(hex: &str) -> Vec<u8> {
         .collect()
 }
 
+/// Bounded hex of `bytes` for assertion messages: the first `limit` bytes
+/// plus the total length, so a CI failure names its cause from the log.
+fn hex_head(bytes: &[u8], limit: usize) -> String {
+    let shown: Vec<String> = bytes
+        .iter()
+        .take(limit)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        "len={} [{}{}]",
+        bytes.len(),
+        shown.join(" "),
+        if bytes.len() > limit { " ..." } else { "" }
+    )
+}
+
+/// Bounded hex of the first differing neighbourhood of `actual` vs
+/// `expected`, for byte-comparison assertion messages.
+fn diff_report(actual: &[u8], expected: &[u8]) -> String {
+    let offset = actual
+        .iter()
+        .zip(expected)
+        .position(|(a, e)| a != e)
+        .unwrap_or_else(|| actual.len().min(expected.len()));
+    let window = |bytes: &[u8]| -> String {
+        let start = offset.saturating_sub(4);
+        let end = (offset + 4).min(bytes.len());
+        bytes[start..end]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!(
+        "first diff at offset {offset}: actual [{}] expected [{}] (actual {} / expected {})",
+        window(actual),
+        window(expected),
+        hex_head(actual, 16),
+        hex_head(expected, 16),
+    )
+}
+
 fn record(entries: Vec<(&str, QueryValue)>) -> QueryValue {
     let mut map = new_map_wc(entries.len());
     for (key, value) in entries {
@@ -176,7 +218,9 @@ fn repository_ordinary_named() -> Vec<u8> {
 }
 
 fn identity_named(identity: &SeedLineageIdentity) -> Vec<u8> {
-    let mut bytes = joined(&[&s("lineage_id"), &[0x91]]);
+    // A 16-element array has no fixarray form: rmp writes the array16
+    // header `dc 00 10` (observed from the real encoder).
+    let mut bytes = joined(&[&s("lineage_id"), &[0xdc, 0x00, 0x10]]);
     bytes.extend_from_slice(&identity.lineage_id);
     bytes.extend(&s("history_epoch"));
     bytes.extend(&u(identity.history_epoch));
@@ -204,7 +248,7 @@ fn receipt_named(message: &str) -> Vec<u8> {
         &joined(&[&s("artifact_digest"), &s("dg")]),
         &joined(&[&s("source_db"), &s("src")]),
         &joined(&[&s("source_repo"), &s("r")]),
-        &joined(&[&s("source_lineage_id"), &[0x91], &bytes16(2)]),
+        &joined(&[&s("source_lineage_id"), &[0xdc, 0x00, 0x10], &bytes16(2)]),
         &joined(&[&s("source_history_epoch"), &[0xb4], b"18446744073709551615"]),
         &joined(&[&s("seed_source_version"), &[0x09]]),
         &joined(&[&s("local_baseline_version"), &[0x03]]),
@@ -335,7 +379,12 @@ fn catalogue_row(record: QueryValue) -> SeedStatusRow {
 fn assert_named_round_trip(row: SeedStatusRow, expected: &[u8]) {
     let reply = envelope(vec![row.clone()]);
     let bytes = named_bytes(&reply);
-    assert_eq!(bytes, expected, "named projection drift");
+    assert_eq!(
+        bytes,
+        expected,
+        "named projection drift: {}",
+        diff_report(&bytes, expected)
+    );
     let decoded: SeedSubscriptionLiveStatus = rmp_serde::from_slice(&bytes).expect("named decode");
     assert_eq!(decoded.subscriptions, vec![row]);
 }
@@ -391,10 +440,17 @@ fn catalogue_full_receipt_row_keeps_order_and_presence_shapes() {
         let record = catalogue_full_record(with_status_message);
         let row = catalogue_row(record.clone());
         let bytes = named_bytes(&envelope(vec![row.clone()]));
-        // The named projection is the record itself (after the outer map,
-        // the list marker and the record's own map marker).
+        // The named projection is the record itself: the envelope prefix is
+        // the outer map (1) + the fixstr `subscriptions` (14) + the list
+        // marker (1) = 16 bytes, then the record map INCLUDING its header.
         let record_bytes = named_bytes(&record);
-        assert_eq!(&bytes[17..], &record_bytes[..], "record payload identity");
+        assert_eq!(
+            &bytes[16..],
+            &record_bytes[..],
+            "record payload identity: actual {} expected {}",
+            hex_head(&bytes[16..], 16),
+            hex_head(&record_bytes, 16),
+        );
         let decoded: SeedSubscriptionLiveStatus =
             rmp_serde::from_slice(&bytes).expect("named decode");
         assert_eq!(decoded.subscriptions, vec![row.clone()]);
@@ -483,23 +539,52 @@ fn u64_overflow_window_is_exact_numeric_and_refused_named() {
     let reply = envelope(vec![SeedStatusRow::Repository(Box::new(row))]);
     // Numeric: the exact u64 rides the wire (cf uint64).
     let bytes = wire_encode(&reply).unwrap();
-    assert_eq!(decode_envelope(&bytes).unwrap(), reply);
+    assert_eq!(
+        decode_envelope(&bytes).unwrap(),
+        reply,
+        "numeric overflow window must round-trip"
+    );
     let bookmark_pos = bytes
         .windows(9)
         .position(|window| window == [0x09, 0xcf, 0x80, 0, 0, 0, 0, 0, 0])
         .expect("exact uint64 bookmark at index 9");
     assert_eq!(bytes[bookmark_pos + 2], 0x80);
-    // Named: the producer lowers an unsigned leaf above i64::MAX to a
-    // decimal string; the strict typed decode refuses it.
+    // Named: the TYPED row keeps the exact u64 as a msgpack uint64 — the
+    // decimal-string lowering belongs to the legacy QueryValue producer
+    // record, never to the typed reply. Assert the exact uint64 bytes.
     let named = named_bytes(&reply);
-    let digits = b"9223372036854775808";
+    let bookmark_pos = named
+        .windows(9)
+        .position(|window| window == [0x09, 0xcf, 0x80, 0, 0, 0, 0, 0, 0])
+        .unwrap_or_else(|| {
+            panic!(
+                "typed named bookmark must be the exact uint64: named {}",
+                hex_head(&named, 24)
+            )
+        });
+    assert_eq!(named[bookmark_pos + 1], 0xcf, "uint64 marker");
+    let decoded: SeedSubscriptionLiveStatus = rmp_serde::from_slice(&named).expect("named decode");
+    assert_eq!(decoded, reply);
+    // The legacy named producer lowers such a leaf to a decimal STRING;
+    // the strict typed decode refuses that shape (never guesses u64).
+    let legacy = record(vec![
+        (
+            "subscription_state",
+            QueryValue::Str(String::from("paused")),
+        ),
+        (
+            "upstream_bookmark",
+            QueryValue::Str(String::from("9223372036854775808")),
+        ),
+    ]);
+    let legacy_envelope = named_bytes(&record(vec![(
+        "subscriptions",
+        QueryValue::List(vec![legacy]),
+    )]));
     assert!(
-        named.windows(19).any(|window| window == digits),
-        "named bookmark is the decimal string"
-    );
-    assert!(
-        rmp_serde::from_slice::<SeedSubscriptionLiveStatus>(&named).is_err(),
-        "the strict named decode refuses the overflowed position"
+        rmp_serde::from_slice::<SeedSubscriptionLiveStatus>(&legacy_envelope).is_err(),
+        "the strict named decode refuses the legacy decimal-string bookmark: {}",
+        hex_head(&legacy_envelope, 24)
     );
 }
 
