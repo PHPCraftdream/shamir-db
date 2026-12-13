@@ -2,7 +2,10 @@
  "schema_version": 1,
  "roots": [
   "DbRequest",
-  "DbResponse"
+  "DbResponse",
+  "SubscriptionPush",
+  "SubscriptionData",
+  "SubscriptionResultValue"
  ],
  "types": {
   "DbRequest": {
@@ -17474,6 +17477,391 @@
     }
    ],
    "note": "adapter over serde_bytes::ByteArray<16>"
+  },
+  "PushKind": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/envelope.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "no standalone serde impl: the kind travels as the bare unsigned id 0..=4 projected explicitly by SubscriptionPush's hand-written map adapter (PushKind::id / PushKind::from_id, DECLARATION order: Event 0, Gap 1, SlowConsumer 2, Ready 3, Closed 4 — declaration order, NOT chronology). Frozen by the envelope byte oracles (subscription_wire/tests/envelope_tests.rs) and the shared vectors; unknown ids are refused.",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Event",
+     "wire": "Event",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Gap",
+     "wire": "Gap",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "SlowConsumer",
+     "wire": "SlowConsumer",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Ready",
+     "wire": "Ready",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Closed",
+     "wire": "Closed",
+     "shape": "unit",
+     "serde": []
+    }
+   ],
+   "note": "ids pinned against declaration order by the scanner root tests"
+  },
+  "ReactiveError": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/data.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "plain struct",
+   "serde": [],
+   "fields": [
+    {
+     "name": "error",
+     "wire": "error",
+     "type": "String",
+     "serde": []
+    }
+   ]
+  },
+  "SubscriptionData": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/data.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (lane 1, #2028): the INDEPENDENT root inside an Event push data bin — a one-entry unsigned map {variant: payload}: 0 Records (SubscriptionRecord), 1 Keys (SubscriptionKeyRecord), 2 ReactiveSuccess (the BARE numeric BatchResponse, no DB root), 3 ReactiveError ({0: error}). Tags are declaration order; exactly one entry, unknown tags refused; the empty bin is not a complete payload and trailing bytes are refused (decode_subscription_data). Snapshot rows reuse 0/1 with commit_version 0. Named pushes stay unwrapped and are discriminated by their string fields; this union avoids trial decoding and costs no DB reply id. Frozen by subscription_wire/tests/data_tests.rs and refusal_tests.rs and the shared vectors.",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Records",
+     "wire": "Records",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SubscriptionRecord",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Keys",
+     "wire": "Keys",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SubscriptionKeyRecord",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "ReactiveSuccess",
+     "wire": "ReactiveSuccess",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "Box<BatchResponse>",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "ReactiveError",
+     "wire": "ReactiveError",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "ReactiveError",
+       "serde": []
+      }
+     ]
+    }
+   ],
+   "note": "registered ONLY as an independent root: SubscriptionPush.data stays Option<Vec<u8>>, so a Vec of bytes is never a source graph edge into this union interior"
+  },
+  "SubscriptionDataOp": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/data.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "no standalone serde impl: the mutation kind travels as the numeric discriminant REUSED from ChangeOpKind (Put = 0, Delete = 1), projected explicitly by the record rows' hand-written map adapters (op_id / op_from_id). The NAMED format keeps spelling lower-case put/delete strings and is NOT produced here. Bad op tags are refused (data.rs op_from_id).",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Put",
+     "wire": "Put",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Delete",
+     "wire": "Delete",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "SubscriptionKeyRecord": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/data.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (lane 1, #2028): a key-level change inside SubscriptionData::Keys — numeric map {0 table:str, 1 op(0/1), 2 key, 3 commit_version:u64}, NO value member (id 3 is commit_version and id 4 is refused). The key member is a LITERAL QueryValue (string key, hex text of raw bytes, nil, ...) — never re-interpreted, no dictionary/operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
+   "serde": [],
+   "fields": [
+    {
+     "name": "table",
+     "wire": "table",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "op",
+     "wire": "op",
+     "type": "SubscriptionDataOp",
+     "serde": []
+    },
+    {
+     "name": "key",
+     "wire": "key",
+     "type": "Value<String>",
+     "serde": []
+    },
+    {
+     "name": "commit_version",
+     "wire": "commit_version",
+     "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "SubscriptionPush": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/envelope.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (lane 1, #2028): the OUTER subscription push root — numeric map {0 kind, 1 sub:u64, 2 seq:u64, 3 data?:bin, 4 gap_at?:u64}. kind is the bare unsigned PushKind id (declaration order). The data member rides the RawBin adapter (envelope.rs): ONLY a MessagePack bin is accepted — arrays of byte integers, nil and scalars are refused, so an Event data can never be a lookalike sequence. Optional members (data/gap_at) mean ABSENT, never present nil, and canonical writers omit them; the empty bin stays distinct from absent at the independent SubscriptionData boundary. Per-kind field roles enforced on decode (Event: exactly one data bin and no gap field; Gap: no data, optional position; SlowConsumer/Ready/Closed: neither). Strict unsigned keys (wider uint markers accepted), duplicates and unknown ids refused, whole input consumed. No rid alias, no numeric SCRAM/binding/heartbeat/close. Frozen by envelope_tests.rs and refusal_tests.rs and the shared vectors.",
+   "serde": [],
+   "fields": [
+    {
+     "name": "kind",
+     "wire": "kind",
+     "type": "PushKind",
+     "serde": []
+    },
+    {
+     "name": "sub",
+     "wire": "sub",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "seq",
+     "wire": "seq",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "data",
+     "wire": "data",
+     "type": "Option<Vec<u8>>",
+     "serde": [
+      {
+       "name": "note",
+       "value": "manual impl: optional member means absent, never nil; the bin contents are opaque here and decoded separately as SubscriptionData"
+      }
+     ]
+    },
+    {
+     "name": "gap_at",
+     "wire": "gap_at",
+     "type": "Option<u64>",
+     "serde": []
+    }
+   ],
+   "note": "registered as an independent root; the data bin is a literal edge, not a graph edge into SubscriptionData"
+  },
+  "SubscriptionRecord": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/data.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (lane 1, #2028): a record-level change inside SubscriptionData::Records — numeric map {0 table:str, 1 op(0/1), 2 key, 3 value?, 4 commit_version:u64}. Absent vs PRESENT nil user value is preserved by member presence (canonical writers omit id 3; a present nil decodes to Value::Null and is never dropped); a Delete record change carries no value. The key/value members are LITERAL QueryValue cells (string keys, $ names, bins or nil) — registered as literal edges only, no operand walk. Duplicates and unknown ids refused. Frozen by data_tests.rs and the shared vectors.",
+   "serde": [],
+   "fields": [
+    {
+     "name": "table",
+     "wire": "table",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "op",
+     "wire": "op",
+     "type": "SubscriptionDataOp",
+     "serde": []
+    },
+    {
+     "name": "key",
+     "wire": "key",
+     "type": "Value<String>",
+     "serde": []
+    },
+    {
+     "name": "value",
+     "wire": "value",
+     "type": "Option<Value<String>>",
+     "serde": [
+      {
+       "name": "note",
+       "value": "manual impl: optional member means absent, never nil; a present nil decodes to Value::Null"
+      }
+     ]
+    },
+    {
+     "name": "commit_version",
+     "wire": "commit_version",
+     "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "SubscriptionResultValue": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/grant.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl (lane 1, #2028): the slot-qualified grant union at results[alias].value — a ONE-ENTRY unsigned map {9: SubscribeGrant} / {10: UnsubscribeGrant}. The tags deliberately SKIP the record-only hole 0..=8 (reserved by ReplyTypeId: 0-2 export, 3 forbidden, 4 changes-since, 5-7 migration, 8 replication status) and are NOT the declaration order of the enum (Subscribe=0, Unsubscribe=1); 9/10 are refused in records and 0-8 are refused in a grant slot. No new QueryRecord::TypedReply case; the public QueryResult.value type is unchanged (Option<QueryValue>) — the union is reachable ONLY as an independent root, registered exclusively at the executed subscribe/unsubscribe alias slot via the request-directed slot reader (context.rs). A second entry, a wrong tag, a named lookalike and a data lookalike ({sub:7}) are refused. Legacy named projection stays byte-identical via to_named_value. Frozen by grant_tests.rs and refusal_tests.rs and the shared vectors.",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Subscribe",
+     "wire": "Subscribe",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SubscribeGrant",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Unsubscribe",
+     "wire": "Unsubscribe",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "UnsubscribeGrant",
+       "serde": []
+      }
+     ]
+    }
+   ]
+  },
+  "SubscribeGrant": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/grant.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "derived-serialize/manual-deserialize (lane 1, #2028): the encode half is the plain derive (declaration order below), the decode half is the hand-written strict visitor (grant.rs SubscribeGrantVisitor) — numeric map {0 subscription_grant:true, 1 sources_count:u64, 2 sub?:u64, 3 error?:str}. Validity on decode: the marker must be true; sub (granted stream id) and error (per-alias cap refusal) are mutually exclusive; a granted stream always carries sub; a cap refusal carries error and no id; duplicates and unknown ids refused. The legacy named projection (to_named_value) stays byte-identical to today's dynamic QueryValue map, including the historical as-i64 cast at the named boundary. Frozen by grant_tests.rs and the shared vectors.",
+   "serde": [],
+   "fields": [
+    {
+     "name": "subscription_grant",
+     "wire": "subscription_grant",
+     "type": "bool",
+     "serde": []
+    },
+    {
+     "name": "sources_count",
+     "wire": "sources_count",
+     "type": "u64",
+     "serde": []
+    },
+    {
+     "name": "sub",
+     "wire": "sub",
+     "type": "Option<u64>",
+     "serde": [
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ]
+    },
+    {
+     "name": "error",
+     "wire": "error",
+     "type": "Option<String>",
+     "serde": [
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ]
+    }
+   ]
+  },
+  "UnsubscribeGrant": {
+   "crate": "shamir-query-types",
+   "path": "src/ops/subscription_wire/grant.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "derived-serialize/manual-deserialize (lane 1, #2028): the encode half is the plain derive (declaration order below), the decode half is the hand-written strict visitor (grant.rs UnsubscribeGrantVisitor) — numeric map {0 unsubscribe_grant:true, 1 sub_id:u64}. sub_id echoes the ORIGINAL unsigned id the request asked to remove, including u64::MAX — never the historical as-i64 named cast. The legacy named projection (to_named_value) stays byte-identical. Frozen by grant_tests.rs and the shared vectors.",
+   "serde": [],
+   "fields": [
+    {
+     "name": "unsubscribe_grant",
+     "wire": "unsubscribe_grant",
+     "type": "bool",
+     "serde": []
+    },
+    {
+     "name": "sub_id",
+     "wire": "sub_id",
+     "type": "u64",
+     "serde": []
+    }
+   ]
   }
  }
 }

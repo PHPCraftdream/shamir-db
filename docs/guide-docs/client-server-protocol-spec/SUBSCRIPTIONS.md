@@ -451,3 +451,64 @@ builder only" in `CLAUDE.md`):
   + early buffer) and the typed query builder in the same crate.
 - Rust client early buffer: `crates/client/shamir-client/src/subscription.rs`
   (`EARLY_BUFFER_CAP`).
+
+---
+
+## 15. Numeric subscription wire forms (typed; registered, emission off)
+
+The dictionary (`wire-dictionary.json`) now registers three INDEPENDENT
+roots for the numeric subscription path (report 451 §2). They are typed
+readers and canonical writers only — **no writer is enabled**; the live
+profile is still the named forms of §§6–9. The named projections of §6 stay
+byte-identical; these numeric forms never replace the named envelope.
+
+- **`SubscriptionResultValue`** — the slot-qualified grant union at
+  `results[alias].value`: a one-entry unsigned map `{9: SubscribeGrant}` /
+  `{10: UnsubscribeGrant}`. The tags deliberately skip the record-only ids
+  0–8 (reserved by the typed reply boundary) and are NOT the declaration
+  order of the union; 9/10 are refused in `records`, and 0–8 are refused in
+  a grant slot. `SubscribeGrant` = `{0: subscription_grant:true,
+  1: sources_count:u64, 2?: sub:u64, 3?: error:str}` — a granted stream
+  always carries `sub`, a per-alias cap refusal carries `error` and no id,
+  and the two are mutually exclusive. `UnsubscribeGrant` =
+  `{0: unsubscribe_grant:true, 1: sub_id:u64}` with the ORIGINAL unsigned
+  id echoed (u64::MAX stays unsigned — never the legacy `as i64` named
+  cast). The union is reachable only at the executed subscribe/unsubscribe
+  alias slot via the request-directed slot reader; `QueryResult.value`
+  itself stays `Option<QueryValue>`, so a `Vec` of bytes or a generic value
+  is never a graph edge into the grant interior, and data lookalikes
+  (`{sub:7}`, `{}`, a named grant map) are refused, never reinterpreted.
+
+- **`SubscriptionData`** — the explicit inner union inside an Event push's
+  `data` bin: `{0: Records, 1: Keys, 2: ReactiveSuccess, 3:
+  ReactiveError}` (tags ARE declaration order). `Records` =
+  `{0: table:str, 1: op(0=put/1=delete), 2: key, 3?: value, 4:
+  commit_version:u64}`; `Keys` = `{0,1,2,3: commit_version}` with NO value
+  member. The op discriminants are the numeric `ChangeOpKind` values; the
+  named format keeps spelling lower-case `put`/`delete` strings. Absent vs
+  PRESENT nil user value is preserved by member presence (a present nil is
+  never dropped; `Delete` never carries a value). `key`/`value` are literal
+  `QueryValue` cells — string keys, `$` names, bins or nil — with no
+  dictionary/operand walk. Snapshot rows reuse variants 0/1 with
+  `commit_version` 0. `ReactiveSuccess` is the bare numeric `BatchResponse`
+  (no DB root); `ReactiveError` is `{0: error:str}`. The empty bin is not a
+  complete payload; trailing bytes are refused.
+
+- **`SubscriptionPush`** — the outer push struct root, distinct from the
+  ordinary response envelope: `{0: kind, 1: sub:u64, 2: seq:u64, 3?:
+  data:bin, 4?: gap_at:u64}`. `kind` is the bare unsigned `PushKind` id in
+  declaration order (Event 0, Gap 1, SlowConsumer 2, Ready 3, Closed 4 —
+  declaration order, not chronology). Event requires exactly one data bin
+  and no gap field; Gap carries no data and an optional position (absent =
+  unknown); the other kinds carry neither. Optional members mean ABSENT,
+  never present nil; the data bin's contents are opaque at this boundary
+  and decoded separately as `SubscriptionData`. Strict unsigned keys (wider
+  uint markers accepted), duplicates and unknown ids refused, whole frame
+  consumed. No `rid` alias and no numeric SCRAM/binding/heartbeat frames.
+
+Shared byte vectors for all three roots live in the wire-dictionary
+`numeric_vectors.json` (`subresultvalue-*`, `subscribe-grant-*`,
+`unsubscribe-grant-*`, `subdata-*`, `subpush-*` families) and are asserted
+by both the Rust dispatch (`vector_tests.rs` +
+`subscription_vectors.rs`) and the TypeScript harness (`vectors.test.ts`
+through the `adapters/impl/c4k/subscription/` readers).
