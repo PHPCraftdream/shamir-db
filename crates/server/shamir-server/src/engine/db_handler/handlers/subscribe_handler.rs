@@ -225,11 +225,22 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future,
 {
-    // The (large) handler future is built INSIDE the scope, not passed by value:
-    // moving it through the wrappers would stack-copy it three times.
+    // The (large) handler future is built INSIDE the scope, not passed by value, and
+    // moved to the heap in a short-lived frame: a debug poll frame must not hold
+    // (or copy) the whole state machine on the worker stack.
     PROJECTED_REPLY
-        .scope(std::cell::RefCell::new(None), async move { make().await })
+        .scope(std::cell::RefCell::new(None), async move {
+            box_future(make).await
+        })
         .await
+}
+
+#[inline(never)]
+fn box_future<F, Fut>(make: F) -> std::pin::Pin<Box<Fut>>
+where
+    F: FnOnce() -> Fut,
+{
+    Box::pin(make())
 }
 
 /// Activates/deactivates subscriptions after a successful batch execute.

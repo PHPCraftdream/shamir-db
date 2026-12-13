@@ -652,7 +652,9 @@ impl ShamirDbHandler {
                                     &batch,
                                 );
                             }
-                            let activation = activate_subscriptions(
+                            // Boxed: keeps the (large) activation future off the
+                            // worker stack of the debug request path.
+                            let activation = Box::pin(activate_subscriptions(
                                 activation_request(
                                     conn,
                                     &self.db,
@@ -663,7 +665,7 @@ impl ShamirDbHandler {
                                     ctx.cohort,
                                 ),
                                 &mut response,
-                            )
+                            ))
                             .await;
                             if activation.failed() {
                                 typed_canonical_refusal = true;
