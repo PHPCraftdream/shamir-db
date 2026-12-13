@@ -5,6 +5,7 @@
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::hmac as canon;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
@@ -266,12 +267,22 @@ fn seed_fallback_subscription(fixture: &ShellFixture) {
         // Fallback trigger: the profile disappears while the subscription
         // row keeps pointing at it, so no stream resolves and the status
         // producer returns the record unchanged.
+        // The server checks the destructive-op tag against the session key:
+        // build with a placeholder, canonicalize, sign, rebuild.
+        let unsigned = ddl::drop_replication_profile("fallback_prof")
+            .hmac("0".repeat(64))
+            .build()
+            .expect("drop profile op builds (placeholder tag)");
+        let key = canon::derive_session_hmac_key(&client.session_id());
+        let canonical = canon::canonical_batch_op(DB_NAME, &unsigned)
+            .expect("canonical form of the drop-profile op");
+        let tag = canon::compute_tag_hex(&key, &canonical);
         let mut drop_batch = Batch::new();
         drop_batch.id("state_data_fallback_profile_drop");
         drop_batch.op(
             "drop_profile",
             ddl::drop_replication_profile("fallback_prof")
-                .hmac("00")
+                .hmac(&tag)
                 .build()
                 .expect("drop profile op builds"),
         );
