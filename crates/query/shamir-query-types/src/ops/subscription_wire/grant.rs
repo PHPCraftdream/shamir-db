@@ -29,6 +29,7 @@ use std::fmt;
 use shamir_collections::TMap;
 use shamir_types::types::value::Value;
 
+use super::data::StrictU64;
 use super::error::SubscriptionWireError;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
@@ -164,7 +165,8 @@ impl<'de> Visitor<'de> for SubscribeGrantVisitor {
         let mut sub: Option<u64> = None;
         let mut error: Option<String> = None;
         let mut seen = BTreeSet::new();
-        while let Some(id) = map.next_key::<u64>()? {
+        while let Some(id) = map.next_key::<StrictU64>()? {
+            let id = id.0;
             if !seen.insert(id) {
                 return Err(de::Error::custom(format!(
                     "duplicate subscription grant field id {id}"
@@ -172,8 +174,8 @@ impl<'de> Visitor<'de> for SubscribeGrantVisitor {
             }
             match id {
                 0 => subscription_grant = Some(map.next_value()?),
-                1 => sources_count = Some(map.next_value()?),
-                2 => sub = Some(map.next_value()?),
+                1 => sources_count = Some(map.next_value::<StrictU64>()?.0),
+                2 => sub = Some(map.next_value::<StrictU64>()?.0),
                 3 => error = Some(map.next_value()?),
                 _ => {
                     return Err(de::Error::custom(format!(
@@ -283,7 +285,8 @@ impl<'de> Visitor<'de> for UnsubscribeGrantVisitor {
         let mut unsubscribe_grant: Option<bool> = None;
         let mut sub_id: Option<u64> = None;
         let mut seen = BTreeSet::new();
-        while let Some(id) = map.next_key::<u64>()? {
+        while let Some(id) = map.next_key::<StrictU64>()? {
+            let id = id.0;
             if !seen.insert(id) {
                 return Err(de::Error::custom(format!(
                     "duplicate unsubscribe grant field id {id}"
@@ -291,7 +294,7 @@ impl<'de> Visitor<'de> for UnsubscribeGrantVisitor {
             }
             match id {
                 0 => unsubscribe_grant = Some(map.next_value()?),
-                1 => sub_id = Some(map.next_value()?),
+                1 => sub_id = Some(map.next_value::<StrictU64>()?.0),
                 _ => {
                     return Err(de::Error::custom(format!(
                         "unknown unsubscribe grant field id {id}"
@@ -393,10 +396,10 @@ impl<'de> Visitor<'de> for SubscriptionResultValueVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let Some(tag) = map.next_key::<u64>()? else {
+        let Some(tag) = map.next_key::<StrictU64>()? else {
             return Err(de::Error::custom("empty grant union map"));
         };
-        let value = match tag {
+        let value = match tag.0 {
             SUBSCRIBE_GRANT_TAG => Self::Value::Subscribe(map.next_value()?),
             UNSUBSCRIBE_GRANT_TAG => Self::Value::Unsubscribe(map.next_value()?),
             other => {

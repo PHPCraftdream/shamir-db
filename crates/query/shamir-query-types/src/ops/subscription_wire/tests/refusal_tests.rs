@@ -12,10 +12,16 @@ fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
+/// A strict decoder must refuse its input; a wrongly accepted value is
+/// printed so the CI log names it.
+fn assert_refused<T: std::fmt::Debug, E>(result: Result<T, E>) {
+    assert!(result.is_err(), "expected refusal, got {result:?}");
+}
+
 /// Push demux: unknown kind tag 5.
 #[test]
 fn unknown_push_kind_is_refused() {
-    assert!(decode_push(&hex("83000501010202")).is_err());
+    assert_refused(decode_push(&hex("83000501010202")));
 }
 
 /// Push demux: duplicate `sub` id with a missing `seq`.
@@ -28,19 +34,19 @@ fn duplicate_push_field_id_is_refused() {
 /// Push demux: a string first key (`"0"`) is not a field id.
 #[test]
 fn string_field_keys_are_refused() {
-    assert!(decode_push(&hex("83a1300301010202")).is_err());
+    assert_refused(decode_push(&hex("83a1300301010202")));
 }
 
 /// Push demux: a signed field id (`d0 00`) is refused.
 #[test]
 fn signed_field_keys_are_refused() {
-    assert!(decode_push(&hex("83d0000301010202")).is_err());
+    assert_refused(decode_push(&hex("83d0000301010202")));
 }
 
 /// Push demux: the positional array form is refused.
 #[test]
 fn positional_push_is_refused() {
-    assert!(decode_push(&hex("93030102")).is_err());
+    assert_refused(decode_push(&hex("93030102")));
 }
 
 /// Push demux: trailing bytes after the complete push root.
@@ -54,24 +60,24 @@ fn trailing_push_bytes_are_refused() {
 /// accepts bins only.
 #[test]
 fn event_data_array_is_refused() {
-    assert!(decode_push(&hex("8400000101020293010203")).is_err());
+    assert_refused(decode_push(&hex("8400000101020293010203")));
 }
 
 /// Mixed named `rid` + push (string key) is refused.
 #[test]
 fn mixed_named_and_numeric_frame_is_refused() {
-    assert!(decode_push(&hex("82a372696401000301010202")).is_err());
+    assert_refused(decode_push(&hex("82a372696401000301010202")));
 }
 
 /// Per-kind field roles: data on a Closed push, a gap field on an
 /// Event push, an absent Event data bin and nil numeric optionals.
 #[test]
 fn kind_field_conflicts_are_refused() {
-    assert!(decode_push(&hex("8300040101020203c403010203")).is_err());
-    assert!(decode_push(&hex("8500000101020203c4030102030432")).is_err());
-    assert!(decode_push(&hex("83000001010202")).is_err());
-    assert!(decode_push(&hex("8400010101026404c0")).is_err());
-    assert!(decode_push(&hex("8400000101020203c0")).is_err());
+    assert_refused(decode_push(&hex("8300040101020203c403010203")));
+    assert_refused(decode_push(&hex("8500000101020203c4030102030432")));
+    assert_refused(decode_push(&hex("83000001010202")));
+    assert_refused(decode_push(&hex("8400010101026404c0")));
+    assert_refused(decode_push(&hex("8400000101020203c0")));
 }
 
 /// The empty bin is not a complete `SubscriptionData` payload.
@@ -94,38 +100,48 @@ fn malformed_inner_data_is_refused() {
 /// Records vs Keys field sets never decode into each other.
 #[test]
 fn data_field_rules_are_enforced() {
-    assert!(decode_subscription_data(&hex("81008500a57573657273010202a16b032a0407")).is_err());
-    assert!(decode_subscription_data(&hex("81018500a57573657273010102a16b032a0409")).is_err());
-    assert!(decode_subscription_data(&hex("81018400a57573657273010102a16b0403")).is_err());
-    assert!(decode_subscription_data(&hex("81008400a57573657273010002a16b0303")).is_err());
+    assert_refused(decode_subscription_data(&hex(
+        "81008500a57573657273010202a16b032a0407",
+    )));
+    assert_refused(decode_subscription_data(&hex(
+        "81018500a57573657273010102a16b032a0409",
+    )));
+    assert_refused(decode_subscription_data(&hex(
+        "81018400a57573657273010102a16b0403",
+    )));
+    assert_refused(decode_subscription_data(&hex(
+        "81008400a57573657273010002a16b0303",
+    )));
 }
 
 /// A DB-root-wrapped reactive success is not a valid inner bin (the
 /// union must be the BARE BatchResponse).
 #[test]
 fn db_root_wrapped_reactive_success_is_refused() {
-    assert!(decode_subscription_data(&hex("810281038100840007018002900405")).is_err());
+    assert_refused(decode_subscription_data(&hex(
+        "810281038100840007018002900405",
+    )));
 }
 
 /// Grant union: a wrong tag at the alias slot, record-only ids in a
 /// value slot, mixed union entries and unknown tags are refused.
 #[test]
 fn grant_tag_rules_are_enforced() {
-    assert!(decode_grant(&hex("81088200c30101")).is_err());
-    assert!(decode_grant(&hex("81038200c30101")).is_err());
-    assert!(decode_grant(&hex("810b8200c30107")).is_err());
-    assert!(decode_grant(&hex("82098200c301010a8200c30107")).is_err());
-    assert!(decode_grant(&hex("81090285")).is_err());
+    assert_refused(decode_grant(&hex("81088200c30101")));
+    assert_refused(decode_grant(&hex("81038200c30101")));
+    assert_refused(decode_grant(&hex("810b8200c30107")));
+    assert_refused(decode_grant(&hex("82098200c301010a8200c30107")));
+    assert_refused(decode_grant(&hex("81090285")));
 }
 
 /// Grant payloads: false marker, both `sub` and `error`, a missing
 /// `sub_id`, duplicate field ids and trailing bytes are refused.
 #[test]
 fn grant_payload_rules_are_enforced() {
-    assert!(decode_grant(&hex("81098200c20101")).is_err());
-    assert!(decode_grant(&hex("81098400c30101020703d92d00")).is_err());
-    assert!(decode_grant(&hex("810a8100c3")).is_err());
-    assert!(decode_grant(&hex("81098300c3010000c3")).is_err());
+    assert_refused(decode_grant(&hex("81098200c20101")));
+    assert_refused(decode_grant(&hex("81098400c30101020703d92d00")));
+    assert_refused(decode_grant(&hex("810a8100c3")));
+    assert_refused(decode_grant(&hex("81098300c3010000c3")));
     let mut bytes = hex("810a8200c30107");
     bytes.push(0x00);
     assert_eq!(
@@ -138,9 +154,9 @@ fn grant_payload_rules_are_enforced() {
 /// float marker never decode into the u64 fields.
 #[test]
 fn signed_and_imprecise_ids_are_refused() {
-    assert!(decode_grant(&hex("810a8200c301d007")).is_err());
-    assert!(decode_grant(&hex("810a8200c301cb4010000000000000")).is_err());
-    assert!(decode_push(&hex("83000301cb401000000000000002")).is_err());
+    assert_refused(decode_grant(&hex("810a8200c301d007")));
+    assert_refused(decode_grant(&hex("810a8200c301cb4010000000000000")));
+    assert_refused(decode_push(&hex("83000301cb401000000000000002")));
 }
 
 /// Named metadata at numeric slots: string keys, a named grant
@@ -151,20 +167,20 @@ fn named_metadata_at_numeric_slots_is_refused() {
         "82b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401"
     ))
     .is_err());
-    assert!(decode_push(&hex("83a470757368a56576656e74a373756201")).is_err());
+    assert_refused(decode_push(&hex("83a470757368a56576656e74a373756201")));
 }
 
 /// Grant tagged unions are not data unions: feeding grant bytes to the
 /// data reader and vice versa fails.
 #[test]
 fn unions_do_not_cross_decode() {
-    assert!(decode_subscription_data(&hex("81098200c30101")).is_err());
-    assert!(decode_grant(&hex("81008500a57573657273010002a16b032a0407")).is_err());
+    assert_refused(decode_subscription_data(&hex("81098200c30101")));
+    assert_refused(decode_grant(&hex("81008500a57573657273010002a16b032a0407")));
 }
 
 /// A valid named response/error control still stands OUTSIDE this
 /// module: the grant union rejects it, proving no format bleed.
 #[test]
 fn named_response_control_bytes_are_not_a_grant() {
-    assert!(decode_grant(&hex("82a372696401a474797065a4706f6e67")).is_err());
+    assert_refused(decode_grant(&hex("82a372696401a474797065a4706f6e67")));
 }
