@@ -65,7 +65,12 @@ async fn write_named_response(writer: &mut (impl AsyncWriteExt + Unpin), rid: u3
 }
 
 async fn write_raw(writer: &mut (impl AsyncWriteExt + Unpin), bytes: &[u8]) {
-    write_frame(writer, bytes).await.expect("write_frame");
+    write_frame(writer, bytes).await.unwrap_or_else(|e| {
+        panic!(
+            "write_frame: {e} (frame={:?})",
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        )
+    });
 }
 
 /// §2 numeric outer frames used across the oracles.
@@ -160,7 +165,10 @@ async fn terminal_without_closed_drains_with_cause() {
     let state = make_state();
     let (mut writer, reader) = tokio::io::duplex(4096);
     let task = spawn_reader(reader, &state);
-    let (_tx, mut rx, term) = register_sub(&state, 3);
+    let (tx, mut rx, term) = register_sub(&state, 3);
+    // Mirror the real client: only the registry holds a live sender (the
+    // handle owns a Weak), so the drain can end the channel.
+    drop(tx);
 
     write_raw(&mut writer, frames::SLOW_CONSUMER_SUB3).await;
     writer.shutdown().await.expect("shutdown writer");
@@ -188,7 +196,10 @@ async fn invalid_push_closes_connection_without_residue() {
     let reply = register_pending(&state, 9);
     let (mut writer, reader) = tokio::io::duplex(4096);
     let task = spawn_reader(reader, &state);
-    let (_tx, mut rx, _t) = register_sub(&state, 1);
+    let (tx, mut rx, _t) = register_sub(&state, 1);
+    // Mirror the real client: only the registry holds a live sender, so
+    // the terminal drain can end the channel.
+    drop(tx);
 
     write_raw(&mut writer, frames::UNKNOWN_KIND).await;
     write_raw(&mut writer, frames::EVENT_SUB1_SEQ2).await;
@@ -223,13 +234,13 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
     let task = spawn_reader(reader, &state);
 
     for seq in 0..257u64 {
-        // Event, sub 5, seq = seq, data bin [seq low byte].
+        // Event, sub 5, seq = seq, data bin [seq low byte]. The seq VALUE
+        // uses the shortest-width unsigned marker (fixint below 128,
+        // uint16 `cd` with exactly 2 bytes above).
         let seq_bytes = if seq < 128 {
             vec![seq as u8]
         } else {
-            let mut bytes = vec![0xcd];
-            bytes.extend_from_slice(&seq.to_be_bytes());
-            bytes
+            vec![0xcd, (seq >> 8) as u8, seq as u8]
         };
         let mut frame = vec![0x84, 0x00, 0x00, 0x01, 0x01, 0x05, 0x02];
         frame.extend_from_slice(&seq_bytes);
@@ -238,7 +249,10 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
     }
 
     // Register BEFORE the writer closes so the early buffer flushes.
-    let (_tx, mut rx, _t) = register_sub(&state, 5);
+    let (tx, mut rx, _t) = register_sub(&state, 5);
+    // Mirror the real client: only the registry holds a live sender, so
+    // the flush drains to completion and the channel can end.
+    drop(tx);
     writer.shutdown().await.expect("shutdown writer");
 
     tokio::time::timeout(WAIT, async {
@@ -247,9 +261,19 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
             seqs.push(env.seq);
         }
         // The FIRST 256 (FIFO prefix, drop-new past the cap).
-        assert_eq!(seqs.len(), 256, "expected exactly the 256-frame prefix");
-        assert_eq!(seqs[0], 0);
-        assert_eq!(seqs[255], 255);
+        assert_eq!(
+            seqs.len(),
+            256,
+            "expected exactly the 256-frame prefix, got {seqs:?} (bounded: first={:?} last={:?})",
+            seqs.first(),
+            seqs.last()
+        );
+        assert_eq!(seqs.first(), Some(&0), "first seq, got {seqs:?}");
+        assert_eq!(
+            seqs.last(),
+            Some(&255),
+            "last seq of the prefix, got {seqs:?}"
+        );
     })
     .await
     .expect("no hang");
@@ -266,7 +290,10 @@ async fn malformed_data_frame_closes_and_preserves_earlier_frames() {
     let state = make_state();
     let (mut writer, reader) = tokio::io::duplex(4096);
     let task = spawn_reader(reader, &state);
-    let (_tx, mut rx, _t) = register_sub(&state, 1);
+    let (tx, mut rx, _t) = register_sub(&state, 1);
+    // Mirror the real client: only the registry holds a live sender, so
+    // the terminal drain can end the channel.
+    drop(tx);
 
     write_raw(&mut writer, frames::EVENT_SUB1_SEQ2).await;
     write_raw(&mut writer, frames::EVENT_UNKNOWN_KIND_DATA).await;

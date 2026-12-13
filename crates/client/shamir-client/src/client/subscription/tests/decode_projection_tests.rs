@@ -22,10 +22,15 @@ fn hex_bytes(s: &str) -> Vec<u8> {
         .collect()
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The §2 active-grant value bytes (sub 7), from the shared wire oracle.
 const GRANTED_VALUE: &str = "81098300c301010207";
-/// The §2 per-alias cap-refusal value bytes (sources 1, error text).
-const REFUSAL_VALUE: &str = "81098300c301010203d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e";
+/// The §2 per-alias cap-refusal value bytes (sources 1, error text) —
+/// shared vector `subresultvalue-grant-cap-refusal`.
+const REFUSAL_VALUE: &str = "81098300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29";
 /// The §2 unsubscribe-echo value bytes (u64::MAX).
 const UNSUB_MAX_VALUE: &str = "810a8200c301cfffffffffffffffff";
 
@@ -82,13 +87,13 @@ fn granted_and_refusal_project_the_named_values() {
     let body = batch_body(&format!(
         "82a2733182019004{GRANTED_VALUE}a2733282019004{REFUSAL_VALUE}"
     ));
-    let (response, _, slots) =
-        decode(&body, &subscribe_request(&["s1", "s2"])).expect("granted + refusal batch");
-    assert_eq!(slots.len(), 2);
-    assert_eq!(slots[0].alias, "s1");
-    assert_eq!(slots[0].grant.sub(), Some(7));
-    assert_eq!(slots[1].alias, "s2");
-    assert_eq!(slots[1].grant.sub(), None);
+    let (response, _, slots) = decode(&body, &subscribe_request(&["s1", "s2"]))
+        .unwrap_or_else(|e| panic!("granted + refusal batch: {e} (body={})", hex(&body)));
+    assert_eq!(slots.len(), 2, "slots={slots:?}");
+    assert_eq!(slots[0].alias, "s1", "slots={slots:?}");
+    assert_eq!(slots[0].grant.sub(), Some(7), "slots={slots:?}");
+    assert_eq!(slots[1].alias, "s2", "slots={slots:?}");
+    assert_eq!(slots[1].grant.sub(), None, "slots={slots:?}");
 
     let shamir_query_types::wire::DbResponse::Batch { response } = response else {
         panic!("expected Batch response");
@@ -117,11 +122,15 @@ fn granted_and_refusal_project_the_named_values() {
 #[test]
 fn unsubscribe_echo_projects_and_keeps_the_exact_id() {
     let body = batch_body(&format!("81a17582019004{UNSUB_MAX_VALUE}"));
-    let (response, _, slots) =
-        decode(&body, &unsubscribe_request("u", u64::MAX)).expect("unsubscribe echo batch");
-    assert_eq!(slots.len(), 1);
-    assert_eq!(slots[0].alias, "u");
-    assert_eq!(slots[0].grant.unsubscribed_sub_id(), Some(u64::MAX));
+    let (response, _, slots) = decode(&body, &unsubscribe_request("u", u64::MAX))
+        .unwrap_or_else(|e| panic!("unsubscribe echo batch: {e} (body={})", hex(&body)));
+    assert_eq!(slots.len(), 1, "slots={slots:?}");
+    assert_eq!(slots[0].alias, "u", "slots={slots:?}");
+    assert_eq!(
+        slots[0].grant.unsubscribed_sub_id(),
+        Some(u64::MAX),
+        "slots={slots:?}"
+    );
 
     let shamir_query_types::wire::DbResponse::Batch { response } = response else {
         panic!("expected Batch response");
@@ -129,7 +138,8 @@ fn unsubscribe_echo_projects_and_keeps_the_exact_id() {
     assert_eq!(
         response.results["u"].value,
         Some(UnsubscribeGrant::new(u64::MAX).to_named_value()),
-        "unsubscribe slot projects the named value"
+        "unsubscribe slot projects the named value, got {:?}",
+        response.results["u"].value
     );
 }
 
@@ -140,8 +150,9 @@ fn unsubscribe_echo_projects_and_keeps_the_exact_id() {
 fn ordinary_alias_stays_on_the_generic_decode() {
     // results: {s: {1:[],4:<granted>}, o: {1:[],4:"x"}}.
     let body = batch_body(&format!("82a17382019004{GRANTED_VALUE}a16f82019004a178"));
-    let (response, _, slots) = decode(&body, &subscribe_request(&["s"])).expect("mixed batch");
-    assert_eq!(slots.len(), 1);
+    let (response, _, slots) = decode(&body, &subscribe_request(&["s"]))
+        .unwrap_or_else(|e| panic!("mixed batch: {e} (body={})", hex(&body)));
+    assert_eq!(slots.len(), 1, "slots={slots:?}");
     let shamir_query_types::wire::DbResponse::Batch { response } = response else {
         panic!("expected Batch response");
     };
@@ -164,19 +175,29 @@ fn lookalike_at_nondesignated_alias_stays_data() {
     let body = batch_body(&format!(
         "82a17382019004{GRANTED_VALUE}a16f8201900481a373756207"
     ));
-    let (response, _, slots) = decode(&body, &subscribe_request(&["s"]))
-        .expect("lookalike sibling is data, not a refusal");
-    assert_eq!(slots.len(), 1);
+    let (response, _, slots) = decode(&body, &subscribe_request(&["s"])).unwrap_or_else(|e| {
+        panic!(
+            "lookalike sibling is data, not a refusal: {e} (body={})",
+            hex(&body)
+        )
+    });
+    assert_eq!(slots.len(), 1, "slots={slots:?}");
     let shamir_query_types::wire::DbResponse::Batch { response } = response else {
         panic!("expected Batch response");
     };
     let mut lookalike = TMap::default();
     lookalike.insert("sub".to_owned(), Value::Int(7));
-    assert_eq!(response.results["o"].value, Some(Value::Map(lookalike)));
+    assert_eq!(
+        response.results["o"].value,
+        Some(Value::Map(lookalike)),
+        "lookalike stays generic data, got {:?}",
+        response.results["o"].value
+    );
     assert_ne!(
         response.results["o"].value,
         Some(SubscribeGrant::granted(1, 7).to_named_value()),
-        "a non-designated lookalike is never projected"
+        "a non-designated lookalike is never projected, got {:?}",
+        response.results["o"].value
     );
 }
 
@@ -188,7 +209,8 @@ fn duplicate_granted_sub_refuses_the_whole_decode() {
     let error = decode(&body, &subscribe_request(&["s1", "s2"])).expect_err("duplicate sub");
     assert!(
         matches!(error, crate::error::ClientError::Protocol(_)),
-        "{error}"
+        "expected protocol refusal, got {error} (body={})",
+        hex(&body)
     );
 }
 
@@ -213,6 +235,7 @@ fn mismatch_refuses_with_no_partial_result() {
     let error = decode(&body, &req).expect_err("count mismatch");
     assert!(
         matches!(error, crate::error::ClientError::Protocol(_)),
-        "{error}"
+        "expected protocol refusal, got {error} (body={})",
+        hex(&body)
     );
 }

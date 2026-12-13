@@ -22,9 +22,24 @@ fn expect_numeric_push(case: &str, input: &[u8], sub: u64, seq: u64, kind: PushK
     let Some(DemuxResult::Push(envelope)) = result else {
         panic!("case={case} input={} refused (red finding)", hex(input));
     };
-    assert_eq!(envelope.push, kind, "case={case}");
-    assert_eq!(envelope.sub, sub, "case={case}");
-    assert_eq!(envelope.seq, seq, "case={case}");
+    assert_eq!(
+        envelope.push,
+        kind,
+        "case={case} input={}: decoded kind={:?}, expected {kind:?}",
+        hex(input)
+    );
+    assert_eq!(
+        envelope.sub,
+        sub,
+        "case={case} input={}: decoded sub={}, expected {sub}",
+        hex(input)
+    );
+    assert_eq!(
+        envelope.seq,
+        seq,
+        "case={case} input={}: decoded seq={}, expected {seq}",
+        hex(input)
+    );
 }
 
 fn expect_refused(case: &str, input: &[u8]) {
@@ -71,23 +86,27 @@ fn section2_outer_vectors_decode_exactly() {
         PushKind::Closed,
     );
     expect_numeric_push(
+        // Shared vector `subpush-gap-unknown-at` (numeric_vectors.json):
+        // Gap without `at` carries {kind, sub, seq=100}.
         "gap-without-at",
         &hex_bytes("83000101010264"),
         1,
-        2,
+        100,
         PushKind::Gap,
     );
     expect_numeric_push(
+        // Shared vector shape: Closed at the SAME seq 100.
         "gap-then-closed-same-seq",
         &hex_bytes("83000401010264"),
         1,
-        2,
+        100,
         PushKind::Closed,
     );
 }
 
 /// A legal WIDER unsigned marker is accepted (no shortest-form
-/// requirement): kind as uint8 `cc 00`.
+/// requirement): the kind FIELD ID as uint8 `cc 00`, value 3 = Ready
+/// (shared vector shape).
 #[test]
 fn wider_kind_marker_is_accepted() {
     expect_numeric_push(
@@ -95,7 +114,7 @@ fn wider_kind_marker_is_accepted() {
         &hex_bytes("83cc000301010202"),
         1,
         2,
-        PushKind::Event,
+        PushKind::Ready,
     );
 }
 
