@@ -10,9 +10,10 @@
  * - `SeedStatusRow`: EXTERNALLY TAGGED at the point that generated it — a
  *   one-entry map `{0: repository fields}` or `{1: catalogue fields}`;
  *   row tag 2+ is `invalid-identifier` (the shared bad-row-tag pin), a
- *   string tag decodes as the `decode` class (the shared
- *   `seed-subscription-live-row-tag-string` pin), a second entry is
- *   `multiple-entries`;
+ *   genuine non-unsigned tag (e.g. the string tag of the shared
+ *   `seed-subscription-live-row-tag-string` pin) is `invalid-identifier`
+ *   like the Rust `SeedRowTagVisitor` (`EXTERNAL_ENUM_INVALID_IDENTIFIER`),
+ *   a second entry is `multiple-entries`;
  * - `SeedRepositoryLiveStatus`: the fixed 23-field map, declaration
  *   indexes 0-22, every key always present, absent facts PRESENT NIL
  *   (`c0`, decoded `null`); positions are `u64`-exact; `[u8; 16]`
@@ -259,9 +260,11 @@ function writeCatalogueMap(writer: WireWriter, table: readonly string[], value: 
 }
 
 /** One status row: the externally tagged `{0: repository | 1: catalogue}`
- * one-entry map. Tag 2+ is `invalid-identifier`; a string tag decodes as
- * the `decode` class (the shared `seed-subscription-live-row-tag-string`
- * pin); a second entry is `multiple-entries`. */
+ * one-entry map. Tag 2+ and every non-unsigned tag (e.g. the string tag of
+ * the shared `seed-subscription-live-row-tag-string` pin) are the
+ * `invalid-identifier` class, like the Rust `SeedRowTagVisitor`
+ * (`EXTERNAL_ENUM_INVALID_IDENTIFIER`); a second entry is
+ * `multiple-entries`. */
 function readStatusRow(reader: StrictReader, depth: number): Record<string, unknown> {
   let count: number;
   try {
@@ -283,10 +286,13 @@ function readStatusRow(reader: StrictReader, depth: number): Record<string, unkn
       throw invalidIdentifier(`no status row owns the tag ${tag}`);
     }
   } else {
-    // The string-tag pin (seed-subscription-live-row-tag-string) and every
-    // other non-unsigned marker fail the row site as the decode class.
+    // The string-tag pin (seed-subscription-live-row-tag-string, re-pinned
+    // by the registry lane e5174a31b to `81a130c0` /
+    // `invalid-identifier`) and every other non-unsigned marker fail the
+    // external-enum identifier site like the Rust `SeedRowTagVisitor`
+    // (`EXTERNAL_ENUM_INVALID_IDENTIFIER`).
     reader.skipValue(MAX_SKIP_DEPTH, 'QueryRecord status row tag');
-    throw decodeError('a status row tag must be an unsigned contract tag');
+    throw invalidIdentifier('a status row tag must be an unsigned contract tag');
   }
   const row = tag === 0
     ? { rowKind: 'repository', ...readFieldMap(reader, REPOSITORY_FIELDS, 'status row 0', depth - 1) }
