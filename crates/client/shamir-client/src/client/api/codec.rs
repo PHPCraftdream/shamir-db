@@ -6,7 +6,8 @@ use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::client::api::request::encode_named_into;
-use crate::client::subscription::{check_reply_slots, ExpectedSlot};
+use crate::client::api::request::grant_projection::project_checked_grants;
+use crate::client::subscription::{check_reply_slots, CheckedSlot, ExpectedSlot};
 use crate::error::{reply_decode_refusal, ClientError};
 
 /// Decode a reply body into a typed `DbResponse` and the codec it was
@@ -19,14 +20,19 @@ pub(crate) fn decode_db_response(body: &[u8]) -> Result<(DbResponse, BodyCodec),
 /// The expected-slot reader, installed BEFORE general DB projection: the
 /// request-derived subscription slots are enforced against the raw reply
 /// body first (refusals surface as typed protocol errors and never retry
-/// the write), then the ordinary decode path runs. Whole-request DB
+/// the write), then the ordinary decode path runs, and every CHECKED
+/// grant is projected into the named `QueryResult.value` at its
+/// designated alias only (the exact ids come back in the `CheckedSlot`
+/// list — never through the lossy named integer). Whole-request DB
 /// errors fall through both steps unchanged.
 pub(crate) fn decode_db_response_checked(
     body: &[u8],
     expected: &[ExpectedSlot],
-) -> Result<(DbResponse, BodyCodec), ClientError> {
-    check_reply_slots(body, expected)?;
-    decode_db_response(body)
+) -> Result<(DbResponse, BodyCodec, Vec<CheckedSlot>), ClientError> {
+    let slots = check_reply_slots(body, expected)?;
+    let (mut response, codec) = decode_db_response(body)?;
+    project_checked_grants(&mut response, &slots);
+    Ok((response, codec, slots))
 }
 
 /// Encode one `DbRequest` body into the caller's buffer under the

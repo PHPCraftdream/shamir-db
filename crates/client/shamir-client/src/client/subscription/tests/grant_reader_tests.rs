@@ -4,10 +4,9 @@
 //! `check_reply_slots` pair that runs before general DB projection.
 
 use shamir_query_builder::batch::{Batch, Subscribe};
-use shamir_query_types::subscription_wire::CheckedGrant;
 use shamir_query_types::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
 
-use super::super::grant_reader::{check_reply_slots, expected_slots};
+use super::super::grant_reader::{check_reply_slots, expected_slots, CheckedSlot};
 
 fn hex_bytes(s: &str) -> Vec<u8> {
     let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
@@ -43,7 +42,7 @@ fn unsubscribe_request(alias: &str, sub_id: u64) -> DbRequest {
     }
 }
 
-fn check(body: &[u8], req: &DbRequest) -> Result<Vec<CheckedGrant>, crate::error::ClientError> {
+fn check(body: &[u8], req: &DbRequest) -> Result<Vec<CheckedSlot>, crate::error::ClientError> {
     check_reply_slots(body, &expected_slots(req))
 }
 
@@ -58,7 +57,8 @@ fn granted_numeric_slot_passes_with_typed_id() {
     );
     let grants = check(&body, &subscribe_request("s", 1)).expect("granted slot");
     assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].sub(), Some(7));
+    assert_eq!(grants[0].alias, "s");
+    assert_eq!(grants[0].grant.sub(), Some(7));
 }
 
 /// A per-alias cap refusal grant passes without an id (error text intact).
@@ -71,7 +71,7 @@ fn cap_refusal_slot_passes_without_id() {
     );
     let grants = check(&body, &subscribe_request("s", 1)).expect("refused slot");
     assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].sub(), None);
+    assert_eq!(grants[0].grant.sub(), None);
 }
 
 /// The unsubscribe grant echoes the ORIGINAL unsigned id, including
@@ -80,7 +80,7 @@ fn cap_refusal_slot_passes_without_id() {
 fn unsubscribe_slot_echoes_the_original_id() {
     let body = hex_bytes("810381008400070181a17582019004810a8200c301cfffffffffffffffff02900405");
     let grants = check(&body, &unsubscribe_request("u", u64::MAX)).expect("unsub slot");
-    assert_eq!(grants[0].unsubscribed_sub_id(), Some(u64::MAX));
+    assert_eq!(grants[0].grant.unsubscribed_sub_id(), Some(u64::MAX));
 }
 
 /// A sources-count mismatch between the executed op and the grant is
@@ -202,7 +202,7 @@ fn absent_slot_is_a_skip_not_a_refusal() {
     };
     let grants = check(&body, &req).expect("absent slot tolerated");
     assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].sub(), Some(7));
+    assert_eq!(grants[0].grant.sub(), Some(7));
 }
 
 /// The routing-width id 2^53+1 survives as an exact u64.
@@ -214,7 +214,7 @@ fn large_sub_id_is_exact() {
             .as_str(),
     );
     let grants = check(&body, &subscribe_request("s", 1)).expect("large id slot");
-    assert_eq!(grants[0].sub(), Some(0x0020_0000_0000_0001));
+    assert_eq!(grants[0].grant.sub(), Some(0x0020_0000_0000_0001));
 }
 
 /// A named reply keeps the legacy path byte-identical: no strict slot
