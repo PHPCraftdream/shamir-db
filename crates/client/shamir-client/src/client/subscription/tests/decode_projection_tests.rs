@@ -36,11 +36,6 @@ fn batch_body(results_hex: &str) -> Vec<u8> {
     hex_bytes(&format!("8103810084000701{results_hex}02900405"))
 }
 
-/// One `QueryResult` shell `{1: [], 4: value}` around `value_hex`.
-fn query_result(value_hex: &str) -> String {
-    format!("82019004{value_hex}")
-}
-
 fn subscribe_request(aliases: &[&str]) -> shamir_query_types::wire::DbRequest {
     let mut batch = Batch::new();
     for alias in aliases {
