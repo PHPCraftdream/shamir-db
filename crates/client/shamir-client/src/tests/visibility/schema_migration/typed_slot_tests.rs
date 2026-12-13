@@ -24,6 +24,7 @@ use shamir_connect::common::envelope::ResponseEnvelope;
 use crate::client::LifecycleHooks;
 
 use super::harness::{migration_set, read_request, single_admin_op, DB};
+use shamir_transport_tcp::framing::write_frame;
 
 fn status_result(in_flight: Option<SchemaMigrationInFlight>) -> SchemaMigrationStatusResult {
     SchemaMigrationStatusResult {
@@ -52,8 +53,7 @@ async fn respond_numeric<W: tokio::io::AsyncWriteExt + Unpin>(
 ) {
     let payload = wire_encode(response).expect("numeric DbResponse encodes");
     let envelope = ResponseEnvelope::ok(rid, payload);
-    writer
-        .write_all(&envelope.to_msgpack().expect("encode envelope"))
+    write_frame(writer, &envelope.to_msgpack().expect("encode envelope"))
         .await
         .expect("write response frame");
 }
