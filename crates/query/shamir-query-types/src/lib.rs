@@ -44,7 +44,7 @@ pub mod wire;
 mod ops;
 mod security;
 
-pub use ops::{batch, call, subscribe, table_ref, write};
+pub use ops::{batch, call, subscribe, subscription_wire, table_ref, write};
 pub use read::filter;
 #[cfg(feature = "crypto")]
 pub use security::hmac;

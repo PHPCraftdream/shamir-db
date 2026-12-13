@@ -1,0 +1,445 @@
+//! Inner subscription data union carried inside a push `data` bin.
+//!
+//! Wire allocation (report 451 §2): the bin payload is one explicit
+//! `SubscriptionData` root — a one-entry unsigned map
+//! `{variant: payload}` — with variants **0 = Records**, **1 = Keys**,
+//! **2 = ReactiveSuccess** (a bare `BatchResponse`, no DB root) and
+//! **3 = ReactiveError** (`{0: error}`). Named pushes stay unwrapped and
+//! are discriminated by their string fields; this union avoids trial
+//! decoding and costs no DB reply id.
+//!
+//! Field ids: Records `{0 table, 1 op, 2 key, 3 value?, 4
+//! commit_version}`, Keys `{0, 1, 2, 3 commit_version}` (no value). The
+//! op reuses `ChangeOpKind`'s numeric discriminants (`Put = 0`,
+//! `Delete = 1`); the named format keeps spelling lower-case
+//! `put`/`delete` strings and is NOT produced here. Absent vs *present*
+//! nil user value is preserved by member presence: canonical writers
+//! omit the id entirely, a present nil decodes to
+//! [`Value::Null`] and is never dropped. Record data stays literal —
+//! string keys, `$` names, bins or nil — with no dictionary/operand
+//! walk. Snapshot events reuse variants 0/1 with `commit_version` 0.
+//!
+//! Decoding is strict: unsigned keys only, duplicates and unknown ids
+//! refused, and the single inner value must consume the whole bin
+//! (trailing bytes and the empty bin are refused).
+
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Serialize, Serializer};
+use std::collections::BTreeSet;
+use std::fmt;
+
+use shamir_types::types::value::Value;
+
+use super::error::SubscriptionWireError;
+use crate::ops::batch::batch_response::BatchResponse;
+use crate::wire::codec::{wire_decode, wire_encode};
+
+/// Data variant tag: record change (live, replayed or snapshot).
+pub const RECORDS_TAG: u64 = 0;
+/// Data variant tag: key-only change.
+pub const KEYS_TAG: u64 = 1;
+/// Data variant tag: reactive Batch/Call success (bare `BatchResponse`).
+pub const REACTIVE_SUCCESS_TAG: u64 = 2;
+/// Data variant tag: reactive Batch/Call failure.
+pub const REACTIVE_ERROR_TAG: u64 = 3;
+
+/// The mutation kind of a subscription data row. Numeric discriminants
+/// mirror `shamir_tx::changefeed::ChangeOpKind` (`Put = 0`, `Delete = 1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubscriptionDataOp {
+    /// Insert or update — Records carry a value.
+    Put = 0,
+    /// Delete — no value.
+    Delete = 1,
+}
+
+/// One record-level change inside a `SubscriptionData::Records` payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubscriptionRecord {
+    /// Human-readable table name the change belongs to.
+    pub table: String,
+    /// The mutation kind.
+    pub op: SubscriptionDataOp,
+    /// The storage key as a literal `QueryValue` (string key, hex text
+    /// of raw bytes, nil, …) — never re-interpreted.
+    pub key: Value<String>,
+    /// New record for [`SubscriptionDataOp::Put`]; `None` only when the
+    /// member is ABSENT — a present nil is [`Value::Null`].
+    pub value: Option<Value<String>>,
+    /// Committed version (0 for the initial snapshot cut).
+    pub commit_version: u64,
+}
+
+/// One key-level change inside a `SubscriptionData::Keys` payload
+/// (no value member).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubscriptionKeyRecord {
+    /// Human-readable table name the change belongs to.
+    pub table: String,
+    /// The mutation kind.
+    pub op: SubscriptionDataOp,
+    /// The storage key as a literal `QueryValue`.
+    pub key: Value<String>,
+    /// Committed version (0 for the initial snapshot cut).
+    pub commit_version: u64,
+}
+
+/// Reactive Batch/Call failure payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactiveError {
+    /// Human-readable failure text (already `{error: …}` today).
+    pub error: String,
+}
+
+/// The explicit inner union discriminating the `data` bin payload.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubscriptionData {
+    /// Record change (variant 0) — live, replayed or snapshot.
+    Records(SubscriptionRecord),
+    /// Key-only change (variant 1).
+    Keys(SubscriptionKeyRecord),
+    /// Reactive success (variant 2) — the existing bare `BatchResponse`.
+    ReactiveSuccess(Box<BatchResponse>),
+    /// Reactive failure (variant 3).
+    ReactiveError(ReactiveError),
+}
+
+fn op_id(op: SubscriptionDataOp) -> u64 {
+    match op {
+        SubscriptionDataOp::Put => 0,
+        SubscriptionDataOp::Delete => 1,
+    }
+}
+
+fn op_from_id(id: u64) -> Result<SubscriptionDataOp, String> {
+    match id {
+        0 => Ok(SubscriptionDataOp::Put),
+        1 => Ok(SubscriptionDataOp::Delete),
+        other => Err(format!("unknown subscription data op tag {other}")),
+    }
+}
+
+impl Serialize for SubscriptionRecord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len = if self.value.is_some() { 5 } else { 4 };
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry(&0u64, &self.table)?;
+        map.serialize_entry(&1u64, &op_id(self.op))?;
+        map.serialize_entry(&2u64, &self.key)?;
+        if let Some(value) = &self.value {
+            map.serialize_entry(&3u64, value)?;
+        }
+        map.serialize_entry(&4u64, &self.commit_version)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for SubscriptionRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(RecordVisitor)
+    }
+}
+
+struct RecordVisitor;
+
+impl<'de> Visitor<'de> for RecordVisitor {
+    type Value = SubscriptionRecord;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a numeric-keyed record change map (ids 0..=4)")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut table: Option<String> = None;
+        let mut op: Option<u64> = None;
+        let mut key: Option<Value<String>> = None;
+        let mut value: Option<Value<String>> = None;
+        let mut value_present = false;
+        let mut commit_version: Option<u64> = None;
+        let mut seen = BTreeSet::new();
+        while let Some(id) = map.next_key::<u64>()? {
+            if !seen.insert(id) {
+                return Err(de::Error::custom(format!("duplicate record field id {id}")));
+            }
+            match id {
+                0 => table = Some(map.next_value()?),
+                1 => op = Some(map.next_value()?),
+                2 => key = Some(map.next_value()?),
+                3 => {
+                    value_present = true;
+                    value = Some(map.next_value()?);
+                }
+                4 => commit_version = Some(map.next_value()?),
+                _ => {
+                    return Err(de::Error::custom(format!("unknown record field id {id}")));
+                }
+            }
+        }
+        let table = table.ok_or_else(|| de::Error::missing_field("table"))?;
+        let op = op.ok_or_else(|| de::Error::missing_field("op"))?;
+        let key = key.ok_or_else(|| de::Error::missing_field("key"))?;
+        let commit_version =
+            commit_version.ok_or_else(|| de::Error::missing_field("commit_version"))?;
+        let op = op_from_id(op).map_err(de::Error::custom)?;
+        if op == SubscriptionDataOp::Delete && value_present {
+            return Err(de::Error::custom("a Delete record change carries no value"));
+        }
+        Ok(SubscriptionRecord {
+            table,
+            op,
+            key,
+            value,
+            commit_version,
+        })
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+        Err(de::Error::custom(
+            "record change must be a map, not an array",
+        ))
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Err(de::Error::custom("record change must be a map"))
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Err(de::Error::custom("record change must be a map"))
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Err(de::Error::custom("record change must be a map"))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Err(de::Error::custom("record change must be a map"))
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Err(de::Error::custom("record change must be a map"))
+    }
+
+    fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Err(de::Error::custom("record change must be a map"))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Err(de::Error::custom("record change must be a map"))
+    }
+}
+
+impl Serialize for SubscriptionKeyRecord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(4))?;
+        map.serialize_entry(&0u64, &self.table)?;
+        map.serialize_entry(&1u64, &op_id(self.op))?;
+        map.serialize_entry(&2u64, &self.key)?;
+        map.serialize_entry(&3u64, &self.commit_version)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for SubscriptionKeyRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(KeyRecordVisitor)
+    }
+}
+
+struct KeyRecordVisitor;
+
+impl<'de> Visitor<'de> for KeyRecordVisitor {
+    type Value = SubscriptionKeyRecord;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a numeric-keyed key-change map (ids 0..=3, no value)")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut table: Option<String> = None;
+        let mut op: Option<u64> = None;
+        let mut key: Option<Value<String>> = None;
+        let mut commit_version: Option<u64> = None;
+        let mut seen = BTreeSet::new();
+        while let Some(id) = map.next_key::<u64>()? {
+            if !seen.insert(id) {
+                return Err(de::Error::custom(format!(
+                    "duplicate key-change field id {id}"
+                )));
+            }
+            match id {
+                0 => table = Some(map.next_value()?),
+                1 => op = Some(map.next_value()?),
+                2 => key = Some(map.next_value()?),
+                3 => commit_version = Some(map.next_value()?),
+                4 => return Err(de::Error::custom("a Keys payload carries no value member")),
+                _ => {
+                    return Err(de::Error::custom(format!(
+                        "unknown key-change field id {id}"
+                    )))
+                }
+            }
+        }
+        let table = table.ok_or_else(|| de::Error::missing_field("table"))?;
+        let op = op.ok_or_else(|| de::Error::missing_field("op"))?;
+        let key = key.ok_or_else(|| de::Error::missing_field("key"))?;
+        let commit_version =
+            commit_version.ok_or_else(|| de::Error::missing_field("commit_version"))?;
+        let op = op_from_id(op).map_err(de::Error::custom)?;
+        Ok(SubscriptionKeyRecord {
+            table,
+            op,
+            key,
+            commit_version,
+        })
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+        Err(de::Error::custom("key change must be a map, not an array"))
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Err(de::Error::custom("key change must be a map"))
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Err(de::Error::custom("key change must be a map"))
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Err(de::Error::custom("key change must be a map"))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Err(de::Error::custom("key change must be a map"))
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Err(de::Error::custom("key change must be a map"))
+    }
+
+    fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Err(de::Error::custom("key change must be a map"))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Err(de::Error::custom("key change must be a map"))
+    }
+}
+
+impl Serialize for SubscriptionData {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        match self {
+            Self::Records(record) => map.serialize_entry(&RECORDS_TAG, record)?,
+            Self::Keys(record) => map.serialize_entry(&KEYS_TAG, record)?,
+            Self::ReactiveSuccess(response) => {
+                map.serialize_entry(&REACTIVE_SUCCESS_TAG, response.as_ref())?
+            }
+            Self::ReactiveError(error) => map.serialize_entry(&REACTIVE_ERROR_TAG, error)?,
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for SubscriptionData {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(SubscriptionDataVisitor)
+    }
+}
+
+struct SubscriptionDataVisitor;
+
+impl<'de> Visitor<'de> for SubscriptionDataVisitor {
+    type Value = SubscriptionData;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a one-entry unsigned data union map (tags 0..=3)")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let Some(tag) = map.next_key::<u64>()? else {
+            return Err(de::Error::custom("empty subscription data union map"));
+        };
+        let value = match tag {
+            RECORDS_TAG => Self::Value::Records(map.next_value()?),
+            KEYS_TAG => Self::Value::Keys(map.next_value()?),
+            REACTIVE_SUCCESS_TAG => Self::Value::ReactiveSuccess(Box::new(map.next_value()?)),
+            REACTIVE_ERROR_TAG => Self::Value::ReactiveError(map.next_value()?),
+            other => {
+                return Err(de::Error::custom(format!(
+                    "unknown subscription data union tag {other}"
+                )))
+            }
+        };
+        if map.next_key::<IgnoredAny>()?.is_some() {
+            return Err(de::Error::custom(
+                "subscription data union must contain exactly one entry",
+            ));
+        }
+        Ok(value)
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+        Err(de::Error::custom(
+            "subscription data must be a map, not an array",
+        ))
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Err(de::Error::custom(
+            "subscription data must be a one-entry map",
+        ))
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Err(de::Error::custom(
+            "subscription data must be a one-entry map",
+        ))
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Err(de::Error::custom(
+            "subscription data must be a one-entry map",
+        ))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Err(de::Error::custom(
+            "subscription data must be a one-entry map",
+        ))
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Err(de::Error::custom(
+            "subscription data must be a one-entry map",
+        ))
+    }
+
+    fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Err(de::Error::custom(
+            "subscription data must be a one-entry map",
+        ))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Err(de::Error::custom(
+            "subscription data must be a one-entry map",
+        ))
+    }
+}
+
+/// Strictly decode one complete `SubscriptionData` root from a push's
+/// `data` bin. The empty bin is not a complete payload; trailing bytes
+/// are refused.
+pub fn decode_subscription_data(bytes: &[u8]) -> Result<SubscriptionData, SubscriptionWireError> {
+    if bytes.is_empty() {
+        return Err(SubscriptionWireError::EmptyData);
+    }
+    wire_decode(bytes).map_err(SubscriptionWireError::from)
+}
+
+/// Canonical numeric encoding of a `SubscriptionData` root (the exact
+/// bytes that ride inside the push `data` bin).
+pub fn encode_subscription_data(data: &SubscriptionData) -> Result<Vec<u8>, SubscriptionWireError> {
+    wire_encode(data).map_err(|e| SubscriptionWireError::Encode(e.to_string()))
+}
