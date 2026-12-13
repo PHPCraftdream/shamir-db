@@ -10,8 +10,8 @@
 use std::time::Duration;
 
 use shamir_client::{BodyCodec, Client};
-use shamir_query_builder::ddl::{paused_subscription, replication_status};
-use shamir_query_builder::Batch;
+use shamir_query_builder::ddl::paused_subscription;
+use shamir_query_builder::batch::Batch;
 use shamir_query_types::admin::SeedStatusRow;
 use shamir_test_diag::FlakeGuard;
 
