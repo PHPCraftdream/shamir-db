@@ -48,6 +48,17 @@ pub(crate) struct ExpectedSlot {
     pub expected: ExpectedGrant,
 }
 
+/// One CHECKED grant paired with its designated alias. The exact unsigned
+/// ids travel HERE (never through the lossy named `QueryResult.value`
+/// projection, which keeps the historical `as i64` cast).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedSlot {
+    /// The batch alias whose value slot carried the grant.
+    pub alias: String,
+    /// The decoded-and-checked grant (exact `u64` ids).
+    pub grant: CheckedGrant,
+}
+
 /// Capture the expected grant slots of `req` from the executed batch ops
 /// (top-level returned entries only; no handle below the top-level slot).
 pub(crate) fn expected_slots(req: &DbRequest) -> Vec<ExpectedSlot> {
@@ -78,14 +89,15 @@ pub(crate) fn expected_slots(req: &DbRequest) -> Vec<ExpectedSlot> {
 }
 
 /// Check the raw reply body against `expected` before general DB
-/// projection. Returns the checked grants of every slot that carried a
-/// typed grant; aliases whose result is absent (skipped / filtered /
-/// suppressed) are tolerated with no grant, and a reply without a batch
-/// root (a whole-request DB error) falls through untouched.
+/// projection. Returns the checked grants (alias + typed grant) of every
+/// slot that carried a typed grant; aliases whose result is absent
+/// (skipped / filtered / suppressed) are tolerated with no grant, and a
+/// reply without a batch root (a whole-request DB error) falls through
+/// untouched.
 pub(crate) fn check_reply_slots(
     body: &[u8],
     expected: &[ExpectedSlot],
-) -> Result<Vec<CheckedGrant>, ClientError> {
+) -> Result<Vec<CheckedSlot>, ClientError> {
     if expected.is_empty() {
         return Ok(Vec::new());
     }
@@ -134,7 +146,10 @@ pub(crate) fn check_reply_slots(
             }
             granted_subs.push(sub);
         }
-        grants.push(checked);
+        grants.push(CheckedSlot {
+            alias: slot.alias.clone(),
+            grant: checked,
+        });
     }
     Ok(grants)
 }
