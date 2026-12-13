@@ -10,9 +10,7 @@
 //!
 //! No typed value is built in this file: the JSON vectors are the source.
 
-use super::subscription_vectors::{
-    accept_table, observe_reject, reject_table, roundtrip, Expected, ObserveFn, RoundtripFn,
-};
+use super::subscription_vectors::{observe_reject, roundtrip, Expected, ObserveFn, RoundtripFn};
 use crate::admin::types::function_ops::{
     AlterFunctionOp, CheckFunctionOp, CheckFunctionSpec, CreateFunctionOp, DropFunctionOp,
     RenameFunctionOp,
