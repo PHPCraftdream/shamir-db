@@ -16,14 +16,19 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use shamir_client::builder::batch::subscribe::Subscribe;
+use shamir_client::builder::batch::Batch;
+use shamir_client::builder::doc;
+use shamir_client::builder::write::insert;
+use shamir_client::builder::Query;
 use shamir_client::{BodyCodec, TokenHttpClient, TokenHttpOptions};
 use shamir_collections::TMap;
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use shamir_query_types::read::filter::{Filter, FilterValue};
 use shamir_query_types::read::ReadQuery;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::db_message::{DbRequest, DbResponse};
-use shamir_query_types::wire::preflight::{sniff_root, BodyCodec as SniffCodec};
+use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+use shamir_query_types::wire::preflight::{encode_reply, sniff_root, BodyCodec as SniffCodec};
 use shamir_query_types::{ResultEncoding, TableRef};
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
@@ -795,4 +800,201 @@ async fn shutdown(fixture: TokenFixture, guard: &FlakeGuard) {
         .await
         .expect("fixture shutdown timeout");
     guard.mark("shutdown done");
+}
+
+// --- REST subscription denial legs (report 463 §2, lane 1 OFF) ---------------
+//
+// The REST scope refuses Subscribe AND Unsubscribe before dispatch and
+// answers with HTTP 400 and the DB error `not_supported_over_rest` in the
+// selected reply codec. These legs prove that refusal for VALID
+// authorized requests of both codecs, that nothing of a mixed write
+// lands, and that a following permitted request still works.
+
+/// The typed `DbRequest::Execute` for one batch.
+fn subscription_execute_request(batch: BatchRequest) -> DbRequest {
+    DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "default".into(),
+        batch,
+    }
+}
+
+/// The byte-exact named error body: `DbResponse::Error { code, message }`
+/// with both values `not_supported_over_rest` (22 chars → `str8` 0xd9 0x16).
+fn named_error_not_supported_over_rest() -> Vec<u8> {
+    let mut out = vec![0x83];
+    out.extend_from_slice(b"\xa4kind\xa5error\xa4code\xd9\x16");
+    out.extend_from_slice(b"not_supported_over_rest");
+    out.extend_from_slice(b"\xa7message\xd9\x16");
+    out.extend_from_slice(b"not_supported_over_rest");
+    out
+}
+
+/// A valid, complete subscribe request on `items` (with initial snapshot).
+fn subscribe_batch() -> BatchRequest {
+    let mut batch = Batch::new();
+    batch.id("sub-req");
+    let sub = Subscribe::table(TableRef::with_repo("main", "items")).with_initial();
+    batch.subscribe("sub", sub.build());
+    batch.build()
+}
+
+/// A batch with one unsubscribe op.
+fn unsubscribe_batch(sub_id: u64) -> BatchRequest {
+    let mut batch = Batch::new();
+    batch.id("unsub-req");
+    batch.unsubscribe("uns", sub_id);
+    batch.build()
+}
+
+/// A MIXED batch: an insert AND a subscribe — the REST refusal happens
+/// before dispatch, so the insert must not land either.
+fn mixed_write_and_subscribe_batch() -> BatchRequest {
+    let mut batch = Batch::new();
+    batch.id("mixed-req");
+    batch.insert(
+        "ins",
+        insert("items").rows([doc! { "k" => "denied", "marker" => "denied" }]),
+    );
+    let sub = Subscribe::table(TableRef::with_repo("main", "items"));
+    batch.subscribe("sub", sub.build());
+    batch.build()
+}
+
+/// Named-coded request body of one batch (the shared named encoder).
+fn named_request_body(batch: &BatchRequest) -> Vec<u8> {
+    encode_reply(
+        &subscription_execute_request(batch.clone()),
+        SniffCodec::Named,
+    )
+    .expect("named request body encode")
+}
+
+/// Numeric-coded request body of one batch (the shared numeric encoder).
+fn numeric_request_body(batch: &BatchRequest) -> Vec<u8> {
+    wire_encode(&subscription_execute_request(batch.clone())).expect("numeric request body encode")
+}
+
+/// Leg 3 (named): valid authorized named POSTs of a Subscribe, of an
+/// Unsubscribe and of a mixed write+subscribe are refused with HTTP 400
+/// and the byte-exact named `not_supported_over_rest` error body; the
+/// mixed write lands nothing, and a following permitted read returns
+/// HTTP 200.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rest_named_subscribe_and_unsubscribe_posts_are_refused_400() {
+    let guard = FlakeGuard::new("rest named subscription refusal leg");
+    let fixture = boot().await;
+    guard.mark("boot done");
+
+    let expected_error = named_error_not_supported_over_rest();
+    for (label, batch) in [
+        ("subscribe", subscribe_batch()),
+        ("unsubscribe", unsubscribe_batch(1)),
+        ("mixed write + subscribe", mixed_write_and_subscribe_batch()),
+    ] {
+        let (status, body) = raw_rest_post(
+            fixture.plain,
+            &fixture.read_write,
+            &named_request_body(&batch),
+        )
+        .await;
+        assert_eq!(status, 400, "{label} is a bad request over REST");
+        assert_eq!(
+            sniff_root(&body),
+            Ok(SniffCodec::Named),
+            "{label} refusal is named-coded"
+        );
+        assert_eq!(
+            body, expected_error,
+            "{label} refusal body is the byte-exact not_supported_over_rest error"
+        );
+    }
+
+    // The mixed write landed NOTHING: the table is still empty.
+    let named = tokio::time::timeout(AWAIT, fixture.connect_plain(&fixture.read_write))
+        .await
+        .expect("named REST connect timeout");
+    let mut read = Batch::new();
+    read.id("rd-after");
+    read.query("rd", Query::from("items"));
+    let resp = tokio::time::timeout(AWAIT, named.execute("default", read.build()))
+        .await
+        .expect("read timeout")
+        .expect("read batch");
+    let rd = resp.results.get("rd").expect("rd alias");
+    assert!(
+        rd.records.is_empty(),
+        "the refused mixed write landed no row"
+    );
+    guard.mark("no side effect asserted");
+
+    // A following PERMITTED request still works: the named Ping POST.
+    let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, NAMED_PING).await;
+    assert_eq!(status, 200, "permitted POST accepted after the refusals");
+    assert_eq!(body, NAMED_PONG, "permitted POST returns the named Pong");
+
+    tokio::time::timeout(AWAIT, named.close())
+        .await
+        .expect("named close timeout");
+    shutdown(fixture, &guard).await;
+}
+
+/// Leg 3 (numeric): the same valid authorized requests under the numeric
+/// codec — HTTP 400 with the numeric-coded refusal, no side effect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rest_numeric_subscribe_and_unsubscribe_posts_are_refused_400() {
+    let guard = FlakeGuard::new("rest numeric subscription refusal leg");
+    let fixture = boot().await;
+    guard.mark("boot done");
+
+    for (label, batch) in [
+        ("subscribe", subscribe_batch()),
+        ("unsubscribe", unsubscribe_batch(1)),
+        ("mixed write + subscribe", mixed_write_and_subscribe_batch()),
+    ] {
+        let (status, body) = raw_rest_post(
+            fixture.plain,
+            &fixture.read_write,
+            &numeric_request_body(&batch),
+        )
+        .await;
+        assert_eq!(status, 400, "numeric {label} is a bad request over REST");
+        assert_eq!(
+            sniff_root(&body),
+            Ok(SniffCodec::Numeric),
+            "numeric {label} refusal is numeric-coded"
+        );
+        let decoded = wire_decode::<DbResponse>(&body).expect("numeric error body decodes");
+        match decoded {
+            DbResponse::Error { code, message } => {
+                assert_eq!(code, "not_supported_over_rest", "{label} refusal code");
+                assert_eq!(
+                    message, "not_supported_over_rest",
+                    "{label} refusal message"
+                );
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    // The mixed write landed NOTHING: the table is still empty.
+    let numeric = numeric_client(&fixture, &fixture.read_write).await;
+    let mut read = Batch::new();
+    read.id("rd-after");
+    read.query("rd", Query::from("items"));
+    let resp = tokio::time::timeout(AWAIT, numeric.execute("default", read.build()))
+        .await
+        .expect("read timeout")
+        .expect("read batch");
+    let rd = resp.results.get("rd").expect("rd alias");
+    assert!(
+        rd.records.is_empty(),
+        "the refused mixed write landed no row"
+    );
+    guard.mark("no side effect asserted");
+
+    tokio::time::timeout(AWAIT, numeric.close())
+        .await
+        .expect("numeric close timeout");
+    shutdown(fixture, &guard).await;
 }
