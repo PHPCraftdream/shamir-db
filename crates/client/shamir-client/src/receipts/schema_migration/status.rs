@@ -166,10 +166,14 @@ pub(super) fn decode_status(
     let record = response
         .results
         .get(STATUS_ALIAS)
-        .ok_or_else(|| ClientError::Protocol("status result missing from batch response".into()))?
+        .ok_or_else(|| {
+            ClientError::Protocol(format!("{STATUS_ALIAS} result missing from batch response"))
+        })?
         .records
         .first()
-        .ok_or_else(|| ClientError::Protocol("status result carries no payload record".into()))?;
+        .ok_or_else(|| {
+            ClientError::Protocol(format!("{STATUS_ALIAS} result carries no payload record"))
+        })?;
     match record {
         QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(raw)) => {
             // A typed numeric reply always carries the additive step-3a

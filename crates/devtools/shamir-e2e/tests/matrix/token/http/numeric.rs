@@ -17,9 +17,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use shamir_client::{BodyCodec, TokenHttpClient, TokenHttpOptions};
-use shamir_query_types::wire::codec::wire_decode;
+use shamir_collections::TMap;
+use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
+use shamir_query_types::read::filter::{Filter, FilterValue};
+use shamir_query_types::read::ReadQuery;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse};
 use shamir_query_types::wire::preflight::{sniff_root, BodyCodec as SniffCodec};
+use shamir_query_types::{ResultEncoding, TableRef};
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
 
@@ -345,9 +350,6 @@ const SELECT_ALL_NAMED: &[u8] = &[
     b'l', b'l', 0xa8, b'd', b'i', b's', b't', b'i', b'n', b'c', b't', 0xc2,
 ];
 
-/// Numeric `Select::all()` = `{0: [0x00], 1: false}` (6 bytes).
-const SELECT_ALL_NUMERIC: &[u8] = &[0x82, 0x00, 0x91, 0x00, 0x01, 0xc2];
-
 /// Named `BatchLimits::default()` — ten string-keyed fields (195 bytes).
 /// Copied verbatim from `execute_oracle_tests.rs`.
 const LIMITS_NAMED: &[u8] = &[
@@ -372,34 +374,12 @@ const LIMITS_NAMED: &[u8] = &[
     0xaa, b'm', b'a', b'x', b'_', b'o', b'f', b'f', b's', b'e', b't', 0xce, 0x00, 0x0f, 0x42, 0x40,
 ];
 
-/// Numeric `BatchLimits::default()` — ten id-keyed fields (41 bytes).
-/// Copied verbatim from `execute_oracle_tests.rs`.
-const LIMITS_NUMERIC: &[u8] = &[
-    0x8a, //
-    0x00, 0x32, //
-    0x01, 0x0a, //
-    0x02, 0x1e, //
-    0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, //
-    0x04, 0x04, //
-    0x05, 0xcd, 0x03, 0xe8, //
-    0x06, 0xcd, 0x27, 0x10, //
-    0x07, 0xce, 0x00, 0x0f, 0x42, 0x40, //
-    0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, //
-    0x09, 0xce, 0x00, 0x0f, 0x42, 0x40,
-];
-
 /// Named `Filter::Eq {field: ["k"], value: String("e2e")}` — the legacy
 /// `{"op":"eq","field":[...],"value":...}` map. Recount: 1 + (3+3) + (6+3)
 /// + (6+4) = 26 bytes.
 const FILTER_EQ_K_E2E_NAMED: &[u8] = &[
     0x83, 0xa2, b'o', b'p', 0xa2, b'e', b'q', 0xa5, b'f', b'i', b'e', b'l', b'd', 0x91, 0xa1, b'k',
     0xa5, b'v', b'a', b'l', b'u', b'e', 0xa3, b'e', b'2', b'e',
-];
-
-/// Numeric `Filter::Eq {field: ["k"], value: String("e2e")}` —
-/// `{0: {0: ["k"], 1: {5: "e2e"}}}`. Recount: 1+1+1 + 3 + 7 = 13 bytes.
-const FILTER_EQ_K_E2E_NUMERIC: &[u8] = &[
-    0x81, 0x00, 0x82, 0x00, 0x91, 0xa1, b'k', 0x01, 0x81, 0x05, 0xa3, b'e', b'2', b'e',
 ];
 
 /// The seeded record as a named QueryValue map: `{"k":"e2e",
@@ -532,66 +512,94 @@ fn frozen_named_write() -> Vec<u8> {
     named_execute_frame(&[0xa2, b'w', b'r'], &named_insert_entry(), 378)
 }
 
-/// One numeric Execute frame: root `{2: {0: 4, 1: "default", 2: batch}}`,
-/// batch ids 0/2/7/8/10/12 (id "r", transactional false, queries, return_all
-/// true, limits, result_encoding 0). Read frame: 2 + 13 + 11 + 32 + 46 = 104;
-/// write frame: 2 + 13 + 11 + 37 + 46 = 109.
-fn numeric_execute_frame(alias: &[u8], entry: &[u8], expected_len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(expected_len);
-    out.extend_from_slice(&[0x81, 0x02, 0x83, 0x00, 0x04, 0x01]);
-    out.extend_from_slice(&fixstr("default"));
-    out.push(0x02);
-    out.extend_from_slice(&[0x86, 0x00]);
-    out.extend_from_slice(&fixstr("r"));
-    out.extend_from_slice(&[0x02, 0xc2, 0x07, 0x81]);
-    out.extend_from_slice(alias);
-    out.extend_from_slice(entry);
-    out.extend_from_slice(&[0x08, 0xc3, 0x0a]);
-    out.extend_from_slice(LIMITS_NUMERIC);
-    out.extend_from_slice(&[0x0c, 0x00]);
-    assert_eq!(out.len(), expected_len, "numeric frame literal recount");
-    out
+/// The NUMERIC twins are BUILT, not hand-counted: `wire_encode` of the
+/// typed request under the public numeric encoder. The numeric grammar
+/// of every nested type here (root ids, batch fields, QueryEntry, read
+/// query, Select, Filter) is pinned byte for byte by the query-types
+/// goldens (`request_tests.rs` / `read_side/`), so the encoder is the
+/// arbiter and a hand-counted literal is neither needed nor safe here.
+/// Only the NAMED frames above stay frozen legacy literals.
+fn typed_read_request() -> DbRequest {
+    DbRequest::Execute {
+        query_version: 4,
+        db: "default".into(),
+        batch: typed_batch(
+            "rd",
+            BatchOp::Read(ReadQuery {
+                from: TableRef::new("items"),
+                r#where: Some(Filter::Eq {
+                    field: vec!["k".into()],
+                    value: FilterValue::String("e2e".into()),
+                }),
+                ..ReadQuery::new("items")
+            }),
+        ),
+    }
 }
 
-/// Numeric read entry: `{0: {id 0: ReadQuery{0: "items", 1: select,
-/// 2: where}}, 1: true}` — ReadQuery keys {0,1,2}. Recount: 2 + 2 + 6
-/// + 1 + 6 + 1 + 13 + 1 = 32 bytes.
-fn numeric_read_entry() -> Vec<u8> {
-    let mut out = Vec::with_capacity(32);
-    out.extend_from_slice(&[0x82, 0x00, 0x83, 0x00]);
-    out.extend_from_slice(&fixstr("items"));
-    out.push(0x01);
-    out.extend_from_slice(SELECT_ALL_NUMERIC);
-    out.push(0x02);
-    out.extend_from_slice(FILTER_EQ_K_E2E_NUMERIC);
-    out.push(0x01);
-    assert_eq!(out.len(), 32, "numeric read entry recount");
-    out
+/// The numeric twin of the denial write: the same insert the frozen
+/// named write carries (`denial_record_named` is its frozen literal).
+fn typed_write_request() -> DbRequest {
+    let mut record = TMap::default();
+    record.insert("k".to_string(), QueryValue::Str("e2e".to_string()));
+    record.insert("marker".to_string(), QueryValue::Str("denial".to_string()));
+    record.insert("n".to_string(), QueryValue::Int(1));
+    DbRequest::Execute {
+        query_version: 4,
+        db: "default".into(),
+        batch: typed_batch(
+            "wr",
+            BatchOp::Insert(shamir_query_types::write::InsertOp {
+                insert_into: TableRef::new("items"),
+                values: vec![QueryValue::Map(record)],
+                records_idmsgpack: Vec::new(),
+                select: None,
+                on_conflict: None,
+            }),
+        ),
+    }
 }
 
-/// Numeric insert entry: `{0: {id 1: InsertOp{0: "items", 1: [record]}},
-/// 1: true}` — InsertOp keys {0,1}. Recount: 2 + (1+7) + (1+1+24) + 1 = 37.
-fn numeric_insert_entry() -> Vec<u8> {
-    let mut out = Vec::with_capacity(37);
-    out.extend_from_slice(&[0x82, 0x01, 0x82, 0x00]);
-    out.extend_from_slice(&fixstr("items"));
-    out.push(0x01);
-    out.push(0x91);
-    out.extend_from_slice(&denial_record_named());
-    out.push(0x01);
-    assert_eq!(out.len(), 37, "numeric insert entry recount");
-    out
+/// The batch both numeric twins share: string id "r", non-transactional,
+/// one string alias, return_all, default limits, named result encoding —
+/// the typed mirror of the frozen named frames.
+fn typed_batch(alias: &str, op: BatchOp) -> BatchRequest {
+    let mut queries = TMap::default();
+    queries.insert(
+        alias.to_string(),
+        QueryEntry {
+            op,
+            return_result: true,
+            after: Vec::new(),
+            when: None,
+            abort_on_skip: false,
+        },
+    );
+    BatchRequest {
+        id: QueryValue::Str("r".into()),
+        name: None,
+        transactional: false,
+        isolation: None,
+        durability: None,
+        index_visibility: None,
+        visibility_wait: None,
+        queries,
+        return_all: true,
+        return_only: None,
+        limits: BatchLimits::default(),
+        interner_epochs: TMap::default(),
+        result_encoding: ResultEncoding::Name,
+    }
 }
 
-/// The frozen numeric twin of the read (numeric ids only, same alias/id
-/// data) — 104 bytes.
-fn frozen_numeric_read() -> Vec<u8> {
-    numeric_execute_frame(&[0xa2, b'r', b'd'], &numeric_read_entry(), 104)
+/// The numeric twin of the read, on the wire.
+fn numeric_read_bytes() -> Vec<u8> {
+    wire_encode(&typed_read_request()).expect("numeric twin read encodes")
 }
 
-/// The frozen numeric write used ONLY as a denial control — 109 bytes.
-fn frozen_numeric_write() -> Vec<u8> {
-    numeric_execute_frame(&[0xa2, b'w', b'r'], &numeric_insert_entry(), 109)
+/// The numeric twin of the denial write, on the wire.
+fn numeric_write_bytes() -> Vec<u8> {
+    wire_encode(&typed_write_request()).expect("numeric twin write encodes")
 }
 
 /// Named `DbResponse::Error {code: <code>, message: <code>}` — the
@@ -666,7 +674,7 @@ async fn rest_frozen_named_execute_read_and_numeric_twin_match_frozen_bytes() {
     // same frozen record bytes must appear, and the strict numeric decode
     // must yield exactly the expected typed row.
     let (status, body) =
-        raw_rest_post(fixture.plain, &fixture.read_write, &frozen_numeric_read()).await;
+        raw_rest_post(fixture.plain, &fixture.read_write, &numeric_read_bytes()).await;
     assert_eq!(status, 200, "numeric frozen read admitted");
     assert!(
         contains_bytes(&body, &record),
@@ -715,7 +723,7 @@ async fn rest_fixed_denial_controls_named_bytes_and_numeric_twin() {
     guard.mark("named denial done");
 
     let (status, body) =
-        raw_rest_post(fixture.plain, &fixture.read_only, &frozen_numeric_write()).await;
+        raw_rest_post(fixture.plain, &fixture.read_only, &numeric_write_bytes()).await;
     assert_eq!(status, 403, "numeric write denied for a read-only token");
     let decoded = wire_decode::<DbResponse>(&body).expect("numeric denial body decodes strictly");
     match decoded {

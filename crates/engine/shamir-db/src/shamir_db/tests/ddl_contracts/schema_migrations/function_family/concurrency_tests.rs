@@ -6,7 +6,7 @@ use shamir_query_builder::{apply_application_schema_migration, batch::Batch};
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationApplyRequest;
 use shamir_types::access::{ResourceMeta, ResourcePath};
 
-use super::super::helpers::on_big_stack;
+use super::super::helpers::{on_big_stack, reply_value};
 use super::helpers::{
     apply_request, body, bounded, create_function, history, identity, persistent_owner_db,
     run_apply, DB, OWNER,
@@ -31,7 +31,7 @@ async fn apply_on_other_db(
         db.execute_as(OWNER, OTHER_DB, &request),
     )
     .await?;
-    Ok(response.results["apply"].records[0].as_value().into_owned())
+    Ok(reply_value(&response.results["apply"].records[0]))
 }
 
 fn outcome(result: &Result<QueryValue, BatchError>) -> &str {

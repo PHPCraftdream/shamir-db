@@ -158,13 +158,18 @@ describe('shared numeric vectors: fixture integrity', () => {
     // rejects; then the three top-level QueryRecord non-finite-f64 rejects
     // take the fixture total to 174. Round 373 (`InsertOp.on_conflict` wire
     // closure) appends 3 InsertOp rejects (unknown action id, wrong slot,
-    // truncated) = 177.
+    // truncated) = 177. The wn8 merge appends the three typed-reply rejects
+    // (reserved reply id 3 and unknown reply id 8, both `invalid-identifier`,
+    // and the empty typed plan payload, `decode`) = 180.
     expect(rejects.map((vector) => vector.name).filter((name) => name.startsWith('queryrecord-reject-')).sort()).toEqual([
       'queryrecord-reject-infinity',
       'queryrecord-reject-nan',
       'queryrecord-reject-negative-infinity',
+      'queryrecord-reject-reserved-id-3',
+      'queryrecord-reject-typed-plan-empty-map',
+      'queryrecord-reject-unknown-id-8',
     ]);
-    expect(rejects.length).toBe(177);
+    expect(rejects.length).toBe(180);
   });
 
   it('every vector name is unique', () => {
@@ -351,6 +356,12 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'query-entry-populated',
       'subscribeop-full',
       'subscribeop-minimal',
+      // The wn8 merge: the typed reply family — the three schema-migration
+      // result vectors ride the QueryRecord adapter's typed reply readers
+      // (ids 5/6/7) — APPENDED at the END.
+      'queryrecord-typed-apply-result',
+      'queryrecord-typed-plan-result',
+      'queryrecord-typed-status-result',
     ].sort());
     const failures: string[] = [];
     const budget = sliceDepthBudget();
