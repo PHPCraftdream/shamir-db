@@ -9,7 +9,7 @@ use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsR
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationAdminOp;
 use shamir_query_types::batch::BatchTreeVisitor;
 use shamir_query_types::read::QueryResult;
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::CursorId;
 use shamir_query_types::wire::DbResponse;
 use shamir_sync::subscriptions::SubscriptionRegistry;
@@ -26,7 +26,9 @@ use super::cursor_handlers::error_response;
 use super::handlers::backup_handlers;
 use super::operator_state::table_unavailable_response;
 use super::repo_audit;
-use super::subscribe_handler;
+use super::subscribe_handler::{
+    self, activate_subscriptions, activation_request, CohortSelector, SubscriptionActivation,
+};
 use super::ShamirDbHandler;
 
 /// Maintenance admission includes operations that can write durable state
@@ -75,6 +77,8 @@ pub(super) struct ExecuteCtx<'a> {
     conn: &'a ConnectionServices,
     client_rid: Option<u32>,
     codec: BodyCodec,
+    /// Default-off cohort selector snapshot (report 451 §3.4) — production is always `DEFAULT`.
+    pub(super) cohort: CohortSelector,
 }
 
 impl<'a> ExecuteCtx<'a> {
@@ -89,6 +93,7 @@ impl<'a> ExecuteCtx<'a> {
             conn,
             client_rid,
             codec,
+            cohort: CohortSelector::DEFAULT,
         }
     }
 
@@ -97,13 +102,24 @@ impl<'a> ExecuteCtx<'a> {
         self.client_rid
     }
 
+    /// Test seam: the same context with an explicitly opted-in cohort selector.
+    #[cfg(test)]
+    pub(super) fn with_cohort(mut self, cohort: CohortSelector) -> Self {
+        self.cohort = cohort;
+        self
+    }
+
     /// The sniffed request body codec (S8: also the additive admin reply
     /// codec selection source for the tx path).
     pub(super) fn codec(&self) -> BodyCodec {
         self.codec
     }
-}
 
+    /// The request's default-off cohort selector snapshot.
+    pub(super) fn cohort(&self) -> CohortSelector {
+        self.cohort
+    }
+}
 impl ShamirDbHandler {
     /// Run the version and admin checks, then execute the batch. Only
     /// maintenance-enrolled batches move execution to an owned task.
@@ -391,6 +407,9 @@ impl ShamirDbHandler {
         // Keep the request slot through response encoding on tracked paths.
         let mut in_flight;
         let mut typed_canonical_refusal = false;
+        // The held subscription activation (grants, reservations, gate), resolved against
+        // the real ack serialization below (release_ok on acceptance, abort otherwise).
+        let mut pending_activation: Option<SubscriptionActivation> = None;
         let final_response = if let Some(id) = single_cancel {
             // Cancel must reach saturated work even if its session has no slots
             // — true for all three cancel operations, which skip admission.
@@ -637,21 +656,24 @@ impl ShamirDbHandler {
                                     &batch,
                                 );
                             }
-                            let activation_failed = subscribe_handler::activate_subscriptions(
-                                conn,
-                                &self.db,
-                                db_name,
-                                &batch,
+                            let mut activation = activate_subscriptions(
+                                activation_request(
+                                    conn,
+                                    &self.db,
+                                    db_name,
+                                    &batch,
+                                    actor.clone(),
+                                    codec,
+                                    ctx.cohort,
+                                ),
                                 &mut response,
-                                actor.clone(),
-                                codec,
                             )
                             .await;
-
-                            if activation_failed {
+                            if activation.failed() {
                                 typed_canonical_refusal = true;
                                 table_unavailable_response()
                             } else {
+                                pending_activation = Some(activation);
                                 DbResponse::Batch { response }
                             }
                         }
@@ -689,6 +711,7 @@ impl ShamirDbHandler {
             DbResponse::Error { code, .. }
                 if code == shamir_query_types::wire::error_code::CANCELLED
         ) {
+            let _ = pending_activation.as_mut().inspect(|a| a.abort());
             drop(budget_guard);
             return final_response;
         }
@@ -698,33 +721,26 @@ impl ShamirDbHandler {
         // before execution as part of FIXED_ERROR_ALLOWANCE; never grow a live guard.
         // All other replies, including resync/as-of errors with contextual
         // fields, are caller-capped. The guard is stashed until writer completion.
-        if let Ok(bytes) = encode_reply(&final_response, codec) {
-            let fixed_refusal = typed_canonical_refusal;
-            let size_cap = if fixed_refusal {
-                reserve_bytes
-                    .saturating_add(FIXED_ERROR_ALLOWANCE)
-                    .min(self.query_limits.max_result_size_bytes)
-            } else {
-                reserve_bytes
-            };
-            if !control_op && bytes.len() > size_cap {
-                // Release before returning; never stash the rejected payload.
-                drop(budget_guard);
-                return DbResponse::Error {
-                    code: "result_too_large".to_string(),
-                    message: format!(
-                        "encoded response is {} bytes; maximum is {size_cap}",
-                        bytes.len(),
-                    ),
-                };
-            }
-            if let Some(guard) = budget_guard.as_mut() {
-                guard.shrink_to(bytes.len());
-            }
-            if let Some(guard) = budget_guard {
-                crate::byte_budget::stash_guard(guard);
-            }
-            crate::byte_budget::stash_serialized_response(bytes, codec);
+        // Lane 4: the reply carries the typed grant unions when the opted-in cohort selected
+        // the numeric triple; the gate is released only after the real ack serialization,
+        // per-alias cap, envelope feasibility and stash acceptance — on cancel, failed encode
+        // or oversize ALL of this request's reservations are removed and no Event/Closed is emitted.
+        let size_cap = if typed_canonical_refusal {
+            reserve_bytes
+                .saturating_add(FIXED_ERROR_ALLOWANCE)
+                .min(self.query_limits.max_result_size_bytes)
+        } else {
+            reserve_bytes
+        };
+        if let Some(refusal) = subscribe_handler::finalize_reply(
+            &final_response,
+            pending_activation.as_mut(),
+            codec,
+            control_op,
+            size_cap,
+            budget_guard,
+        ) {
+            return refusal;
         }
 
         final_response
@@ -879,6 +895,7 @@ impl ShamirDbHandler {
                 conn,
                 client_rid: None,
                 codec: BodyCodec::Named,
+                cohort: CohortSelector::DEFAULT,
             },
             query_version,
             db_name,

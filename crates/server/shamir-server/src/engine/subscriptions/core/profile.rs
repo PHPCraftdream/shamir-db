@@ -35,6 +35,19 @@ impl BridgeProfile {
         }
     }
 
+    /// The typed triple of the opted-in dual-server cohort (report 451
+    /// §3.4): numeric DB ack request, numeric `SubscriptionData` inner
+    /// bin and numeric `SubscriptionPush` outer frames. Built ONLY by
+    /// the lane-4 cohort selector for the proven mode — a Named request
+    /// never reaches this constructor.
+    pub const fn numeric(ack: BodyCodec) -> Self {
+        Self {
+            ack,
+            inner: BodyCodec::Numeric,
+            outer: BodyCodec::Numeric,
+        }
+    }
+
     /// Test seam: legacy named ack and outer with the inner codec explicit,
     /// so bridge tests state inner vs outer separately. Production builds the
     /// numeric profile only through the (lane-4) cohort selector.

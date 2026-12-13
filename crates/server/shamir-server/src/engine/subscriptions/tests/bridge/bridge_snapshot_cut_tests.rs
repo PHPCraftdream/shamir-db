@@ -27,7 +27,9 @@ use shamir_query_types::subscription_wire::{decode_subscription_data, Subscripti
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::{mpsc, Notify};
 
-use crate::db_handler::subscribe_handler::activate_subscriptions;
+use crate::db_handler::subscribe_handler::{
+    activate_subscriptions, ActivationRequest, CohortSelector,
+};
 use crate::subscriptions::bridge::bridge_task;
 use crate::subscriptions::deliver_cache::{deliver_cache_evict_up_to, deliver_cache_get};
 use crate::subscriptions::payload::hex_encode;
@@ -681,21 +683,26 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
         "watch".to_owned(),
         QueryResult::with_value(QueryValue::Map(new_map())),
     );
-    // `activate_subscriptions` returns a FAILURE flag (true = failed) — the
-    // same bool `repo_admin/execute.rs` consumes; success must return false.
-    assert!(
-        !activate_subscriptions(
-            &conn,
-            &db,
+    // `activate_subscriptions` reports whole-request failure on its outcome.
+    let activation = activate_subscriptions(
+        ActivationRequest {
+            conn: &conn,
+            db: &db,
             db_name,
-            &batch,
-            &mut response,
-            Actor::System,
-            BodyCodec::Named,
-        )
-        .await,
+            batch: &batch,
+            actor: Actor::System,
+            codec: BodyCodec::Named,
+            selector: CohortSelector::DEFAULT,
+        },
+        &mut response,
+    )
+    .await;
+    assert!(
+        !activation.failed(),
         "activation with a push channel must grant the subscription",
     );
+    // Ack accepted: release the gate so the live events below push legally (mirrors finalize_reply).
+    activation.release_ok();
     let grant = response.results["watch"]
         .value
         .as_ref()

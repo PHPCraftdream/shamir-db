@@ -825,17 +825,14 @@ impl ShamirDbHandler {
             DbRequest::Status => self.operator_status(session, codec).await,
         };
 
-        // CR-B2: `ShamirDbHandler::execute` already serialized this
-        // exact `response` value once (to shrink its upfront RI-15
-        // reservation down to the actual size) and stashed those bytes
-        // via `stash_serialized_response`. Reuse them here instead of
-        // encoding a second time. Cursor page fetches stash too under a
-        // finite budget or cap (a fetch that loses the terminal removal
-        // discards it); the other arms (`Ping`, `ChangePassword*`, ...)
-        // never stash, so they fall through to the fresh serialize.
-        if let Some(bytes) = crate::byte_budget::take_stashed_serialized_response(codec) {
+        // Lane 4: the measured projected reply bytes (typed grants) win over the
+        // CR-B2 stash; otherwise the pre-serialized bytes are reused as before.
+        let stashed = super::subscribe_handler::take_projected_reply(codec)
+            .or_else(|| crate::byte_budget::take_stashed_serialized_response(codec));
+        if let Some(bytes) = stashed {
             return Ok(bytes);
         }
+        // CR-B2: `ShamirDbHandler::execute` already serialized this
 
         encode_reply(&response, codec).map_err(|e| format!("encode_error: {}", e))
     }
