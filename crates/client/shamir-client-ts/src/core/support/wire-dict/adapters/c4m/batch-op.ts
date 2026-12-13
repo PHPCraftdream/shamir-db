@@ -38,6 +38,13 @@ import type { WireDictAdapter } from '../adapter.js';
 
 const U64_MAX = 0xffff_ffff_ffff_ffffn;
 
+/** The payloads the oracle encodes as a BARE u64 (newtype-over-u64 wrappers
+ * resolve to their inner terminal on the numeric path): `cancel_tx`'s bare
+ * handle and the transparent `RequestExecId`/`CursorId` wrappers of
+ * `cancel_request`/`cancel_cursor_admin` — shared vectors `81 58 07` /
+ * `81 59 07` / `81 5a 07` pin the identical `{id: 07}` frames. */
+const BARE_U64_PAYLOADS: ReadonlySet<string> = new Set(['u64', 'RequestExecId', 'CursorId']);
+
 /** The closed variant table, in declaration order: `[wire, payload]` where
  * the payload is the snapshot member type text, `'u64'` for the bare
  * handle, or `undefined` for the refused `application_schema`. */
@@ -152,7 +159,7 @@ function writePayload(writer: WireWriter, id: number, payloadType: string | unde
   if (payloadType === undefined) {
     throw new TypeError(`BatchOp variant "${VARIANTS[id]![0]}" is not supported by the TypeScript codec: its payload type has no dictionary entry and no converted TS-reachable oracle pins its bytes`);
   }
-  if (payloadType === 'u64') {
+  if (BARE_U64_PAYLOADS.has(payloadType)) {
     if (typeof raw !== 'number' && typeof raw !== 'bigint') {
       throw new TypeError(`BatchOp variant "${VARIANTS[id]![0]}" requires a number or bigint handle`);
     }
@@ -189,9 +196,9 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
       // and the decode is refused (never guessed).
       reader.skipValue(MAX_SKIP_DEPTH, 'BatchOp application_schema payload');
       throw decodeError(`variant "${wire}" is not supported by the TypeScript codec`);
-    } else if (payloadType === 'u64') {
+    } else if (BARE_U64_PAYLOADS.has(payloadType)) {
       const value = reader.readU64();
-      if (value < 0n || value > U64_MAX) throw decodeError(`cancel_tx handle ${value} out of range for u64`);
+      if (value < 0n || value > U64_MAX) throw decodeError(`cancel handle ${value} out of range for u64`);
       payload = normalizeInt(value);
     } else {
       payload = sliceCodec().read(reader, payloadType, budget);
@@ -221,7 +228,7 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
     if (payloadType === undefined) {
       throw new TypeError(`BatchOp variant "${wire}" is not supported by the TypeScript codec: its payload type has no dictionary entry and no converted TS-reachable oracle pins its bytes`);
     }
-    if (payloadType === 'u64') {
+    if (BARE_U64_PAYLOADS.has(payloadType)) {
       const raw = payload[wire];
       if (typeof raw !== 'number' && typeof raw !== 'bigint') {
         throw new TypeError(`BatchOp variant "${wire}" requires the bare handle beside the discriminator ("${wire}")`);

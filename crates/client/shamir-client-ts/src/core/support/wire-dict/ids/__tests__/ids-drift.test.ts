@@ -522,20 +522,20 @@ describe('wire dictionary id tables drift', () => {
 
   it('serde facts on the fields of the now-selected execute variant are validated fail-closed', () => {
     // Round C4m admitted `execute` over the adapter-owned `BatchRequest`, so
-    // it is no longer an excluded MIXED variant: strict validation now RUNS
-    // on its terminal fields. Adding the fact the generator fail-closes on
-    // (`deserialize_with` beyond the pinned byte rules) to the terminal
-    // `query_version` member must throw the typed generator error.
+    // EVERY field passes the mirror (`query_version` terminal, `db` String,
+    // `batch` via ADAPTER_SEEDS) and strict validation RUNS on all. The
+    // control mutates `query_version` (already carrying the pinned
+    // `default_query_version` fact) with an unpinned `deserialize_with`:
+    // the generator must throw its typed error, never pass silently.
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const variant = (mutated.types['DbRequest']!.variants ?? []).find((v) => v.wire === 'execute')!;
     expect(variant.shape).toBe('struct');
-    const outsideSlice = (field: { wire: string; type: string }): boolean => {
+    const inSlice = (field: { type: string }): boolean => {
       const base = shortName(unwrapBase(field.type));
-      return !(baseIsTerminal(base) || SLICE.has(base) || ADAPTER_SEEDS.has(base));
+      return baseIsTerminal(base) || SLICE.has(base) || ADAPTER_SEEDS.has(base);
     };
-    expect(variant.fields!.some(outsideSlice)).toBe(true);
-    const terminalField = variant.fields!.find((field) => !outsideSlice(field))!;
-    expect(terminalField.wire).toBe('query_version');
+    expect(variant.fields!.every(inSlice)).toBe(true);
+    const terminalField = variant.fields!.find((field) => field.wire === 'query_version')!;
     (terminalField as unknown as { serde: { name: string; value?: string }[] }).serde = [
       { name: 'default' },
       { name: 'skip_serializing_if', value: 'Option::is_none' },
