@@ -381,20 +381,14 @@ pub(super) fn next_push(
     stash: &mut Stash,
     sub: u64,
 ) -> Result<(Vec<u8>, NamedPush), String> {
-    loop {
-        let (payload, frame) = next_frame(raw, stash)?;
-        match frame {
-            Frame::Push(push) if push.sub == sub => return Ok((payload, push)),
-            Frame::Push(push) => {
-                return Err(format!(
-                    "push for sub {} (expected {sub}), kind {}",
-                    push.sub, push.kind
-                ))
-            }
-            Frame::Reply { rid, .. } => {
-                return Err(format!("unexpected reply rid {rid} while awaiting push"))
-            }
-        }
+    let (payload, frame) = next_frame(raw, stash)?;
+    match frame {
+        Frame::Push(push) if push.sub == sub => Ok((payload, push)),
+        Frame::Push(push) => Err(format!(
+            "push for sub {} (expected {sub}), kind {}",
+            push.sub, push.kind
+        )),
+        Frame::Reply { rid, .. } => Err(format!("unexpected reply rid {rid} while awaiting push")),
     }
 }
 
