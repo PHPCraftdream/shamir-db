@@ -81,9 +81,7 @@ async fn run_status(db: &ShamirDb, identity: DatabaseIdentity) -> QueryValue {
     b.op("status", status_op(identity));
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute("testdb", &request).await.unwrap();
-    response.results["status"].records[0]
-        .as_value()
-        .into_owned()
+    super::super::helpers::reply_value(&response.results["status"].records[0])
 }
 
 /// The journal needs a persistent system store; the directory must outlive the db.
@@ -346,6 +344,6 @@ async fn status_requires_database_read() {
         .execute_as(Actor::User(7), "testdb", &request)
         .await
         .expect("the database owner holds Read");
-    let value = allowed.results["status"].records[0].as_value().into_owned();
+    let value = super::super::helpers::reply_value(&allowed.results["status"].records[0]);
     assert_eq!(field(&value, "last_applied_ordinal").as_i64(), Some(0));
 }

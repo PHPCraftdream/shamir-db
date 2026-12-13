@@ -364,39 +364,9 @@ impl Client {
     pub async fn execute(
         &self,
         db: &str,
-        mut batch: BatchRequest,
+        batch: BatchRequest,
     ) -> Result<BatchResponse, ClientError> {
-        // Synthesize absent completeness cursors only for v2 peers.
-        if should_advertise_interner_epochs(
-            self.server_query_version(),
-            !batch.interner_epochs.is_empty(),
-        ) {
-            for repo in shamir_query_types::batch::distinct_repos(&batch.queries) {
-                batch
-                    .interner_epochs
-                    .entry(repo.clone())
-                    .or_insert_with(|| self.interner_cache().get_or_create(db, &repo).epoch());
-            }
-        }
-
-        let req = DbRequest::Execute {
-            query_version: CURRENT_QUERY_LANG_VERSION,
-            db: db.to_string(),
-            batch,
-        };
-        let response = match self.roundtrip(&req).await? {
-            DbResponse::Batch { response } => response,
-            _ => return Err(ClientError::Protocol("expected Batch response".into())),
-        };
-
-        // AFTER receive: merge interner_delta into the cache. Ids come ONLY
-        // from the server (§9.4). The merge mirrors dump/refresh's apply:
-        // insert_entry (idempotent) + set_epoch (CAS-max).
-        if !response.interner_delta.is_empty() {
-            self.merge_interner_delta(db, &response);
-        }
-
-        Ok(response)
+        self.execute_with_codec(db, batch).await.map(|(r, _)| r)
     }
 }
 
@@ -982,5 +952,6 @@ pub(crate) fn should_advertise_interner_epochs(server_version: u8, _has_epochs: 
     server_version >= 2
 }
 
+mod execute;
 #[cfg(test)]
 mod hostile_input;

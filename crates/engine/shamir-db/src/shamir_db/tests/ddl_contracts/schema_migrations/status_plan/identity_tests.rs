@@ -68,9 +68,7 @@ async fn run_status_batch(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = bounded(db.execute(database_name, &request)).await.unwrap();
-    response.results["status"].records[0]
-        .as_value()
-        .into_owned()
+    super::super::helpers::reply_value(&response.results["status"].records[0])
 }
 
 fn field<'a>(value: &'a QueryValue, key: &str) -> &'a QueryValue {

@@ -124,7 +124,9 @@ async fn run_plan(
     b.op("plan", application_schema_plan(request));
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute("testdb", &request).await?;
-    Ok(response.results["plan"].records[0].as_value().into_owned())
+    Ok(super::super::helpers::reply_value(
+        &response.results["plan"].records[0],
+    ))
 }
 
 fn field<'a>(value: &'a QueryValue, key: &str) -> &'a QueryValue {
@@ -802,9 +804,7 @@ async fn run_status(db: &ShamirDb, identity: DatabaseIdentity) -> QueryValue {
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute("testdb", &request).await.unwrap();
-    response.results["status"].records[0]
-        .as_value()
-        .into_owned()
+    super::super::helpers::reply_value(&response.results["status"].records[0])
 }
 
 /// Run one APPLY batch through the normal batch entry point (the sibling
@@ -820,7 +820,9 @@ async fn run_apply(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute("testdb", &request).await?;
-    Ok(response.results["apply"].records[0].as_value().into_owned())
+    Ok(super::super::helpers::reply_value(
+        &response.results["apply"].records[0],
+    ))
 }
 
 /// Brief 84, finding 6 — case B: a LIVE runner past its last journal intent.

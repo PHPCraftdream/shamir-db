@@ -23,16 +23,13 @@ use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationPlanResult, SchemaMigrationPlannedOperation, SchemaMigrationPredecessor,
     SchemaMigrationSubmission, SchemaMigrationWarning,
 };
-use shamir_types::types::common::new_map;
 
 use crate::access::{Action, ResourcePath};
 use crate::query::batch::BatchError;
-use crate::query::read::QueryResult;
+use crate::query::read::{QueryRecord, QueryResult};
 use crate::shamir_db::system_store::{DatabaseIdentity, MigrationHistory};
-use crate::types::value::QueryValue;
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
-use super::super::helpers::admin_result;
 use super::function_family::admission::{
     is_function_family, preflight_checks, preflight_dependencies, validate_binding_scope,
 };
@@ -139,7 +136,12 @@ pub(in crate::shamir_db::execute) async fn plan_application_schema(
         next,
         dependencies_resolved,
     );
-    Ok(admin_result(plan_value(&result)))
+    Ok(QueryResult {
+        records: vec![QueryRecord::TypedReply(
+            shamir_query_types::read::TypedReplyDto::SchemaMigrationPlanResult(result),
+        )],
+        ..QueryResult::default()
+    })
 }
 
 /// Server-side validation of every submitted migration: nothing is trusted
@@ -386,141 +388,6 @@ pub(in crate::shamir_db::execute) fn operation_kind_and_target(
         SchemaMigrationOp::RenameValidator(op) => ("rename_validator", &op.rename_validator),
         SchemaMigrationOp::BindValidator(op) => ("bind_validator", &op.bind_validator),
         SchemaMigrationOp::UnbindValidator(op) => ("unbind_validator", &op.unbind_validator),
-    }
-}
-
-/// Encode the typed result with the serde field names of
-/// `SchemaMigrationPlanResult` — the same wire shape convention as the
-/// status arm.
-fn plan_value(result: &SchemaMigrationPlanResult) -> QueryValue {
-    let mut metadata = new_map();
-    metadata.insert(
-        "id".to_string(),
-        QueryValue::Str(result.migration.id.clone()),
-    );
-    metadata.insert(
-        "ordinal".to_string(),
-        QueryValue::Int(result.migration.ordinal as i64),
-    );
-    metadata.insert(
-        "display_name".to_string(),
-        QueryValue::Str(result.migration.display_name.clone()),
-    );
-    metadata.insert(
-        "canonical_version".to_string(),
-        QueryValue::Int(result.migration.canonical_version as i64),
-    );
-    let mut predecessor = new_map();
-    if let Some(id) = &result.predecessor.migration_id {
-        predecessor.insert("migration_id".to_string(), QueryValue::Str(id.clone()));
-    }
-    predecessor.insert(
-        "ordinal".to_string(),
-        QueryValue::Int(result.predecessor.ordinal as i64),
-    );
-    predecessor.insert(
-        "checksum".to_string(),
-        QueryValue::Bin(result.predecessor.checksum.to_vec()),
-    );
-    let operations = result
-        .operations
-        .iter()
-        .map(|operation| {
-            let mut map = new_map();
-            map.insert(
-                "operation_index".to_string(),
-                QueryValue::Int(operation.operation_index as i64),
-            );
-            map.insert(
-                "operation_kind".to_string(),
-                QueryValue::Str(operation.operation_kind.clone()),
-            );
-            map.insert(
-                "target".to_string(),
-                QueryValue::Str(operation.target.clone()),
-            );
-            if let Some(work_bound) = operation.work_bound {
-                map.insert("work_bound".to_string(), QueryValue::Int(work_bound as i64));
-            }
-            if !operation.dependent_functions.is_empty() {
-                map.insert(
-                    "dependent_functions".to_string(),
-                    QueryValue::List(
-                        operation
-                            .dependent_functions
-                            .iter()
-                            .map(|name| QueryValue::Str(name.clone()))
-                            .collect(),
-                    ),
-                );
-            }
-            if !operation.affected_database_registrations.is_empty() {
-                map.insert(
-                    "affected_database_registrations".to_string(),
-                    QueryValue::List(
-                        operation
-                            .affected_database_registrations
-                            .iter()
-                            .map(|name| QueryValue::Str(name.clone()))
-                            .collect(),
-                    ),
-                );
-            }
-            QueryValue::Map(map)
-        })
-        .collect();
-    let mut value = new_map();
-    value.insert(
-        "protocol_version".to_string(),
-        QueryValue::Int(result.protocol_version as i64),
-    );
-    value.insert("migration".to_string(), QueryValue::Map(metadata));
-    value.insert(
-        "checksum".to_string(),
-        QueryValue::Bin(result.checksum.to_vec()),
-    );
-    value.insert("predecessor".to_string(), QueryValue::Map(predecessor));
-    value.insert("operations".to_string(), QueryValue::List(operations));
-    if let Some(total_work_bound) = result.total_work_bound {
-        value.insert(
-            "total_work_bound".to_string(),
-            QueryValue::Int(total_work_bound as i64),
-        );
-    }
-    value.insert(
-        "warnings".to_string(),
-        QueryValue::List(
-            result
-                .warnings
-                .iter()
-                .map(|warning| QueryValue::Str(warning_str(warning).to_string()))
-                .collect(),
-        ),
-    );
-    if let Some(recovery_summary) = &result.recovery_summary {
-        value.insert(
-            "recovery_summary".to_string(),
-            QueryValue::Str(recovery_summary.clone()),
-        );
-    }
-    if let Some(requires_server_wide_fence) = result.requires_server_wide_fence {
-        value.insert(
-            "requires_server_wide_fence".to_string(),
-            QueryValue::Bool(requires_server_wide_fence),
-        );
-    }
-    QueryValue::Map(value)
-}
-
-fn warning_str(warning: &SchemaMigrationWarning) -> &'static str {
-    match warning {
-        SchemaMigrationWarning::ServerGlobalRegistrationBlastRadius => {
-            "server_global_registration_blast_radius"
-        }
-        SchemaMigrationWarning::MaintenanceFenceRequired => "maintenance_fence_required",
-        SchemaMigrationWarning::RecoveryRequiresPostcondition => "recovery_requires_postcondition",
-        SchemaMigrationWarning::DependencyListMustBeReviewed => "dependency_list_must_be_reviewed",
-        SchemaMigrationWarning::DataDmlNotAdmitted => "data_dml_not_admitted",
     }
 }
 

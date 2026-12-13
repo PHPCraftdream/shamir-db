@@ -14,19 +14,17 @@
 //! storage-move errors.
 
 use shamir_query_types::admin::types::schema_migration::{
-    canonical_body_checksum, SchemaMigrationAdminOp, SchemaMigrationChecksumValidation,
-    SchemaMigrationErrorCode, SchemaMigrationStatusRequest,
+    canonical_body_checksum, SchemaMigrationAdminOp, SchemaMigrationAppliedEntry,
+    SchemaMigrationChecksumValidation, SchemaMigrationErrorCode, SchemaMigrationInFlight,
+    SchemaMigrationStatusRequest, SchemaMigrationStatusResult, SchemaMigrationTarget,
 };
 
 use crate::access::{Action, ResourcePath};
 use crate::query::batch::{BatchError, BatchOp};
-use crate::query::read::QueryResult;
+use crate::query::read::{QueryRecord, QueryResult};
 use crate::shamir_db::system_store::{DatabaseIdentity, JournalEventKind, MigrationHistory};
-use crate::types::value::QueryValue;
-use shamir_types::types::common::new_map;
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
-use super::super::helpers::admin_result;
 use super::plan::map_store_error;
 
 impl ShamirAdminExecutor {
@@ -93,13 +91,13 @@ impl ShamirAdminExecutor {
             .map_err(map_store_error)?;
         let target = DatabaseIdentity(request.target.database_identity);
         if target != serving {
-            return Ok(admin_result(status_value(&StatusOutcome {
+            return Ok(typed_status(StatusOutcome {
                 protocol_version: request.protocol_version,
                 identity: serving,
                 history: None,
                 checksum_validation: SchemaMigrationChecksumValidation::NotChecked,
                 error: Some(SchemaMigrationErrorCode::SchemaMigrationIdentityMismatch),
-            })));
+            }));
         }
         let history = store
             .read_schema_migration_history(serving)
@@ -125,7 +123,7 @@ impl ShamirAdminExecutor {
             checksum_validation: validate_last_applied_checksum(&history),
             error,
         };
-        Ok(admin_result(status_value(&outcome)))
+        Ok(typed_status(outcome))
     }
 }
 
@@ -157,8 +155,46 @@ pub(super) fn schema_migration_state_code(
     }
 }
 
+/// Wrap the assembled status outcome as the typed reply-record DTO (reply
+/// id 7). The carrier's mode-aware serializer selects the numeric envelope,
+/// while its named serializer preserves the pre-existing status projection
+/// byte-for-byte (bin checksums, snake_case verdicts and error codes,
+/// additive `fence_generation` / `applied` keys).
+fn typed_status(outcome: StatusOutcome<'_>) -> QueryResult {
+    let (last_applied_id, last_applied_ordinal, last_applied_checksum, in_flight) =
+        match outcome.history {
+            Some(history) => applied_fields(history, outcome.error.is_some()),
+            None => (None, 0, None, None),
+        };
+    let (fence_generation, applied) = match outcome.history {
+        Some(history) => (durable_fence_generation(history), applied_entries(history)),
+        None => (0, Vec::new()),
+    };
+    QueryResult {
+        records: vec![QueryRecord::TypedReply(
+            shamir_query_types::read::TypedReplyDto::SchemaMigrationStatusResult(
+                SchemaMigrationStatusResult {
+                    protocol_version: outcome.protocol_version,
+                    target: SchemaMigrationTarget {
+                        database_identity: outcome.identity.0,
+                    },
+                    last_applied_id,
+                    last_applied_ordinal,
+                    last_applied_checksum,
+                    checksum_validation: outcome.checksum_validation,
+                    in_flight,
+                    error: outcome.error,
+                    fence_generation,
+                    applied,
+                },
+            ),
+        )],
+        ..QueryResult::default()
+    }
+}
+
 /// The assembled status outcome before wire encoding; tests-free internal
-/// view keeping `status_value` total.
+/// view keeping [`typed_status`] total.
 struct StatusOutcome<'a> {
     protocol_version: u16,
     identity: DatabaseIdentity,
@@ -192,69 +228,6 @@ fn validate_last_applied_checksum(history: &MigrationHistory) -> SchemaMigration
     }
 }
 
-/// Encode the typed result with the serde field names of
-/// `SchemaMigrationStatusResult`.
-fn status_value(outcome: &StatusOutcome<'_>) -> QueryValue {
-    let mut target = new_map();
-    target.insert(
-        "database_identity".to_string(),
-        QueryValue::Str(outcome.identity.to_string()),
-    );
-    let mut value = new_map();
-    value.insert(
-        "protocol_version".to_string(),
-        QueryValue::Int(outcome.protocol_version as i64),
-    );
-    value.insert("target".to_string(), QueryValue::Map(target));
-    let (last_applied_id, last_applied_ordinal, last_applied_checksum, in_flight) =
-        match outcome.history {
-            Some(history) => applied_fields(history, outcome.error.is_some()),
-            None => (None, 0, None, None),
-        };
-    if let Some(id) = last_applied_id {
-        value.insert("last_applied_id".to_string(), QueryValue::Str(id));
-    }
-    value.insert(
-        "last_applied_ordinal".to_string(),
-        QueryValue::Int(last_applied_ordinal as i64),
-    );
-    if let Some(checksum) = last_applied_checksum {
-        value.insert(
-            "last_applied_checksum".to_string(),
-            QueryValue::Bin(checksum.to_vec()),
-        );
-    }
-    value.insert(
-        "checksum_validation".to_string(),
-        QueryValue::Str(checksum_validation_str(outcome.checksum_validation).to_string()),
-    );
-    if let Some(in_flight) = in_flight {
-        value.insert("in_flight".to_string(), in_flight);
-    }
-    if let Some(error) = outcome.error {
-        value.insert(
-            "error".to_string(),
-            QueryValue::Str(error_code_str(error).to_string()),
-        );
-    }
-    // R1c step 3a: the durable fence generation (the next fresh apply's
-    // expected generation) and the whole applied prefix, so a client can
-    // verify its local set and start the next migration without guessing.
-    // Additive: older clients ignore both keys.
-    let (fence_generation, applied) = match outcome.history {
-        Some(history) => (durable_fence_generation(history), applied_entries(history)),
-        None => (0, Vec::new()),
-    };
-    value.insert(
-        "fence_generation".to_string(),
-        QueryValue::Int(fence_generation as i64),
-    );
-    if !applied.is_empty() {
-        value.insert("applied".to_string(), QueryValue::List(applied));
-    }
-    QueryValue::Map(value)
-}
-
 /// The highest fence generation any journal event carries: the durable control
 /// generation (a release bumps it, so after an applied migration it is the
 /// generation the next fresh apply must expect). `0` for an empty journal.
@@ -268,25 +241,14 @@ fn durable_fence_generation(history: &MigrationHistory) -> u64 {
 }
 
 /// Every applied migration in ordinal order: id, ordinal, checksum.
-fn applied_entries(history: &MigrationHistory) -> Vec<QueryValue> {
+fn applied_entries(history: &MigrationHistory) -> Vec<SchemaMigrationAppliedEntry> {
     history
         .applied
         .iter()
-        .map(|event| {
-            let mut map = new_map();
-            map.insert(
-                "id".to_string(),
-                QueryValue::Str(event.migration.id.clone()),
-            );
-            map.insert(
-                "ordinal".to_string(),
-                QueryValue::Int(event.migration.ordinal as i64),
-            );
-            map.insert(
-                "checksum".to_string(),
-                QueryValue::Bin(event.checksum.to_vec()),
-            );
-            QueryValue::Map(map)
+        .map(|event| SchemaMigrationAppliedEntry {
+            id: event.migration.id.clone(),
+            ordinal: event.migration.ordinal,
+            checksum: event.checksum,
         })
         .collect()
 }
@@ -295,7 +257,12 @@ fn applied_entries(history: &MigrationHistory) -> Vec<QueryValue> {
 fn applied_fields(
     history: &MigrationHistory,
     has_fence_error: bool,
-) -> (Option<String>, u64, Option<[u8; 32]>, Option<QueryValue>) {
+) -> (
+    Option<String>,
+    u64,
+    Option<[u8; 32]>,
+    Option<SchemaMigrationInFlight>,
+) {
     let applied = history.applied.last();
     // Applied stays in the prefix even if the fence is still owned. Only
     // show it in flight if the journal tail hasn't reached FenceReleased
@@ -306,43 +273,22 @@ fn applied_fields(
             .last()
             .filter(|event| has_fence_error && event.kind == JournalEventKind::Applied)
     });
-    let in_flight = pending.map(|event| {
-        let mut map = new_map();
-        map.insert(
-            "migration_id".to_string(),
-            QueryValue::Str(event.migration.id.clone()),
-        );
-        map.insert(
-            "ordinal".to_string(),
-            QueryValue::Int(event.migration.ordinal as i64),
-        );
-        if let Some(index) = event.operation_index {
-            map.insert("operation_index".to_string(), QueryValue::Int(index as i64));
-        }
-        map.insert(
-            "fence_generation".to_string(),
-            QueryValue::Int(event.fence_generation as i64),
-        );
-        map.insert(
-            "status".to_string(),
-            QueryValue::Str(event_kind_str(event.kind).to_string()),
-        );
+    let in_flight = pending.map(|event| SchemaMigrationInFlight {
+        migration_id: event.migration.id.clone(),
+        ordinal: event.migration.ordinal,
+        operation_index: event.operation_index,
+        fence_generation: event.fence_generation,
+        status: event_kind_str(event.kind).to_string(),
         // R1c step 2b-3b: surface the recorded evidence of an in-doubt or
-        // failed unresolved event. Additive: the key is present only when
-        // the event carries evidence, so the wire shape is otherwise
-        // unchanged.
-        if matches!(
+        // failed unresolved event. Additive: present from the first numeric
+        // form (O2) and skipped on the wire when `None`, exactly like the
+        // legacy named projection.
+        in_doubt_reason: matches!(
             event.kind,
             JournalEventKind::InDoubt | JournalEventKind::Failed
-        ) {
-            if let Some(evidence) = &event.evidence {
-                map.insert(
-                    "in_doubt_reason".to_string(),
-                    QueryValue::Str(evidence.clone()),
-                );
-            }
-        }
-        QueryValue::Map(map)
+        )
+        .then(|| event.evidence.clone())
+        .flatten(),
     });
     (
         applied.map(|event| event.migration.id.clone()),
@@ -350,42 +296,6 @@ fn applied_fields(
         applied.map(|event| event.checksum),
         in_flight,
     )
-}
-
-fn checksum_validation_str(validation: SchemaMigrationChecksumValidation) -> &'static str {
-    match validation {
-        SchemaMigrationChecksumValidation::Valid => "valid",
-        SchemaMigrationChecksumValidation::MissingBody => "missing_body",
-        SchemaMigrationChecksumValidation::Mismatch => "mismatch",
-        SchemaMigrationChecksumValidation::UnknownVersion => "unknown_version",
-        SchemaMigrationChecksumValidation::NotChecked => "not_checked",
-    }
-}
-
-fn error_code_str(code: SchemaMigrationErrorCode) -> &'static str {
-    match code {
-        SchemaMigrationErrorCode::SchemaMigrationInProgress => "schema_migration_in_progress",
-        SchemaMigrationErrorCode::SchemaMigrationInDoubt => "schema_migration_in_doubt",
-        SchemaMigrationErrorCode::SchemaMigrationChecksumMismatch => {
-            "schema_migration_checksum_mismatch"
-        }
-        SchemaMigrationErrorCode::SchemaMigrationGap => "schema_migration_gap",
-        SchemaMigrationErrorCode::SchemaMigrationPredecessorMismatch => {
-            "schema_migration_predecessor_mismatch"
-        }
-        SchemaMigrationErrorCode::SchemaMigrationFollowerReadOnly => {
-            "schema_migration_follower_read_only"
-        }
-        SchemaMigrationErrorCode::SchemaMigrationDurabilityUnavailable => {
-            "schema_migration_durability_unavailable"
-        }
-        SchemaMigrationErrorCode::SchemaMigrationPostconditionFailed => {
-            "schema_migration_postcondition_failed"
-        }
-        SchemaMigrationErrorCode::SchemaMigrationIdentityMismatch => {
-            "schema_migration_identity_mismatch"
-        }
-    }
 }
 
 fn event_kind_str(kind: JournalEventKind) -> &'static str {
