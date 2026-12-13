@@ -66,6 +66,7 @@ impl ReplicatorCreds {
     /// The request body codec every dial of this factory's sources uses.
     /// Module-private read (unit seam) — the codec is decided once at
     /// factory build time and never mutated.
+    #[cfg(test)]
     fn body_codec(&self) -> BodyCodec {
         self.body_codec
     }

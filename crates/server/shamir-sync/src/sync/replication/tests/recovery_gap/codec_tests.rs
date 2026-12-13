@@ -5,7 +5,7 @@
 //! [`LazyWireSource::dial_options`] dial seam is observable without a
 //! network and without any production visibility widening.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use super::{
     ReplicatorPassword, UpstreamPins,
 };
 
-const ADDR: SocketAddr = SocketAddr::from(([127, 0, 0, 1], 20_001));
+const ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 20_001);
 
 fn creds(codec: BodyCodec) -> ReplicatorCreds {
     ReplicatorCreds {
