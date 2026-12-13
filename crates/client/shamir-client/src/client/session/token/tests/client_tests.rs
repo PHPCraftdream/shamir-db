@@ -1,11 +1,13 @@
 use std::future::Future;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use shamir_collections::TMap;
 use shamir_connect::server::token::{encode_token, generate_token_parts};
 use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -32,7 +34,13 @@ fn content_length(head: &[u8]) -> usize {
 }
 
 /// cancel-safe: NO — cancellation drops the test socket and any partial reply.
-async fn serve_connection(mut socket: TcpStream, status: &'static str, body: Vec<u8>, close: bool) {
+async fn serve_connection(
+    mut socket: TcpStream,
+    status: &'static str,
+    body: Vec<u8>,
+    close: bool,
+    heads: Option<&HeadLog>,
+) {
     let mut buf: Vec<u8> = Vec::new();
     loop {
         let head_end = loop {
@@ -45,6 +53,11 @@ async fn serve_connection(mut socket: TcpStream, status: &'static str, body: Vec
                 Ok(n) => buf.extend_from_slice(&chunk[..n]),
             }
         };
+        if let Some(log) = heads {
+            log.lock()
+                .expect("head log")
+                .push(String::from_utf8_lossy(&buf[..head_end]).into_owned());
+        }
         let total = head_end + content_length(&buf[..head_end]);
         while buf.len() < total {
             let mut chunk = [0u8; 4096];
@@ -69,11 +82,26 @@ async fn serve_connection(mut socket: TcpStream, status: &'static str, body: Vec
 }
 
 async fn spawn_fake(status: &'static str, body: Vec<u8>) -> SocketAddr {
+    spawn_fake_recording(status, body, None).await
+}
+
+/// Every request head this fake has served, in accept order.
+type HeadLog = Arc<Mutex<Vec<String>>>;
+
+async fn spawn_fake_recording(
+    status: &'static str,
+    body: Vec<u8>,
+    heads: Option<HeadLog>,
+) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            tokio::spawn(serve_connection(socket, status, body.clone(), false));
+            let body = body.clone();
+            let conn_heads = heads.clone();
+            tokio::spawn(async move {
+                serve_connection(socket, status, body, false, conn_heads.as_ref()).await;
+            });
         }
     });
     addr
@@ -107,7 +135,7 @@ async fn with_closing_peer<T, F: Future<Output = T>>(
                     match listener.accept().await {
                         Ok((socket, _)) => {
                             accepts += 1;
-                            serve_connection(socket, "200 OK", body.clone(), true).await;
+                            serve_connection(socket, "200 OK", body.clone(), true, None).await;
                         }
                         Err(err) => break err,
                     }
@@ -233,4 +261,48 @@ async fn execute_returns_batch_response() {
     let response = client.execute("db", batch.build()).await.expect("execute");
     assert_eq!(response, expected);
     client.close().await;
+}
+
+/// The per-request codec reaches the bodyless GET: a numeric client's
+/// `ping()` sends exactly one `x-shamir-body-codec: numeric` selector on
+/// `GET /shamir/v1/ping`, a named client sends none (byte-identical to
+/// the pre-codec client). The selector changes nothing for a complete
+/// POST — `request` still encodes by its per-request codec there.
+#[tokio::test]
+async fn ping_get_carries_the_selector_only_for_numeric_clients() {
+    let heads: HeadLog = Arc::new(Mutex::new(Vec::new()));
+    // The body is the numeric Pong byte: `ping()` on `connect` clients
+    // maps by HTTP status only, so it accepts either codec's Pong here —
+    // this test proves the HEAD, not the body decode.
+    let addr = spawn_fake_recording("200 OK", vec![0x00], Some(Arc::clone(&heads))).await;
+
+    let numeric = TokenHttpClient::connect(options(addr).with_body_codec(BodyCodec::Numeric))
+        .await
+        .expect("numeric connect");
+    numeric.ping().await.expect("numeric ping");
+    numeric.close().await;
+
+    let named = connect(addr).await;
+    named.ping().await.expect("named ping");
+    named.close().await;
+
+    let logged = heads.lock().expect("head log").clone();
+    let gets: Vec<&String> = logged
+        .iter()
+        .filter(|head| head.contains("GET /shamir/v1/ping"))
+        .collect();
+    assert_eq!(gets.len(), 2, "exactly the two pings");
+    assert!(
+        gets[0].contains("x-shamir-body-codec: numeric"),
+        "numeric client sends the selector on the bodyless GET"
+    );
+    assert_eq!(
+        gets[0].matches("x-shamir-body-codec").count(),
+        1,
+        "exactly one selector header"
+    );
+    assert!(
+        !gets[1].contains("x-shamir-body-codec"),
+        "named client sends no selector on the bodyless GET"
+    );
 }

@@ -109,3 +109,56 @@ async fn post_request_numeric_sends_codec_header() {
     assert_eq!(heads.len(), 1);
     assert_eq!(heads[0].values("x-shamir-body-codec"), vec!["numeric"]);
 }
+
+/// The named GET keeps today's headerless bytes: NO
+/// `x-shamir-body-codec` on `GET /shamir/v1/ping` (a stripping proxy
+/// changes only the default of such a request, never a complete POST).
+#[tokio::test]
+async fn ping_get_named_sends_no_codec_header() {
+    let server = FakeServer::start(vec![Scripted::pong()]).await;
+    let transport = server.transport(None, None).await;
+
+    transport
+        .get_ping_with_codec(BodyCodec::Named)
+        .await
+        .unwrap();
+
+    let heads = server.heads();
+    assert_eq!(heads.len(), 1);
+    let head = &heads[0];
+    assert_eq!(head.request_line, "GET /shamir/v1/ping HTTP/1.1");
+    assert!(head.values("x-shamir-body-codec").is_empty());
+    assert!(head.values("content-type").is_empty());
+    for name in FORBIDDEN {
+        assert!(head.values(name).is_empty(), "unexpected header {name}");
+    }
+}
+
+/// A numeric client's bodyless GET carries the selector: exactly one
+/// `x-shamir-body-codec: numeric`, with the header set otherwise
+/// unchanged (no content-type/accept on a GET, no forbidden headers).
+#[tokio::test]
+async fn ping_get_numeric_sends_exactly_one_codec_header() {
+    let server = FakeServer::start(vec![Scripted::pong()]).await;
+    let transport = server.transport(None, None).await;
+
+    transport
+        .get_ping_with_codec(BodyCodec::Numeric)
+        .await
+        .unwrap();
+
+    let heads = server.heads();
+    assert_eq!(heads.len(), 1);
+    let head = &heads[0];
+    assert_eq!(head.request_line, "GET /shamir/v1/ping HTTP/1.1");
+    assert_eq!(head.values("x-shamir-body-codec"), vec!["numeric"]);
+    assert!(head.values("content-type").is_empty());
+    for name in FORBIDDEN {
+        assert!(head.values(name).is_empty(), "unexpected header {name}");
+    }
+    assert_eq!(
+        head.values("x-shamir-body-codec"),
+        vec!["numeric"],
+        "exactly one selector value, the ONLY header a numeric GET adds"
+    );
+}
