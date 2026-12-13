@@ -157,7 +157,17 @@ export function decodeBatchGrantRoot(
   if (rootId !== 3) throw slotError(`expected DB root kind 3 (Batch), got ${rootId}`);
   // Rust wire contract: the variant payload is the one-entry field map
   // {0: BatchResponse} (`81 03 81 00 <batch>`), never the bare batch body.
-  const wrapped = reader.readMapHeader();
+  let wrapped: number;
+  try {
+    wrapped = reader.readMapHeader();
+  } catch (error) {
+    // A scalar (or otherwise non-map) wrapper payload is refused as the
+    // wrapper shape error, not the raw map-header decode error.
+    if (error instanceof WireStrictError && error.kind === 'decode') {
+      throw slotError('Batch root payload must be the one-entry field-0 wrapper');
+    }
+    throw error;
+  }
   if (wrapped !== 1) {
     throw slotError('Batch root payload must be the one-entry field-0 wrapper');
   }

@@ -160,9 +160,13 @@ describe('SubscriptionRouter — numeric routing and bounds (report 451 §3)', (
 
     expect(received).toHaveLength(2);
     expect(received[0].seq).toBe(0xffff_ffff_ffff_ffffn);
-    expect(received[1].seq).toBe(0n);
-    expect(router.has(9007199254740993)).toBe(false); // the Number projection is NOT the same key
+    // seq 0n normalizes to the safe number 0 (the shared normalizer keeps
+    // the bigint width ONLY past Number.MAX_SAFE_INTEGER).
+    expect(received[1].seq).toBe(0);
     expect(router.has(bigSub)).toBe(true);
+    // A lossy Number projection is REFUSED, never silently aliased
+    // (report 451 §2: the unsafe 2^53+1 number throws, it does not match).
+    expect(() => router.has(9007199254740993)).toThrow(RangeError);
   });
 
   it('caps the AGGREGATE early buffer at 1024 (drop NEW, observable)', () => {

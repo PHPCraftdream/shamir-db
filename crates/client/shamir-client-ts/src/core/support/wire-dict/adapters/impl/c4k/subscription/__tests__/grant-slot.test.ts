@@ -85,6 +85,13 @@ function batchBodyWithGrantSlot(value: WireValue): WireValue {
  * (`81 03 81 00 <batch>`), or a deliberately wrong shape when asked.
  */
 function dbRoot(payload: WireValue, variant = 3): Uint8Array {
+  return bytesOfValue({
+    entries: [{ key: variant, value: { entries: [{ key: 0, value: payload }] } }],
+  });
+}
+
+/** The bare batch body WITHOUT the field-0 wrapper (the refusal fixture). */
+function bareBatchRoot(payload: WireValue, variant = 3): Uint8Array {
   return bytesOfValue({ entries: [{ key: variant, value: payload }] });
 }
 
@@ -186,7 +193,7 @@ describe('numeric DB root with designated grant slots (wrapper {3: {0: body}})',
   });
 
   it('refuses the bare batch without the field-0 wrapper', () => {
-    const root = dbRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
+    const root = bareBatchRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
     expect(() =>
       decodeBatchGrantRoot(root, new Map([['s', { type: 'subscribe', sourcesCount: 1 }]])),
     ).toThrow(/wrapper/i);

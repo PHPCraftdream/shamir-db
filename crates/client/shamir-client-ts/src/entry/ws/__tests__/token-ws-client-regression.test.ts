@@ -47,7 +47,7 @@ describe('token websocket client regressions', () => {
       const outer = decodeTokenFrame(frame); const request = decodeTokenPayload(outer.req as Uint8Array) as { batch?: { queries?: Record<string, unknown> } };
       if (request.batch?.queries?._unsub !== undefined) socket.receive({ rid: outer.rid, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: {}, execution_plan: [], execution_time_us: 1 } }) });
     };
-    const results = Object.fromEntries(names.map((alias, id) => [alias, { value: { sub: id }, records: [] }]));
+    const results = Object.fromEntries(names.map((alias, id) => [alias, { value: { subscription_grant: true, sources_count: 1, sub: id }, records: [] }]));
     socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results, execution_plan: [], execution_time_us: 1 } }) });
     const rejection = expect(live).rejects.toMatchObject({ code: 'token_limit_reached' }); await rejection;
     expect(socket.frames).toHaveLength(130);
@@ -98,7 +98,7 @@ describe('token websocket client regressions', () => {
     const socket = new TestSocket();
     const client = await createTokenWsClient({ auth: 'token', channel: 'ws', token, url: 'wss://example.test' } as never, () => ({ runtime: 'node', requestHttp: async () => { throw new Error('unused'); }, openTokenSocket: async () => socket, close: async () => {} }), async () => { socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n }); return socket; });
     const live = client.db('db').runLive(Batch.create().add('live', subscribe({ store: 'main', table: 'items' })));
-    socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { live: { value: { sub: 7 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
+    socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { live: { value: { subscription_grant: true, sources_count: 1, sub: 7 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
     const result = await live; const pending = result.subs.live!.next(); await client.close();
     await expect(pending).resolves.toBeUndefined(); await expect(result.subs.live!.next()).resolves.toBeUndefined();
   });
@@ -127,7 +127,7 @@ describe('token websocket client regressions', () => {
     socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'tx_opened', tx_handle: 4, snapshot_version: 1n, isolation: 'snapshot' }) });
     const opened = await opening;
     const live = client.db('db').runLive(Batch.create().add('live', subscribe({ store: 'main', table: 'items' })));
-    socket.receive({ rid: 2, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { live: { value: { sub: 9 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
+    socket.receive({ rid: 2, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { live: { value: { subscription_grant: true, sources_count: 1, sub: 9 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
     const subscription = (await live).subs.live!;
     const waitingRead = subscription.next();
     const cursor = client.db('db').cursor(Query.from('items'), 10);
@@ -151,7 +151,7 @@ describe('token websocket client regressions', () => {
     });
     const live = client.db('db').runLive(Batch.create().add('first', subscribe({ store: 'main', table: 'items' })).add('second', subscribe({ store: 'main', table: 'items' })));
     socket.receive({ push: 'event', sub: 7, seq: 0, data: Uint8Array.of(1) });
-    socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { first: { value: { sub: 7 }, records: [] }, second: { value: { sub: 8 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
+    socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { first: { value: { subscription_grant: true, sources_count: 1, sub: 7 }, records: [] }, second: { value: { subscription_grant: true, sources_count: 1, sub: 8 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
     const result = await live;
     const firstEvent = result.subs.first!.next();
     socket.receive({ push: 'event', sub: 8, seq: 0, data: Uint8Array.of(2) });
@@ -178,7 +178,7 @@ describe('token websocket client regressions', () => {
     const client = await createTokenWsClient({ auth: 'token', channel: 'ws', token, url: 'wss://example.test' } as never, () => platform, async () => { socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n }); return socket; });
     const live = client.db('db').runLive(Batch.create().add('live', subscribe({ store: 'main', table: 'items', deliver: 'records' }, { initial: true, fromVersion: 1 })));
     expect(socket.frames).toHaveLength(1);
-    socket.receive({ rid: 1, res: encode({ kind: 'batch', response: { id: 1, results: { live: { value: { sub: 7 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
+    socket.receive({ rid: 1, res: encode({ kind: 'batch', response: { id: 1, results: { live: { value: { subscription_grant: true, sources_count: 1, sub: 7 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
     const result = await live; const iterator = result.subs.live![Symbol.asyncIterator]();
     expect(iterator).toBe(result.subs.live![Symbol.asyncIterator]()); expect(iterator[Symbol.asyncIterator]()).toBe(iterator); await client.close();
   });

@@ -32,6 +32,12 @@ class MemorySocket implements TokenSocket {
     if (this.message) this.message(frame);
     else this.early.push(frame);
   }
+
+  /** Feed RAW post-auth bytes (the numeric push roots), unencoded. */
+  receiveRaw(data: Uint8Array): void {
+    if (this.message) this.message(data);
+    else this.early.push(data);
+  }
 }
 
 const sid = new Uint8Array(32).fill(7);
@@ -190,8 +196,9 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
     const lifecycle = await connect(socket);
     const seen: Array<{ push: string; sub: unknown; seq: unknown; gap_at?: unknown }> = [];
     lifecycle.registerSubscription(1, { terminate: () => undefined }, (push) => seen.push({ push: push.push, sub: push.sub, seq: push.seq, gap_at: push.gap_at }));
-    socket.receive(hexToBytes(NUMERIC_EVENT_HEX));
-    socket.receive(hexToBytes(NUMERIC_ROUTING_WIDTH_HEX));
+    lifecycle.registerSubscription(9007199254740993n, { terminate: () => undefined }, (push) => seen.push({ push: push.push, sub: push.sub, seq: push.seq, gap_at: push.gap_at }));
+    socket.receiveRaw(hexToBytes(NUMERIC_EVENT_HEX));
+    socket.receiveRaw(hexToBytes(NUMERIC_ROUTING_WIDTH_HEX));
     expect(seen).toEqual([
       { push: 'event', sub: 1, seq: 2, gap_at: undefined },
       { push: 'ready', sub: 9007199254740993n, seq: 0xffff_ffff_ffff_ffffn, gap_at: undefined },
@@ -202,9 +209,9 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
   it('buffers early pushes and flushes FIFO on register, before and after ack', async () => {
     const socket = new MemorySocket();
     const lifecycle = await connect(socket);
-    // Early pushes for sub 3 BEFORE registration.
-    socket.receive(encodePush({ kind: 'event', kindId: 0, sub: 3, seq: 2, data: hexToBytes('010203') }));
-    socket.receive(hexToBytes(NUMERIC_GAP_HEX));
+    // Early pushes for sub 3 BEFORE registration (event seq 2, gap seq 100).
+    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 3, seq: 2, data: hexToBytes('010203') }));
+    socket.receiveRaw(hexToBytes('840001010302640432'));
     const pending = lifecycle.request({ op: 'ping' });
     socket.receive({ rid: 1, res: encode({ kind: 'pong' }) });
     await pending; // ack AFTER the early pushes — nothing lost
@@ -219,7 +226,7 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
     const lifecycle = await connect(socket);
     const terminal: Error[] = [];
     lifecycle.onTerminal((error) => terminal.push(error));
-    socket.receive(hexToBytes('83000501010202')); // unknown kind 5
+    socket.receiveRaw(hexToBytes('83000501010202')); // unknown kind 5
     expect(terminal).toHaveLength(1);
     expect(terminal[0]).toMatchObject({ code: 'protocol_error' });
     await lifecycle.close().catch(() => undefined);
@@ -228,8 +235,8 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
   it('a failed ack never purges another pending subscription queue', async () => {
     const socket = new MemorySocket();
     const lifecycle = await connect(socket);
-    // Early queue for sub 5 while sub 3's request later fails.
-    socket.receive(hexToBytes(NUMERIC_EVENT_HEX));
+    // Early queue for sub 5 (seq 2, data bin) while sub 3's request later fails.
+    socket.receiveRaw(hexToBytes('8400050101020203c403010203'));
     const failing = lifecycle.request({ op: 'ping' });
     socket.receive({ rid: 1, error: 'rate_limited' });
     await expect(failing).rejects.toMatchObject({ code: 'rate_limited' });
@@ -242,8 +249,8 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
   it('Gap buffered before the terminal flushes BEFORE the terminal (no lost Gap)', async () => {
     const socket = new MemorySocket();
     const lifecycle = await connect(socket);
-    socket.receive(hexToBytes(NUMERIC_GAP_HEX));
-    socket.receive(hexToBytes(NUMERIC_CLOSED_SAME_SEQ_HEX));
+    socket.receiveRaw(hexToBytes(NUMERIC_GAP_HEX));
+    socket.receiveRaw(hexToBytes(NUMERIC_CLOSED_SAME_SEQ_HEX));
     const order: string[] = [];
     lifecycle.registerSubscription(1, {
       terminate: () => undefined,
@@ -257,7 +264,7 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
   it('disconnect tears down subscriptions, handlers and early queues', async () => {
     const socket = new MemorySocket();
     const lifecycle = await connect(socket);
-    socket.receive(hexToBytes(NUMERIC_EVENT_HEX)); // early, sub 1
+    socket.receiveRaw(hexToBytes(NUMERIC_EVENT_HEX)); // early, sub 1
     const terminated: boolean[] = [];
     const seen: number[] = [];
     lifecycle.registerSubscription(1, { terminate: () => { terminated.push(true); } }, (push) => seen.push(push.seq as number));
@@ -265,7 +272,7 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
     await lifecycle.close();
     expect(terminated).toHaveLength(1);
     // After termination a late push must not resurrect anything.
-    expect(() => socket.receive(hexToBytes(NUMERIC_EVENT_HEX))).not.toThrow();
+    expect(() => socket.receiveRaw(hexToBytes(NUMERIC_EVENT_HEX))).not.toThrow();
     expect(seen).toHaveLength(1);
   });
 });

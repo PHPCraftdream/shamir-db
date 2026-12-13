@@ -30,8 +30,11 @@ function changesSinceGolden(): Uint8Array {
   const source = readFileSync(GOLDEN_URL, 'utf8');
   const hits = [...source.matchAll(/vec!\[([^\]]*)\]/g)]
     .map((match) => match[1]!)
-    .filter((body) => body.split(',').every((token) => /^\s*0x[0-9a-fA-F]{1,2}\s*$/.test(token)))
-    .map((body) => body.split(',').map((token) => Number.parseInt(token.trim().slice(2), 16)))
+    // The Rust goldens are multi-line with trailing commas: drop the
+    // empty tail token before the all-hex check.
+    .map((body) => body.split(',').map((token) => token.trim()).filter((token) => token.length > 0))
+    .filter((tokens) => tokens.every((token) => /^\s*0x[0-9a-fA-F]{1,2}\s*$/.test(token)))
+    .map((tokens) => tokens.map((token) => Number.parseInt(token.trim().slice(2), 16)))
     .filter((bytes) => bytes[0] === 0x81 && bytes[1] === 0x04);
   if (hits.length !== 1) {
     throw new Error(`expected exactly one id-4 envelope golden, got ${hits.length}`);

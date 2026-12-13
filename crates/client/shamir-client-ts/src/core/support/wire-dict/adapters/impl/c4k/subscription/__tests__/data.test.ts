@@ -97,7 +97,9 @@ describe('inner SubscriptionData union', () => {
     const snapshot = decodeSubscriptionData(vectorBytes('subdata-snapshot-records'));
     if (snapshot.variant !== 'records') throw new Error('expected records');
     expect(snapshot.commitVersion).toBe(0);
-    expect(snapshot.value).toEqual({ _id: 'k' });
+    // The user value rides the shared `QueryValue` adapter: maps decode to
+    // the generic string-keyed `WireMap` form, never a plain object.
+    expect(snapshot.value).toEqual({ entries: [{ key: '_id', value: 'k' }] });
     const keysSnapshot = decodeSubscriptionData(vectorBytes('subdata-snapshot-keys'));
     if (keysSnapshot.variant !== 'keys') throw new Error('expected keys');
     expect(keysSnapshot.commitVersion).toBe(0);

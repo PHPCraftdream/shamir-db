@@ -35,7 +35,7 @@ class FakeSocket implements TokenSocket {
     if (request.op !== 'execute') return;
     const queries = request.batch?.queries ?? {};
     const results = Object.fromEntries(Object.entries(queries).map(([alias, query]) => {
-      if ('subscribe' in query) return [alias, { value: { sub: this.nextSubId++ }, records: [] }];
+      if ('subscribe' in query) return [alias, { value: { subscription_grant: true, sources_count: 1, sub: this.nextSubId++ }, records: [] }];
       if ('unsubscribe' in query) return [alias, { records: [] }];
       return [alias, { records: [{ name: 'ok' }] }];
     }));

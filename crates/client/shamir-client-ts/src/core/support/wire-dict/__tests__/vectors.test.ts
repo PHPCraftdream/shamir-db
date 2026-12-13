@@ -40,6 +40,8 @@ import { getAdapter } from '../adapters/registry.js';
 import { decodeGrant } from '../adapters/impl/c4k/subscription/grant.js';
 import { decodeSubscriptionData } from '../adapters/impl/c4k/subscription/data.js';
 import { decodePush } from '../adapters/impl/c4k/subscription/push.js';
+import { QUERY_RECORD_ADAPTER } from '../adapters/impl/c4k/query-record.js';
+import { readCatalogueLiveStatus, readRepositoryLiveStatus } from '../adapters/impl/c4k/seed-status-reply.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
 import { WireWriter } from '../primitives/writer.js';
 
@@ -445,7 +447,41 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
     SubscriptionPush: decodePush,
     SubscriptionData: decodeSubscriptionData,
     SubscriptionResultValue: decodeGrant,
+    // The typed reply envelope is the strict `TypedReplyDto::deserialize`
+    // shape (NOT the QueryRecord carrier, which routes string-keyed maps to
+    // the Direct `QueryValue` path): exactly one unsigned reply id in
+    // 0,1,2,4,5,6,7,8, then the family payload, then finish (trailing ->
+    // `decode`). A second envelope entry -> `multiple-entries`.
+    TypedReplyDto: decodeTypedReplyDtoForReject,
+    SeedRepositoryLiveStatus: decodeSeedRepositoryForReject,
+    SeedCatalogueLiveStatus: decodeSeedCatalogueForReject,
   };
+  function decodeTypedReplyDtoForReject(bytes: Uint8Array): unknown {
+    const reader = new StrictReader(bytes);
+    const count = reader.readMapHeader();
+    if (count !== 1) {
+      throw new WireStrictError('multiple-entries', 'TypedReplyDto envelope must contain exactly one entry');
+    }
+    const id = reader.readIdentifier('TypedReplyDto reply_type_id');
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id > 8 || id === 3) {
+      throw new WireStrictError('invalid-identifier', 'no typed reply owns this reply_type_id');
+    }
+    const value = QUERY_RECORD_ADAPTER.read(reader, 5);
+    reader.finish();
+    return value;
+  }
+  function decodeSeedRepositoryForReject(bytes: Uint8Array): unknown {
+    const reader = new StrictReader(bytes);
+    const row = readRepositoryLiveStatus(reader, 5);
+    reader.finish();
+    return row;
+  }
+  function decodeSeedCatalogueForReject(bytes: Uint8Array): unknown {
+    const reader = new StrictReader(bytes);
+    const row = readCatalogueLiveStatus(reader, 5);
+    reader.finish();
+    return row;
+  }
   function observeReject(vector: VectorRecord): { kind?: WireStrictErrorKind; message?: string } {
     const bytes = bytesOfHex(vector.hex);
     try {
