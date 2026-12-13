@@ -64,6 +64,8 @@ export const SLICE_ENUMS = Object.freeze({
   'WriteOp': Object.freeze(['insert', 'update', 'upsert', 'delete']),
   'ApiTokenMode': Object.freeze(['read_only', 'read_write']),
   'ApiTokenChannels': Object.freeze(['rest', 'ws', 'both']),
+  'PushKind': Object.freeze(['Event', 'Gap', 'SlowConsumer', 'Ready', 'Closed']),
+  'SubscriptionDataOp': Object.freeze(['Put', 'Delete']),
 });
 
 export const SLICE_EXT_ENUMS = Object.freeze({
@@ -1290,6 +1292,12 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 6, wire: 'databases', type: 'string-array', option: true, serde: [] }),
       Object.freeze({ index: 7, wire: 'created_at_ns', type: 'u64', option: false, serde: [] }),
       Object.freeze({ index: 8, wire: 'expires_at_ns', type: 'u64', option: false, serde: [] }),
+    ]),
+  }),
+  'ReactiveError': Object.freeze({
+    deny: false,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'error', type: 'string', option: false, serde: [] }),
     ]),
   }),
 });
