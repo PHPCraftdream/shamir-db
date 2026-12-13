@@ -3,16 +3,17 @@
 //! over the same loopback TCP listener, once on a numeric connection
 //! (typed reply-record ID 8) and once on a named connection (the legacy
 //! Direct record) — and the two decoded envelopes are equal. One paused
-//! subscription with a missing profile yields the catalogue-fallback row
-//! variant (no stream resolves), so BOTH producer branches' row selection
-//! and the empty-catalogue form are covered without a peer database.
+//! subscription whose profile stream points at a repo that does NOT
+//! resolve locally yields the catalogue-fallback row variant, so BOTH the
+//! empty-catalogue form and the fallback row selection are covered without
+//! a peer database.
 
 use std::time::Duration;
 
 use shamir_client::{BodyCodec, Client};
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::ddl::paused_subscription;
-use shamir_query_types::admin::SeedStatusRow;
+use shamir_query_builder::ddl::{paused_subscription, repl_scope, replication_profile};
+use shamir_query_types::admin::{ReplDirection, ReplMode, SeedStatusRow};
 use shamir_test_diag::FlakeGuard;
 
 use crate::common::{boot, options};
@@ -36,24 +37,49 @@ async fn status(
 ) -> shamir_query_types::admin::SeedSubscriptionLiveStatus {
     tokio::time::timeout(AWAIT, client.replication_status(db, alias))
         .await
-        .expect("replication_status timeout")
-        .expect("the slot reader decodes the reply")
+        .unwrap_or_else(|error| panic!("step replication_status[{alias}]: timeout: {error:?}"))
+        .unwrap_or_else(|error| panic!("step replication_status[{alias}]: slot reader: {error:?}"))
 }
 
-/// Create one paused subscription with a missing profile: the status
-/// producer resolves no stream for it, so the row is the catalogue
-/// fallback variant carrying the read-back record.
-async fn create_paused_subscription(client: &Client, db: &str, alias: &str) {
+/// Execute one single-op builder batch with a named step prefix on every
+/// failure, so the CI log names its cause alone.
+async fn run_step(client: &Client, db: &str, step: &str, op: shamir_query_types::batch::BatchOp) {
     let mut batch = Batch::new();
-    batch.id("mk-sub");
-    batch.op(
-        alias,
-        paused_subscription("sub", "peer", "pub", "missing-prof"),
-    );
+    batch.id(step);
+    batch.op("mk", op);
     tokio::time::timeout(AWAIT, client.execute(db, batch.build()))
         .await
-        .expect("create-subscription timeout")
-        .expect("create subscription");
+        .unwrap_or_else(|error| panic!("step {step}: timeout: {error:?}"))
+        .unwrap_or_else(|error| panic!("step {step}: execute: {error:?}"));
+}
+
+/// Create the paused subscription of the fallback scenario, the way the
+/// seed-recovery harness does: the profile must RESOLVE at creation (a
+/// missing profile is the `seed_wrong_scope` refusal — the exact failure
+/// this leg's first CI round hit), so the profile EXISTS; its single Pull
+/// stream points at `nowhere` in the SAME database — a repo that never
+/// resolves locally — so the status producer skips the stream and takes
+/// the catalogue-fallback branch (the read-back record row).
+async fn create_fallback_subscription(client: &Client, db: &str, guard: &FlakeGuard) {
+    run_step(
+        client,
+        db,
+        "create-profile",
+        replication_profile("fallback-prof").stream(
+            repl_scope(db).repo("nowhere").build(),
+            ReplDirection::Pull,
+            ReplMode::ReadOnly,
+        ),
+    )
+    .await;
+    run_step(
+        client,
+        db,
+        "create-subscription",
+        paused_subscription("sub", "peer", "pub", "fallback-prof"),
+    )
+    .await;
+    guard.mark("profile + subscription created");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -69,12 +95,12 @@ async fn replication_status_slot_decodes_numeric_and_named_producer_output() {
         ),
     )
     .await
-    .expect("numeric connect timeout")
-    .expect("numeric connect");
+    .expect("step connect numeric: timeout")
+    .expect("step connect numeric: connect");
     let named = tokio::time::timeout(AWAIT, Client::connect_plain(options(matrix.plain)))
         .await
-        .expect("named connect timeout")
-        .expect("named connect");
+        .expect("step connect named: timeout")
+        .expect("step connect named: connect");
     guard.mark("clients connected");
 
     // DDL through the fixture's shared setup helper (db + repo + table).
@@ -83,7 +109,7 @@ async fn replication_status_slot_decodes_numeric_and_named_producer_output() {
         crate::common::create_db_and_items(&numeric, "status_db"),
     )
     .await
-    .expect("numeric ddl timeout");
+    .expect("step ddl: timeout");
     guard.mark("ddl done");
 
     // EMPTY catalogue: both codecs decode the same empty envelope.
@@ -92,16 +118,15 @@ async fn replication_status_slot_decodes_numeric_and_named_producer_output() {
     guard.mark("empty status decoded both codecs");
     assert!(
         numeric_empty.subscriptions.is_empty(),
-        "the empty catalogue is the legitimate empty status"
+        "the empty catalogue is the legitimate empty status: {numeric_empty:?}"
     );
     assert_eq!(
         numeric_empty, named_empty,
         "numeric and named produce the same empty envelope"
     );
 
-    // FALLBACK row: one paused subscription with a missing profile.
-    create_paused_subscription(&named, "status_db", "mk").await;
-    guard.mark("subscription created");
+    // FALLBACK row: profile resolves, its repo does not resolve locally.
+    create_fallback_subscription(&named, "status_db", &guard).await;
     let numeric_one = status(&numeric, "status_db", "num").await;
     let named_one = status(&named, "status_db", "named").await;
     guard.mark("fallback status decoded both codecs");
@@ -109,14 +134,18 @@ async fn replication_status_slot_decodes_numeric_and_named_producer_output() {
         numeric_one, named_one,
         "numeric and named produce the same fallback envelope"
     );
-    assert_eq!(numeric_one.subscriptions.len(), 1, "one subscription row");
+    assert_eq!(
+        numeric_one.subscriptions.len(),
+        1,
+        "one subscription row: {numeric_one:?}"
+    );
     let [SeedStatusRow::Catalogue(fallback)] = &numeric_one.subscriptions[..] else {
-        panic!("a missing profile resolves no stream: the catalogue fallback variant");
+        panic!("an unresolvable repo stream takes the catalogue fallback variant: {numeric_one:?}");
     };
     assert_eq!(
         fallback.get("name").and_then(|value| value.as_str()),
         Some("sub"),
-        "the fallback row carries the read-back record"
+        "the fallback row carries the read-back record: {numeric_one:?}"
     );
 
     close(numeric, &guard, "closing numeric client").await;
@@ -124,6 +153,6 @@ async fn replication_status_slot_decodes_numeric_and_named_producer_output() {
     guard.mark("shutting down");
     tokio::time::timeout(AWAIT, matrix.shutdown())
         .await
-        .expect("matrix shutdown timeout");
+        .expect("step shutdown: timeout");
     guard.mark("shutdown done");
 }
