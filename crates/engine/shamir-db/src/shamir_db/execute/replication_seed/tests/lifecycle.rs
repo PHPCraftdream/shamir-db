@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use shamir_engine::meta::repl::bookmark_v3::{save_bookmark_v3, BookmarkV3};
+use shamir_engine::meta::repo_identity::RepoIdentity;
 use shamir_engine::repo::{BoxRepoFactory, RepoConfig, SeedImageWriter};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
