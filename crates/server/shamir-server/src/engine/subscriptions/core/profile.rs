@@ -24,15 +24,6 @@ pub(crate) struct BridgeProfile {
 }
 
 impl BridgeProfile {
-    /// The legacy named triple: today's format on every layer.
-    pub const fn named() -> Self {
-        Self {
-            ack: BodyCodec::Named,
-            inner: BodyCodec::Named,
-            outer: BodyCodec::Named,
-        }
-    }
-
     /// The legacy triple for a request with the given ack codec (the rollout
     /// hold: numeric requests still get named bridge emission; the ack body
     /// itself follows the request codec elsewhere).
@@ -44,23 +35,15 @@ impl BridgeProfile {
         }
     }
 
-    /// Test/inspection seam: legacy named ack and outer with the inner codec
-    /// explicit, so bridge tests state inner vs outer separately.
+    /// Test seam: legacy named ack and outer with the inner codec explicit,
+    /// so bridge tests state inner vs outer separately. Production builds the
+    /// numeric profile only through the (lane-4) cohort selector.
+    #[cfg(test)]
     pub const fn with_inner(inner: BodyCodec) -> Self {
         Self {
             ack: BodyCodec::Named,
             inner,
             outer: BodyCodec::Named,
         }
-    }
-
-    /// Numeric tagged `SubscriptionData` inner payloads.
-    pub const fn numeric_inner(&self) -> bool {
-        matches!(self.inner, BodyCodec::Numeric)
-    }
-
-    /// Numeric `SubscriptionPush` outer frames.
-    pub const fn numeric_outer(&self) -> bool {
-        matches!(self.outer, BodyCodec::Numeric)
     }
 }
