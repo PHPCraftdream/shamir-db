@@ -143,6 +143,19 @@ const C4M_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: string }>
 ];
 const C4M_ADAPTER_CONTROL_NAMES = new Set(C4M_ADAPTER_CONTROL_ACCEPTS.map((row) => row.name));
 
+/**
+ * The wn8 merge: the three typed reply vectors (reply ids 5/6/7) ride the
+ * QueryRecord adapter's typed reply readers and are exercised through the
+ * adapter control of `vectors.test` — NOT through this standalone table.
+ * Explicit and count-checked exactly like the C4m inventory above.
+ */
+const QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: string }> = [
+  { name: 'queryrecord-typed-apply-result', type: 'QueryRecord' },
+  { name: 'queryrecord-typed-plan-result', type: 'QueryRecord' },
+  { name: 'queryrecord-typed-status-result', type: 'QueryRecord' },
+];
+const QUERY_RECORD_ADAPTER_CONTROL_NAMES = new Set(QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS.map((row) => row.name));
+
 /** True when the generated slice tables own the type (any of the five kinds). */
 function isSliceType(type: string): boolean {
   return isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type)
@@ -253,7 +266,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     );
     for (const excluded of excludedAccepts) {
       const familyAllowed = ['root', 'scalar', 'read'].includes(excluded.family)
-        || C4M_ADAPTER_CONTROL_NAMES.has(excluded.name);
+        || C4M_ADAPTER_CONTROL_NAMES.has(excluded.name)
+        || QUERY_RECORD_ADAPTER_CONTROL_NAMES.has(excluded.name);
       expect(
         familyAllowed,
         `${excluded.name} (family ${excluded.family}, type ${excluded.type})`,
@@ -270,6 +284,18 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       .sort((a, b) => a.name.localeCompare(b.name)))
       .toEqual([...C4M_ADAPTER_CONTROL_ACCEPTS].sort((a, b) => a.name.localeCompare(b.name)));
     for (const row of C4M_ADAPTER_CONTROL_ACCEPTS) {
+      expect(isSliceType(row.type), row.type).toBe(true);
+    }
+    // The wn8 inventory is exactly the family==type `QueryRecord` rows
+    // outside the table; every one names the slice-adapter-owned type.
+    const queryRecordControl = vectors.filter(
+      (candidate) => candidate.kind === 'accept' && !tableNames.has(candidate.name)
+      && candidate.family === 'QueryRecord',
+    );
+    expect(queryRecordControl.map((row) => ({ name: row.name, type: row.type }))
+      .sort((a, b) => a.name.localeCompare(b.name)))
+      .toEqual([...QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS].sort((a, b) => a.name.localeCompare(b.name)));
+    for (const row of QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS) {
       expect(isSliceType(row.type), row.type).toBe(true);
     }
     const readExcluded = excludedAccepts.filter((candidate) => candidate.family === 'read');
@@ -445,6 +471,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         candidate.kind === 'accept'
         && isSliceType(candidate.type)
         && !C4M_ADAPTER_CONTROL_NAMES.has(candidate.name)
+        && !QUERY_RECORD_ADAPTER_CONTROL_NAMES.has(candidate.name)
         && (candidate.family === candidate.type || candidate.family === 'admin' || candidate.family === 'batch'
           || (candidate.family === 'read' && !EXCLUDED_STANDALONE_NAMES.has(candidate.name))),
     );
@@ -506,7 +533,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // = 606 vectors (431 accept / 175 reject). Round 373 (`InsertOp.on_conflict`
     // wire closure) appends 1 accept (the select form) and 3 InsertOp rejects,
     // and the round-2 additions append 3 more rejects
-    // = 609 vectors (432 accept / 177 reject, root counts unchanged).
+    // = 609 vectors (432 accept / 177 reject, root counts unchanged). The
+    // wn8 merge appends 3 typed reply accepts (ids 5/6/7 over the
+    // `QueryRecord` adapter) and 3 typed reply rejects = 615 vectors
+    // (435 accept / 180 reject, root counts unchanged).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     // The exact accept partition: every accept vector is either a standalone
@@ -515,10 +545,11 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // reader), `read` (Filter/FilterValue adapter controls plus the three
     // cursor root frames), `batch` (the C4m adapter-control BatchOp/QueryEntry
     // rows) and the family==type rows of the adapter-owned `DeliverMode`,
-    // `ForEachOp` and `SubscribeOp` (the same C4m adapter control). No accept
-    // vector has any other family (asserted in the sibling test above), so
-    // the union below is exhaustive.
-    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp'] as const;
+    // `ForEachOp` and `SubscribeOp` plus the wn8 typed reply `QueryRecord`
+    // rows (all through the vectors.test adapter control). No accept vector
+    // has any other family (asserted in the sibling test above), so the
+    // union below is exhaustive.
+    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord'] as const;
     const expectedAcceptNames = [
       ...NESTED_ACCEPT_VECTORS.map((row) => row.name),
       ...accepts
@@ -526,10 +557,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(432); // 609 vectors = 432 accept / 177 reject (the shared Rust oracle counts).
+    expect(accepts.length).toBe(435); // 615 vectors = 435 accept / 180 reject (the shared Rust oracle counts).
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(32); // 30 + the C4k-remainder two-entry create_cursor root and the nil record payload
-    expect(vectors.length).toBe(609);
+    expect(vectors.length).toBe(615);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {
