@@ -60,7 +60,8 @@ pub mod grant;
 pub use context::{check_grant, CheckedGrant, ExpectedGrant, GrantSlot};
 pub use data::{
     decode_subscription_data, encode_subscription_data, ReactiveError, SubscriptionData,
-    SubscriptionDataOp, SubscriptionKeyRecord, SubscriptionRecord,
+    SubscriptionDataOp, SubscriptionKeyRecord, SubscriptionRecord, KEYS_TAG, REACTIVE_ERROR_TAG,
+    REACTIVE_SUCCESS_TAG, RECORDS_TAG,
 };
 pub use envelope::{decode_push, encode_push, PushKind, SubscriptionPush};
 pub use error::SubscriptionWireError;

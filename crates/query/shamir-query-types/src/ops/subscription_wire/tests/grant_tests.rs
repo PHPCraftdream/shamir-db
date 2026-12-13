@@ -12,7 +12,7 @@ use crate::ops::subscription_wire::{
     decode_grant, encode_grant, SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
     UNSUBSCRIBE_GRANT_TAG,
 };
-use crate::read::core::query_result::QueryResult;
+use crate::read::query_result::QueryResult;
 use crate::wire::codec::wire_decode;
 use crate::wire::db_message::DbResponse;
 

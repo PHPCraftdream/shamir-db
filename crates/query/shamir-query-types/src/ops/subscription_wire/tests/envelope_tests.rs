@@ -50,7 +50,8 @@ fn five_kinds_decode_and_reencode() {
         (READY_HEX, PushKind::Ready),
         (CLOSED_HEX, PushKind::Closed),
     ] {
-        let push = decode_push(&hex(literal)).expect(kind_debug(kind));
+        let push = decode_push(&hex(literal))
+            .unwrap_or_else(|error| panic!("{}: {error:?}", kind_debug(kind)));
         assert_eq!(push, SubscriptionPush::control(kind, 1, 2));
         assert_eq!(encode_push(&push).expect("encode"), hex(literal));
     }
