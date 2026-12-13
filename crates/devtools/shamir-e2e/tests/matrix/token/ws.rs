@@ -1,6 +1,7 @@
 //! Token-authenticated native WebSocket client against a live HTTP listener.
 
 mod numeric;
+mod subscription;
 
 use std::time::{Duration, Instant};
 
