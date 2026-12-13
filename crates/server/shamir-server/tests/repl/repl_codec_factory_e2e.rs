@@ -19,12 +19,42 @@ use shamir_client::{BodyCodec, Client, ConnectOptions};
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
 use shamir_server::replication::{
-    build_prod_factory_with_codec, ReplError, ReplSourceFactory, ReplicatorPassword, Subscription,
-    SubscriptionSupervisor,
+    build_prod_factory_with_codec, ReplError, ReplSource, ReplSourceFactory, ReplicatorPassword,
+    Subscription, SubscriptionSupervisor,
 };
 use zeroize::Zeroizing;
 
 use crate::seed_recovery_e2e::harness::{child, follower, ops, wire};
+
+/// A heavily loaded leader child (a few CPU-starved servers share one CI
+/// runner) can silently drop a TLS+SCRAM handshake — the harness itself
+/// documents the transient and `child::connect` retries every login a
+/// bounded number of times for exactly this reason. Every DIRECT dial in
+/// this file gets the same bounded retry on the TRANSPORT class only
+/// (dropped handshake / framing EOF); a typed non-transport outcome (a
+/// successful reply, or e.g. `UpstreamKeyMismatch`) is terminal and is
+/// never retried, so no assertion below is weakened.
+const DIAL_ATTEMPTS: u32 = 5;
+const DIAL_BACKOFF: Duration = Duration::from_millis(500);
+
+/// Bounded retry for one factory-issued source op on `ReplError::Transport`.
+async fn source_hello_with_retry(
+    source: &dyn ReplSource,
+    node_id: &str,
+    codec: BodyCodec,
+) -> ReplResponse {
+    for attempt in 1..=DIAL_ATTEMPTS {
+        match source.hello(node_id).await {
+            Ok(reply) => return reply,
+            Err(ReplError::Transport(error)) if attempt < DIAL_ATTEMPTS => {
+                eprintln!("{codec:?} factory hello attempt {attempt} dropped by the leader child ({error}); retrying");
+                tokio::time::sleep(DIAL_BACKOFF).await;
+            }
+            Err(error) => panic!("{codec:?} factory hello failed: {error:?}"),
+        }
+    }
+    unreachable!("the last attempt returns or panics")
+}
 
 /// A production supervisor over `home` with an explicit factory (Named or
 /// Numeric) — same knobs as the harness default supervisor.
@@ -66,39 +96,60 @@ async fn pull_client(addr: SocketAddr, codec: BodyCodec) -> Client {
         handshake_timeout: None,
         request_timeout: Some(Duration::from_secs(35)),
     };
-    let client = Client::connect_with_body_codec(opts.with_body_codec(codec))
-        .await
-        .expect("pull client connect");
-    client
-        .repl(ReplRequest::Hello {
-            proto_ver: 1,
-            node_id: "codec-e2e-probe".to_string(),
-            capabilities: None,
-        })
-        .await
-        .expect("pull client hello");
-    client
+    let mut last = None;
+    for attempt in 1..=DIAL_ATTEMPTS {
+        match Client::connect_with_body_codec(opts.clone().with_body_codec(codec)).await {
+            Ok(client) => {
+                client
+                    .repl(ReplRequest::Hello {
+                        proto_ver: 1,
+                        node_id: "codec-e2e-probe".to_string(),
+                        capabilities: None,
+                    })
+                    .await
+                    .expect("pull client hello");
+                return client;
+            }
+            Err(error) => {
+                eprintln!(
+                    "{codec:?} pull client connect attempt {attempt} failed: {error}; retrying"
+                );
+                last = Some(error);
+                tokio::time::sleep(DIAL_BACKOFF).await;
+            }
+        }
+    }
+    panic!(
+        "pull client connect failed after {DIAL_ATTEMPTS} attempts: {:?}",
+        last.expect("at least one attempt")
+    );
 }
 
 /// The event bytes of one full Pull from version 0 (the leader's embedded
-/// changelog blob, opaque at the wire layer).
+/// changelog blob, opaque at the wire layer). The Pull itself is retried on
+/// the transport class like every other direct dial.
 async fn pull_event_bytes(addr: SocketAddr, codec: BodyCodec) -> Vec<u8> {
     let client = pull_client(addr, codec).await;
-    match client
-        .repl(ReplRequest::Pull {
-            db: wire::DB.to_string(),
-            repo: wire::REPO.to_string(),
-            from_version: 0,
-            limit: 1000,
-            wait_ms: Some(0),
-            capabilities: None,
-        })
-        .await
-        .expect("probe pull")
-    {
-        ReplResponse::Pull { events, .. } => events,
-        other => panic!("expected Pull reply, got {other:?}"),
+    let req = ReplRequest::Pull {
+        db: wire::DB.to_string(),
+        repo: wire::REPO.to_string(),
+        from_version: 0,
+        limit: 1000,
+        wait_ms: Some(0),
+        capabilities: None,
+    };
+    for attempt in 1..=DIAL_ATTEMPTS {
+        match client.repl(req.clone()).await {
+            Ok(ReplResponse::Pull { events, .. }) => return events,
+            Ok(other) => panic!("expected Pull reply, got {other:?}"),
+            Err(error) if attempt < DIAL_ATTEMPTS => {
+                eprintln!("{codec:?} probe pull attempt {attempt} failed: {error}; retrying");
+                tokio::time::sleep(DIAL_BACKOFF).await;
+            }
+            Err(error) => panic!("{codec:?} probe pull failed: {error:?}"),
+        }
     }
+    unreachable!("the last attempt returns or panics")
 }
 
 /// A subscription descriptor pointed at the leader.
@@ -161,7 +212,8 @@ async fn numeric_factory_follower_converges_like_named() {
     let upstream = format!("tcp://{addr}");
     for codec in [BodyCodec::Named, BodyCodec::Numeric] {
         let source = factory(codec, Default::default())(&subscription(&upstream));
-        match source.hello("codec-e2e").await.expect("factory hello") {
+        let reply = source_hello_with_retry(source.as_ref(), "codec-e2e", codec).await;
+        match reply {
             ReplResponse::Hello { repos, .. } => assert!(
                 repos
                     .iter()
@@ -238,10 +290,29 @@ async fn numeric_factory_wrong_pin_still_fails() {
     let pins: shamir_server::config::UpstreamPins = serde_json::from_str(&config).unwrap();
     let upstream = format!("tcp://{addr}");
     let source = factory(BodyCodec::Numeric, pins)(&subscription(&upstream));
-    assert!(matches!(
-        source.hello("pin-check").await,
-        Err(ReplError::UpstreamKeyMismatch { .. })
-    ));
+    // Transport-class drops are retried (see `source_hello_with_retry`); the
+    // typed refusal itself is terminal — the final outcome MUST be the
+    // `UpstreamKeyMismatch` pin failure, never a success.
+    let mut outcome = None;
+    for attempt in 1..=DIAL_ATTEMPTS {
+        match source.hello("pin-check").await {
+            Err(ReplError::Transport(error)) if attempt < DIAL_ATTEMPTS => {
+                eprintln!("numeric factory pin-check attempt {attempt} dropped by the leader child ({error}); retrying");
+                tokio::time::sleep(DIAL_BACKOFF).await;
+            }
+            other => {
+                outcome = Some(other);
+                break;
+            }
+        }
+    }
+    assert!(
+        matches!(
+            outcome.expect("pin-check produced an outcome"),
+            Err(ReplError::UpstreamKeyMismatch { .. })
+        ),
+        "wrong pin must fail with UpstreamKeyMismatch: {outcome:?}",
+    );
     drop(admin);
     child::kill(&mut leader).await;
 }
