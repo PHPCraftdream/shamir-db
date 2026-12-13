@@ -7,7 +7,7 @@ use super::super::wire_dictionary_scan_tests::{
 use super::super::wire_dictionary_scan_typegraph::snapshot_pinned_path;
 use super::wire_dictionary_scan_fixture_tests::{
     fixture_roots, fixture_scan_errors, fixture_scan_errors_at, fixture_snap_type, scan_of,
-    scan_sources_with_errors,
+    scan_sources_with_errors, subscription_root_snap_types, SUBSCRIPTION_ROOT_STUBS_SRC,
 };
 
 /// A required target is a real snapshot entry, but is reachable only by the
@@ -15,11 +15,13 @@ use super::wire_dictionary_scan_fixture_tests::{
 /// by traversal (this intentionally bypasses snapshot-loader validation).
 #[test]
 fn fixture_deleting_required_target_fails_traversal_but_present_target_is_reached() {
-    let (scan, aliases, defining) =
-        scan_of("pub struct DbRequest {} pub struct DbResponse {} pub struct B1 {}");
+    let (scan, aliases, defining) = scan_of(&format!(
+        "pub struct DbRequest {{}} pub struct DbResponse {{}} pub struct B1 {{}} {STUBS}",
+        STUBS = SUBSCRIPTION_ROOT_STUBS_SRC
+    ));
     let mut request = fixture_snap_type("struct", vec![]);
     request.requires.push("B1".to_string());
-    let snapshot = Snapshot {
+    let mut snapshot = Snapshot {
         schema_version: 1,
         roots: fixture_roots(),
         types: BTreeMap::from([
@@ -31,6 +33,9 @@ fn fixture_deleting_required_target_fails_traversal_but_present_target_is_reache
             ("B1".to_string(), fixture_snap_type("struct", vec![])),
         ]),
     };
+    for (name, snap) in subscription_root_snap_types() {
+        snapshot.types.insert(name, snap);
+    }
     let mut c = Corpus {
         scan,
         aliases,
@@ -135,14 +140,22 @@ fn fixture_qualified_paths_to_inline_type_fail_closed_with_scope_context() {
     let root_src = "pub struct DbRequest { target: crate::alpha::Target } pub struct DbResponse {}";
     let alpha_src =
         "mod hidden { pub struct Target { child: InlineChild } pub struct InlineChild {} }";
-    let ((scan, aliases, defining), scan_errs) =
-        scan_sources_with_errors(&[(root_path, root_src), (alpha_path.clone(), alpha_src)]);
+    let ((scan, aliases, defining), scan_errs) = scan_sources_with_errors(&[
+        (
+            root_path,
+            &format!("{root_src} {STUBS}", STUBS = SUBSCRIPTION_ROOT_STUBS_SRC),
+        ),
+        (alpha_path.clone(), alpha_src),
+    ]);
     let mut types = ["DbRequest", "DbResponse", "Target", "InlineChild"]
         .into_iter()
         .map(|name| (name.to_string(), fixture_snap_type("struct", vec![])))
         .collect::<BTreeMap<_, _>>();
     types.insert("Target".to_string(), fixture_snap_type("struct", vec![]));
     types.get_mut("Target").unwrap().path = Some("src/alpha.rs".to_string());
+    for (name, snap) in subscription_root_snap_types() {
+        types.insert(name, snap);
+    }
     assert_eq!(
         snapshot_pinned_path(&types["Target"], &defining["Target"]),
         Some(&alpha_path),
