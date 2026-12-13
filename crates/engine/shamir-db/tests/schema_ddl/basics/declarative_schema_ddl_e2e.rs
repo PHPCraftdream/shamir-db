@@ -17,6 +17,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::write::insert;
+use shamir_query_types::filter::FilterValue;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -527,4 +528,141 @@ async fn ddl_phase_b_through_reopen() {
     )
     .await;
     assert!(ok.is_ok(), "valid write after reopen should pass");
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Test 6: legacy rule-catalogue projection compatibility (#2073, lane E)
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The independently pinned legacy rule projection: the exact logical
+/// catalogue rule set a pre-conversion writer produced, in the flat
+/// (de-interned, string-path) projection the schema getter hands back.
+/// Hand-frozen from the current master writer's contract
+/// (`schema_codec::serialise_rules_flat` / `insert_constraint_fields`).
+///
+/// - paths are `List[Str]` (de-interned through the repo interner; a swapped
+///   or lost interner mapping changes a path and fails here);
+/// - flat constraints with numeric `Int` bounds (`max_len: 255`,
+///   `required: true`);
+/// - a typed expression default (`{"$param": "actor"}`): a writer or reader
+///   that drops the expression (degrades it to a literal, or to nothing)
+///   fails the exact comparison below;
+/// - false flags are absent (`keyset_safe`, `auto_now`, `auto_now_add`,
+///   `nullable`, `unsigned`, `unique`): a writer that starts emitting false
+///   flags fails here;
+/// - protocol keys are the named strings (`path`, `type`, `max_len`, ...):
+///   any numeric protocol key re-projection fails here.
+///
+/// This literal is NOT derived by calling today's serializer; it is a
+/// hand-pinned value the live projection must keep matching.
+fn legacy_rule_projection() -> QueryValue {
+    let email = {
+        let mut m = shamir_types::types::common::new_map();
+        m.insert(
+            "path".to_string(),
+            QueryValue::List(vec![QueryValue::Str("email".to_string())]),
+        );
+        m.insert("type".to_string(), QueryValue::Str("string".to_string()));
+        m.insert("max_len".to_string(), QueryValue::Int(255));
+        m.insert("required".to_string(), QueryValue::Bool(true));
+        QueryValue::Map(m)
+    };
+    let created_by = {
+        let mut m = shamir_types::types::common::new_map();
+        m.insert(
+            "path".to_string(),
+            QueryValue::List(vec![QueryValue::Str("created_by".to_string())]),
+        );
+        m.insert("type".to_string(), QueryValue::Str("string".to_string()));
+        let mut default = shamir_types::types::common::new_map();
+        default.insert("$param".to_string(), QueryValue::Str("actor".to_string()));
+        m.insert("default".to_string(), QueryValue::Map(default));
+        QueryValue::Map(m)
+    };
+    QueryValue::List(vec![email, created_by])
+}
+
+#[tokio::test]
+async fn ddl_legacy_rule_projection_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys_path = dir.path().join("meta.redb");
+
+    // Session 1: install the rules whose projection is frozen above — an
+    // email rule with flat numeric constraints and a false-flag shape, plus
+    // a typed expression default on `created_by`.
+    {
+        let db = ShamirDb::init(SystemStoreConfig::Fjall(sys_path.clone()))
+            .await
+            .unwrap();
+        db.create_db("testdb").await.expect("create_db");
+
+        let mut b = Batch::new();
+        b.id(1);
+        b.create_repo("cr", ddl::create_repo("main").tables(["users"]));
+        db.execute(
+            "testdb",
+            &b.to_request_via_msgpack().expect("batch request encoding"),
+        )
+        .await
+        .unwrap();
+
+        let result = exec_set_schema(
+            &db,
+            "testdb",
+            "ss",
+            "users",
+            vec![
+                ddl::field(["email"]).string().max_len(255).required(),
+                ddl::field(["created_by"])
+                    .string()
+                    .default(FilterValue::Param {
+                        name: "actor".to_string(),
+                    }),
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(r_bool(&result, "ok"), Some(true));
+        assert_eq!(r_int(&result, "schema_version"), Some(1));
+    }
+
+    // Session 2: reopen and read through the schema getter. The getter's
+    // rule projection (the writer's stored rule projection, de-interned)
+    // must equal the pinned legacy fixture exactly.
+    let db = reopen_durable(sys_path).await;
+    let mut b = Batch::new();
+    b.id(2);
+    b.get_table_schema("gs", ddl::get_table_schema("users"));
+    let resp = db
+        .execute(
+            "testdb",
+            &b.to_request_via_msgpack().expect("batch request encoding"),
+        )
+        .await
+        .unwrap();
+    let result = resp.results["gs"].records[0].as_value().as_ref().clone();
+    assert_eq!(
+        result.get("get_table_schema"),
+        Some(&QueryValue::Str("users".to_string()))
+    );
+    assert_eq!(result.get("schema_version"), Some(&QueryValue::Int(1)));
+    assert_eq!(
+        result.get("schema"),
+        Some(&legacy_rule_projection()),
+        "rule projection drifted from the pinned legacy catalogue bytes"
+    );
+
+    // The rule is still enforced after the reopen: missing required email
+    // fails, a conforming record passes.
+    let bad = try_insert(&db, "testdb", "users", mpack!({"created_by": "system"})).await;
+    assert!(bad.is_err(), "missing required email must be rejected");
+    assert!(bad.unwrap_err().contains("missing_required"));
+    let ok = try_insert(
+        &db,
+        "testdb",
+        "users",
+        mpack!({"email": "alice@example.com", "created_by": "system"}),
+    )
+    .await;
+    assert!(ok.is_ok(), "conforming write must pass: {:?}", ok.err());
 }
