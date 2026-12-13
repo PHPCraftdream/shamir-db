@@ -31,7 +31,9 @@ async fn apply_on_other_db(
         db.execute_as(OWNER, OTHER_DB, &request),
     )
     .await?;
-    Ok(response.results["apply"].records[0].as_value().into_owned())
+    Ok(super::helpers::reply_value(
+        &response.results["apply"].records[0],
+    ))
 }
 
 fn outcome(result: &Result<QueryValue, BatchError>) -> &str {
