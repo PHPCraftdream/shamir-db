@@ -28,12 +28,16 @@
 #[path = "../tests/recovery_gap/pin_tests.rs"]
 mod pin_tests;
 
+#[cfg(test)]
+#[path = "../tests/recovery_gap/codec_tests.rs"]
+mod codec_tests;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use scc::hash_map::Entry;
-use shamir_client::{Client, ConnectOptions};
+use shamir_client::{BodyCodec, BodyCodecOptions, Client, ConnectOptions};
 use shamir_collections::THasher;
 use shamir_query_types::wire::repl::ReplResponse;
 use tokio::sync::Mutex;
@@ -55,17 +59,48 @@ struct ReplicatorCreds {
     password: ReplicatorPassword,
     server_name: String,
     pins: Arc<PinPolicy>,
+    body_codec: BodyCodec,
 }
+
+impl ReplicatorCreds {
+    /// The request body codec every dial of this factory's sources uses.
+    /// Module-private read (unit seam) — the codec is decided once at
+    /// factory build time and never mutated.
+    fn body_codec(&self) -> BodyCodec {
+        self.body_codec
+    }
+}
+
 /// Build a production [`ReplSourceFactory`] from the resolved replicator
 /// credentials. Returns `None` when no `replicator_user` / `replicator_password`
 /// is configured — with no credentials there is nothing to connect *as*, so
 /// the supervisor is constructed without a factory (any `active` subscription
 /// then logs and is skipped by reconcile until creds are configured).
+/// Every source dials with the `Named` body codec — byte-identical to the
+/// historical behaviour; the numeric opt-in is
+/// [`build_prod_factory_with_codec`].
 pub fn build_prod_factory(
     user: Option<String>,
     password: Option<ReplicatorPassword>,
     server_name: String,
     upstream_pins: UpstreamPins,
+) -> Option<ReplSourceFactory> {
+    build_prod_factory_with_codec(user, password, server_name, upstream_pins, BodyCodec::Named)
+}
+
+/// [`build_prod_factory`] with an explicit request body codec (wire-dict-3
+/// opt-in). Every source the factory builds — including a rebuilt source
+/// after the supervisor restarts a subscription — dials with `body_codec`;
+/// pin policy, auth, deadlines and the `None` credential semantics are
+/// identical to the default builder. The production launcher does not call
+/// this yet: the rollout decision stays with the owner, so `Named` remains
+/// the shipped default.
+pub fn build_prod_factory_with_codec(
+    user: Option<String>,
+    password: Option<ReplicatorPassword>,
+    server_name: String,
+    upstream_pins: UpstreamPins,
+    body_codec: BodyCodec,
 ) -> Option<ReplSourceFactory> {
     let (user, password) = match (user, password) {
         (Some(u), Some(p)) if !u.is_empty() && !p.reveal().is_empty() => (u, p),
@@ -75,6 +110,7 @@ pub fn build_prod_factory(
         user,
         password,
         server_name,
+        body_codec,
         pins: Arc::new(PinPolicy {
             configured: upstream_pins,
             learned: scc::HashMap::with_hasher(THasher::default()),
@@ -153,21 +189,15 @@ impl LazyWireSource {
         }
     }
 
-    /// Return the connected inner source, establishing the session on first
-    /// call. Connect failures are surfaced as transient
-    /// [`ReplError::Transport`] so the loop retries with backoff.
-    async fn connected(&self) -> Result<Arc<WireReplSource>, ReplError> {
-        let mut guard = self.inner.lock().await;
-        if let Some(src) = guard.as_ref() {
-            return Ok(src.clone());
-        }
-        let addr = parse_upstream_addr(&self.upstream)
-            .map_err(|e| ReplError::Transport(format!("upstream '{}': {e}", self.upstream)))?;
+    /// The exact dial options one [`LazyWireSource`] session uses, pinned
+    /// codec included (unit seam — the pure decision point `connected`
+    /// consumes, observable without a network).
+    fn dial_options(creds: &ReplicatorCreds, addr: SocketAddr) -> BodyCodecOptions {
         let opts = ConnectOptions {
             addr,
-            server_name: self.creds.server_name.clone(),
-            username: self.creds.user.clone(),
-            password: Zeroizing::new(self.creds.password.reveal().as_bytes().to_vec()),
+            server_name: creds.server_name.clone(),
+            username: creds.user.clone(),
+            password: Zeroizing::new(creds.password.reveal().as_bytes().to_vec()),
             // Pin policy is enforced after all handshake checks, before replication requests.
             accept_new_host: true,
             trusted_pin: None,
@@ -180,10 +210,25 @@ impl LazyWireSource {
             handshake_timeout: None,
             request_timeout: Some(std::time::Duration::from_secs(35)),
         };
-        let client = Client::connect(opts).await.map_err(|e| {
-            warn!(upstream = %self.upstream, error = %e, "supervisor: upstream connect failed");
-            ReplError::Transport(e.to_string())
-        })?;
+        opts.with_body_codec(creds.body_codec)
+    }
+
+    /// Return the connected inner source, establishing the session on first
+    /// call. Connect failures are surfaced as transient
+    /// [`ReplError::Transport`] so the loop retries with backoff.
+    async fn connected(&self) -> Result<Arc<WireReplSource>, ReplError> {
+        let mut guard = self.inner.lock().await;
+        if let Some(src) = guard.as_ref() {
+            return Ok(src.clone());
+        }
+        let addr = parse_upstream_addr(&self.upstream)
+            .map_err(|e| ReplError::Transport(format!("upstream '{}': {e}", self.upstream)))?;
+        let client = Client::connect_with_body_codec(Self::dial_options(&self.creds, addr))
+            .await
+            .map_err(|e| {
+                warn!(upstream = %self.upstream, error = %e, "supervisor: upstream connect failed");
+                ReplError::Transport(e.to_string())
+            })?;
         self.creds.pins.check(addr, client.server_pub_key_pin())?;
         let src = Arc::new(WireReplSource::new(client));
         *guard = Some(src.clone());
