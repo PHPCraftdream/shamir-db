@@ -422,9 +422,7 @@ pub(super) async fn run_status(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute(database, &request).await?;
-    Ok(response.results["status"].records[0]
-        .as_value()
-        .into_owned())
+    Ok(reply_value(&response.results["status"].records[0]))
 }
 
 pub(super) async fn run_plan(
@@ -446,7 +444,7 @@ pub(super) async fn run_plan(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute(database, &request).await?;
-    Ok(response.results["plan"].records[0].as_value().into_owned())
+    Ok(reply_value(&response.results["plan"].records[0]))
 }
 
 pub(super) async fn run_apply(
@@ -470,7 +468,7 @@ pub(super) async fn run_apply(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute_as(OWNER, database, &request).await?;
-    Ok(response.results["apply"].records[0].as_value().into_owned())
+    Ok(reply_value(&response.results["apply"].records[0]))
 }
 
 /// Run a single database-level admin op (create/rename/drop db) through the
@@ -486,7 +484,22 @@ pub(super) async fn run_admin_op(
     b.op(alias, op);
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute(session, &request).await?;
-    Ok(response.results[alias].records[0].as_value().into_owned())
+    Ok(reply_value(&response.results[alias].records[0]))
+}
+
+/// Project a reply record into its payload `QueryValue` view. Typed
+/// records serialize through the carrier's named form (the same bytes the
+/// named wire writer emits), so the historical field assertions keep
+/// reading the same projection.
+pub(super) fn reply_value(record: &shamir_query_types::read::QueryRecord) -> QueryValue {
+    match record {
+        shamir_query_types::read::QueryRecord::Direct(value) => value.clone(),
+        shamir_query_types::read::QueryRecord::TypedReply(reply) => {
+            let bytes = rmp_serde::to_vec_named(reply).expect("typed reply projects to named");
+            rmp_serde::from_slice(&bytes).expect("typed reply payload is a map value")
+        }
+        other => other.as_value().into_owned(),
+    }
 }
 
 pub(super) fn field<'a>(value: &'a QueryValue, key: &str) -> &'a QueryValue {

@@ -16,10 +16,16 @@ pub enum SchemaMigrationChecksumValidation {
 pub struct SchemaMigrationInFlight {
     pub migration_id: String,
     pub ordinal: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_index: Option<u32>,
     pub fence_generation: u64,
     pub status: String,
+    /// Recorded evidence of an in-doubt or failed event, when the journal
+    /// carries it. Present from the first numeric form (O2): the typed
+    /// reply never drops the actionable recovery reason. Absent on the
+    /// wire when `None`, exactly like the legacy named projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_doubt_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,6 +40,7 @@ pub struct SchemaMigrationStatusRequest {
 pub struct SchemaMigrationAppliedEntry {
     pub id: String,
     pub ordinal: u64,
+    #[serde(with = "crate::wire::scalars::checksum32")]
     pub checksum: [u8; 32],
 }
 
@@ -44,7 +51,11 @@ pub struct SchemaMigrationStatusResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_applied_id: Option<String>,
     pub last_applied_ordinal: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::wire::scalars::checksum32::option"
+    )]
     pub last_applied_checksum: Option<[u8; 32]>,
     pub checksum_validation: SchemaMigrationChecksumValidation,
     #[serde(default, skip_serializing_if = "Option::is_none")]

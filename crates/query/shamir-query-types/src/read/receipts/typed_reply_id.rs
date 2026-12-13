@@ -13,11 +13,11 @@ pub enum ReplyTypeId {
     SeedRepositoryStatusReserved = 3,
     /// Changes-since response.
     ChangesSinceResponseDeferred = 4,
-    /// Deferred schema-migration apply result.
+    /// Schema-migration apply result.
     SchemaMigrationApplyResultDeferred = 5,
-    /// Deferred schema-migration plan result.
+    /// Schema-migration plan result.
     SchemaMigrationPlanResultDeferred = 6,
-    /// Deferred schema-migration status result.
+    /// Schema-migration status result.
     SchemaMigrationStatusResultDeferred = 7,
 }
 

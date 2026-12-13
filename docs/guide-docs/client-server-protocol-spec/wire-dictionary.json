@@ -6271,7 +6271,7 @@
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "hand-written serde impl: wire mode serializes as the one-entry externally tagged map {reply_type_id: payload}, named mode as the inner DTO payload projection; reply ids 0-2 (ExportStartReceipt / ExportStatusReceipt / ExportCancelReceipt) are supported, 3-7 deferred; the hand-written Deserialize half lives in the sibling file src/read/receipts/typed_reply_dto_decode.rs",
+   "reason": "hand-written serde impl: wire mode serializes as the one-entry externally tagged map {reply_type_id: payload}, named mode as the inner DTO payload projection; reply ids 0-2 (ExportStartReceipt / ExportStatusReceipt / ExportCancelReceipt), 4 (ChangesSinceResponse) and 5-7 (SchemaMigrationApplyResult / PlanResult / StatusResult) are supported, 3 stays reserved (neither emitted nor accepted); the hand-written Deserialize half lives in the sibling file src/read/receipts/typed_reply_dto_decode.rs",
    "serde": [],
    "variants": [
     {
@@ -6312,6 +6312,62 @@
        "name": "0",
        "wire": "0",
        "type": "ExportCancelReceipt",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "ChangesSinceResponse",
+     "wire": "ChangesSinceResponse",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "ChangesSinceResponse",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "SchemaMigrationApplyResult",
+     "wire": "SchemaMigrationApplyResult",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SchemaMigrationApplyResult",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "SchemaMigrationPlanResult",
+     "wire": "SchemaMigrationPlanResult",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SchemaMigrationPlanResult",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "SchemaMigrationStatusResult",
+     "wire": "SchemaMigrationStatusResult",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SchemaMigrationStatusResult",
        "serde": []
       }
      ]
@@ -14943,7 +14999,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "named",
-   "reason": "persisted format (applied-migration result recorded in the journal; also rides the QueryValue bridge)",
+   "reason": "typed reply record DTO (reply id 5): numeric mode carries the one-entry reply envelope at the record slot, named mode keeps the historical apply projection (bin checksum via the mode-aware checksum32 helper); the persisted journal event is the separate JournalEvent type",
    "serde": [],
    "fields": [
     {
@@ -14968,7 +15024,12 @@
      "name": "checksum",
      "wire": "checksum",
      "type": "[u8; 32]",
-     "serde": []
+     "serde": [
+      {
+       "name": "with",
+       "value": "crate::wire::scalars::checksum32"
+      }
+     ]
     },
     {
      "name": "status",
@@ -15018,8 +15079,7 @@
       }
      ]
     }
-   ],
-   "unreachable_reason": "unvisited: response-only payload of the application-schema apply arm; no reachable field type names it"
+   ]
   },
   "SchemaMigrationErrorCode": {
    "crate": "shamir-query-types",
@@ -15089,8 +15149,7 @@
      "shape": "unit",
      "serde": []
     }
-   ],
-   "unreachable_reason": "unvisited: response-only error enum (referenced as super::SchemaMigrationErrorCode by SchemaMigrationStatusResult, itself unvisited)"
+   ]
   },
   "SchemaMigrationWarning": {
    "crate": "shamir-query-types",
@@ -15136,8 +15195,7 @@
      "shape": "unit",
      "serde": []
     }
-   ],
-   "unreachable_reason": "unvisited: response-only warning DTO referenced only by other unvisited schema-migration types"
+   ]
   },
   "SchemaMigrationPlanRequest": {
    "crate": "shamir-query-types",
@@ -15247,8 +15305,7 @@
       }
      ]
     }
-   ],
-   "unreachable_reason": "unvisited: schema-migration plan DTO referenced only by other unvisited types"
+   ]
   },
   "SchemaMigrationPlanResult": {
    "crate": "shamir-query-types",
@@ -15256,7 +15313,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "named",
-   "reason": "persisted format (migration plan; also rides the QueryValue bridge)",
+   "reason": "typed reply record DTO (reply id 6): numeric mode carries the one-entry reply envelope at the record slot, named mode keeps the historical plan projection byte-for-byte (bin checksums via the checksum32 helper and the reply_predecessor codec)",
    "serde": [],
    "fields": [
     {
@@ -15275,13 +15332,23 @@
      "name": "checksum",
      "wire": "checksum",
      "type": "[u8; 32]",
-     "serde": []
+     "serde": [
+      {
+       "name": "with",
+       "value": "crate::wire::scalars::checksum32"
+      }
+     ]
     },
     {
      "name": "predecessor",
      "wire": "predecessor",
      "type": "SchemaMigrationPredecessor",
-     "serde": []
+     "serde": [
+      {
+       "name": "with",
+       "value": "reply_predecessor"
+      }
+     ]
     },
     {
      "name": "operations",
@@ -15345,8 +15412,7 @@
       }
      ]
     }
-   ],
-   "unreachable_reason": "unvisited: response-only payload of the application-schema plan arm; no reachable field type names it"
+   ]
   },
   "SchemaMigrationTarget": {
    "crate": "shamir-query-types",
@@ -15506,8 +15572,7 @@
      "shape": "unit",
      "serde": []
     }
-   ],
-   "unreachable_reason": "unvisited: response-only sub-enum of SchemaMigrationStatusResult (itself unvisited)"
+   ]
   },
   "SchemaMigrationInFlight": {
    "crate": "shamir-query-types",
@@ -15515,7 +15580,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "named",
-   "reason": "persisted format (migration journal in-flight entry; also rides the QueryValue bridge)",
+   "reason": "nested payload of the typed status reply (reply id 7): named mode keeps the historical projection including the additive in_doubt_reason evidence key; the persisted journal event is the separate JournalEvent type",
    "serde": [],
    "fields": [
     {
@@ -15537,6 +15602,10 @@
      "serde": [
       {
        "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
       }
      ]
     },
@@ -15551,9 +15620,22 @@
      "wire": "status",
      "type": "String",
      "serde": []
+    },
+    {
+     "name": "in_doubt_reason",
+     "wire": "in_doubt_reason",
+     "type": "Option<String>",
+     "serde": [
+      {
+       "name": "default"
+      },
+      {
+       "name": "skip_serializing_if",
+       "value": "Option::is_none"
+      }
+     ]
     }
-   ],
-   "unreachable_reason": "unvisited: response-only payload of SchemaMigrationStatusResult (itself unvisited)"
+   ]
   },
   "SchemaMigrationStatusRequest": {
    "crate": "shamir-query-types",
@@ -15588,7 +15670,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "named",
-   "reason": "persisted format (one applied migration as recorded in the journal)",
+   "reason": "nested payload of the typed status reply (reply id 7): named mode keeps the historical bin checksum, numeric mode carries the array-of-32 form",
    "serde": [],
    "fields": [
     {
@@ -15607,10 +15689,14 @@
      "name": "checksum",
      "wire": "checksum",
      "type": "[u8; 32]",
-     "serde": []
+     "serde": [
+      {
+       "name": "with",
+       "value": "crate::wire::scalars::checksum32"
+      }
+     ]
     }
-   ],
-   "unreachable_reason": "unvisited: response-only payload inside SchemaMigrationStatusResult (itself unvisited)"
+   ]
   },
   "SchemaMigrationStatusResult": {
    "crate": "shamir-query-types",
@@ -15618,7 +15704,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "named",
-   "reason": "persisted format (migration status/journal view; also rides the QueryValue bridge)",
+   "reason": "typed reply record DTO (reply id 7): numeric mode carries the one-entry reply envelope at the record slot, named mode keeps the historical status projection byte-for-byte (bin checksums, snake_case verdicts, additive fence_generation/applied)",
    "serde": [],
    "fields": [
     {
@@ -15664,6 +15750,10 @@
       {
        "name": "skip_serializing_if",
        "value": "Option::is_none"
+      },
+      {
+       "name": "with",
+       "value": "crate::wire::scalars::checksum32::option"
       }
      ]
     },
@@ -15725,8 +15815,7 @@
       }
      ]
     }
-   ],
-   "unreachable_reason": "unvisited: response-only payload of the application-schema status arm; no reachable field type names it"
+   ]
   },
   "SchemaMigrationMetadata": {
    "crate": "shamir-query-types",
@@ -16382,7 +16471,7 @@
      "serde": []
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "SecretString": {
    "crate": "shamir-types",
@@ -16400,14 +16489,14 @@
      "note": "private field; (de)serialized transparently"
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "QueryValue": {
    "crate": "shamir-types",
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "named",
-   "reason": "shared with QueryValue bridge; type alias of Value<String> with a hand-written serde impl â€” NOT a tagged enum on the wire: it serializes raw scalars, sequences and maps. It is a TERMINAL for dictionary KEYS (self-describing shapes; user data keys stay strings), so the completeness closure deliberately stops here Per-variant \"wire\" labels repeat the variant name for reference only: NO variant-name key is emitted on the wire - the impl is self-describing (raw scalars/sequences/maps or inner payload), not an externally tagged enum.",
+   "reason": "shared with QueryValue bridge; type alias of Value<String> with a hand-written serde impl — NOT a tagged enum on the wire: it serializes raw scalars, sequences and maps. It is a TERMINAL for dictionary KEYS (self-describing shapes; user data keys stay strings), so the completeness closure deliberately stops here Per-variant \"wire\" labels repeat the variant name for reference only: NO variant-name key is emitted on the wire - the impl is self-describing (raw scalars/sequences/maps or inner payload), not an externally tagged enum.",
    "serde": [],
    "variants": [
     {
@@ -16562,7 +16651,7 @@
      "note": "serialized as map with dynamic (user-data) keys"
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "TMap": {
    "crate": "shamir-collections",
@@ -16572,7 +16661,7 @@
    "reason": "generic type alias TMap<K, V> = IndexMap<K, V, THasher>; wire instantiations: TMap<String, QueryEntry>, TMap<String, u64>, TMap<String, QueryResult>, TMap<String, TMap<String, EdgeKind>>, TMap<String, InternerDelta>, TMap<String, FilterValue>; insertion-order map with string keys",
    "serde": [],
    "fields": [],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "TSet": {
    "crate": "shamir-collections",
@@ -16583,7 +16672,7 @@
    "unreachable_reason": "external: reached only through QueryValue::Set, whose members the completeness closure does not follow (QueryValue is a terminal node)",
    "serde": [],
    "fields": [],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "ByteBuf": {
    "crate": "serde_bytes",
@@ -16646,7 +16735,7 @@
      ]
     }
    ],
-   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified â€” the scanner sees only shamir-query-types source"
+   "note": "external-crate type: LISTED in the dictionary but its internal shape is NOT machine-verified — the scanner sees only shamir-query-types source"
   },
   "ApiTokenMode": {
    "crate": "shamir-query-types",
