@@ -4,7 +4,6 @@
 
 use crate::ops::subscription_wire::{
     check_grant, decode_grant, CheckedGrant, ExpectedGrant, GrantSlot, SubscribeGrant,
-    SubscriptionResultValue, UnsubscribeGrant,
 };
 
 fn subscribe_expectation(sources_count: u64) -> ExpectedGrant {
@@ -18,7 +17,8 @@ fn unsubscribe_expectation(sub_id: u64) -> ExpectedGrant {
 /// An activated subscribe grant passes with the exact sources count.
 #[test]
 fn granted_subscribe_slot_passes() {
-    let slot = GrantSlot::new("s", &decode_active_hex(), subscribe_expectation(1));
+    let granted = decode_active_hex();
+    let slot = GrantSlot::new("s", &granted, subscribe_expectation(1));
     let checked = slot.read().expect("granted slot");
     assert_eq!(
         checked,
@@ -37,7 +37,7 @@ fn refused_subscribe_slot_passes_without_id() {
     let CheckedGrant::Subscribe(grant) = &checked else {
         panic!("expected tag 9");
     };
-    assert_eq!(grant.sub(), None);
+    assert_eq!(grant.sub, None);
     assert!(grant.error.is_some());
 }
 
@@ -45,13 +45,10 @@ fn refused_subscribe_slot_passes_without_id() {
 /// u64::MAX.
 #[test]
 fn unsubscribe_slot_echoes_the_original_id() {
-    let checked = GrantSlot::new(
-        "u",
-        &decode_max_unsub_hex(),
-        unsubscribe_expectation(u64::MAX),
-    )
-    .read()
-    .expect("unsubscribe slot");
+    let max_unsub = decode_max_unsub_hex();
+    let checked = GrantSlot::new("u", &max_unsub, unsubscribe_expectation(u64::MAX))
+        .read()
+        .expect("unsubscribe slot");
     assert_eq!(checked.unsubscribed_sub_id(), Some(u64::MAX));
     assert_eq!(checked.sub(), None);
 }
@@ -60,7 +57,8 @@ fn unsubscribe_slot_echoes_the_original_id() {
 /// refused (count mismatch).
 #[test]
 fn sources_count_mismatch_is_refused() {
-    let slot = GrantSlot::new("s", &decode_active_hex(), subscribe_expectation(3));
+    let active = decode_active_hex();
+    let slot = GrantSlot::new("s", &active, subscribe_expectation(3));
     let error = slot.read().expect_err("count mismatch");
     assert!(matches!(
         error,
