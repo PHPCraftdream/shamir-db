@@ -14,7 +14,7 @@ fn hex(s: &str) -> Vec<u8> {
 
 /// A strict decoder must refuse its input; a wrongly accepted value is
 /// printed so the CI log names it.
-fn assert_refused<T: std::fmt::Debug, E>(result: Result<T, E>) {
+fn assert_refused<T: std::fmt::Debug, E: std::fmt::Debug>(result: Result<T, E>) {
     assert!(result.is_err(), "expected refusal, got {result:?}");
 }
 

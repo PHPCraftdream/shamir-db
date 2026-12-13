@@ -555,16 +555,20 @@ fn u64_overflow_window_is_exact_numeric_and_refused_named() {
     let named = named_bytes(&reply);
     let bookmark_pos = named
         .windows(9)
-        .position(|window| window == [0x09, 0xcf, 0x80, 0, 0, 0, 0, 0, 0])
+        .position(|window| window == [0xcf, 0x80, 0, 0, 0, 0, 0, 0, 0])
         .unwrap_or_else(|| {
             panic!(
-                "typed named bookmark must be the exact uint64: named {}",
-                hex_head(&named, 24)
+                "typed named bookmark must be the exact uint64 (cf 80 00..): named {}",
+                hex_head(&named, 96)
             )
         });
-    assert_eq!(named[bookmark_pos + 1], 0xcf, "uint64 marker");
+    assert!(
+        named[..bookmark_pos].ends_with(b"upstream_bookmark"),
+        "the uint64 follows the named key: named {}",
+        hex_head(&named, 96)
+    );
     let decoded: SeedSubscriptionLiveStatus = rmp_serde::from_slice(&named).expect("named decode");
-    assert_eq!(decoded, reply);
+    assert_eq!(envelope(decoded.subscriptions), reply);
     // The legacy named producer lowers such a leaf to a decimal STRING;
     // the strict typed decode refuses that shape (never guesses u64).
     let legacy = record(vec![

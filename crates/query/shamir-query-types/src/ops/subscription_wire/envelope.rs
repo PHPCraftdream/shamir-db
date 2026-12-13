@@ -230,7 +230,7 @@ impl<'de> Visitor<'de> for PushVisitor {
                     id.0
                 )));
             }
-            match id {
+            match id.0 {
                 0 => kind = Some(map.next_value::<StrictU64>()?.0),
                 1 => sub = Some(map.next_value::<StrictU64>()?.0),
                 2 => seq = Some(map.next_value::<StrictU64>()?.0),
