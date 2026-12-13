@@ -20,7 +20,8 @@ use shamir_client::{
 };
 
 use shamir_server::config::{
-    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
+    Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, SecurityConfig,
+    TlsConfig,
 };
 use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
 use shamir_test_diag::FlakeGuard;
@@ -154,7 +155,20 @@ fn make_config(temp: &TempDir) -> Config {
             cert_path: data_dir.join("cert.pem"),
             key_path: data_dir.join("key.pem"),
         },
-        security: Default::default(),
+        // auth_init rate limit ABOVE the default 10/s: the limiter runs a
+        // 60-second post-boot warmup window in which the effective rate is
+        // rate/4 (shamir-connect `InMemoryRateLimiter::effective_rate_per_sec`,
+        // `WARMUP_DIVISOR = 4`), i.e. 2 tokens of burst capacity at the
+        // default. The matrix boots fresh servers per test and several legs
+        // dial 5+ SCRAM sessions back-to-back (plus one first frame per
+        // resume connection) within that window, so the default starves the
+        // third handshake — the server drops the connection before the
+        // challenge and the client sees `PeerEof`. 1_000/s gives a 250-token
+        // warmup bucket, far above any leg's dial count.
+        security: SecurityConfig {
+            auth_init_rate_per_second: 1_000,
+            ..Default::default()
+        },
         audit: Default::default(),
         observability: shamir_server::config::ObservabilityConfig {
             addr: String::new(),
