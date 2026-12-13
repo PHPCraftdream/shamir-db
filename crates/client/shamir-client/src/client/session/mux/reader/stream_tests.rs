@@ -160,7 +160,7 @@ async fn terminal_without_closed_drains_with_cause() {
     let state = make_state();
     let (mut writer, reader) = tokio::io::duplex(4096);
     let task = spawn_reader(reader, &state);
-    let (_tx, rx, mut term) = register_sub(&state, 3);
+    let (_tx, mut rx, term) = register_sub(&state, 3);
 
     write_raw(&mut writer, frames::SLOW_CONSUMER_SUB3).await;
     writer.shutdown().await.expect("shutdown writer");
