@@ -25,8 +25,8 @@ use crate::client::session::client::{Client, SessionMeta};
 use crate::client::session::entry::resume_security::ProtectedResumeBuffer;
 use crate::client::session::entry::{phase_name, session_meta, PHASE_TCP};
 use crate::client::session::options::{
-    BrowserResumeOptions, BrowserWsOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions,
-    SecureResumeOptions,
+    BodyCodecLocalResumeOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions,
+    ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
 };
 use crate::client::session::token::{AuthKind, TokenWsOptions};
 use crate::client::transport::token::dial_token_ws;
@@ -190,12 +190,18 @@ impl Client {
     /// whole sequence including the upgrade.
     pub async fn connect_ws_browser(opts: BrowserWsOptions) -> Result<Self, ClientError> {
         let _ = default_provider().install_default();
+        // wire-dict-3: read the caller's codec selection before the options
+        // are moved into the handshake (same post-assemble carry pattern as
+        // `connect_with_body_codec`).
+        let body_codec = opts.body_codec;
         let username = NormalizedUsername::from_raw(&opts.inner.username)
             .map_err(|e| ClientError::InvalidUsername(e.to_string()))?;
         let phase = Arc::new(AtomicU8::new(PHASE_TCP));
         let handshake_timeout = opts.inner.handshake_timeout;
         let fut = Self::handshake_ws_browser(opts, username, phase.clone());
-        bound_handshake(handshake_timeout, &phase, fut).await
+        let mut client = bound_handshake(handshake_timeout, &phase, fut).await?;
+        client.body_codec = body_codec;
+        Ok(client)
     }
 
     async fn handshake_ws_browser(
@@ -207,6 +213,7 @@ impl Client {
             inner,
             origin,
             trust,
+            ..
         } = opts;
         let dialed = dial_ws_browser(
             inner.addr,
@@ -227,6 +234,9 @@ impl Client {
     /// authenticated by the TLS certificate check against `opts.trust`, and
     /// the pinned hash is carried onto the resumed session unchanged.
     pub async fn resume_ws_browser(opts: BrowserResumeOptions) -> Result<Self, ClientError> {
+        // wire-dict-3: carry the caller's codec selection onto the resumed
+        // session (same additive post-assemble pattern as `connect_ws_browser`).
+        let body_codec = opts.body_codec;
         let ticket = ProtectedResumeBuffer(Zeroizing::new(opts.inner.ticket));
         let _ = default_provider().install_default();
         let mut dialed = dial_ws_browser(
@@ -247,7 +257,7 @@ impl Client {
         )
         .await?;
 
-        Ok(Self::assemble(
+        let mut client = Self::assemble(
             dialed.read,
             dialed.write,
             SessionMeta {
@@ -263,7 +273,9 @@ impl Client {
                 auth: AuthKind::Scram,
             },
             LifecycleHooks::default(),
-        ))
+        );
+        client.body_codec = body_codec;
+        Ok(client)
     }
 
     /// [`Client::resume`] over the plain loopback TCP listener (`kind: tcp`,
@@ -342,6 +354,54 @@ impl Client {
             },
             LifecycleHooks::default(),
         ))
+    }
+
+    /// [`Client::resume_ws`] with an explicit request body codec
+    /// (wire-dict-3, additive); `Named` keeps today's bytes.
+    pub async fn resume_ws_with_body_codec(
+        opts: BodyCodecResumeOptions,
+    ) -> Result<Self, ClientError> {
+        Self::resume_ws_secure_with_body_codec(opts).await
+    }
+
+    /// [`Client::resume_ws_secure`] with an explicit request body codec
+    /// (wire-dict-3, additive); the resume wire exchange and its
+    /// transcript are unchanged and `Named` keeps today's bytes.
+    pub async fn resume_ws_secure_with_body_codec(
+        opts: BodyCodecResumeOptions,
+    ) -> Result<Self, ClientError> {
+        let mut client = Self::resume_ws_secure(opts.inner).await?;
+        client.body_codec = opts.body_codec;
+        Ok(client)
+    }
+
+    /// [`Client::resume_plain`] with an explicit request body codec
+    /// (wire-dict-3, additive); `Named` keeps today's bytes.
+    pub async fn resume_plain_with_body_codec(
+        opts: BodyCodecResumeOptions,
+    ) -> Result<Self, ClientError> {
+        // `resume_plain` takes the plain-`Vec` options; the ticket copy moves
+        // straight into its wiped buffer, the secure original wipes on drop.
+        let secure = opts.inner;
+        let plain = ResumeOptions {
+            addr: secure.addr,
+            server_name: secure.server_name,
+            ticket: secure.ticket.to_vec(),
+            pinned_hash: secure.pinned_hash,
+        };
+        let mut client = Self::resume_plain(plain).await?;
+        client.body_codec = opts.body_codec;
+        Ok(client)
+    }
+
+    /// [`Client::resume_local`] with an explicit request body codec
+    /// (wire-dict-3, additive); `Named` keeps today's bytes.
+    pub async fn resume_local_with_body_codec(
+        opts: BodyCodecLocalResumeOptions,
+    ) -> Result<Self, ClientError> {
+        let mut client = Self::resume_local(opts.inner).await?;
+        client.body_codec = opts.body_codec;
+        Ok(client)
     }
 
     /// Open a session with an API token over the native token WebSocket

@@ -22,9 +22,9 @@ pub use session::{ApiToken, AuthKind, TokenHttpClient, TokenHttpOptions, TokenWs
 pub use transport::token::{TokenEndpoint, TokenTrust};
 
 pub use session::{
-    bound_until, resolve_host, BodyCodec, BodyCodecOptions, BrowserResumeOptions, BrowserWsOptions,
-    Client, ConnectLocalOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions,
-    SecureResumeOptions,
+    bound_until, resolve_host, BodyCodec, BodyCodecLocalOptions, BodyCodecLocalResumeOptions,
+    BodyCodecOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions, Client,
+    ConnectLocalOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
 };
 
 #[cfg(test)]
