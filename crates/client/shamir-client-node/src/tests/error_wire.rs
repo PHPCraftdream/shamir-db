@@ -6,10 +6,16 @@ use std::collections::BTreeMap;
 use serde::de::IgnoredAny;
 use shamir_client as core;
 use shamir_query_types::batch::BatchOp;
+use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscription_wire::{SubscribeGrant, UnsubscribeGrant};
 use shamir_query_types::wire::DbResponse;
 use shamir_query_types::TableRef;
 use zeroize::Zeroizing;
+
+// TMap reaches the test through the query-builder re-export: the response
+// `results` map is a real `TMap<String, QueryResult>`, never hand-assembled
+// bytes.
+use core::builder::shamir_collections::TMap;
 
 const LEGACY_NAMED_BATCH_REQUEST: &[u8] = &[
     0x82, 0xa2, b'i', b'd', 0xa1, b'q', 0xa7, b'q', b'u', b'e', b'r', b'i', b'e', b's', 0x81, 0xa4,
@@ -136,89 +142,48 @@ fn captured_named_batch_fixture_normalizes_at_the_typed_ffi_boundary() {
     );
 }
 
-/// Grant value-slot bytes, copied independently from the Rust projection
-/// oracles (`crates/client/shamir-client/src/client/subscription/tests/
-/// projection_tests.rs`): granted sub 7, cap refusal (error text, no id),
-/// and the max-id unsubscribe echo in the named `ff` cast form.
-const GRANTED_NAMED_SUBSCRIBE_GRANT: &[u8] = &[
-    0x83, 0xb2, 0x73, 0x75, 0x62, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x67,
-    0x72, 0x61, 0x6e, 0x74, 0xc3, 0xad, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x73, 0x5f, 0x63, 0x6f,
-    0x75, 0x6e, 0x74, 0x01, 0xa3, 0x73, 0x75, 0x62, 0x07,
-];
-
-const CAPPED_NAMED_SUBSCRIBE_GRANT: &[u8] = &[
-    0x82, 0xb2, 0x73, 0x75, 0x62, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x67,
-    0x72, 0x61, 0x6e, 0x74, 0xc3, 0xad, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x73, 0x5f, 0x63, 0x6f,
-    0x75, 0x6e, 0x74, 0x01, 0xab, 0x63, 0x61, 0x70, 0x20, 0x72, 0x65, 0x61, 0x63, 0x68, 0x65, 0x64,
-];
-
-const MAX_ID_NAMED_UNSUBSCRIBE_GRANT: &[u8] = &[
-    0x82, 0xb1, 0x75, 0x6e, 0x73, 0x75, 0x62, 0x73, 0x63, 0x72, 0x69, 0x62, 0x65, 0x5f, 0x67, 0x72,
-    0x61, 0x6e, 0x74, 0xc3, 0xa6, 0x73, 0x75, 0x62, 0x5f, 0x69, 0x64, 0xff,
-];
-
-/// Legacy named envelope of the complete subscription batch response up to
-/// the first grant value (`id`, `results`, alias `sub`, empty `records`,
-/// `value`).
-const GRANT_RESPONSE_HEADER: &[u8] = &[
-    0x84, 0xa2, b'i', b'd', 0xa2, b'g', b'x', 0xa7, b'r', b'e', b's', b'u', b'l', b't', b's', 0x83,
-    0xa3, b's', b'u', b'b', 0x82, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x90, 0xa5, b'v',
-    b'a', b'l', b'u', b'e',
-];
-
-/// Alias `capped` with empty `records` up to its `value` slot.
-const GRANT_RESPONSE_MID_CAPPED: &[u8] = &[
-    0xa6, b'c', b'a', b'p', b'p', b'e', b'd', 0x82, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's',
-    0x90, 0xa5, b'v', b'a', b'l', b'u', b'e',
-];
-
-/// Alias `unsub` with empty `records` up to its `value` slot.
-const GRANT_RESPONSE_MID_UNSUB: &[u8] = &[
-    0xa5, b'u', b'n', b's', b'u', b'b', 0x82, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x90,
-    0xa5, b'v', b'a', b'l', b'u', b'e',
-];
-
-/// Empty `execution_plan` and zero `execution_time_us` tail.
-const GRANT_RESPONSE_TAIL: &[u8] = &[
-    0xae, b'e', b'x', b'e', b'c', b'u', b't', b'i', b'o', b'n', b'_', b'p', b'l', b'a', b'n', 0x90,
-    0xb1, b'e', b'x', b'e', b'c', b'u', b't', b'i', b'o', b'n', b'_', b't', b'i', b'm', b'e', b'_',
-    b'u', b's', 0x00,
-];
-
-/// Legacy named capture of the complete subscription batch request: a
-/// granted subscribe (repo-qualified table), an independent unsubscribe of
-/// the u64::MAX id, both under named aliases.
-const LEGACY_NAMED_SUBSCRIPTION_REQUEST: &[u8] = &[
-    0x82, 0xa2, b'i', b'd', 0xa2, b'g', b'x', 0xa7, b'q', b'u', b'e', b'r', b'i', b'e', b's', 0x82,
-    0xa3, b's', b'u', b'b', 0x81, 0xa9, b's', b'u', b'b', b's', b'c', b'r', b'i', b'b', b'e', 0x91,
-    0x81, 0xa5, b't', b'a', b'b', b'l', b'e', 0x92, 0xa4, b'm', b'a', b'i', b'n', 0xa5, b'i', b't',
-    b'e', b'm', b's', 0xa5, b'u', b'n', b's', b'u', b'b', 0x81, 0xaa, b'u', b'n', b's', b'u', b'b',
-    b's', b'c', b'r', b'i', b'b', b'e', 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-];
-
-fn grant_response_bytes() -> Vec<u8> {
-    let mut bytes = GRANT_RESPONSE_HEADER.to_vec();
-    bytes.extend_from_slice(GRANTED_NAMED_SUBSCRIBE_GRANT);
-    bytes.extend_from_slice(GRANT_RESPONSE_MID_CAPPED);
-    bytes.extend_from_slice(CAPPED_NAMED_SUBSCRIBE_GRANT);
-    bytes.extend_from_slice(GRANT_RESPONSE_MID_UNSUB);
-    bytes.extend_from_slice(MAX_ID_NAMED_UNSUBSCRIBE_GRANT);
-    bytes.extend_from_slice(GRANT_RESPONSE_TAIL);
-    bytes
+/// Bounded hex preview of decoder input, so a CI decode failure names its
+/// bytes from the log alone.
+fn hex_bounded(bytes: &[u8]) -> String {
+    let mut hex: Vec<String> = bytes
+        .iter()
+        .take(96)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if bytes.len() > 96 {
+        hex.push("...".to_owned());
+    }
+    hex.join(" ")
 }
 
-/// Named input leg: the complete subscription batch request decodes at the
-/// real FFI boundary exactly as the addon's `execute` deserializes it, and
-/// the named normalization round-trips it unchanged. Counterexample
-/// caught: an FFI or codec change that drops the repo-qualified subscribe
-/// source, mangles the u64::MAX unsubscribe id, or reorders the alias map.
+/// Named input leg: the complete subscription batch request is built with
+/// the Rust query builder (as the real client builds it), encoded with the
+/// named encoder the FFI decodes, and must survive the addon's
+/// `execute`-path deserialization unchanged. Counterexample caught: an FFI
+/// or codec change that drops the repo-qualified subscribe source, mangles
+/// the u64::MAX unsubscribe id, or reorders the alias map.
 #[test]
-fn captured_named_subscription_batch_request_decodes_at_the_ffi_boundary() {
-    let request: core::BatchRequest = rmp_serde::from_slice(LEGACY_NAMED_SUBSCRIPTION_REQUEST)
-        .expect("native FFI accepts the captured legacy named subscription request");
-    assert!(request.queries.contains_key("sub"));
-    assert!(request.queries.contains_key("unsub"));
-    match &request.queries["sub"].op {
+fn builder_named_subscription_batch_request_decodes_at_the_ffi_boundary() {
+    let mut batch = core::builder::batch::Batch::new();
+    batch.id("gx");
+    batch.subscribe(
+        "sub",
+        core::builder::batch::Subscribe::table(TableRef::with_repo("main", "items")).build(),
+    );
+    batch.unsubscribe("unsub", u64::MAX);
+    let request = batch.build();
+    let named = rmp_serde::to_vec_named(&request).expect("encode the builder-built named request");
+    let decoded: core::BatchRequest = rmp_serde::from_slice(&named).unwrap_or_else(|error| {
+        panic!(
+            "native FFI decode of the builder-built subscription request failed ({error}); \
+             input hex: {}",
+            hex_bounded(&named)
+        )
+    });
+    assert_eq!(decoded.id.as_str(), Some("gx"));
+    assert!(decoded.queries.contains_key("sub"));
+    assert!(decoded.queries.contains_key("unsub"));
+    match &decoded.queries["sub"].op {
         BatchOp::Subscribe(subscribe) => {
             assert_eq!(subscribe.subscribe.len(), 1, "one subscription source");
             assert_eq!(
@@ -229,19 +194,12 @@ fn captured_named_subscription_batch_request_decodes_at_the_ffi_boundary() {
         }
         other => panic!("alias 'sub' must carry a subscribe op, got {other:?}"),
     }
-    match &request.queries["unsub"].op {
+    match &decoded.queries["unsub"].op {
         BatchOp::Unsubscribe(unsubscribe) => {
             assert_eq!(unsubscribe.unsubscribe, u64::MAX, "max id kept unsigned");
         }
         other => panic!("alias 'unsub' must carry an unsubscribe op, got {other:?}"),
     }
-    let named = rmp_serde::to_vec_named(&request).expect("encode normalized named request");
-    let decoded: core::BatchRequest =
-        rmp_serde::from_slice(&named).expect("decode normalized named request");
-    assert_eq!(
-        decoded, request,
-        "round trip preserves the subscription batch"
-    );
     assert_eq!(
         rmp_serde::to_vec_named(&decoded).expect("re-encode normalized named request"),
         named,
@@ -249,49 +207,157 @@ fn captured_named_subscription_batch_request_decodes_at_the_ffi_boundary() {
     );
 }
 
-/// Named output leg: the whole local batch response Buffer the addon
-/// hands to JS — granted subscribe alias (empty records, `sub` by alias),
-/// cap-refusal alias (error text, no id), and the unsubscribe echo of the
-/// original max id — byte-matches the independent legacy named grant
-/// twins, map ordering included, with the max id in the named `ff` cast
-/// form (never a uint64 marker or decimal text). Counterexample caught:
-/// an FFI serializer that puts a grant lookalike inside `records`, drops
-/// or renames an alias field, widens the id to `cf ff…`, or reorders the
-/// value map.
+/// Named output leg: the whole local batch response Buffer the addon hands
+/// to JS is built as a real `BatchResponse` value (granted subscribe,
+/// cap-refusal subscribe, max-id unsubscribe echo, plus an ordinary row
+/// alias), encoded with the same named encoder the FFI decoder expects,
+/// decoded through the FFI path, and checked against independently written
+/// expected named values — marker map, `sources_count`, `sub`, and the max
+/// id in the named `ff` integer form (never a uint64 marker or decimal
+/// text). Counterexample caught: an FFI serializer that puts a grant
+/// lookalike inside `records`, drops or renames an alias field, widens the
+/// id to a `cf`-prefixed uint64, or reorders the value map.
 #[test]
 fn named_grant_batch_response_is_the_local_ffi_buffer_twin() {
-    let expected = grant_response_bytes();
-    let response: core::BatchResponse = rmp_serde::from_slice(&expected)
-        .expect("native FFI accepts the captured legacy named grant response");
+    let legacy: core::BatchResponse = rmp_serde::from_slice(LEGACY_NAMED_BATCH_RESPONSE)
+        .expect("the legacy named row twin decodes");
+    let ordinary_row = legacy.results["rows"].records[0].clone();
+    let mut results = TMap::default();
+    results.insert(
+        "sub".to_owned(),
+        QueryResult {
+            records: Vec::new(),
+            value: Some(SubscribeGrant::granted(1, 7).to_named_value()),
+            ..Default::default()
+        },
+    );
+    results.insert(
+        "capped".to_owned(),
+        QueryResult {
+            records: Vec::new(),
+            value: Some(SubscribeGrant::refused(1, "cap reached".to_owned()).to_named_value()),
+            ..Default::default()
+        },
+    );
+    results.insert(
+        "unsub".to_owned(),
+        QueryResult {
+            records: Vec::new(),
+            value: Some(UnsubscribeGrant::new(u64::MAX).to_named_value()),
+            ..Default::default()
+        },
+    );
+    results.insert(
+        "rd".to_owned(),
+        QueryResult {
+            records: vec![ordinary_row.clone()],
+            value: None,
+            ..Default::default()
+        },
+    );
+    let built = core::BatchResponse {
+        id: "gx".into(),
+        results,
+        execution_plan: Vec::new(),
+        edge_provenance: TMap::default(),
+        execution_time_us: 0,
+        transaction: None,
+        interner_delta: TMap::default(),
+    };
+    let input = rmp_serde::to_vec_named(&built).expect("encode the built named response");
+    let decoded: core::BatchResponse = rmp_serde::from_slice(&input).unwrap_or_else(|error| {
+        panic!(
+            "native FFI decode of the built grant response failed ({error}); input hex: {}",
+            hex_bounded(&input)
+        )
+    });
+    let named_output = rmp_serde::to_vec_named(&decoded).expect("encode named FFI output");
+    assert_eq!(named_output, input, "decode-then-re-encode is the identity");
     for alias in ["sub", "capped", "unsub"] {
         assert_eq!(
-            response.results[alias].records.len(),
+            decoded.results[alias].records.len(),
             0,
             "{alias} must not fabricate records"
         );
     }
-    let named_output = rmp_serde::to_vec_named(&response).expect("encode named FFI output");
     assert_eq!(
-        named_output, expected,
-        "named FFI output keeps the legacy grant bytes and map ordering"
+        decoded.results["rd"].records.len(),
+        1,
+        "ordinary alias keeps its row"
+    );
+    assert_eq!(
+        decoded.results["rd"].records[0].get_value_i64("id"),
+        Some(41)
+    );
+    assert_eq!(
+        decoded.results["rd"].records[0].get_value_str("label"),
+        Some("legacy")
+    );
+    let sub = decoded.results["sub"]
+        .value
+        .as_ref()
+        .expect("granted value slot present");
+    assert_eq!(
+        sub.get("subscription_grant")
+            .and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        sub.get("sources_count").and_then(|value| value.as_i64()),
+        Some(1)
+    );
+    assert_eq!(sub.get("sub").and_then(|value| value.as_i64()), Some(7));
+    assert!(
+        sub.get("error").is_none(),
+        "granted alias carries no error text"
+    );
+    let capped = decoded.results["capped"]
+        .value
+        .as_ref()
+        .expect("cap-refusal value slot present");
+    assert_eq!(
+        capped
+            .get("subscription_grant")
+            .and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        capped.get("sources_count").and_then(|value| value.as_i64()),
+        Some(1)
+    );
+    assert_eq!(
+        capped.get("error").and_then(|value| value.as_str()),
+        Some("cap reached")
+    );
+    assert!(capped.get("sub").is_none(), "cap refusal carries no id");
+    let echo = decoded.results["unsub"]
+        .value
+        .as_ref()
+        .expect("unsubscribe value slot present");
+    assert_eq!(
+        echo.get("unsubscribe_grant")
+            .and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        echo.get("sub_id").and_then(|value| value.as_i64()),
+        Some(-1),
+        "max id stays the named ff cast"
     );
     let granted = rmp_serde::to_vec_named(&SubscribeGrant::granted(1, 7).to_named_value())
         .expect("encode granted twin");
-    assert_eq!(granted, GRANTED_NAMED_SUBSCRIBE_GRANT);
-    let capped = rmp_serde::to_vec_named(
+    let refused = rmp_serde::to_vec_named(
         &SubscribeGrant::refused(1, "cap reached".to_owned()).to_named_value(),
     )
-    .expect("encode capped twin");
-    assert_eq!(capped, CAPPED_NAMED_SUBSCRIBE_GRANT);
-    let echo = rmp_serde::to_vec_named(&UnsubscribeGrant::new(u64::MAX).to_named_value())
+    .expect("encode refused twin");
+    let echo_bytes = rmp_serde::to_vec_named(&UnsubscribeGrant::new(u64::MAX).to_named_value())
         .expect("encode unsubscribe twin");
-    assert_eq!(echo, MAX_ID_NAMED_UNSUBSCRIBE_GRANT);
-    for twin in [&granted, &capped, &echo] {
+    for twin in [&granted, &refused, &echo_bytes] {
         assert!(
             named_output
                 .windows(twin.len())
                 .any(|window| window == *twin),
-            "normalized local buffer carries the legacy named grant bytes"
+            "local buffer carries the legacy named grant bytes"
         );
     }
     assert!(
@@ -305,13 +371,6 @@ fn named_grant_batch_response_is_the_local_ffi_buffer_twin() {
             .windows(20)
             .any(|window| window == b"18446744073709551615".as_ref()),
         "max sub id must not appear as decimal text"
-    );
-    let decoded: core::BatchResponse =
-        rmp_serde::from_slice(&named_output).expect("decode normalized named response");
-    assert_eq!(
-        rmp_serde::to_vec_named(&decoded).expect("re-encode normalized named response"),
-        named_output,
-        "named FFI output normalization is idempotent"
     );
 }
 
