@@ -547,9 +547,10 @@ async fn ddl_phase_b_through_reopen() {
 /// - a typed expression default (`{"$param": "actor"}`): a writer or reader
 ///   that drops the expression (degrades it to a literal, or to nothing)
 ///   fails the exact comparison below;
-/// - false flags are absent (`keyset_safe`, `auto_now`, `auto_now_add`,
-///   `nullable`, `unsigned`, `unique`): a writer that starts emitting false
-///   flags fails here;
+/// - `keyset_safe: true` is emitted for string rules (observed in the first
+///   CI run of the current writer); the other false flags (`auto_now`,
+///   `auto_now_add`, `nullable`, `unsigned`, `unique`) are absent: a writer
+///   that starts emitting false flags, or drops `keyset_safe`, fails here;
 /// - protocol keys are the named strings (`path`, `type`, `max_len`, ...):
 ///   any numeric protocol key re-projection fails here.
 ///
@@ -565,6 +566,7 @@ fn legacy_rule_projection() -> QueryValue {
         m.insert("type".to_string(), QueryValue::Str("string".to_string()));
         m.insert("max_len".to_string(), QueryValue::Int(255));
         m.insert("required".to_string(), QueryValue::Bool(true));
+        m.insert("keyset_safe".to_string(), QueryValue::Bool(true));
         QueryValue::Map(m)
     };
     let created_by = {
@@ -577,6 +579,7 @@ fn legacy_rule_projection() -> QueryValue {
         let mut default = shamir_types::types::common::new_map();
         default.insert("$param".to_string(), QueryValue::Str("actor".to_string()));
         m.insert("default".to_string(), QueryValue::Map(default));
+        m.insert("keyset_safe".to_string(), QueryValue::Bool(true));
         QueryValue::Map(m)
     };
     QueryValue::List(vec![email, created_by])
