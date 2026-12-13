@@ -47,7 +47,7 @@ fn numeric_gap_and_controls_match_frozen_vectors() {
         (PushKind::Ready, "83000301010202"),
         (PushKind::Closed, "83000401010202"),
     ] {
-        let frame = encode_outer_frame(kind, 1, 2, None, None, BodyCodec::Numeric)
+        let frame = encode_outer_frame(kind.clone(), 1, 2, None, None, BodyCodec::Numeric)
             .expect("numeric control encode");
         assert_eq!(hex(&frame), expected, "{kind:?}");
         let push = decode_push(&frame).unwrap();
@@ -66,10 +66,10 @@ fn named_frames_stay_byte_identical_to_the_named_envelope() {
         (PushKind::Ready, None, None),
         (PushKind::Closed, None, None),
     ] {
-        let frame = encode_outer_frame(kind, 1, 2, data, gap_at, BodyCodec::Named)
+        let frame = encode_outer_frame(kind.clone(), 1, 2, data, gap_at, BodyCodec::Named)
             .expect("named frame encode");
         let envelope = PushEnvelope {
-            push: kind,
+            push: kind.clone(),
             sub: 1,
             seq: 2,
             data: data.map(<[u8]>::to_vec),

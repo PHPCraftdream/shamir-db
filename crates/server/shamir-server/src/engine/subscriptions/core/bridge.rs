@@ -32,7 +32,6 @@ use crate::subscriptions::filter_eval::{bytes_to_arc, CompiledFilterSlot};
 use crate::subscriptions::journal_drain::JournalDrain;
 use crate::subscriptions::journal_source::wait_for_closed;
 use crate::subscriptions::payload::{make_snapshot_data, make_snapshot_keys_data};
-use crate::subscriptions::profile::BridgeProfile;
 use crate::subscriptions::push::{
     encode_outer_frame, make_deliver_data, push_required_gated, try_push_event_gated,
 };
@@ -42,6 +41,7 @@ use crate::subscriptions::target_match::{
 };
 #[cfg(test)]
 use crate::subscriptions::tests::bridge::bridge_snapshot_cut_tests;
+use crate::subscriptions::BridgeProfile;
 
 /// RAII drop-guard that removes a subscription's registry slot on EVERY
 /// bridge-task exit path — natural stream completion, an early error return,

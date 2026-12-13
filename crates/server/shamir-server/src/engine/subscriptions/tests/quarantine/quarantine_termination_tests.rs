@@ -37,7 +37,7 @@ use tokio::sync::mpsc;
 
 use super::super::super::bridge::bridge_task;
 use super::super::super::registry::SubscriptionRegistry;
-use super::super::BridgeProfile;
+use crate::subscriptions::BridgeProfile;
 
 /// In-memory `ShamirDb` with db "app" and repo "main" (one "items" table) —
 /// same fixture style as `bridge_snapshot_cut_tests.rs::database`.

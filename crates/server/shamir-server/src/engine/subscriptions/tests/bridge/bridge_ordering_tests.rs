@@ -408,10 +408,10 @@ struct RecordsEvent {
     commit_version: u64,
 }
 
-fn op_str(op: SubscriptionDataOp) -> &'static str {
+fn op_str(op: SubscriptionDataOp) -> String {
     match op {
-        SubscriptionDataOp::Put => "put",
-        SubscriptionDataOp::Delete => "delete",
+        SubscriptionDataOp::Put => "put".to_owned(),
+        SubscriptionDataOp::Delete => "delete".to_owned(),
     }
 }
 

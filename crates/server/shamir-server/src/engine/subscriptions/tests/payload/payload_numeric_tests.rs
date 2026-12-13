@@ -20,10 +20,10 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(crate) fn op_str(op: SubscriptionDataOp) -> &'static str {
+pub(crate) fn op_str(op: SubscriptionDataOp) -> String {
     match op {
-        SubscriptionDataOp::Put => "put",
-        SubscriptionDataOp::Delete => "delete",
+        SubscriptionDataOp::Put => "put".to_owned(),
+        SubscriptionDataOp::Delete => "delete".to_owned(),
     }
 }
 
