@@ -25,21 +25,11 @@ fn expect_numeric_push(case: &str, input: &[u8], sub: u64, seq: u64, kind: PushK
     assert_eq!(
         envelope.push,
         kind,
-        "case={case} input={}: decoded kind={:?}, expected {kind:?}",
+        "case={case} kind, input={}",
         hex(input)
     );
-    assert_eq!(
-        envelope.sub,
-        sub,
-        "case={case} input={}: decoded sub={}, expected {sub}",
-        hex(input)
-    );
-    assert_eq!(
-        envelope.seq,
-        seq,
-        "case={case} input={}: decoded seq={}, expected {seq}",
-        hex(input)
-    );
+    assert_eq!(envelope.sub, sub, "case={case} sub, input={}", hex(input));
+    assert_eq!(envelope.seq, seq, "case={case} seq, input={}", hex(input));
 }
 
 fn expect_refused(case: &str, input: &[u8]) {
