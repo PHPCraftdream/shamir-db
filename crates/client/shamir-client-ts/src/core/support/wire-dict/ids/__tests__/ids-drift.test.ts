@@ -336,9 +336,9 @@ const PINNED_SKIP_VALUES: ReadonlySet<string> = new Set(['Option::is_none', 'is_
 
 // Mirrors of the closed C4c-2 seeds of `generate-nested.ts`; item 4 adds the
 // `tx_committed` payload seed.
-const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'Filter', 'FilterValue', 'ListActivityReq', 'ListShapeStatsReq', 'ResetShapeStatsReq', 'ByteBuf', 'InsertedRecord', 'QueryValue', 'FieldRuleDto', 'QueryRecord', 'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp']);
+const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'Filter', 'FilterValue', 'ListActivityReq', 'ListShapeStatsReq', 'ResetShapeStatsReq', 'ByteBuf', 'InsertedRecord', 'QueryValue', 'FieldRuleDto', 'QueryRecord', 'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'BatchRequest', 'QueryEntry', 'SubBatchOp', 'ForEachOp', 'BatchOp', 'DeliverMode', 'SubscribeOp']); // round C4m: +the batch request graph adapter seeds (mirror of `C4M_ADAPTER_ORACLE_SEEDS` in `../../c4l-seeds.ts`; execute_oracle_tests.rs FRAME A/B/C, request_tests.rs 620-748, write_ops/{deliver_mode,for_each_op,subscribe_op}_tests.rs pin the bytes)
 const ADAPTER_MEMBER_STRUCT_SEEDS: ReadonlySet<string> = new Set(['StatusRepository', 'DeleteOp', 'CallOp', 'SubscriptionSource', 'GroupBy', 'CreateRepoOp', 'AlterRepoOp', 'SetOp', 'UpdateOp', 'InsertOp', 'ConstraintsDto', 'CreateIndexOp', 'ReadQuery', 'QueryResult', 'AddSchemaRuleOp', 'CreateTableOp', 'SetTableSchemaOp']); const C4F_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['StatusRepository', 'SchemaMigrationTarget']); const C4J2_SLICE_ADDITIONS: ReadonlySet<string> = new Set(['Pagination', 'SelectItem']); // round C4j2 mirrors + the audit fix: the base58 addition `SchemaMigrationTarget` enters the addition gate; round C4j admits `SchemaMigrationStatusRequest` (STATUS_NUMERIC payload pins its bytes) Round C4hi: the six seeded adapter-riding structs (mirror of `ADAPTER_MEMBER_STRUCT_SEEDS` in `../nested-seeds.ts`); round C4j: +SetOp/+UpdateOp/+InsertOp; round C4j2: the round's own additions gate (mirror of `C4J2_SLICE_ADDITIONS` in `../pinned-member-facts.ts`); round C4k remainder: +ReadQuery/+QueryResult/+AddSchemaRuleOp/+CreateTableOp/+SetTableSchemaOp (the five adapter-riding read/DDL structs; read_query_tests.rs 21-432, query_result_tests.rs 44-279, ddl_ops_side/*_op_tests.rs).
-const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed', 'record', 'batch', 'tx_batch']); const EXT_ENUM_VARIANT_FORM_SEEDS: ReadonlySet<string> = new Set(['SelectExpr::add', 'SelectExpr::sub', 'SelectExpr::mul', 'SelectExpr::div', 'Pagination::After']); // round C4k remainder: +`record` — the `DbResponse::Record` root is now pinned byte for byte by the exact literals of `converted/roots_side/cursor_roots_tests.rs` (NUMERIC `81 1b 81 00 07` / NAMED); `create_cursor`/`cursor_page` carry slice-STRUCT payloads and close WITHOUT a seed; round C4l: +`batch`/+`tx_batch` (the `DbResponse::Batch`/`TxBatch` roots ride the adapter-owned `BatchResponse`; `batch_response_tests.rs` / `execute_oracle_tests.rs` pin the bytes) // Round grammar fail-closed enum gate seeds (independent mirror of `EXT_ENUM_VARIANT_FORM_SEEDS` in `../nested-seeds.ts`; exact `Enum::variant` keys whose variant members ride a widened member form) — the recursive `Box<SelectExpr>` rider is now keyed by the EXACT enum+variant+field+type map below (audit hardening).
+const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed', 'record', 'batch', 'tx_batch', 'execute', 'tx_execute']); const EXT_ENUM_VARIANT_FORM_SEEDS: ReadonlySet<string> = new Set(['SelectExpr::add', 'SelectExpr::sub', 'SelectExpr::mul', 'SelectExpr::div', 'Pagination::After']); // round C4k remainder: +`record` — the `DbResponse::Record` root is now pinned byte for byte by the exact literals of `converted/roots_side/cursor_roots_tests.rs` (NUMERIC `81 1b 81 00 07` / NAMED); `create_cursor`/`cursor_page` carry slice-STRUCT payloads and close WITHOUT a seed; round C4l: +`batch`/+`tx_batch` (the `DbResponse::Batch`/`TxBatch` roots ride the adapter-owned `BatchResponse`; `batch_response_tests.rs` / `execute_oracle_tests.rs` pin the bytes); round C4m: +`execute`/+`tx_execute` (the two request roots' payloads ride the adapter-owned `BatchRequest`; `execute_oracle_tests.rs` FRAME A/B/C and `request_tests.rs` 620-748 pin the bytes) // Round grammar fail-closed enum gate seeds (independent mirror of `EXT_ENUM_VARIANT_FORM_SEEDS` in `../nested-seeds.ts`; exact `Enum::variant` keys whose variant members ride a widened member form) — the recursive `Box<SelectExpr>` rider is now keyed by the EXACT enum+variant+field+type map below (audit hardening).
 const EXT_ENUM_BOX_MEMBER_SEEDS: Readonly<Record<string, Readonly<Record<string, string>>>> = { 'SelectExpr::add': { left: 'Box<SelectExpr>', right: 'Box<SelectExpr>' }, 'SelectExpr::sub': { left: 'Box<SelectExpr>', right: 'Box<SelectExpr>' }, 'SelectExpr::mul': { left: 'Box<SelectExpr>', right: 'Box<SelectExpr>' }, 'SelectExpr::div': { left: 'Box<SelectExpr>', right: 'Box<SelectExpr>' } }; // mirror of `EXT_ENUM_BOX_MEMBER_SEEDS` in `../nested-seeds.ts` (one line: 1000-line budget)
 const ROOT_ENUM_PAYLOAD_SEEDS_MIRROR: ReadonlySet<string> = new Set(['DbRequest:repl', 'DbResponse:repl']); const VEC_FIELD_PATH_MEMBER_SEEDS: ReadonlySet<string> = new Set(['GroupBy.fields']); // Round C4d INDEPENDENT root-qualified enum-payload seed mirror of `ROOT_ENUM_PAYLOAD_SEEDS` in `../nested-seeds.ts`: keys are `<root>:<wire>`; round C4l: +`DbResponse:repl` (the ReplResponse goldens). round C4hi MEMBER-LEVEL pair-gate mirror of `VEC_FIELD_PATH_MEMBER_SEEDS` in `../nested-seeds.ts`: exact `${typeName}.${field.wire}` keys whose membership rides the exact `Vec<FieldPath>` widening (`group_by_tests.rs` 17, 21, 26-29, 94-96), conjoined with STRUCT_ORACLE_SEEDS and ADAPTER_MEMBER_STRUCT_SEEDS; the SAME set also gates the ext-enum variant-member pair gate via `${enumName}::${variant.wire}.${field.wire}` keys — none exist today, so the enum gate admits nothing (fail closed).
 function selectedEnumPayloadVariants(root: string): readonly string[] {
@@ -520,30 +520,30 @@ describe('wire dictionary id tables drift', () => {
     expect(generateIdTables(mutated)).not.toBe(committedIds);
   });
 
-  it('serde facts on fields of an excluded MIXED variant do not trigger or change the output', () => {
-    // Control: `execute` is a mixed variant (member `batch` of type `BatchRequest`, outside the
-    // slice), so it is excluded from the payload table BEFORE any serde validation. Adding the
-    // facts the generator fail-closes on to its TERMINAL field must neither throw nor alter the
-    // generated text. (Round C4a moved `tx_commit` INTO the slice via `VisibilityWait`.)
+  it('serde facts on the fields of the now-selected execute variant are validated fail-closed', () => {
+    // Round C4m admitted `execute` over the adapter-owned `BatchRequest`, so
+    // EVERY field passes the mirror (`query_version` terminal, `db` String,
+    // `batch` via ADAPTER_SEEDS) and strict validation RUNS on all. The
+    // control mutates `query_version` (already carrying the pinned
+    // `default_query_version` fact) with an unpinned `deserialize_with`:
+    // the generator must throw its typed error, never pass silently.
     const mutated: Snapshot = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     const variant = (mutated.types['DbRequest']!.variants ?? []).find((v) => v.wire === 'execute')!;
     expect(variant.shape).toBe('struct');
-    expect(
-      variant.fields!.some((field) => {
-        const base = shortName(unwrapBase(field.type));
-        return !(baseIsTerminal(base) || SLICE.has(base));
-      }),
-    ).toBe(true);
-    const terminalField = variant.fields!.find((field) => {
+    const inSlice = (field: { type: string }): boolean => {
       const base = shortName(unwrapBase(field.type));
-      return baseIsTerminal(base) || SLICE.has(base);
-    })!;
+      return baseIsTerminal(base) || SLICE.has(base) || ADAPTER_SEEDS.has(base);
+    };
+    expect(variant.fields!.every(inSlice)).toBe(true);
+    const terminalField = variant.fields!.find((field) => field.wire === 'query_version')!;
     (terminalField as unknown as { serde: { name: string; value?: string }[] }).serde = [
       { name: 'default' },
       { name: 'skip_serializing_if', value: 'Option::is_none' },
       { name: 'deserialize_with', value: 'de_some' },
     ];
-    expect(generateIdTables(mutated)).toBe(committedIds);
+    expect(() => generateIdTables(mutated)).toThrowError(
+      'wire dictionary nested tables: deserialize_with on nested field "query_version"',
+    );
   });
 
   for (const { root, table, count } of ROOTS) {

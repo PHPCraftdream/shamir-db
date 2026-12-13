@@ -43,6 +43,18 @@ import { SCHEMA_MIGRATION_METADATA_ADAPTER } from './impl/c4l/schema-migration-m
 import { SCHEMA_MIGRATION_OP_ADAPTER } from './impl/c4l/schema-migration-op.js';
 import { SCHEMA_MIGRATION_SUBMISSION_ADAPTER } from './impl/c4l/schema-migration-submission.js';
 import { REPL_REQUEST_ADAPTER, REPL_RESPONSE_ADAPTER } from './impl/c4l/repl-roots.js';
+// Round C4m: the batch request graph adapters (the recursive batch component
+// and the subscribe shapes; their modules live in `c4m/`). The adapters
+// resolve their peer adapters through the deferred slice codec, never
+// through direct imports, so the `BatchRequest → QueryEntry → BatchOp →
+// SubBatchOp/ForEachOp → BatchRequest` cycle stays load-safe.
+import { BATCH_REQUEST_ADAPTER } from './c4m/batch-request.js';
+import { QUERY_ENTRY_ADAPTER } from './c4m/query-entry.js';
+import { SUB_BATCH_OP_ADAPTER } from './c4m/sub-batch-op.js';
+import { FOR_EACH_OP_ADAPTER } from './c4m/for-each-op.js';
+import { BATCH_OP_ADAPTER } from './c4m/batch-op.js';
+import { DELIVER_MODE_ADAPTER } from './c4m/deliver-mode.js';
+import { SUBSCRIBE_OP_ADAPTER } from './c4m/subscribe-op.js';
 
 const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [DURABILITY_OVERRIDE_ADAPTER.typeName]: DURABILITY_OVERRIDE_ADAPTER,
@@ -76,6 +88,15 @@ const REGISTERED: Readonly<Record<string, WireDictAdapter>> = {
   [SCHEMA_MIGRATION_METADATA_ADAPTER.typeName]: SCHEMA_MIGRATION_METADATA_ADAPTER,
   [SCHEMA_MIGRATION_FUNCTION_DEPENDENCIES_ADAPTER.typeName]: SCHEMA_MIGRATION_FUNCTION_DEPENDENCIES_ADAPTER,
   [SCHEMA_MIGRATION_OP_ADAPTER.typeName]: SCHEMA_MIGRATION_OP_ADAPTER,
+  // Round C4m: the batch request graph adapters (BatchRequest + the
+  // recursive batch component and the subscribe shapes).
+  [BATCH_REQUEST_ADAPTER.typeName]: BATCH_REQUEST_ADAPTER,
+  [QUERY_ENTRY_ADAPTER.typeName]: QUERY_ENTRY_ADAPTER,
+  [SUB_BATCH_OP_ADAPTER.typeName]: SUB_BATCH_OP_ADAPTER,
+  [FOR_EACH_OP_ADAPTER.typeName]: FOR_EACH_OP_ADAPTER,
+  [BATCH_OP_ADAPTER.typeName]: BATCH_OP_ADAPTER,
+  [DELIVER_MODE_ADAPTER.typeName]: DELIVER_MODE_ADAPTER,
+  [SUBSCRIBE_OP_ADAPTER.typeName]: SUBSCRIBE_OP_ADAPTER,
 };
 
 /**

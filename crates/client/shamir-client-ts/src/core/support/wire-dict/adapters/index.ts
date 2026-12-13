@@ -36,3 +36,13 @@ export { SCHEMA_MIGRATION_SUBMISSION_ADAPTER } from './impl/c4l/schema-migration
 export { SCHEMA_MIGRATION_METADATA_ADAPTER } from './impl/c4l/schema-migration-metadata.js';
 export { SCHEMA_MIGRATION_FUNCTION_DEPENDENCIES_ADAPTER } from './impl/c4l/schema-migration-function-dependencies.js';
 export { SCHEMA_MIGRATION_OP_ADAPTER } from './impl/c4l/schema-migration-op.js';
+// Round C4m: the batch request graph adapters (the round subfolder `c4m/` —
+// `impl/` is at its seven-entry layout limit). Peers resolve through the
+// deferred slice codec, so the recursion cycle stays load-safe.
+export { BATCH_REQUEST_ADAPTER } from './c4m/batch-request.js';
+export { QUERY_ENTRY_ADAPTER } from './c4m/query-entry.js';
+export { SUB_BATCH_OP_ADAPTER } from './c4m/sub-batch-op.js';
+export { FOR_EACH_OP_ADAPTER } from './c4m/for-each-op.js';
+export { BATCH_OP_ADAPTER } from './c4m/batch-op.js';
+export { DELIVER_MODE_ADAPTER } from './c4m/deliver-mode.js';
+export { SUBSCRIBE_OP_ADAPTER } from './c4m/subscribe-op.js';

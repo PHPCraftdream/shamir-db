@@ -82,6 +82,11 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 3, wire: 'version', type: 'u64', option: false, serde: [] }),
     Object.freeze({ index: 4, wire: 'visibility_wait', type: 'VisibilityWait', option: false, serde: [] }),
   ]),
+  'execute': Object.freeze([
+    Object.freeze({ index: 0, wire: 'query_version', type: 'u32', option: false, dv: 0, serde: [['default', 'default_query_version']] }),
+    Object.freeze({ index: 1, wire: 'db', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 2, wire: 'batch', type: 'BatchRequest', option: false, serde: [] }),
+  ]),
   'create_scram_user': Object.freeze([
     Object.freeze({ index: 0, wire: 'name', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 1, wire: 'password', type: 'SecretString', option: false, serde: [] }),
@@ -93,6 +98,12 @@ export const DB_REQUEST_PAYLOAD_FIELDS = Object.freeze({
     Object.freeze({ index: 1, wire: 'db', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 2, wire: 'repo', type: 'string', option: false, serde: [] }),
     Object.freeze({ index: 3, wire: 'isolation', type: 'IsolationLevel', option: true, dv: null, serde: [['default'], ['skip_serializing_if', 'Option::is_none'], ['deserialize_with', 'deserialize_tx_isolation']] }),
+  ]),
+  'tx_execute': Object.freeze([
+    Object.freeze({ index: 0, wire: 'query_version', type: 'u32', option: false, dv: 0, serde: [['default', 'default_query_version']] }),
+    Object.freeze({ index: 1, wire: 'db', type: 'string', option: false, serde: [] }),
+    Object.freeze({ index: 2, wire: 'tx_handle', type: 'u64', option: false, serde: [] }),
+    Object.freeze({ index: 3, wire: 'batch', type: 'BatchRequest', option: false, serde: [] }),
   ]),
   'tx_commit': Object.freeze([
     Object.freeze({ index: 0, wire: 'query_version', type: 'u32', option: false, dv: 0, serde: [['default', 'default_query_version']] }),

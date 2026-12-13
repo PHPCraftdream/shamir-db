@@ -67,6 +67,17 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   SchemaMigrationMetadata: 'schema-migration-metadata',
   SchemaMigrationFunctionDependencies: 'schema-migration-function-dependencies',
   SchemaMigrationOp: 'schema-migration-op',
+  // Round C4m: the batch request graph adapters (mirror of
+  // `C4M_ADAPTER_MODULE_NAMES` in `../../c4l-seeds.ts`; the oracles are
+  // cited there — execute_oracle_tests.rs FRAME A/B/C, request_tests.rs
+  // 620-748, write_ops/{deliver_mode,for_each_op,subscribe_op}_tests.rs).
+  BatchRequest: 'batch-request',
+  QueryEntry: 'query-entry',
+  SubBatchOp: 'sub-batch-op',
+  ForEachOp: 'for-each-op',
+  BatchOp: 'batch-op',
+  DeliverMode: 'deliver-mode',
+  SubscribeOp: 'subscribe-op',
 };
 export const ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set(Object.keys(ADAPTER_MODULE_NAMES));
 export const C4L_ROOT_ENUM_ADAPTER_MIRROR: Readonly<Record<string, string>> = {
@@ -80,7 +91,29 @@ export const C4L_ADAPTER_MODULES: Readonly<Record<string, string>> = {
   SchemaMigrationFunctionDependencies: 'schema-migration-function-dependencies',
   SchemaMigrationOp: 'schema-migration-op',
 };
+// Round C4m mirror (of `C4M_ADAPTER_IMPL` in `../../c4l-seeds.ts`): the
+// snapshot `impl` each C4m seed must carry (BatchOp/QueryEntry are
+// hand_written; the derived four are `derived`).
+export const C4M_ADAPTER_IMPL_MIRROR: Readonly<Record<string, string>> = {
+  BatchRequest: 'derived',
+  QueryEntry: 'hand_written',
+  SubBatchOp: 'derived',
+  ForEachOp: 'derived',
+  BatchOp: 'hand_written',
+  DeliverMode: 'derived',
+  SubscribeOp: 'derived',
+};
+export const C4M_ADAPTER_MODULES_MIRROR: Readonly<Record<string, string>> = {
+  BatchRequest: 'batch-request',
+  QueryEntry: 'query-entry',
+  SubBatchOp: 'sub-batch-op',
+  ForEachOp: 'for-each-op',
+  BatchOp: 'batch-op',
+  DeliverMode: 'deliver-mode',
+  SubscribeOp: 'subscribe-op',
+};
 export const ADAPTER_ORACLE_SEEDS_C4L: ReadonlySet<string> = new Set(Object.keys(C4L_ADAPTER_MODULES));
+export const ADAPTER_ORACLE_SEEDS_C4M: ReadonlySet<string> = new Set(Object.keys(C4M_ADAPTER_MODULES_MIRROR));
 // Round C4f item 4: the FIRST adapter-membership parent seed (mirror of
 // `ADAPTER_MEMBER_STRUCT_SEEDS` in `../nested-seeds.ts`; the pinning
 // composition and the root-oracle sample are cited there). Round C4hi adds
@@ -246,6 +279,9 @@ export function sliceSelection(
         continue;
       }
       if (ADAPTER_ORACLE_SEEDS_C4L.has(name)) continue;
+      // Round C4m mirror (of `../generate-nested.ts`): the batch request
+      // graph adapter seeds stay out of the slice exactly like the C4l ones.
+      if (ADAPTER_ORACLE_SEEDS_C4M.has(name)) continue;
       const extCandidate =
         entry.kind === 'enum' && entry.impl === 'derived' && EXT_ENUM_ORACLE_SEEDS.has(name);
       if (entry.verdict !== 'indexed' && !extCandidate) continue;

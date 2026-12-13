@@ -207,7 +207,8 @@ function terminal(base: string): boolean {
   );
 }
 
-const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'FieldRuleDto', 'QueryRecord', 'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp']);
+// Round C4m: +the batch request graph adapter family (mirror of `C4M_ADAPTER_ORACLE_SEEDS` in `c4l-seeds.ts`; member bases resolve through the registry, never the slice selection).
+const ADAPTER_SEEDS: ReadonlySet<string> = new Set(['DurabilityOverride', 'TableRef', 'TransactionInfo', 'RecordId', 'FieldRuleDto', 'QueryRecord', 'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'BatchRequest', 'QueryEntry', 'SubBatchOp', 'ForEachOp', 'BatchOp', 'DeliverMode', 'SubscribeOp']);
 
 // Round C4f: the closed BASE58-MEMBER seed — the only slice struct allowed to
 // carry a `crate::wire::record_id_string` `with` on exactly `RecordId` (the
@@ -553,7 +554,7 @@ function selectedPayloadVariantsOf(root: string, snap: typeof snapshot): readonl
   // Round C4k remainder: +`record` (cursor_roots_tests.rs pins the exact
   // root literals `81 1b 81 00 07` NUMERIC / 21 B NAMED).
   // Round C4l: +`batch`/+`tx_batch` (the `Batch`/`TxBatch` payloads ride the adapter-owned `BatchResponse`; `response_tests.rs` BATCH/TX_BATCH_NUMERIC, 64 B at ids 3/16).
-  const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed', 'record', 'batch', 'tx_batch']);
+  const PAYLOAD_ADAPTER_SEEDS: ReadonlySet<string> = new Set(['get_record', 'tx_committed', 'record', 'batch', 'tx_batch', 'execute', 'tx_execute']);
   const selected: string[] = [];
   for (const variant of rootVariantsOf(root, snap.types)) {
     if (variant.shape === 'unit' || !variant.fields || variant.fields.length === 0) {
@@ -796,28 +797,32 @@ describe('round C2 terminal payload variants: vectors', () => {
     expect(hexOf(undefinedOption)).toBe('810b8300a3626f6201c302c0');
   });
 
-  // Round C4l: `batch`/`tx_batch`/`repl` gained readers; `execute` stays the only unsupported variant.
-  it('a variant outside the slice stays UnsupportedRootVariant on decode and encode', () => {
-    for (const [type, wire] of [
-      ['DbRequest', 'execute'],
-    ] as const) {
+  // Round C4m: `execute`/`tx_execute` gained readers over the BatchRequest
+  // adapter, so NO variant is outside the slice. A known STRUCT variant
+  // decoded without members fails with the typed classes, and only an
+  // UNKNOWN variant name still raises UnsupportedRootVariantError on encode.
+  it('every known variant is inside the slice; typed failures replace the unsupported path', () => {
+    for (const [type, wire] of [['DbRequest', 'execute'], ['DbRequest', 'tx_execute']] as const) {
       const entry = ID_TABLES[type]![wire]!;
       const frame = new Uint8Array([0x81, entry.id, 0x80]);
       try {
         decodeOf(type)(frame);
-        expect.unreachable('decode must reject the unsupported variant');
+        expect.unreachable('decode must reject the member-less struct payload');
       } catch (err) {
-        expect(err).toBeInstanceOf(UnsupportedRootVariantError);
-        expect((err as UnsupportedRootVariantError).variant).toBe(wire);
+        expect(err).toBeInstanceOf(WireStrictError);
+        expect((err as WireStrictError).kind).toBe('decode');
       }
       try {
         encodeOf(type)({ [tagOf(type)]: wire });
-        expect.unreachable('encode must reject the unsupported variant');
+        expect.unreachable('encode must reject the member-less struct value');
       } catch (err) {
-        expect(err).toBeInstanceOf(UnsupportedRootVariantError);
-        expect((err as UnsupportedRootVariantError).variant).toBe(wire);
+        expect(err).toBeInstanceOf(WireStrictError);
+        expect((err as WireStrictError).kind).toBe('invalid-shape');
       }
     }
+    // Only an UNKNOWN variant name still raises UnsupportedRootVariantError
+    // (the variant is asserted in `root.test.ts`).
+    expect(() => encodeOf('DbRequest')({ op: 'no_such_variant' })).toThrowError(UnsupportedRootVariantError);
   });
 
   it('the supported payload variants equal the independently recomputed slice selection, per root', () => {
@@ -988,8 +993,8 @@ describe('round C2 terminal payload variants: vectors', () => {
     expect(() => encodeDbResponse({ kind: 'error', code: 'ok', message: 'a\uDC00b' })).toThrowError(TypeError);
   });
 
-  it('every root accept vector is handled or in the explicit count-checked outside list', () => {
-    const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant));
-    expect(outside.map((vector) => vector.name)).toEqual(['dbrequest-execute-frame-a']);
+  it('every root accept vector is handled — the outside list is empty after the C4m execute admission', () => {
+    expect(rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant))
+      .map((vector) => vector.name)).toEqual([]);
   });
 });

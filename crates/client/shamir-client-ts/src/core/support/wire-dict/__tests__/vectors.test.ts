@@ -333,6 +333,24 @@ describe('shared numeric vectors: accept vectors round trip byte for byte', () =
       'repl-request-hello-proto-ver-max',
       'repl-request-pull-wait-ms',
       'schema-migration-metadata-canonical',
+      // Round C4m: the batch request graph joined the slice as adapter-owned
+      // types, so the shared `batch`-family and family==type rows of
+      // `BatchOp`, `QueryEntry`, `DeliverMode`, `ForEachOp` and `SubscribeOp`
+      // are adapter-owned too — APPENDED at the END.
+      'batch-op-cancel-cursor-admin',
+      'batch-op-cancel-request',
+      'batch-op-cancel-tx',
+      'batch-op-create-db',
+      'batch-op-drop-db',
+      'batch-op-get-buffer-config',
+      'delivermode-batch',
+      'delivermode-keys',
+      'delivermode-records',
+      'foreachop-loop',
+      'query-entry-plain',
+      'query-entry-populated',
+      'subscribeop-full',
+      'subscribeop-minimal',
     ].sort());
     const failures: string[] = [];
     const budget = sliceDepthBudget();
