@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { UnsupportedRootVariantError, WireStrictError } from '../../primitives/errors.js';
+import { WireStrictError } from '../../primitives/errors.js';
 import {
   DB_REQUEST_IDS,
   DB_REQUEST_PAYLOAD_ENUMS,
@@ -196,17 +196,18 @@ describe('round C4a: exhaustiveness control', () => {
     // `SLICE_PAYLOAD_VARIANTS` values are Sets: spread them (`Object.keys`
     // over a Set yields no own enumerable keys).
     expect([...SLICE_PAYLOAD_VARIANTS.DbRequest].sort()).toEqual(
-      ['cancel_cursor', 'create_api_token', 'create_cursor', 'create_scram_user', 'fetch_next', 'get_ddl_op_status',
-        'get_record', 'list_api_tokens', 'revoke_api_token', 'revoke_user_tokens', 'set_replicator', 'set_superuser',
-        'tx_begin', 'tx_commit', 'tx_rollback', 'wait_for_visibility', 'change_password_challenge',
-        'change_password_verify', 'repl'].sort(),
+      ['cancel_cursor', 'create_api_token', 'create_cursor', 'create_scram_user', 'execute', 'fetch_next',
+        'get_ddl_op_status', 'get_record', 'list_api_tokens', 'revoke_api_token', 'revoke_user_tokens',
+        'set_replicator', 'set_superuser', 'tx_begin', 'tx_commit', 'tx_execute', 'tx_rollback',
+        'wait_for_visibility', 'change_password_challenge', 'change_password_verify', 'repl'].sort(),
     );
     // Round C4c-2 item 2 adds the seeded adapter-riding `get_record`; round
     // C4d adds the seeded `repl` frame over the `ReplRequest` ext enum; the
     // cursor lanes add `create_cursor` (a real `DbRequest` variant in the
     // snapshot `wire-dictionary.json`, id 17, payload-backed via
-    // `DB_REQUEST_PAYLOAD_FIELDS`).
-    expect(SLICE_PAYLOAD_VARIANTS.DbRequest.size).toBe(19);
+    // `DB_REQUEST_PAYLOAD_FIELDS`); round C4m admits `execute` and
+    // `tx_execute` over the adapter-owned `BatchRequest` = 21.
+    expect(SLICE_PAYLOAD_VARIANTS.DbRequest.size).toBe(21);
     // Round C4c-2 item 4 adds the seeded adapter-riding `tx_committed`;
     // round C4f item 2 adds the slice-backed `activity_page` (over the
     // seeded `ActivityPage`) and the slice-backed `ddl_op_status` (over the
@@ -224,17 +225,17 @@ describe('round C4a: exhaustiveness control', () => {
     expect(SLICE_PAYLOAD_VARIANTS.DbResponse.size).toBe(24);
   });
 
-  it('every root accept vector is handled or in the explicit count-checked outside list', () => {
+  it('every root accept vector is handled — the outside list is empty after the C4m execute admission', () => {
     const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant));
-    // C4l admits `batch` and `tx_batch` because BatchResponse now has its own
-    // adapter; the only unsupported payload remains DbRequest `execute`.
-    expect(outside.map((vector) => vector.name)).toEqual(['dbrequest-execute-frame-a']);
+    // Round C4m admits `execute` over the BatchRequest adapter; NO root
+    // accept vector stays outside the slice.
+    expect(outside.map((vector) => vector.name)).toEqual([]);
     // The shared fixture carries 58 root accept vectors; the six unit-variant
     // frames are `entry.unit` in-slice and every payload variant now has a
     // generated table (C4l adds `batch`/`tx_batch` via the BatchResponse
-    // adapter and `repl` via `DB_RESPONSE_PAYLOAD_ENUMS`), so all but the
-    // DbRequest `execute` frame (57) are handled.
-    expect(rootAccepts.length - outside.length).toBe(57);
+    // adapter and `repl` via `DB_RESPONSE_PAYLOAD_ENUMS`; C4m adds
+    // `execute`/`tx_execute` via the BatchRequest adapter), so ALL are handled.
+    expect(rootAccepts.length - outside.length).toBe(58);
   });
 
   it('every new root reject vector keeps its named class through the root codec', () => {
@@ -252,14 +253,13 @@ describe('round C4a: exhaustiveness control', () => {
     }
   });
 
-  it('the execute frame stays UnsupportedRootVariant after the round', () => {
-    const outside = vectorByName('dbrequest-execute-frame-a');
-    try {
-      decodeDbRequest(bytesOfHex(outside.hex));
-      expect.unreachable('execute must stay unsupported');
-    } catch (err) {
-      expect(err).toBeInstanceOf(UnsupportedRootVariantError);
-      expect((err as UnsupportedRootVariantError).variant).toBe('execute');
-    }
+  it('the former outside-list execute frame is now handled: it round trips byte for byte', () => {
+    // Round C4m: `execute` joined the slice over the BatchRequest adapter, so
+    // the golden FRAME A bytes decode and re-encode exactly through the root
+    // codec (the detailed field probes live in `c4m/execute-roots.test.ts`).
+    const frame = vectorByName('dbrequest-execute-frame-a');
+    const decoded = decodeDbRequest(bytesOfHex(frame.hex));
+    expect(decoded['op']).toBe('execute');
+    expect(hexOf(encodeDbRequest(decoded))).toBe(frame.hex);
   });
 });

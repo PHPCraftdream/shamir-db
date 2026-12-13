@@ -10,7 +10,10 @@ import { SLICE_ADAPTERS, SLICE_ENUMS, SLICE_EXT_ENUMS, SLICE_NEWTYPES, SLICE_STR
 import {
   ADAPTER_ORACLE_SEEDS,
   ADAPTER_ORACLE_SEEDS_C4L,
+  ADAPTER_ORACLE_SEEDS_C4M,
   ADAPTER_MODULE_NAMES,
+  C4M_ADAPTER_IMPL_MIRROR,
+  C4M_ADAPTER_MODULES_MIRROR,
   C4L_ADAPTER_MODULES,
   C4L_SLICE_ADDITIONS_MIRROR,
   SLICE,
@@ -38,6 +41,7 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     const isAdapterRow = (name: string): boolean =>
       C4K_ADAPTER_ORACLE_SEEDS.has(name) ||
       ADAPTER_ORACLE_SEEDS_C4L.has(name) ||
+      ADAPTER_ORACLE_SEEDS_C4M.has(name) ||
       C4L_ROOT_ENUM_ADAPTER_MIRROR[name] !== undefined;
     const expectedNames = Object.keys(snapshot.types).filter(isAdapterRow);
     expect(Object.keys(SLICE_ADAPTERS)).toEqual(expectedNames);
@@ -85,8 +89,13 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     for (const [name, row] of Object.entries(SLICE_ADAPTERS)) {
       const entry = snapshot.types[name]!;
       if (C4L_ROOT_ENUM_ADAPTER_MIRROR[name] !== undefined) continue;
-      expect(entry.impl === 'hand_written' || ADAPTER_ORACLE_SEEDS_C4L.has(name) || name === 'ReplRequest' || name === 'ReplResponse', `${name}.impl`).toBe(true);
-      const expectedAdapter = ADAPTER_MODULE_NAMES[name] ?? C4L_ADAPTER_MODULES[name] ?? C4L_ROOT_ENUM_ADAPTER_MIRROR[name];
+      const expectedImpl = C4M_ADAPTER_IMPL_MIRROR[name];
+      if (expectedImpl !== undefined) {
+        expect(entry.impl, `${name}.impl (C4m)`).toBe(expectedImpl);
+      } else {
+        expect(entry.impl === 'hand_written' || ADAPTER_ORACLE_SEEDS_C4L.has(name) || name === 'ReplRequest' || name === 'ReplResponse', `${name}.impl`).toBe(true);
+      }
+      const expectedAdapter = ADAPTER_MODULE_NAMES[name] ?? C4L_ADAPTER_MODULES[name] ?? C4M_ADAPTER_MODULES_MIRROR[name] ?? C4L_ROOT_ENUM_ADAPTER_MIRROR[name];
       expect(expectedAdapter, `${name}.adapter mirror`).toBeDefined();
       expect(row.adapter, `${name}.adapter`).toBe(expectedAdapter);
       expect(row.members, `${name}.members`).toBe((entry.fields ?? []).length);
@@ -267,6 +276,24 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     expect(C4L_SLICE_ADDITIONS).toEqual(C4L_SLICE_ADDITIONS_MIRROR);
     expect(SLICE_ADAPTERS['ReplRequest']).toEqual({ adapter: 'root-enum', members: 0 });
     expect(SLICE_ADAPTERS['ReplResponse']).toEqual({ adapter: 'root-enum', members: 0 });
+  });
+
+  it('C4m adapter rows carry the exact member counts and stay out of the slice', () => {
+    // Round C4m (task #2030): the batch request graph adapter family —
+    // members = the snapshot field count (an ENUM entry has no `fields`, so
+    // the count is 0), and NONE of the seven joins the slice tables.
+    expect(SLICE_ADAPTERS['BatchRequest']).toEqual({ adapter: 'batch-request', members: 13 });
+    expect(SLICE_ADAPTERS['QueryEntry']).toEqual({ adapter: 'query-entry', members: 5 });
+    expect(SLICE_ADAPTERS['SubBatchOp']).toEqual({ adapter: 'sub-batch-op', members: 2 });
+    expect(SLICE_ADAPTERS['ForEachOp']).toEqual({ adapter: 'for-each-op', members: 3 });
+    expect(SLICE_ADAPTERS['BatchOp']).toEqual({ adapter: 'batch-op', members: 0 });
+    expect(SLICE_ADAPTERS['DeliverMode']).toEqual({ adapter: 'deliver-mode', members: 0 });
+    expect(SLICE_ADAPTERS['SubscribeOp']).toEqual({ adapter: 'subscribe-op', members: 4 });
+    for (const name of Object.keys(C4M_ADAPTER_MODULES_MIRROR)) {
+      expect(SLICE.has(name), name).toBe(false);
+      expect(Object.hasOwn(SLICE_STRUCTS, name), name).toBe(false);
+      expect(Object.hasOwn(SLICE_EXT_ENUMS, name), name).toBe(false);
+    }
   });
 
 

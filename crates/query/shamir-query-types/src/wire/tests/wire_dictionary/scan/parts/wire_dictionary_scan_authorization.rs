@@ -237,6 +237,31 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ("ops::write::types", "deserialize_value", "UpdateOp"),
     ("ops::write::types", "serialize_value", "SetOp"),
     ("ops::write::types", "deserialize_value", "SetOp"),
+    (
+        "admin::types::schema_migration::protocol::apply",
+        "crate::wire::scalars::checksum32",
+        "SchemaMigrationApplyResult",
+    ),
+    (
+        "admin::types::schema_migration::protocol::plan",
+        "crate::wire::scalars::checksum32",
+        "SchemaMigrationPlanResult",
+    ),
+    (
+        "admin::types::schema_migration::protocol::plan",
+        "reply_predecessor",
+        "SchemaMigrationPlanResult",
+    ),
+    (
+        "admin::types::schema_migration::protocol::status",
+        "crate::wire::scalars::checksum32::option",
+        "SchemaMigrationStatusResult",
+    ),
+    (
+        "admin::types::schema_migration::protocol::status",
+        "crate::wire::scalars::checksum32",
+        "SchemaMigrationAppliedEntry",
+    ),
 ];
 
 pub(in crate::wire::tests::wire_dictionary) fn snapshot_file() -> Result<PathBuf, String> {

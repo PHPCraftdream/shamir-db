@@ -10,7 +10,8 @@ pub mod token;
 
 pub use client::Client;
 pub use options::{
-    bound_until, resolve_host, BodyCodec, BodyCodecOptions, BrowserResumeOptions, BrowserWsOptions,
+    bound_until, resolve_host, BodyCodec, BodyCodecLocalOptions, BodyCodecLocalResumeOptions,
+    BodyCodecOptions, BodyCodecResumeOptions, BrowserResumeOptions, BrowserWsOptions,
     ConnectLocalOptions, ConnectOptions, ResumeLocalOptions, ResumeOptions, SecureResumeOptions,
 };
 pub use token::{ApiToken, AuthKind, TokenHttpClient, TokenHttpOptions, TokenWsOptions};

@@ -80,6 +80,80 @@ impl ConnectOptions {
     }
 }
 
+/// Connection options plus an explicit request body codec for the
+/// local-IPC transport (wire-dict-3, additive wrapper over
+/// [`ConnectLocalOptions`] — `connect_local` itself stays unchanged).
+pub struct BodyCodecLocalOptions {
+    /// The unchanged local-IPC connection options this wrapper owns.
+    pub inner: ConnectLocalOptions,
+    /// Request body codec for every request of this session.
+    pub body_codec: BodyCodec,
+}
+
+impl ConnectLocalOptions {
+    /// Selects the request body codec for the local-IPC session
+    /// (`Named` keeps today's wire bytes; additive wrapper).
+    pub fn with_body_codec(self, body_codec: BodyCodec) -> BodyCodecLocalOptions {
+        BodyCodecLocalOptions {
+            inner: self,
+            body_codec,
+        }
+    }
+}
+
+/// Resumption options plus an explicit request body codec (wire-dict-3,
+/// additive wrapper over [`SecureResumeOptions`] — the resume
+/// constructors themselves stay unchanged).
+pub struct BodyCodecResumeOptions {
+    /// The unchanged resumption options this wrapper owns.
+    pub inner: SecureResumeOptions,
+    /// Request body codec for every request of the resumed session.
+    pub body_codec: BodyCodec,
+}
+
+impl ResumeOptions {
+    /// Selects the request body codec for the resumed session
+    /// (`Named` keeps today's wire bytes; additive wrapper). The legacy
+    /// ticket stays an ordinary `Vec` until the future is polled.
+    pub fn with_body_codec(self, body_codec: BodyCodec) -> BodyCodecResumeOptions {
+        BodyCodecResumeOptions {
+            inner: self.into(),
+            body_codec,
+        }
+    }
+}
+
+impl SecureResumeOptions {
+    /// [`SecureResumeOptions`] plus an explicit request body codec — see
+    /// [`ResumeOptions::with_body_codec`].
+    pub fn with_body_codec(self, body_codec: BodyCodec) -> BodyCodecResumeOptions {
+        BodyCodecResumeOptions {
+            inner: self,
+            body_codec,
+        }
+    }
+}
+
+/// Local-IPC resumption options plus an explicit request body codec
+/// (wire-dict-3, additive wrapper over [`ResumeLocalOptions`]).
+pub struct BodyCodecLocalResumeOptions {
+    /// The unchanged local-IPC resumption options this wrapper owns.
+    pub inner: ResumeLocalOptions,
+    /// Request body codec for every request of the resumed session.
+    pub body_codec: BodyCodec,
+}
+
+impl ResumeLocalOptions {
+    /// Selects the request body codec for the resumed local-IPC session
+    /// (`Named` keeps today's wire bytes; additive wrapper).
+    pub fn with_body_codec(self, body_codec: BodyCodec) -> BodyCodecLocalResumeOptions {
+        BodyCodecLocalResumeOptions {
+            inner: self,
+            body_codec,
+        }
+    }
+}
+
 /// Race `fut` against an ABSOLUTE deadline (RV-CLIENT-NODE-1CFB3796 request
 /// deadlines): `None` runs `fut` unbounded; `Some(dl)` returns `Ok(None)`
 /// when the deadline elapses first — the CALLER maps that to its own typed
@@ -228,6 +302,12 @@ pub struct BrowserWsOptions {
     pub origin: String,
     /// Which certificate authorities the TLS connection trusts.
     pub trust: TokenTrust,
+    /// Request body codec for every request of this session (wire-dict-3;
+    /// `Named` — today's wire bytes — unless the caller opts in via
+    /// [`BrowserWsOptions::with_body_codec`]). Visible only to the session
+    /// entry points that consume it; the struct is `#[non_exhaustive]`, so
+    /// external callers build it through [`Self::new`].
+    pub(in crate::client::session) body_codec: BodyCodec,
 }
 
 impl BrowserWsOptions {
@@ -236,7 +316,16 @@ impl BrowserWsOptions {
             inner,
             origin: origin.into(),
             trust,
+            body_codec: BodyCodec::Named,
         }
+    }
+
+    /// Selects the request body codec for the session (`Named` keeps
+    /// today's wire bytes; additive builder — `connect_ws_browser` stays
+    /// unchanged).
+    pub fn with_body_codec(mut self, body_codec: BodyCodec) -> Self {
+        self.body_codec = body_codec;
+        self
     }
 
     pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
@@ -279,6 +368,13 @@ pub struct BrowserResumeOptions {
     pub origin: String,
     /// Which certificate authorities the TLS connection trusts.
     pub trust: TokenTrust,
+    /// Request body codec for every request of the resumed session
+    /// (wire-dict-3; `Named` unless opted in via
+    /// [`BrowserResumeOptions::with_body_codec`]). Visible only to the
+    /// session entry points that consume it; the struct is
+    /// `#[non_exhaustive]`, so external callers build it through
+    /// [`Self::new`].
+    pub(in crate::client::session) body_codec: BodyCodec,
 }
 
 impl BrowserResumeOptions {
@@ -287,7 +383,16 @@ impl BrowserResumeOptions {
             inner,
             origin: origin.into(),
             trust,
+            body_codec: BodyCodec::Named,
         }
+    }
+
+    /// Selects the request body codec for the resumed session (`Named`
+    /// keeps today's wire bytes; additive builder — `resume_ws_browser`
+    /// stays unchanged).
+    pub fn with_body_codec(mut self, body_codec: BodyCodec) -> Self {
+        self.body_codec = body_codec;
+        self
     }
 
     pub fn with_origin(mut self, origin: impl Into<String>) -> Self {

@@ -139,6 +139,12 @@ const QUERY_RECORD_PINNED_NAMES = [
   'queryrecord-direct-f64-two', 'queryrecord-direct-list-null', 'queryrecord-direct-map-a-one',
   'queryrecord-inserted-map-b-seven', 'queryrecord-inserted-id-map-b-seven', 'queryrecord-bin-idbytes',
 ] as const;
+// The wn8 typed reply vectors: adapter-controlled in vectors.test (the
+// QueryRecord adapter's typed reply readers, ids 5/6/7) — NOT standalone
+// table rows, but part of the exact QueryRecord inventory below.
+const QUERY_RECORD_ADAPTER_CONTROL_NAMES = [
+  'queryrecord-typed-apply-result', 'queryrecord-typed-plan-result', 'queryrecord-typed-status-result',
+] as const;
 const QUERY_RECORD_UNPINNED_FORMS = [
   'QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)',
 ] as const;
@@ -148,11 +154,16 @@ const QUERY_RESULT_UNPINNED_FORMS = [
 ] as const;
 const QUERY_RECORD_REJECT_NAMES = [
   'queryrecord-reject-nan', 'queryrecord-reject-infinity', 'queryrecord-reject-negative-infinity',
+  'queryrecord-reject-reserved-id-3', 'queryrecord-reject-unknown-id-8',
+  'queryrecord-reject-typed-plan-empty-map',
 ] as const;
 const QUERY_RECORD_REJECT_HEX: Readonly<Record<(typeof QUERY_RECORD_REJECT_NAMES)[number], string>> = {
   'queryrecord-reject-nan': 'cb7ff8000000000000',
   'queryrecord-reject-infinity': 'cb7ff0000000000000',
   'queryrecord-reject-negative-infinity': 'cbfff0000000000000',
+  'queryrecord-reject-reserved-id-3': '8103c0',
+  'queryrecord-reject-unknown-id-8': '8108c0',
+  'queryrecord-reject-typed-plan-empty-map': '810680',
 };
 
 const DEPTH = sliceDepthBudget();
@@ -197,7 +208,7 @@ describe('round C4k: the FieldRuleDto adapter', () => {
     expect([...C4K_NESTED_PINNED_NAMES].sort()).toEqual([...vectorNames].sort());
     const queryRecordRows = C4K_NESTED_ACCEPT_VECTORS.filter((row) => row.type === 'QueryRecord');
     expect([...QUERY_RECORD_PINNED_NAMES].sort()).toEqual(queryRecordRows.map((row) => row.name).sort());
-    expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_REJECT_NAMES].sort()).toEqual([
+    expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_ADAPTER_CONTROL_NAMES, ...QUERY_RECORD_REJECT_NAMES].sort()).toEqual([
       ...vectors.filter((vector) => vector.type === 'QueryRecord').map((vector) => vector.name),
     ].sort());
     expect(QUERY_RECORD_UNPINNED_FORMS).toEqual([
@@ -241,22 +252,57 @@ describe('round C4k: the QueryRecord adapter', () => {
     const allQueryRecordAccepted = vectors.filter((vector) => vector.type === 'QueryRecord' && vector.kind === 'accept').map((vector) => vector.name);
     const rejectedNames = vectors.filter((vector) => vector.type === 'QueryRecord' && vector.kind === 'reject').map((vector) => vector.name);
     const queryRecordRows = C4K_NESTED_ACCEPT_VECTORS.filter((row) => row.type === 'QueryRecord');
-    expect([...QUERY_RECORD_PINNED_NAMES].sort()).toEqual([...allQueryRecordAccepted].sort());
+    expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_ADAPTER_CONTROL_NAMES].sort()).toEqual([...allQueryRecordAccepted].sort());
     expect(QUERY_RECORD_UNPINNED_FORMS).toEqual(['QueryRecord::Direct(Big)', 'QueryRecord::Direct(Dec)', 'QueryRecord::Direct(Set)']);
     expect([...QUERY_RECORD_PINNED_NAMES].sort()).toEqual(queryRecordRows.map((row) => row.name).sort());
     expect([...QUERY_RECORD_REJECT_NAMES].sort()).toEqual([...rejectedNames].sort());
-    expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_REJECT_NAMES].sort())
+    expect([...QUERY_RECORD_PINNED_NAMES, ...QUERY_RECORD_ADAPTER_CONTROL_NAMES, ...QUERY_RECORD_REJECT_NAMES].sort())
       .toEqual([...allQueryRecordAccepted, ...rejectedNames].sort());
   });
 
   it('pins non-finite top-level f64 values as typed decode rejects', () => {
-    for (const name of QUERY_RECORD_REJECT_NAMES) {
+    // The non-finite trio only; the wn8 typed reply rejects carry their own
+    // classes (invalid-identifier / decode) pinned by the inventory above.
+    const nonFiniteNames = [
+      'queryrecord-reject-nan', 'queryrecord-reject-infinity', 'queryrecord-reject-negative-infinity',
+    ] as const;
+    for (const name of nonFiniteNames) {
       const vector = vectors.find((candidate) => candidate.name === name);
       expect(vector?.error, name).toBe('decode');
       expect(vector?.hex, name).toBe(QUERY_RECORD_REJECT_HEX[name]);
       expect(() => QUERY_RECORD_ADAPTER.read(new StrictReader(bytesOfHex(vector!.hex)), DEPTH), name).toThrowError(
         expect.objectContaining({ kind: 'decode', message: 'non-finite float in QueryRecord' }),
       );
+    }
+  });
+
+  it('pins the wn8 typed reply rejects with their exact classes and bytes', () => {
+    // Reserved reply id 3 and the unknown reply id 8 are
+    // `invalid-identifier` (`ReplyTypeIdVisitor::visit_id`); the empty typed
+    // plan payload misses its required members -> `decode`.
+    const typedRejects: Readonly<Record<string, string>> = {
+      'queryrecord-reject-reserved-id-3': 'invalid-identifier',
+      'queryrecord-reject-unknown-id-8': 'invalid-identifier',
+      'queryrecord-reject-typed-plan-empty-map': 'decode',
+    };
+    for (const [name, kind] of Object.entries(typedRejects)) {
+      const vector = vectors.find((candidate) => candidate.name === name);
+      expect(vector?.error, name).toBe(kind);
+      expect(vector?.hex, name).toBe(QUERY_RECORD_REJECT_HEX[name as keyof typeof QUERY_RECORD_REJECT_HEX]);
+      expect(() => QUERY_RECORD_ADAPTER.read(new StrictReader(bytesOfHex(vector!.hex)), DEPTH), name).toThrowError(
+        expect.objectContaining({ kind }),
+      );
+    }
+  });
+
+  it('round trips the wn8 typed reply accepts byte for byte through the adapter', () => {
+    for (const name of QUERY_RECORD_ADAPTER_CONTROL_NAMES) {
+      const vector = vectors.find((candidate) => candidate.name === name);
+      expect(vector?.kind, name).toBe('accept');
+      const decoded = QUERY_RECORD_ADAPTER.read(new StrictReader(bytesOfHex(vector!.hex)), DEPTH);
+      const writer = new WireWriter();
+      QUERY_RECORD_ADAPTER.write(writer, decoded, DEPTH);
+      expect(hexOf(writer.finish()), name).toBe(vector!.hex);
     }
   });
   it('enumerates the QueryRecord unpinned Big/Dec/Set forms and confirms they lack oracle accept names', () => {

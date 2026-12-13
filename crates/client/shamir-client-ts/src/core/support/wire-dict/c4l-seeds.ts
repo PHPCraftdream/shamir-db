@@ -20,10 +20,54 @@ export const C4L_ROOT_ENUM_ADAPTER_NAMES: Readonly<Record<string, string>> = {
   ReplResponse: 'root-enum',
 };
 
-// Round C4l additions to the pre-existing C4k seed inventories.
+// Round C4m additions to the pre-existing C4k seed inventories.
 export const C4L_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
   'ReplResponse',
   'ReplRepoInfo',
   'CreatePublicationOp',
   'ReplScope',
 ]);
+
+// ── Round C4m (task #2030): the batch request graph ────────────────────────
+// The closed adapter-owned seed set of the recursive batch component and the
+// subscribe shapes (`BatchRequest`, `QueryEntry`, `SubBatchOp`, `ForEachOp`,
+// `BatchOp`, `DeliverMode`, `SubscribeOp`), pinned by the converted Rust
+// oracles `converted/roots_side/execute_oracle_tests.rs` (FRAME A/B/C),
+// `request_tests.rs` 620-748 (the nested TxExecute goldens),
+// `write_ops/{deliver_mode,for_each_op,subscribe_op}_tests.rs`. The types
+// stay OUT of the slice tables (the fixed-point rule skips the seed set);
+// their members resolve through the runtime registry exactly like the C4l
+// adapter family. Mirrors: `ids/__tests__/adapter-mirror.ts`
+// (`C4M_ADAPTER_MODULES_MIRROR`) and `ids/__tests__/ids-drift.test.ts`
+// (`ADAPTER_SEEDS`).
+
+export const C4M_ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'BatchRequest',
+  'QueryEntry',
+  'SubBatchOp',
+  'ForEachOp',
+  'BatchOp',
+  'DeliverMode',
+  'SubscribeOp',
+]);
+
+/** The snapshot `impl` each C4m seed must carry (fail-closed emission). */
+export const C4M_ADAPTER_IMPL: Readonly<Record<string, string>> = {
+  BatchRequest: 'derived',
+  QueryEntry: 'hand_written',
+  SubBatchOp: 'derived',
+  ForEachOp: 'derived',
+  BatchOp: 'hand_written',
+  DeliverMode: 'derived',
+  SubscribeOp: 'derived',
+};
+
+export const C4M_ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
+  BatchRequest: 'batch-request',
+  QueryEntry: 'query-entry',
+  SubBatchOp: 'sub-batch-op',
+  ForEachOp: 'for-each-op',
+  BatchOp: 'batch-op',
+  DeliverMode: 'deliver-mode',
+  SubscribeOp: 'subscribe-op',
+};

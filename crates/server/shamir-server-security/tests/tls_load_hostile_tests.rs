@@ -24,8 +24,9 @@ use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::sync::mpsc;
+use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -148,10 +149,57 @@ fn hex_prefix(input: &[u8]) -> String {
     s
 }
 
-/// Runs one named case on a worker thread with a 32 MiB stack under a
-/// 2-second watchdog; a timeout fails with the case name and the input as
-/// hex. A CPU-only loop that never awaits cannot be preempted by this.
+/// Per-case watchdog budget. It exists to catch a hostile input that makes
+/// the SUT loop or hang forever; the SUT's work for any accepted-sized input
+/// is CPU-only PEM parsing plus a handful of small file reads/writes
+/// (read_pem_file / load_or_generate in tls.rs), which completes in
+/// milliseconds. A few seconds can still elapse inside one case on a loaded
+/// Windows runner (antivirus/indexer scanning a freshly written file, a
+/// 32 MiB stack commit or thread-creation stall, a lock held on the rewritten
+/// path) — CI observed exactly one such case (prefix-326, >2 s in a ~8 s
+/// ~500-case run). The budget therefore tolerates a multi-second I/O stall
+/// while still catching an infinite loop far below nextest's 180 s per-test
+/// kill.
+const CASE_BUDGET: Duration = Duration::from_secs(30);
+
+/// Wall-clock duration of every completed case, in microseconds, for the
+/// failure-only slowest-cases report. Test-only shared state in a test
+/// binary (no runtime contention); poison recovery is safe because the vec
+/// is only ever appended to.
+static CASE_TIMES: Mutex<Vec<(String, u128)>> = Mutex::new(Vec::new());
+
+fn record_case_time(name: &str, micros: u128) {
+    let mut times = match CASE_TIMES.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    times.push((name.to_string(), micros));
+}
+
+/// Failure-only summary of the slowest completed cases (name=ms), so a
+/// timeout names the context: one stalled case against the neighbours'
+/// milliseconds. Printed only from the timeout panic path.
+fn slowest_cases_summary() -> String {
+    let times = match CASE_TIMES.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let mut ranked: Vec<_> = times.iter().map(|(n, us)| (n.as_str(), *us)).collect();
+    ranked.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.1));
+    ranked
+        .into_iter()
+        .take(5)
+        .map(|(n, us)| format!("{n}={}.{}ms", us / 1000, (us % 1000) / 100))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Runs one named case on a worker thread with a 32 MiB stack under
+/// [`CASE_BUDGET`]; a timeout fails with the case name, the elapsed time, the
+/// input as hex and the slowest completed cases. A CPU-only loop that never
+/// awaits cannot be preempted by this.
 fn run_case(name: &str, input: &[u8], case: impl FnOnce() + Send + 'static) {
+    let started = Instant::now();
     let (tx, rx) = mpsc::channel::<()>();
     let handle = thread::Builder::new()
         .name(format!("tls-load-case-{name}"))
@@ -161,15 +209,40 @@ fn run_case(name: &str, input: &[u8], case: impl FnOnce() + Send + 'static) {
             let _ = tx.send(());
         })
         .unwrap_or_else(|e| panic!("case {name}: worker spawn failed: {e}"));
-    match rx.recv_timeout(Duration::from_secs(2)) {
-        Ok(()) => handle.join().expect("worker thread panicked"),
+    match rx.recv_timeout(CASE_BUDGET) {
+        Ok(()) => {
+            record_case_time(name, started.elapsed().as_micros());
+            handle.join().expect("worker thread panicked");
+        }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             handle.join().expect("worker panicked before signalling")
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-            "case {name} did not terminate within 2s; input hex[:128]={}",
-            hex_prefix(input)
-        ),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            // Report FIRST (failure-only output), then join the worker BEFORE
+            // letting the panic unwind: the calling test's TempDir is dropped
+            // during unwinding, and deleting the fixture directory under a
+            // still-running worker produced a second, misleading panic
+            // (`control reload not stable: cert_exists: false`) that hid the
+            // real timeout. Joining keeps the directory alive until the
+            // worker has left it, so a timeout reports exactly one panic with
+            // the real cause. A worker that genuinely loops forever blocks
+            // the join until nextest's 180 s kill, with the directory intact.
+            eprintln!(
+                "case {name} did not terminate within {:?}; elapsed {:?}; \
+                 input hex[:128]={}; slowest completed cases: {}",
+                CASE_BUDGET,
+                started.elapsed(),
+                hex_prefix(input),
+                slowest_cases_summary(),
+            );
+            let _ = handle.join();
+            panic!(
+                "case {name} did not terminate within {:?}; elapsed {:?}; input hex[:128]={}",
+                CASE_BUDGET,
+                started.elapsed(),
+                hex_prefix(input)
+            );
+        }
     }
 }
 

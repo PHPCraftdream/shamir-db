@@ -44,10 +44,16 @@ impl<'de> Visitor<'de> for TypedReplyDtoVisitor {
             ReplyTypeId::ChangesSinceResponseDeferred => {
                 TypedReplyDto::ChangesSinceResponse(map.next_value()?)
             }
-            ReplyTypeId::SeedRepositoryStatusReserved
-            | ReplyTypeId::SchemaMigrationApplyResultDeferred
-            | ReplyTypeId::SchemaMigrationPlanResultDeferred
-            | ReplyTypeId::SchemaMigrationStatusResultDeferred => {
+            ReplyTypeId::SchemaMigrationApplyResultDeferred => {
+                TypedReplyDto::SchemaMigrationApplyResult(map.next_value()?)
+            }
+            ReplyTypeId::SchemaMigrationPlanResultDeferred => {
+                TypedReplyDto::SchemaMigrationPlanResult(map.next_value()?)
+            }
+            ReplyTypeId::SchemaMigrationStatusResultDeferred => {
+                TypedReplyDto::SchemaMigrationStatusResult(map.next_value()?)
+            }
+            ReplyTypeId::SeedRepositoryStatusReserved => {
                 return Err(de::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER));
             }
         };

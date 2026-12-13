@@ -17,7 +17,8 @@ use crate::client::handshake::{
 };
 use crate::client::session::client::{Client, SessionMeta};
 use crate::client::session::options::{
-    BodyCodecOptions, ConnectLocalOptions, ConnectOptions, ResumeOptions, SecureResumeOptions,
+    BodyCodecLocalOptions, BodyCodecOptions, BodyCodecResumeOptions, ConnectLocalOptions,
+    ConnectOptions, ResumeOptions, SecureResumeOptions,
 };
 use crate::client::session::token::AuthKind;
 use crate::client::transport::{dial_ipc, dial_tcp_tls, LifecycleHooks};
@@ -98,6 +99,29 @@ impl Client {
         opts: BodyCodecOptions,
     ) -> Result<Self, ClientError> {
         let mut client = Self::connect_plain(opts.inner).await?;
+        client.body_codec = opts.body_codec;
+        Ok(client)
+    }
+
+    /// [`Client::connect_host`] with an explicit request body codec
+    /// (wire-dict-3, additive); the DNS resolution and per-address
+    /// deadline behaviour are unchanged and `Named` keeps today's bytes.
+    pub async fn connect_host_with_body_codec(
+        host: &str,
+        port: u16,
+        opts: BodyCodecOptions,
+    ) -> Result<Self, ClientError> {
+        let mut client = Self::connect_host(host, port, opts.inner).await?;
+        client.body_codec = opts.body_codec;
+        Ok(client)
+    }
+
+    /// [`Client::connect_local`] with an explicit request body codec
+    /// (wire-dict-3, additive); `Named` keeps today's bytes.
+    pub async fn connect_local_with_body_codec(
+        opts: BodyCodecLocalOptions,
+    ) -> Result<Self, ClientError> {
+        let mut client = Self::connect_local(opts.inner).await?;
         client.body_codec = opts.body_codec;
         Ok(client)
     }
@@ -316,5 +340,22 @@ impl Client {
             },
             LifecycleHooks::default(),
         ))
+    }
+
+    /// [`Client::resume`] with an explicit request body codec (wire-dict-3,
+    /// additive); `Named` keeps today's bytes.
+    pub async fn resume_with_body_codec(opts: BodyCodecResumeOptions) -> Result<Self, ClientError> {
+        Self::resume_secure_with_body_codec(opts).await
+    }
+
+    /// [`Client::resume_secure`] with an explicit request body codec
+    /// (wire-dict-3, additive); the resume wire exchange and its
+    /// transcript are unchanged and `Named` keeps today's bytes.
+    pub async fn resume_secure_with_body_codec(
+        opts: BodyCodecResumeOptions,
+    ) -> Result<Self, ClientError> {
+        let mut client = Self::resume_secure(opts.inner).await?;
+        client.body_codec = opts.body_codec;
+        Ok(client)
     }
 }

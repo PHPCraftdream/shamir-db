@@ -201,6 +201,8 @@ jobs:
           python3 -I -m unittest discover -s scripts/ci/tests/matrix
       - name: Run fixture collector tests
         run: python3 -I -m unittest discover -s packaging/licenses -p test_collect.py
+      - name: Run client package provenance tests
+        run: python3 -I -m unittest discover -s packaging/clients -p test_client_packages.py
       - name: layout check
         run: python3 -I scripts/ci/check_layout.py
       # Prometheus rules (deploy/alerts): `promtool check rules` from a
@@ -279,6 +281,8 @@ jobs:
           python3 -I -m unittest discover -s scripts/ci/tests/matrix
       - name: Run fixture collector tests
         run: python3 -I -m unittest discover -s packaging/licenses -p test_collect.py
+      - name: Run client package provenance tests
+        run: python3 -I -m unittest discover -s packaging/clients -p test_client_packages.py
       # FULL-tier layout check (same as the fast tier's; together the two
       # cover every PR and every master push).
       - name: layout check

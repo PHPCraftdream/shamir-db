@@ -87,7 +87,7 @@ import {
   VEC_FIELD_PATH_MEMBER_SEEDS,
 } from './nested-seeds.js';
 import { C4K_ADAPTER_MODULE_NAMES, C4K_ADAPTER_ORACLE_SEEDS } from '../c4k-seeds.js';
-import { C4L_SLICE_ADDITIONS, C4L_ADAPTER_MODULE_NAMES, C4L_ADAPTER_ORACLE_SEEDS, C4L_ROOT_ENUM_ADAPTER_NAMES } from '../c4l-seeds.js';
+import { C4L_SLICE_ADDITIONS, C4L_ADAPTER_MODULE_NAMES, C4L_ADAPTER_ORACLE_SEEDS, C4L_ROOT_ENUM_ADAPTER_NAMES, C4M_ADAPTER_ORACLE_SEEDS, C4M_ADAPTER_IMPL, C4M_ADAPTER_MODULE_NAMES } from '../c4l-seeds.js'; // round C4m: the batch request graph adapter family (seeds + impl requirements + module names live beside the C4l ones)
 import { C4J2_SLICE_ADDITIONS, PINNED_DESERIALIZE_WITH, PINNED_WRITE_SLOT_OPERAND_HELPERS, QUALIFIED_SKIP_VALUES, VEC_VEC_STRING_MEMBER_SEEDS } from './pinned-member-facts.js';
 export { ROOT_ADAPTER_PAYLOAD_SEEDS }; // round C4j2: the closure-gate additions set lives in ./pinned-member-facts.js (C4J2_SLICE_ADDITIONS)
 export { ROOT_ENUM_PAYLOAD_SEEDS };
@@ -99,6 +99,7 @@ export { ROOT_ENUM_PAYLOAD_SEEDS };
 const ADAPTER_OWNED_ALL: ReadonlySet<string> = new Set([
   ...C4K_ADAPTER_ORACLE_SEEDS,
   ...C4L_ADAPTER_ORACLE_SEEDS,
+  ...C4M_ADAPTER_ORACLE_SEEDS,
   ...Object.keys(C4L_ROOT_ENUM_ADAPTER_NAMES),
 ]);
 
@@ -410,6 +411,10 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
         continue;
       }
       if (C4L_ADAPTER_ORACLE_SEEDS.has(name)) continue;
+      // Round C4m: the batch request graph adapter seeds stay out of the
+      // slice exactly like the C4l adapter family (their members resolve
+      // through the runtime registry via `ADAPTER_OWNED_ALL` above).
+      if (C4M_ADAPTER_ORACLE_SEEDS.has(name)) continue;
       // Round C4a: an externally tagged enum whose enum-level metadata is only the
       // NAMED-form `tag` may be verdict `named`; its NUMERIC bytes come from the WireCodec
       // derive, so an oracle-seeded enum candidate bypasses the `indexed` gate.
@@ -956,6 +961,9 @@ export function generateNestedTables(snapshot: unknown): string {
   for (const name of C4L_ADAPTER_ORACLE_SEEDS) {
     if (!Object.hasOwn(types, name)) fail(`C4l adapter-owned type ${name} is missing from the snapshot`);
   }
+  for (const name of C4M_ADAPTER_ORACLE_SEEDS) {
+    if (!Object.hasOwn(types, name)) fail(`C4m adapter-owned type ${name} is missing from the snapshot`);
+  }
   for (const name of C4L_SLICE_ADDITIONS) {
     if (!Object.hasOwn(types, name)) fail(`C4l selected type ${name} is missing from the snapshot`);
   }
@@ -964,19 +972,24 @@ export function generateNestedTables(snapshot: unknown): string {
     out.push(`  '${name}': Object.freeze({ adapter: '${moduleName}', members: 0 }),\n`);
   }
   for (const name of Object.keys(types)) {
-    if (!C4K_ADAPTER_ORACLE_SEEDS.has(name) && !C4L_ADAPTER_ORACLE_SEEDS.has(name)) continue;
+    if (!C4K_ADAPTER_ORACLE_SEEDS.has(name) && !C4L_ADAPTER_ORACLE_SEEDS.has(name) && !C4M_ADAPTER_ORACLE_SEEDS.has(name)) continue;
     const entry = types[name]!;
     const members = (entry.fields ?? []).length;
     const isC4k = C4K_ADAPTER_ORACLE_SEEDS.has(name);
     const isC4lAdapter = C4L_ADAPTER_ORACLE_SEEDS.has(name);
     if (isC4k && entry.impl !== 'hand_written') fail(`C4k adapter-owned type ${name} must be hand_written`);
     if (isC4lAdapter && entry.impl !== 'derived') fail(`C4l adapter-owned type ${name} must be derived`);
+    // Round C4m: each seed carries its own pinned `impl` requirement
+    // (BatchOp/QueryEntry are hand_written, the derived four are `derived`).
+    if (C4M_ADAPTER_ORACLE_SEEDS.has(name) && entry.impl !== C4M_ADAPTER_IMPL[name]) fail(`C4m adapter-owned type ${name} must be ${String(C4M_ADAPTER_IMPL[name])}`);
     if (C4L_SLICE_ADDITIONS.has(name) && !C4L_ROOT_ENUM_ADAPTER_NAMES[name as keyof typeof C4L_ROOT_ENUM_ADAPTER_NAMES] && !C4L_ADAPTER_MODULE_NAMES[name]) fail(`C4l slice addition ${name} has no adapter mapping`);
     const moduleName = isC4k
       ? C4K_ADAPTER_MODULE_NAMES[name]
       : isC4lAdapter
         ? C4L_ADAPTER_MODULE_NAMES[name]
-        : C4L_ROOT_ENUM_ADAPTER_NAMES[name as keyof typeof C4L_ROOT_ENUM_ADAPTER_NAMES];
+        : C4M_ADAPTER_ORACLE_SEEDS.has(name)
+          ? C4M_ADAPTER_MODULE_NAMES[name]
+          : C4L_ROOT_ENUM_ADAPTER_NAMES[name as keyof typeof C4L_ROOT_ENUM_ADAPTER_NAMES];
     if (moduleName === undefined) fail(`adapter-owned type ${name} has no pinned module name`);
     out.push(`  '${name}': Object.freeze({ adapter: '${moduleName}', members: ${members} }),\n`);
   }

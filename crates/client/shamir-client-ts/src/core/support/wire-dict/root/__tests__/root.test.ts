@@ -130,13 +130,15 @@ describe('root codec slice: accept vectors', () => {
     // four round C4a frames (wait_for_visibility, tx_commit with None,
     // tx_commit with Some, visibility_observed) and the two round C4c-2
     // adapter-riding frames (get_record, tx_committed) and the round C4d
-    // `repl` frame over the `ReplRequest` ext enum; only execute is outside
-    // the slice. Round C4f adds 5 DbResponse root accepts
+    // `repl` frame over the `ReplRequest` ext enum. Round C4f adds 5
+    // DbResponse root accepts
     // (activity_page ×2, ddl_op_status ×2, status): 49 + 5 C4f = 54. The
     // C4k remainder adds the three cursor roots (create_cursor,
     // cursor_page, record — each pinned by `cursor_roots_tests.rs`):
-    // 54 + 3 = 57.
-    expect(tested).toBe(57);
+    // 54 + 3 = 57, and round C4m admits the `execute` root (the
+    // `dbrequest-execute-frame-a` golden over the BatchRequest adapter):
+    // 57 + 1 = 58; every root accept vector is now inside the slice.
+    expect(tested).toBe(58);
   });
 
   it('the nil form decodes like the bare form and encodes to the BARE bytes', () => {
@@ -174,48 +176,39 @@ describe('root codec slice: accept vectors', () => {
     expect(tested).toBe(6);
   });
 
-  it('encoding an unsupported known payload variant throws UnsupportedRootVariant', () => {
-    // Round C4l: `batch`/`tx_batch`/`repl` gained payload readers, so
-    // DbResponse has no unsupported payload variant; `execute` (the shared
-    // vector `dbrequest-execute-frame-a` reject oracle) stays the only case.
-    const cases: readonly {
-      encode: (value: object) => Uint8Array;
-      root: 'DbRequest' | 'DbResponse';
-      variant: string;
-    }[] = [
-      { encode: (value) => encodeDbRequest(value as { op: string }), root: 'DbRequest', variant: 'execute' },
-    ];
-    for (const testCase of cases) {
-      try {
-        testCase.encode({ [testCase.root === 'DbRequest' ? 'op' : 'kind']: testCase.variant });
-        expect.unreachable('encode must reject the unsupported variant');
-      } catch (err) {
-        expect(err).toBeInstanceOf(UnsupportedRootVariantError);
-        expect((err as UnsupportedRootVariantError).root).toBe(testCase.root);
-        expect((err as UnsupportedRootVariantError).variant).toBe(testCase.variant);
-      }
-    }
-  });
-
-  it('exactly ONE accept vector lies outside the slice and is rejected as UnsupportedRootVariant', () => {
-    const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant));
-    expect(outside.map((vector) => vector.name)).toEqual(['dbrequest-execute-frame-a']);
-    const bytes = bytesOfHex(outside[0]?.hex as string);
+  it('every known payload variant is supported; encode fails closed on missing members and unknown names', () => {
+    // Round C4m: `execute`/`tx_execute` gained payload readers over the
+    // BatchRequest adapter, so NO unsupported known payload variant remains
+    // in either root. Encoding one WITHOUT its required members is the
+    // strict invalid-shape class, and only an UNKNOWN variant name still
+    // raises UnsupportedRootVariantError.
+    expect(() => encodeDbRequest({ op: 'execute' })).toThrowError(
+      expect.objectContaining({ kind: 'invalid-shape' }),
+    );
     try {
-      decodeDbRequest(bytes);
-      expect.unreachable('decode must reject the execute frame');
+      encodeDbRequest({ op: 'no_such_variant' } as { op: string });
+      expect.unreachable('encode must reject the unknown variant name');
     } catch (err) {
       expect(err).toBeInstanceOf(UnsupportedRootVariantError);
       expect((err as UnsupportedRootVariantError).root).toBe('DbRequest');
-      expect((err as UnsupportedRootVariantError).variant).toBe('execute');
+      expect((err as UnsupportedRootVariantError).variant).toBe('no_such_variant');
     }
   });
 
-  it('an unsupported map variant with a second root entry is multiple-entries, not UnsupportedRootVariant', () => {
+  it('ZERO accept vectors lie outside the slice (the C4m execute admission emptied the outside list)', () => {
+    const outside = rootAccepts.filter((vector) => !inSlice(vector.type, vector.variant));
+    expect(outside.map((vector) => vector.name)).toEqual([]);
+  });
+
+  it('a supported UNIT variant followed by a second root entry is multiple-entries, not UnsupportedRootVariant', () => {
+    // Round C4m moved `execute` INTO the slice, so the multi-entry control
+    // now rides the unit `ping` variant (the first entry parses, then the
+    // second key parses before `multiple-entries` — Rust external_enum.rs
+    // order, primitives/reader.ts readExternalEnum).
     const writer = new WireWriter();
     writer.writeMapHeader(2);
-    writer.writeUnsigned((REQUEST_TABLE.execute as RootVariantEntry).id);
-    writer.writeMapHeader(0);
+    writer.writeUnsigned((REQUEST_TABLE.ping as RootVariantEntry).id);
+    writer.writeNil();
     writer.writeUnsigned((REQUEST_TABLE.ping as RootVariantEntry).id);
     writer.writeNil();
     try {

@@ -215,9 +215,28 @@ impl TokenTransport {
             .await
     }
 
-    /// `GET /shamir/v1/ping`.
+    /// `GET /shamir/v1/ping` WITHOUT a codec selector — the named helper
+    /// for existing callers: byte-identical to the pre-codec client.
+    #[cfg(test)]
     pub(crate) async fn get_ping(&self) -> Result<TokenReply, ClientError> {
-        self.round_trip(Method::GET, PATH_PING, Bytes::new(), None)
+        self.get_ping_with_codec(BodyCodec::Named).await
+    }
+
+    /// `GET /shamir/v1/ping` with the bodyless codec selector: a `Numeric`
+    /// request carries `x-shamir-body-codec: numeric` (the GET is bodyless,
+    /// so the header is the only codec signal — the server's synthetic Ping
+    /// reply is written in the selected codec); `Named` sends NO header.
+    /// A complete POST is never selected by this header — the body sniff
+    /// wins there regardless of what `get_ping_with_codec` would send.
+    pub(crate) async fn get_ping_with_codec(
+        &self,
+        codec: BodyCodec,
+    ) -> Result<TokenReply, ClientError> {
+        let codec_header = match codec {
+            BodyCodec::Named => None,
+            BodyCodec::Numeric => Some(HeaderValue::from_static("numeric")),
+        };
+        self.round_trip(Method::GET, PATH_PING, Bytes::new(), codec_header)
             .await
     }
 

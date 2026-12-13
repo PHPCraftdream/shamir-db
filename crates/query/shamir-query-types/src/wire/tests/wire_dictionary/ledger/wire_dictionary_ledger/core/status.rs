@@ -17,6 +17,38 @@ pub(in crate::wire::tests::wire_dictionary) const NAMED_ONLY_HELPERS: &[(&str, &
 
 pub(in crate::wire::tests::wire_dictionary) const PLAIN_STRUCT_DRIFT_PROOFS: &[(&str, &str)] = &[
     (
+        "ChangesSinceEvent",
+        "crates/query/shamir-query-types/src/read/tests/core/reply_family_drift_tests.rs",
+    ),
+    (
+        "ChangesSinceRecordChange",
+        "crates/query/shamir-query-types/src/read/tests/core/reply_family_drift_tests.rs",
+    ),
+    (
+        "SchemaMigrationAppliedEntry",
+        "crates/query/shamir-query-types/src/read/tests/core/reply_family_drift_tests.rs",
+    ),
+    (
+        "SchemaMigrationApplyResult",
+        "crates/query/shamir-query-types/src/read/tests/core/reply_family_drift_tests.rs",
+    ),
+    (
+        "SchemaMigrationInFlight",
+        "crates/query/shamir-query-types/src/read/tests/core/reply_family_drift_tests.rs",
+    ),
+    (
+        "SchemaMigrationPlanResult",
+        "crates/query/shamir-query-types/src/read/tests/core/reply_family_drift_tests.rs",
+    ),
+    (
+        "SchemaMigrationPlannedOperation",
+        "crates/query/shamir-query-types/src/read/tests/core/reply_family_drift_tests.rs",
+    ),
+    (
+        "SchemaMigrationStatusResult",
+        "crates/query/shamir-query-types/src/read/tests/core/reply_family_drift_tests.rs",
+    ),
+    (
         "TransactionInfo",
         "crates/query/shamir-query-types/src/wire/codec/tests/derive/converted/batch_side/transaction_info_tests.rs",
     ),

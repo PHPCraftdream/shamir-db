@@ -1,9 +1,1 @@
 SeedRepositoryStatus
-ChangesSinceEvent
-ChangesSinceRecordChange
-SchemaMigrationApplyResult
-SchemaMigrationPlannedOperation
-SchemaMigrationPlanResult
-SchemaMigrationInFlight
-SchemaMigrationAppliedEntry
-SchemaMigrationStatusResult

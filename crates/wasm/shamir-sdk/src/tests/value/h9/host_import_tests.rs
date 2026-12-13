@@ -3,10 +3,11 @@ use crate::host_imports::{with_native_imports, NativeReply};
 use crate::{Db, Value};
 #[cfg(feature = "query-builder")]
 use shamir_query_builder::query::Query;
+// shamir_query_types is NOT a declared dependency of this crate; the builder
+// re-exports it (#[doc(hidden)]) exactly so guest code can name these read
+// types without a direct dependency.
 #[cfg(feature = "query-builder")]
-use shamir_query_types::batch::BatchResponse;
-#[cfg(feature = "query-builder")]
-use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_builder::shamir_query_types::read::{QueryRecord, QueryResult};
 #[cfg(feature = "query-builder")]
 use shamir_types::types::common::new_map;
 #[cfg(feature = "query-builder")]
@@ -248,7 +249,7 @@ fn populated_batch_response() -> shamir_query_builder::BatchResponse {
         "rows".into(),
         QueryResult::records_only(vec![QueryRecord::Direct(record)]),
     );
-    BatchResponse {
+    shamir_query_builder::BatchResponse {
         id: QueryValue::Str("q".into()),
         results,
         execution_plan: vec![vec!["rows".into()]],

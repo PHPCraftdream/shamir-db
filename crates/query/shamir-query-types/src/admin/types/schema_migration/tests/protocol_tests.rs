@@ -149,6 +149,7 @@ fn requests_reject_unknown_fields_and_results_accept_additive_fields() {
             operation_index: Some(0),
             fence_generation: 2,
             status: "started".to_owned(),
+            in_doubt_reason: None,
         }),
         error: None,
         fence_generation: 2,

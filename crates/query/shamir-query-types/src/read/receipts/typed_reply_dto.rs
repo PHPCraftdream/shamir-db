@@ -5,6 +5,9 @@ use crate::admin::types::changes_since_response::ChangesSinceResponse;
 use crate::admin::types::migration_ops::{
     ExportCancelReceipt, ExportStartReceipt, ExportStatusReceipt,
 };
+use crate::admin::types::schema_migration::protocol::{
+    SchemaMigrationApplyResult, SchemaMigrationPlanResult, SchemaMigrationStatusResult,
+};
 use crate::wire::codec::is_wire_mode;
 
 use super::typed_reply_id::ReplyTypeId;
@@ -21,6 +24,12 @@ pub enum TypedReplyDto {
     ExportCancelReceipt(ExportCancelReceipt),
     /// Changes-since response (reply id 4).
     ChangesSinceResponse(ChangesSinceResponse),
+    /// Schema-migration apply result (reply id 5).
+    SchemaMigrationApplyResult(SchemaMigrationApplyResult),
+    /// Schema-migration plan result (reply id 6).
+    SchemaMigrationPlanResult(SchemaMigrationPlanResult),
+    /// Schema-migration status result (reply id 7).
+    SchemaMigrationStatusResult(SchemaMigrationStatusResult),
 }
 
 impl Serialize for TypedReplyDto {
@@ -50,6 +59,15 @@ impl TypedReplyDto {
             TypedReplyDto::ExportStatusReceipt(_) => ReplyTypeId::ExportStatusReceipt,
             TypedReplyDto::ExportCancelReceipt(_) => ReplyTypeId::ExportCancelReceipt,
             TypedReplyDto::ChangesSinceResponse(_) => ReplyTypeId::ChangesSinceResponseDeferred,
+            TypedReplyDto::SchemaMigrationApplyResult(_) => {
+                ReplyTypeId::SchemaMigrationApplyResultDeferred
+            }
+            TypedReplyDto::SchemaMigrationPlanResult(_) => {
+                ReplyTypeId::SchemaMigrationPlanResultDeferred
+            }
+            TypedReplyDto::SchemaMigrationStatusResult(_) => {
+                ReplyTypeId::SchemaMigrationStatusResultDeferred
+            }
         }
     }
 
@@ -62,6 +80,9 @@ impl TypedReplyDto {
             TypedReplyDto::ExportStatusReceipt(value) => value.serialize(serializer),
             TypedReplyDto::ExportCancelReceipt(value) => value.serialize(serializer),
             TypedReplyDto::ChangesSinceResponse(value) => value.serialize(serializer),
+            TypedReplyDto::SchemaMigrationApplyResult(value) => value.serialize(serializer),
+            TypedReplyDto::SchemaMigrationPlanResult(value) => value.serialize(serializer),
+            TypedReplyDto::SchemaMigrationStatusResult(value) => value.serialize(serializer),
         }
     }
 }

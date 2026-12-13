@@ -89,8 +89,14 @@ impl TokenHttpClient {
     }
 
     /// cancel-safe: NO — a cancelled call may leave a request in flight.
+    ///
+    /// `ping` is the bodyless `GET /shamir/v1/ping` route: a client built
+    /// with `BodyCodec::Numeric` carries the `x-shamir-body-codec: numeric`
+    /// selector on it (the only codec signal a bodyless request has), a
+    /// `Named` client sends no selector. The codec of a complete POST is
+    /// never affected — that is chosen per request body by `request`.
     pub async fn ping(&self) -> Result<(), ClientError> {
-        let reply = self.transport.get_ping().await?;
+        let reply = self.transport.get_ping_with_codec(self.body_codec).await?;
         if !self.validate_ping_payload {
             return map_ping_reply(reply);
         }

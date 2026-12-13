@@ -70,10 +70,6 @@ function assertDepthError(run: () => unknown, what: string, slice = false): void
   }
 }
 
-function unsupportedFrame(variantId: number, payload: Uint8Array): Uint8Array {
-  return rootPayload(variantId, payloadMap([0, payload], [1, new Uint8Array([9])]));
-}
-
 function assertWireError(run: () => unknown): void {
   try {
     run();
@@ -195,22 +191,25 @@ describe('root skip depth budget', () => {
     assertDepthError(() => decodeDbRequest(frame(MAX_SKIP_DEPTH + 1)), 'create_scram_user');
   });
 
-  it('skips unsupported payload entries at 256 containers before raising the unsupported variant', () => {
-    const unsupported = REQUEST_IDS['execute'];
-    if (unsupported === undefined) throw new Error('generated execute id missing');
-    const frame = (depth: number): Uint8Array => unsupportedFrame(unsupported.id, deepArrays(depth));
-    expect(() => decodeDbRequest(frame(MAX_SKIP_DEPTH))).toThrowError(
-      expect.objectContaining({ name: 'UnsupportedRootVariantError', root: 'DbRequest', variant: 'execute' }),
-    );
-    assertDepthError(() => decodeDbRequest(frame(MAX_SKIP_DEPTH + 1)), 'execute');
+  it('a supported payload variant with deep arrays fails as a BOUNDED typed decode, not the unsupported path', () => {
+    // Round C4m admitted `execute`, so NO unsupported payload variant remains
+    // in either root (every non-unit variant has a member-map or enum
+    // reader): the unsupported-skip path is unreachable on decode. The deep
+    // array at `execute.query_version` now fails through the TYPED member
+    // read — a bounded WireStrictError decode, never a RangeError.
+    const variant = REQUEST_IDS['execute'];
+    if (variant === undefined) throw new Error('generated execute id missing');
+    const frame = (depth: number): Uint8Array => rootPayload(variant.id, payloadMap([0, deepArrays(depth)], [1, new Uint8Array([9])]));
+    assertWireError(() => decodeDbRequest(frame(MAX_SKIP_DEPTH)));
+    assertWireError(() => decodeDbRequest(frame(MAX_SKIP_DEPTH + 1)));
   });
 
-  it('rejects 100,000 nested arrays iteratively in unknown and unsupported skips and known typed slices', () => {
+  it('rejects 100,000 nested arrays iteratively in unknown-member skips and known typed slices', () => {
     const deep = deepArrays(100_000);
     const unknown = REQUEST_IDS['create_scram_user'];
-    const unsupported = REQUEST_IDS['execute'];
+    const supported = REQUEST_IDS['execute'];
     const known = RESPONSE_IDS['shape_stats_page'];
-    if (unknown === undefined || unsupported === undefined || known === undefined || RESPONSE_FIELDS['shape_stats_page'] === undefined) {
+    if (unknown === undefined || supported === undefined || known === undefined || RESPONSE_FIELDS['shape_stats_page'] === undefined) {
       throw new Error('generated tables changed');
     }
     const knownFields = RESPONSE_FIELDS['shape_stats_page'];
@@ -221,7 +220,9 @@ describe('root skip depth budget', () => {
       [2, new Uint8Array([0x90])], [3, new Uint8Array([0xc0])],
     ));
     assertDepthError(() => decodeDbRequest(unknownFrame), 'create_scram_user');
-    assertDepthError(() => decodeDbRequest(unsupportedFrame(unsupported.id, deep)), 'execute');
+    // The C4m execute admission removed the unsupported-skip route; the deep
+    // array now rides a SUPPORTED payload member read (iterative, bounded).
+    assertWireError(() => decodeDbRequest(rootPayload(supported.id, payloadMap([0, deep], [1, new Uint8Array([9])]))));
     const nested = rootPayload(known.id, payloadMap([0, shapeStatsPage(bytes([0x91], shapeStatsRow(deep)))]));
     assertWireError(() => decodeDbResponse(nested));
   });

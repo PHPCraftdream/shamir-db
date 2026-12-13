@@ -14,7 +14,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { UnsupportedRootVariantError, WireStrictError } from '../../primitives/errors.js';
+import { WireStrictError } from '../../primitives/errors.js';
 import { WireWriter } from '../../primitives/writer.js';
 import {
   DB_REQUEST_IDS,
@@ -288,10 +288,17 @@ describe('round C4a: strictness of the new root variants', () => {
     expect(second.roles).toEqual(decodeDbRequest(bytes).roles);
   });
 
-  it('the generated payload table owns wait_for_visibility; execute (a known request variant) stays unsupported', () => {
+  it('the generated payload table owns wait_for_visibility, execute and tx_execute (the C4m admission)', () => {
+    // Round C4m: `execute`/`tx_execute` joined the member-map payload tables
+    // over the adapter-owned `BatchRequest` — no unsupported known request
+    // variant remains. Encoding `execute` WITHOUT its required members fails
+    // closed with the strict invalid-shape class.
     expect('wait_for_visibility' in REQUEST_PAYLOADS).toBe(true);
-    expect('execute' in REQUEST_PAYLOADS).toBe(false);
-    expect(() => encodeDbRequest({ op: 'execute' })).toThrowError(UnsupportedRootVariantError);
+    expect('execute' in REQUEST_PAYLOADS).toBe(true);
+    expect('tx_execute' in REQUEST_PAYLOADS).toBe(true);
+    expect(() => encodeDbRequest({ op: 'execute' })).toThrowError(
+      expect.objectContaining({ kind: 'invalid-shape' }),
+    );
   });
 
   it('a constructed wait_for_visibility frame round trips', () => {

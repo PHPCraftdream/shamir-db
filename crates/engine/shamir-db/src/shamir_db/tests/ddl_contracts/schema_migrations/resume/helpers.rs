@@ -176,7 +176,9 @@ pub(super) async fn run_apply(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute_as(OWNER, "testdb", &request).await?;
-    Ok(response.results["apply"].records[0].as_value().into_owned())
+    Ok(super::super::helpers::reply_value(
+        &response.results["apply"].records[0],
+    ))
 }
 
 /// The durable migration journal table (for no-write snapshots).
@@ -283,9 +285,7 @@ pub(super) async fn run_status(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute_as(OWNER, "testdb", &request).await.unwrap();
-    response.results["status"].records[0]
-        .as_value()
-        .into_owned()
+    super::super::helpers::reply_value(&response.results["status"].records[0])
 }
 
 /// Leave the journal exactly as a crash after the given steps would: the
