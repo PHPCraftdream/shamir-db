@@ -6271,7 +6271,7 @@
    "kind": "enum",
    "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "hand-written serde impl: wire mode serializes as the one-entry externally tagged map {reply_type_id: payload}, named mode as the inner DTO payload projection; reply ids 0-2 (ExportStartReceipt / ExportStatusReceipt / ExportCancelReceipt), 4 (ChangesSinceResponse) and 5-7 (SchemaMigrationApplyResult / PlanResult / StatusResult) are supported, 3 stays reserved (neither emitted nor accepted); the hand-written Deserialize half lives in the sibling file src/read/receipts/typed_reply_dto_decode.rs",
+   "reason": "hand-written serde impl: wire mode serializes as the one-entry externally tagged map {reply_type_id: payload}, named mode as the inner DTO payload projection; reply ids 0-2 (ExportStartReceipt / ExportStatusReceipt / ExportCancelReceipt), 4 (ChangesSinceResponse), 5-7 (SchemaMigrationApplyResult / PlanResult / StatusResult) and 8 (SeedRepositoryStatusLive) are supported, 3 stays reserved (neither emitted nor accepted); the hand-written Deserialize half lives in the sibling file src/read/receipts/typed_reply_dto_decode.rs",
    "serde": [],
    "variants": [
     {
@@ -6368,6 +6368,20 @@
        "name": "0",
        "wire": "0",
        "type": "SchemaMigrationStatusResult",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "SeedRepositoryStatusLive",
+     "wire": "SeedRepositoryStatusLive",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SeedSubscriptionLiveStatus",
        "serde": []
       }
      ]
@@ -14686,7 +14700,298 @@
      "serde": []
     }
    ],
-   "unreachable_reason": "unvisited: op-only payload; no reachable field type names it"
+   "unreachable_reason": "named-only compatibility DTO: unreachable from the live roots DbRequest/DbResponse including the live reply-record ID 8, whose payload is SeedSubscriptionLiveStatus (a production edge to this type would flip reachability and fail the completeness check); the lane-C named bytes of the real status stay pinned in the seed_status reply oracles; the pending step_7.txt row leaves only when the producer and every reader are covered (lane S8b)"
+  },
+  "SeedCatalogueLiveStatus": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/repl/seed_subscription/catalogue_row.rs",
+   "kind": "struct",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl: named mode is the raw ordered catalogue record map itself (order and omissions preserved, modelled keys only); wire mode projects the modelled keys onto contract indexes 0-13 with the typed destination (0 db, 1 repo), receipt (0-6) and identity (0/1) sub-tables, and explicitly refuses an unmodelled key, a big/decimal/set leaf or a nested unmodelled map",
+   "serde": [],
+   "fields": [
+    {
+     "name": "fields",
+     "wire": "fields",
+     "type": "QueryValue",
+     "serde": []
+    }
+   ]
+  },
+  "SeedInstallationState": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/repl/seed_subscription/repository_row.rs",
+   "kind": "enum",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "installation progress of a seeded repository: numeric variant ids 0 ordinary / 1 installing / 2 complete, named snake_case strings",
+   "serde": [
+    {
+     "name": "rename_all",
+     "value": "snake_case"
+    }
+   ],
+   "variants": [
+    {
+     "name": "Ordinary",
+     "wire": "ordinary",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Installing",
+     "wire": "installing",
+     "shape": "unit",
+     "serde": []
+    },
+    {
+     "name": "Complete",
+     "wire": "complete",
+     "shape": "unit",
+     "serde": []
+    }
+   ]
+  },
+  "SeedLineageIdentity": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/repl/seed_subscription/repository_row.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "recorded/observed upstream identity: named {lineage_id: [u8;16], history_epoch: u64}, numeric declaration indexes 0/1",
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
+   "fields": [
+    {
+     "name": "lineage_id",
+     "wire": "lineage_id",
+     "type": "[u8; 16]",
+     "serde": []
+    },
+    {
+     "name": "history_epoch",
+     "wire": "history_epoch",
+     "type": "u64",
+     "serde": []
+    }
+   ]
+  },
+  "SeedRepositoryLiveStatus": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/repl/seed_subscription/repository_row.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "the enriched 23-field repository row: every named key is always present, absent facts are present nil, declaration order is the lane-C named byte order, positions/epochs are u64-exact",
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
+   "fields": [
+    {
+     "name": "db",
+     "wire": "db",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "repo",
+     "wire": "repo",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "name",
+     "wire": "name",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "state",
+     "wire": "state",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "subscription_state",
+     "wire": "subscription_state",
+     "type": "String",
+     "serde": []
+    },
+    {
+     "name": "status_message",
+     "wire": "status_message",
+     "type": "Option<String>",
+     "serde": []
+    },
+    {
+     "name": "last_terminal_reason",
+     "wire": "last_terminal_reason",
+     "type": "Option<String>",
+     "serde": []
+    },
+    {
+     "name": "recorded_identity",
+     "wire": "recorded_identity",
+     "type": "Option<SeedLineageIdentity>",
+     "serde": []
+    },
+    {
+     "name": "observed_identity",
+     "wire": "observed_identity",
+     "type": "Option<SeedLineageIdentity>",
+     "serde": []
+    },
+    {
+     "name": "upstream_bookmark",
+     "wire": "upstream_bookmark",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "next_pull_version",
+     "wire": "next_pull_version",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "local_consistent_version",
+     "wire": "local_consistent_version",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "certified_gap_first",
+     "wire": "certified_gap_first",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "certified_gap_through",
+     "wire": "certified_gap_through",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "artifact_digest",
+     "wire": "artifact_digest",
+     "type": "Option<String>",
+     "serde": []
+    },
+    {
+     "name": "source_db",
+     "wire": "source_db",
+     "type": "Option<String>",
+     "serde": []
+    },
+    {
+     "name": "source_repo",
+     "wire": "source_repo",
+     "type": "Option<String>",
+     "serde": []
+    },
+    {
+     "name": "source_lineage_id",
+     "wire": "source_lineage_id",
+     "type": "Option<[u8; 16]>",
+     "serde": []
+    },
+    {
+     "name": "source_history_epoch",
+     "wire": "source_history_epoch",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "seed_source_version",
+     "wire": "seed_source_version",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "local_baseline_version",
+     "wire": "local_baseline_version",
+     "type": "Option<u64>",
+     "serde": []
+    },
+    {
+     "name": "schema_digest",
+     "wire": "schema_digest",
+     "type": "Option<String>",
+     "serde": []
+    },
+    {
+     "name": "installation_state",
+     "wire": "installation_state",
+     "type": "SeedInstallationState",
+     "serde": []
+    }
+   ]
+  },
+  "SeedStatusRow": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/repl/seed_subscription/row.rs",
+   "kind": "enum",
+   "impl": "hand_written",
+   "verdict": "indexed",
+   "reason": "hand-written serde impl: wire mode is the one-entry externally tagged map {0: repository fields} / {1: catalogue fields} with strict unsigned tags, named mode is the untagged lane-C record classified strictly by modelled key sets (only repository rows carry subscription_state)",
+   "serde": [],
+   "variants": [
+    {
+     "name": "Repository",
+     "wire": "Repository",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SeedRepositoryLiveStatus",
+       "serde": []
+      }
+     ]
+    },
+    {
+     "name": "Catalogue",
+     "wire": "Catalogue",
+     "shape": "newtype",
+     "serde": [],
+     "fields": [
+      {
+       "name": "0",
+       "wire": "0",
+       "type": "SeedCatalogueLiveStatus",
+       "serde": []
+      }
+     ]
+    }
+   ]
+  },
+  "SeedSubscriptionLiveStatus": {
+   "crate": "shamir-query-types",
+   "path": "src/admin/types/repl/seed_subscription/live_status.rs",
+   "kind": "struct",
+   "impl": "derived",
+   "verdict": "indexed",
+   "reason": "the live reply-record ID 8 envelope {subscriptions: [row...]}; the strict derive denies unknown keys, and the numeric projection carries exactly one member at declaration index 0",
+   "serde": [
+    {
+     "name": "deny_unknown_fields"
+    }
+   ],
+   "fields": [
+    {
+     "name": "subscriptions",
+     "wire": "subscriptions",
+     "type": "Vec<SeedStatusRow>",
+     "serde": []
+    }
+   ]
   },
   "ChangesSinceResponse": {
    "crate": "shamir-query-types",

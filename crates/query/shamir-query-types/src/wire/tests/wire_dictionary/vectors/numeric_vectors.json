@@ -1514,6 +1514,128 @@
     "hex": "8b00c30103020303030403050306030703080309030a03"
   },
   {
+    "name": "typed-reply-seed-status-empty-envelope",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "8108810090"
+  },
+  {
+    "name": "typed-reply-seed-status-repository-ordinary",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "81088100918100de001700a16401a17202a17303a670617573656404a670617573656405c006c007c008c009000a010b000cc00dc00ec00fc010c011c012c013c014c015c01600"
+  },
+  {
+    "name": "typed-reply-seed-status-catalogue-fallback",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "810881009181018800a17301a47065657202a17003a1660401050106918200a16401a17207a6706175736564"
+  },
+  {
+    "name": "seed-subscription-live-empty-bare",
+    "family": "SeedSubscriptionLiveStatus",
+    "type": "SeedSubscriptionLiveStatus",
+    "kind": "accept",
+    "hex": "810090"
+  },
+  {
+    "name": "seed-repository-live-ordinary-bare",
+    "family": "SeedRepositoryLiveStatus",
+    "type": "SeedRepositoryLiveStatus",
+    "kind": "accept",
+    "hex": "de001700a16401a17202a17303a670617573656404a670617573656405c006c007c008c009000a010b000cc00dc00ec00fc010c011c012c013c014c015c01600"
+  },
+  {
+    "name": "seed-catalogue-live-fallback-bare",
+    "family": "SeedCatalogueLiveStatus",
+    "type": "SeedCatalogueLiveStatus",
+    "kind": "accept",
+    "hex": "8800a17301a47065657202a17003a1660401050106918200a16401a17207a6706175736564"
+  },
+  {
+    "name": "typed-reply-seed-status-reserved-id-3",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "reject",
+    "error": "invalid-identifier",
+    "hex": "8103810090"
+  },
+  {
+    "name": "typed-reply-seed-status-string-key",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "reject",
+    "error": "invalid-identifier",
+    "hex": "81a138810090"
+  },
+  {
+    "name": "typed-reply-seed-status-signed-key",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "reject",
+    "error": "invalid-identifier",
+    "hex": "81ff80"
+  },
+  {
+    "name": "typed-reply-seed-status-multiple-entries",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "reject",
+    "error": "multiple-entries",
+    "hex": "82088100900a80"
+  },
+  {
+    "name": "typed-reply-seed-status-trailing-bytes",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "810881009000"
+  },
+  {
+    "name": "typed-reply-seed-status-bad-row-tag",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "reject",
+    "error": "invalid-identifier",
+    "hex": "8108810091810280"
+  },
+  {
+    "name": "seed-subscription-live-row-tag-string",
+    "family": "SeedSubscriptionLiveStatus",
+    "type": "SeedSubscriptionLiveStatus",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "810091a13880"
+  },
+  {
+    "name": "seed-repository-live-missing-member",
+    "family": "SeedRepositoryLiveStatus",
+    "type": "SeedRepositoryLiveStatus",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8100a161"
+  },
+  {
+    "name": "seed-repository-live-bad-lineage-width",
+    "family": "SeedRepositoryLiveStatus",
+    "type": "SeedRepositoryLiveStatus",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81118f0000000000000000000000000000000000"
+  },
+  {
+    "name": "seed-catalogue-live-unmodelled-index",
+    "family": "SeedCatalogueLiveStatus",
+    "type": "SeedCatalogueLiveStatus",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "810ea178"
+  },
+  {
     "name": "unbind-validator-op-canonical",
     "family": "UnbindValidatorOp",
     "type": "UnbindValidatorOp",

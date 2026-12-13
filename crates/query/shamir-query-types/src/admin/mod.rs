@@ -36,6 +36,8 @@ pub use types::{
     MigrationStatusOp, NumDto, PurgeHistoryOp, PurgeScope, RemoveSchemaRuleOp, RenameDbOp,
     RenameFunctionFolderOp, RenameFunctionOp, RenameIndexOp, RenameRepoOp, RenameTableOp,
     RenameValidatorOp, ReplDirection, ReplMode, ReplScope, ReplStream, ReplicationStatusOp,
-    Retention, RollbackMigrationOp, SetBufferConfigOp, SetRetentionOp, SetTableSchemaOp,
-    StartBackupOp, StartExportOp, StartMigrationOp, SubAction, UnbindValidatorOp,
+    Retention, RollbackMigrationOp, SeedCatalogueLiveStatus, SeedInstallationState,
+    SeedLineageIdentity, SeedRepositoryLiveStatus, SeedStatusRow, SeedSubscriptionLiveStatus,
+    SetBufferConfigOp, SetRetentionOp, SetTableSchemaOp, StartBackupOp, StartExportOp,
+    StartMigrationOp, SubAction, UnbindValidatorOp,
 };

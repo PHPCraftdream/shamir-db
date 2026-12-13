@@ -120,6 +120,7 @@ impl ReplyTypeIdVisitor {
             5 => ReplyTypeId::SchemaMigrationApplyResultDeferred,
             6 => ReplyTypeId::SchemaMigrationPlanResultDeferred,
             7 => ReplyTypeId::SchemaMigrationStatusResultDeferred,
+            8 => ReplyTypeId::SeedRepositoryStatusLive,
             _ => return Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
         };
         Ok(reply_id)
