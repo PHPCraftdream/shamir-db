@@ -282,6 +282,12 @@ async fn numeric_resumed_paths_ping_with_named_resumed_control() {
     let first_plain = Client::connect_plain(options(matrix.plain))
         .await
         .expect("plain session");
+    // Tickets are SINGLE-USE (the server marks the ticket's durable
+    // replay-protection counter consumed on the first resume), so the
+    // named-resumed control below needs its own ticket source.
+    let first_plain_ctrl = Client::connect_plain(options(matrix.plain))
+        .await
+        .expect("plain session (named control source)");
     let first_ipc = Client::connect_local(local_options(&matrix))
         .await
         .expect("ipc session");
@@ -325,10 +331,12 @@ async fn numeric_resumed_paths_ping_with_named_resumed_control() {
             .expect("numeric resume browser")
     };
     // Named-resumed control on the same server: the default stays named.
-    let named_resumed =
-        Client::resume_plain(crate::common::resume_options(matrix.plain, &first_plain))
-            .await
-            .expect("named resume plain");
+    let named_resumed = Client::resume_plain(crate::common::resume_options(
+        matrix.plain,
+        &first_plain_ctrl,
+    ))
+    .await
+    .expect("named resume plain");
     guard.mark("resumes done");
 
     for (client, name) in [
@@ -358,6 +366,7 @@ async fn numeric_resumed_paths_ping_with_named_resumed_control() {
     close(first_tcp, &guard, "closing first tcp").await;
     close(first_ws, &guard, "closing first ws").await;
     close(first_plain, &guard, "closing first plain").await;
+    close(first_plain_ctrl, &guard, "closing first plain ctrl").await;
     close(first_ipc, &guard, "closing first ipc").await;
     close(first_browser, &guard, "closing first browser").await;
     shutdown(matrix, &guard).await;
