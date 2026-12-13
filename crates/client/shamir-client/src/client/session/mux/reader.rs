@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 
+use shamir_query_types::ops::subscription_wire::{decode_push, PushKind as WirePushKind};
 use shamir_transport_tcp::framing::{read_frame_into, FrameError, MAX_FRAME_SIZE_DEFAULT};
 
 use crate::client::transport::WsPeerClose;
@@ -18,6 +19,10 @@ use super::lifecycle::{Lifecycle, LifecycleHooks, ShutdownGuard};
 
 #[cfg(test)]
 mod hostile_tests;
+#[cfg(test)]
+mod push_tests;
+#[cfg(test)]
+mod stream_tests;
 
 /// Result of a demux decode: either a response payload or a transport-level
 /// error string, both tagged with the correlation id.
@@ -63,7 +68,56 @@ struct IncomingEnvelope {
     gap_at: Option<u64>,
 }
 
+/// The raw-root family of a post-auth frame, decided by the FIRST key's
+/// marker class alone, before any named deserialization: a nonempty map
+/// whose first key is an unsigned integer is a numeric push root; a
+/// string-keyed map is a checked named push OR an ordinary named
+/// response/error. Classified exactly once — never "try numeric, then
+/// named" and never a generic map normalization first.
+#[derive(PartialEq, Eq)]
+enum FrameClass {
+    NumericPush,
+    Named,
+}
+
+fn classify_frame(buf: &[u8]) -> FrameClass {
+    match crate::client::subscription::classify_root(buf) {
+        crate::client::subscription::RootClass::NumericMap => FrameClass::NumericPush,
+        crate::client::subscription::RootClass::NotNumericMap => FrameClass::Named,
+    }
+}
+
+/// Map a strictly validated numeric push root onto the connect envelope.
+/// Exhaustive kind match; the `data` bin is kept byte-identical.
+fn push_root_to_envelope(
+    push: shamir_query_types::ops::subscription_wire::SubscriptionPush,
+) -> PushEnvelope {
+    let kind = match push.kind {
+        WirePushKind::Event => PushKind::Event,
+        WirePushKind::Gap => PushKind::Gap,
+        WirePushKind::SlowConsumer => PushKind::SlowConsumer,
+        WirePushKind::Ready => PushKind::Ready,
+        WirePushKind::Closed => PushKind::Closed,
+    };
+    PushEnvelope {
+        push: kind,
+        sub: push.sub,
+        seq: push.seq,
+        data: push.data,
+        gap_at: push.gap_at,
+    }
+}
+
 fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
+    if classify_frame(buf) == FrameClass::NumericPush {
+        // A numeric root that is not a strict push is refused outright:
+        // an accidental outer flip must terminate the mux, not decode as
+        // a garbled named envelope.
+        return decode_push(buf)
+            .map(push_root_to_envelope)
+            .map(DemuxResult::Push)
+            .ok();
+    }
     let mut decoder = rmp_serde::Deserializer::new(Cursor::new(buf));
     let env = IncomingEnvelope::deserialize(&mut decoder).ok()?;
     if decoder.get_ref().position() != buf.len() as u64 {
