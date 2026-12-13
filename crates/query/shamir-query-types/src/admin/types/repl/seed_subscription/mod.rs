@@ -9,6 +9,7 @@ mod status;
 
 mod catalogue_row;
 mod live_status;
+mod raw_row;
 mod repository_row;
 mod row;
 

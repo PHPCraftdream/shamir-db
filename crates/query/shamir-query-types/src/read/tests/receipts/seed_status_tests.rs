@@ -228,8 +228,10 @@ fn identity_named(identity: &SeedLineageIdentity) -> Vec<u8> {
 }
 
 /// Enriched receipt fields shared by the installing and complete rows: the
-/// eight receipt keys overwrite their nil slots in place, with the u64-max
-/// history epoch as ASCII decimal (`b4` + 20 digits).
+/// eight receipt keys overwrite their nil slots in place. The u64-max
+/// history epoch is an EXACT msgpack uint64 (`cf ff ff ff ff ff ff ff ff`)
+/// in the typed named form — the decimal-string lowering belongs only to
+/// the legacy QueryValue producer record.
 fn receipt_named(message: &str) -> Vec<u8> {
     joined(&[
         &joined(&[&s("status_message"), &s(message)]),
@@ -249,7 +251,10 @@ fn receipt_named(message: &str) -> Vec<u8> {
         &joined(&[&s("source_db"), &s("src")]),
         &joined(&[&s("source_repo"), &s("r")]),
         &joined(&[&s("source_lineage_id"), &[0xdc, 0x00, 0x10], &bytes16(2)]),
-        &joined(&[&s("source_history_epoch"), &[0xb4], b"18446744073709551615"]),
+        &joined(&[
+            &s("source_history_epoch"),
+            &[0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        ]),
         &joined(&[&s("seed_source_version"), &[0x09]]),
         &joined(&[&s("local_baseline_version"), &[0x03]]),
         &joined(&[&s("schema_digest"), &s("sd")]),

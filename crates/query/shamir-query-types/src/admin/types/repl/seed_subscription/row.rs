@@ -14,6 +14,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::catalogue_row::SeedCatalogueLiveStatus;
+use super::raw_row::RawRow;
 use super::repository_row::SeedRepositoryLiveStatus;
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
@@ -63,16 +64,23 @@ impl<'de> Deserialize<'de> for SeedStatusRow {
         if is_wire_mode() {
             return deserializer.deserialize_any(SeedStatusRowVisitor);
         }
-        let value = QueryValue::deserialize(deserializer)?;
-        let QueryValue::Map(map) = &value else {
+        // The named replay MUST be u64-exact: a QueryValue buffer lowers an
+        // unsigned leaf above i64::MAX to Big, and Big re-serializes as a
+        // decimal STRING, so the typed u64 decode would see fixstr where it
+        // needs the exact uint64. RawRow preserves the exact integers.
+        let raw = RawRow::deserialize(deserializer)?;
+        let RawRow::Map(entries) = &raw else {
             return Err(de::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE));
         };
-        if map.contains_key(NAMED_REPOSITORY_KEY) {
-            return repository_from_value(&value)
-                .map(|row| Self::Repository(Box::new(row)))
-                .map_err(de::Error::custom);
+        let is_repository = entries.iter().any(|(key, _)| key == NAMED_REPOSITORY_KEY);
+        if is_repository {
+            let bytes = rmp_serde::to_vec(&raw).map_err(de::Error::custom)?;
+            let row: SeedRepositoryLiveStatus =
+                rmp_serde::from_slice(&bytes).map_err(de::Error::custom)?;
+            return Ok(Self::Repository(Box::new(row)));
         }
-        SeedCatalogueLiveStatus::from_record(value)
+        let record = raw_map_to_query_value(raw).map_err(de::Error::custom)?;
+        SeedCatalogueLiveStatus::from_record(record)
             .map(Self::Catalogue)
             .ok_or_else(|| {
                 de::Error::custom(
@@ -82,9 +90,47 @@ impl<'de> Deserialize<'de> for SeedStatusRow {
     }
 }
 
-fn repository_from_value(value: &QueryValue) -> Result<SeedRepositoryLiveStatus, String> {
-    let bytes = rmp_serde::to_vec(value).map_err(|error| error.to_string())?;
-    rmp_serde::from_slice(&bytes).map_err(|error| error.to_string())
+/// The legacy named catalogue record keeps the QueryValue semantics: an
+/// unsigned leaf above i64::MAX lands in `Big` (and re-serializes as the
+/// decimal string the legacy producer writes). Duplicate top-level record
+/// keys are refused; `Err` when `raw` is not a map.
+fn raw_map_to_query_value(raw: RawRow) -> Result<QueryValue, String> {
+    let RawRow::Map(entries) = raw else {
+        return Err("status row payload is not a record map".to_owned());
+    };
+    let mut fields = shamir_types::types::common::new_map_wc(entries.len());
+    for (key, value) in entries {
+        if fields.contains_key(&key) {
+            return Err(format!("duplicate catalogue key {key:?}"));
+        }
+        fields.insert(key, raw_to_query_value(value));
+    }
+    Ok(QueryValue::Map(fields))
+}
+
+fn raw_to_query_value(raw: RawRow) -> QueryValue {
+    match raw {
+        RawRow::Null => QueryValue::Null,
+        RawRow::Bool(value) => QueryValue::Bool(value),
+        RawRow::Int(value) => QueryValue::Int(value),
+        RawRow::Uint(value) if value > i64::MAX as u64 => {
+            QueryValue::Big(num_bigint::BigInt::from(value))
+        }
+        RawRow::Uint(value) => QueryValue::Int(value as i64),
+        RawRow::F64(value) => QueryValue::F64(value),
+        RawRow::Str(value) => QueryValue::Str(value),
+        RawRow::Bin(value) => QueryValue::Bin(value),
+        RawRow::List(items) => {
+            QueryValue::List(items.into_iter().map(raw_to_query_value).collect())
+        }
+        RawRow::Map(entries) => {
+            let mut fields = shamir_types::types::common::new_map_wc(entries.len());
+            for (key, value) in entries {
+                fields.insert(key, raw_to_query_value(value));
+            }
+            QueryValue::Map(fields)
+        }
+    }
 }
 
 struct SeedStatusRowVisitor;

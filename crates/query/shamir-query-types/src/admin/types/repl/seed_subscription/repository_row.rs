@@ -26,9 +26,12 @@ pub enum SeedInstallationState {
 /// replication_seed/status.rs`). All 23 named keys are always present;
 /// absent facts are PRESENT NIL (`Option::None` serializes as `c0`), and
 /// the declaration order below IS the named byte order of the lane-C
-/// capture. Positions and epochs are u64-exact in both modes; a position
-/// above `i64::MAX` rides the numeric form only (the named producer lowers
-/// such a leaf to a decimal string, which the strict named decoder refuses).
+/// capture. Positions and epochs are u64-EXACT in both modes: the typed
+/// named form writes an exact msgpack uint64 and the named decode replays
+/// through a u64-exact raw buffer (`RawRow`), never through `QueryValue`
+/// (whose `Big` leaf serializes as a decimal string). Only the legacy
+/// QueryValue producer record lowers such a leaf, and the strict typed
+/// decode refuses that shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeedRepositoryLiveStatus {
