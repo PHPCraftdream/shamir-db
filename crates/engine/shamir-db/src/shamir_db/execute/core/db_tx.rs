@@ -258,7 +258,10 @@ impl ShamirDb {
     }
 
     /// Execute in an open transaction with a per-execution admin observer.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// Public embedded default: the admin reply codec stays
+    /// [`crate::AdminReplyCodec::Named`]; the numeric selection rides the
+    /// `*_and_codec` entry below.
     pub async fn tx_execute_with_policy_and_budget_and_repo_observer(
         &self,
         actor: Actor,
@@ -268,6 +271,37 @@ impl ShamirDb {
         policy: ExecPolicy,
         deadline_cap: Option<Duration>,
         repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
+    ) -> Result<BatchResponse, BatchError> {
+        self.tx_execute_with_policy_and_budget_and_repo_observer_and_codec(
+            actor,
+            db_name,
+            request,
+            tx,
+            policy,
+            deadline_cap,
+            repo_admin_observer,
+            crate::AdminReplyCodec::Named,
+        )
+        .await
+    }
+
+    /// Execute in an open transaction with the ADDITIVE admin reply-codec
+    /// selection (S8, network entry): the immutable per-request
+    /// [`crate::AdminReplyCodec`] rides alongside the existing parameters;
+    /// every transaction refusal and the mixed-alias batch semantics are
+    /// untouched — only the authorized `replication_status` arm may emit
+    /// the typed reply-record ID 8 under `Numeric`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn tx_execute_with_policy_and_budget_and_repo_observer_and_codec(
+        &self,
+        actor: Actor,
+        db_name: &str,
+        request: &BatchRequest,
+        tx: &mut crate::engine::tx::TxContext,
+        policy: ExecPolicy,
+        deadline_cap: Option<Duration>,
+        repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
+        admin_codec: crate::AdminReplyCodec,
     ) -> Result<BatchResponse, BatchError> {
         // Authorization must consume, not renew, the caller's remaining budget.
         let started = Instant::now();
@@ -319,7 +353,18 @@ impl ShamirDb {
             shamir: self.clone(),
             db_name: db_name.to_string(),
         };
-        execute_in_open_tx(auth, &resolver, Some(&admin), Some(&invoker), tx).await
+        match admin_codec {
+            crate::AdminReplyCodec::Named => {
+                execute_in_open_tx(auth, &resolver, Some(&admin), Some(&invoker), tx).await
+            }
+            crate::AdminReplyCodec::Numeric => {
+                let wrapped = super::admin_replication::StatusCodecAdminExecutor {
+                    inner: admin,
+                    codec: admin_codec,
+                };
+                execute_in_open_tx(auth, &resolver, Some(&wrapped), Some(&invoker), tx).await
+            }
+        }
     }
 
     /// COMMIT: run the Phase-A commit pipeline on a parked interactive tx and

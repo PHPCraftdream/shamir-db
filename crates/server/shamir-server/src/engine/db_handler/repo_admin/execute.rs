@@ -91,6 +91,17 @@ impl<'a> ExecuteCtx<'a> {
             codec,
         }
     }
+
+    /// The OPTIONAL transport request id.
+    pub(super) fn client_rid(&self) -> Option<u32> {
+        self.client_rid
+    }
+
+    /// The sniffed request body codec (S8: also the additive admin reply
+    /// codec selection source for the tx path).
+    pub(super) fn codec(&self) -> BodyCodec {
+        self.codec
+    }
 }
 
 impl ShamirDbHandler {
@@ -486,6 +497,7 @@ impl ShamirDbHandler {
                     let worker_actor = actor.clone();
                     let worker_policy = self.execution_policy();
                     let worker_cancel = std::sync::Arc::clone(&cancel);
+                    let worker_codec = shamir_db::AdminReplyCodec::from_body_codec(codec);
                     let worker_in_flight = in_flight;
                     // Boot-replay registry (item 5): the lifecycle record
                     // must happen INSIDE the owned, maintenance-admitted
@@ -502,13 +514,14 @@ impl ShamirDbHandler {
                             let (_slot, _maintenance, _in_flight) =
                                 (slot, maintenance, worker_in_flight);
                             let result = db
-                                .execute_with_policy_and_repo_observer_and_cancel(
+                                .execute_with_policy_and_repo_observer_and_cancel_and_codec(
                                     worker_actor,
                                     &worker_db_name,
                                     &worker_batch,
                                     worker_policy,
                                     repo_observer,
                                     Some(worker_cancel),
+                                    worker_codec,
                                 )
                                 .await;
                             if result.is_ok() {
@@ -566,13 +579,14 @@ impl ShamirDbHandler {
                     exec_result
                 } else {
                     self.db
-                        .execute_with_policy_and_repo_observer_and_cancel(
+                        .execute_with_policy_and_repo_observer_and_cancel_and_codec(
                             actor.clone(),
                             db_name,
                             &batch,
                             self.execution_policy(),
                             repo_observer,
                             Some(cancel.clone()),
+                            shamir_db::AdminReplyCodec::from_body_codec(codec),
                         )
                         .await
                 };

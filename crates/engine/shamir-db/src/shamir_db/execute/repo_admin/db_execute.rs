@@ -84,6 +84,10 @@ impl ShamirDb {
     }
 
     /// Execute with a resource policy, optional observer and optional cancellation.
+    ///
+    /// Public embedded default: the admin reply codec stays [`AdminReplyCodec::Named`] —
+    /// the historical Direct-record behaviour, byte-for-byte. The numeric
+    /// (reply-record ID 8) selection rides the `*_and_codec` entry below.
     pub async fn execute_with_policy_and_repo_observer_and_cancel(
         &self,
         actor: Actor,
@@ -92,6 +96,39 @@ impl ShamirDb {
         policy: ExecPolicy,
         repo_admin_observer: Option<Arc<dyn RepoAdminObserver>>,
         cancel: Option<Arc<CancelHandle>>,
+    ) -> Result<BatchResponse, BatchError> {
+        // Box::pin keeps this rarely-taken delegation out of the caller's
+        // future (Round-12 Windows stack discipline, unchanged shape).
+        Box::pin(
+            self.execute_with_policy_and_repo_observer_and_cancel_and_codec(
+                actor,
+                db_name,
+                request,
+                policy,
+                repo_admin_observer,
+                cancel,
+                crate::AdminReplyCodec::Named,
+            ),
+        )
+        .await
+    }
+
+    /// Execute with the ADDITIVE admin reply-codec selection (S8, network
+    /// entry): every parameter of
+    /// [`Self::execute_with_policy_and_repo_observer_and_cancel`] plus the
+    /// immutable per-request [`AdminReplyCodec`]. `Named` (the default of
+    /// every other entry point) is byte-identical to the historical
+    /// behaviour; `Numeric` makes ONLY the authorized `replication_status`
+    /// arm emit the typed reply-record ID 8.
+    pub async fn execute_with_policy_and_repo_observer_and_cancel_and_codec(
+        &self,
+        actor: Actor,
+        db_name: &str,
+        request: &BatchRequest,
+        policy: ExecPolicy,
+        repo_admin_observer: Option<Arc<dyn RepoAdminObserver>>,
+        cancel: Option<Arc<CancelHandle>>,
+        admin_codec: crate::AdminReplyCodec,
     ) -> Result<BatchResponse, BatchError> {
         let auth = self
             .authorize_batch(request, actor, db_name)
@@ -166,7 +203,18 @@ impl ShamirDb {
             shamir: self.clone(),
             db_name: db_name.to_string(),
         };
-        let mut response = execute_batch(auth, &resolver, Some(&admin), Some(&invoker)).await?;
+        let mut response = match admin_codec {
+            crate::AdminReplyCodec::Named => {
+                execute_batch(auth, &resolver, Some(&admin), Some(&invoker)).await?
+            }
+            crate::AdminReplyCodec::Numeric => {
+                let wrapped = super::admin_replication::StatusCodecAdminExecutor {
+                    inner: admin,
+                    codec: admin_codec,
+                };
+                execute_batch(auth, &resolver, Some(&wrapped), Some(&invoker)).await?
+            }
+        };
 
         // Interner access has already been pre-authorized; deltas attach only
         // after execution, so a denied repository cannot cause batch side effects.

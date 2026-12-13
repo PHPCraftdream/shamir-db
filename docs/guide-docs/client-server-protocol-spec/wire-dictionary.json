@@ -14596,7 +14596,7 @@
    "kind": "struct",
    "impl": "derived",
    "verdict": "named",
-   "reason": "shared with QueryValue bridge (replication_status response payload rides QueryResult.value)",
+   "reason": "named-only compatibility DTO: kept for downstream Rust users of the public name; the real replication status rides the live SeedSubscriptionLiveStatus family (reply-record ID 8) and the lane-C named bytes",
    "serde": [
     {
      "name": "default"
@@ -14700,7 +14700,7 @@
      "serde": []
     }
    ],
-   "unreachable_reason": "named-only compatibility DTO: unreachable from the live roots DbRequest/DbResponse including the live reply-record ID 8, whose payload is SeedSubscriptionLiveStatus (a production edge to this type would flip reachability and fail the completeness check); the lane-C named bytes of the real status stay pinned in the seed_status reply oracles; the pending step_7.txt row leaves only when the producer and every reader are covered (lane S8b)"
+   "unreachable_reason": "named-only compatibility DTO: unreachable from the live roots DbRequest/DbResponse including the live reply-record ID 8, whose payload is SeedSubscriptionLiveStatus (a production edge to this type would flip reachability and fail the completeness check); classified named-only after S8 landed the producer and every reader, so the pending step_7 shard row graduated (the shard is now empty and replaced by shards/README.md)"
   },
   "SeedCatalogueLiveStatus": {
    "crate": "shamir-query-types",

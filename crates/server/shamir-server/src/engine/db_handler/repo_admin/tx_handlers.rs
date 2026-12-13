@@ -238,7 +238,32 @@ impl ShamirDbHandler {
         db_name: &str,
         tx_handle: u64,
         batch: BatchRequest,
+        ctx: &super::execute::ExecuteCtx<'_>,
+    ) -> DbResponse {
+        self.tx_execute_inner(
+            session,
+            query_version,
+            db_name,
+            tx_handle,
+            batch,
+            ctx.client_rid(),
+            ctx.codec(),
+        )
+        .await
+    }
+
+    /// The tx-execute body, parameterized directly: the rid-carrying entry
+    /// (above) reads both transport-scoped values from the dispatch ctx,
+    /// the legacy test entry passes the named default.
+    async fn tx_execute_inner(
+        &self,
+        session: &Session,
+        query_version: u32,
+        db_name: &str,
+        tx_handle: u64,
+        batch: BatchRequest,
         client_rid: Option<u32>,
+        codec: shamir_query_types::wire::preflight::BodyCodec,
     ) -> DbResponse {
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return DbResponse::Error {
@@ -472,6 +497,7 @@ impl ShamirDbHandler {
         let db = Arc::clone(&self.db);
         let tx_registry = Arc::clone(&self.tx_registry);
         let policy = self.execution_policy();
+        let admin_codec = shamir_db::AdminReplyCodec::from_body_codec(codec);
         let max_tx_bytes = self.tx_limits.max_tx_bytes;
         let execute = async move {
             let (_slot, _maintenance, _in_flight, _lease) = (slot, maintenance, _in_flight, _lease);
@@ -480,7 +506,7 @@ impl ShamirDbHandler {
                 match guard.as_mut() {
                     Some(tx) => {
                         let r = db
-                            .tx_execute_with_policy_and_budget_and_repo_observer(
+                            .tx_execute_with_policy_and_budget_and_repo_observer_and_codec(
                                 actor,
                                 it.db(),
                                 &batch,
@@ -488,6 +514,7 @@ impl ShamirDbHandler {
                                 policy,
                                 Some(it.remaining_lifetime()),
                                 repo_observer,
+                                admin_codec,
                             )
                             .await;
                         // Measure staged size INSIDE the same lock as the engine call.
@@ -763,7 +790,16 @@ impl ShamirDbHandler {
         tx_handle: u64,
         batch: BatchRequest,
     ) -> DbResponse {
-        self.tx_execute_with_rid(session, query_version, db_name, tx_handle, batch, None)
-            .await
+        // Legacy test entry: named codec, identical semantics.
+        self.tx_execute_inner(
+            session,
+            query_version,
+            db_name,
+            tx_handle,
+            batch,
+            None,
+            shamir_query_types::wire::preflight::BodyCodec::Named,
+        )
+        .await
     }
 }
