@@ -82,6 +82,11 @@ RenameIndexOp.field.request_id	with
 ReplResponse.variant.Pull.field.events	with
 ResetShapeStatsReq	manual_deserialize
 ResetShapeStatsReq	manual_serialize
+SchemaMigrationAppliedEntry.field.checksum	with
+SchemaMigrationApplyResult.field.checksum	with
+SchemaMigrationPlanResult.field.checksum	with
+SchemaMigrationPlanResult.field.predecessor	with
+SchemaMigrationStatusResult.field.last_applied_checksum	with
 SchemaMigrationTarget.field.database_identity	with
 SelectItem.variant.Aggregate.field.input	deserialize_with
 SelectItem.variant.AggregateFn.field.input	deserialize_with

@@ -1,5 +1,7 @@
 //! Unit tests for `QueryRecord` (moved out of `read/core/query_record.rs`).
 
+use std::str::FromStr;
+
 use serde_bytes::ByteBuf;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map_wc;
@@ -11,6 +13,11 @@ use crate::admin::types::changes_since_response::{
 };
 use crate::admin::types::migration_ops::{
     ExportCancelReceipt, ExportFailure, ExportPhase, ExportStartReceipt, ExportStatusReceipt,
+};
+use crate::admin::types::schema_migration::{
+    SchemaMigrationApplyResult, SchemaMigrationChecksumValidation, SchemaMigrationMetadata,
+    SchemaMigrationPlanResult, SchemaMigrationPredecessor, SchemaMigrationStatusResult,
+    SchemaMigrationTarget, SchemaMigrationWarning,
 };
 use crate::read::{QueryRecord, ReplyTypeId, TypedReplyDto};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
@@ -276,6 +283,91 @@ fn typed_changes_since_reply_roundtrips_u64_max_and_binary_changes() {
 }
 
 #[test]
+fn typed_migration_replies_use_numeric_golden_envelopes_and_roundtrip() {
+    let apply = SchemaMigrationApplyResult {
+        protocol_version: 1,
+        migration_id: "m".to_string(),
+        ordinal: 3,
+        checksum: [0; 32],
+        status: "applied".to_string(),
+        applied_at_unix_micros: Some(5),
+        fence_generation: Some(9),
+        error: None,
+    };
+    let status = SchemaMigrationStatusResult {
+        protocol_version: 1,
+        target: SchemaMigrationTarget {
+            database_identity: RecordId::from_str("1111111111111111").unwrap(),
+        },
+        last_applied_id: None,
+        last_applied_ordinal: 0,
+        last_applied_checksum: None,
+        checksum_validation: SchemaMigrationChecksumValidation::NotChecked,
+        in_flight: None,
+        error: None,
+        fence_generation: 0,
+        applied: Vec::new(),
+    };
+    let plan = SchemaMigrationPlanResult {
+        protocol_version: 1,
+        migration: SchemaMigrationMetadata {
+            id: String::new(),
+            ordinal: 0,
+            display_name: String::new(),
+            canonical_version: 1,
+        },
+        checksum: [0; 32],
+        predecessor: SchemaMigrationPredecessor {
+            migration_id: None,
+            ordinal: 0,
+            checksum: [0; 32],
+        },
+        operations: Vec::new(),
+        total_work_bound: None,
+        warnings: vec![SchemaMigrationWarning::MaintenanceFenceRequired],
+        recovery_summary: None,
+        requires_server_wide_fence: None,
+    };
+    let records = [
+        (
+            QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationApplyResult(apply.clone())),
+            vec![
+                0x81, 0x05, 0x87, 0x00, 0x01, 0x01, 0xa1, 0x6d, 0x02, 0x03, 0x03, 0xdc, 0x00, 0x20,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x04, 0xa7, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x65, 0x64, 0x05,
+                0x05, 0x06, 0x09,
+            ],
+        ),
+        (
+            QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(status.clone())),
+            vec![
+                0x81, 0x07, 0x85, 0x00, 0x01, 0x01, 0x81, 0x00, 0xb0, 0x31, 0x31, 0x31, 0x31, 0x31,
+                0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x03, 0x00, 0x04,
+                0x04, 0x08, 0x00,
+            ],
+        ),
+        (
+            QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationPlanResult(plan.clone())),
+            vec![
+                0x81, 0x06, 0x87, 0x00, 0x01, 0x01, 0x84, 0x00, 0xa0, 0x01, 0x00, 0x02, 0xa0, 0x03,
+                0x01, 0x02, 0xdc, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x82, 0x01, 0x00, 0x02,
+                0xdc, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x90, 0x06, 0x91, 0x01,
+            ],
+        ),
+    ];
+    for (record, expected) in records {
+        let encoded = wire_encode(&record).unwrap();
+        assert_eq!(encoded, expected);
+        assert_eq!(wire_decode::<QueryRecord>(&encoded).unwrap(), record);
+    }
+}
+
+#[test]
 fn generic_record_data_maps_remain_direct_beside_typed_records() {
     let mut payloads = Vec::new();
     for value in [
@@ -352,10 +444,17 @@ fn typed_reply_decode_refuses_unknown_reserved_and_malformed_envelopes() {
         wire_decode::<QueryRecord>(&[0x81, 0x09, 0xc0]),
         Err(StrictIdsError::InvalidIdentifier)
     ));
-    for id in [3, 5, 6, 7] {
+    // ID 3 stays reserved: neither emitted nor accepted.
+    assert!(matches!(
+        wire_decode::<QueryRecord>(&[0x81, 3, 0xc0]),
+        Err(StrictIdsError::InvalidIdentifier)
+    ));
+    // The migration family (ids 5-7) decodes its typed payload; a nil
+    // payload fails as a decode error, not as an unknown identifier.
+    for id in [5, 6, 7] {
         assert!(matches!(
             wire_decode::<QueryRecord>(&[0x81, id, 0xc0]),
-            Err(StrictIdsError::InvalidIdentifier)
+            Err(StrictIdsError::Decode(_))
         ));
     }
     assert!(matches!(

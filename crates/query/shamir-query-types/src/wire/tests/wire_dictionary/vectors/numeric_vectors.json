@@ -3740,5 +3740,11 @@
   {"name": "insertop-onconflict-select", "family": "InsertOp", "type": "InsertOp", "kind": "accept", "hex": "8300a57573657273019181a37174790104820091a46e616d650100"},
   {"name": "insertop-reject-onconflict-unknown-action", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a37174790104820091a46e616d650101"},
   {"name": "insertop-reject-onconflict-wrong-slot", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a37174790104820091a46e616d6501c0"},
-  {"name": "insertop-reject-onconflict-truncated", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a3717479010482"}
+  {"name": "insertop-reject-onconflict-truncated", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a3717479010482"},
+  {"name": "queryrecord-typed-apply-result","family": "QueryRecord","type": "QueryRecord","kind": "accept","hex": "810587000101a16d020303dc0020000000000000000000000000000000000000000000000000000000000000000004a76170706c69656405050609"},
+  {"name": "queryrecord-typed-plan-result","family": "QueryRecord","type": "QueryRecord","kind": "accept","hex": "8106870001018400a0010002a0030102dc002000000000000000000000000000000000000000000000000000000000000000000382010002dc002000000000000000000000000000000000000000000000000000000000000000000490069101"},
+  {"name": "queryrecord-typed-status-result","family": "QueryRecord","type": "QueryRecord","kind": "accept","hex": "8107850001018100b031313131313131313131313131313131030004040800"},
+  {"name": "queryrecord-reject-reserved-id-3","family": "QueryRecord","type": "QueryRecord","kind": "reject","error": "invalid-identifier","hex": "8103c0"},
+  {"name": "queryrecord-reject-unknown-id-8","family": "QueryRecord","type": "QueryRecord","kind": "reject","error": "invalid-identifier","hex": "8108c0"},
+  {"name": "queryrecord-reject-typed-plan-empty-map","family": "QueryRecord","type": "QueryRecord","kind": "reject","error": "decode","hex": "810680"}
 ]

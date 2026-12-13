@@ -26,7 +26,8 @@ use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationStatusRequest, SchemaMigrationStatusResult, SchemaMigrationTarget,
 };
 use shamir_query_types::batch::{BatchOp, BatchResponse};
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{QueryRecord, TypedReplyDto};
+use shamir_query_types::wire::preflight::BodyCodec;
 
 use crate::error::ClientError;
 use crate::Client;
@@ -74,10 +75,11 @@ pub(super) async fn query_status_raw(
         protocol_version: PROTOCOL_VERSION,
         target,
     };
-    let response = execute_admin(client, db, STATUS_ALIAS, application_schema_status(request))
-        .await
-        .map_err(MigrationError::from_read)?;
-    let decoded = decode_status(&response).map_err(MigrationError::from_read)?;
+    let (response, codec) =
+        execute_admin(client, db, STATUS_ALIAS, application_schema_status(request))
+            .await
+            .map_err(MigrationError::from_read)?;
+    let decoded = decode_status(&response, codec).map_err(MigrationError::from_read)?;
     // Fail closed on a shape this client does not understand: an
     // unexpected protocol version, or a target echo that is neither the
     // requested identity nor a documented mismatch (the mismatch path
@@ -154,8 +156,48 @@ fn status_payload(response: &BatchResponse) -> Option<&shamir_types::types::valu
         })
 }
 
-pub(super) fn decode_status(response: &BatchResponse) -> Result<DecodedStatus, ClientError> {
-    let raw: SchemaMigrationStatusResult = admin_record(response, STATUS_ALIAS)?;
+pub(super) fn decode_status(
+    response: &BatchResponse,
+    codec: BodyCodec,
+) -> Result<DecodedStatus, ClientError> {
+    // Numeric typed slot first: a numeric request gets the typed reply id 7,
+    // and a numeric reply that is NOT the expected typed record is refused
+    // (never silently read as generic data).
+    let record = response
+        .results
+        .get(STATUS_ALIAS)
+        .ok_or_else(|| ClientError::Protocol("status result missing from batch response".into()))?
+        .records
+        .first()
+        .ok_or_else(|| ClientError::Protocol("status result carries no payload record".into()))?;
+    match record {
+        QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(raw)) => {
+            // A typed numeric reply always carries the additive step-3a
+            // fields in the DTO itself: the evidence key moved into
+            // `in_flight.in_doubt_reason` (O2), and presence probing on the
+            // raw map is a legacy-only concern.
+            return Ok(DecodedStatus {
+                in_doubt_reason: raw
+                    .in_flight
+                    .as_ref()
+                    .and_then(|flight| flight.in_doubt_reason.clone()),
+                legacy_wire: false,
+                raw: raw.clone(),
+            });
+        }
+        QueryRecord::TypedReply(_) => {
+            return Err(ClientError::Protocol(
+                "status numeric payload is not the expected typed reply record".into(),
+            ));
+        }
+        _ => {}
+    }
+    if codec == BodyCodec::Numeric {
+        return Err(ClientError::Protocol(
+            "status numeric payload is not the expected typed reply record".into(),
+        ));
+    }
+    let raw: SchemaMigrationStatusResult = admin_record(response, STATUS_ALIAS, codec)?;
     let payload = status_payload(response);
     let in_doubt_reason = payload
         .and_then(|value| value.get("in_flight"))
@@ -189,11 +231,11 @@ pub(super) async fn execute_admin(
     db: &str,
     alias: &str,
     op: BatchOp,
-) -> Result<BatchResponse, ClientError> {
+) -> Result<(BatchResponse, BodyCodec), ClientError> {
     let mut batch = Batch::new();
     batch.op(alias, op);
     client
-        .execute(
+        .execute_with_codec(
             db,
             batch
                 .try_build()
@@ -202,17 +244,24 @@ pub(super) async fn execute_admin(
         .await
 }
 
-/// Decode the typed admin payload out of the response's single direct
-/// record — the same wire convention as the server's `admin_result`
-/// (`QueryRecord::Direct(QueryValue)`) and the receipts crate's
-/// `decode_changes_since`: re-encode the buffered `QueryValue` with
-/// `rmp_serde::to_vec_named` and decode the typed DTO. MessagePack `bin`
-/// payloads (e.g. checksums) decode through the sequence-shaped visitor of
-/// fixed-size arrays, exactly as `rmp-serde` 1.3.1 presents bin in
-/// `deserialize_tuple`.
+/// Decode the typed admin payload out of the response's single record.
+///
+/// NUMERIC replies must carry the expected typed reply record at the slot:
+/// any other typed reply id, or a generic direct record on a numeric
+/// request, is refused (the `decode_changes_since` convention) so a numeric
+/// body never silently decodes as generic data.
+///
+/// NAMED replies keep the legacy convention of the server's `admin_result`
+/// (`QueryRecord::Direct(QueryValue)`): re-encode the buffered `QueryValue`
+/// with `rmp_serde::to_vec_named` and decode the typed DTO. MessagePack
+/// `bin` payloads (e.g. checksums) decode through the sequence-shaped
+/// visitor of fixed-size arrays, exactly as `rmp-serde` 1.3.1 presents bin
+/// in `deserialize_tuple`. A typed record on a named reply is refused: the
+/// two decoders never mix on one body.
 pub(super) fn admin_record<T: DeserializeOwned>(
     response: &BatchResponse,
     alias: &str,
+    codec: BodyCodec,
 ) -> Result<T, ClientError> {
     let result = response.results.get(alias).ok_or_else(|| {
         ClientError::Protocol(format!("{alias} result missing from batch response"))
@@ -220,6 +269,16 @@ pub(super) fn admin_record<T: DeserializeOwned>(
     let record = result.records.first().ok_or_else(|| {
         ClientError::Protocol(format!("{alias} result carries no payload record"))
     })?;
+    if let QueryRecord::TypedReply(_) = record {
+        return Err(ClientError::Protocol(format!(
+            "{alias} named payload is not a direct record"
+        )));
+    }
+    if codec == BodyCodec::Numeric {
+        return Err(ClientError::Protocol(format!(
+            "{alias} numeric payload is not the expected typed reply record"
+        )));
+    }
     let QueryRecord::Direct(payload) = record else {
         return Err(ClientError::Protocol(format!(
             "{alias} payload is not a direct record"

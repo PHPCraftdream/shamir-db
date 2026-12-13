@@ -161,7 +161,9 @@ pub(super) async fn run_apply_as(
     );
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute_as(actor, "testdb", &request).await?;
-    Ok(response.results["apply"].records[0].as_value().into_owned())
+    Ok(super::super::helpers::reply_value(
+        &response.results["apply"].records[0],
+    ))
 }
 
 /// The durable migration journal table (for no-write snapshots).
