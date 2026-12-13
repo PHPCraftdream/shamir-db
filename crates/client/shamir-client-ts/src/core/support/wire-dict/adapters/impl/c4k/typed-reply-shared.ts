@@ -50,7 +50,7 @@ export interface ReplyField {
 export type ReplyKind =
   | 'u16' | 'u32' | 'u64' | 'string' | 'bool'
   | 'checksum' // `[u8; 32]`: the numeric array-of-32-byte-integers form
-  | 'enumChecksumValidation' | 'enumWarning'
+  | 'enumChecksumValidation' | 'enumWarning' | 'warningVec'
   | 'base58' // `SchemaMigrationTarget.database_identity` (record_id_wire)
   | 'strVec'
   | { readonly struct: readonly ReplyField[] }
@@ -322,6 +322,17 @@ export function readMember(reader: StrictReader, field: ReplyField, depth: numbe
       if (raw < 0n || raw > 4n) throw decodeError(`member "${field.wire}" enum id ${raw} outside the declaration order`);
       return enumName(WARNING_NAMES, Number(raw), field.wire);
     }
+    case 'warningVec': {
+      // `Vec<SchemaMigrationWarning>`: the bare enum ids (golden `06 91 01`).
+      const count = reader.readArrayHeader();
+      const items: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const raw = reader.readU64();
+        if (raw < 0n || raw > 4n) throw decodeError(`member "${field.wire}" enum id ${raw} outside the declaration order`);
+        items.push(enumName(WARNING_NAMES, Number(raw), field.wire));
+      }
+      return items;
+    }
     case 'strVec': return readStringVector(reader, field.wire);
     case 'unsupportedOption':
       throw decodeError(`member "${field.wire}" has no TypeScript payload reader (migration consumer lane)`);
@@ -439,6 +450,16 @@ export function writeMember(writer: WireWriter, field: ReplyField, raw: unknown,
       const index = WARNING_NAMES.indexOf(raw as string);
       if (index < 0) throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${WARNING_NAMES.join(', ')}`);
       writer.writeUnsigned(index);
+      return;
+    }
+    case 'warningVec': {
+      if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires an array of warning wire names`);
+      writer.writeArrayHeader(raw.length);
+      for (const item of raw) {
+        const index = WARNING_NAMES.indexOf(item as string);
+        if (index < 0) throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${WARNING_NAMES.join(', ')}`);
+        writer.writeUnsigned(index);
+      }
       return;
     }
     case 'strVec': {

@@ -103,7 +103,7 @@ const PLAN_FIELDS: readonly ReplyField[] = [
   // No skip attribute: the golden writes the empty array (`04 90`).
   { index: 4, wire: 'operations', kind: { vec: PLANNED_OPERATION_FIELDS }, req: true },
   { index: 5, wire: 'total_work_bound', kind: 'u64', req: false },
-  { index: 6, wire: 'warnings', kind: 'enumWarning', req: true, skipEmpty: true },
+  { index: 6, wire: 'warnings', kind: 'warningVec', req: true, skipEmpty: true },
   { index: 7, wire: 'recovery_summary', kind: 'string', req: false },
   { index: 8, wire: 'requires_server_wide_fence', kind: 'bool', req: false },
 ];

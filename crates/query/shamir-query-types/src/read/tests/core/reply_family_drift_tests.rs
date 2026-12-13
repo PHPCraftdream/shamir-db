@@ -228,7 +228,7 @@ fn in_flight_named_omits_absent_optionals_and_numeric_keeps_the_field_hole() {
     // evidence, in the same position the hand-built map used (after status).
     let named = rmp_serde::to_vec_named(&in_doubt).unwrap();
     let needle = b"in_doubt_reason";
-    let pos = named
+    let reason_pos = named
         .windows(needle.len())
         .position(|window| window == needle)
         .expect("in_doubt_reason present in the named form");
