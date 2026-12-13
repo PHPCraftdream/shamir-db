@@ -246,15 +246,14 @@ impl ShamirDbHandler {
             db_name,
             tx_handle,
             batch,
-            ctx.client_rid(),
-            ctx.codec(),
+            (ctx.client_rid(), ctx.codec()),
         )
         .await
     }
 
     /// The tx-execute body, parameterized directly: the rid-carrying entry
-    /// (above) reads both transport-scoped values from the dispatch ctx,
-    /// the legacy test entry passes the named default.
+    /// (above) reads both transport-scoped values (`client_rid`, `codec`)
+    /// from the dispatch ctx, the legacy test entry passes the named default.
     async fn tx_execute_inner(
         &self,
         session: &Session,
@@ -262,9 +261,9 @@ impl ShamirDbHandler {
         db_name: &str,
         tx_handle: u64,
         batch: BatchRequest,
-        client_rid: Option<u32>,
-        codec: shamir_query_types::wire::preflight::BodyCodec,
+        transport: (Option<u32>, shamir_query_types::wire::preflight::BodyCodec),
     ) -> DbResponse {
+        let (client_rid, codec) = transport;
         if let Err(e) = crate::version::check_query_lang(query_version) {
             return DbResponse::Error {
                 code: "unsupported_query_version".into(),
@@ -802,8 +801,7 @@ impl ShamirDbHandler {
             db_name,
             tx_handle,
             batch,
-            None,
-            shamir_query_types::wire::preflight::BodyCodec::Named,
+            (None, shamir_query_types::wire::preflight::BodyCodec::Named),
         )
         .await
     }
