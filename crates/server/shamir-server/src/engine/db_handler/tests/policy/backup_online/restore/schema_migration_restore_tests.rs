@@ -91,9 +91,7 @@ async fn run_status(
         .execute(DB_NAME, &request)
         .await
         .expect("status executes");
-    response.results["status"].records[0]
-        .as_value()
-        .into_owned()
+    reply_value(&response.results["status"].records[0])
 }
 
 async fn apply_migration(
@@ -117,7 +115,7 @@ async fn apply_migration(
     );
     let request = b.build();
     let response = db.execute(DB_NAME, &request).await.expect("apply executes");
-    response.results["apply"].records[0].as_value().into_owned()
+    reply_value(&response.results["apply"].records[0])
 }
 
 /// The predecessor the client derives from status: the last applied entry,
@@ -170,6 +168,22 @@ async fn predecessor_of(
         migration_id: Some(id),
         ordinal: previous,
         checksum: digest,
+    }
+}
+
+/// Project a reply record into its payload `QueryValue` view: typed
+/// records serialize through the carrier's named form, so the historical
+/// field assertions keep reading the same projection.
+fn reply_value(
+    record: &shamir_query_types::read::QueryRecord,
+) -> shamir_types::types::value::QueryValue {
+    match record {
+        shamir_query_types::read::QueryRecord::Direct(value) => value.clone(),
+        shamir_query_types::read::QueryRecord::TypedReply(reply) => {
+            let bytes = rmp_serde::to_vec_named(reply).expect("typed reply projects to named");
+            rmp_serde::from_slice(&bytes).expect("typed reply payload is a map value")
+        }
+        other => other.as_value().into_owned(),
     }
 }
 

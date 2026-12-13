@@ -173,7 +173,9 @@ pub(super) async fn run_op(db: &ShamirDb, op: BatchOp) -> Result<QueryValue, Bat
     let mut batch = Batch::new();
     batch.op("op", op);
     let response = run_batch(db, batch).await?;
-    Ok(response.results["op"].records[0].as_value().into_owned())
+    Ok(super::helpers::reply_value(
+        &response.results["op"].records[0],
+    ))
 }
 
 pub(super) async fn run_apply(
