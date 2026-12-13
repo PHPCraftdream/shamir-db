@@ -18,7 +18,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { WireStrictError } from '../../primitives/errors.js';
-import { SLICE_DEPTH_BUDGET, sliceDepthBudget, readSliceValue, writeSliceValue } from '../../root/nested.js';
+import { sliceDepthBudget, readSliceValue, writeSliceValue } from '../../root/nested.js';
 import { StrictReader } from '../../primitives/reader.js';
 import { WireWriter } from '../../primitives/writer.js';
 
@@ -70,9 +70,8 @@ function nestingLevel(inner: readonly number[]): number[] {
 }
 
 describe('round C4m: the recursive batch depth boundary', () => {
-  it('SLICE_DEPTH_BUDGET is the table-derived constant (unchanged by the adapters)', () => {
-    expect(SLICE_DEPTH_BUDGET).toBe(sliceDepthBudget());
-    expect(SLICE_DEPTH_BUDGET).toBeGreaterThanOrEqual(5);
+  it('the depth budget is table-derived and leaves room for nested batches', () => {
+    expect(sliceDepthBudget()).toBeGreaterThanOrEqual(5);
   });
 
   it('one nested sub-batch level round trips exactly at the golden bytes', () => {
@@ -81,7 +80,7 @@ describe('round C4m: the recursive batch depth boundary', () => {
     const queries = batch['queries'] as Record<string, unknown>;
     const entry = queries['q'] as Record<string, unknown>;
     expect((entry['op'] as Record<string, unknown>)['variant']).toBe('batch');
-    expect(hexOf(writeSlice('BatchRequest', batch))).toBe(hexOf(bytes(level1)));
+    expect(writeSlice('BatchRequest', batch)).toBe(hexOf(bytes(level1)));
   });
 
   it('the deepest in-budget chain decodes and re-encodes; one level past fails closed', () => {
@@ -91,7 +90,7 @@ describe('round C4m: the recursive batch depth boundary', () => {
       frame = nestingLevel(frame);
     }
     const value = readSlice(frame, 'BatchRequest') as Record<string, unknown>;
-    expect(hexOf(writeSlice('BatchRequest', value))).toBe(hexOf(bytes(frame)));
+    expect(writeSlice('BatchRequest', value)).toBe(hexOf(bytes(frame)));
     // Over-depth input: ONE level past the budget is refused (read and write).
     const over = nestingLevel(frame);
     try {

@@ -66,7 +66,7 @@ describe('round C4m: SubscribeOp', () => {
     expect(value['from_version']).toBeNull();
     const sources = value['subscribe'] as readonly unknown[];
     expect(sources.length).toBe(1);
-    expect(hexOf(writeSlice('SubscribeOp', value))).toBe(hexOf(bytes(frame)));
+    expect(writeSlice('SubscribeOp', value)).toBe(hexOf(bytes(frame)));
   });
 
   it('the from_version hole fills to the 19-byte frame in both directions', () => {
@@ -74,7 +74,7 @@ describe('round C4m: SubscribeOp', () => {
     expect(frame.length).toBe(19);
     const value = readSlice(frame, 'SubscribeOp') as Record<string, unknown>;
     expect(value['from_version']).toBe(5);
-    expect(hexOf(writeSlice('SubscribeOp', value))).toBe(hexOf(bytes(frame)));
+    expect(writeSlice('SubscribeOp', value)).toBe(hexOf(bytes(frame)));
   });
 
   it('every EventMask variant and the filter hole round trip at the nested source', () => {
@@ -82,15 +82,15 @@ describe('round C4m: SubscribeOp', () => {
     const put = readSlice(putFrame, 'SubscribeOp') as Record<string, unknown>;
     expect(put['deliver']).toBe('keys');
     expect(put['initial']).toBe(true);
-    expect(hexOf(writeSlice('SubscribeOp', put))).toBe(hexOf(bytes(putFrame)));
+    expect(writeSlice('SubscribeOp', put)).toBe(hexOf(bytes(putFrame)));
     expect(SOURCE_DELETE.length).toBe(10);
     const deleted = readSlice(SOURCE_DELETE, 'SubscriptionSource') as Record<string, unknown>;
     expect(deleted['events']).toBe('delete');
-    expect(hexOf(writeSlice('SubscriptionSource', deleted))).toBe(hexOf(bytes(SOURCE_DELETE)));
+    expect(writeSlice('SubscriptionSource', deleted)).toBe(hexOf(bytes(SOURCE_DELETE)));
     expect(SOURCE_FILTER.length).toBe(33);
     const filtered = readSlice(SOURCE_FILTER, 'SubscriptionSource') as Record<string, unknown>;
     expect(filtered['filter']).not.toBeNull();
-    expect(hexOf(writeSlice('SubscriptionSource', filtered))).toBe(hexOf(bytes(SOURCE_FILTER)));
+    expect(writeSlice('SubscriptionSource', filtered)).toBe(hexOf(bytes(SOURCE_FILTER)));
   });
 
   it('omitted defaults decode and re-encode canonically (subscribe_op_tests.rs 145-174)', () => {
@@ -103,7 +103,7 @@ describe('round C4m: SubscribeOp', () => {
     // The canonical re-encode ALWAYS writes deliver/initial (no skip attr).
     const canonical = [0x83, 0x00, 0x91, ...SOURCE_ALL, 0x01, 0x00, 0x02, 0xc2];
     expect(canonical.length).toBe(17);
-    expect(hexOf(writeSlice('SubscribeOp', decoded))).toBe(hexOf(bytes(canonical)));
+    expect(writeSlice('SubscribeOp', decoded)).toBe(hexOf(bytes(canonical)));
   });
 
   it('covers the from_version u64 width boundaries (subscribe_op_tests.rs 184-224)', () => {
@@ -124,7 +124,7 @@ describe('round C4m: SubscribeOp', () => {
       const frame = [0x84, 0x00, 0x91, ...SOURCE_ALL, 0x01, 0x00, 0x02, 0xc2, 0x03, ...encoding];
       const value = readSlice(frame, 'SubscribeOp') as Record<string, unknown>;
       expect(value['from_version']).toBe(version);
-      expect(hexOf(writeSlice('SubscribeOp', value))).toBe(hexOf(bytes(frame)));
+      expect(writeSlice('SubscribeOp', value)).toBe(hexOf(bytes(frame)));
     }
   });
 
