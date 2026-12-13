@@ -64,14 +64,21 @@ fn granted_numeric_slot_passes_with_typed_id() {
 /// A per-alias cap refusal grant passes without an id (error text intact).
 #[test]
 fn cap_refusal_slot_passes_without_id() {
+    // Value bytes = shared vector `subresultvalue-grant-cap-refusal`
+    // (numeric_vectors.json): {0:true, 1:1, 3:error} — no `sub` field.
     let body = hex_bytes(
-        "810381008400070181a17382019004 81098300c301010203d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e 02900405"
+        "810381008400070181a17382019004 81098300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29 02900405"
             .replace(' ', "")
             .as_str(),
     );
     let grants = check(&body, &subscribe_request("s", 1)).expect("refused slot");
-    assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].grant.sub(), None);
+    assert_eq!(grants.len(), 1, "grants={grants:?}");
+    assert_eq!(
+        grants[0].grant.sub(),
+        None,
+        "decoded sub={:?}, expected None",
+        grants[0].grant.sub()
+    );
 }
 
 /// The unsubscribe grant echoes the ORIGINAL unsigned id, including
@@ -123,8 +130,10 @@ fn wrong_tag_and_wrong_echo_id_are_refused() {
 /// A grant carrying BOTH sub and error is refused.
 #[test]
 fn both_sub_and_error_is_refused() {
+    // Value bytes = shared vector `subresultvalue-reject-sub-and-error`:
+    // {0:true, 1:1, 2:7, 3:"x"}.
     let body = hex_bytes(
-        "810381008400070181a17382019004 81098400c3010102020703d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e 02900405"
+        "810381008400070181a17382019004 81098400c30101020703a178 02900405"
             .replace(' ', "")
             .as_str(),
     );
@@ -143,7 +152,7 @@ fn records_carried_substitute_is_refused() {
     let error = check(&body, &subscribe_request("s", 1)).expect_err("records substitute");
     assert!(
         matches!(error, crate::error::ClientError::Protocol(_)),
-        "{error}"
+        "decoded grants instead of a refusal: {error}"
     );
 }
 
@@ -208,13 +217,20 @@ fn absent_slot_is_a_skip_not_a_refusal() {
 /// The routing-width id 2^53+1 survives as an exact u64.
 #[test]
 fn large_sub_id_is_exact() {
+    // sub value encoded as uint64 `cf` + 8 bytes (the shared routing-width
+    // vector encoding), NOT a 9-byte `ce` run.
     let body = hex_bytes(
-        "810381008400070181a17382019004 81098300c3010102ce0020000000000001 02900405"
+        "810381008400070181a17382019004 81098300c3010102cf0020000000000001 02900405"
             .replace(' ', "")
             .as_str(),
     );
     let grants = check(&body, &subscribe_request("s", 1)).expect("large id slot");
-    assert_eq!(grants[0].grant.sub(), Some(0x0020_0000_0000_0001));
+    assert_eq!(
+        grants[0].grant.sub(),
+        Some(0x0020_0000_0000_0001),
+        "decoded sub={:?}, expected 0x0020000000000001",
+        grants[0].grant.sub()
+    );
 }
 
 /// A named reply keeps the legacy path byte-identical: no strict slot

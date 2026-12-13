@@ -1,6 +1,7 @@
 //! Push-frame demultiplexing for live subscriptions.
 
 mod grant_reader;
+mod grant_splice;
 mod handle;
 mod registry;
 mod slot_scan;
@@ -9,6 +10,7 @@ mod tests;
 
 pub use grant_reader::CheckedSlot;
 pub(crate) use grant_reader::{check_reply_slots, expected_slots, ExpectedSlot};
+pub(crate) use grant_splice::splice_named_grant_values;
 pub(crate) use handle::CLIENT_SUB_CHANNEL_CAP;
 pub use handle::{PushReceiver, PushSender, SubscriptionHandle};
 pub(crate) use registry::{SubsMap, SubscriptionRegistry};

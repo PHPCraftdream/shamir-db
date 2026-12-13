@@ -33,12 +33,19 @@ fn numeric_projection_keeps_exact_u64_ids() {
     };
     assert_eq!(grant.sub, Some(7));
 
-    let value = decode_grant(&hex_bytes("81098300c3010102ce0020000000000001")).expect("big grant");
+    // sub encoded as uint64 `cf` + 8 bytes (the shared routing-width
+    // vector encoding); the old 9-byte `ce` run was a malformed literal.
+    let value = decode_grant(&hex_bytes("81098300c3010102cf0020000000000001")).expect("big grant");
     let shamir_query_types::subscription_wire::SubscriptionResultValue::Subscribe(grant) = value
     else {
         panic!("expected tag 9");
     };
-    assert_eq!(grant.sub, Some(0x0020_0000_0000_0001));
+    assert_eq!(
+        grant.sub,
+        Some(0x0020_0000_0000_0001),
+        "decoded sub={:?}, expected 0x0020000000000001",
+        grant.sub
+    );
 
     let value = decode_grant(&hex_bytes("810a8200c301cfffffffffffffffff")).expect("max unsub");
     let shamir_query_types::subscription_wire::SubscriptionResultValue::Unsubscribe(grant) = value
