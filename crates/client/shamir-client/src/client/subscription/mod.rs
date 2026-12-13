@@ -18,6 +18,6 @@ pub(crate) use slot_scan::{classify_root, RootClass};
 // Additive typed inner decoder: the lane-1 `SubscriptionData` root over a
 // push's raw `data` bin. Existing `Vec<u8>` callers keep working; this
 // only widens what a consumer CAN decode, never what it must.
-pub use shamir_query_types::ops::subscription_wire::{
+pub use shamir_query_types::subscription_wire::{
     decode_subscription_data, SubscriptionData, SubscriptionDataOp, SubscriptionWireError,
 };

@@ -4,7 +4,7 @@
 //! compatibility fixture. Plus the additive typed inner decoder over the
 //! raw push `data` bin.
 
-use shamir_query_types::ops::subscription_wire::{
+use shamir_query_types::subscription_wire::{
     decode_grant, decode_subscription_data, SubscribeGrant, SubscriptionData, SubscriptionDataOp,
     UnsubscribeGrant,
 };
@@ -27,24 +27,21 @@ fn named_bytes(value: &Value<String>) -> Vec<u8> {
 #[test]
 fn numeric_projection_keeps_exact_u64_ids() {
     let value = decode_grant(&hex_bytes("81098300c301010207")).expect("active grant");
-    let shamir_query_types::ops::subscription_wire::SubscriptionResultValue::Subscribe(grant) =
-        value
+    let shamir_query_types::subscription_wire::SubscriptionResultValue::Subscribe(grant) = value
     else {
         panic!("expected tag 9");
     };
     assert_eq!(grant.sub, Some(7));
 
     let value = decode_grant(&hex_bytes("81098300c3010102ce0020000000000001")).expect("big grant");
-    let shamir_query_types::ops::subscription_wire::SubscriptionResultValue::Subscribe(grant) =
-        value
+    let shamir_query_types::subscription_wire::SubscriptionResultValue::Subscribe(grant) = value
     else {
         panic!("expected tag 9");
     };
     assert_eq!(grant.sub, Some(0x0020_0000_0000_0001));
 
     let value = decode_grant(&hex_bytes("810a8200c301cfffffffffffffffff")).expect("max unsub");
-    let shamir_query_types::ops::subscription_wire::SubscriptionResultValue::Unsubscribe(grant) =
-        value
+    let shamir_query_types::subscription_wire::SubscriptionResultValue::Unsubscribe(grant) = value
     else {
         panic!("expected tag 10");
     };

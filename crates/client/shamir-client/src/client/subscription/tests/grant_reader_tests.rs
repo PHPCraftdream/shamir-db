@@ -4,7 +4,7 @@
 //! `check_reply_slots` pair that runs before general DB projection.
 
 use shamir_query_builder::batch::{Batch, Subscribe};
-use shamir_query_types::ops::subscription_wire::CheckedGrant;
+use shamir_query_types::subscription_wire::CheckedGrant;
 use shamir_query_types::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
 
 use super::super::grant_reader::{check_reply_slots, expected_slots};

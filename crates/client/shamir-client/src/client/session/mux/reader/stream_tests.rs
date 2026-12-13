@@ -171,7 +171,7 @@ async fn terminal_without_closed_drains_with_cause() {
         // Connection terminal: the channel drains (recv → None) and the
         // termination cause is published.
         assert!(rx.recv().await.is_none());
-        let cause = term.recv().await.expect("termination cause");
+        let cause = term.await.expect("termination cause");
         assert!(matches!(cause, CloseCause::PeerEof));
     })
     .await

@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 
-use shamir_query_types::ops::subscription_wire::{decode_push, PushKind as WirePushKind};
+use shamir_query_types::subscription_wire::{decode_push, PushKind as WirePushKind};
 use shamir_transport_tcp::framing::{read_frame_into, FrameError, MAX_FRAME_SIZE_DEFAULT};
 
 use crate::client::transport::WsPeerClose;
@@ -90,7 +90,7 @@ fn classify_frame(buf: &[u8]) -> FrameClass {
 /// Map a strictly validated numeric push root onto the connect envelope.
 /// Exhaustive kind match; the `data` bin is kept byte-identical.
 fn push_root_to_envelope(
-    push: shamir_query_types::ops::subscription_wire::SubscriptionPush,
+    push: shamir_query_types::subscription_wire::SubscriptionPush,
 ) -> PushEnvelope {
     let kind = match push.kind {
         WirePushKind::Event => PushKind::Event,

@@ -17,8 +17,8 @@
 //! negative or imprecise ids) never retry the write and never register a
 //! handle: they surface as a typed protocol error for the whole request.
 
-use shamir_query_types::ops::batch::BatchOp;
-use shamir_query_types::ops::subscription_wire::{CheckedGrant, ExpectedGrant, GrantSlot};
+use shamir_query_types::batch::BatchOp;
+use shamir_query_types::subscription_wire::{CheckedGrant, ExpectedGrant, GrantSlot};
 use shamir_query_types::wire::preflight::root_sniff::{sniff_root, BodyCodec};
 use shamir_query_types::wire::DbRequest;
 

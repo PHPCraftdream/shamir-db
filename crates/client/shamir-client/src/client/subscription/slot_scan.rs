@@ -186,22 +186,22 @@ pub(crate) fn skip_value(data: &[u8], level: usize) -> Result<usize, SlotScanErr
         0xdb => sized(1, 4),
         0xd4..=0xd8 => {
             let body = 1usize << usize::from(marker - 0xd4);
-            let total = body.checked_add(2)?;
+            let total = body.checked_add(2).ok_or(SlotScanError::Malformed)?;
             (data.len() >= total).then_some(total)
         }
         0xc7 => {
-            let len = usize::try_from(be_uint(data, 1, 1)).ok()?;
-            let total = len.checked_add(3)?;
+            let len = usize::try_from(be_uint(data, 1, 1)).map_err(|_| SlotScanError::Malformed)?;
+            let total = len.checked_add(3).ok_or(SlotScanError::Malformed)?;
             (data.len() >= total).then_some(total)
         }
         0xc8 => {
-            let len = usize::try_from(be_uint(data, 1, 2)).ok()?;
-            let total = len.checked_add(4)?;
+            let len = usize::try_from(be_uint(data, 1, 2)).map_err(|_| SlotScanError::Malformed)?;
+            let total = len.checked_add(4).ok_or(SlotScanError::Malformed)?;
             (data.len() >= total).then_some(total)
         }
         0xc9 => {
-            let len = usize::try_from(be_uint(data, 1, 4)).ok()?;
-            let total = len.checked_add(6)?;
+            let len = usize::try_from(be_uint(data, 1, 4)).map_err(|_| SlotScanError::Malformed)?;
+            let total = len.checked_add(6).ok_or(SlotScanError::Malformed)?;
             (data.len() >= total).then_some(total)
         }
         0x90..=0x9f => scan_container(data, 1, u64::from(marker & 0x0f), level, false),
