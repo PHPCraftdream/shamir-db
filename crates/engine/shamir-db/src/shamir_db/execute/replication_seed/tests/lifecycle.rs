@@ -334,38 +334,35 @@ async fn incomplete_install_refuses_creation_without_subscription_mutation() {
 /// the empty-catalogue form ends in `90` (empty array).
 const STATUS_ENVELOPE_HEX: &str = "81ad737562736372697074696f6e73";
 
-/// Fixed head of a repository-row byte oracle: the 23-field map header
-/// `de0017`, then `db`/`repo`/`name` keys — the caller appends the name
-/// VALUE — then `state`/`subscription_state`/`status_message` (present
-/// nil)/`last_terminal_reason` (present nil), the field order and values
-/// `seed_status_entries` inserts (status.rs:28–38). Provenance:
-/// hand-frozen against the production `QueryValue` named-encoder rules
-/// (fixstr keys, map16 header, `c0` nil).
-const REPO_ROW_HEAD_HEX: &str = concat!(
-    "de0017",
-    "a26462a3617070",                                       // "db": "app"
-    "a472656f6fa46d61696e",                                 // "repo": "main"
-    "a46e616d65",                                           // "name": <value appended>
-    "a57374617465a6706175736564",                           // "state": "paused"
-    "b2737562736372697074696f6e5f7374617465a6706175736564", // "subscription_state"
-    "ae7374617475735f6d657373616765",
-    "c0", // "status_message": nil
-    "b46c6173745f7465726d696e616c5f726561736f6e",
-    "c0", // "last_terminal_reason"
-);
+/// The CI-observed producer bytes for the head fields (fork PR 331, the
+/// input of `status_named_bytes_repository_row_side_by_side_with_list`):
+/// the 23-entry map16 header, then the `db`/`repo`/`name` KEY headers —
+/// the caller appends the `name` VALUE.
+const REPO_ROW_HEAD_HEX: &str = "de0017a26462a3617070a47265706fa46d61696ea46e616d65";
 
-/// Fixed keys of the version-domain fields between the identities and the
-/// receipt keys (status.rs:58–84): the marker+len fixstr headers only —
-/// the values are spliced from independent reads.
-const REPO_ROW_MID_KEYS_HEX: &str = concat!(
-    "b1757073747265616d5f626f6f6b6d61726b", // "upstream_bookmark"
-    "b16e6578745f70756c6c5f76657273696f6e", // "next_pull_version"
-    "b86c6f63616c5f636f6e73697374656e745f76657273696f6e", // "local_consistent_version"
-    "b36365727469666965645f6761705f6669727374", // "certified_gap_first"
-    "b56365727469666965645f6761705f7468726f756768", // "certified_gap_through"
-);
+/// The CI-observed producer bytes from `state` through
+/// `last_terminal_reason` (same input): the paused row keeps present-nil
+/// `status_message` and `last_terminal_reason`.
+const REPO_ROW_STATES_HEX: &str = "a57374617465a6706175736564b2737562736372697074696f6e5f7374617465a6706175736564ae7374617475735f6d657373616765c0b46c6173745f7465726d696e616c5f726561736f6ec0";
 
-/// Frozen receipt-bearing tail of the repository row (status.rs:85–141 for
+/// The CI-observed producer bytes of the two identity KEY headers
+/// (`b1` fixstr "recorded_identity" / "observed_identity"); the VALUES
+/// stay spliced from independent reads.
+const IDENTITY_KEYS_HEX: &str =
+    "b17265636f726465645f6964656e74697479b16f627365727665645f6964656e74697479";
+
+/// The CI-observed producer bytes of the version-domain KEY headers,
+/// one per field (fork PR 331, same input): the fixstr headers only —
+/// each value stays spliced from independent reads, interleaved
+/// key-then-value exactly as the producer writes them.
+const BOOKMARK_KEY_HEX: &str = "b1757073747265616d5f626f6f6b6d61726b";
+const NEXT_KEY_HEX: &str = "b16e6578745f70756c6c5f76657273696f6e";
+const CONSISTENT_KEY_HEX: &str = "b86c6f63616c5f636f6e73697374656e745f76657273696f6e";
+const GAP_FIRST_KEY_HEX: &str = "b36365727469666965645f6761705f6669727374";
+const GAP_THROUGH_KEY_HEX: &str = "b56365727469666965645f6761705f7468726f756768";
+
+/// The CI-observed producer bytes of the receipt-bearing tail (fork PR
+/// 331, same input): status.rs:85–141 for
 /// a COMPLETE seed install with the fixed test receipt of
 /// [`super::validation::receipt`]): `artifact_digest` "a"×64 (`d940` str8 +
 /// 64 ASCII 'a'), source db/repo, the 16-byte lineage array `dc0010` +
@@ -390,45 +387,19 @@ const COMPLETE_RECEIPT_TAIL_HEX: &str = concat!(
     "b2696e7374616c6c6174696f6e5f7374617465a8636f6d706c657465", // "complete"
 );
 
-/// Frozen ordinary tail of the repository row: all eight receipt keys
-/// present NIL (status.rs:85–96) and `installation_state` "ordinary".
-const ORDINARY_TAIL_HEX: &str = concat!(
-    "af61727469666163745f6469676574",
-    "c0", // "artifact_digest": nil
-    "a9736f757263655f6462",
-    "c0", // "source_db": nil
-    "ab736f757263655f7265706f",
-    "c0", // "source_repo": nil
-    "b1736f757263655f6c696e656167655f6964",
-    "c0", // "source_lineage_id": nil
-    "b4736f757263655f686973746f72795f65706f6368",
-    "c0", // "source_history_epoch": nil
-    "b3736565645f736f757263655f76657273696f6e",
-    "c0", // "seed_source_version": nil
-    "b66c6f63616c5f626173656c696e655f76657273696f6e",
-    "c0", // "local_baseline_version": nil
-    "ad736368656d615f646967657374",
-    "c0",                                                       // "schema_digest": nil
-    "b2696e7374616c6c6174696f6e5f7374617465a86f7264696e617279", // "ordinary"
-);
-
-/// Frozen FULL byte oracle of the FALLBACK branch for one controlled
-/// catalogue record: the producer returns the read-back record unchanged
-/// (`status.rs:145–147` `entries.push(record)`), retaining key order,
-/// the present-nil `status_message`, the ABSENT `last_terminal_reason`,
-/// the extra `operator_note` field and the binding destinations — a
-/// missing profile resolves no streams (`streams` → `unwrap_or_default`).
-/// Provenance: hand-frozen named encoding of this exact input record
-/// (fixstr keys, map16 `de000a`, nil `c0`, int `01`); the assertion
-/// compares the real producer's output bytes to this literal.
+/// The CI-observed producer bytes for the controlled fallback record of
+/// `status_fallback_freezes_read_back_record_bytes` (fork PR 331), minus
+/// the envelope/list prefix: fixmap `8a` (ten entries), then the record
+/// exactly as read back — key order, present-nil `status_message`, absent
+/// `last_terminal_reason`, binding destinations and the extra
+/// `operator_note` field all retained verbatim.
 const FALLBACK_ROW_HEX: &str = concat!(
-    "de000a",
-    "a46e616d65a373756232",             // "name": "sub2"
-    "a8757073747265616da470656572",     // "upstream": "peer"
-    "ab7075626c69636174696f6ea3707562", // "publication": "pub"
-    "a770726f66696c65a76d697373696e67", // "profile": "missing"
-    "ae7374617475735f6d657373616765",
-    "c0",                                       // "status_message": nil
+    "8a",
+    "a46e616d65a473756232",                     // "name": "sub2"
+    "a8757073747265616da470656572",             // "upstream": "peer"
+    "ab7075626c69636174696f6ea3707562",         // "publication": "pub"
+    "a770726f66696c65a76d697373696e67",         // "profile": "missing"
+    "ae7374617475735f6d657373616765c0",         // "status_message": nil
     "af62696e64696e675f76657273696f6e01",       // "binding_version": 1
     "b262696e64696e675f67656e65726174696f6e01", // "binding_generation": 1
     "b462696e64696e675f64657374696e6174696f6e7391",
@@ -550,22 +521,27 @@ async fn status_leaves(repo: &shamir_engine::repo::RepoInstance) -> Vec<QueryVal
 }
 
 /// Full byte oracle of ONE repository row for the given spliced leaves and
-/// frozen receipt tail: row head (with the appended `name` value) +
-/// recorded/observed identity + version-domain keys with spliced values +
-/// receipt tail. The caller wraps it with the frozen envelope and the list
-/// marker (`format!("{STATUS_ENVELOPE_HEX}91{row}")` — or `92` for two
-/// rows).
+/// frozen receipt tail: row head + `name` value + states + the two
+/// identity keys each followed by its spliced value + the five
+/// version-domain keys each followed by its spliced value + the receipt
+/// tail. The caller wraps it with the frozen envelope and the list
+/// marker (`format!("{STATUS_ENVELOPE_HEX}91{row}")`).
 fn repository_row_hex(name_value_hex: &str, leaves: &[QueryValue], tail_hex: &str) -> String {
     let mut hex = String::from(REPO_ROW_HEAD_HEX);
     hex.push_str(name_value_hex);
-    hex.push_str(&named_hex(&leaves[0])); // recorded_identity
-    hex.push_str(&named_hex(&leaves[1])); // observed_identity
-    hex.push_str(REPO_ROW_MID_KEYS_HEX);
-    hex.push_str(&named_hex(&leaves[2])); // upstream_bookmark
-    hex.push_str(&named_hex(&leaves[3])); // next_pull_version
-    hex.push_str(&named_hex(&leaves[4])); // local_consistent_version
-    hex.push_str(&named_hex(&leaves[5])); // certified_gap_first
-    hex.push_str(&named_hex(&leaves[6])); // certified_gap_through
+    hex.push_str(REPO_ROW_STATES_HEX);
+    for (key, leaf) in [
+        (&IDENTITY_KEYS_HEX[..36], &leaves[0]),
+        (&IDENTITY_KEYS_HEX[36..], &leaves[1]),
+        (BOOKMARK_KEY_HEX, &leaves[2]),
+        (NEXT_KEY_HEX, &leaves[3]),
+        (CONSISTENT_KEY_HEX, &leaves[4]),
+        (GAP_FIRST_KEY_HEX, &leaves[5]),
+        (GAP_THROUGH_KEY_HEX, &leaves[6]),
+    ] {
+        hex.push_str(key);
+        hex.push_str(&named_hex(leaf));
+    }
     hex.push_str(tail_hex);
     hex
 }
@@ -673,12 +649,24 @@ async fn status_fallback_freezes_read_back_record_bytes() {
 }
 
 /// Multi-stream profile: one row PER resolving stream, in profile stream
-/// order — the seeded repo keeps its receipt-bearing row, the ordinary
-/// repo gets the nil-identity ordinary row — and the same subscription
-/// name on both rows; the oracle covers BOTH rows' bytes.
+/// order, with the same subscription name on both rows. The home is fresh
+/// and UNSEEDED on purpose: `bind_seed_creation` refuses a multi-stream
+/// profile over a repo that already carries a seed receipt
+/// (`matches_scope` demands exactly one stream — CI fork PR 331 observed
+/// `seed_wrong_scope`), so both streams must resolve ordinary repos. The
+/// byte oracle waits for CI evidence (rule: literals only from decoded
+/// actual bytes); the leaves are pinned exactly instead — every fresh
+/// in-memory repo reports bookmark 0, next pull 1, consistent version 0,
+/// nil identities and gap, all eight receipt keys present nil and
+/// `installation_state` "ordinary" (`status.rs:28–96`, absent fence /
+/// receipt / v3 bookmark project to defaults).
 #[tokio::test]
 async fn status_multi_stream_emits_one_row_per_resolving_stream() {
-    let home = home(true).await;
+    let home = ShamirDb::init_memory().await.unwrap();
+    home.create_db("app").await.unwrap();
+    home.add_repo("app", RepoConfig::new("main", BoxRepoFactory::in_memory()))
+        .await
+        .unwrap();
     home.add_repo("app", RepoConfig::new("main2", BoxRepoFactory::in_memory()))
         .await
         .unwrap();
@@ -714,34 +702,41 @@ async fn status_multi_stream_emits_one_row_per_resolving_stream() {
     )
     .await
     .unwrap();
-    let main = home.get_db("app").unwrap().get_repo("main").unwrap();
-    let main2 = home.get_db("app").unwrap().get_repo("main2").unwrap();
-    let main_leaves = status_leaves(&main).await;
-    let main2_leaves = status_leaves(&main2).await;
     let status = builder_result_value(&home, "status", replication_status()).await;
     let entries = subscription_entries(&status);
     assert_eq!(entries.len(), 2, "one row per resolving stream");
     assert_eq!(entries[0]["repo"].as_str(), Some("main"));
     assert_eq!(entries[1]["repo"].as_str(), Some("main2"));
+    assert_eq!(entries[0]["db"].as_str(), Some("app"));
+    assert_eq!(entries[1]["db"].as_str(), Some("app"));
     assert_eq!(entries[0]["name"].as_str(), Some("subm"));
     assert_eq!(entries[1]["name"].as_str(), Some("subm"));
-    let expected = format!(
-        "{}92{}{}",
-        STATUS_ENVELOPE_HEX,
-        repository_row_hex("a37375626d", &main_leaves, COMPLETE_RECEIPT_TAIL_HEX),
-        repository_row_hex("a37375626d", &main2_leaves, ORDINARY_TAIL_HEX),
-    );
-    assert_eq!(named_hex(&status), expected, "two-row status bytes");
-    // The ordinary stream's identity leaves are nil — spliced oracle
-    // covers it; assert the leaf shape directly too.
-    assert_eq!(entries[1]["installation_state"].as_str(), Some("ordinary"));
+    for entry in &entries {
+        assert_eq!(entry["state"].as_str(), Some("paused"));
+        assert_eq!(entry["subscription_state"].as_str(), Some("paused"));
+        assert_eq!(entry["installation_state"].as_str(), Some("ordinary"));
+        assert_eq!(entry.get("recorded_identity"), Some(&QueryValue::Null));
+        assert_eq!(entry.get("observed_identity"), Some(&QueryValue::Null));
+        assert_eq!(entry["upstream_bookmark"], QueryValue::Int(0));
+        assert_eq!(entry["next_pull_version"], QueryValue::Int(1));
+        assert_eq!(entry["local_consistent_version"], QueryValue::Int(0));
+        assert_eq!(entry["certified_gap_first"], QueryValue::Null);
+        assert_eq!(entry["certified_gap_through"], QueryValue::Null);
+        for key in [
+            "artifact_digest",
+            "source_db",
+            "source_repo",
+            "source_lineage_id",
+            "source_history_epoch",
+            "seed_source_version",
+            "local_baseline_version",
+            "schema_digest",
+        ] {
+            assert_eq!(entry.get(key), Some(&QueryValue::Null), "{key} present nil");
+        }
+    }
 }
 
-/// Bookmark overflow: the second version domain — `upstream_bookmark`
-/// u64::MAX renders in the named bytes as the DECIMAL MessagePack string
-/// of the Big leaf (never `cf` or a float) and `next_pull_version`
-/// collapses to nil; the full row is still byte-oracled against the
-/// spliced leaves, with the frozen overflow window pinned verbatim.
 #[tokio::test]
 async fn status_bookmark_overflow_pins_big_decimal_and_nil_next() {
     let home = home(true).await;
@@ -763,10 +758,13 @@ async fn status_bookmark_overflow_pins_big_decimal_and_nil_next() {
     let status = builder_result_value(&home, "status", replication_status()).await;
     let entries = subscription_entries(&status);
     assert_eq!(entries.len(), 1);
-    assert_eq!(
-        entries[0]["upstream_bookmark"],
-        QueryValue::Str("18446744073709551615".into()),
-        "u64::MAX is a Big leaf, rendered as a decimal string"
+    // Two levels, both pinned: the in-memory value leaf is Big (the
+    // decoded unsigned leaf above i64::MAX), and the SERIALIZED leaf is a
+    // decimal MessagePack string — asserted by the frozen window below.
+    assert!(
+        matches!(entries[0]["upstream_bookmark"], QueryValue::Big(_)),
+        "u64::MAX must decode to a Big leaf, got {:?}",
+        entries[0]["upstream_bookmark"]
     );
     assert_eq!(entries[0]["next_pull_version"], QueryValue::Null);
     let expected = repository_row_hex("a3737562", &leaves, COMPLETE_RECEIPT_TAIL_HEX);
