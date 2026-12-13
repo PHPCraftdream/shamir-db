@@ -223,12 +223,20 @@ fn bin_and_grant_edges_are_registered_only_at_the_expected_paths() {
         .find(|f| f.name == "value")
         .expect("QueryResult value field");
     assert_eq!(value_field.ty, "Option<QueryValue>");
-    // The push struct reaches ONLY its own kind enum: the bin contents are
-    // opaque at this boundary.
+    // The push struct reaches ONLY its own kind enum plus its OWN scalar
+    // leaves (`sub`/`seq`/`gap_at: u64`, the `Vec<u8>` bin element `u8`):
+    // the traversal classifies these as ordinary scalar edges of the push
+    // root itself, NOT bin/grant edges — the bin contents stay opaque at
+    // this boundary, so no `SubscriptionData`-interior type may appear.
     let from_push = reachable_syn(c, &["SubscriptionPush"]).expect("push traversal");
+    let from_push: Vec<&str> = from_push.iter().map(String::as_str).collect();
     assert_eq!(
-        from_push.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["PushKind", "SubscriptionPush"]
+        from_push,
+        ["PushKind", "SubscriptionPush", "u64", "u8"],
+        "the push root must reach only its kind enum and its own scalar leaves \
+         (u64 = sub/seq/gap_at, u8 = the bin element); any SubscriptionData- \
+         interior type here would be an unintended source graph edge through \
+         the data bin, got {from_push:?}"
     );
     // The public result value slot reaches NO grant type.
     let from_result = reachable_syn(c, &["QueryResult"]).expect("QueryResult traversal");
