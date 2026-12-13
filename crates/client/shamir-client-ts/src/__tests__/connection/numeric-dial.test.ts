@@ -1,0 +1,484 @@
+/**
+ * Public-path numeric dial tests (task #470): both public TypeScript
+ * clients driven with a fake socket — no live server. Every grant,
+ * refusal and unsubscribe echo is read BY NAME from the shared lane-1
+ * Rust vectors (`numeric_vectors.json`, the same file the Rust
+ * `vector_tests.rs` asserts); only the structural Batch/QueryResult
+ * carriers are composed programmatically around them.
+ *
+ * Each test names the OLD behavior it fails: before the numeric dial the
+ * public clients could not originate a numeric request at all (named
+ * bytes only), a numeric reply hit the generic decode's string-`kind`
+ * guard, `runLive` counted grants only against an expectation derived
+ * AFTER the send (so a lookalike at a non-subscription alias was not
+ * excluded), ids lost their exact u64 width, and a legacy named grant of
+ * a default-off server was silently accepted as a grant-shaped value.
+ */
+
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import type { Socket, Platform } from '../../core/support/platform.js';
+import { encode, decode } from '../../core/protocol/framing.js';
+import { WsFramer } from '../../core/protocol/framing.js';
+import { ShamirClient } from '../../core/client/client.js';
+import type { BodyCodec } from '../../core/types/connection.js';
+import { StrictReader, type WireValue } from '../../core/support/wire-dict/primitives/reader.js';
+import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
+import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
+import { ApiToken } from '../../entry/api-token.js';
+import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { createTokenWsClient } from '../../entry/ws/token-ws-client.js';
+import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../platform/token/types.js';
+import type { TokenLiveResult } from '../../entry/token-db.js';
+import { Batch } from '../../core/builders/write/batch.js';
+import { subscribe, unsubscribeOp } from '../../core/builders/stream/subscribe.js';
+
+// ─── shared vectors ──────────────────────────────────────────────────────────
+
+const hex = (s: string): Uint8Array =>
+  Uint8Array.from((s.match(/../g) as string[]).map((h) => parseInt(h, 16)));
+
+interface VectorRecord { readonly name: string; readonly kind: 'accept' | 'reject'; readonly hex: string; }
+
+const vectors = JSON.parse(readFileSync(new URL(
+  '../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  import.meta.url,
+), 'utf8')) as readonly VectorRecord[];
+
+function vectorHex(name: string): string {
+  const found = vectors.find((v) => v.name === name);
+  if (found === undefined) throw new Error(`vector ${name} not found`);
+  return found.hex;
+}
+
+/** A shared vector parsed into the generic integer-keyed wire value. */
+function vectorValue(name: string): WireValue {
+  return new StrictReader(hex(vectorHex(name))).readValue();
+}
+
+function bytesOfValue(value: WireValue): Uint8Array {
+  const writer = new WireWriter();
+  writer.writeValue(value);
+  return writer.finish();
+}
+
+// ─── numeric reply composition (Rust wire contract {3:{0:BatchResponse}}) ────
+
+/** Numeric QueryResult carrier: records [], `value` = the given value. */
+function resultSlot(value: WireValue): WireValue {
+  return { entries: [{ key: 1, value: [] }, { key: 4, value }] };
+}
+
+/** Numeric BatchResponse body: id 1, results, plan [], time 5. */
+function batchBody(results: Record<string, WireValue>): WireValue {
+  return {
+    entries: [
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: Object.entries(results).map(([k, v]) => ({ key: k, value: v })) } },
+      { key: 2, value: [] },
+      { key: 4, value: 5 },
+    ],
+  };
+}
+
+/** The full numeric DB batch root `{3:{0:<batch>}}`. */
+function numericBatchReply(results: Record<string, WireValue>): Uint8Array {
+  return bytesOfValue({ entries: [{ key: 3, value: { entries: [{ key: 0, value: batchBody(results) }] } }] });
+}
+
+/** A subscribe grant union above 2^53 (width probe; vectors pin sub 7). */
+function grantActive(sub: bigint): WireValue {
+  return { entries: [{ key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1n }, { key: 2, value: sub }] } }] };
+}
+
+// ─── native fake socket (public ShamirClient path) ───────────────────────────
+
+class FakeSocket implements Socket {
+  sent: Uint8Array[] = [];
+  messageHandler: ((data: Uint8Array) => void) = () => {};
+  closeHandler: ((err?: Error) => void) = () => {};
+  private _closed = false;
+  send(data: Uint8Array): void { if (this._closed) throw new Error('connection closed'); this.sent.push(data); }
+  onMessage(handler: (data: Uint8Array) => void): void { this.messageHandler = handler; }
+  onClose(handler: (err?: Error) => void): void { this.closeHandler = handler; }
+  close(): Promise<void> { this._closed = true; this.closeHandler(); return Promise.resolve(); }
+  pushFrame(body: Uint8Array): void {
+    const buf = new Uint8Array(4 + body.length);
+    const len = body.length >>> 0;
+    buf[0] = (len >>> 24) & 0xff; buf[1] = (len >>> 16) & 0xff;
+    buf[2] = (len >>> 8) & 0xff; buf[3] = len & 0xff;
+    buf.set(body, 4);
+    this.messageHandler(buf);
+  }
+}
+
+function fakePlatform(): Platform {
+  return {
+    hmacSha256: (_k, _d) => new Uint8Array(32),
+    sha256: (_d) => new Uint8Array(32),
+    randomBytes: (n) => new Uint8Array(n),
+    timingSafeEqual: (a, b) => {
+      if (a.length !== b.length) return false;
+      let diff = 0;
+      for (let i = 0; i < a.length; i++) diff |= (a[i] as number) ^ (b[i] as number);
+      return diff === 0;
+    },
+    argon2id: async () => new Uint8Array(32),
+    openSocket: async () => { throw new Error('not used'); },
+  };
+}
+
+type ClientCtor = new (
+  platform: Platform,
+  framer: WsFramer,
+  sessionId: Uint8Array,
+  serverPubKey: Uint8Array,
+  expiresAtNs: bigint,
+  resumptionTicket?: Uint8Array,
+  resumptionExpiresAtNs?: bigint,
+  serverQueryVersion?: number,
+  requestTimeoutMs?: number,
+  normalizedUser?: string,
+  channelBinding?: unknown,
+  trustedPin?: Uint8Array,
+  bodyCodec?: BodyCodec,
+) => ShamirClient;
+
+function buildClient(socket: FakeSocket, bodyCodec?: BodyCodec): ShamirClient {
+  const framer = new WsFramer(socket);
+  const Ctor = ShamirClient as unknown as ClientCtor;
+  return new Ctor(
+    fakePlatform(), framer, new Uint8Array(32), new Uint8Array(32), BigInt(0),
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    bodyCodec,
+  );
+}
+
+/** The last sent `req` body bytes of the (single) request on `socket`. */
+function lastRequest(socket: FakeSocket): { rid: number; req: Uint8Array } {
+  const envelope = decode(socket.sent[socket.sent.length - 1] as Uint8Array) as Record<string, unknown>;
+  return { rid: envelope.rid as number, req: envelope.req as Uint8Array };
+}
+
+function reply(socket: FakeSocket, rid: number, res: Uint8Array): void {
+  socket.pushFrame(encode({ rid, res }));
+}
+
+// ─── token WS fake socket (public createTokenWsClient path) ─────────────────
+
+class TokenWireSocket implements TokenSocket {
+  readonly frames: Uint8Array[] = [];
+  private message: ((data: Uint8Array) => void) | undefined;
+  private readonly early: Uint8Array[] = [];
+  private responder: ((rid: number, req: Uint8Array) => void) | undefined;
+  async close(): Promise<void> {}
+  send(data: Uint8Array): void {
+    this.frames.push(data);
+    const outer = decodeTokenFrame(data);
+    const req = outer.req as Uint8Array;
+    if (this.responder) this.responder(outer.rid as number, req);
+  }
+  onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
+  onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
+  onRespond(responder: (rid: number, req: Uint8Array) => void): void { this.responder = responder; }
+  receive(value: unknown): void { const data = encodeTokenPayload(value); if (this.message) this.message(data); else this.early.push(data); }
+}
+
+async function openTokenClient(socket: TokenWireSocket, bodyCodec?: BodyCodec) {
+  const token = ApiToken.from(`shk1.${'A'.repeat(21)}A.${'A'.repeat(42)}A`);
+  const platform: TokenPlatform = {
+    runtime: 'node',
+    requestHttp: async () => { throw new Error('HTTP must not be used'); },
+    async openTokenSocket() { return socket; },
+    async close() {},
+  };
+  return createTokenWsClient(
+    { auth: 'token', channel: 'ws', token, url: 'wss://example.test', ...(bodyCodec !== undefined ? { bodyCodec } : {}) },
+    () => platform,
+    async () => {
+      socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n });
+      return socket;
+    },
+  );
+}
+
+/** A subscribe batch with one source, added under `alias`. */
+function liveBatch(db: { batch(): Batch }, alias: string): Batch {
+  return db.batch().add(alias, subscribe([{ store: 'users' }]));
+}
+
+// ─── native tests ────────────────────────────────────────────────────────────
+
+describe('native numeric dial (public ShamirClient path)', () => {
+  it('default_named_request_bytes_unchanged: the default dial still sends named bytes and decodes a named reply', async () => {
+    // OLD behavior (guard): named bytes, generic named decode, handle from
+    // the strict named grant reader.
+    const socket = new FakeSocket();
+    const client = buildClient(socket);
+    const db = client.db('app');
+    const batch = liveBatch(db, 'a');
+    const pending = db.runLive(batch);
+    await Promise.resolve();
+    const { rid, req } = lastRequest(socket);
+    const decoded = decode(req) as Record<string, unknown>;
+    expect(decoded.op).toBe('execute'); // string-keyed NAMED body
+    reply(socket, rid, encode({
+      kind: 'batch',
+      response: {
+        id: 1,
+        results: { a: { records: [], value: { subscription_grant: true, sources_count: 1, sub: 7 } } },
+        execution_plan: [],
+        execution_time_us: 1,
+      },
+    }));
+    const live = await pending;
+    expect(live.subs.a?.subId).toBe(7);
+    await client.close();
+  });
+
+  it('numeric_request_bytes_go_through_the_root_adapters: the opted-in dial encodes the execute body numerically', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', { id: 1, queries: { r: { from: 'users' } } });
+    await Promise.resolve();
+    const { rid, req } = lastRequest(socket);
+    // Numeric root adapters round-trip the SAME request value.
+    const decoded = decodeDbRequest(req) as Record<string, unknown>;
+    expect(decoded.op).toBe('execute');
+    const batch = decoded.batch as { queries: Record<string, Record<string, unknown>> };
+    expect(batch.queries.r?.variant).toBe('from'); // C4m discriminator added
+    reply(socket, rid, numericBatchReply({ r: resultSlot({ entries: [{ key: 'x', value: 1 }] }) }));
+    const response = await pending;
+    expect(response.results.r).toBeDefined();
+    await client.close();
+  });
+
+  it('a_named_reply_to_a_numeric_request_is_refused_fail_closed: legacy named grant never negotiates', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const db = client.db('app');
+    const pending = db.runLive(liveBatch(db, 'a'));
+    await Promise.resolve();
+    const { rid } = lastRequest(socket);
+    // A default-off server answers with the legacy NAMED batch + named grant.
+    reply(socket, rid, encode({
+      kind: 'batch',
+      response: {
+        id: 1,
+        results: { a: { records: [], value: { subscription_grant: true, sources_count: 1, sub: 7 } } },
+        execution_plan: [],
+        execution_time_us: 1,
+      },
+    }));
+    await expect(pending).rejects.toThrow(/named reply to a numeric request/i);
+    await client.close();
+  });
+
+  it('granted_and_cap_refused_in_one_reply: only the granted alias gets a handle', async () => {
+    // OLD behavior: no numeric reply could be decoded at all (string `kind`
+    // guard), so no handle could ever be claimed by the public path.
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const db = client.db('app');
+    const batch = db.batch().add('ok', subscribe([{ store: 'users' }])).add('cap', subscribe([{ store: 'users' }]));
+    const pending = db.runLive(batch);
+    await Promise.resolve();
+    const { rid } = lastRequest(socket);
+    reply(socket, rid, numericBatchReply({
+      ok: resultSlot(vectorValue('subresultvalue-grant-active')),
+      cap: resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
+    }));
+    const live = await pending;
+    expect(live.subs.ok?.subId).toBe(7);
+    expect(live.subs.cap).toBeUndefined();
+    const capValue = live.response.results.cap?.value as Record<string, unknown>;
+    expect(capValue.error).toBe('subscription limit reached (1 per connection)');
+    expect(capValue.sub).toBeUndefined();
+    expect(live.response.results.ok?.value).toEqual({
+      subscription_grant: true, sources_count: 1n, sub: 7,
+    });
+    await client.close();
+  });
+
+  it('exact_u64_ids_survive: sub above 2^53 and the u64::MAX unsubscribe echo', async () => {
+    // OLD behavior: ids were read through the generic named decode and the
+    // legacy grant reader with no width contract beyond safe numbers.
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const db = client.db('app');
+    const big = 9007199254740993n; // 2^53 + 1
+    const batch = db.batch()
+      .add('big', subscribe([{ store: 'users' }]))
+      .add('bye', unsubscribeOp(0xffff_ffff_ffff_ffffn));
+    const pending = db.runLive(batch);
+    await Promise.resolve();
+    const { rid } = lastRequest(socket);
+    reply(socket, rid, numericBatchReply({
+      big: resultSlot(grantActive(big)),
+      bye: resultSlot(vectorValue('subresultvalue-unsubscribe-max')),
+    }));
+    const live = await pending;
+    expect(live.subs.big?.subId).toBe(big);
+    const bye = live.response.results.bye?.value as Record<string, unknown>;
+    expect(bye).toEqual({ unsubscribe_grant: true, sub_id: 0xffff_ffff_ffff_ffffn });
+    expect(live.subs.bye).toBeUndefined(); // unsubscribe: no handle
+    await client.close();
+  });
+
+  it('a_lookalike_at_a_non_designated_alias_stays_data', async () => {
+    // OLD behavior: runLive walked ALL results through the named grant
+    // reader with the expectation checked only when the alias matched, so
+    // a perfect lookalike at an unrelated alias could not be excluded.
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const db = client.db('app');
+    const batch = db.batch().add('a', subscribe([{ store: 'users' }]));
+    const pending = db.runLive(batch);
+    await Promise.resolve();
+    const { rid } = lastRequest(socket);
+    reply(socket, rid, numericBatchReply({
+      a: resultSlot(vectorValue('subresultvalue-grant-active')),
+      x: resultSlot({ entries: [{ key: 'sub', value: 7 }] }), // row data lookalike
+    }));
+    const live = await pending;
+    expect(live.subs.a?.subId).toBe(7);
+    expect(live.subs.x).toBeUndefined();
+    // The lookalike decodes as ordinary QueryValue MAP data, untouched.
+    const x = live.response.results.x?.value as { entries: readonly unknown[] };
+    expect(x.entries).toEqual([{ key: 'sub', value: 7 }]);
+    await client.close();
+  });
+
+  it('a_nested_alias_inherits_nothing_from_the_top_level_expectations', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const db = client.db('app');
+    const batch = db.batch()
+      .add('a', subscribe([{ store: 'users' }]))
+      .add('n', { batch: { id: 2, queries: { inner: subscribe([{ store: 'users' }]) } } });
+    const pending = db.runLive(batch);
+    await Promise.resolve();
+    const { rid } = lastRequest(socket);
+    reply(socket, rid, numericBatchReply({
+      a: resultSlot(vectorValue('subresultvalue-grant-active')),
+      n: resultSlot({ entries: [{ key: 'nested', value: 'data' }] }),
+    }));
+    const live = await pending;
+    expect(live.subs.a?.subId).toBe(7);
+    expect(live.subs.n).toBeUndefined();
+    expect(live.subs.inner).toBeUndefined();
+    expect(live.response.results.n?.value).toBe('data');
+    await client.close();
+  });
+
+  it('two_pending_rids_with_different_expectations_interleave: each rid is checked against its own request', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const first = client.execute('app', { id: 1, queries: { a: { subscribe: [{ table: 'users' }] } } });
+    const second = client.execute('app', { id: 2, queries: { u: { unsubscribe: 7 } } });
+    await Promise.resolve();
+    const frames = socket.sent.map((bytes) => decode(bytes) as Record<string, unknown>);
+    const ridSubscribe = frames[0]?.rid as number;
+    const ridUnsub = frames[1]?.rid as number;
+    expect(ridUnsub).not.toBe(ridSubscribe);
+    // Reverse completion order: the unsubscribe echo FIRST.
+    reply(socket, ridUnsub, numericBatchReply({ u: resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) }));
+    reply(socket, ridSubscribe, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    const [subscribed, unsubscribed] = await Promise.all([first, second]);
+    expect(subscribed.results.a?.value).toEqual({ subscription_grant: true, sources_count: 1n, sub: 7 });
+    expect(unsubscribed.results.u?.value).toEqual({ unsubscribe_grant: true, sub_id: 7 });
+    await client.close();
+  });
+
+  it('a_sources_count_mismatch_refuses_the_whole_request', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const db = client.db('app');
+    // Two sources requested; the shared vector echoes ONE.
+    const batch = db.batch().add('a', subscribe([{ store: 'users' }, { store: 'items' }]));
+    const pending = db.runLive(batch);
+    await Promise.resolve();
+    const { rid } = lastRequest(socket);
+    reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    await expect(pending).rejects.toThrow(/does not match the executed op|mismatch/i);
+    await client.close();
+  });
+});
+
+// ─── token WS tests ──────────────────────────────────────────────────────────
+
+describe('token WebSocket numeric dial (public createTokenWsClient path)', () => {
+  it('default_named_request_bytes_unchanged: named token requests keep the named body', async () => {
+    const socket = new TokenWireSocket();
+    socket.onRespond((rid) => {
+      socket.receive({ rid, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { read: { records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
+    });
+    const client = await openTokenClient(socket);
+    await client.executeWithTouch('app', Batch.create().add('read', { from: 'users' }).build());
+    const outer = decodeTokenFrame(socket.frames[0] as Uint8Array);
+    const req = decodeTokenPayload(outer.req as Uint8Array) as Record<string, unknown>;
+    expect(req.op).toBe('execute');
+    const queries = (req.batch as { queries: Record<string, Record<string, unknown>> }).queries;
+    expect(typeof queries.read?.['from']).toBe('string');
+    await client.close();
+  });
+
+  it('numeric_token_runLive_granted_and_cap_refused_in_one_reply', async () => {
+    // OLD behavior: the token WS had no codec option at all; its runLive
+    // iterated every result value through the named grant reader with no
+    // request alias/count filter.
+    const socket = new TokenWireSocket();
+    socket.onRespond((rid, req) => {
+      const request = decodeDbRequest(req) as Record<string, unknown>;
+      expect(request.op).toBe('execute'); // numeric round-trip of the body
+      socket.receive({ rid, res: numericBatchReply({
+        ok: resultSlot(vectorValue('subresultvalue-grant-active')),
+        cap: resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
+      }) });
+    });
+    const client = await openTokenClient(socket, 'numeric');
+    const db = client.db('app');
+    const batch = db.batch().add('ok', subscribe([{ store: 'users' }])).add('cap', subscribe([{ store: 'users' }]));
+    const live: TokenLiveResult = await db.runLive(batch);
+    expect(live.subs.ok?.subId).toBe(7);
+    expect(live.subs.cap).toBeUndefined();
+    const capValue = live.response.results.cap?.value as Record<string, unknown>;
+    expect(capValue.error).toBe('subscription limit reached (1 per connection)');
+    await live.subs.ok?.unsubscribe();
+    await client.close();
+  });
+
+  it('numeric_token_runLive_refuses_a_legacy_named_grant_fail_closed', async () => {
+    const socket = new TokenWireSocket();
+    socket.onRespond((rid) => {
+      socket.receive({ rid, res: encodeTokenPayload({
+        kind: 'batch',
+        response: {
+          id: 1,
+          results: { ok: { records: [], value: { subscription_grant: true, sources_count: 1, sub: 7 } } },
+          execution_plan: [],
+          execution_time_us: 1,
+        },
+      }) });
+    });
+    const client = await openTokenClient(socket, 'numeric');
+    const db = client.db('app');
+    const pending = db.runLive(db.batch().add('ok', subscribe([{ store: 'users' }])));
+    await expect(pending).rejects.toThrow(/named reply to a numeric request/i);
+    await client.close();
+  });
+
+  it('numeric_token_unsubscribe_echo_keeps_the_exact_u64_id', async () => {
+    const socket = new TokenWireSocket();
+    socket.onRespond((rid) => {
+      socket.receive({ rid, res: numericBatchReply({ bye: resultSlot(vectorValue('subresultvalue-unsubscribe-max')) }) });
+    });
+    const client = await openTokenClient(socket, 'numeric');
+    const db = client.db('app');
+    const live = await db.runLive(db.batch().add('bye', unsubscribeOp(0xffff_ffff_ffff_ffffn)));
+    const bye = live.response.results.bye?.value as Record<string, unknown>;
+    expect(bye).toEqual({ unsubscribe_grant: true, sub_id: 0xffff_ffff_ffff_ffffn });
+    expect(live.subs.bye).toBeUndefined();
+    await client.close();
+  });
+});

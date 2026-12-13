@@ -19,6 +19,7 @@ import type { SubscriptionEvent } from '../../core/client/subscription-router.js
 import { Batch } from '../../core/builders/write/batch.js';
 import { unsubscribeOp } from '../../core/builders/stream/subscribe.js';
 import { namedGrantFromValue } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant.js';
+import { deriveGrantExpectations, numericRequestForm, takeCheckedGrants } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
 import type { SubId } from '../../core/types/stream/subscribe.js';
 import { Query } from '../../core/builders/read/query.js';
 import type { WireValue } from '../../core/types/write/write.js';
@@ -84,7 +85,24 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
   private closed = false;
   constructor(base: TokenHttpClient, lifecycle: TokenWsLifecycle, platform: TokenPlatform) { this.base = base; this.lifecycle = lifecycle; this.platform = platform; this.sid = lifecycle.sid; this.expiresAtNs = lifecycle.expiresAtNs; this.lifecycleUnsubscribe = lifecycle.onTerminal((error) => { this.terminalController.abort(); this.transactionHandles.clear(); /* Server owns rollback after terminal close. */ }); }
   ping() { return this.base.ping(); }
-  execute(db: string, batch: object, wait?: Parameters<TokenHttpClient['execute']>[2]) { return this.base.execute(db, batch, wait); }
+  execute(db: string, batch: object, wait?: Parameters<TokenHttpClient['execute']>[2]) { return this.lifecycle.numericRequestBody ? this.executeNumeric(db, batch, wait) : this.base.execute(db, batch, wait); }
+  /**
+   * Numeric-dial Execute (task #470): the request body is encoded by the
+   * numeric root adapters, the per-rid grant expectation travels with the
+   * pending rid, and the reply is validated + projected before any JS
+   * normalization. No named fallback.
+   */
+  private async executeNumeric(db: string, batch: object, wait?: Parameters<TokenHttpClient['execute']>[2]): Promise<import('../../core/types/write/batch.js').BatchResponse> {
+    validateBatch(batch, true);
+    let normalized: import('../../core/types/write/batch.js').BatchRequest;
+    try { normalized = structuredClone(batch) as import('../../core/types/write/batch.js').BatchRequest; } catch { throw new TokenTransportError('token_request_denied', 'Token request denied'); }
+    if (wait !== undefined) normalized.visibility_wait = wait;
+    const expectedGrants = deriveGrantExpectations(normalized);
+    const wireRequest: TokenWsRequest = numericRequestForm({ op: 'execute', db, batch: normalized, query_version: 4 }) as TokenWsRequest;
+    const result = await this.request(wireRequest, { expectedGrants });
+    if (result.kind !== 'batch' || !isRecord(result.response)) throw new TokenTransportError('protocol_error', 'Malformed batch response');
+    return validateTokenBatchResponse(result.response);
+  }
   executeWithTouch(db: string, batch: object) { return this.execute(db, batch); }
   waitForVisibility(...args: Parameters<TokenHttpClient['waitForVisibility']>) { return this.base.waitForVisibility(...args); }
   getDdlOpStatus(...args: Parameters<TokenHttpClient['getDdlOpStatus']>) { return this.base.getDdlOpStatus(...args); }
@@ -99,7 +117,12 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
   async txExecute(db: string, handle: number, batch: object): Promise<import('../../core/types/write/batch.js').BatchResponse> {
     if (this.terminalController.signal.aborted || !this.transactionHandles.has(handle)) throw new TokenTransportError('connection_closed', 'Token transaction is closed');
     validateBatch(batch, true);
-    const r = await this.request({ op: 'tx_execute', query_version: 4, db, tx_handle: handle, batch: batch as never });
+    const numeric = this.lifecycle.numericRequestBody;
+    const expectedGrants = numeric ? deriveGrantExpectations(batch) : undefined;
+    const wireRequest: TokenWsRequest = numeric
+      ? numericRequestForm({ op: 'tx_execute', query_version: 4, db, tx_handle: handle, batch: batch as never }) as TokenWsRequest
+      : { op: 'tx_execute', query_version: 4, db, tx_handle: handle, batch: batch as never };
+    const r = await this.request(wireRequest, numeric ? { expectedGrants } : {});
     if (r.kind !== 'tx_batch' || !isRecord(r.response)) throw new TokenTransportError('protocol_error', 'Malformed transaction batch response');
     return validateTokenBatchResponse(r.response);
   }
@@ -127,16 +150,24 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
     finally { this.terminalController.signal.removeEventListener('abort', onTerminal); }
   }
   async runLive(db: string, batch: Batch): Promise<TokenLiveResult> {
-    const response = await this.execute(db, batch.build()); const subs: Record<string, TokenSubscription> = {};
-    // STRICT grant reader (report 451 §2): only the legacy named grant map
-    // `{subscription_grant:true, sources_count, sub?, error?}` registers —
-    // never a data lookalike like a row `{sub:7}`. Ids keep their exact
-    // u64 width (safe number or bigint), normalized identically in both
-    // routers, in `unsubscribe` and in the handle.
-    const grants = Object.entries(response.results).flatMap(([alias, result]) => {
-      const named = namedGrantFromValue(result.value);
-      return named?.sub !== undefined ? [{ alias, id: named.sub }] : [];
-    });
+    const request = batch.build();
+    const numeric = this.lifecycle.numericRequestBody;
+    const expectedGrants = numeric ? deriveGrantExpectations(request) : undefined;
+    const response = numeric ? await this.executeNumeric(db, request) : await this.execute(db, request);
+    const subs: Record<string, TokenSubscription> = {};
+    // Numeric dial (task #470): ONLY checked grants register — at the
+    // designated alias, with the exact unsigned id; denied/cap-refused
+    // aliases produce no handle, and the legacy named grant of a
+    // default-off server was already refused fail-closed by the reply
+    // decode. Named mode keeps the strict legacy reader below unchanged.
+    const checked = takeCheckedGrants(response);
+    const grants = checked !== undefined
+      ? [...checked].flatMap(([alias, grant]) =>
+        grant.kind === 'subscribe' && grant.sub !== undefined ? [{ alias, id: grant.sub }] : [])
+      : Object.entries(response.results).flatMap(([alias, result]) => {
+        const named = namedGrantFromValue(result.value);
+        return named?.sub !== undefined ? [{ alias, id: named.sub }] : [];
+      });
     const created: TokenSubscription[] = [];
     try {
       for (const { alias, id } of grants) {
@@ -196,7 +227,7 @@ export async function createTokenWsClient<T extends NodeTokenWsConnectOptions | 
   }
   const socketOptions = (signal: AbortSignal, connectTimeoutMs: number): TokenSocketOptions => ({ ...('tls' in options && options.tls ? { tls: options.tls } : {}), ...('origin' in options && options.origin ? { origin: options.origin } : {}), signal, connectTimeoutMs });
   const open: TokenWsSocketFactory = socketFactory ? (url, token, opts) => socketFactory(url, token, opts) : (url, token, opts) => platform.openTokenSocket(url, token, opts);
-  return TokenWsLifecycle.connect(wsUrl, options.token, options.signal, httpOptions.connectTimeoutMs, httpOptions.requestTimeoutMs, (url, token, signal, timeout) => open(url, token, socketOptions(signal, timeout)), platform.runtime === 'browser').then((lifecycle) => {
+  return TokenWsLifecycle.connect(wsUrl, options.token, options.signal, httpOptions.connectTimeoutMs, httpOptions.requestTimeoutMs, (url, token, signal, timeout) => open(url, token, socketOptions(signal, timeout)), platform.runtime === 'browser', options.bodyCodec === 'numeric').then((lifecycle) => {
     const operations = createTokenOperations({ auth: 'token', channel: 'http', url: httpOptions.url.href, token: options.token, requestTimeoutMs: httpOptions.requestTimeoutMs, connectTimeoutMs: httpOptions.connectTimeoutMs, signal: options.signal }, new WsOperationsTransport(lifecycle, platform), true);
     return new TokenWsClientImpl(operations, lifecycle, platform);
   }).catch(async (error: unknown) => {

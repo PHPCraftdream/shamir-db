@@ -26,9 +26,9 @@ export function decodeTokenBinding(bytes: Uint8Array): TokenBinding {
     return Object.freeze({ sid: value.sid.slice(), expiresAtNs: BigInt(expires) });
   } catch { throw new TokenTransportError('protocol_error', 'Invalid token binding'); }
 }
-export function encodeTokenRequest(sid: Uint8Array, rid: number, request: object): Uint8Array {
+export function encodeTokenRequest(sid: Uint8Array, rid: number, request: object, bodyOverride?: Uint8Array): Uint8Array {
   if (sid.byteLength !== 32 || !Number.isInteger(rid) || rid < 0 || rid > 0xffff_ffff || !request || typeof request !== 'object' || Array.isArray(request)) throw new TokenTransportError('invalid_request', 'Invalid token request');
-  const outer = { sid, rid, req: encode(request) };
+  const outer = { sid, rid, req: bodyOverride ?? encode(request) };
   return encode(outer);
 }
 export function decodeTokenFrame(bytes: Uint8Array): Record<string, unknown> {
