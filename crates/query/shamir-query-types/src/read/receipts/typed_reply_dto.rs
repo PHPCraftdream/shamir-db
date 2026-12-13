@@ -5,6 +5,7 @@ use crate::admin::types::changes_since_response::ChangesSinceResponse;
 use crate::admin::types::migration_ops::{
     ExportCancelReceipt, ExportStartReceipt, ExportStatusReceipt,
 };
+use crate::admin::types::repl_ops::SeedSubscriptionLiveStatus;
 use crate::admin::types::schema_migration::protocol::{
     SchemaMigrationApplyResult, SchemaMigrationPlanResult, SchemaMigrationStatusResult,
 };
@@ -12,8 +13,8 @@ use crate::wire::codec::is_wire_mode;
 
 use super::typed_reply_id::ReplyTypeId;
 
-/// Typed payloads supported at the reply-record slot. IDs 0–2 and 4 are live;
-/// ID 3 is reserved and IDs 5–7 remain deferred.
+/// Typed payloads supported at the reply-record slot. IDs 0–2 and 4–8 are
+/// live; ID 3 is reserved and refused on every path.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypedReplyDto {
     /// Export-start receipt (reply id 0).
@@ -30,6 +31,8 @@ pub enum TypedReplyDto {
     SchemaMigrationPlanResult(SchemaMigrationPlanResult),
     /// Schema-migration status result (reply id 7).
     SchemaMigrationStatusResult(SchemaMigrationStatusResult),
+    /// Real replication status (reply id 8).
+    SeedRepositoryStatusLive(SeedSubscriptionLiveStatus),
 }
 
 impl Serialize for TypedReplyDto {
@@ -68,6 +71,7 @@ impl TypedReplyDto {
             TypedReplyDto::SchemaMigrationStatusResult(_) => {
                 ReplyTypeId::SchemaMigrationStatusResultDeferred
             }
+            TypedReplyDto::SeedRepositoryStatusLive(_) => ReplyTypeId::SeedRepositoryStatusLive,
         }
     }
 
@@ -83,6 +87,7 @@ impl TypedReplyDto {
             TypedReplyDto::SchemaMigrationApplyResult(value) => value.serialize(serializer),
             TypedReplyDto::SchemaMigrationPlanResult(value) => value.serialize(serializer),
             TypedReplyDto::SchemaMigrationStatusResult(value) => value.serialize(serializer),
+            TypedReplyDto::SeedRepositoryStatusLive(value) => value.serialize(serializer),
         }
     }
 }
