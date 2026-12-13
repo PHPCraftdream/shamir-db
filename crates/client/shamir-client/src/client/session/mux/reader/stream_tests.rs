@@ -233,6 +233,10 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
     let (mut writer, reader) = tokio::io::duplex(64 * 1024);
     let task = spawn_reader(reader, &state);
 
+    // Track the write progress: a mid-loop transport failure (the peer's
+    // read half dropped = the reader task ended early) MUST name how far
+    // the stream got and WHY the reader terminated.
+    let mut written = 0usize;
     for seq in 0..257u64 {
         // Event, sub 5, seq = seq, data bin [seq low byte]. The seq VALUE
         // uses the shortest-width unsigned marker (fixint below 128,
@@ -242,10 +246,23 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
         } else {
             vec![0xcd, (seq >> 8) as u8, seq as u8]
         };
-        let mut frame = vec![0x84, 0x00, 0x00, 0x01, 0x01, 0x05, 0x02];
+        // `84 | 00 kind | 01 sub | 02 seq | 03 data`: the sub field is `01 05`.
+        let mut frame = vec![0x84, 0x00, 0x00, 0x01, 0x05, 0x02];
         frame.extend_from_slice(&seq_bytes);
         frame.extend_from_slice(&[0x03, 0xc4, 0x01, seq as u8]);
-        write_raw(&mut writer, &frame).await;
+        if let Err(e) = write_frame(&mut writer, &frame).await {
+            let cause = state
+                .cause()
+                .map(|c| format!("{c:?}"))
+                .unwrap_or_else(|| "<lifecycle still open>".to_owned());
+            let finished = task.is_finished();
+            let frame_hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
+            panic!(
+                "write_frame: {e} after {written} written frames (frame={frame_hex}); \
+                 reader task finished={finished}; reader terminal cause: {cause}"
+            );
+        }
+        written += 1;
     }
 
     // Register BEFORE the writer closes so the early buffer flushes.
