@@ -928,12 +928,12 @@ fn wire_dictionary_numeric_vectors() {
 
     // No table entry without a vector: an unused type fails.
     for (ty, _) in accept_table() {
-        if !vectors.iter().any(|v| v.kind == "accept" && &v.ty == ty) {
+        if !vectors.iter().any(|v| v.kind == "accept" && v.ty == ty) {
             failures.push(format!("table entry `{ty}` has no accept vector"));
         }
     }
     for (ty, _) in reject_table() {
-        if !vectors.iter().any(|v| v.kind == "reject" && &v.ty == ty) {
+        if !vectors.iter().any(|v| v.kind == "reject" && v.ty == ty) {
             failures.push(format!("reject table entry `{ty}` has no reject vector"));
         }
     }
