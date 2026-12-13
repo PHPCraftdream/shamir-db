@@ -181,8 +181,9 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
         );
         let (payload, live) = next_push(&mut raw, &mut stash, sub).expect("live push");
         // Per-subscription counter: snapshot Event s=0, Ready s=1, so the
-        // first live mutation Event carries s=2 (same as the token WS leg).
-        assert_event_frame(&payload, &live, 2, "live-row", 1);
+        // first live mutation Event carries s=2 (same as the token WS leg);
+        // its commit version is 2: the seed row was the first commit (1).
+        assert_event_frame(&payload, &live, 2, "live-row", 2);
         // (iv) named Ping interleaved after the events: the envelope is
         // byte-exact and the subscription profile survives it.
         raw.send_request(2, NAMED_PING).expect("send ping");
