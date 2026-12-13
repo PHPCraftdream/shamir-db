@@ -9,11 +9,17 @@ use crate::admin::{
     SetRetentionOp,
 };
 use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
-use crate::batch::BatchOp;
+use shamir_collections::TMap;
+use shamir_types::types::value::QueryValue;
+
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
 use crate::hmac::{
     canonical_batch_op, canonical_db_request, compute_tag_hex, derive_session_hmac_key,
     verify_tag_hex,
 };
+use crate::wire::codec::{is_wire_mode, wire_encode};
+use crate::wire::db_message::CURRENT_QUERY_LANG_VERSION;
+use crate::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest};
 use crate::wire::DbRequest;
 
 #[derive(Deserialize)]
@@ -411,4 +417,152 @@ fn admin_hmac_v2_fixture_matches_all_op_tags_and_tags_f1dc8e9a() {
         );
     }
     assert_eq!(seen, (1u16..=35).collect());
+}
+
+// ---------------------------------------------------------------------------
+// Signed-input equivalence: the old named and the numeric DB request encodings
+// of the same signed admin op must decode to the same operation and therefore
+// canonicalize to the same signed bytes the reference vectors already pin.
+// ---------------------------------------------------------------------------
+
+/// The reused fixed nonsecret nested/admin vector: drop_table, v2 tag 0x0003
+/// (`test-vectors/admin_hmac_v2.json`), and the fixture's own session id.
+const DROP_TABLE_VECTOR_TAG: &str = "0003";
+
+fn vector_fixture() -> VectorFixture {
+    serde_json::from_str(include_str!("../../../test-vectors/admin_hmac_v2.json"))
+        .expect("parse shared admin HMAC vectors")
+}
+
+fn drop_table_vector(fixture: VectorFixture) -> Vector {
+    fixture
+        .vectors
+        .into_iter()
+        .find(|v| v.op_tag == DROP_TABLE_VECTOR_TAG)
+        .expect("drop_table vector in shared fixture")
+}
+
+/// Builds the vector's DropTable batch op from the reference fields, with the
+/// `cascade` signed field overridden (the tamper probe flips it).
+fn drop_table_op(v: &Vector, cascade_override: Option<bool>) -> (String, BatchOp) {
+    let db = string(&v.fields, "db");
+    let mut op = match batch_op(v) {
+        BatchOp::DropTable(x) => x,
+        other => panic!("drop_table vector built {other:?} instead of DropTable"),
+    };
+    if let Some(cascade) = cascade_override {
+        op.cascade = cascade;
+    }
+    (db, BatchOp::DropTable(op))
+}
+
+/// A v4 `DbRequest::Execute` carrying exactly the signed op under a fixed
+/// alias — the nested/admin shape the server actually receives.
+fn single_op_request(db: &str, op: BatchOp) -> DbRequest {
+    let mut queries = TMap::default();
+    queries.insert(
+        "a".to_owned(),
+        QueryEntry {
+            op,
+            return_result: true,
+            after: Vec::new(),
+            when: None,
+            abort_on_skip: false,
+        },
+    );
+    DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: db.to_owned(),
+        batch: BatchRequest {
+            id: QueryValue::Null,
+            name: None,
+            transactional: false,
+            isolation: None,
+            durability: None,
+            index_visibility: None,
+            visibility_wait: None,
+            queries,
+            return_all: true,
+            return_only: None,
+            limits: BatchLimits::default(),
+            interner_epochs: TMap::default(),
+            result_encoding: ResultEncoding::default(),
+        },
+    }
+}
+
+fn decoded_drop_table(decoded: DecodedRequest, expected: BodyCodec) -> (String, BatchOp) {
+    assert_eq!(decoded.codec, expected, "sniffed codec");
+    match decoded.request {
+        DbRequest::Execute { db, batch, .. } => {
+            assert_eq!(batch.queries.len(), 1, "exactly one signed op");
+            for (_alias, entry) in batch.queries {
+                if matches!(entry.op, BatchOp::DropTable(_)) {
+                    return (db, entry.op);
+                }
+            }
+            panic!("decoded batch carried no DropTable op");
+        }
+        other => panic!("decoded request was not Execute: {other:?}"),
+    }
+}
+
+#[test]
+fn named_and_numeric_execute_decode_to_the_same_signed_canonical() {
+    let fixture = vector_fixture();
+    let session: [u8; 32] = hex_bytes(&fixture.session_id_hex)
+        .try_into()
+        .expect("32-byte session id");
+    let key = derive_session_hmac_key(&session);
+    let v = drop_table_vector(fixture);
+    let (db, op) = drop_table_op(&v, None);
+    let request = single_op_request(&db, op);
+
+    let named = rmp_serde::to_vec_named(&request).expect("named encode");
+    let numeric = wire_encode(&request).expect("numeric encode");
+    assert_ne!(named, numeric, "the two encodings must actually differ");
+
+    let named_decoded = decode_db_request(&named).expect("named DB decode");
+    let numeric_decoded = decode_db_request(&numeric).expect("numeric DB decode");
+    let (named_db, named_op) = decoded_drop_table(named_decoded, BodyCodec::Named);
+    let (numeric_db, numeric_op) = decoded_drop_table(numeric_decoded, BodyCodec::Numeric);
+    assert_eq!(named_db, numeric_db, "same db decoded from both codecs");
+    assert_eq!(named_op, numeric_op, "same op decoded from both codecs");
+
+    let canonical_named = canonical_batch_op(&named_db, &named_op)
+        .map_err(|error| format!("canonical encoding failed: {error:?}"))
+        .expect("named canonical encoding");
+    let canonical_numeric = canonical_batch_op(&numeric_db, &numeric_op)
+        .map_err(|error| format!("canonical encoding failed: {error:?}"))
+        .expect("numeric canonical encoding");
+    assert_eq!(canonical_named, canonical_numeric, "same canonical bytes");
+    assert_eq!(canonical_named, hex_bytes(&v.canonical_hex), "canonical");
+
+    let signed_tag = compute_tag_hex(&key, &canonical_named);
+    assert_eq!(signed_tag, v.tag_hex, "HMAC");
+    assert!(
+        verify_tag_hex(&key, &canonical_named, &v.tag_hex),
+        "verifier"
+    );
+    assert!(!is_wire_mode(), "wire mode must be restored after decode");
+}
+
+#[test]
+fn changed_signed_field_breaks_the_existing_tag() {
+    let fixture = vector_fixture();
+    let session: [u8; 32] = hex_bytes(&fixture.session_id_hex)
+        .try_into()
+        .expect("32-byte session id");
+    let key = derive_session_hmac_key(&session);
+    let v = drop_table_vector(fixture);
+    let flipped = !boolean(&v.fields, "cascade");
+    let (db, op) = drop_table_op(&v, Some(flipped));
+
+    let canonical = canonical_batch_op(&db, &op)
+        .map_err(|error| format!("canonical encoding failed: {error:?}"))
+        .expect("tampered canonical encoding");
+    assert_ne!(canonical, hex_bytes(&v.canonical_hex), "canonical changed");
+    let tampered_tag = compute_tag_hex(&key, &canonical);
+    assert_ne!(tampered_tag, v.tag_hex, "tag must mismatch");
+    assert!(!verify_tag_hex(&key, &canonical, &v.tag_hex));
 }
