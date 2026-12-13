@@ -116,6 +116,33 @@ const explicitlyExcludedStandaloneAccepts: ReadonlyArray<{ name: string; type: s
 /** The excluded inventory's names (the read-family rows outside the table). */
 const EXCLUDED_STANDALONE_NAMES = new Set(explicitlyExcludedStandaloneAccepts.map((row) => row.name));
 
+/**
+ * Round C4m: the batch request graph (BatchOp, QueryEntry, DeliverMode,
+ * ForEachOp, SubscribeOp) joined the slice as ADAPTER-OWNED types, so the
+ * shared `batch`-family and family==type rows are exercised through the
+ * adapter control of `vectors.test` (the same route as the Filter rows), NOT
+ * through this standalone table. The inventory is explicit and count-checked:
+ * it must equal EXACTLY the accepts of those families that the table does not
+ * own, and every row's type must be slice-adapter-owned.
+ */
+const C4M_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: string }> = [
+  { name: 'batch-op-cancel-cursor-admin', type: 'BatchOp' },
+  { name: 'batch-op-cancel-request', type: 'BatchOp' },
+  { name: 'batch-op-cancel-tx', type: 'BatchOp' },
+  { name: 'batch-op-create-db', type: 'BatchOp' },
+  { name: 'batch-op-drop-db', type: 'BatchOp' },
+  { name: 'batch-op-get-buffer-config', type: 'BatchOp' },
+  { name: 'delivermode-batch', type: 'DeliverMode' },
+  { name: 'delivermode-keys', type: 'DeliverMode' },
+  { name: 'delivermode-records', type: 'DeliverMode' },
+  { name: 'foreachop-loop', type: 'ForEachOp' },
+  { name: 'query-entry-plain', type: 'QueryEntry' },
+  { name: 'query-entry-populated', type: 'QueryEntry' },
+  { name: 'subscribeop-full', type: 'SubscribeOp' },
+  { name: 'subscribeop-minimal', type: 'SubscribeOp' },
+];
+const C4M_ADAPTER_CONTROL_NAMES = new Set(C4M_ADAPTER_CONTROL_ACCEPTS.map((row) => row.name));
+
 /** True when the generated slice tables own the type (any of the five kinds). */
 function isSliceType(type: string): boolean {
   return isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type)
@@ -217,26 +244,33 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // reader in vectors.test) or `read` minus the Filter/FilterValue rows
     // inventoried below (the remaining `read`-family entries — ReadQuery,
     // Temporal, QueryResult — are covered in C4K_NESTED_ACCEPT_VECTORS
-    // above) — or one of the four NON-SLICE families named exactly below,
-    // whose types the generated tables do NOT own (root-payload member
-    // types only, never admitted to the nested slice):
-    // - `batch`: the `BatchOp` and `QueryEntry` rows;
-    // - family == type for `DeliverMode`, `ForEachOp` and `SubscribeOp`.
+    // above) — or one of the round C4m adapter-control rows named exactly in
+    // `C4M_ADAPTER_CONTROL_ACCEPTS` (the batch request graph rows, exercised
+    // through vectors.test's adapter control).
     const tableNames = new Set(NESTED_ACCEPT_VECTORS.map((row) => row.name));
-    const NON_SLICE_FAMILIES = ['batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp'] as const;
     const excludedAccepts = vectors.filter(
       (candidate) => candidate.kind === 'accept' && !tableNames.has(candidate.name),
     );
     for (const excluded of excludedAccepts) {
       const familyAllowed = ['root', 'scalar', 'read'].includes(excluded.family)
-        || ((NON_SLICE_FAMILIES as readonly string[]).includes(excluded.family)
-          // Non-vacuous: a non-slice family row must name a type the
-          // generated tables do NOT own.
-          && !isSliceType(excluded.type));
+        || C4M_ADAPTER_CONTROL_NAMES.has(excluded.name);
       expect(
         familyAllowed,
         `${excluded.name} (family ${excluded.family}, type ${excluded.type})`,
       ).toBe(true);
+    }
+    // The C4m inventory is exactly the accepts of the batch/family==type
+    // families outside the table, and every one names a slice-ADAPTER-owned
+    // type (the non-vacuous check the old NON_SLICE_FAMILIES rule pinned).
+    const c4mFamilyAccepts = vectors.filter(
+      (candidate) => candidate.kind === 'accept' && !tableNames.has(candidate.name)
+      && ['batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp'].includes(candidate.family),
+    );
+    expect(c4mFamilyAccepts.map((row) => ({ name: row.name, type: row.type }))
+      .sort((a, b) => a.name.localeCompare(b.name)))
+      .toEqual([...C4M_ADAPTER_CONTROL_ACCEPTS].sort((a, b) => a.name.localeCompare(b.name)));
+    for (const row of C4M_ADAPTER_CONTROL_ACCEPTS) {
+      expect(isSliceType(row.type), row.type).toBe(true);
     }
     const readExcluded = excludedAccepts.filter((candidate) => candidate.family === 'read');
     // Compare the exact (name, type) pairs, both sides sorted by name; the
@@ -253,7 +287,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     expect(new Set(explicitlyExcludedStandaloneAccepts.map((row) => row.name)).size)
       .toBe(explicitlyExcludedStandaloneAccepts.length);
     // The Filter/FilterValue rows are component-adapter-owned (vectors.test
-    // adapter control); the ReadQuery/Temporal/QueryResult rows are read-family.
+    // adapter control); the ReadQuery/Temporal/QueryResult rows are read-family;
+    // the C4m batch-family rows ride the adapter control too.
     // The Rust oracle (branch `wire-dict-4-oracle-c4k2b`, f1ec38025) pins
     // `QueryRecord::Inserted -> InsertedRecord::serialize` as a mapping only,
     // and the `Inserted(Some(_id))` member payload is now pinned by the
@@ -402,12 +437,14 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // `ActivityRow`, `ResourceRef`), or when it is a `read`-family row
     // outside the named Filter/FilterValue exclusion inventory (the
     // ReadQuery/Temporal/QueryResult rows of the C4k remainder, routed
-    // through the table); root and non-slice families stay out.
+    // through the table). The round C4m adapter-control rows (the batch
+    // request graph) stay out — they ride vectors.test's adapter control.
     const tableNames = new Set(NESTED_ACCEPT_VECTORS.map((row) => row.name));
     const standalone = vectors.filter(
       (candidate) =>
         candidate.kind === 'accept'
         && isSliceType(candidate.type)
+        && !C4M_ADAPTER_CONTROL_NAMES.has(candidate.name)
         && (candidate.family === candidate.type || candidate.family === 'admin' || candidate.family === 'batch'
           || (candidate.family === 'read' && !EXCLUDED_STANDALONE_NAMES.has(candidate.name))),
     );
@@ -476,10 +513,11 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // table row or a member of one of the OUTSIDE families named exactly —
     // `root` (root-frame rows through the root codecs), `scalar` (generic
     // reader), `read` (Filter/FilterValue adapter controls plus the three
-    // cursor root frames), `batch` (the non-slice BatchOp/QueryEntry rows),
-    // and the family==type rows of the non-slice enums `DeliverMode`,
-    // `ForEachOp` and `SubscribeOp`. No accept vector has any other family
-    // (asserted in the sibling test above), so the union below is exhaustive.
+    // cursor root frames), `batch` (the C4m adapter-control BatchOp/QueryEntry
+    // rows) and the family==type rows of the adapter-owned `DeliverMode`,
+    // `ForEachOp` and `SubscribeOp` (the same C4m adapter control). No accept
+    // vector has any other family (asserted in the sibling test above), so
+    // the union below is exhaustive.
     const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp'] as const;
     const expectedAcceptNames = [
       ...NESTED_ACCEPT_VECTORS.map((row) => row.name),

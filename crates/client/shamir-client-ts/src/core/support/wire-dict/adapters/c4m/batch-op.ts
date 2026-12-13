@@ -172,7 +172,11 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
     const isMap = (marker >= 0x80 && marker <= 0x8f) || marker === 0xde || marker === 0xdf;
     if (!isMap) throw decodeError('wire enum must be a one-entry map, not a scalar');
     const count = reader.readMapHeader();
-    if (count !== 1) throw decodeError('wire enum map must contain exactly one entry');
+    // The externally tagged enum grammar (`readExternalEnum`, Rust
+    // `external_enum.rs`): an EMPTY map is `invalid-shape`; a MULTI-ENTRY map
+    // is `multiple-entries` — never the generic `decode`.
+    if (count === 0) throw new WireStrictError('invalid-shape', 'BatchOp: wire enum map must contain exactly one entry');
+    if (count > 1) throw new WireStrictError('multiple-entries', 'BatchOp: wire enum map must contain exactly one entry');
     const id = reader.readIdentifier('BatchOp variant id');
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id >= VARIANTS.length) {
       throw new WireStrictError('invalid-identifier', `BatchOp: no wire enum variant owns this identifier`);

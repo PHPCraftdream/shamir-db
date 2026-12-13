@@ -59,12 +59,13 @@ function writeSlice(type: string, value: unknown): string {
  */
 function nestingLevel(inner: readonly number[]): number[] {
   const batchRequest = [
-    ...INNER_BATCH.slice(0, 7), // 86 00 c0 02 c2 07
+    ...INNER_BATCH.slice(0, 6), // 86 00 c0 02 c2 07 — header + entries {0, 2} + key 7
     0x81, 0xa1, 0x71, // one alias "q"
-    0x83, 0x00, 0x81, 0x42, // QueryEntry {0: BatchOp::Batch}
-    ...inner, // the nested BatchRequest subframe at the Batch payload
+    0x82, 0x00, 0x81, 0x42, // QueryEntry {0: BatchOp::Batch = `81 42`}
+    0x81, 0x00, // SubBatchOp {0: batch} — the golden one-member struct map
+    ...inner, // the nested BatchRequest subframe at the SubBatchOp.batch member
     0x01, 0xc3, // return_result
-    ...INNER_BATCH.slice(11), // 08 c2 0a + LIMITS + 0c 00
+    ...INNER_BATCH.slice(7), // 08 c2 0a + LIMITS + 0c 00
   ];
   return batchRequest;
 }
