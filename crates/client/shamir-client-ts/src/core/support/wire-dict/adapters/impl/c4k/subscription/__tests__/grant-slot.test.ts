@@ -1,42 +1,99 @@
 /**
- * Request-directed grant slot oracles — literals copied verbatim from
- * the frozen lane-1 Rust vectors (`.../subscription_wire/tests/
- * grant_tests.rs`, `context_tests.rs`), re-verified with a throwaway
- * stdlib decoder. The hook half exercises the subscription context
- * bound into the `BatchResponse` adapter (`c4l/batch-response.ts`).
+ * Request-directed grant slot oracles — every vector fixture is read at
+ * runtime from the shared lane-1 Rust vectors
+ * (`crates/query/shamir-query-types/src/wire/tests/wire_dictionary/
+ * vectors/numeric_vectors.json`, the SAME file the Rust
+ * `vector_tests.rs` asserts); only the structural Batch/QueryResult
+ * carriers are composed programmatically around them. The hook half
+ * exercises the subscription context bound into the `BatchResponse`
+ * adapter (`c4l/batch-response.ts`); the root half exercises the
+ * wrapper `{3: {0: BatchResponse}}` of the Rust wire contract.
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { checkGrant, decodeBatchGrantRoot, readGrantResultSlot } from '../grant-slot.js';
 import { bindBatchGrantSlots, clearBatchGrantSlots, boundBatchGrantSlots } from '../../c4l/batch-response.js';
 import { BATCH_RESPONSE_ADAPTER } from '../../c4l/batch-response.js';
-import { StrictReader } from '../../../../primitives/reader.js';
+import { StrictReader, type WireValue } from '../../../../primitives/reader.js';
+import { WireWriter } from '../../../../primitives/writer.js';
 
 const hex = (s: string): Uint8Array =>
   Uint8Array.from((s.match(/.{2}/g) as string[]).map((h) => parseInt(h, 16)));
 
-// grant_tests.rs GRANT_ACTIVE_HEX — {9: {0: true, 1: 1, 2: 7}}
-const GRANT_ACTIVE_HEX = '81098300c301010207';
-// grant_tests.rs UNSUBSCRIBE_GRANT_HEX — {10: {0: true, 1: 7}}
-const UNSUBSCRIBE_GRANT_HEX = '810a8200c30107';
-// grant_tests.rs UNSUBSCRIBE_MAX_HEX — u64::MAX echo
-const UNSUBSCRIBE_MAX_HEX = '810a8200c301cfffffffffffffffff';
-// grant_tests.rs MINIMAL_BATCH_HEX_PREFIX/SUFFIX — DB root kind 3,
-// alias `s`, holes 3/5/6 skipped, plan [], time 5.
-const BATCH_RESPONSE_PREFIX_HEX = '8400070181a17382019004';
-const BATCH_RESPONSE_SUFFIX_HEX = '02900405';
-// The data lookalike `{"sub":7}` from context_tests.rs data_lookalike_never_registers.
+/** One record of `numeric_vectors.json`. */
+interface VectorRecord {
+  readonly name: string;
+  readonly kind: 'accept' | 'reject';
+  readonly hex: string;
+}
+
+const vectors = JSON.parse(readFileSync(new URL(
+  '../../../../../../../../../../../query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json',
+  import.meta.url,
+), 'utf8')) as readonly VectorRecord[];
+
+function vectorHex(name: string): string {
+  const found = vectors.find((v) => v.name === name);
+  if (found === undefined) throw new Error(`vector ${name} not found`);
+  return found.hex;
+}
+
+/** A shared vector parsed into the generic integer-keyed wire value. */
+function vectorValue(name: string): WireValue {
+  return new StrictReader(hex(vectorHex(name))).readValue();
+}
+
+// The data lookalike `{"sub":7}` from context_tests.rs
+// data_lookalike_never_registers (not a shared vector — a Rust-test
+// literal, quoted verbatim).
 const LOOKALIKE_HEX = '81a373756207';
 
-/** Numeric-slot minimal Batch body: alias `s` carries `grantHex` at slot 4. */
-function batchBodyWithGrantSlot(grantHex: string): Uint8Array {
-  return hex(`${BATCH_RESPONSE_PREFIX_HEX}${grantHex}${BATCH_RESPONSE_SUFFIX_HEX}`);
+/** Numeric-slot QueryResult carrier: records [], `value` = the grant union. */
+function grantSlotValue(value: WireValue): WireValue {
+  return {
+    entries: [
+      { key: 1, value: [] },
+      { key: 4, value },
+    ],
+  };
+}
+
+function bytesOfValue(value: WireValue): Uint8Array {
+  const writer = new WireWriter();
+  writer.writeValue(value);
+  return writer.finish();
+}
+
+/**
+ * Numeric BatchResponse body: id 7, results `{s: grantSlot}`, plan [],
+ * time 5. Fields 3/5/6 are the skipped holes of the Rust goldens.
+ */
+function batchBodyWithGrantSlot(value: WireValue): WireValue {
+  return {
+    entries: [
+      { key: 0, value: 7 },
+      { key: 1, value: { entries: [{ key: 's', value: grantSlotValue(value) }] } },
+      { key: 2, value: [] },
+      { key: 4, value: 5 },
+    ],
+  };
+}
+
+/**
+ * The full DB root of the Rust contract: `{3: {0: BatchResponse}}`
+ * (`81 03 81 00 <batch>`), or a deliberately wrong shape when asked.
+ */
+function dbRoot(payload: WireValue, variant = 3): Uint8Array {
+  return bytesOfValue({ entries: [{ key: variant, value: payload }] });
 }
 
 describe('grant slot reader (context_tests.rs)', () => {
   it('granted_subscribe_slot_passes', () => {
-    const reader = new StrictReader(hex(GRANT_ACTIVE_HEX));
-    const checked = readGrantResultSlot(reader, { type: 'subscribe', sourcesCount: 1 });
+    const checked = readGrantResultSlot(
+      new StrictReader(bytesOfValue(grantSlotValue(vectorValue('subresultvalue-grant-active')))),
+      { type: 'subscribe', sourcesCount: 1 },
+    );
     expect(checked.kind).toBe('subscribe');
     if (checked.kind === 'subscribe') {
       expect(checked.grant.sourcesCount).toBe(1n);
@@ -45,11 +102,10 @@ describe('grant slot reader (context_tests.rs)', () => {
   });
 
   it('refused_subscribe_slot_passes_without_id', () => {
-    const slot = hex('8201900481098300c3010103d92d') ;
-    // full cap error text appended
-    const text = new TextEncoder().encode('subscription limit reached (1 per connection)');
-    const full = new Uint8Array([...slot, ...text]);
-    const checked = readGrantResultSlot(new StrictReader(full), { type: 'subscribe' });
+    const checked = readGrantResultSlot(
+      new StrictReader(bytesOfValue(grantSlotValue(vectorValue('subresultvalue-grant-cap-refusal')))),
+      { type: 'subscribe' },
+    );
     if (checked.kind !== 'subscribe') throw new Error('expected subscribe');
     expect(checked.sub).toBeUndefined();
     expect(checked.grant.error).toBe('subscription limit reached (1 per connection)');
@@ -57,12 +113,12 @@ describe('grant slot reader (context_tests.rs)', () => {
 
   it('unsubscribe_slot_echoes_the_original_id', () => {
     const checked = readGrantResultSlot(
-      new StrictReader(hex('82019004' + UNSUBSCRIBE_GRANT_HEX)),
+      new StrictReader(bytesOfValue(grantSlotValue(vectorValue('subresultvalue-unsubscribe-seven')))),
       { type: 'unsubscribe', subId: 7 },
     );
     expect(checked).toEqual({ kind: 'unsubscribe', subId: 7 });
     const max = readGrantResultSlot(
-      new StrictReader(hex('82019004' + UNSUBSCRIBE_MAX_HEX)),
+      new StrictReader(bytesOfValue(grantSlotValue(vectorValue('subresultvalue-unsubscribe-max')))),
       { type: 'unsubscribe', subId: 0xffff_ffff_ffff_ffffn },
     );
     expect(max).toEqual({ kind: 'unsubscribe', subId: 0xffff_ffff_ffff_ffffn });
@@ -70,7 +126,10 @@ describe('grant slot reader (context_tests.rs)', () => {
 
   it('sources_count_mismatch_is_refused', () => {
     expect(() =>
-      readGrantResultSlot(new StrictReader(hex(GRANT_ACTIVE_HEX)), { type: 'subscribe', sourcesCount: 3 }),
+      readGrantResultSlot(
+        new StrictReader(bytesOfValue(grantSlotValue(vectorValue('subresultvalue-grant-active')))),
+        { type: 'subscribe', sourcesCount: 3 },
+      ),
     ).toThrow(/mismatch/i);
   });
 
@@ -88,10 +147,16 @@ describe('grant slot reader (context_tests.rs)', () => {
 
   it('data lookalike at a designated slot is refused, never registered', () => {
     expect(() =>
-      readGrantResultSlot(new StrictReader(hex('82019004' + LOOKALIKE_HEX)), { type: 'subscribe' }),
+      readGrantResultSlot(
+        new StrictReader(bytesOfValue(grantSlotValue(vectorValue('subresultvalue-named-substitute')))),
+        { type: 'subscribe' },
+      ),
     ).toThrow();
     expect(() =>
-      readGrantResultSlot(new StrictReader(hex('82019004' + LOOKALIKE_HEX)), { type: 'unsubscribe', subId: 7 }),
+      readGrantResultSlot(
+        new StrictReader(bytesOfValue(grantSlotValue(new StrictReader(hex(LOOKALIKE_HEX)).readValue()))),
+        { type: 'unsubscribe', subId: 7 },
+      ),
     ).toThrow(/mismatch/i);
   });
 
@@ -102,10 +167,9 @@ describe('grant slot reader (context_tests.rs)', () => {
   });
 });
 
-describe('numeric DB root with designated grant slots', () => {
-  it('decodes the whole root and returns only the checked grants', () => {
-    const body = batchBodyWithGrantSlot(GRANT_ACTIVE_HEX);
-    const root = new Uint8Array([0x81, 0x03, ...body]);
+describe('numeric DB root with designated grant slots (wrapper {3: {0: body}})', () => {
+  it('decodes the full wrapped root and returns only the checked grants', () => {
+    const root = dbRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
     const checked = decodeBatchGrantRoot(root, new Map([['s', { type: 'subscribe', sourcesCount: 1 }]]));
     expect(checked.get('s')).toBeDefined();
     if (checked.get('s')?.kind === 'subscribe') {
@@ -114,24 +178,47 @@ describe('numeric DB root with designated grant slots', () => {
   });
 
   it('refuses a count mismatch at the DB-root boundary', () => {
-    const body = batchBodyWithGrantSlot(GRANT_ACTIVE_HEX);
-    const root = new Uint8Array([0x81, 0x03, ...body]);
+    const root = dbRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
     expect(() =>
       decodeBatchGrantRoot(root, new Map([['s', { type: 'subscribe', sourcesCount: 3 }]])),
     ).toThrow();
   });
 
+  it('refuses the bare batch without the field-0 wrapper', () => {
+    const root = dbRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
+    expect(() =>
+      decodeBatchGrantRoot(root, new Map([['s', { type: 'subscribe', sourcesCount: 1 }]])),
+    ).toThrow(/wrapper/i);
+  });
+
+  it('refuses an absent (scalar) wrapper payload', () => {
+    expect(() =>
+      decodeBatchGrantRoot(dbRoot(7), new Map([['s', { type: 'subscribe' }]])),
+    ).toThrow(/wrapper/i);
+  });
+
+  it('refuses wrapper extra members and a wrong wrapper field id', () => {
+    const decoded = batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active'));
+    expect(() =>
+      decodeBatchGrantRoot(dbRoot({ entries: [{ key: 0, value: decoded }, { key: 1, value: 0 }] }), new Map()),
+    ).toThrow(/wrapper/i);
+    expect(() =>
+      decodeBatchGrantRoot(dbRoot({ entries: [{ key: 1, value: decoded }] }), new Map()),
+    ).toThrow(/field 0/i);
+  });
+
   it('refuses non-Batch roots and trailing bytes', () => {
-    const body = batchBodyWithGrantSlot(GRANT_ACTIVE_HEX);
-    expect(() => decodeBatchGrantRoot(new Uint8Array([0x81, 0x04, ...body]), new Map())).toThrow();
-    const trailing = new Uint8Array([0x81, 0x03, ...body, 0x00]);
+    const wrapped = batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active'));
+    expect(() => decodeBatchGrantRoot(dbRoot(wrapped, 4), new Map())).toThrow();
+    const root = dbRoot(wrapped);
+    const trailing = new Uint8Array([...root, 0x00]);
     expect(() => decodeBatchGrantRoot(trailing, new Map())).toThrow(/trailing/i);
   });
 });
 
-describe('BatchResponse adapter hook (c4l)', () => {
+describe('BatchResponse adapter hook (c4l) — the demux receive path', () => {
   it('a designated alias decodes its value slot through the grant reader', () => {
-    const body = batchBodyWithGrantSlot(GRANT_ACTIVE_HEX);
+    const body = bytesOfValue(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
     bindBatchGrantSlots(new Map([['s', { type: 'subscribe', sourcesCount: 1 }]]));
     try {
       const reader = new StrictReader(body);
@@ -149,7 +236,7 @@ describe('BatchResponse adapter hook (c4l)', () => {
   });
 
   it('an unbound lookalike slot stays on the generic path (no format bleed)', () => {
-    const body = batchBodyWithGrantSlot(LOOKALIKE_HEX);
+    const body = bytesOfValue(batchBodyWithGrantSlot(new StrictReader(hex(LOOKALIKE_HEX)).readValue()));
     const reader = new StrictReader(body);
     expect(() => BATCH_RESPONSE_ADAPTER.read(reader, 16)).not.toThrow();
     bindBatchGrantSlots(new Map([['s', { type: 'subscribe' }]]));

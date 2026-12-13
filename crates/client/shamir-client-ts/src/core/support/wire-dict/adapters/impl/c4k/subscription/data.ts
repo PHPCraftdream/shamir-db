@@ -107,8 +107,10 @@ function readRowBody(
       seen.set(id, readOpField(reader));
     } else if (id === FIELD_KEY) {
       seen.set(id, QUERY_VALUE_ADAPTER.read(reader, SLICE_DEPTH_BUDGET));
-    } else if (id === FIELD_VALUE) {
-      if (!withValue) throw decodeError('Keys must not carry a value field');
+    } else if (id === FIELD_VALUE && withValue) {
+      // Field 3 is the VALUE of Records but the VERSION of Keys: for
+      // Keys it falls through to the unsigned read below, never a
+      // value-slot refusal.
       seen.set(id, QUERY_VALUE_ADAPTER.read(reader, SLICE_DEPTH_BUDGET));
     } else {
       seen.set(id, reader.readU64());
