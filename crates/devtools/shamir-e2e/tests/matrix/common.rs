@@ -37,6 +37,10 @@ pub struct Matrix {
     pub ws: SocketAddr,
     pub plain: SocketAddr,
     pub ws_browser: SocketAddr,
+    /// Isolated local-IPC endpoint (`kind: unix`, binding mode 0x00): a
+    /// Unix socket path (POSIX) or a Windows Named Pipe name derived from
+    /// the fixture's own temp dir (unique per boot).
+    pub ipc: String,
     _temp: TempDir,
     cert_pem: Vec<u8>,
 }
@@ -68,6 +72,40 @@ fn listener(kind: ListenerKind, profile: ProfileKind, path: Option<String>) -> L
         addr: "127.0.0.1:0".into(),
         profile: Some(profile),
         path,
+        kdf_override: None,
+        browser_origin_allowlist: vec![],
+        http: Default::default(),
+    }
+}
+
+/// Local-IPC listener address (see [`Matrix::ipc`]): a socket path inside
+/// `temp` on POSIX; on Windows a Named Pipe name reusing `temp`'s randomly
+/// generated directory name purely as a per-test uniqueness tag.
+fn ipc_addr(temp: &TempDir) -> String {
+    #[cfg(unix)]
+    {
+        temp.path()
+            .join("shamir-matrix.sock")
+            .to_string_lossy()
+            .into_owned()
+    }
+    #[cfg(windows)]
+    {
+        let tag = temp
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("shamir-matrix");
+        format!(r"\\.\pipe\{tag}")
+    }
+}
+
+fn ipc_listener(path: String) -> ListenerConfig {
+    ListenerConfig {
+        kind: ListenerKind::Unix,
+        addr: path,
+        profile: Some(ProfileKind::Plain),
+        path: None,
         kdf_override: None,
         browser_origin_allowlist: vec![],
         http: Default::default(),
@@ -110,6 +148,7 @@ fn make_config(temp: &TempDir) -> Config {
             ),
             listener(ListenerKind::Tcp, ProfileKind::Plain, None),
             browser_listener("/shamir/v1/browser".to_string()),
+            ipc_listener(ipc_addr(temp)),
         ],
         tls: TlsConfig {
             cert_path: data_dir.join("cert.pem"),
@@ -145,6 +184,9 @@ pub async fn boot() -> Matrix {
     let ws = handle.bound_addrs[1].expect("listener bound");
     let plain = handle.bound_addrs[2].expect("listener bound");
     let ws_browser = handle.bound_addrs[3].expect("listener bound");
+    let ipc = handle.bound_ipc_paths[4]
+        .clone()
+        .expect("ipc listener bound");
     let cert_pem = std::fs::read(temp.path().join("cert.pem")).expect("generated cert");
     guard.mark("fixture ready");
     Matrix {
@@ -153,6 +195,7 @@ pub async fn boot() -> Matrix {
         ws,
         plain,
         ws_browser,
+        ipc,
         _temp: temp,
         cert_pem,
     }
