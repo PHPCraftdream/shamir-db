@@ -25,7 +25,7 @@ use super::super::catalogue::rows;
 use super::validation::{hello, receipt, MetadataCase};
 use crate::access::Actor;
 use crate::query::batch::ExecPolicy;
-use crate::{AdminReplyCodec, ResumeProbe, SeedRefusal, ShamirDb};
+use crate::{AdminExecOptions, AdminReplyCodec, ResumeProbe, SeedRefusal, ShamirDb};
 
 struct Probe(ReplResponse);
 #[async_trait]
@@ -786,9 +786,8 @@ async fn status_bookmark_overflow_pins_big_decimal_and_nil_next() {
     );
 }
 
-// ── S8 producer side: the NUMERIC (reply-record ID 8) status arm. The
-// ── entry is the real `..._and_codec` dispatch path; every expected byte
-// ── string below is the shared vector
+// ── S8 producer side: the NUMERIC (reply-record ID 8) status arm. Every
+// ── expected byte string below is the shared vector
 // ── `typed-reply-seed-status-empty-envelope` or a reader-side round trip.
 
 /// Run one builder op under the given admin reply codec (the real
@@ -802,16 +801,18 @@ async fn codec_record(
     let mut batch = Batch::new();
     batch.op(alias, op);
     let response = home
-        .execute_with_policy_and_repo_observer_and_cancel_and_codec(
+        .execute_with_admin_options(
             Actor::System,
             "app",
             &batch
                 .to_request_via_msgpack()
                 .expect("batch request encoding"),
-            ExecPolicy::EMBEDDED,
-            None,
-            None,
-            codec,
+            AdminExecOptions {
+                policy: ExecPolicy::EMBEDDED,
+                repo_admin_observer: None,
+                cancel: None,
+                admin_codec: codec,
+            },
         )
         .await?;
     let result = response

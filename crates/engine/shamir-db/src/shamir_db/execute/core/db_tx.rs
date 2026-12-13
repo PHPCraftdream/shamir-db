@@ -98,6 +98,24 @@ pub(crate) fn tx_read_quarantine_refusal_for_request(
     })
 }
 
+/// Per-request interactive-tx execution options (S8): the server-owned
+/// resource policy, the exact caller-owned deadline cap, the optional
+/// per-execution admin observer and the immutable admin reply-codec
+/// selection travel as ONE small immutable value, so the network entry
+/// points stay within the argument budget.
+pub struct TxExecOptions {
+    /// The server-owned resource policy.
+    pub policy: ExecPolicy,
+    /// Exact caller-owned cap, without changing request limits.
+    pub deadline_cap: Option<Duration>,
+    /// Per-execution admin observer (audit).
+    pub repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
+    /// The immutable admin reply-codec selection (Named is the historical
+    /// behaviour; Numeric makes ONLY the authorized `replication_status`
+    /// arm emit the typed reply-record ID 8).
+    pub admin_codec: crate::AdminReplyCodec,
+}
+
 impl ShamirDb {
     /// BEGIN: open an interactive tx against `db_name`/`repo_name`. Returns
     /// the live `TxContext` + its `SnapshotGuard` for the caller (the server
@@ -261,7 +279,9 @@ impl ShamirDb {
     ///
     /// Public embedded default: the admin reply codec stays
     /// [`crate::AdminReplyCodec::Named`]; the numeric selection rides the
-    /// `*_and_codec` entry below.
+    /// options entry below. The `too_many_arguments` allow is PRE-EXISTING
+    /// on this signature (it is unchanged from the base).
+    #[allow(clippy::too_many_arguments)]
     pub async fn tx_execute_with_policy_and_budget_and_repo_observer(
         &self,
         actor: Actor,
@@ -272,44 +292,43 @@ impl ShamirDb {
         deadline_cap: Option<Duration>,
         repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
     ) -> Result<BatchResponse, BatchError> {
-        self.tx_execute_with_policy_and_budget_and_repo_observer_and_codec(
+        self.tx_execute_with_options(
             actor,
             db_name,
             request,
             tx,
-            policy,
-            deadline_cap,
-            repo_admin_observer,
-            crate::AdminReplyCodec::Named,
+            TxExecOptions {
+                policy,
+                deadline_cap,
+                repo_admin_observer,
+                admin_codec: crate::AdminReplyCodec::Named,
+            },
         )
         .await
     }
 
     /// Execute in an open transaction with the ADDITIVE admin reply-codec
-    /// selection (S8, network entry): the immutable per-request
-    /// [`crate::AdminReplyCodec`] rides alongside the existing parameters;
-    /// every transaction refusal and the mixed-alias batch semantics are
-    /// untouched — only the authorized `replication_status` arm may emit
-    /// the typed reply-record ID 8 under `Numeric`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn tx_execute_with_policy_and_budget_and_repo_observer_and_codec(
+    /// selection (S8, network entry): the per-request [`TxExecOptions`]
+    /// carry the policy, the deadline cap, the observer and the immutable
+    /// [`crate::AdminReplyCodec`]; every transaction refusal and the
+    /// mixed-alias batch semantics are untouched — only the authorized
+    /// `replication_status` arm may emit the typed reply-record ID 8 under
+    /// `Numeric`.
+    pub async fn tx_execute_with_options(
         &self,
         actor: Actor,
         db_name: &str,
         request: &BatchRequest,
         tx: &mut crate::engine::tx::TxContext,
-        policy: ExecPolicy,
-        deadline_cap: Option<Duration>,
-        repo_admin_observer: Option<Arc<dyn crate::RepoAdminObserver>>,
-        admin_codec: crate::AdminReplyCodec,
+        options: TxExecOptions,
     ) -> Result<BatchResponse, BatchError> {
         // Authorization must consume, not renew, the caller's remaining budget.
         let started = Instant::now();
         let mut auth = self
             .authorize_batch(request, actor, db_name)
             .await?
-            .with_policy(policy);
-        if let Some(cap) = deadline_cap {
+            .with_policy(options.policy);
+        if let Some(cap) = options.deadline_cap {
             auth = auth.with_deadline_cap(cap.saturating_sub(started.elapsed()));
         }
 
@@ -347,21 +366,21 @@ impl ShamirDb {
             shamir: self.clone(),
             db_name: db_name.to_string(),
             actor: auth.actor().clone(),
-            repo_admin_observer,
+            repo_admin_observer: options.repo_admin_observer,
         };
         let invoker = ShamirFunctionInvoker {
             shamir: self.clone(),
             db_name: db_name.to_string(),
         };
-        match admin_codec {
+        match options.admin_codec {
             crate::AdminReplyCodec::Named => {
                 execute_in_open_tx(auth, &resolver, Some(&admin), Some(&invoker), tx).await
             }
             crate::AdminReplyCodec::Numeric => {
-                let wrapped = super::admin_replication::StatusCodecAdminExecutor {
-                    inner: admin,
-                    codec: admin_codec,
-                };
+                let wrapped = super::admin_replication::StatusCodecAdminExecutor::new(
+                    admin,
+                    options.admin_codec,
+                );
                 execute_in_open_tx(auth, &resolver, Some(&wrapped), Some(&invoker), tx).await
             }
         }

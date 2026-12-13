@@ -18,6 +18,24 @@ use super::function_invoker::ShamirFunctionInvoker;
 use super::quarantine_cache::QuarantineSnapshot;
 use super::table_resolver::DbTableResolver;
 
+/// Per-request admin execution options (S8): the server-owned resource
+/// policy, the optional repo-durability observer, the optional cancellation
+/// handle and the immutable admin reply-codec selection travel as ONE small
+/// immutable value, so the network entry points stay within the argument
+/// budget; the embedded chain builds it with the Named codec.
+pub struct AdminExecOptions {
+    /// The server-owned resource policy.
+    pub policy: ExecPolicy,
+    /// Successful-repo-durability observer (audit).
+    pub repo_admin_observer: Option<Arc<dyn RepoAdminObserver>>,
+    /// Disconnect/cancellation handle.
+    pub cancel: Option<Arc<CancelHandle>>,
+    /// The immutable admin reply-codec selection (Named is the historical
+    /// byte-for-byte behaviour; Numeric makes ONLY the authorized
+    /// `replication_status` arm emit the typed reply-record ID 8).
+    pub admin_codec: crate::AdminReplyCodec,
+}
+
 impl ShamirDb {
     /// Execute a batch request against a specific database.
     pub async fn execute(
@@ -97,44 +115,36 @@ impl ShamirDb {
         repo_admin_observer: Option<Arc<dyn RepoAdminObserver>>,
         cancel: Option<Arc<CancelHandle>>,
     ) -> Result<BatchResponse, BatchError> {
+        let options = AdminExecOptions {
+            policy,
+            repo_admin_observer,
+            cancel,
+            admin_codec: crate::AdminReplyCodec::Named,
+        };
         // Box::pin keeps this rarely-taken delegation out of the caller's
         // future (Round-12 Windows stack discipline, unchanged shape).
-        Box::pin(
-            self.execute_with_policy_and_repo_observer_and_cancel_and_codec(
-                actor,
-                db_name,
-                request,
-                policy,
-                repo_admin_observer,
-                cancel,
-                crate::AdminReplyCodec::Named,
-            ),
-        )
-        .await
+        Box::pin(self.execute_with_admin_options(actor, db_name, request, options)).await
     }
 
     /// Execute with the ADDITIVE admin reply-codec selection (S8, network
-    /// entry): every parameter of
-    /// [`Self::execute_with_policy_and_repo_observer_and_cancel`] plus the
-    /// immutable per-request [`AdminReplyCodec`]. `Named` (the default of
-    /// every other entry point) is byte-identical to the historical
-    /// behaviour; `Numeric` makes ONLY the authorized `replication_status`
-    /// arm emit the typed reply-record ID 8.
-    pub async fn execute_with_policy_and_repo_observer_and_cancel_and_codec(
+    /// entry): the per-request [`AdminExecOptions`] carry the policy, the
+    /// observer, the cancellation handle and the immutable
+    /// [`AdminReplyCodec`]. `Named` (the default of every other entry
+    /// point) is byte-identical to the historical behaviour; `Numeric`
+    /// makes ONLY the authorized `replication_status` arm emit the typed
+    /// reply-record ID 8.
+    pub async fn execute_with_admin_options(
         &self,
         actor: Actor,
         db_name: &str,
         request: &BatchRequest,
-        policy: ExecPolicy,
-        repo_admin_observer: Option<Arc<dyn RepoAdminObserver>>,
-        cancel: Option<Arc<CancelHandle>>,
-        admin_codec: crate::AdminReplyCodec,
+        options: AdminExecOptions,
     ) -> Result<BatchResponse, BatchError> {
         let auth = self
             .authorize_batch(request, actor, db_name)
             .await?
-            .with_policy(policy)
-            .with_cancel_handle(cancel);
+            .with_policy(options.policy)
+            .with_cancel_handle(options.cancel);
         let ambient_actor = auth.actor().clone();
         let mut authorized_interner_repos = Vec::new();
         for repo_name in request.interner_epochs.keys() {
@@ -196,22 +206,22 @@ impl ShamirDb {
             shamir: self.clone(),
             db_name: db_name.to_string(),
             actor: auth.actor().clone(),
-            repo_admin_observer,
+            repo_admin_observer: options.repo_admin_observer,
         };
 
         let invoker = ShamirFunctionInvoker {
             shamir: self.clone(),
             db_name: db_name.to_string(),
         };
-        let mut response = match admin_codec {
+        let mut response = match options.admin_codec {
             crate::AdminReplyCodec::Named => {
                 execute_batch(auth, &resolver, Some(&admin), Some(&invoker)).await?
             }
             crate::AdminReplyCodec::Numeric => {
-                let wrapped = super::admin_replication::StatusCodecAdminExecutor {
-                    inner: admin,
-                    codec: admin_codec,
-                };
+                let wrapped = super::admin_replication::StatusCodecAdminExecutor::new(
+                    admin,
+                    options.admin_codec,
+                );
                 execute_batch(auth, &resolver, Some(&wrapped), Some(&invoker)).await?
             }
         };

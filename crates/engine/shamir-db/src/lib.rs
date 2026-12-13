@@ -33,7 +33,7 @@ pub mod shamir_db;
 pub use crate::shamir_db::execute::replication_seed::{
     fence_metadata, validate_seed_hello, ResumeProbe, SeedRefusal,
 };
-pub use crate::shamir_db::execute::AdminReplyCodec;
+pub use crate::shamir_db::execute::{AdminExecOptions, AdminReplyCodec, TxExecOptions};
 pub use crate::shamir_db::OnlineBackupAdminError;
 pub use crate::shamir_db::OnlineBackupAdminPort;
 pub use crate::shamir_db::{

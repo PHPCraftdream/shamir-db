@@ -922,6 +922,15 @@ pub(super) struct StatusCodecAdminExecutor {
     codec: AdminReplyCodec,
 }
 
+impl StatusCodecAdminExecutor {
+    /// Build the wrapper over the unchanged embedded/named executor and
+    /// the immutable per-request codec selection (fields stay private; the
+    /// entry points construct through this constructor).
+    pub(super) fn new(inner: ShamirAdminExecutor, codec: AdminReplyCodec) -> Self {
+        Self { inner, codec }
+    }
+}
+
 #[async_trait::async_trait]
 impl AdminExecutor for StatusCodecAdminExecutor {
     async fn execute_admin(&self, op: &BatchOp) -> Result<QueryResult, BatchError> {

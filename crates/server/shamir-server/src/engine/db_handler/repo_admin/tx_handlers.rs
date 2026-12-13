@@ -499,6 +499,9 @@ impl ShamirDbHandler {
         let policy = self.execution_policy();
         let admin_codec = shamir_db::AdminReplyCodec::from_body_codec(codec);
         let max_tx_bytes = self.tx_limits.max_tx_bytes;
+        // The options value is built OUTSIDE the engine call so the lock
+        // body stays one call; the codec remains an immutable per-request
+        // selection carried by the options, never a global.
         let execute = async move {
             let (_slot, _maintenance, _in_flight, _lease) = (slot, maintenance, _in_flight, _lease);
             let exec = {
@@ -506,15 +509,17 @@ impl ShamirDbHandler {
                 match guard.as_mut() {
                     Some(tx) => {
                         let r = db
-                            .tx_execute_with_policy_and_budget_and_repo_observer_and_codec(
+                            .tx_execute_with_options(
                                 actor,
                                 it.db(),
                                 &batch,
                                 tx,
-                                policy,
-                                Some(it.remaining_lifetime()),
-                                repo_observer,
-                                admin_codec,
+                                shamir_db::TxExecOptions {
+                                    policy,
+                                    deadline_cap: Some(it.remaining_lifetime()),
+                                    repo_admin_observer: repo_observer,
+                                    admin_codec,
+                                },
                             )
                             .await;
                         // Measure staged size INSIDE the same lock as the engine call.
