@@ -320,6 +320,8 @@ pub(crate) async fn activate_subscriptions(
         }
     }
     let mut ready_waiters = Vec::new();
+    let mut own_reservations: Vec<u64> = Vec::new();
+    // Subscription ids minted by THIS batch (see the Unsubscribe arm).
     let mut grants: Vec<(String, SubscriptionResultValue)> = Vec::new();
     for (alias, entry) in &batch.queries {
         // Executed = the engine produced a non-skipped result for the
@@ -369,6 +371,7 @@ pub(crate) async fn activate_subscriptions(
                     continue;
                 };
                 ready_waiters.push((sub_id, ready_rx));
+                own_reservations.push(sub_id);
                 // Operator-configured query limits (finding 2b-ii): the batch
                 // limits here are already capped to the operator maximums in
                 // `handler::execute`. Reactive `Batch`/`Call` deliveries run
@@ -416,6 +419,26 @@ pub(crate) async fn activate_subscriptions(
                 // result was suppressed; a skipped unsubscribe removes
                 // nothing.
                 if !executed {
+                    continue;
+                }
+                // A client can only reference ids acknowledged on this
+                // connection BEFORE this batch: the reservations minted below
+                // are invisible until the ack, so an unsubscribe of one of
+                // THIS batch's own ids is a stale/unknown-id echo — it must
+                // not kill the batch's own not-yet-attached bridge (which
+                // would fail the whole request from the barrier). The grant
+                // still echoes the original id ("unknown/already removed"
+                // does not change the ack); the reservation is resolved by
+                // the accepted ack or this request's abort cleanup.
+                if own_reservations.contains(&op.unsubscribe) {
+                    grants.push((
+                        alias.clone(),
+                        SubscriptionResultValue::Unsubscribe(UnsubscribeGrant::new(op.unsubscribe)),
+                    ));
+                    tracing::info!(
+                        sub_id = op.unsubscribe,
+                        "unsubscribe of this batch's own unacked reservation: echo only"
+                    );
                     continue;
                 }
                 let removed = registry.remove(op.unsubscribe);

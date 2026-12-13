@@ -388,7 +388,7 @@ async fn bridge_self_exit_releases_registry_slot() {
         QueryResult::with_value(QueryValue::Map(v)),
     );
 
-    let activation = activate_subscriptions(
+    let mut activation = activate_subscriptions(
         activation_request(
             &conn,
             &db,
@@ -402,6 +402,11 @@ async fn bridge_self_exit_releases_registry_slot() {
         !activation.failed(),
         "self-exit bridge grants the subscription"
     );
+    // The ack was accepted in this fixture: release the activation gate exactly
+    // like `finalize_reply` does before the socket write. The bridge awaits
+    // `gate.wait()` right after signalling readiness, so without this release it
+    // can never reach its self-exit and drop its slot guard.
+    activation.release_ok();
 
     // The activation barrier waits for the bridge; a bridge that exits on its own (here: no
     // authorized source) has already dropped its slot guard by the time the ack is produced.
@@ -416,7 +421,8 @@ async fn bridge_self_exit_releases_registry_slot() {
     }
     assert!(
         released,
-        "self-exiting bridge task must release its registry slot (count back to 0)"
+        "self-exiting bridge task must release its registry slot (expected count 0, got {})",
+        registry.count()
     );
 }
 
