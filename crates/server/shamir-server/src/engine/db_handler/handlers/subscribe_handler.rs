@@ -214,6 +214,17 @@ pub(crate) fn take_projected_reply(codec: BodyCodec) -> Option<Vec<u8>> {
         .flatten()
 }
 
+/// Run `fut` with a fresh, empty request-local projected-reply slot. The
+/// slot is NOT shared across requests; the dispatch entry scopes it around
+/// the whole decode-to-reply path so [`stash_projected_reply`] (written by
+/// `execute_with_rid`) and [`take_projected_reply`] (read by the reply
+/// assembly) see the same cell. Outside a scope both are silent no-ops.
+pub(crate) async fn with_projected_reply_slot<F: std::future::Future>(fut: F) -> F::Output {
+    PROJECTED_REPLY
+        .scope(std::cell::RefCell::new(None), fut)
+        .await
+}
+
 /// Activates/deactivates subscriptions after a successful batch execute.
 /// Called from `execute_with_rid` alongside persist_table_lifecycle.
 ///
@@ -649,7 +660,9 @@ pub(crate) fn finalize_reply(
             if !control_op && bytes.len() > size_cap {
                 // Release before returning; never stash the rejected payload, and remove
                 // every reservation this request made — the stream must not stay claimable.
-                let _ = activation.inspect(|a| a.abort());
+                if let Some(held) = activation {
+                    held.abort();
+                }
                 drop(budget_guard);
                 return Some(DbResponse::Error {
                     code: "result_too_large".to_string(),
@@ -675,10 +688,14 @@ pub(crate) fn finalize_reply(
             } else {
                 crate::byte_budget::stash_serialized_response(bytes, codec);
             }
-            let _ = activation.inspect(|a| a.release_ok());
+            if let Some(held) = activation {
+                held.release_ok();
+            }
         }
         Err(_) => {
-            let _ = activation.inspect(|a| a.abort());
+            if let Some(held) = activation {
+                held.abort();
+            }
         }
     };
     None

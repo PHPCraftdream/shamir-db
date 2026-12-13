@@ -684,7 +684,7 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
         QueryResult::with_value(QueryValue::Map(new_map())),
     );
     // `activate_subscriptions` reports whole-request failure on its outcome.
-    let activation = activate_subscriptions(
+    let mut activation = activate_subscriptions(
         ActivationRequest {
             conn: &conn,
             db: &db,

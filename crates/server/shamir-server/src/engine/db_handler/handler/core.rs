@@ -571,8 +571,10 @@ impl RequestHandler for ShamirDbHandler {
                 };
             #[cfg(test)]
             self.begin_pause.note_decoded_request();
-            self.handle_decoded_with_request_id(session, request, conn, request_id, codec)
-                .await
+            crate::db_handler::subscribe_handler::with_projected_reply_slot(
+                self.handle_decoded_with_request_id(session, request, conn, request_id, codec),
+            )
+            .await
         })
     }
 }
@@ -587,8 +589,10 @@ impl ShamirDbHandler {
         codec: BodyCodec,
     ) -> Result<Vec<u8>, String> {
         // R4b-1 — compatibility path has no request id; rid callers use the variant below.
-        self.handle_decoded_with_request_id(session, request, conn, None, codec)
-            .await
+        crate::db_handler::subscribe_handler::with_projected_reply_slot(
+            self.handle_decoded_with_request_id(session, request, conn, None, codec),
+        )
+        .await
     }
     /// R4b-1 — rid-carrying variant of [`Self::handle_decoded`]. The
     /// client's OPTIONAL wire `rid` is carried alongside the minted
@@ -825,14 +829,13 @@ impl ShamirDbHandler {
             DbRequest::Status => self.operator_status(session, codec).await,
         };
 
-        // Lane 4: the measured projected reply bytes (typed grants) win over the
-        // CR-B2 stash; otherwise the pre-serialized bytes are reused as before.
-        let stashed = super::subscribe_handler::take_projected_reply(codec)
+        // CR-B2: reuse the bytes `execute` already serialized and stashed. Lane 4: the measured
+        // projected reply bytes (typed grants) win over that stash.
+        let stashed = crate::db_handler::subscribe_handler::take_projected_reply(codec)
             .or_else(|| crate::byte_budget::take_stashed_serialized_response(codec));
         if let Some(bytes) = stashed {
             return Ok(bytes);
         }
-        // CR-B2: `ShamirDbHandler::execute` already serialized this
 
         encode_reply(&response, codec).map_err(|e| format!("encode_error: {}", e))
     }

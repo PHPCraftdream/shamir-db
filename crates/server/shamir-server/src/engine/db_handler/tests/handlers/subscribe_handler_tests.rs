@@ -728,7 +728,7 @@ async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices)
         Some(legacy_grant_value(vec![("sub", QueryValue::Int(1))])),
         false,
     )]);
-    let activation = activate_subscriptions(
+    let mut activation = activate_subscriptions(
         activation_request(conn, db, &batch, BodyCodec::Named),
         &mut response,
     )

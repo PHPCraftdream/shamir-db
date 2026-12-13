@@ -23,7 +23,7 @@ use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
 
 use crate::db_handler::subscribe_handler::{
-    activate_subscriptions, ActivationRequest, CohortSelector,
+    activate_subscriptions, with_projected_reply_slot, ActivationRequest, CohortSelector,
 };
 use crate::db_handler::tests::handlers::subscribe_handler_tests::{
     hex_bytes, sub_db_with_cap, LEGACY_GRANTED_HEX,
@@ -132,7 +132,7 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
 async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices) {
     let batch = batch_with_ops(vec![("s", BatchOp::Subscribe(subscribe_op()))]);
     let mut response = response_with_results(vec![("s", Some(legacy_granted_value(1)))]);
-    let activation = activate_subscriptions(
+    let mut activation = activate_subscriptions(
         ActivationRequest {
             conn,
             db,
@@ -159,7 +159,7 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
             .with_cohort(CohortSelector::opted_in());
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
     let typed_prefix = hex_bytes("81098300c3010102");
-    run_with_guard_slot(async {
+    run_with_guard_slot(with_projected_reply_slot(async {
         let response = handler
             .execute_with_rid(
                 &ctx,
@@ -189,7 +189,7 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
             crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Named).is_none(),
             "the handoff is one-shot and codec-checked"
         );
-    })
+    }))
     .await;
     assert_eq!(registry.count(), 1, "the granted stream stays registered");
 }
@@ -202,7 +202,7 @@ async fn default_selector_numeric_request_keeps_the_legacy_named_grant_bytes() {
     let ctx =
         crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
-    run_with_guard_slot(async {
+    run_with_guard_slot(with_projected_reply_slot(async {
         let response = handler
             .execute_with_rid(
                 &ctx,
@@ -223,7 +223,7 @@ async fn default_selector_numeric_request_keeps_the_legacy_named_grant_bytes() {
             stashed.windows(legacy.len()).any(|w| w == legacy),
             "a Numeric request on the default selector still embeds the legacy named grant bytes"
         );
-    })
+    }))
     .await;
     assert_eq!(registry.count(), 1);
 }
@@ -241,7 +241,7 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
     let ctx =
         crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric)
             .with_cohort(CohortSelector::opted_in());
-    run_with_guard_slot(async {
+    run_with_guard_slot(with_projected_reply_slot(async {
         let response = handler
             .execute_with_rid(
                 &ctx,
@@ -259,7 +259,7 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
                 .is_none(),
             "the rejected payload is never stashed for emission"
         );
-    })
+    }))
     .await;
     assert_eq!(
         registry.count(),

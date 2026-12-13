@@ -120,6 +120,7 @@ impl<'a> ExecuteCtx<'a> {
         self.cohort
     }
 }
+
 impl ShamirDbHandler {
     /// Run the version and admin checks, then execute the batch. Only
     /// maintenance-enrolled batches move execution to an owned task.
@@ -656,7 +657,7 @@ impl ShamirDbHandler {
                                     &batch,
                                 );
                             }
-                            let mut activation = activate_subscriptions(
+                            let activation = activate_subscriptions(
                                 activation_request(
                                     conn,
                                     &self.db,
@@ -711,7 +712,9 @@ impl ShamirDbHandler {
             DbResponse::Error { code, .. }
                 if code == shamir_query_types::wire::error_code::CANCELLED
         ) {
-            let _ = pending_activation.as_mut().inspect(|a| a.abort());
+            if let Some(activation) = pending_activation.as_mut() {
+                activation.abort();
+            }
             drop(budget_guard);
             return final_response;
         }
