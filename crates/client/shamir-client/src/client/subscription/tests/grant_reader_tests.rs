@@ -148,7 +148,12 @@ fn both_sub_and_error_is_refused() {
 /// at a subscription alias is refused.
 #[test]
 fn records_carried_substitute_is_refused() {
-    let body = hex_bytes("810381008400070181a17381019182098300c30101020702900405");
+    // The union element is the shared single-entry grant row `81 09 …`
+    // (subresultvalue-grant-active, numeric_vectors.json) carried in
+    // `records` instead of the value slot. A two-entry union element
+    // (`82 09 …`) under-runs the enclosing batch map and the raw scan
+    // refuses the whole body as malformed BEFORE the slot reader runs.
+    let body = hex_bytes("810381008400070181a17381019181098300c30101020702900405");
     let error = check(&body, &subscribe_request("s", 1)).expect_err("records substitute");
     assert!(
         matches!(error, crate::error::ClientError::Protocol(_)),
