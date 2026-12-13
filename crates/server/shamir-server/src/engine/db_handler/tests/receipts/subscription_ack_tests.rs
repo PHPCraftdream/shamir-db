@@ -12,6 +12,7 @@ use shamir_db::ShamirDb;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource};
+use shamir_query_types::subscription_wire::{CheckedGrant, ExpectedGrant};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::TableRef;
@@ -29,6 +30,8 @@ use crate::db_handler::tests::handlers::subscribe_handler_tests::{
     hex_bytes, sub_db_with_cap, LEGACY_GRANTED_HEX,
 };
 use crate::subscriptions::SubscriptionRegistry;
+
+use super::subscription_oracles::projected_reply_walk as walk;
 
 fn admin_session(seed: u8) -> Session {
     Session::new(
@@ -158,7 +161,6 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
         crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric)
             .with_cohort(CohortSelector::opted_in());
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
-    let typed_prefix = hex_bytes("81098300c3010102");
     run_with_guard_slot(with_projected_reply_slot(async {
         let response = handler
             .execute_with_rid(
@@ -175,11 +177,30 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
         let projected =
             crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
                 .expect("the numeric cohort request hands off the measured projected bytes");
+        // FULL-EXTENT ORACLE (task #2262): the emitted reply is ONE complete
+        // numeric DbResponse::Batch envelope (variant 3, field 0), consumed
+        // to its end, carrying the typed subscribe grant at the alias slot —
+        // never a bare batch and never the legacy named grant bytes (a legacy
+        // marker map cannot decode as the typed union through the SW1
+        // contextual reader).
+        assert_eq!(
+            walk::value_len(&projected),
+            Ok(projected.len()),
+            "the emitted reply is exactly one complete value (no bytes remain)"
+        );
+        let body = walk::projected_envelope_body(&projected)
+            .expect("the emitted reply is the numeric DbResponse::Batch envelope");
+        let results = walk::results_field(&body).expect("the batch body carries the results map");
+        let slot = walk::value_slot(walk::alias_result(results, "s").expect("the granted alias"))
+            .expect("the granted alias has a typed value slot");
+        let checked = walk::read_slot("s", slot, ExpectedGrant::Subscribe { sources_count: 1 })
+            .expect("the emitted reply carries the typed grant union at the alias slot");
+        let CheckedGrant::Subscribe(grant) = checked else {
+            panic!("the granted slot decodes to a subscribe grant");
+        };
         assert!(
-            projected
-                .windows(typed_prefix.len())
-                .any(|w| w == typed_prefix),
-            "the emitted reply carries the typed grant union"
+            grant.sub.is_some(),
+            "the wire slot carries the real registered id"
         );
         assert!(
             !projected.windows(legacy.len()).any(|w| w == legacy),

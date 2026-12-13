@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::ser::{SerializeMap, SerializeStruct, Serializer};
+use serde::ser::{SerializeMap, Serializer};
 use serde::Serialize;
 
 use shamir_connect::server::conn_services::ConnectionServices;
@@ -12,6 +12,7 @@ use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscription_wire::{
     SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
 };
+use shamir_query_types::wire::codec::serialize_indexed_struct;
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec, ReplyEncodeError};
 use shamir_query_types::wire::DbResponse;
 use shamir_types::types::value::QueryValue;
@@ -560,7 +561,11 @@ impl Serialize for GrantProjectedResults<'_> {
 /// skip rules of `QueryResult` exactly (receipt None, records empty,
 /// stats/pagination/explain/versions/op_id/ddl_status None, corrupt
 /// records empty, skipped false — guaranteed by `grant_slot_compatible`),
-/// so the field ids under both codecs stay aligned with the derive.
+/// so the field ids under both codecs stay aligned with the derive. The
+/// declared map length counts ONLY the members actually written (`records`
+/// and `value`); in the numeric codec the map header is the number of
+/// written entries, so a constant length over a skipped member would be a
+/// malformed map.
 struct GrantSlotResult<'a> {
     result: &'a QueryResult,
     grant: &'a SubscriptionResultValue,
@@ -568,27 +573,31 @@ struct GrantSlotResult<'a> {
 
 impl Serialize for GrantSlotResult<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut state = serializer.serialize_struct("QueryResult", 11)?;
-        state.skip_field("receipt")?;
-        state.serialize_field("records", &self.result.records)?;
-        state.skip_field("stats")?;
-        state.skip_field("pagination")?;
-        state.serialize_field("value", &GrantValue(self.grant))?;
-        state.skip_field("explain")?;
-        state.skip_field("skipped")?;
-        state.skip_field("versions")?;
-        state.skip_field("corrupt_records")?;
-        state.skip_field("op_id")?;
-        state.skip_field("ddl_status")?;
-        state.end()
-    }
-}
-
-struct GrantValue<'a>(&'a SubscriptionResultValue);
-
-impl Serialize for GrantValue<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
+        let fields: [(&'static str, bool); 11] = [
+            ("receipt", false),
+            ("records", true),
+            ("stats", false),
+            ("pagination", false),
+            ("value", true),
+            ("explain", false),
+            ("skipped", false),
+            ("versions", false),
+            ("corrupt_records", false),
+            ("op_id", false),
+            ("ddl_status", false),
+        ];
+        serialize_indexed_struct(
+            serializer,
+            "QueryResult",
+            &fields,
+            |state, index| match index {
+                1 => state.serialize_field("records", &self.result.records),
+                4 => state.serialize_field("value", self.grant),
+                _ => Err(<S::Error as serde::ser::Error>::custom(
+                    "grant slot wrote an unexpected QueryResult field",
+                )),
+            },
+        )
     }
 }
 
@@ -643,8 +652,10 @@ pub(crate) fn encode_activation_reply(
 /// feasibility and stash acceptance — before the socket write is allowed,
 /// so early pushes stay legal. `budget_guard` is shrunk to the measured
 /// size and stashed for the writer exactly like the pre-lane-4 flow.
-/// Returns `Some(refusal)` when the measured reply exceeds `size_cap`
-/// (the caller must return that fixed `result_too_large` refusal).
+/// Returns `Some(replacement)` when the measured reply exceeds `size_cap`
+/// (the fixed `result_too_large` refusal) or when the projected encode
+/// fails (the fixed `internal_error` refusal — never a silent fallback to
+/// the unprojected response, which would show grants for removed ids).
 pub(crate) fn finalize_reply(
     final_response: &DbResponse,
     activation: Option<&mut SubscriptionActivation>,
@@ -691,26 +702,82 @@ pub(crate) fn finalize_reply(
             if let Some(held) = activation {
                 held.release_ok();
             }
+            None
         }
-        Err(_) => {
+        Err(error) => {
+            // A failed projected encode must NEVER look like success: the
+            // caller must not fall back to a fresh re-encode of the
+            // UNPROJECTED response, because that reply carries real
+            // `sub` ids whose reservations `abort()` is about to remove —
+            // the client would see grants for ids that no longer exist.
+            // Remove every reservation (each removed bridge aborts without
+            // emitting Event/Closed), emit no bytes, and replace the reply
+            // with the existing internal-error response.
             if let Some(held) = activation {
                 held.abort();
             }
+            drop(budget_guard);
+            Some(failed_projection_reply(&error))
         }
-    };
-    None
+    }
+}
+
+/// The fixed error reply replacing a batch whose projected (typed-grant)
+/// encode failed: the existing `internal_error` code (the same code the
+/// execute path uses for unrecoverable internal failures), with the
+/// encoder's own diagnostics in the message.
+pub(crate) fn failed_projection_reply(error: &ReplyEncodeError) -> DbResponse {
+    tracing::error!(codec = ?error.codec, source = %error.source, "projected reply encode failed");
+    // "internal_error" is the existing code the execute path uses for
+    // unrecoverable internal failures (`repo_admin/execute.rs`); there is
+    // no constant for it in `wire::error_code` (only `CANCELLED`), so the
+    // established literal is reused — no new wire code is introduced.
+    DbResponse::Error {
+        code: "internal_error".to_string(),
+        message: format!(
+            "failed to encode the subscription-projected reply: {}",
+            error.source
+        ),
+    }
 }
 
 /// The reply bytes for one batch with the typed grant unions substituted
-/// at the designated value slots. Mirrors `BatchResponse`'s derived field
-/// order and skip rules exactly; under [`BodyCodec::Named`] this is never
-/// called (the named path stays byte-identical to the legacy producer).
+/// at the designated value slots. The body mirrors `BatchResponse`'s
+/// derived field order and skip rules; the whole reply is wrapped in the
+/// full numeric `DbResponse::Batch` envelope (variant id 3, one-field
+/// payload map, field id 0 holding the batch — the `DB_RESPONSE_BATCH_*`
+/// oracle literals), never a bare `BatchResponse`. Under
+/// [`BodyCodec::Named`] this is never called (the named path stays
+/// byte-identical to the legacy producer).
 pub(crate) fn project_reply_bytes(
     response: &BatchResponse,
     grants: &[(String, SubscriptionResultValue)],
     codec: BodyCodec,
 ) -> Result<Vec<u8>, ReplyEncodeError> {
-    encode_reply(&GrantProjectedBatch { response, grants }, codec)
+    encode_reply(
+        &ProjectedBatchReply {
+            body: GrantProjectedBatch { response, grants },
+        },
+        codec,
+    )
+}
+
+/// The `DbResponse::Batch` envelope around a projected batch body: the
+/// same externally-tagged shape the `DbResponse` derive emits for
+/// `Batch { response }`. Variant id 3 and the field id 0 follow the
+/// declaration order pinned by the shared oracle literals; serialization
+/// goes through `serialize_struct_variant`, so both codecs reproduce the
+/// derive's bytes for the same payload.
+struct ProjectedBatchReply<'a> {
+    body: GrantProjectedBatch<'a>,
+}
+
+impl Serialize for ProjectedBatchReply<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct_variant("DbResponse", 3, "Batch", 1)?;
+        state.serialize_field("response", &self.body)?;
+        state.end()
+    }
 }
 
 struct GrantProjectedBatch<'a> {
@@ -720,31 +787,51 @@ struct GrantProjectedBatch<'a> {
 
 impl Serialize for GrantProjectedBatch<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut state = serializer.serialize_struct("BatchResponse", 7)?;
-        state.serialize_field("id", &self.response.id)?;
-        state.serialize_field(
-            "results",
-            &GrantProjectedResults {
-                results: &self.response.results,
-                grants: self.grants,
+        // The declared map length counts ONLY the members actually
+        // written: in the numeric codec the header IS the number of
+        // written entries (`skip_field` advances the member id without
+        // emitting a pair), so a constant length over a skipped optional
+        // member would be a malformed map — exactly what the derived
+        // serializer computes for the same value.
+        let fields: [(&'static str, bool); 7] = [
+            ("id", true),
+            ("results", true),
+            ("execution_plan", true),
+            ("edge_provenance", !self.response.edge_provenance.is_empty()),
+            ("execution_time_us", true),
+            ("transaction", self.response.transaction.is_some()),
+            ("interner_delta", !self.response.interner_delta.is_empty()),
+        ];
+        let response = self.response;
+        serialize_indexed_struct(
+            serializer,
+            "BatchResponse",
+            &fields,
+            |state, index| match index {
+                0 => state.serialize_field("id", &response.id),
+                1 => state.serialize_field(
+                    "results",
+                    &GrantProjectedResults {
+                        results: &response.results,
+                        grants: self.grants,
+                    },
+                ),
+                2 => state.serialize_field("execution_plan", &response.execution_plan),
+                3 => state.serialize_field("edge_provenance", &response.edge_provenance),
+                4 => state.serialize_field("execution_time_us", &response.execution_time_us),
+                5 => state.serialize_field(
+                    "transaction",
+                    response.transaction.as_ref().ok_or_else(|| {
+                        <S::Error as serde::ser::Error>::custom(
+                            "indexed body omitted an included field",
+                        )
+                    })?,
+                ),
+                6 => state.serialize_field("interner_delta", &response.interner_delta),
+                _ => Err(<S::Error as serde::ser::Error>::custom(
+                    "indexed body wrote an unexpected field",
+                )),
             },
-        )?;
-        state.serialize_field("execution_plan", &self.response.execution_plan)?;
-        if self.response.edge_provenance.is_empty() {
-            state.skip_field("edge_provenance")?;
-        } else {
-            state.serialize_field("edge_provenance", &self.response.edge_provenance)?;
-        }
-        state.serialize_field("execution_time_us", &self.response.execution_time_us)?;
-        match &self.response.transaction {
-            Some(transaction) => state.serialize_field("transaction", transaction)?,
-            None => state.skip_field("transaction")?,
-        }
-        if self.response.interner_delta.is_empty() {
-            state.skip_field("interner_delta")?;
-        } else {
-            state.serialize_field("interner_delta", &self.response.interner_delta)?;
-        }
-        state.end()
+        )
     }
 }
