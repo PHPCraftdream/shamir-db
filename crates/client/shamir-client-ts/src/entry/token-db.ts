@@ -8,6 +8,7 @@ import { TokenTransportError } from '../core/protocol/token/errors.js';
 import { CursorIterator } from '../core/client/cursor-iterator.js';
 import type { ReadQuery } from '../core/types/read/query.js';
 import type { SubscriptionEvent } from '../core/client/subscription-router.js';
+import type { SubId } from '../core/types/stream/subscribe.js';
 
 interface Buildable { build(): object; }
 export interface TokenTransactionContext {
@@ -19,7 +20,7 @@ export interface TokenTransactionContext {
 }
 export interface TokenLiveSubscription extends AsyncIterable<SubscriptionEvent> {
   [Symbol.asyncIterator](): AsyncIterableIterator<SubscriptionEvent>;
-  readonly subId: number;
+  readonly subId: SubId;
   next(): Promise<SubscriptionEvent | undefined>;
   unsubscribe(): Promise<void>;
 }

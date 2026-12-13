@@ -29,7 +29,7 @@ import type {
   CursorId,
 } from '../../types/read/cursor.js';
 import type { ExecCtx } from '../../support/exec-ctx.js';
-import type { SubscribeSource, SubscribeOpts } from '../stream/subscribe.js';
+import type { SubscribeSource, SubscribeOpts, SubId } from '../stream/subscribe.js';
 import { subscribe, unsubscribeOp } from '../stream/subscribe.js';
 import { Handle } from '../handle.js';
 import {
@@ -413,7 +413,7 @@ export class Batch {
   /**
    * Add an unsubscribe operation under `alias`.
    */
-  unsubscribe(alias: string, subId: number): this {
+  unsubscribe(alias: string, subId: SubId): this {
     return this.add(alias, unsubscribeOp(subId));
   }
 

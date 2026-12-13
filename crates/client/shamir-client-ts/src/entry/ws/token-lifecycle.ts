@@ -6,6 +6,9 @@ import { TokenTransportError, isTokenTransportErrorCode } from '../../core/proto
 import { ShamirDbError } from '../../core/support/errors.js';
 import { appError } from '../../core/protocol/token/http.js';
 import { decodeTokenBinding, decodeTokenFrame, decodeTokenPayload, decodeTokenPush, encodeTokenRequest } from '../../core/protocol/token/ws.js';
+import { decodePush, looksLikeNumericRoot } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/push.js';
+import type { SubId } from '../../core/types/stream/subscribe.js';
+import { normalizeSubId } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/ids.js';
 type TokenWsSocketFactoryInternal = (url: URL, token: TokenWsConnectOptions['token'], signal: AbortSignal, timeoutMs: number) => Promise<TokenSocket>;
 export type TokenWsRequest = TokenHttpRequest | { op: 'create_cursor'; db: string; query: object; page_size: number; query_version?: number } | { op: 'fetch_next'; cursor_id: number | bigint; page_size?: number } | { op: 'cancel_cursor'; cursor_id: number | bigint };
 type Pending = { resolve(value: Record<string, unknown>): void; reject(error: Error): void; timer?: ReturnType<typeof setTimeout>; abort?: () => void };
@@ -85,17 +88,43 @@ export class TokenWsLifecycle {
   }
   registerCursor(cursor: CursorResource): void { this.cursors.add(cursor); cursor.onTerminal?.(() => this.cursors.delete(cursor)); }
   unregisterCursor(cursor: CursorResource): void { this.cursors.delete(cursor); }
-  registerSubscription(id: number, sub: SubscriptionResource, handler: (push: NonNullable<ReturnType<typeof decodeTokenPush>>) => void): void {
-    if (!Number.isSafeInteger(id) || id < 0 || this.subscriptions.size >= MAX_SUBSCRIPTIONS && !this.subscriptions.has(id)) throw new TokenTransportError('token_limit_reached', 'Subscription limit reached');
-    this.subscriptions.set(id, sub); this.handlers.set(id, handler);
-    const queued = this.earlyPushes.get(id); if (queued) { this.earlyPushes.delete(id); this.bufferedPushCount -= queued.length; for (const push of queued) handler(push); }
+  registerSubscription(id: SubId, sub: SubscriptionResource, handler: (push: NonNullable<ReturnType<typeof decodeTokenPush>>) => void): void {
+    if (typeof id === 'number' && (!Number.isSafeInteger(id) || id < 0)) throw new TokenTransportError('invalid_request', 'Invalid subscription id');
+    const subId = normalizeSubId(id);
+    if (this.subscriptions.size >= MAX_SUBSCRIPTIONS && !this.subscriptions.has(subId)) throw new TokenTransportError('token_limit_reached', 'Subscription limit reached');
+    this.subscriptions.set(subId, sub); this.handlers.set(subId, handler);
+    const queued = this.earlyPushes.get(subId); if (queued) {
+      this.earlyPushes.delete(subId); this.bufferedPushCount -= queued.length;
+      for (const push of queued) {
+        // A terminal in the flushed queue may terminate the subscription
+        // (which unregisters it): stop instead of double-registering or
+        // feeding a closed handler.
+        if (this.handlers.get(subId) !== handler) return;
+        handler(push);
+      }
+    }
   }
-  unregisterSubscription(id: number): void { this.subscriptions.delete(id); this.handlers.delete(id); const queue = this.earlyPushes.get(id); if (queue) this.bufferedPushCount -= queue.length; this.earlyPushes.delete(id); }
+  // Unknown id has no rid: unregistering one failed subscription never
+  // purges another pending subscription's early queue.
+  unregisterSubscription(id: SubId): void { const subId = normalizeSubId(id); this.subscriptions.delete(subId); this.handlers.delete(subId); const queue = this.earlyPushes.get(subId); if (queue) this.bufferedPushCount -= queue.length; this.earlyPushes.delete(subId); }
+  /** Route one validated push by exact sub: live handler or bounded early queue. */
+  private routePush(push: NonNullable<ReturnType<typeof decodeTokenPush>>): void {
+    const subId = normalizeSubId(push.sub);
+    const handler = this.handlers.get(subId);
+    if (handler) { handler(push); return; }
+    if (this.bufferedPushCount < MAX_SUBSCRIPTIONS * 256) { const queue = this.earlyPushes.get(subId) ?? []; if (queue.length < 256) { queue.push(push); this.bufferedPushCount++; this.earlyPushes.set(subId, queue); } }
+  }
   private receive(bytes: Uint8Array): void {
     if (this.terminated) return;
     try {
+      // Classify raw post-auth bytes ONCE (report 451 §3): a nonempty map
+      // with an unsigned first key is a numeric push root — strict-decoded
+      // and routed by exact sub; a string-keyed path takes the checked
+      // named decode below. A numeric-looking frame that refuses the
+      // strict grammar throws into the shared protocol-error terminator.
+      if (looksLikeNumericRoot(bytes)) { this.routePush(toTokenPush(decodePush(bytes))); return; }
       const frame = decodeTokenFrame(bytes), push = decodeTokenPush(frame);
-      if (push) { const handler = this.handlers.get(push.sub); if (handler) handler(push); else if (this.bufferedPushCount < MAX_SUBSCRIPTIONS * 256) { const queue = this.earlyPushes.get(push.sub) ?? []; if (queue.length < 256) { queue.push(push); this.bufferedPushCount++; this.earlyPushes.set(push.sub, queue); } } return; }
+      if (push) { this.routePush(push); return; }
       if (!Object.prototype.hasOwnProperty.call(frame, 'rid')) { this.ignoredFrames = Math.min(this.ignoredFrames + 1, Number.MAX_SAFE_INTEGER); return; }
       const raw = frame.rid; if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > 0xffff_ffff) throw new Error();
       const pending = this.pending.get(raw); if (!pending) return;
@@ -126,3 +155,13 @@ function applicationError(value: unknown): Error {
   return appError({ kind: 'error', code: value.code, message: value.message }, 200) ?? new TokenTransportError('protocol_error', 'Malformed token error response');
 }
 function closeError(code: number): TokenTransportError { const mapped = code === 4000 ? 'authentication_failed' : code === 4010 ? 'token_sid_mismatch' : code === 4011 ? 'token_revoked' : code === 4012 ? 'token_expired' : code === 4013 ? 'token_channel_denied' : code === 4014 ? 'token_plaintext_write_denied' : code === 1013 ? 'server_busy' : code === 1000 ? 'connection_closed' : [1002,1003,1009].includes(code) ? 'protocol_error' : 'network_error'; return new TokenTransportError(mapped, 'Token WebSocket closed', { phase: 'close' }); }
+/** Map a strictly decoded numeric push root onto the named TokenPush shape. */
+function toTokenPush(push: ReturnType<typeof decodePush>): NonNullable<ReturnType<typeof decodeTokenPush>> {
+  return {
+    push: push.kind,
+    sub: push.sub,
+    seq: push.seq,
+    ...(push.data !== undefined ? { data: push.data } : {}),
+    ...(push.gapAt !== undefined ? { gap_at: push.gapAt } : {}),
+  };
+}

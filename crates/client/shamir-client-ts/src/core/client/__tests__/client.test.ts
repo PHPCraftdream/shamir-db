@@ -28,6 +28,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import type { Socket, Platform } from '../../support/platform.js';
 import { encode, decode } from '../../protocol/framing.js';
 import { ShamirClient } from '../client.js';
+import { encodePush } from '../../support/wire-dict/adapters/impl/c4k/subscription/push.js';
 import type { ResumeOptions } from '../../types/index.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
 import { ShamirDbError, ShamirTimeoutError } from '../../support/errors.js';
@@ -504,5 +505,115 @@ describe('ShamirClient — request/connect timeouts (Finding 2.2)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+
+// ─── numeric subscription demux (report 451 §3, lane 3) ────────────────────
+
+const hexToBytes = (s: string): Uint8Array =>
+  Uint8Array.from((s.match(/.{2}/g) as string[]).map((h) => parseInt(h, 16)));
+
+// Frozen lane-1 literals (envelope_tests.rs), re-verified by decoder.
+const NUMERIC_EVENT_HEX = '8400000101020203c403010203'; // Event sub1 seq2
+const NUMERIC_READY_WIDE_HEX = '83cc000301010202'; // wider marker accepted
+const NUMERIC_ROUTING_WIDTH_HEX = '83000301cf002000000000000102cfffffffffffffffff';
+const NUMERIC_UNKNOWN_KIND_HEX = '83000501010202'; // refusal
+const NUMERIC_GAP_HEX = '840001010102640432';
+
+describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () => {
+  it('routes a numeric push root by exact sub with typed fields', async () => {
+    const { platform, socket } = platformWithSocket();
+    socket.pushFrame(resumeOkFrame());
+    const client = await ShamirClient.resume(platform, makeResumeOpts());
+    openedClients.push(client);
+
+    const received: Array<Record<string, unknown>> = [];
+    client.subscriptions.register(1, (ev) => received.push(ev as unknown as Record<string, unknown>));
+    socket.pushFrame(hexToBytes(NUMERIC_EVENT_HEX));
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(received).toHaveLength(1);
+    expect(received[0]).toEqual({
+      kind: 'event',
+      seq: 2,
+      data: hexToBytes('010203'),
+      gap_at: undefined,
+    });
+    await client.close();
+  });
+
+  it('keeps FIFO across two pending rids and a push before both acks', async () => {
+    const { platform, socket } = platformWithSocket();
+    socket.pushFrame(resumeOkFrame());
+    const client = await ShamirClient.resume(platform, makeResumeOpts());
+    openedClients.push(client);
+
+    const events: number[] = [];
+    client.subscriptions.register(7, (ev) => events.push(ev.seq as number));
+    const first = client.ping();
+    const second = client.ping();
+    // Push BEFORE both acks; acks resolve out of order (second first).
+    socket.pushFrame(encodePush({ kind: 'event', sub: 7, seq: 2, data: hexToBytes('010203') }));
+    socket.pushFrame(encode({ rid: 2, res: encode({ kind: 'pong', n: 2 }) }));
+    socket.pushFrame(hexToBytes(NUMERIC_GAP_HEX));
+    socket.pushFrame(encode({ rid: 1, res: encode({ kind: 'pong', n: 1 }) }));
+
+    await Promise.all([first, second]);
+    await new Promise((r) => setTimeout(r, 10));
+    // The two pushes for sub 7 arrived in wire order, interleaved with
+    // the rid replies without losing either.
+    expect(events).toEqual([2, 100]);
+    await client.close();
+  });
+
+  it('accepts the routing-width oracle with exact bigint ids', async () => {
+    const { platform, socket } = platformWithSocket();
+    socket.pushFrame(resumeOkFrame());
+    const client = await ShamirClient.resume(platform, makeResumeOpts());
+    openedClients.push(client);
+
+    const received: Array<{ seq: unknown }> = [];
+    client.subscriptions.register(9007199254740993n, (ev) => received.push({ seq: ev.seq }));
+    socket.pushFrame(hexToBytes(NUMERIC_ROUTING_WIDTH_HEX));
+    socket.pushFrame(hexToBytes(NUMERIC_READY_WIDE_HEX));
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(received).toHaveLength(1);
+    expect(received[0].seq).toBe(0xffff_ffff_ffff_ffffn);
+    await client.close();
+  });
+
+  it('a numeric-looking frame that refuses the strict grammar terminates the client', async () => {
+    const { platform, socket } = platformWithSocket();
+    socket.pushFrame(resumeOkFrame());
+    const client = await ShamirClient.resume(platform, makeResumeOpts());
+    openedClients.push(client);
+
+    socket.pushFrame(hexToBytes(NUMERIC_UNKNOWN_KIND_HEX));
+    await new Promise((r) => setTimeout(r, 10));
+    // Terminal: every FUTURE request rejects with the same typed error.
+    await expect(client.ping()).rejects.toMatchObject({ name: 'ShamirDbError' });
+    await client.close().catch(() => undefined);
+  });
+
+  it('named frames still take the string-keyed path (no format bleed)', async () => {
+    const { platform, socket } = platformWithSocket();
+    socket.pushFrame(resumeOkFrame());
+    const client = await ShamirClient.resume(platform, makeResumeOpts());
+    openedClients.push(client);
+
+    const unrouted: Array<Record<string, unknown>> = [];
+    client.onUnroutedFrame = (frame) => unrouted.push(frame);
+    const pending = client.ping();
+    socket.pushFrame(encode({ rid: 1, res: encode({ kind: 'pong' }) }));
+    socket.pushFrame(encode({ push: 'ready', sub: 4, seq: 0 })); // named push
+    socket.pushFrame(encode({ sub: 7 })); // data lookalike, no `push` key
+    await pending;
+    await new Promise((r) => setTimeout(r, 10));
+    // Named push routed to the router; the lookalike ignored.
+    expect(unrouted).toHaveLength(1);
+    expect(unrouted[0]).toEqual({ sub: 7 });
+    await client.close();
   });
 });

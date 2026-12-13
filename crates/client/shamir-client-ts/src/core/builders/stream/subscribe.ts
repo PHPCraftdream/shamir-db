@@ -15,7 +15,9 @@ import type {
   DeliverMode,
   SubscribeOp,
   UnsubscribeOp,
+  SubId,
 } from '../../types/stream/subscribe.js';
+import { normalizeSubId } from '../../support/wire-dict/adapters/impl/c4k/subscription/ids.js';
 import { filter } from '../read/filter.js';
 import { Batch } from '../write/batch.js';
 
@@ -51,7 +53,8 @@ export interface SubscribeSource {
 /** Options for the subscribe builder. */
 export interface SubscribeOpts {
   initial?: boolean;
-  fromVersion?: number;
+  /** Exact u64 journal position: safe number or bigint. */
+  fromVersion?: SubId;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -146,7 +149,7 @@ export function subscribe(
   const op: SubscribeOp = { subscribe: wireSources };
   if (deliver) op.deliver = deliver;
   if (opts?.initial) op.initial = true;
-  if (opts?.fromVersion !== undefined) op.from_version = opts.fromVersion;
+  if (opts?.fromVersion !== undefined) op.from_version = normalizeSubId(opts.fromVersion);
 
   return op;
 }
@@ -155,6 +158,6 @@ export function subscribe(
  * Build a wire `UnsubscribeOp`.
  * Returns `{ unsubscribe: subId }` ready to be passed to `batch.add()`.
  */
-export function unsubscribeOp(subId: number): UnsubscribeOp {
-  return { unsubscribe: subId };
+export function unsubscribeOp(subId: SubId): UnsubscribeOp {
+  return { unsubscribe: normalizeSubId(subId) };
 }
