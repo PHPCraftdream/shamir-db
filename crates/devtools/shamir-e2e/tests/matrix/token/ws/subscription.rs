@@ -321,6 +321,26 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
     .expect("public connect");
     guard.mark("client connected through the relay");
 
+    // A snapshot Event exists only when the table has rows at subscribe
+    // time (an empty snapshot emits Ready alone), so the writer seeds one
+    // row BEFORE the subscribe. The writer dials the fixture directly: the
+    // relay still captures only the subscriber's first frame.
+    let writer = tokio::time::timeout(
+        AWAIT,
+        Client::connect_token_ws(TokenWsOptions::new(
+            fixture.plain_endpoint(),
+            ApiToken::new(writer_token).expect("well-formed token"),
+        )),
+    )
+    .await
+    .expect("writer connect timeout")
+    .expect("writer connect");
+    tokio::time::timeout(AWAIT, writer.execute("default", insert_batch("snap")))
+        .await
+        .expect("seed timeout")
+        .expect("seed row");
+    guard.mark("seed row written before subscribe");
+
     // (i) The subscribe IS the client's first request: its captured wire
     // body equals the shared named encoding of the same builder batch.
     let sub_request = subscribe_batch("sub");
@@ -345,7 +365,8 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
     // (ii) The legacy grant map in the value slot carries the granted id.
     let sub = grant_sub_from_value(&resp, "sub");
 
-    // (iii) Snapshot Event BEFORE Ready, then a mutation Event.
+    // (iii) Snapshot Event BEFORE Ready, then a mutation Event (the seed
+    // row written before the subscribe is the snapshot).
     let mut handle = client.subscribe_push(sub);
     let snapshot = tokio::time::timeout(AWAIT, handle.next())
         .await
@@ -363,16 +384,6 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
     assert_eq!(ready.seq, 1);
     guard.mark("snapshot then ready observed in order");
 
-    let writer = tokio::time::timeout(
-        AWAIT,
-        Client::connect_token_ws(TokenWsOptions::new(
-            fixture.plain_endpoint(),
-            ApiToken::new(writer_token).expect("well-formed token"),
-        )),
-    )
-    .await
-    .expect("writer connect timeout")
-    .expect("writer connect");
     tokio::time::timeout(AWAIT, writer.execute("default", insert_batch("live")))
         .await
         .expect("mutation timeout")

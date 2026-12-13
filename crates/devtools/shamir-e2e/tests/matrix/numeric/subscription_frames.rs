@@ -439,11 +439,16 @@ pub(super) fn assert_event_frame(
     assert_eq!(push.kind, "event", "outer kind");
     assert_eq!(push.seq, seq, "outer seq");
     let data = push.data.as_deref().expect("event carries one data bin");
-    // Outer header byte-exact: every byte through the bin8 length marker.
-    let mut header = named_push_frame("event", push.sub, push.seq, Some(&[]));
-    header.pop(); // drop the placeholder zero-length body
-    assert_eq!(&payload[..header.len()], &header[..], "event outer header");
-    assert_eq!(payload.len(), header.len() + data.len(), "no outer tail");
+    // Whole-frame byte-exact: the encoder builds the COMPLETE frame with
+    // the real data bin (no header arithmetic, no placeholder popping).
+    let expected = named_push_frame("event", push.sub, push.seq, Some(data));
+    assert_eq!(
+        payload,
+        expected,
+        "event frame byte-exact; actual: {}; expected: {}",
+        hex_bounded(payload, 160),
+        hex_bounded(&expected, 160)
+    );
     // Inner payload walked strictly.
     let mut cur = Cur::new(data);
     cur.expect_map(5).expect("event data map arity 5");

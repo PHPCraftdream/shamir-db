@@ -645,7 +645,9 @@ async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
             .expect("send peer subscribe");
         let res = next_reply(&mut peer, &mut peer_stash, 1).expect("peer subscribe ack");
         let peer_sub = capture_grant_sub(&res);
-        assert_ne!(sub, peer_sub, "each connection holds its own sub id");
+        // Ids are PER-CONNECTION counters, so both connections may hold
+        // the same id: the leg proves ROUTING, not id uniqueness — each
+        // connection receives exactly the events of its OWN subscription.
 
         // One mutation: BOTH bridges emit named events for their own id
         // (the peer's own early pushes are stashed, never dropped).
