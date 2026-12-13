@@ -203,16 +203,26 @@ fn populated_reactive_parity_is_sixty_bytes() {
 }
 
 /// §2 two-layer Event: the bin payload is the complete 19-byte
-/// `SubscriptionData` root (not the 17-byte bare record map).
+/// `SubscriptionData` root (not the 17-byte bare record map); the outer
+/// `data` bin header sits at bytes 8..10 and the payload follows it.
 #[test]
 fn two_layer_event_bin_is_the_full_union_root() {
     let mut bin = hex(RECORDS_HEX);
     assert_eq!(bin.len(), 19);
     let mut frame = hex(TWO_LAYER_EVENT_PREFIX_HEX);
     frame.append(&mut bin);
-    assert_eq!(&frame[10..12], &[0xc4, 0x13]);
-    let data = decode_subscription_data(&frame[12..]).expect("bin payload");
-    assert!(matches!(data, SubscriptionData::Records(_)));
+    assert_eq!(
+        &frame[8..10],
+        &[0xc4, 0x13],
+        "bin header at bytes 8..10: frame = {:02x?}",
+        frame
+    );
+    let data = decode_subscription_data(&frame[10..]).expect("bin payload");
+    assert!(
+        matches!(data, SubscriptionData::Records(_)),
+        "expected variant 0 in payload {:02x?}",
+        &frame[10..]
+    );
 }
 
 /// §1 raw-key note: the storage key `[c1]` rides as the hex TEXT `c1`

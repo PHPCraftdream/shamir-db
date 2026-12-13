@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeSet;
 use std::fmt;
 
+use super::data::StrictU64;
 use super::error::SubscriptionWireError;
 use crate::wire::codec::{wire_decode, wire_encode};
 
@@ -155,7 +156,9 @@ impl Serialize for SubscriptionPush {
         map.serialize_entry(&1u64, &self.sub)?;
         map.serialize_entry(&2u64, &self.seq)?;
         if let Some(data) = &self.data {
-            map.serialize_entry(&3u64, data)?;
+            // The bin adapter: the data rides as MessagePack BIN (c4/c5/c6),
+            // never as a sequence of byte integers.
+            map.serialize_entry(&3u64, &BinCodec(data))?;
         }
         if let Some(gap_at) = &self.gap_at {
             map.serialize_entry(&4u64, gap_at)?;
@@ -167,6 +170,17 @@ impl Serialize for SubscriptionPush {
 impl<'de> Deserialize<'de> for SubscriptionPush {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_map(PushVisitor)
+    }
+}
+
+/// `&[u8]` serialized ONLY as a MessagePack bin — the wire contract for
+/// the push `data` member (`c4`/`c5`/`c6`), never a sequence of byte
+/// integers.
+struct BinCodec<'a>(&'a [u8]);
+
+impl Serialize for BinCodec<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
     }
 }
 
@@ -209,20 +223,23 @@ impl<'de> Visitor<'de> for PushVisitor {
         let mut data: Option<Vec<u8>> = None;
         let mut gap_at: Option<u64> = None;
         let mut seen = BTreeSet::new();
-        while let Some(id) = map.next_key::<u64>()? {
-            if !seen.insert(id) {
-                return Err(de::Error::custom(format!("duplicate push field id {id}")));
+        while let Some(id) = map.next_key::<StrictU64>()? {
+            if !seen.insert(id.0) {
+                return Err(de::Error::custom(format!(
+                    "duplicate push field id {}",
+                    id.0
+                )));
             }
             match id {
-                0 => kind = Some(map.next_value()?),
-                1 => sub = Some(map.next_value()?),
-                2 => seq = Some(map.next_value()?),
+                0 => kind = Some(map.next_value::<StrictU64>()?.0),
+                1 => sub = Some(map.next_value::<StrictU64>()?.0),
+                2 => seq = Some(map.next_value::<StrictU64>()?.0),
                 3 => {
                     data = Some(map.next_value::<RawBin>()?.0);
                 }
-                4 => gap_at = Some(map.next_value()?),
+                4 => gap_at = Some(map.next_value::<StrictU64>()?.0),
                 _ => {
-                    return Err(de::Error::custom(format!("unknown push field id {id}")));
+                    return Err(de::Error::custom(format!("unknown push field id {}", id.0)));
                 }
             }
         }

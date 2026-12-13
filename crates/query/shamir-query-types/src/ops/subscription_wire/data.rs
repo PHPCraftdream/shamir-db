@@ -105,6 +105,30 @@ pub enum SubscriptionData {
     ReactiveError(ReactiveError),
 }
 
+/// A u64 that accepts ONLY unsigned MessagePack markers (positive
+/// fixint, uint8/16/32/64). Signed markers (d0..d3) and floats are
+/// refused even when the value would fit — field keys, union tags, ids,
+/// op tags and commit versions of the whole subscription wire are
+/// strictly unsigned (shared by `grant` and `envelope`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StrictU64(pub(super) u64);
+
+impl<'de> Deserialize<'de> for StrictU64 {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct UnsignedVisitor;
+        impl<'de> Visitor<'de> for UnsignedVisitor {
+            type Value = StrictU64;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an unsigned MessagePack integer")
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<StrictU64, E> {
+                Ok(StrictU64(v))
+            }
+        }
+        deserializer.deserialize_any(UnsignedVisitor)
+    }
+}
+
 fn op_id(op: SubscriptionDataOp) -> u64 {
     match op {
         SubscriptionDataOp::Put => 0,
@@ -158,19 +182,20 @@ impl<'de> Visitor<'de> for RecordVisitor {
         let mut value_present = false;
         let mut commit_version: Option<u64> = None;
         let mut seen = BTreeSet::new();
-        while let Some(id) = map.next_key::<u64>()? {
+        while let Some(id) = map.next_key::<StrictU64>()? {
+            let id = id.0;
             if !seen.insert(id) {
                 return Err(de::Error::custom(format!("duplicate record field id {id}")));
             }
             match id {
                 0 => table = Some(map.next_value()?),
-                1 => op = Some(map.next_value()?),
+                1 => op = Some(map.next_value::<StrictU64>()?.0),
                 2 => key = Some(map.next_value()?),
                 3 => {
                     value_present = true;
                     value = Some(map.next_value()?);
                 }
-                4 => commit_version = Some(map.next_value()?),
+                4 => commit_version = Some(map.next_value::<StrictU64>()?.0),
                 _ => {
                     return Err(de::Error::custom(format!("unknown record field id {id}")));
                 }
@@ -261,7 +286,8 @@ impl<'de> Visitor<'de> for KeyRecordVisitor {
         let mut key: Option<Value<String>> = None;
         let mut commit_version: Option<u64> = None;
         let mut seen = BTreeSet::new();
-        while let Some(id) = map.next_key::<u64>()? {
+        while let Some(id) = map.next_key::<StrictU64>()? {
+            let id = id.0;
             if !seen.insert(id) {
                 return Err(de::Error::custom(format!(
                     "duplicate key-change field id {id}"
@@ -269,9 +295,9 @@ impl<'de> Visitor<'de> for KeyRecordVisitor {
             }
             match id {
                 0 => table = Some(map.next_value()?),
-                1 => op = Some(map.next_value()?),
+                1 => op = Some(map.next_value::<StrictU64>()?.0),
                 2 => key = Some(map.next_value()?),
-                3 => commit_version = Some(map.next_value()?),
+                3 => commit_version = Some(map.next_value::<StrictU64>()?.0),
                 4 => return Err(de::Error::custom("a Keys payload carries no value member")),
                 _ => {
                     return Err(de::Error::custom(format!(
@@ -358,10 +384,10 @@ impl<'de> Visitor<'de> for SubscriptionDataVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let Some(tag) = map.next_key::<u64>()? else {
+        let Some(tag) = map.next_key::<StrictU64>()? else {
             return Err(de::Error::custom("empty subscription data union map"));
         };
-        let value = match tag {
+        let value = match tag.0 {
             RECORDS_TAG => Self::Value::Records(map.next_value()?),
             KEYS_TAG => Self::Value::Keys(map.next_value()?),
             REACTIVE_SUCCESS_TAG => Self::Value::ReactiveSuccess(Box::new(map.next_value()?)),

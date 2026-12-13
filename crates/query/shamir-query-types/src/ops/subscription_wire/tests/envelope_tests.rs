@@ -100,8 +100,18 @@ fn two_layer_event_frame_encodes() {
     let push = SubscriptionPush::event(1, 2, bin.clone());
     let mut expected = hex("8400000101020203c413");
     expected.append(&mut bin);
-    assert_eq!(encode_push(&push).expect("encode"), expected);
-    assert_eq!(decode_push(&expected).expect("decode"), push);
+    let actual = encode_push(&push).expect("encode");
+    assert_eq!(
+        actual, expected,
+        "the data member must ride as a bin (c4 13 + payload), frame = {:02x?}",
+        actual
+    );
+    assert_eq!(
+        decode_push(&expected).expect("decode"),
+        push,
+        "decoded push fields must round-trip, frame = {:02x?}",
+        expected
+    );
 }
 
 fn kind_debug(kind: PushKind) -> &'static str {
