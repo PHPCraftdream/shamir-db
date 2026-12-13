@@ -220,9 +220,15 @@ pub(crate) fn take_projected_reply(codec: BodyCodec) -> Option<Vec<u8>> {
 /// the whole decode-to-reply path so [`stash_projected_reply`] (written by
 /// `execute_with_rid`) and [`take_projected_reply`] (read by the reply
 /// assembly) see the same cell. Outside a scope both are silent no-ops.
-pub(crate) async fn with_projected_reply_slot<F: std::future::Future>(fut: F) -> F::Output {
+pub(crate) async fn with_projected_reply_slot<F, Fut>(make: F) -> Fut::Output
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future,
+{
+    // The (large) handler future is built INSIDE the scope, not passed by value:
+    // moving it through the wrappers would stack-copy it three times.
     PROJECTED_REPLY
-        .scope(std::cell::RefCell::new(None), fut)
+        .scope(std::cell::RefCell::new(None), async move { make().await })
         .await
 }
 

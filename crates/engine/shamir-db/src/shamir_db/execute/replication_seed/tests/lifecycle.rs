@@ -14,7 +14,7 @@ use shamir_query_types::admin::{
     ReplDirection, ReplMode, ReplScope, ReplStream, SeedRepositoryLiveStatus, SeedStatusRow,
     SeedSubscriptionLiveStatus, SubAction,
 };
-use shamir_query_types::batch::BatchOp;
+use shamir_query_types::batch::{BatchOp, ExecPolicy};
 use shamir_query_types::read::query_record::QueryRecord;
 use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
@@ -24,7 +24,6 @@ use shamir_types::types::value::QueryValue;
 use super::super::catalogue::rows;
 use super::validation::{hello, receipt, MetadataCase};
 use crate::access::Actor;
-use crate::query::batch::ExecPolicy;
 use crate::{AdminExecOptions, AdminReplyCodec, ResumeProbe, SeedRefusal, ShamirDb};
 
 struct Probe(ReplResponse);
@@ -975,7 +974,7 @@ async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
     assert_eq!(fallback.fields(), &make_record(false), "fields intact");
 
     // Unmodelled record: an explicit numeric refusal; named serves it.
-    let home = home(false).await;
+    let home = self::home(false).await;
     super::super::catalogue::persist(&home, make_record(true))
         .await
         .unwrap();

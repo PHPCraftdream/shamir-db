@@ -19,8 +19,8 @@ use shamir_client::{BodyCodec, Client, ConnectOptions};
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
 use shamir_server::replication::{
-    build_prod_factory, build_prod_factory_with_codec, ReplError, ReplSource, ReplSourceFactory,
-    ReplicatorPassword, Subscription, SubscriptionSupervisor,
+    build_prod_factory_with_codec, ReplError, ReplSourceFactory, ReplicatorPassword, Subscription,
+    SubscriptionSupervisor,
 };
 use zeroize::Zeroizing;
 

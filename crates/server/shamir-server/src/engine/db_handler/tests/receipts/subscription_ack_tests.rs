@@ -161,7 +161,7 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
         crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric)
             .with_cohort(CohortSelector::opted_in());
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
-    run_with_guard_slot(with_projected_reply_slot(async {
+    run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
             .execute_with_rid(
                 &ctx,
@@ -223,7 +223,7 @@ async fn default_selector_numeric_request_keeps_the_legacy_named_grant_bytes() {
     let ctx =
         crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
-    run_with_guard_slot(with_projected_reply_slot(async {
+    run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
             .execute_with_rid(
                 &ctx,
@@ -262,7 +262,7 @@ async fn oversize_ack_removes_all_reservations_and_emits_no_bytes() {
     let ctx =
         crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric)
             .with_cohort(CohortSelector::opted_in());
-    run_with_guard_slot(with_projected_reply_slot(async {
+    run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
             .execute_with_rid(
                 &ctx,

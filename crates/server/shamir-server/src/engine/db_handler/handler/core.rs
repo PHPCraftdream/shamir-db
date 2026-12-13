@@ -571,9 +571,9 @@ impl RequestHandler for ShamirDbHandler {
                 };
             #[cfg(test)]
             self.begin_pause.note_decoded_request();
-            crate::db_handler::subscribe_handler::with_projected_reply_slot(
-                self.handle_decoded_with_request_id(session, request, conn, request_id, codec),
-            )
+            crate::db_handler::subscribe_handler::with_projected_reply_slot(|| {
+                self.handle_decoded_with_request_id(session, request, conn, request_id, codec)
+            })
             .await
         })
     }
@@ -589,9 +589,9 @@ impl ShamirDbHandler {
         codec: BodyCodec,
     ) -> Result<Vec<u8>, String> {
         // R4b-1 — compatibility path has no request id; rid callers use the variant below.
-        crate::db_handler::subscribe_handler::with_projected_reply_slot(
-            self.handle_decoded_with_request_id(session, request, conn, None, codec),
-        )
+        crate::db_handler::subscribe_handler::with_projected_reply_slot(|| {
+            self.handle_decoded_with_request_id(session, request, conn, None, codec)
+        })
         .await
     }
     /// R4b-1 — rid-carrying variant of [`Self::handle_decoded`]. The

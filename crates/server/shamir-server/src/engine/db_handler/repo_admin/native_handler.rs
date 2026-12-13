@@ -117,11 +117,11 @@ impl NativeDbHandler for ShamirDbHandler {
         codec: BodyCodec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>> {
         Box::pin(
-            crate::db_handler::subscribe_handler::with_projected_reply_slot(
+            crate::db_handler::subscribe_handler::with_projected_reply_slot(|| {
                 ShamirDbHandler::handle_decoded_with_request_id(
                     self, session, request, conn, client_rid, codec,
-                ),
-            ),
+                )
+            }),
         )
     }
 

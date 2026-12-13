@@ -147,7 +147,7 @@ async fn ack_at_the_exact_measured_limit_is_accepted_gate_released_slot_stays() 
     let (db, registry, conn) = sub_db_with_push(sink.clone()).await;
     let (final_response, mut activation, encoded) = hold_granted_activation(&db, &conn).await;
     let limit = encoded.len();
-    run_with_guard_slot(with_projected_reply_slot(async {
+    run_with_guard_slot(with_projected_reply_slot(|| async {
         let refusal = finalize_reply(
             &final_response,
             Some(&mut activation),
@@ -199,7 +199,7 @@ async fn ack_one_byte_over_the_measured_limit_refuses_and_cleans_every_reservati
         "the reservation exists before the size check"
     );
     let limit = encoded.len() - 1;
-    run_with_guard_slot(with_projected_reply_slot(async {
+    run_with_guard_slot(with_projected_reply_slot(|| async {
         let refusal = finalize_reply(
             &final_response,
             Some(&mut activation),
