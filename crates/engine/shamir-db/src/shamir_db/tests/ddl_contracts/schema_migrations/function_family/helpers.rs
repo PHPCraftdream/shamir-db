@@ -11,7 +11,7 @@ use shamir_query_types::admin::types::schema_migration::{
 use shamir_query_types::batch::BatchOp;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
 
-use super::super::helpers::{checksum, persistent_db};
+use super::super::helpers::{checksum, persistent_db, reply_value};
 use crate::engine::repo::{repo_types::BoxRepoFactory, RepoConfig};
 use crate::query::batch::{BatchError, BatchResponse};
 use crate::shamir_db::system_store::{DatabaseIdentity, MigrationHistory, SystemStoreConfig};
@@ -173,9 +173,7 @@ pub(super) async fn run_op(db: &ShamirDb, op: BatchOp) -> Result<QueryValue, Bat
     let mut batch = Batch::new();
     batch.op("op", op);
     let response = run_batch(db, batch).await?;
-    Ok(super::helpers::reply_value(
-        &response.results["op"].records[0],
-    ))
+    Ok(reply_value(&response.results["op"].records[0]))
 }
 
 pub(super) async fn run_apply(
