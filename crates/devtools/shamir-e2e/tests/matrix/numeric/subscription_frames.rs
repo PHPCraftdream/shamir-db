@@ -71,10 +71,11 @@ pub(super) fn named_push_frame(kind: &str, sub: u64, seq: u64, data: Option<&[u8
 /// alias's value slot.
 pub(super) fn named_grant_slice(sub: u64) -> Vec<u8> {
     assert!(sub < 0x80, "captured sub id stays in fixint range");
+    // TMap insertion order: subscription_grant, sources_count, then the
+    // handler inserts `sub`. All strings through enc_str (fixstr up to 31
+    // bytes - `subscription_grant` is 18 chars, so 0xb2, NOT str8).
     let mut out = vec![0x83];
-    out.push(0xd9);
-    out.push(18);
-    out.extend_from_slice(b"subscription_grant");
+    enc_str(&mut out, "subscription_grant");
     out.push(0xc3);
     enc_str(&mut out, "sources_count");
     out.push(0x01);
@@ -87,10 +88,9 @@ pub(super) fn named_grant_slice(sub: u64) -> Vec<u8> {
 /// sub_id: <id>}` (17 chars → `str8`).
 pub(super) fn named_unsubscribe_slice(sub_id: u64) -> Vec<u8> {
     assert!(sub_id < 0x80, "captured sub id stays in fixint range");
+    // Runner insertion order: unsubscribe_grant, sub_id (17 chars, fixstr).
     let mut out = vec![0x82];
-    out.push(0xd9);
-    out.push(17);
-    out.extend_from_slice(b"unsubscribe_grant");
+    enc_str(&mut out, "unsubscribe_grant");
     out.push(0xc3);
     enc_str(&mut out, "sub_id");
     out.push(sub_id as u8);
@@ -124,6 +124,38 @@ pub(super) fn count_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
         .windows(needle.len())
         .filter(|window| *window == needle)
         .count()
+}
+
+/// Bounded hex dump for failure diagnostics: at most `max` bytes.
+pub(super) fn hex_bounded(bytes: &[u8], max: usize) -> String {
+    let shown = bytes.len().min(max);
+    let mut out = String::new();
+    for (index, byte) in bytes[..shown].iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        out.push_str(&format!("{byte:02x}"));
+    }
+    if bytes.len() > shown {
+        out.push_str(&format!(" ... (+{} bytes)", bytes.len() - shown));
+    }
+    out
+}
+
+/// The reply region around the ASCII key `subscription_grant` (the grant
+/// the search looks for), or the first 96 bytes of the reply when the key
+/// is absent - so a failing byte search names its cause from the log.
+pub(super) fn grant_region(res: &[u8]) -> String {
+    let key = b"subscription_grant";
+    let at = res.windows(key.len()).position(|window| window == key);
+    match at {
+        Some(at) => {
+            let lo = at.saturating_sub(48);
+            let hi = (at + key.len() + 48).min(res.len());
+            format!("region [{lo}..{hi}]: {}", hex_bounded(&res[lo..hi], 144))
+        }
+        None => format!("key absent; first 96 bytes: {}", hex_bounded(res, 96)),
+    }
 }
 
 // --- strict named frame reader (capture support) -----------------------------
@@ -465,7 +497,9 @@ pub(super) fn capture_grant_sub(res: &[u8]) -> u64 {
     assert_eq!(
         count_occurrences(res, &prefix),
         1,
-        "legacy grant map occurs exactly once"
+        "legacy grant map occurs exactly once; expected slice: {}; {}",
+        hex_bounded(&prefix, 96),
+        grant_region(res)
     );
     let at = res
         .windows(prefix.len())
@@ -475,7 +509,9 @@ pub(super) fn capture_grant_sub(res: &[u8]) -> u64 {
     assert_eq!(
         count_occurrences(res, &named_grant_slice(sub)),
         1,
-        "full grant slice (captured id) occurs exactly once"
+        "full grant slice (captured id) occurs exactly once; expected slice: {}; {}",
+        hex_bounded(&named_grant_slice(sub), 96),
+        grant_region(res)
     );
     sub
 }

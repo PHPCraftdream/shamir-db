@@ -804,11 +804,18 @@ async fn shutdown(fixture: TokenFixture, guard: &FlakeGuard) {
 
 // --- REST subscription denial legs (report 463 §2, lane 1 OFF) ---------------
 //
-// The REST scope refuses Subscribe AND Unsubscribe before dispatch and
-// answers with HTTP 400 and the DB error `not_supported_over_rest` in the
-// selected reply codec. These legs prove that refusal for VALID
-// authorized requests of both codecs, that nothing of a mixed write
-// lands, and that a following permitted request still works.
+// The REST scope refuses Subscribe AND Unsubscribe before dispatch: HTTP
+// 400 + `not_supported_over_rest` in the request's codec, nothing of a
+// mixed write lands, a following permitted request still works.
+/// Bounded hex dump for failure diagnostics (at most `max` bytes).
+fn hex_bounded(bytes: &[u8], max: usize) -> String {
+    let shown = &bytes[..bytes.len().min(max)];
+    let mut hexes: Vec<String> = shown.iter().map(|byte| format!("{byte:02x}")).collect();
+    if bytes.len() > shown.len() {
+        hexes.push(format!("... (+{} bytes)", bytes.len() - shown.len()));
+    }
+    hexes.join(" ")
+}
 
 /// The typed `DbRequest::Execute` for one batch.
 fn subscription_execute_request(batch: BatchRequest) -> DbRequest {
@@ -819,18 +826,20 @@ fn subscription_execute_request(batch: BatchRequest) -> DbRequest {
     }
 }
 
-/// The byte-exact named error body: `DbResponse::Error { code, message }`
-/// with both values `not_supported_over_rest` (22 chars → `str8` 0xd9 0x16).
+/// The refusal body from the SHARED named encoder over the same typed
+/// `DbResponse::Error` (`code` = `message` = `not_supported_over_rest`).
 fn named_error_not_supported_over_rest() -> Vec<u8> {
-    let mut out = vec![0x83];
-    out.extend_from_slice(b"\xa4kind\xa5error\xa4code\xd9\x16");
-    out.extend_from_slice(b"not_supported_over_rest");
-    out.extend_from_slice(b"\xa7message\xd9\x16");
-    out.extend_from_slice(b"not_supported_over_rest");
-    out
+    encode_reply(
+        &DbResponse::Error {
+            code: "not_supported_over_rest".into(),
+            message: "not_supported_over_rest".into(),
+        },
+        SniffCodec::Named,
+    )
+    .expect("named error body encode")
 }
 
-/// A valid, complete subscribe request on `items` (with initial snapshot).
+/// A valid, complete subscribe request on `items` (with snapshot).
 fn subscribe_batch() -> BatchRequest {
     let mut batch = Batch::new();
     batch.id("sub-req");
@@ -847,8 +856,7 @@ fn unsubscribe_batch(sub_id: u64) -> BatchRequest {
     batch.build()
 }
 
-/// A MIXED batch: an insert AND a subscribe — the REST refusal happens
-/// before dispatch, so the insert must not land either.
+/// A MIXED batch: insert + subscribe (the refusal precedes dispatch).
 fn mixed_write_and_subscribe_batch() -> BatchRequest {
     let mut batch = Batch::new();
     batch.id("mixed-req");
@@ -861,7 +869,7 @@ fn mixed_write_and_subscribe_batch() -> BatchRequest {
     batch.build()
 }
 
-/// Named-coded request body of one batch (the shared named encoder).
+/// Named-coded body (the shared named encoder).
 fn named_request_body(batch: &BatchRequest) -> Vec<u8> {
     encode_reply(
         &subscription_execute_request(batch.clone()),
@@ -870,16 +878,14 @@ fn named_request_body(batch: &BatchRequest) -> Vec<u8> {
     .expect("named request body encode")
 }
 
-/// Numeric-coded request body of one batch (the shared numeric encoder).
+/// Numeric-coded body (the shared numeric encoder).
 fn numeric_request_body(batch: &BatchRequest) -> Vec<u8> {
     wire_encode(&subscription_execute_request(batch.clone())).expect("numeric request body encode")
 }
 
-/// Leg 3 (named): valid authorized named POSTs of a Subscribe, of an
-/// Unsubscribe and of a mixed write+subscribe are refused with HTTP 400
-/// and the byte-exact named `not_supported_over_rest` error body; the
-/// mixed write lands nothing, and a following permitted read returns
-/// HTTP 200.
+/// Leg 3 (named): Subscribe / Unsubscribe / mixed write+subscribe POSTs
+/// refused with 400 + the byte-exact named refusal body; no side effect,
+/// a following permitted read returns 200.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rest_named_subscribe_and_unsubscribe_posts_are_refused_400() {
     let guard = FlakeGuard::new("rest named subscription refusal leg");
@@ -892,12 +898,8 @@ async fn rest_named_subscribe_and_unsubscribe_posts_are_refused_400() {
         ("unsubscribe", unsubscribe_batch(1)),
         ("mixed write + subscribe", mixed_write_and_subscribe_batch()),
     ] {
-        let (status, body) = raw_rest_post(
-            fixture.plain,
-            &fixture.read_write,
-            &named_request_body(&batch),
-        )
-        .await;
+        let request = named_request_body(&batch);
+        let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, &request).await;
         assert_eq!(status, 400, "{label} is a bad request over REST");
         assert_eq!(
             sniff_root(&body),
@@ -905,8 +907,11 @@ async fn rest_named_subscribe_and_unsubscribe_posts_are_refused_400() {
             "{label} refusal is named-coded"
         );
         assert_eq!(
-            body, expected_error,
-            "{label} refusal body is the byte-exact not_supported_over_rest error"
+            body,
+            expected_error,
+            "{label} refusal body byte-exact; actual: {}; expected: {}",
+            hex_bounded(&body, 128),
+            hex_bounded(&expected_error, 128)
         );
     }
 
@@ -952,29 +957,24 @@ async fn rest_numeric_subscribe_and_unsubscribe_posts_are_refused_400() {
         ("unsubscribe", unsubscribe_batch(1)),
         ("mixed write + subscribe", mixed_write_and_subscribe_batch()),
     ] {
-        let (status, body) = raw_rest_post(
-            fixture.plain,
-            &fixture.read_write,
-            &numeric_request_body(&batch),
-        )
-        .await;
+        let request = numeric_request_body(&batch);
+        let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, &request).await;
         assert_eq!(status, 400, "numeric {label} is a bad request over REST");
         assert_eq!(
             sniff_root(&body),
             Ok(SniffCodec::Numeric),
             "numeric {label} refusal is numeric-coded"
         );
-        let decoded = wire_decode::<DbResponse>(&body).expect("numeric error body decodes");
-        match decoded {
-            DbResponse::Error { code, message } => {
-                assert_eq!(code, "not_supported_over_rest", "{label} refusal code");
-                assert_eq!(
-                    message, "not_supported_over_rest",
-                    "{label} refusal message"
-                );
-            }
-            other => panic!("expected Error, got {other:?}"),
-        }
+        let DbResponse::Error { code, message } =
+            wire_decode::<DbResponse>(&body).expect("numeric error body decodes")
+        else {
+            panic!("expected Error, got {}", hex_bounded(&body, 128))
+        };
+        assert_eq!(code, "not_supported_over_rest", "{label} refusal code");
+        assert_eq!(
+            message, "not_supported_over_rest",
+            "{label} refusal message"
+        );
     }
 
     // The mixed write landed NOTHING: the table is still empty.
