@@ -674,8 +674,9 @@ impl Client {
             let removed = self.state.pending.map.remove_sync(&rid).map(|(_, tx)| tx);
             if removed.is_none() {
                 let payload = await_pending_response(rx, None, &self.state, rid).await?;
-                let (response, codec, _) = decode_db_response_checked(&payload, &expected_slots)?;
-                return Ok((crate::visibility::map_response(response)?, codec));
+                let (response, codec, grants) =
+                    decode_db_response_checked(&payload, &expected_slots)?;
+                return Ok((crate::visibility::map_response(response)?, codec, grants));
             }
             return Err(ClientError::transport("send", e));
         }
@@ -978,6 +979,6 @@ pub(crate) fn should_advertise_interner_epochs(server_version: u8, _has_epochs: 
 }
 
 mod execute;
-mod grant_projection;
+pub(super) mod grant_projection;
 #[cfg(test)]
 mod hostile_input;

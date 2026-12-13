@@ -44,7 +44,7 @@ fn query_result(value_hex: &str) -> String {
 fn subscribe_request(aliases: &[&str]) -> shamir_query_types::wire::DbRequest {
     let mut batch = Batch::new();
     for alias in aliases {
-        batch.subscribe(alias, Subscribe::table("users").build());
+        batch.subscribe(*alias, Subscribe::table("users").build());
     }
     shamir_query_types::wire::DbRequest::Execute {
         query_version: shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION,
