@@ -13,10 +13,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { checkGrant, decodeBatchGrantRoot, readGrantResultSlot } from '../grant-slot.js';
-import { bindBatchGrantSlots, clearBatchGrantSlots, boundBatchGrantSlots } from '../../c4l/batch-response.js';
-import { BATCH_RESPONSE_ADAPTER } from '../../c4l/batch-response.js';
-import { StrictReader, type WireValue } from '../../../../primitives/reader.js';
-import { WireWriter } from '../../../../primitives/writer.js';
+import { bindBatchGrantSlots, clearBatchGrantSlots, boundBatchGrantSlots } from '../../../c4l/batch-response.js';
+import { BATCH_RESPONSE_ADAPTER } from '../../../c4l/batch-response.js';
+import { StrictReader, type WireValue } from '../../../../../primitives/reader.js';
+import { WireWriter } from '../../../../../primitives/writer.js';
 
 const hex = (s: string): Uint8Array =>
   Uint8Array.from((s.match(/.{2}/g) as string[]).map((h) => parseInt(h, 16)));
@@ -85,6 +85,13 @@ function batchBodyWithGrantSlot(value: WireValue): WireValue {
  * (`81 03 81 00 <batch>`), or a deliberately wrong shape when asked.
  */
 function dbRoot(payload: WireValue, variant = 3): Uint8Array {
+  return bytesOfValue({
+    entries: [{ key: variant, value: { entries: [{ key: 0, value: payload }] } }],
+  });
+}
+
+/** The bare batch body WITHOUT the field-0 wrapper (the refusal fixture). */
+function bareBatchRoot(payload: WireValue, variant = 3): Uint8Array {
   return bytesOfValue({ entries: [{ key: variant, value: payload }] });
 }
 
@@ -172,8 +179,9 @@ describe('numeric DB root with designated grant slots (wrapper {3: {0: body}})',
     const root = dbRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
     const checked = decodeBatchGrantRoot(root, new Map([['s', { type: 'subscribe', sourcesCount: 1 }]]));
     expect(checked.get('s')).toBeDefined();
-    if (checked.get('s')?.kind === 'subscribe') {
-      expect(checked.get('s')?.sub).toBe(7);
+    const grant = checked.get('s');
+    if (grant?.kind === 'subscribe') {
+      expect(grant.sub).toBe(7);
     }
   });
 
@@ -185,7 +193,7 @@ describe('numeric DB root with designated grant slots (wrapper {3: {0: body}})',
   });
 
   it('refuses the bare batch without the field-0 wrapper', () => {
-    const root = dbRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
+    const root = bareBatchRoot(batchBodyWithGrantSlot(vectorValue('subresultvalue-grant-active')));
     expect(() =>
       decodeBatchGrantRoot(root, new Map([['s', { type: 'subscribe', sourcesCount: 1 }]])),
     ).toThrow(/wrapper/i);

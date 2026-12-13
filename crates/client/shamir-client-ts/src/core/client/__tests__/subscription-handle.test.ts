@@ -73,7 +73,7 @@ describe('SubscriptionHandle', () => {
     const handle = new SubscriptionHandle(5, router);
 
     const events: number[] = [];
-    handle.on((ev) => events.push(ev.seq));
+    handle.on((ev) => events.push(ev.seq as number));
 
     router.route({ push: 'event', sub: 5, seq: 10 });
     router.route({ push: 'event', sub: 5, seq: 20 });

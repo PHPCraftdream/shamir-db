@@ -89,11 +89,11 @@ describe('outer SubscriptionPush root', () => {
 
   it('two_layer_event_bin_is_the_full_union_root (data_tests.rs)', () => {
     const frame = hex(TWO_LAYER_EVENT_HEX);
-    expect(frame[10]).toBe(0xc4);
-    expect(frame[11]).toBe(0x13);
-    // The bin payload (bytes 12..) is the complete 19-byte data root and
+    expect(frame[8]).toBe(0xc4);
+    expect(frame[9]).toBe(0x13);
+    // The bin payload (bytes 10..) is the complete 19-byte data root and
     // decodes as Records through the inner reader.
-    expect(frame.slice(12)).toEqual(hex(RECORDS_HEX));
+    expect(frame.slice(10)).toEqual(hex(RECORDS_HEX));
     expect(frame.length).toBe(29);
   });
 

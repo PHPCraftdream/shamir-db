@@ -310,6 +310,24 @@ function readStatusRow(reader: StrictReader, depth: number): Record<string, unkn
   return row;
 }
 
+/**
+ * Standalone `SeedRepositoryLiveStatus` row reader (the shared
+ * `SeedRepositoryLiveStatus`-family vector rows): the fixed 23-field
+ * declaration-order map, decoded exactly like the typed reply 8 row body.
+ */
+export function readRepositoryLiveStatus(reader: StrictReader, depth: number): Record<string, unknown> {
+  return { rowKind: 'repository', ...readFieldMap(reader, REPOSITORY_FIELDS, 'repository status', depth) };
+}
+
+/**
+ * Standalone `SeedCatalogueLiveStatus` row reader (the shared
+ * `SeedCatalogueLiveStatus`-family vector rows): the raw ordered
+ * subscription record over the modelled contract-index tables.
+ */
+export function readCatalogueLiveStatus(reader: StrictReader, depth: number): Record<string, unknown> {
+  return { rowKind: 'catalogue', ...readCatalogueMap(reader, CATALOGUE_TOP_KEYS, 'catalogue status', depth) };
+}
+
 function writeStatusRow(writer: WireWriter, value: unknown, depth: number): void {
   if (typeof value !== 'object' || value === null) {
     throw new TypeError('QueryRecord status row requires an object');

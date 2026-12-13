@@ -14,7 +14,7 @@ import {
 import { ApiToken } from '../../../../../entry/api-token.js';
 import { TokenTransportError } from '../../../../../core/protocol/token/errors.js';
 import { encode, decode } from '../../../../../core/protocol/framing.js';
-import { decodeTokenPush } from '../../../../../core/protocol/token/ws.js';
+import { decodeTokenPush, type TokenPush } from '../../../../../core/protocol/token/ws.js';
 import {
   assertCountCorpus,
   assertTyped,
@@ -513,7 +513,7 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
           // push/rid). Distinguish via the decoded structure: a valid push
           // for another sub is replayed by a LATE registration; anything
           // else proves live by the seed push reaching the sub0 handler.
-          let push: { push: string; sub: number; seq: number } | undefined;
+          let push: TokenPush | undefined;
           let decErr: unknown;
           try {
             const frame = decode(m.bytes);

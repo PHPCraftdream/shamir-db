@@ -21,7 +21,7 @@
 import { WireStrictError } from '../../../../primitives/errors.js';
 import { StrictReader } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
-import { normalizeSubId, type SubId } from './ids.js';
+import { normalizeSubId, normalizeU64, type SubId } from './ids.js';
 
 /** Result-value slot tag of `SubscribeGrant`. */
 export const SUBSCRIBE_GRANT_TAG = 9;

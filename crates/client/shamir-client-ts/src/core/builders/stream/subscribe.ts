@@ -21,6 +21,8 @@ import { normalizeSubId } from '../../support/wire-dict/adapters/impl/c4k/subscr
 import { filter } from '../read/filter.js';
 import { Batch } from '../write/batch.js';
 
+export type { SubId };
+
 // ── Public config types ─────────────────────────────────────────────
 
 /** User-facing event name. `'any'` maps to wire `'all'`. */

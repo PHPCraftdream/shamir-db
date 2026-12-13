@@ -1,7 +1,32 @@
 import { describe, it, expect } from 'vitest';
 import { SubscriptionRouter } from '../subscription-router.js';
-import type { PushEnvelope } from '../../types/stream/subscribe.js';
+import { SubscriptionHandle } from '../subscription-handle.js';
+import type { PushEnvelope, SubId } from '../../types/stream/subscribe.js';
 import type { SubscriptionEvent } from '../subscription-router.js';
+import { decodePush } from '../../support/wire-dict/adapters/impl/c4k/subscription/push.js';
+
+const hexToBytes = (s: string): Uint8Array =>
+  Uint8Array.from((s.match(/.{2}/g) as string[]).map((h) => parseInt(h, 16)));
+
+// Shared lane-1 vector literals (envelope_tests.rs, mirrored in
+// push.test.ts): Event / Gap / Closed-same-seq / routing width (sub
+// 2^53+1, seq u64::MAX).
+const EVENT_HEX = '8400000101020203c403010203';
+const GAP_HEX = '840001010102640432';
+const CLOSED_SAME_SEQ_HEX = '83000401010264';
+const ROUTING_WIDTH_HEX = '83000301cf002000000000000102cfffffffffffffffff';
+
+/** Decode a shared vector literal into the router's named envelope. */
+function pushFromLiteral(hexStr: string): PushEnvelope {
+  const push = decodePush(hexToBytes(hexStr));
+  return {
+    push: push.kind,
+    sub: push.sub,
+    seq: push.seq,
+    ...(push.data !== undefined ? { data: push.data } : {}),
+    ...(push.gapAt !== undefined ? { gap_at: push.gapAt } : {}),
+  };
+}
 
 describe('SubscriptionRouter', () => {
   it('routes event to registered handler', () => {
@@ -135,9 +160,13 @@ describe('SubscriptionRouter — numeric routing and bounds (report 451 §3)', (
 
     expect(received).toHaveLength(2);
     expect(received[0].seq).toBe(0xffff_ffff_ffff_ffffn);
-    expect(received[1].seq).toBe(0n);
-    expect(router.has(9007199254740993)).toBe(false); // the Number projection is NOT the same key
+    // seq 0n normalizes to the safe number 0 (the shared normalizer keeps
+    // the bigint width ONLY past Number.MAX_SAFE_INTEGER).
+    expect(received[1].seq).toBe(0);
     expect(router.has(bigSub)).toBe(true);
+    // A lossy Number projection is REFUSED, never silently aliased
+    // (report 451 §2: the unsafe 2^53+1 number throws, it does not match).
+    expect(() => router.has(9007199254740993)).toThrow(RangeError);
   });
 
   it('caps the AGGREGATE early buffer at 1024 (drop NEW, observable)', () => {
@@ -166,7 +195,7 @@ describe('SubscriptionRouter — numeric routing and bounds (report 451 §3)', (
     expect(received[203].seq).toBe(203);
   });
 
-  it('delivers the queued Gap before the terminal and never resurrects the sub', () => {
+  it('delivers the queued Gap before the terminal and never resurrects the sub', async () => {
     const router = new SubscriptionRouter();
     // Gap then Closed buffered before registration (report 451 §3).
     router.route(pushFromLiteral(GAP_HEX)); // sub 1 seq100 gap_at50

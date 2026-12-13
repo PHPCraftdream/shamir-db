@@ -519,7 +519,6 @@ const NUMERIC_EVENT_HEX = '8400000101020203c403010203'; // Event sub1 seq2
 const NUMERIC_READY_WIDE_HEX = '83cc000301010202'; // wider marker accepted
 const NUMERIC_ROUTING_WIDTH_HEX = '83000301cf002000000000000102cfffffffffffffffff';
 const NUMERIC_UNKNOWN_KIND_HEX = '83000501010202'; // refusal
-const NUMERIC_GAP_HEX = '840001010102640432';
 
 describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () => {
   it('routes a numeric push root by exact sub with typed fields', async () => {
@@ -554,9 +553,10 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
     const first = client.ping();
     const second = client.ping();
     // Push BEFORE both acks; acks resolve out of order (second first).
-    socket.pushFrame(encodePush({ kind: 'event', sub: 7, seq: 2, data: hexToBytes('010203') }));
+    socket.pushFrame(encodePush({ kind: 'event', kindId: 0, sub: 7, seq: 2, data: hexToBytes('010203') }));
     socket.pushFrame(encode({ rid: 2, res: encode({ kind: 'pong', n: 2 }) }));
-    socket.pushFrame(hexToBytes(NUMERIC_GAP_HEX));
+    // Gap for sub 7 (seq 100, gap_at 50) — same shape as GAP_HEX.
+    socket.pushFrame(hexToBytes('840001010702640432'));
     socket.pushFrame(encode({ rid: 1, res: encode({ kind: 'pong', n: 1 }) }));
 
     await Promise.all([first, second]);

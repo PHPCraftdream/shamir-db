@@ -16,7 +16,7 @@
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
-import { SLICE_DEPTH_BUDGET, type StrictReader } from '../../../../primitives/reader.js';
+import { SLICE_DEPTH_BUDGET, StrictReader } from '../../../../primitives/reader.js';
 import { WireWriter } from '../../../../primitives/writer.js';
 import { QUERY_VALUE_ADAPTER } from '../../c4j/query-value.js';
 import { BATCH_RESPONSE_ADAPTER } from '../../c4l/batch-response.js';

@@ -37,6 +37,26 @@ const FIELD_GAP_AT = 4;
 
 const U64_MAX = 0xffff_ffff_ffff_ffffn;
 
+/**
+ * One push-root field id: ONLY an unsigned marker decodes; every other
+ * marker (signed, string, container) is the `decode` class, like every
+ * other SubscriptionPush refusal (the shared vector rows pin the class).
+ */
+function readPushFieldId(reader: StrictReader): number {
+  const marker = reader.peekByte();
+  const unsigned = marker !== undefined
+    && ((marker >= 0x00 && marker <= 0x7f) || marker === 0xcc || marker === 0xcd
+      || marker === 0xce || marker === 0xcf);
+  if (!unsigned) {
+    throw decodeError('push field id must be an unsigned integer');
+  }
+  const id = reader.readIdentifier('push field id');
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) {
+    throw decodeError('push field id must be an unsigned integer');
+  }
+  return id;
+}
+
 /** The public push-kind names, mirroring the named envelope. */
 export type PushKindName = 'event' | 'gap' | 'slow_consumer' | 'ready' | 'closed';
 
@@ -99,8 +119,8 @@ export function decodePushReader(reader: StrictReader): SubscriptionPush {
   const count = reader.readMapHeader();
   const seen = new Map<number, unknown>();
   for (let i = 0; i < count; i += 1) {
-    const id = reader.readIdentifier('push field id');
-    if (typeof id !== 'number' || id < 0 || id > FIELD_GAP_AT) {
+    const id = readPushFieldId(reader);
+    if (id > FIELD_GAP_AT) {
       throw decodeError(`push root has no field id ${id}`);
     }
     if (seen.has(id)) throw decodeError(`duplicate push field id ${id}`);

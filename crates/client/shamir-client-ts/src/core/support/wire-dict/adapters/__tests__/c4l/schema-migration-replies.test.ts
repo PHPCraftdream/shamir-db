@@ -136,7 +136,7 @@ function namedRecord(name: string): Record<string, unknown> {
   if (decoded === null || typeof decoded !== 'object' || decoded instanceof Uint8Array) {
     throw new Error(`named projection ${name} did not decode to a record map`);
   }
-  return plainValue(decoded) as Record<string, unknown>;
+  return plainValue(decoded as WireValue) as Record<string, unknown>;
 }
 
 /** The typed-form record object of one shared numeric vector. */

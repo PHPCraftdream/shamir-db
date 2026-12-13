@@ -20,9 +20,9 @@ export class TokenWsLifecycle {
   readonly expiresAtNs: bigint;
   private readonly pending = new Map<number, Pending>();
   private readonly cursors = new Set<CursorResource>();
-  private readonly subscriptions = new Map<number, SubscriptionResource>();
-  private readonly handlers = new Map<number, (push: TokenPush) => void>();
-  private readonly earlyPushes = new Map<number, Array<NonNullable<ReturnType<typeof decodeTokenPush>>>>();
+  private readonly subscriptions = new Map<SubId, SubscriptionResource>();
+  private readonly handlers = new Map<SubId, (push: TokenPush) => void>();
+  private readonly earlyPushes = new Map<SubId, Array<NonNullable<ReturnType<typeof decodeTokenPush>>>>();
   private ignoredFrames = 0;
   private bufferedPushCount = 0;
   private readonly terminalController = new AbortController();

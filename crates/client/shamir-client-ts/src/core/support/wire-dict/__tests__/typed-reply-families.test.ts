@@ -65,8 +65,16 @@ function rustVecBlocks(source: string): readonly string[] {
   const out: string[] = [];
   for (const match of source.matchAll(/vec!\[([^\]]*)\]/g)) {
     const tokens = match[1]!.split(',').map((token) => token.trim()).filter((token) => token.length > 0);
-    if (!tokens.every((token) => /^0x[0-9a-fA-F]{1,2}$/.test(token))) continue;
-    out.push(tokens.map((token) => Number.parseInt(token.slice(2), 16).toString(16).padStart(2, '0')).join(''));
+    const bytes = tokens.map((token) => {
+      // The Rust goldens spell ASCII bytes as `b'e'` literals.
+      const char = token.match(/^b'(.)'$/s);
+      if (char !== null) return char[1]!.codePointAt(0)!;
+      return /^0x[0-9a-fA-F]{1,2}$/.test(token)
+        ? Number.parseInt(token.slice(2), 16)
+        : Number.NaN;
+    });
+    if (!bytes.every((byte) => byte >= 0 && byte <= 0xff)) continue;
+    out.push(bytes.map((byte) => byte.toString(16).padStart(2, '0')).join(''));
   }
   return out;
 }
@@ -209,16 +217,18 @@ describe('typed reply families 0/1/2/4 (export receipts, changes-since)', () => 
     // (typed_changes_since_reply_roundtrips_u64_max_and_binary_changes):
     // {4: {0: 7, 1: [{0: repo, 1: max, 2: max-1, 3: {Admin: max}, 4: max-2,
     // 5: [{0: items, 1: bin 0001 02ff, 2: 0, 3: [9,0,8,255]},
-    //     {0: items, 1: bin 0405, 2: 1, 3: nil}]}], 2: nil, 3: nil}}.
+    //     {0: items, 1: bin 0405, 2: 1, 3: nil}]}], 2: nil, 3: nil}}
+    // (u64 leaves ride the 0xcf uint64 marker; the event struct is the
+    // 6-entry fixmap 0x86 of ChangesSinceEvent's declaration order).
     const hex = '8104'
       + '8400' + '07'
       + '01' + '91'
-      + '87'
+      + '86'
       + '00' + 'a47265706f'
       + '01' + 'cf' + 'ff'.repeat(8)
-      + '02' + 'ce' + 'ff'.repeat(7) + 'fe'
+      + '02' + 'cf' + 'ff'.repeat(7) + 'fe'
       + '03' + '81' + 'a541646d696e' + 'cf' + 'ff'.repeat(8)
-      + '04' + 'ce' + 'ff'.repeat(7) + 'fd'
+      + '04' + 'cf' + 'ff'.repeat(7) + 'fd'
       + '05' + '92'
       + '84' + '00' + 'a56974656d73' + '01' + 'c4' + '04' + '00' + '01' + '02' + 'ff' + '02' + '00' + '03' + '94' + '09' + '00' + '08' + 'ff'
       + '84' + '00' + 'a56974656d73' + '01' + 'c4' + '02' + '04' + '05' + '02' + '01' + '03' + 'c0'
@@ -284,10 +294,12 @@ describe('typed reply family 8 (the real replication status)', () => {
 
   it('the Rust seed-status bytes decode and re-encode byte for byte', () => {
     const hexes = seedHexes(seedTests);
-    // The two accept pins of numeric_envelope_and_row_bytes_are_pinned.
+    // The repository accept pin of numeric_envelope_and_row_bytes_are_pinned.
     const ordinary = hexes.find((hex) => hex.startsWith('81088100918100de0017'))!;
-    const fallback = hexes.find((hex) => hex.startsWith('810881009181018800a173'))!;
     expect(adapterRoundTrip(bytesOf(ordinary))).toBe(ordinary);
+    // The catalogue-fallback row is pinned ONLY by the shared vector (the
+    // Rust file carries no such h() literal).
+    const fallback = vectorRow('typed-reply-seed-status-catalogue-fallback').hex;
     expect(adapterRoundTrip(bytesOf(fallback))).toBe(fallback);
   });
 

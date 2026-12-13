@@ -156,6 +156,20 @@ const QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: 
 ];
 const QUERY_RECORD_ADAPTER_CONTROL_NAMES = new Set(QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS.map((row) => row.name));
 
+/**
+ * Round SW6a (e5174a31b): the subscription-path accept families are owned
+ * by the Rust oracle (`subscription_vectors.rs`) and the hand-written
+ * strict readers of `adapters/impl/c4k/subscription/`; round s8a pins the
+ * three typed reply id-8 seed-status rows (`TypedReplyDto`) through the
+ * hand-written readers of `adapters/impl/c4k/seed-status-reply.ts` and
+ * `typed-reply-families.test.ts` — none is a standalone-table row.
+ */
+const SUBSCRIPTION_ACCEPT_FAMILIES: readonly string[] = [
+  'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue',
+  'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord',
+  'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto',
+];
+
 /** True when the generated slice tables own the type (any of the five kinds). */
 function isSliceType(type: string): boolean {
   return isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type)
@@ -264,15 +278,6 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     const excludedAccepts = vectors.filter(
       (candidate) => candidate.kind === 'accept' && !tableNames.has(candidate.name),
     );
-    // Round SW6a (e5174a31b): the subscription-path accept rows are owned
-    // by the Rust oracle (`subscription_vectors.rs`) and the hand-written
-    // strict readers of `adapters/impl/c4k/subscription/` — none is a
-    // standalone-table row.
-    const SUBSCRIPTION_ACCEPT_FAMILIES: readonly string[] = [
-      'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue',
-      'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord',
-      'SubscriptionKeyRecord', 'ReactiveError',
-    ];
     for (const excluded of excludedAccepts) {
       const familyAllowed = ['root', 'scalar', 'read'].includes(excluded.family)
         || SUBSCRIPTION_ACCEPT_FAMILIES.includes(excluded.family)
@@ -482,6 +487,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         && isSliceType(candidate.type)
         && !C4M_ADAPTER_CONTROL_NAMES.has(candidate.name)
         && !QUERY_RECORD_ADAPTER_CONTROL_NAMES.has(candidate.name)
+        && !SUBSCRIPTION_ACCEPT_FAMILIES.includes(candidate.family)
         && (candidate.family === candidate.type || candidate.family === 'admin' || candidate.family === 'batch'
           || (candidate.family === 'read' && !EXCLUDED_STANDALONE_NAMES.has(candidate.name))),
     );
@@ -564,7 +570,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // rows (all through the vectors.test adapter control). No accept vector
     // has any other family (asserted in the sibling test above), so the
     // union below is exhaustive.
-    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord', 'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue', 'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord', 'SubscriptionKeyRecord', 'ReactiveError'] as const;
+    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord', 'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue', 'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord', 'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto'] as const;
     const expectedAcceptNames = [
       ...NESTED_ACCEPT_VECTORS.map((row) => row.name),
       ...accepts
