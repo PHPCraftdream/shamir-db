@@ -308,7 +308,7 @@ async fn numeric_factory_wrong_pin_still_fails() {
     }
     assert!(
         matches!(
-            outcome.expect("pin-check produced an outcome"),
+            outcome.as_ref().expect("pin-check produced an outcome"),
             Err(ReplError::UpstreamKeyMismatch { .. })
         ),
         "wrong pin must fail with UpstreamKeyMismatch: {outcome:?}",
