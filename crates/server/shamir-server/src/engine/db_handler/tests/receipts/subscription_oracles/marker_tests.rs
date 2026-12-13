@@ -3,7 +3,6 @@
 //! subscribe executed inside an interactive transaction (`TxBatch`)
 //! reserve no slot, spawn no bridge and carry no subscription id.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_collections::TMap;
@@ -13,7 +12,7 @@ use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
-use shamir_query_types::batch::{BatchRequest, BatchResponse};
+use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -74,13 +73,14 @@ async fn nested_sub_batch_subscribe_is_a_marker_never_a_live_handle() {
     let mut inner = Batch::new();
     inner.subscribe("inner_s", Subscribe::table("users").build());
     batch.sub_batch_no_bind("nested", inner.build());
+    let request = batch.build();
     let mut response = response_with_results(vec![("nested", Some(marker_without_sub()))]);
     let activation = activate_subscriptions(
         ActivationRequest {
             conn: &conn,
             db: &db,
             db_name: "test_db",
-            batch: &batch,
+            batch: &request,
             actor: shamir_db::access::Actor::System,
             codec: BodyCodec::Named,
             selector: CohortSelector::DEFAULT,

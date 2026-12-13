@@ -120,7 +120,7 @@ async fn hold_granted_activation(
 ) {
     let batch = subscribe_batch();
     let mut response = response_with_results(vec![("s", Some(granted_marker(1)))]);
-    let mut activation = activate_subscriptions(
+    let activation = activate_subscriptions(
         ActivationRequest {
             conn,
             db,
