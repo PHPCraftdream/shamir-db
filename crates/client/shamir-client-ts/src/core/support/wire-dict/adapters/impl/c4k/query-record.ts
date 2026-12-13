@@ -79,7 +79,7 @@ interface ReplyField {
 type ReplyKind =
   | 'u16' | 'u32' | 'u64' | 'string' | 'bool'
   | 'checksum' // `[u8; 32]`: the numeric array-of-32-byte-integers form
-  | 'enumChecksumValidation' | 'enumWarning'
+  | 'enumChecksumValidation' | 'enumWarning' | 'warningVec'
   | 'base58' // `SchemaMigrationTarget.database_identity` (record_id_wire)
   | 'strVec'
   | { readonly struct: readonly ReplyField[] }
@@ -127,7 +127,7 @@ const PLAN_FIELDS: readonly ReplyField[] = [
   // No skip attribute: the golden writes the empty array (`04 90`).
   { index: 4, wire: 'operations', kind: { vec: PLANNED_OPERATION_FIELDS }, req: true },
   { index: 5, wire: 'total_work_bound', kind: 'u64', req: false },
-  { index: 6, wire: 'warnings', kind: 'enumWarning', req: true, skipEmpty: true },
+  { index: 6, wire: 'warnings', kind: 'warningVec', req: true, skipEmpty: true },
   { index: 7, wire: 'recovery_summary', kind: 'string', req: false },
   { index: 8, wire: 'requires_server_wide_fence', kind: 'bool', req: false },
 ];
@@ -312,6 +312,17 @@ function readMember(reader: StrictReader, field: ReplyField, depth: number): unk
       if (raw < 0n || raw > 4n) throw decodeError(`member "${field.wire}" enum id ${raw} outside the declaration order`);
       return enumName(WARNING_NAMES, Number(raw), field.wire);
     }
+    case 'warningVec': {
+      // `Vec<SchemaMigrationWarning>`: the bare enum ids (golden `06 91 01`).
+      const count = reader.readArrayHeader();
+      const items: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const raw = reader.readU64();
+        if (raw < 0n || raw > 4n) throw decodeError(`member "${field.wire}" enum id ${raw} outside the declaration order`);
+        items.push(enumName(WARNING_NAMES, Number(raw), field.wire));
+      }
+      return items;
+    }
     case 'strVec': return readStringVector(reader, field.wire);
     case 'unsupportedOption':
       throw decodeError(`member "${field.wire}" has no TypeScript payload reader (migration consumer lane)`);
@@ -409,6 +420,16 @@ function writeMember(writer: WireWriter, field: ReplyField, raw: unknown, depth:
       const index = WARNING_NAMES.indexOf(raw as string);
       if (index < 0) throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${WARNING_NAMES.join(', ')}`);
       writer.writeUnsigned(index);
+      return;
+    }
+    case 'warningVec': {
+      if (!Array.isArray(raw)) throw new TypeError(`QueryRecord member "${field.wire}" requires an array of warning wire names`);
+      writer.writeArrayHeader(raw.length);
+      for (const item of raw) {
+        const index = WARNING_NAMES.indexOf(item as string);
+        if (index < 0) throw new TypeError(`QueryRecord member "${field.wire}" requires one of ${WARNING_NAMES.join(', ')}`);
+        writer.writeUnsigned(index);
+      }
       return;
     }
     case 'strVec': {
