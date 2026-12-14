@@ -1,2 +1,4 @@
 pub mod bincode_tests;
 pub mod messagepack_tests;
+pub mod postcard_golden_tests;
+pub mod postcard_refusal_tests;
