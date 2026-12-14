@@ -24,32 +24,77 @@ const HEX_CAP: usize = 128;
 const RANDOM_CASES: usize = 64;
 /// Peak-live-bytes slack for the truncated hostile-frame allocation probe.
 const ALLOC_SLACK_BYTES: u64 = 1024 * 1024;
-/// Measured decoder allocation ceiling: serde caps Vec pre-allocation at
-/// 1 MiB per collection (serde src/core/private/size_hint.rs:11-23) and
-/// bincode's SliceReader never copies beyond the available slice
-/// (bincode src/de/read.rs:47-53), so a hostile declared count or length
-/// cannot allocate more than the cap plus this slack. Measured, not a
-/// claimed hard guarantee of the decoder.
+/// Measured decoder allocation ceiling: serde caps a `Vec` pre-allocation at
+/// 1 MiB (serde src/core/private/size_hint.rs:11-23), and postcard's slice
+/// flavor only reports a sequence length as its size hint when that length
+/// fits the remaining input (postcard `de/deserializer.rs`, `SeqAccess::
+/// size_hint`), so a hostile declared count or length cannot allocate more
+/// than the cap plus this slack. Measured, not a claimed hard guarantee of the
+/// decoder.
 const DECODE_ALLOC_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
 /// Replacement byte alphabet for deterministic single-byte mutations.
 const REPLACE_BYTES: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
 /// Mutation values for hostile declared count / length fields.
 const INFLATED_VALUES: [u64; 4] = [0, 1, 1 << 40, u64::MAX];
 
-// Encoded-envelope structure constants (bincode fixint, little-endian):
-// [magic: 4][version: 1][u64 fields and counted fields...].
-const BODY_START: usize = 5;
-const U64_W: usize = 8;
-/// Offset of the `ops` count: after txn_id, repo_id_interned, started_at_ns
-/// and commit_version (four u64 scalars).
-const OPS_COUNT_OFF: usize = BODY_START + 4 * U64_W;
-/// Offset of the `interner_delta` count when `ops` is empty (right behind the
-/// ops count); entries with ops use `ops_interner_count_off`.
-const INTERNER_COUNT_OFF: usize = OPS_COUNT_OFF + U64_W;
-/// Offset of the `event: Option<...>` tag byte.
-const EVENT_TAG_OFF: usize = INTERNER_COUNT_OFF + U64_W;
-/// Offset of the event header's `repo: String` length.
-const REPO_LEN_OFF: usize = EVENT_TAG_OFF + 1;
+// --- Field locators -------------------------------------------------------
+// A postcard body is varint-width, so no field offset is a fixed multiple of a
+// word size any more. Every offset below is derived at test time from the
+// crate's OWN encoder: encode two entries that differ in exactly one field and
+// take the first differing byte. Nothing here is hand arithmetic.
+
+/// First byte offset where two encodings of the same entry differ.
+fn first_diff(a: &[u8], b: &[u8]) -> usize {
+    a.iter()
+        .zip(b.iter())
+        .position(|(x, y)| x != y)
+        .unwrap_or_else(|| {
+            panic!(
+                "locator seeds are identical ({} vs {} bytes): {} / {}",
+                a.len(),
+                b.len(),
+                hex_prefix(a),
+                hex_prefix(b)
+            )
+        })
+}
+
+/// LEB128 varint at `off`: (value, encoded width).
+fn varint_at(bytes: &[u8], off: usize) -> (u64, usize) {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    for (i, byte) in bytes[off..].iter().enumerate() {
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return (value, i + 1);
+        }
+        shift += 7;
+    }
+    panic!(
+        "no varint terminator at offset {off}; input hex {}",
+        hex_prefix(bytes)
+    );
+}
+
+/// LEB128 encoding of `value`.
+fn varint_bytes(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// Overwrite the varint at `off` with `value`, shifting the rest of the body.
+fn set_varint(bytes: &mut Vec<u8>, off: usize, value: u64) {
+    let (_, width) = varint_at(bytes, off);
+    bytes.splice(off..off + width, varint_bytes(value));
+}
 
 // --- Allocation probes go through the crate's single global allocator ---
 // (`crate::entry::segment_meta::hostile_input::alloc`; a test binary may
@@ -155,7 +200,7 @@ fn sync_case<T: Send + 'static>(
 // --- Seeds (all derived through the crate's own encoder) -----------------
 
 /// Entry with NO variable-length serde_bytes/String field anywhere in its
-/// bincode body: byte mutations cannot trigger an unbounded pre-allocation.
+/// postcard body: byte mutations cannot trigger an unbounded pre-allocation.
 fn safe_entry() -> WalEntryV2 {
     WalEntryV2 {
         txn_id: 0x1122_3344_5566_7788,
@@ -181,23 +226,98 @@ fn safe_entry() -> WalEntryV2 {
 /// elements carry a String length).
 fn ops_interner_entry() -> WalEntryV2 {
     let mut e = safe_entry();
-    e.interner_delta = vec![(1, "t".to_string(), 2)];
+    e.interner_delta = vec![(1, "t".to_string(), 2), (2, "s".to_string(), 3)];
     e
 }
 
-/// Offset of `ops_interner_entry`'s `interner_delta` count: it follows the
-/// encoded elements of its non-empty `ops`.
-fn ops_interner_count_off() -> usize {
-    let ops: usize = ops_interner_entry()
-        .ops
-        .iter()
-        .map(|op| bincode::serialized_size(op).expect("op size") as usize)
-        .sum();
-    OPS_COUNT_OFF + U64_W + ops
+/// Same entry with a different `ops` vector.
+fn with_ops(entry: &WalEntryV2, ops: Vec<WalOpV2>) -> WalEntryV2 {
+    WalEntryV2 {
+        ops,
+        ..entry.clone()
+    }
 }
 
-/// Entry carrying the format-v3 journal-event header (Strings inside,
-/// empty counted vectors).
+/// Same entry with a different `interner_delta`.
+fn with_delta(entry: &WalEntryV2, interner_delta: Vec<(u64, String, u64)>) -> WalEntryV2 {
+    WalEntryV2 {
+        interner_delta,
+        ..entry.clone()
+    }
+}
+
+/// Same entry with a different journal-event header.
+fn with_event(entry: &WalEntryV2, event: WalEventHeader) -> WalEntryV2 {
+    WalEntryV2 {
+        event: Some(event),
+        ..entry.clone()
+    }
+}
+
+fn encode(entry: &WalEntryV2) -> Vec<u8> {
+    entry.encode().expect("seed encode")
+}
+
+fn seed_event(entry: &WalEntryV2) -> WalEventHeader {
+    entry
+        .event
+        .clone()
+        .expect("locator seed carries an event header")
+}
+
+/// Offset of the `ops` count varint in `entry`'s encoded frame.
+fn ops_count_off(entry: &WalEntryV2) -> usize {
+    let short = with_ops(entry, entry.ops[..entry.ops.len() - 1].to_vec());
+    first_diff(&encode(&short), &encode(entry))
+}
+
+/// Offset of the `interner_delta` count varint in `entry`'s encoded frame.
+fn interner_count_off(entry: &WalEntryV2) -> usize {
+    let short = with_delta(
+        entry,
+        entry.interner_delta[..entry.interner_delta.len() - 1].to_vec(),
+    );
+    first_diff(&encode(&short), &encode(entry))
+}
+
+/// Offset of the event header's `repo` length varint.
+fn repo_len_off(entry: &WalEntryV2) -> usize {
+    let mut short = seed_event(entry);
+    short.repo.pop();
+    first_diff(&encode(&with_event(entry, short)), &encode(entry))
+}
+
+/// Offset of the event header's `table_names` count varint.
+fn table_names_count_off(entry: &WalEntryV2) -> usize {
+    let mut short = seed_event(entry);
+    short.table_names.clear();
+    first_diff(&encode(&with_event(entry, short)), &encode(entry))
+}
+
+/// Offset of the event header's `extra_changes` count varint.
+fn extra_changes_count_off(entry: &WalEntryV2) -> usize {
+    let mut short = seed_event(entry);
+    short.extra_changes.clear();
+    first_diff(&encode(&with_event(entry, short)), &encode(entry))
+}
+
+/// Offset of the first `table_names` entry's name length varint.
+fn table_name_len_off(entry: &WalEntryV2) -> usize {
+    let mut short = seed_event(entry);
+    short.table_names[0].1.pop();
+    first_diff(&encode(&with_event(entry, short)), &encode(entry))
+}
+
+/// Offset of the first `extra_changes` entry's `key` length varint.
+fn extra_key_len_off(entry: &WalEntryV2) -> usize {
+    let mut short = seed_event(entry);
+    let key = &mut short.extra_changes[0].key;
+    key.truncate(key.len() - 1);
+    first_diff(&encode(&with_event(entry, short)), &encode(entry))
+}
+
+/// Entry carrying the journal-event header (Strings inside, empty counted
+/// vectors).
 fn event_entry() -> WalEntryV2 {
     WalEntryV2 {
         txn_id: 2,
@@ -294,20 +414,6 @@ fn collect_frames(bytes: &[u8]) -> (Vec<(Vec<u8>, bool)>, u8) {
             Err(_) => return (frames, 2),
         }
     }
-}
-
-fn u64_at(bytes: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes(bytes[off..off + 8].try_into().expect("u64 slice"))
-}
-
-/// Offset of the last occurrence of `needle` in `input` (length fields sit
-/// directly before their content).
-fn len_field_before(input: &[u8], needle: &[u8], what: &str) -> usize {
-    input
-        .windows(needle.len())
-        .rposition(|w| w == needle)
-        .unwrap_or_else(|| panic!("fixture lost its {what} content"))
-        - 8
 }
 
 // --- Round trip -----------------------------------------------------------
@@ -407,73 +513,60 @@ fn hostile_frame_reader_byte_replacements() {
 
 #[test]
 fn hostile_decode_count_length_mutations() {
-    // (case, seed, offset, expected encoded value, is content length)
-    let seeds = (
-        ops_interner_entry().encode().unwrap(),
-        event_entry().encode().unwrap(),
-        event_bytes_entry().encode().unwrap(),
-    );
-    let ops_seed = &seeds.0;
-    let event_seed = &seeds.1;
-    let bytes_seed = &seeds.2;
-    let tbl_len_off = len_field_before(bytes_seed, b"tbl", "table name");
-    let key_len_off = len_field_before(bytes_seed, b"k7!", "extra change key");
-    let targets: Vec<(String, &[u8], usize, u64)> = vec![
+    let ops_seed = ops_interner_entry();
+    let bytes_seed = event_bytes_entry();
+    // (case, seed entry, field offset, value the encoder wrote there)
+    let targets: Vec<(&str, &WalEntryV2, usize, u64)> = vec![
+        ("ops-count", &ops_seed, ops_count_off(&ops_seed), 2),
         (
-            "ops-count".into(),
-            ops_seed,
-            OPS_COUNT_OFF,
-            2, // two ops in ops_interner_entry
+            "interner-count",
+            &ops_seed,
+            interner_count_off(&ops_seed),
+            2,
+        ),
+        ("repo-len", &bytes_seed, repo_len_off(&bytes_seed), 1),
+        (
+            "table-names-count",
+            &bytes_seed,
+            table_names_count_off(&bytes_seed),
+            1,
         ),
         (
-            "interner-count".into(),
-            ops_seed,
-            ops_interner_count_off(),
-            1, // one delta tuple
+            "extra-changes-count",
+            &bytes_seed,
+            extra_changes_count_off(&bytes_seed),
+            1,
         ),
         (
-            "repo-len".into(),
-            event_seed,
-            REPO_LEN_OFF,
-            1, // "r"
+            "table-name-len",
+            &bytes_seed,
+            table_name_len_off(&bytes_seed),
+            3,
         ),
         (
-            "table-names-count".into(),
-            event_seed,
-            event_seed.len() - 16, // last two u64s are the two empty counts
-            0,
-        ),
-        (
-            "extra-changes-count".into(),
-            event_seed,
-            event_seed.len() - 8,
-            0,
-        ),
-        (
-            "table-name-len".into(),
-            bytes_seed,
-            tbl_len_off,
-            3, // "tbl"
-        ),
-        (
-            "extra-key-len".into(),
-            bytes_seed,
-            key_len_off,
-            3, // b"k7!"
+            "extra-key-len",
+            &bytes_seed,
+            extra_key_len_off(&bytes_seed),
+            3,
         ),
     ];
-    for (field, seed, off, expected) in targets {
-        assert!(
-            off + 8 <= seed.len() && u64_at(seed, off) == expected,
-            "layout pin failed for {field} at {off}: encoded value != {expected}"
+    for (field, entry, off, expected) in targets {
+        let seed = encode(entry);
+        let (actual, width) = varint_at(&seed, off);
+        assert_eq!(
+            actual,
+            expected,
+            "layout pin failed for {field} at {off}: encoder wrote {actual} (width {width}), \
+             expected {expected}; input hex {}",
+            hex_prefix(&seed)
         );
         for value in INFLATED_VALUES {
-            let mut input = seed.to_vec();
-            input[off..off + 8].copy_from_slice(&value.to_le_bytes());
+            let mut input = seed.clone();
+            set_varint(&mut input, off, value);
             let case = format!("{field}-set-{value:#x}");
             let res = sync_case(&case, off, 0xff, &input, WalEntryV2::decode);
             if value > input.len() as u64 {
-                // Declaring more bytes than the input holds cannot decode.
+                // Declaring more elements/bytes than the input holds cannot decode.
                 assert!(
                     res.is_err(),
                     "case {case}: accepted a {field} of {value} with only {} bytes; input hex {}",
@@ -481,8 +574,8 @@ fn hostile_decode_count_length_mutations() {
                     hex_prefix(&input)
                 );
             }
-            // Smaller values may resync (trailing bytes are allowed for v3):
-            // any typed Ok/Err is legal; no panic is the property.
+            // Smaller values may resync (a shorter count re-reads the following
+            // bytes): any typed Ok/Err is legal; no panic is the property.
         }
     }
 }
@@ -491,24 +584,34 @@ fn hostile_decode_count_length_mutations() {
 
 #[test]
 fn hostile_decode_alloc_bounds() {
-    let ops_seed = ops_interner_entry().encode().unwrap();
-    let event_seed = event_entry().encode().unwrap();
-    let bytes_seed = event_bytes_entry().encode().unwrap();
-    let key_len_off = len_field_before(&bytes_seed, b"k7!", "extra change key");
-    let cases: Vec<(String, &[u8], usize)> = vec![
-        ("alloc-ops-count-u64max".into(), &ops_seed, OPS_COUNT_OFF),
+    let ops_seed = ops_interner_entry();
+    let bytes_seed = event_bytes_entry();
+    let cases: Vec<(&str, &WalEntryV2, usize)> = vec![
         (
-            "alloc-interner-count-u64max".into(),
+            "alloc-ops-count-u64max",
             &ops_seed,
-            ops_interner_count_off(),
+            ops_count_off(&ops_seed),
         ),
-        ("alloc-repo-len-u64max".into(), &event_seed, REPO_LEN_OFF),
-        ("alloc-key-len-u64max".into(), &bytes_seed, key_len_off),
+        (
+            "alloc-interner-count-u64max",
+            &ops_seed,
+            interner_count_off(&ops_seed),
+        ),
+        (
+            "alloc-repo-len-u64max",
+            &bytes_seed,
+            repo_len_off(&bytes_seed),
+        ),
+        (
+            "alloc-key-len-u64max",
+            &bytes_seed,
+            extra_key_len_off(&bytes_seed),
+        ),
     ];
-    for (name, seed, off) in cases {
-        let mut input = seed.to_vec();
-        input[off..off + 8].copy_from_slice(&u64::MAX.to_le_bytes());
-        let (is_err, peak) = sync_case(&name, off, 0xff, &input, |b| {
+    for (name, entry, off) in cases {
+        let mut input = encode(entry);
+        set_varint(&mut input, off, u64::MAX);
+        let (is_err, peak) = sync_case(name, off, 0xff, &input, |b| {
             let (r, peak) = armed_live_peak(|| WalEntryV2::decode(b));
             (r.is_err(), peak)
         });
