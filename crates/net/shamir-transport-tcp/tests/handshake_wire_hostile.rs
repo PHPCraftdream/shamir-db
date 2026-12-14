@@ -19,10 +19,10 @@ use std::time::Duration;
 #[path = "fixtures/handshake.rs"]
 mod fixture;
 
-use fixture::{WireAuthInit, WireAuthOk, WireClientProof};
+use fixture::{ChallengeV2 as WireChallenge, WireAuthInit, WireAuthOk, WireClientProof};
 use rmp_serde::{from_slice, to_vec_named};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use shamir_connect::server::handshake::ChallengeView;
 
 const HANG_LIMIT: Duration = Duration::from_secs(2);
 const DIAG_HEX_MAX: usize = 128;
@@ -181,29 +181,15 @@ fn seed_init() -> WireAuthInit {
     }
 }
 
-/// The v1 (pre-identity) challenge shape: the server still answers it to v1 clients,
-/// so its hostile-byte contract stays pinned here, apart from the v2 fixture.
-#[derive(Serialize, Deserialize)]
-struct WireChallenge {
-    #[serde(with = "serde_bytes")]
-    salt: Vec<u8>,
-    memory_kb: u32,
-    time: u32,
-    parallelism: u32,
-    argon2_version: u8,
-    #[serde(with = "serde_bytes")]
-    server_nonce: Vec<u8>,
-}
-
 fn seed_challenge() -> WireChallenge {
-    WireChallenge {
-        salt: vec![0x42u8; 16],
-        memory_kb: 19_456,
-        time: 2,
-        parallelism: 1,
-        argon2_version: 0x13,
-        server_nonce: vec![0x22u8; 32],
-    }
+    WireChallenge::from_view(ChallengeView {
+        salt: [0x42u8; 16],
+        kdf_params: fixture::fast_kdf(),
+        server_nonce: [0x22u8; 32],
+        server_pub_key: Some([0x24u8; 32]),
+        challenge_sig: Some([0x44u8; 64]),
+        challenge_rotation: None,
+    })
 }
 
 fn seed_proof() -> WireClientProof {
@@ -532,4 +518,12 @@ fn challenge_seed_carries_the_kdf_parameters_of_the_fixture_user() {
     assert_eq!(kdf.time, seed.time);
     assert_eq!(kdf.parallelism, seed.parallelism);
     assert_eq!(kdf.argon2_version, seed.argon2_version);
+}
+
+#[test]
+fn challenge_seed_converts_to_the_client_challenge_form() {
+    let seed = seed_challenge();
+    let memory_kb = seed.memory_kb;
+    let client = seed.into_client_challenge();
+    assert_eq!(client.challenge.kdf_params.memory_kb, memory_kb);
 }
