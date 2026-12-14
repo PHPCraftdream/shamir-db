@@ -129,10 +129,13 @@ function reservedIds(rows: readonly SlotRow[], root: string): readonly number[] 
     .sort((left, right) => left - right);
 }
 
+/** Live rows only: a reserved row names a hole, not a wire tag. */
 function namesById(rows: readonly SlotRow[], root: string): Readonly<Record<string, number>> {
   const table: Record<string, number> = {};
   for (const row of rowsOf(rows, root)) {
-    table[row.name] = row.id;
+    if (row.state === 'live') {
+      table[row.name] = row.id;
+    }
   }
   return table;
 }
