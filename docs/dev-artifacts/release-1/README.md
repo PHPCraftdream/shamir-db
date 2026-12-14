@@ -127,6 +127,8 @@ The release reference for installation, recovery, and limits is English; the exi
 
 Before any release decision, rehearse packaging and recovery on the candidate without publishing it. The rehearsal is evidence for acceptance, not authorization to tag, set a version, or publish. Setting any version, publishing an RC or release, and acquiring/versioning a CI comparison tool remain owner decisions.
 
+The macOS leg of the package check (`.github/workflows/package-artifacts.yml`, target `aarch64-apple-darwin`) is not built on pull requests (owner decision 2026-12-14) — run it before a release by dispatching that workflow, or as part of the release rehearsal; both build all three archive targets without publishing.
+
 The SCRAM protocol document records the current order: `client_proof` is sent before `auth_ok` and its `identity_sig` arrives (`crates/client/shamir-client/src/client/handshake/scram.rs:125–138`). The release end state requires verifying server identity before releasing the proof. Do not silently change the current handshake or start the held rollout; any protocol-version change remains an owner decision.
 
 Release acceptance retains third-party license texts for shipped contents; an SBOM does not replace those texts. It also requires hostile-input coverage using existing facilities, crash/isolation evidence, and a final independent review. The full candidate CI run is the release evidence; strict serial landing remains in force. These are acceptance requirements, not claims that the evidence is already complete.

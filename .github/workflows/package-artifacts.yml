@@ -29,6 +29,16 @@ on:
         required: false
         type: string
         default: dry-run
+  # The pre-release path: a manual dispatch builds all three archives (it never
+  # publishes), which is how the macOS leg is proven BEFORE a release tag —
+  # see the matrix rule below.
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: 'Archive tag stamped into the artifact names.'
+        required: false
+        type: string
+        default: dry-run
 
 env:
   # A pull request ref name is `<n>/merge`: the slash would split every archive name into a directory.
@@ -44,16 +54,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: zip
+        # Owner decision (2026-12-14): a pull request builds Linux and Windows only;
+        # the macOS leg runs on the release path (workflow_call) and on dispatch.
+        include: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","archive":"tar.gz"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","archive":"zip"}]') || fromJSON('[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","archive":"tar.gz"},{"os":"macos-latest","target":"aarch64-apple-darwin","archive":"tar.gz"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","archive":"zip"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
