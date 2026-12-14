@@ -246,7 +246,11 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const decoded = decodeDbRequest(req) as Record<string, unknown>;
     expect(decoded.op).toBe('execute');
     const batch = decoded.batch as { queries: Record<string, Record<string, unknown>> };
-    expect(batch.queries.r?.variant).toBe('from'); // C4m discriminator added
+    // The C4m QueryEntry named form: the op rides the `op` field, tagged
+    // with the BatchOp `variant` discriminator beside its payload.
+    const entry = batch.queries.r as Record<string, unknown> | undefined;
+    const opForm = entry?.op as { variant?: unknown } | undefined;
+    expect(opForm?.variant).toBe('from'); // C4m discriminator added
     reply(socket, rid, numericBatchReply({ r: resultSlot({ entries: [{ key: 'x', value: 1 }] }) }));
     const response = await pending;
     expect(response.results.r).toBeDefined();
@@ -367,7 +371,10 @@ describe('native numeric dial (public ShamirClient path)', () => {
     expect(live.subs.a?.subId).toBe(7);
     expect(live.subs.n).toBeUndefined();
     expect(live.subs.inner).toBeUndefined();
-    expect(live.response.results.n?.value).toBe('data');
+    // The lookalike value rides the shared QueryValue adapter: maps decode
+    // to the generic string-keyed `{ entries }` form, never a plain object.
+    const n = live.response.results.n?.value as { entries: readonly unknown[] };
+    expect(n.entries).toEqual([{ key: 'nested', value: 'data' }]);
     await client.close();
   });
 

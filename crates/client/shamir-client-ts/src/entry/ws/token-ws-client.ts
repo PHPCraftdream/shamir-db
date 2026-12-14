@@ -10,8 +10,8 @@ import { isBrowserLoopback } from '../../platform/token/socket-browser.js';
 import { TokenWsLifecycle, type TokenWsRequest } from './token-lifecycle.js';
 import { createTokenOperations, validateBatch, type TokenHttpClient } from '../token-client.js';
 import { TokenHttpDb, type TokenLiveResult, type TokenTransactionContext } from '../token-db.js';
-import type { TransactionOptions, TransactionResult } from '../../core/visibility/types.js';
-import type { IsolationLevel, TransactionInfo } from '../../core/types/write/batch.js';
+import type { TransactionOptions, TransactionResult, VisibilityWait } from '../../core/visibility/types.js';
+import type { IsolationLevel, TransactionInfo, BatchRequest, BatchResponse } from '../../core/types/write/batch.js';
 import type { ReadQuery } from '../../core/types/read/query.js';
 import { TokenCursor } from './token-cursor.js';
 import { SubscriptionRouter } from '../../core/client/subscription-router.js';
@@ -92,10 +92,10 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
    * pending rid, and the reply is validated + projected before any JS
    * normalization. No named fallback.
    */
-  private async executeNumeric(db: string, batch: object, wait?: Parameters<TokenHttpClient['execute']>[2]): Promise<import('../../core/types/write/batch.js').BatchResponse> {
+  private async executeNumeric(db: string, batch: object, wait?: Parameters<TokenHttpClient['execute']>[2]): Promise<BatchResponse> {
     validateBatch(batch, true);
-    let normalized: import('../../core/types/write/batch.js').BatchRequest;
-    try { normalized = structuredClone(batch) as import('../../core/types/write/batch.js').BatchRequest; } catch { throw new TokenTransportError('token_request_denied', 'Token request denied'); }
+    let normalized: BatchRequest;
+    try { normalized = structuredClone(batch) as BatchRequest; } catch { throw new TokenTransportError('token_request_denied', 'Token request denied'); }
     if (wait !== undefined) normalized.visibility_wait = wait;
     const expectedGrants = deriveGrantExpectations(normalized);
     const wireRequest: TokenWsRequest = numericRequestForm({ op: 'execute', db, batch: normalized, query_version: 4 }) as TokenWsRequest;
@@ -114,7 +114,7 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
       try { const opened = { tx_handle: r.tx_handle as number, snapshot_version: position(r.snapshot_version), isolation: r.isolation as string }; this.transactionHandles.set(opened.tx_handle, db); return opened; } catch { throw new TokenTransportError('protocol_error', 'Malformed transaction open response'); }
     });
   }
-  async txExecute(db: string, handle: number, batch: object): Promise<import('../../core/types/write/batch.js').BatchResponse> {
+  async txExecute(db: string, handle: number, batch: object): Promise<BatchResponse> {
     if (this.terminalController.signal.aborted || !this.transactionHandles.has(handle)) throw new TokenTransportError('connection_closed', 'Token transaction is closed');
     validateBatch(batch, true);
     const numeric = this.lifecycle.numericRequestBody;
@@ -126,7 +126,7 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
     if (r.kind !== 'tx_batch' || !isRecord(r.response)) throw new TokenTransportError('protocol_error', 'Malformed transaction batch response');
     return validateTokenBatchResponse(r.response);
   }
-  async txCommit(db: string, handle: number, wait?: import('../../core/visibility/types.js').VisibilityWait): Promise<TransactionInfo> {
+  async txCommit(db: string, handle: number, wait?: VisibilityWait): Promise<TransactionInfo> {
     if (this.terminalController.signal.aborted || !this.transactionHandles.has(handle)) throw new TokenTransportError('connection_closed', 'Token transaction is closed');
     const safeWait = wait === undefined ? undefined : normalizeWait(wait);
     this.transactionHandles.delete(handle);

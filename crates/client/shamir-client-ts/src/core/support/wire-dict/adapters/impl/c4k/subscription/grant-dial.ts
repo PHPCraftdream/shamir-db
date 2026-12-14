@@ -4,13 +4,17 @@
  *
  * Request side — `deriveGrantExpectations` captures, BEFORE the send, the
  * returned top-level Subscribe/Unsubscribe aliases with their sources
- * count / original unsigned id; `numericRequestForm` tags each batch op
- * with the `variant` discriminator the C4m `BatchOp` adapter requires
- * (the named builder form carries the bare op key) and drops the
- * named-only `interner_epochs` ambient-interning hint (the numeric
- * BatchRequest has no such field). A request the numeric adapters cannot
- * encode surfaces as the adapters' typed error — never a silent named
- * fallback.
+ * count / original unsigned id; `numericRequestForm` rewrites each
+ * `queries` entry into the C4m `QueryEntry` named form: the op moves
+ * under the entry's `op` field tagged with the `variant` discriminator
+ * the C4m `BatchOp` adapter requires (the named builder form carries the
+ * bare op key beside the metadata), the entry metadata (`return_result`,
+ * `after`, `when`, `abort_on_skip`) stays at the entry level where the
+ * `QueryEntry` adapter reads it, and the named-only `interner_epochs`
+ * ambient-interning hint is dropped (the numeric dial sends no ambient
+ * interning state; the server answers with the full delta). A request
+ * the numeric adapters cannot encode surfaces as the adapters' typed
+ * error — never a silent named fallback.
  *
  * Reply side — `numericDbReply` validates the COMPLETE `res` body: a
  * named reply to a numeric request is refused (fail-closed, so a
@@ -35,7 +39,9 @@ import { bindBatchGrantSlots, clearBatchGrantSlots } from '../../c4l/batch-respo
 /** Out-of-band checked-grant key attached to a numeric batch response. */
 const CHECKED_GRANTS: unique symbol = Symbol('shamir.checkedGrants');
 
-const BATCH_METADATA_KEYS: ReadonlySet<string> = new Set(['return_result', 'after', 'when']);
+const BATCH_METADATA_KEYS: ReadonlySet<string> = new Set([
+  'return_result', 'after', 'when', 'abort_on_skip',
+]);
 
 /**
  * Capture the immutable per-rid grant expectation of a batch request:
@@ -62,10 +68,22 @@ export function deriveGrantExpectations(batch: object): ReadonlyMap<string, Gran
   return out;
 }
 
-/** Tag one batch-op entry (and its nested `batch`) with `variant`. */
+/**
+ * Rewrite one batch-op entry (and its nested `batch`) into the C4m
+ * `QueryEntry` named form: metadata keys stay at the entry level, the op
+ * moves under `op` tagged with the `variant` discriminator the `BatchOp`
+ * adapter's named form merges beside its payload.
+ */
 function tagQueryEntry(entry: Record<string, unknown>): Record<string, unknown> {
   const op = { ...entry };
-  const opKeys = Object.keys(op).filter((key) => !BATCH_METADATA_KEYS.has(key));
+  const metadata: Record<string, unknown> = {};
+  for (const key of BATCH_METADATA_KEYS) {
+    if (key in op) {
+      metadata[key] = op[key];
+      delete op[key];
+    }
+  }
+  const opKeys = Object.keys(op).filter((key) => key !== 'variant');
   if (opKeys.length === 1 && typeof op['variant'] !== 'string') {
     op['variant'] = opKeys[0] as string;
   }
@@ -80,7 +98,7 @@ function tagQueryEntry(entry: Record<string, unknown>): Record<string, unknown> 
       };
     }
   }
-  return op;
+  return { ...metadata, op };
 }
 
 function tagQueries(queries: Record<string, unknown>): Record<string, unknown> {
@@ -97,10 +115,11 @@ function tagQueries(queries: Record<string, unknown>): Record<string, unknown> {
 
 /**
  * The numeric-adapter request form of one DbRequest carrying `batch`:
- * every batch op gains the `variant` discriminator the C4m adapter
- * writes, and the named-only `interner_epochs` hint is dropped (the
- * numeric BatchRequest declares no such field). Non-batch requests pass
- * through unchanged.
+ * every `queries` entry is rewritten into the C4m `QueryEntry` named
+ * form (op under `op`, `variant` discriminator beside the payload), and
+ * the named-only `interner_epochs` hint is dropped (the numeric dial
+ * sends no ambient interning state). Non-batch requests pass through
+ * unchanged.
  */
 export function numericRequestForm<T extends object>(req: T): T {
   const rec = req as Record<string, unknown>;
