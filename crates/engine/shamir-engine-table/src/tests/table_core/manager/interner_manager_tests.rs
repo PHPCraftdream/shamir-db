@@ -251,7 +251,7 @@ async fn corrupt_delta_chunk_is_fatal() {
     let corrupt_key = chunk_key(1);
     store
         .set(
-            corrupt_key.into(),
+            corrupt_key,
             Bytes::from_static(b"NOT_A_VALID_INTERNER_CHUNK"),
         )
         .await
