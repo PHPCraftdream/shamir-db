@@ -23,7 +23,6 @@
 //! that magic outright instead of trying a second shape.
 
 use crate::kind::IndexKind;
-use crate::meta_envelope::LEGACY_BINCODE_MAGIC;
 use crate::persistence::decode_persisted_indexes;
 use crate::persistence::PersistedIndexes;
 use crate::MetaEnvelope;
@@ -72,12 +71,6 @@ struct NewDescriptor {
     pub options: Vec<u8>,
     #[serde(default)]
     pub state: SpikeState,
-}
-
-#[derive(Serialize, Deserialize)]
-struct OldPersisted {
-    pub next_id: u32,
-    pub descriptors: Vec<OldDescriptor>,
 }
 
 fn sample_old() -> OldDescriptor {
@@ -155,24 +148,38 @@ fn new_shape_round_trips_with_itself() {
 /// format: the envelope dispatches on the `SDB2` magic and refuses it before a
 /// payload byte is read, naming the export/import remedy. The pre-`state`
 /// forward-compat fallback that used to lift such blobs to `Ready` is gone.
+///
+/// The bytes are what the pre-#2208 writer produced for that payload shape
+/// (`{ next_id: 8, descriptors: [sample_old()] }`) under the `SDB2` envelope:
+/// bincode 1.3 writes fixed-width little-endian integers, a `u64` LE length
+/// prefix for sequences and `String`, a `u32` LE enum variant index and a
+/// one-byte `Option` tag.
 #[test]
 fn pre_state_bincode_blob_is_a_typed_old_format_refusal() {
-    let legacy = OldPersisted {
-        next_id: 8,
-        descriptors: vec![sample_old()],
-    };
-    // The old writer laid the header out as fixed-width little-endian fields,
-    // which is exactly what `bincode` does for `[u8; 4]`/`u16`/`u64`, so this
-    // is byte-faithful to the pre-#2208 writer under the removed magic.
-    let bytes = bincode::serialize(&MetaEnvelope {
-        magic: LEGACY_BINCODE_MAGIC,
-        version: 1,
-        written_at_nanos: 0,
-        payload: legacy,
-    })
-    .expect("legacy fixture");
+    const LEGACY_PRE_STATE_SDB2: &[u8] = &[
+        b'S', b'D', b'B', b'2', // magic "SDB2"
+        0x01, 0x00, // version = 1 (u16 LE)
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // written_at_nanos = 0 (u64 LE)
+        0x08, 0x00, 0x00, 0x00, // payload next_id = 8 (u32 LE)
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // descriptor count = 1
+        0x07, 0x00, 0x00, 0x00, // id = 7 (u32 LE)
+        0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // name length = 11
+        b'u', b's', b'e', b'r', b's', b'_', b'e', b'm', b'a', b'i', b'l', // "users_email"
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // name_interned = 42 (u64 LE)
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // paths length = 1
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // path[0] length = 3
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // path[0][0] = 1 (u64 LE)
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // path[0][1] = 2 (u64 LE)
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // path[0][2] = 3 (u64 LE)
+        0x00, 0x00, 0x00, 0x00, // kind = IndexKind::Btree (variant index 0, u32 LE)
+        0x00, // unique = false
+        0x00, 0x68, 0xe5, 0xcf, 0x8b, 0x01, 0x00,
+        0x00, // created_at_nanos = 1_700_000_000_000 (u64 LE)
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // options = [] (length 0)
+    ];
 
-    let error = decode_persisted_indexes(&bytes).expect_err("old format must be refused");
+    let error =
+        decode_persisted_indexes(LEGACY_PRE_STATE_SDB2).expect_err("old format must be refused");
     let text = error.to_string();
     for needle in ["unsupported old format", "export", "import"] {
         assert!(

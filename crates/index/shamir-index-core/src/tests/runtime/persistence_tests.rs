@@ -267,6 +267,60 @@ async fn legacy_rebuild_when_old_version() {
 // #1051 / #1204 / #2208 — index2 DROP tombstone format generations
 // ============================================================================
 
+/// What the pre-#1051 writer produced for `vec![10u32, 20u32]`: bincode 1.3's
+/// fixint layout — a `u64` LE sequence length prefix, then `u32` LE elements.
+const LEGACY_BARE_DROP_TWO: &[u8] = &[
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // sequence length = 2
+    0x0a, 0x00, 0x00, 0x00, // first id = 10 (u32 LE)
+    0x14, 0x00, 0x00, 0x00, // second id = 20 (u32 LE)
+];
+
+/// The same pre-#1051 shape for `vec![7u32]`.
+const LEGACY_BARE_DROP_ONE: &[u8] = &[
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // sequence length = 1
+    0x07, 0x00, 0x00, 0x00, // id = 7 (u32 LE)
+];
+
+/// The retired #1204 one-byte version tag `0x81` in front of
+/// `bincode(Vec::<(u32, String, Option<String>)>::new())` — an empty list, i.e.
+/// bincode's eight-byte zero length prefix.
+const LEGACY_1204_VERSION_TAG: &[u8] = &[
+    0x81, // the retired version byte
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // sequence length = 0
+];
+
+/// What the pre-#1204 writer produced for
+/// `vec![(1u32, "lower_name".to_string(), Some("op-1".to_string())),
+/// (2u32, "upper_name".to_string(), None)]`: bincode 1.3 fixint (`u64` LE
+/// sequence and `String` lengths, `u32` LE id, one-byte `Option` tag).
+const LEGACY_DROP_TUPLE_TWO: &[u8] = &[
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // sequence length = 2
+    0x01, 0x00, 0x00, 0x00, // id = 1 (u32 LE)
+    0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // name length = 10
+    b'l', b'o', b'w', b'e', b'r', b'_', b'n', b'a', b'm', b'e', // "lower_name"
+    0x01, // Some
+    0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // op_id length = 4
+    b'o', b'p', b'-', b'1', // "op-1"
+    0x02, 0x00, 0x00, 0x00, // id = 2 (u32 LE)
+    0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // name length = 10
+    b'u', b'p', b'p', b'e', b'r', b'_', b'n', b'a', b'm', b'e', // "upper_name"
+    0x00, // None
+];
+
+/// The legacy steady-state empty blob: `bincode(Vec::new())`, an eight-byte
+/// zero sequence length.
+const LEGACY_DROP_TUPLE_EMPTY: &[u8] = &[0x00; 8];
+
+/// What the pre-#1204 writer produced for
+/// `vec![(99u32, String::new(), None)]` — the one-entry body whose first byte
+/// is bincode's `u64` length-1 prefix' low byte `0x01`.
+const LEGACY_DROP_TUPLE_ONE_EMPTY_NAME: &[u8] = &[
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // sequence length = 1
+    0x63, 0x00, 0x00, 0x00, // id = 99 (u32 LE)
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // name length = 0
+    0x00, // None
+];
+
 /// Every pre-#2208 DROP tombstone body is an unsupported old format (#2208
 /// removed the bincode decoders): the tombstone now carries a four-byte magic,
 /// and nothing else is decoded. The pre-#1051 bare `Vec<u32>` shape is refused
@@ -276,10 +330,9 @@ async fn legacy_rebuild_when_old_version() {
 async fn p1051_old_format_index2_drop_tombstone_now_errors() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
 
-    let old_format: Vec<u32> = vec![10, 20];
     let key = RecordId::system("_m.idx.drop").to_bytes();
-    let bytes = bincode::serialize(&old_format).unwrap();
-    store.set(key.into(), Bytes::from(bytes)).await.unwrap();
+    let bytes = Bytes::from(LEGACY_BARE_DROP_TWO.to_vec());
+    store.set(key.into(), bytes).await.unwrap();
 
     let result = load_dropping_index2(&store).await;
     assert!(
@@ -296,10 +349,9 @@ async fn p1051_old_format_index2_drop_tombstone_now_errors() {
 async fn p1051_old_format_single_entry_index2_drop_tombstone_now_errors() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
 
-    let old_format: Vec<u32> = vec![7];
     let key = RecordId::system("_m.idx.drop").to_bytes();
-    let bytes = bincode::serialize(&old_format).unwrap();
-    store.set(key.into(), Bytes::from(bytes)).await.unwrap();
+    let bytes = Bytes::from(LEGACY_BARE_DROP_ONE.to_vec());
+    store.set(key.into(), bytes).await.unwrap();
 
     let result = load_dropping_index2(&store).await;
     assert!(
@@ -391,11 +443,10 @@ async fn p2208_round_trip_magic_envelope() {
 async fn p1204_version_byte_body_fails_closed() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let key = RecordId::system("_m.idx.drop").to_bytes();
-    let mut bytes = vec![0x81u8];
-    bytes.extend_from_slice(
-        &bincode::serialize(&Vec::<(u32, String, Option<String>)>::new()).unwrap(),
-    );
-    store.set(key.into(), Bytes::from(bytes)).await.unwrap();
+    store
+        .set(key.into(), Bytes::from(LEGACY_1204_VERSION_TAG.to_vec()))
+        .await
+        .unwrap();
 
     let result = load_dropping_index2(&store).await;
     assert!(
@@ -413,14 +464,11 @@ async fn p1204_version_byte_body_fails_closed() {
 #[tokio::test]
 async fn old_unversioned_tuple_tombstone_is_refused() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-    let op_id = RecordId::new();
-    let legacy: Vec<(u32, String, Option<String>)> = vec![
-        (1, "lower_name".to_string(), Some(op_id.to_string())),
-        (2, "upper_name".to_string(), None),
-    ];
     let key = RecordId::system("_m.idx.drop").to_bytes();
-    let bytes = bincode::serialize(&legacy).unwrap();
-    store.set(key.into(), Bytes::from(bytes)).await.unwrap();
+    store
+        .set(key.into(), Bytes::from(LEGACY_DROP_TUPLE_TWO.to_vec()))
+        .await
+        .unwrap();
 
     let error = load_dropping_index2(&store)
         .await
@@ -442,8 +490,10 @@ async fn old_unversioned_tuple_tombstone_is_refused() {
 async fn old_unversioned_empty_tombstone_is_refused() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let key = RecordId::system("_m.idx.drop").to_bytes();
-    let bytes = bincode::serialize(&Vec::<(u32, String, Option<String>)>::new()).unwrap();
-    store.set(key.into(), Bytes::from(bytes)).await.unwrap();
+    store
+        .set(key.into(), Bytes::from(LEGACY_DROP_TUPLE_EMPTY.to_vec()))
+        .await
+        .unwrap();
 
     assert!(load_dropping_index2(&store).await.is_err());
 }
@@ -455,8 +505,7 @@ async fn old_unversioned_empty_tombstone_is_refused() {
 #[tokio::test]
 async fn legacy_len_1_first_byte_does_not_match_the_magic() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-    let legacy: Vec<(u32, String, Option<String>)> = vec![(99, String::new(), None)];
-    let bytes = bincode::serialize(&legacy).unwrap();
+    let bytes = LEGACY_DROP_TUPLE_ONE_EMPTY_NAME;
     assert_eq!(
         bytes[0], 0x01,
         "precondition: a one-entry legacy tuple-vec's first byte is 0x01"
@@ -464,7 +513,7 @@ async fn legacy_len_1_first_byte_does_not_match_the_magic() {
 
     let key = RecordId::system("_m.idx.drop").to_bytes();
     store
-        .set(key.into(), Bytes::from(bytes.clone()))
+        .set(key.into(), Bytes::from(bytes.to_vec()))
         .await
         .unwrap();
 
