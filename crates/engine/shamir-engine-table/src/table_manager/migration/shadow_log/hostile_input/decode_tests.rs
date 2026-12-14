@@ -1,14 +1,15 @@
 //! Hostile decode tests for the migration shadow-log entry decoder
 //! `decode_entry` (inventory row I:264, task #2191 lane 5).
 //!
-//! Consumer: `crates/engine/shamir-engine-table/src/table_manager/migration/
-//! shadow_log.rs:72` `decode_entry` (private; this module is its child,
-//! visibility is NOT widened). Producer: the same file's `#[cfg(test)]
-//! encode_entry` (`shadow_log.rs:55-64`), which is the exact `[VERSION_BYTE
-//! | bincode(entry)]` writer shape; every seed byte comes from it. Oracle:
-//! a damaged shadow entry must end in the typed `DbError::Codec` refusal —
-//! never a panic, a silent misparse, or replay advance; the crash-recovery
-//! contract requires failing closed on an unrecognized version byte.
+//! Consumer: the migration shadow log's `decode_entry` (private; this module
+//! is its child, visibility is NOT widened). Producer: the same file's
+//! `#[cfg(test)] encode_entry`, which is the exact
+//! `[VERSION_BYTE 0x02 | postcard(entry)]` writer shape; every seed byte
+//! comes from it. Oracle: a damaged shadow entry must end in the typed
+//! `DbError::Codec` refusal — never a panic, a silent misparse, or replay
+//! advance; the crash-recovery contract requires failing closed on an
+//! unrecognized version byte, including the retired `0x01` bincode
+//! generation (unsupported old format, refused rather than mis-decoded).
 
 use shamir_types::types::record_id::RecordId;
 
@@ -139,7 +140,7 @@ fn seed_control_roundtrip() {
 
 /// Empty input and every proper prefix: typed `DbError::Codec` refusal
 /// (empty input is the documented "missing version byte" case; a prefix
-/// truncates the bincode body).
+/// truncates the Postcard body).
 #[test]
 fn empty_and_prefixes_refuse() {
     let seed = seed_bytes();
@@ -168,8 +169,8 @@ fn empty_and_prefixes_refuse() {
 
 /// Single-byte replacements by 00/ff/7f/80 at every offset (seed is well
 /// under 512 bytes, stride 1). Oracle: typed refusal OR a decoded value
-/// that DIFFERS from the seed; bincode is length-bounded so trailing
-/// damage inside the body must refuse rather than be ignored.
+/// that DIFFERS from the seed; Postcard's strict helper refuses an
+/// unconsumed suffix, so trailing damage inside the body cannot be ignored.
 #[test]
 fn single_byte_replacements_refuse_or_differ() {
     let seed = seed_bytes();
@@ -206,13 +207,19 @@ fn single_byte_replacements_refuse_or_differ() {
 }
 
 /// The version byte is parsed from the real layout (`[VERSION_BYTE |
-/// bincode]`, shadow_log.rs:37-48) and rewritten to values beyond the
-/// supported version. Every unknown version must fail closed with the
-/// coded refusal, including 0x00, 0x02, 0x7f, 0x80 and 0xff.
+/// postcard]`) and rewritten to values the decoder must not accept. Every
+/// version other than the current `0x02` must fail closed with the coded
+/// refusal — including `0x01`, the retired bincode generation (unsupported
+/// old format: refused, never decoded as Postcard), and `0x00`, `0x03`,
+/// `0x7f`, `0x80` and `0xff`.
 #[test]
 fn unknown_version_bytes_fail_closed() {
     let seed = seed_bytes();
-    for &version in &[0u8, 2, 0x7f, 0x80, 0xff] {
+    assert_eq!(
+        seed[0], 0x02,
+        "the producer must stamp the current layout version byte"
+    );
+    for &version in &[0u8, 0x01, 0x03, 0x7f, 0x80, 0xff] {
         let mut input = seed.clone();
         input[0] = version;
         let case = format!("version={version:#04x}");
@@ -229,38 +236,30 @@ fn unknown_version_bytes_fail_closed() {
     }
 }
 
-/// Declared-length inflation derived from the encoder: bincode serialises
-/// the trailing `Vec<u8> value` as a u64-LE length prefix PLUS the payload
-/// bytes, so the length field sits exactly at
-/// `encoded.len() - value_len - 8` and must currently hold those length
-/// bytes (asserted). Rewriting it to one above what the
-/// buffer holds must end in the typed refusal. VERIFIED against the pinned
-/// bincode 1.3.3 source: the slice reader's `get_byte_slice`
-/// (de/read.rs:47-56) checks `length > self.slice.len()` BEFORE any
-/// allocation (`get_byte_buffer` only copies after that check), so the
-/// refusal allocates NOTHING proportional to the claim — asserted via the
-/// armed counter staying under a small derived bound for BOTH the +1 and
-/// the 16 MiB claim (a u64::MAX claim would still be refused the same way;
-/// the value is capped here at 1 << 24 out of caution).
+/// Declared-length inflation derived from the encoder. Postcard writes the
+/// trailing `value` (a `serde_bytes` byte buffer) as a LEB128 length prefix
+/// plus the payload, so for an 8-byte value the length field sits exactly
+/// `value_len + 1` bytes before the end of the buffer (one-byte varint,
+/// asserted). Rewriting it to a claim larger than the buffer holds must end
+/// in the typed refusal. VERIFIED against the pinned Postcard slice flavor
+/// (`de/flavors.rs` `Slice::try_take_n`, `~197-209` in 1.1.3/1.2.0): the
+/// claim is compared with the remaining byte count BEFORE a slice is taken,
+/// so `deserialize_byte_buf` never allocates or copies anything proportional
+/// to it — asserted via the armed counter staying under a small derived bound
+/// for BOTH the +1 and the 16 MiB claim.
 #[test]
 fn inflated_declared_value_length() {
     let seed = seed_bytes();
     let value_len = 8usize;
-    // u64 length prefix + payload: the field STARTS 8 bytes before the
-    // payload, i.e. value_len + 8 bytes before the end of the buffer.
-    let length_field = seed.len() - value_len - 8;
+    // One-byte varint length immediately before the 8 payload bytes.
+    let length_field = seed.len() - value_len - 1;
     assert_eq!(
-        u64::from_le_bytes(
-            seed[length_field..length_field + 8]
-                .try_into()
-                .expect("len slice")
-        ),
-        value_len as u64,
+        seed[length_field], value_len as u8,
         "located region must hold the declared value length (encoder-derived offset)"
     );
     // One above what the buffer holds.
     let mut input = seed.clone();
-    input[length_field..length_field + 8].copy_from_slice(&(value_len as u64 + 1).to_le_bytes());
+    input[length_field] = value_len as u8 + 1;
     let snapshot = input.clone();
     let diag = snapshot.clone(); // diagnostic clone, see `seed_control`
     run_case("declared_len_plus_one", &diag, move || {
@@ -277,11 +276,14 @@ fn inflated_declared_value_length() {
             ),
         }
     });
-    // 16 MiB claim: refused, and — derived from bincode 1.3.3's
-    // check-before-copy slice reader — the armed allocation must stay
-    // BOUNDED (no reservation proportional to the claim).
+    // 16 MiB claim (LEB128 0x80 0x80 0x80 0x08): refused, and — derived from
+    // Postcard's check-before-take slice flavor — the armed allocation must
+    // stay BOUNDED (no reservation proportional to the claim).
     let mut big = seed.clone();
-    big[length_field..length_field + 8].copy_from_slice(&(1u64 << 24).to_le_bytes());
+    big[length_field] = 0x80;
+    big[length_field + 1] = 0x80;
+    big[length_field + 2] = 0x80;
+    big[length_field + 3] = 0x08;
     let snapshot = big.clone();
     let diag = snapshot.clone(); // diagnostic clone, see `seed_control`
     run_case("declared_len_16mib", &diag, move || {
@@ -295,12 +297,12 @@ fn inflated_declared_value_length() {
             Ok(_) => panic!("16 MiB declared length accepted"),
         }
         // Bound derived from the code: nothing proportional to the claim is
-        // reserved before the length check (bincode de/read.rs:47-56);
+        // reserved before the length check (Postcard `Slice::try_take_n`);
         // allow only the small fixed bookkeeping of a <100-byte body decode.
         assert!(
             used <= 4096,
-            "allocation {used} must stay bounded: the slice reader checks the \
-             remaining length BEFORE copying (no proportional reservation)"
+            "allocation {used} must stay bounded: the slice flavor checks the \
+             remaining length BEFORE taking the slice (no proportional reservation)"
         );
     });
 }
@@ -354,9 +356,10 @@ fn repeated_variant_bytes_refuse() {
 }
 
 /// The canonical entry plus one trailing byte must end in the typed
-/// `DbError::Codec` refusal: the writer `encode_entry` (shadow_log.rs
-/// :55-64) writes exactly `[VERSION_BYTE | bincode(entry)]`, so a
-/// trailing byte is never a valid encoding of the same crash-recovery
+/// `DbError::Codec` refusal: the writer `encode_entry` writes exactly
+/// `[VERSION_BYTE 0x02 | postcard(entry)]`, and the strict Postcard helper
+/// refuses an unconsumed suffix that bare `postcard::from_bytes` ignores, so
+/// a trailing byte is never a valid encoding of the same crash-recovery
 /// entry.
 #[test]
 fn trailing_byte_must_refuse() {
@@ -408,21 +411,20 @@ fn pseudo_random_inputs_refuse() {
 }
 
 /// Allocation bound derived from the ACTUAL production decoder:
-/// `decode_entry` is `bincode::deserialize` over a slice (shadow_log.rs:78),
-/// NOT a serde-json/serde-cap reader — bincode 1.3.3's slice reader
-/// (`get_byte_slice`, de/read.rs:47-56) checks `length > slice.len()`
-/// BEFORE any copy or allocation, `forward_read_str` borrows the checked
-/// slice without copying (de/read.rs:111-125), and the refusal path here
-/// (truncated body, valid version byte) hits that length check, so the
-/// armed requested-byte total must stay SMALL and bounded — asserted as
-/// 4 KiB, not a serde 1 MiB cap. The 16 MiB declared-length case above
-/// shows even that claim allocates nothing proportional.
+/// `decode_entry` decodes with the strict Postcard helper over a slice, NOT a
+/// serde-json/serde-cap reader — the Postcard slice flavor
+/// (`de/flavors.rs` `Slice::try_take_n`) compares a declared length with the
+/// remaining input BEFORE taking or copying a slice, and the helper's byte
+/// cap refuses an oversize input before decoding at all. The refusal path
+/// here (valid version byte, truncated body) therefore hits that length
+/// check, so the armed requested-byte total must stay SMALL and bounded —
+/// asserted as 4 KiB, not a serde 1 MiB cap. The 16 MiB declared-length case
+/// above shows even that claim allocates nothing proportional.
 #[test]
 fn allocation_bound_on_small_refusals() {
     let seed = seed_bytes();
     let mut truncated = seed.clone();
-    truncated[0] = 0x01;
-    truncated.truncate(12); // valid version, cut bincode body
+    truncated.truncate(12); // current version byte intact, body cut
     let diag = truncated.clone(); // diagnostic clone, see `seed_control`
     run_case("allocation_bound", &diag, move || {
         let (_, used) = armed_bytes(|| match decode_entry(&truncated) {
@@ -436,7 +438,8 @@ fn allocation_bound_on_small_refusals() {
         assert!(
             used <= 4096,
             "small refusal allocated {used} bytes; derived bound is 4 KiB \
-             (bincode slice reader checks the remaining length before copying)"
+             (the Postcard slice flavor checks the remaining length before \
+             taking the slice)"
         );
     });
 }
