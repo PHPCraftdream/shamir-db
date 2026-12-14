@@ -7,8 +7,10 @@
  * count / original unsigned id; `numericRequestForm` rewrites each
  * `queries` entry into the C4m `QueryEntry` named form: the op moves
  * under the entry's `op` field tagged with the `variant` discriminator
- * the C4m `BatchOp` adapter requires (the named builder form carries the
- * bare op key beside the metadata), the entry metadata (`return_result`,
+ * resolved by the Rust `BatchOp` rule (exactly one discriminator key;
+ * `update` together with `set` is `Update`; none or two competing keys
+ * stay UNTAGGED so the adapter's own typed error surfaces), the entry
+ * metadata (`return_result`,
  * `after`, `when`, `abort_on_skip`) stays at the entry level where the
  * `QueryEntry` adapter reads it, and the named-only `interner_epochs`
  * ambient-interning hint is dropped (the numeric dial sends no ambient
@@ -42,6 +44,70 @@ const CHECKED_GRANTS: unique symbol = Symbol('shamir.checkedGrants');
 const BATCH_METADATA_KEYS: ReadonlySet<string> = new Set([
   'return_result', 'after', 'when', 'abort_on_skip',
 ]);
+
+/**
+ * The BatchOp discriminator keys, mirroring the Rust `op_kind!` table in
+ * `crates/query/shamir-query-types/src/ops/batch/ops/op_kind.rs` (the
+ * wire name of each variant is its named-form discriminator key) and the
+ * closed `VARIANTS` table of the C4m `BatchOp` adapter
+ * (`adapters/c4m/batch-op.ts`). `application_schema` is listed because
+ * Rust selects it too — the TS adapter then refuses its payload with its
+ * own typed error (fail-closed, never a guess). A drift test in
+ * `numeric-dial.test.ts` pins this table against BOTH sources.
+ */
+export const BATCH_OP_DISCRIMINATOR_KEYS: ReadonlySet<string> = new Set([
+  'from', 'insert_into', 'update', 'set', 'delete_from',
+  'create_db', 'drop_db', 'create_repo', 'drop_repo', 'rename_repo',
+  'alter_repo', 'rename_db', 'create_table', 'drop_table', 'rename_table',
+  'create_index', 'drop_index', 'rename_index',
+  'set_buffer_config', 'get_buffer_config', 'alter_buffer_config',
+  'list', 'start_migration', 'commit_migration', 'rollback_migration',
+  'migration_status', 'create_user', 'drop_user', 'grant_role', 'revoke_role',
+  'chmod', 'chown', 'chgrp', 'create_group', 'drop_group', 'rename_group',
+  'add_group_member', 'remove_group_member', 'access_tree',
+  'create_function', 'drop_function', 'rename_function', 'describe_function',
+  'export_function', 'check_function', 'alter_function',
+  'create_validator', 'drop_validator', 'rename_validator', 'bind_validator',
+  'unbind_validator', 'list_validators', 'set_table_schema', 'add_schema_rule',
+  'remove_schema_rule', 'get_table_schema', 'describe_table', 'describe_repo',
+  'create_function_folder', 'rename_function_folder', 'interner_dump',
+  'interner_touch', 'purge_history', 'set_retention', 'changes_since',
+  'call', 'batch', 'for_each', 'subscribe', 'unsubscribe',
+  'create_replication_profile', 'drop_replication_profile',
+  'create_publication', 'drop_publication', 'create_subscription',
+  'drop_subscription', 'alter_subscription', 'list_publications',
+  'list_subscriptions', 'replication_status', 'application_schema',
+  'start_backup', 'backup_status', 'cancel_backup', 'list_activity',
+  'start_export', 'export_status', 'cancel_export', 'cancel_request',
+  'cancel_tx', 'cancel_cursor_admin', 'list_shape_stats', 'reset_shape_stats',
+]);
+
+/**
+ * The named wire form of a batch op is a FLAT map: the op's own fields
+ * beside ONE discriminator key (Rust `BatchOp::deserialize`, batch_op.rs
+ * 433-442). Exactly one discriminator key names the variant; `update`
+ * together with `set` is `Update` (`set` is then a payload field, the
+ * upsert being `set` WITHOUT `update`); none or two competing keys stay
+ * UNTAGGED so the BatchOp adapter's own typed error surfaces — never a
+ * guess, never a named fallback.
+ */
+function resolveBatchVariant(op: Record<string, unknown>): string | undefined {
+  if (typeof op['variant'] === 'string') return undefined; // already tagged
+  let variant: string | undefined;
+  for (const key of Object.keys(op)) {
+    if (!BATCH_OP_DISCRIMINATOR_KEYS.has(key)) continue;
+    if (variant === undefined) {
+      variant = key;
+      continue;
+    }
+    if ((variant === 'update' && key === 'set') || (variant === 'set' && key === 'update')) {
+      variant = 'update';
+      continue;
+    }
+    return undefined; // ambiguous discriminators
+  }
+  return variant;
+}
 
 /**
  * Capture the immutable per-rid grant expectation of a batch request:
@@ -83,9 +149,9 @@ function tagQueryEntry(entry: Record<string, unknown>): Record<string, unknown> 
       delete op[key];
     }
   }
-  const opKeys = Object.keys(op).filter((key) => key !== 'variant');
-  if (opKeys.length === 1 && typeof op['variant'] !== 'string') {
-    op['variant'] = opKeys[0] as string;
+  const variant = resolveBatchVariant(op);
+  if (variant !== undefined) {
+    op['variant'] = variant;
   }
   const nested = op['batch'];
   if (nested !== null && typeof nested === 'object' && !Array.isArray(nested)) {

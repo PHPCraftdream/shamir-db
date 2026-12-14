@@ -32,6 +32,10 @@ import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../pl
 import type { TokenLiveResult } from '../../entry/token-db.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { subscribe, unsubscribeOp } from '../../core/builders/stream/subscribe.js';
+import { Query } from '../../core/builders/read/query.js';
+import { filter } from '../../core/builders/read/filter.js';
+import { insert, update, upsert, del } from '../../core/builders/write/write.js';
+import { BATCH_OP_DISCRIMINATOR_KEYS } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
 
 // ─── shared vectors ──────────────────────────────────────────────────────────
 
@@ -408,6 +412,161 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
     await expect(pending).rejects.toThrow(/does not match the executed op|mismatch/i);
+    await client.close();
+  });
+});
+
+// ─── numeric request discriminator rule (Rust BatchOp::deserialize) ──────────
+
+describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () => {
+  it('pins the dial discriminator table against the C4m adapter table and the Rust op_kind list', () => {
+    // The C4m BatchOp adapter's closed VARIANTS table (wire name per row).
+    const adapterSource = readFileSync(new URL(
+      '../../core/support/wire-dict/adapters/c4m/batch-op.ts',
+      import.meta.url,
+    ), 'utf8');
+    const adapterKeys = [...new Set(
+      [...adapterSource.matchAll(/\['([a-z_]+)',\s*(?:'[A-Za-z0-9_]+'|undefined)\]/g)]
+        .map((match) => match[1] as string),
+    )].sort();
+    // The Rust discriminator list (op_kind! macro, op_kind.rs).
+    const rustSource = readFileSync(new URL(
+      '../../../../../query/shamir-query-types/src/ops/batch/ops/op_kind.rs',
+      import.meta.url,
+    ), 'utf8');
+    const rustKeys = [...new Set(
+      [...rustSource.matchAll(/=>\s*"([a-z_]+)"/g)].map((match) => match[1] as string),
+    )].sort();
+    const dialKeys = [...BATCH_OP_DISCRIMINATOR_KEYS].sort();
+    // Both comparisons print actual and expected arrays on failure.
+    expect(dialKeys).toEqual(adapterKeys);
+    expect(dialKeys).toEqual(rustKeys);
+  });
+
+  /** The numeric DbRequest decoded from the FIRST frame the client sent. */
+  function sentRequest(socket: FakeSocket): Record<string, unknown> {
+    const envelope = decode(socket.sent[0] as Uint8Array) as Record<string, unknown>;
+    return decodeDbRequest(envelope.req as Uint8Array) as Record<string, unknown>;
+  }
+
+  /** Answer the first frame's rid with a granted numeric batch reply. */
+  function replyGranted(socket: FakeSocket, alias: string): void {
+    const envelope = decode(socket.sent[0] as Uint8Array) as Record<string, unknown>;
+    reply(socket, envelope.rid as number, numericBatchReply({
+      [alias]: resultSlot({ entries: [{ key: 'x', value: 1 }] }),
+    }));
+  }
+
+  /** The tagged op form of one alias in the DECODED numeric request. */
+  function decodedOp(request: Record<string, unknown>, alias: string): Record<string, unknown> {
+    const batch = request.batch as { queries: Record<string, Record<string, unknown>> };
+    return batch.queries[alias]?.op as Record<string, unknown>;
+  }
+
+  it('read_with_extra_clauses_discriminates_on_from: the read builder output keeps `from` and its clauses', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const query = Query.from('users').where(filter.eq('a', 1)).limit(5).build();
+    const pending = client.execute('app', { id: 1, queries: { r: query } });
+    await Promise.resolve();
+    const request = sentRequest(socket);
+    const op = decodedOp(request, 'r') as { variant?: unknown; from?: unknown; where?: unknown };
+    expect(op.variant).toBe('from'); // expected 'from' — actual printed on failure
+    expect(op.from).toBeDefined(); // the payload fields stay beside the discriminator
+    expect(op.where).toBeDefined();
+    replyGranted(socket, 'r');
+    const response = await pending;
+    expect(response.results.r).toBeDefined();
+    await client.close();
+  });
+
+  it('insert_discriminates_on_insert_into', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ entries: [{ key: 'a', value: 1 }] }]) } });
+    await Promise.resolve();
+    const op = decodedOp(sentRequest(socket), 'i') as { variant?: unknown };
+    expect(op.variant).toBe('insert_into');
+    replyGranted(socket, 'i');
+    await pending;
+    await client.close();
+  });
+
+  it('update_with_set_discriminates_on_update: `update` + `set` is Update (set is a payload field)', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const opBuilder = update('users').set({ entries: [{ key: 'a', value: 2 }] }).where(filter.eq('a', 1)).build();
+    const pending = client.execute('app', { id: 1, queries: { u: opBuilder } });
+    await Promise.resolve();
+    const op = decodedOp(sentRequest(socket), 'u') as { variant?: unknown; set?: unknown };
+    expect(op.variant).toBe('update'); // NOT 'set': update is the discriminator
+    expect(op.set).toBeDefined(); // `set` rides the Update payload
+    replyGranted(socket, 'u');
+    await pending;
+    await client.close();
+  });
+
+  it('set_without_update_discriminates_on_set: the upsert keeps its own variant', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { entries: [{ key: 'a', value: 1 }] }) } });
+    await Promise.resolve();
+    const op = decodedOp(sentRequest(socket), 's') as { variant?: unknown };
+    expect(op.variant).toBe('set');
+    replyGranted(socket, 's');
+    await pending;
+    await client.close();
+  });
+
+  it('delete_discriminates_on_delete_from', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', { id: 1, queries: { d: del('users', filter.eq('a', 1)) } });
+    await Promise.resolve();
+    const op = decodedOp(sentRequest(socket), 'd') as { variant?: unknown };
+    expect(op.variant).toBe('delete_from');
+    replyGranted(socket, 'd');
+    await pending;
+    await client.close();
+  });
+
+  it('nested_batch_entry_and_its_inner_queries_get_the_same_rule', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', {
+      id: 1,
+      queries: { n: { batch: { id: 2, queries: { inner: Query.from('users').build() } } } },
+    });
+    await Promise.resolve();
+    const request = sentRequest(socket);
+    const op = decodedOp(request, 'n') as { variant?: unknown; batch?: Record<string, unknown> };
+    expect(op.variant).toBe('batch');
+    const nestedBatch = op.batch as { queries: Record<string, Record<string, unknown>> };
+    const innerOp = nestedBatch.queries.inner?.op as { variant?: unknown } | undefined;
+    expect(innerOp?.variant).toBe('from'); // the recursion retags the nested queries
+    replyGranted(socket, 'n');
+    await pending;
+    await client.close();
+  });
+
+  it('an_entry_with_two_competing_discriminators_is_untagged_and_refused_with_nothing_sent', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', {
+      id: 1,
+      queries: { x: { from: 'users', insert_into: 'users' } },
+    });
+    await expect(pending).rejects.toThrow(TypeError); // the adapter's typed error, not a named fallback
+    expect(socket.sent).toHaveLength(0); // NOTHING left the client
+    await client.close();
+  });
+
+  it('an_entry_with_no_discriminator_is_untagged_and_refused_with_nothing_sent', async () => {
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', { id: 1, queries: { x: { limit: 5 } } });
+    await expect(pending).rejects.toThrow(TypeError);
+    expect(socket.sent).toHaveLength(0);
     await client.close();
   });
 });
