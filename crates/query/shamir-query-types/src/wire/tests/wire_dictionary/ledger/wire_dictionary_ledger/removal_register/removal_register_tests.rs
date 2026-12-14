@@ -125,7 +125,7 @@ fn added_named_alias_fails_the_surface_ratchet() {
     let parsed = register::parse_register(REGISTER).expect("parse");
     let source = "fn f(request: &DbRequest) { let _ = rmp_serde::to_vec_named(request); }";
     let observed = surface_scan::surface_tokens(&[(
-        "query/shamir-query-types/src/wire/preflight/reply/mod.rs".to_string(),
+        "wasm/shamir-lang/src/emit/mod.rs".to_string(),
         source.to_string(),
     )]);
     assert_eq!(surface_scan::total(&observed), 1);
@@ -133,7 +133,7 @@ fn added_named_alias_fails_the_surface_ratchet() {
         .validate_tokens(&observed)
         .expect_err("a named alias outside the baseline must fail");
     assert!(
-        error.contains("query/shamir-query-types") && error.contains("to_vec_named"),
+        error.contains("wasm/shamir-lang") && error.contains("to_vec_named"),
         "{error}"
     );
     // The same pair at a HIGHER count is growth as well, not just a new pair.
