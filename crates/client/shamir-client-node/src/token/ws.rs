@@ -69,7 +69,7 @@ pub(crate) fn connect_token_ws(
         if request_timeout.is_some() {
             core_opts = core_opts.with_request_timeout(request_timeout);
         }
-        let client = core::Client::connect_token_ws_with_body_codec(
+        let client = core::Client::connect_token_ws(
             core_opts.with_body_codec(core::BodyCodec::Numeric),
         )
         .await
