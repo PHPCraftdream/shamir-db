@@ -337,8 +337,31 @@ pub(super) fn encode_sidecar(sidecar: &SnapshotSidecar) -> Result<Vec<u8>, Snaps
     encode(RecordKind::SIDECAR, sidecar).map(|record| record.to_vec())
 }
 
+/// Largest space `ChunkHeader`'s field varints can occupy on their own: `idx`
+/// and `crc32` are `u32` (at most 5 bytes each), the body length a `usize`
+/// (at most 10).
+const CHUNK_HEADER_VARINT_MAX_BYTES: usize = 5 + 5 + 10;
+
+/// Seal one chunk into `[magic][postcard payload]` in a single buffer of the
+/// record's own size.
+///
+/// A chunk body is up to [`CHUNK_SIZE`] bytes and Postcard's alloc flavour
+/// grows its `Vec` by DOUBLING, so encoding a full 1 MiB body would double the
+/// buffer to 2 MiB mid-encode — twice the chunk, which is exactly what the
+/// dump's allocation oracle refuses (the bincode writer this replaced sized
+/// its buffer from an exact `serialized_size`). The body length is known
+/// here, so the record fits one pre-sized buffer with no growth.
 pub(super) fn encode_chunk_record(header: &ChunkHeader) -> Result<Bytes, SnapshotError> {
-    encode(RecordKind::CHUNK, header)
+    let mut record =
+        Vec::with_capacity(RECORD_MAGIC_LEN + CHUNK_HEADER_VARINT_MAX_BYTES + header.bytes.len());
+    record.extend_from_slice(&RecordKind::CHUNK.magic());
+    let record = postcard::to_extend(header, record).map_err(|error| {
+        SnapshotError::Serde(format!(
+            "{} record encode: {error}",
+            RecordKind::CHUNK.label()
+        ))
+    })?;
+    Ok(Bytes::from(record))
 }
 
 pub(super) fn decode_chunk_record(record: &[u8]) -> Result<ChunkHeader, SnapshotError> {
