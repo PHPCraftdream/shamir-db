@@ -464,12 +464,13 @@ describe('native numeric dial (public ShamirClient path)', () => {
     // toEqual prints ACTUAL (the batch after the send) and EXPECTED (the
     // pre-send snapshot) on failure.
     expect(batch).toEqual(before);
-    // Pin the serde shapes explicitly: still the builder forms.
-    const queries = batch.queries as Record<string, Record<string, unknown>>;
-    const sources = queries.a?.subscribe as Array<{ table: unknown }>;
+    // Pin the serde shapes explicitly: still the builder forms, read
+    // through the batch's OWN types (SubscribeOp / the literal entries) —
+    // no Record casts over the builder value.
+    const sources = batch.queries.a.subscribe;
     expect(sources[0]?.table).toBe('users'); // the builder's string form, NOT {repo, table}
-    expect(queries.r?.from).toBe('users');
-    expect(queries.t?.from).toEqual(['other', 'items']);
+    expect(batch.queries.r.from).toBe('users');
+    expect(batch.queries.t.from).toEqual(['other', 'items']);
     await client.close();
   });
 });
