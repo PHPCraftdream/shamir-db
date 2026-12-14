@@ -23,6 +23,46 @@ use smallvec::SmallVec;
 use std::collections::{BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
+/// Bytes of one FTS posting payload: `tf` and `doc_len`, each a fixed-width
+/// little-endian `u32`, in that field order.
+///
+/// The payload is NOT serde. It was written through `bincode`'s fixint encoding
+/// (two `u32` fields, field order, 4 + 4 bytes) and this is the byte-identical
+/// explicit layout, so every value already on disk — including the opaque
+/// posting bytes the WAL/recovery replay path copies verbatim
+/// (`shamir-engine`'s `tx/recovery/v2.rs`) — still decodes. The design
+/// (`bincode-to-postcard.md` §1.4) requires exactly this: a family whose values
+/// are replayed as opaque bytes either changes its layout with a per-index
+/// version gate or keeps it; keeping it is the option with no format split.
+///
+/// A long-token posting carries the token identity bytes AFTER this payload
+/// (see `INLINE_MAX`), so the loader slices `..POSTING_PAYLOAD_BYTES` before
+/// calling [`decode_posting_value`].
+pub(crate) const POSTING_PAYLOAD_BYTES: usize = 8;
+
+/// Encodes a posting value as the fixed 8-byte payload.
+pub(crate) fn encode_posting_value(value: &FtsPostingValue) -> Bytes {
+    let mut payload = [0u8; POSTING_PAYLOAD_BYTES];
+    payload[..4].copy_from_slice(&value.tf.to_le_bytes());
+    payload[4..].copy_from_slice(&value.doc_len.to_le_bytes());
+    Bytes::copy_from_slice(&payload)
+}
+
+/// Decodes exactly [`POSTING_PAYLOAD_BYTES`] into a posting value. Any other
+/// length is a corrupt posting and a typed [`IndexError::Backend`].
+pub(crate) fn decode_posting_value(payload: &[u8]) -> Result<FtsPostingValue, IndexError> {
+    let bytes: [u8; POSTING_PAYLOAD_BYTES] = payload.try_into().map_err(|_| {
+        IndexError::Backend(format!(
+            "corrupt FTS posting payload: {} byte(s), expected {POSTING_PAYLOAD_BYTES}",
+            payload.len()
+        ))
+    })?;
+    Ok(FtsPostingValue {
+        tf: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        doc_len: u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 struct RankedCandidate(RecordId, f32);
 
@@ -209,9 +249,9 @@ impl FtsRankedBackend {
                                 self.descriptor.id
                             )));
                         }
-                        let payload = &val_bytes[..8];
+                        let payload = &val_bytes[..POSTING_PAYLOAD_BYTES];
                         let pv: FtsPostingValue =
-                            bincode::deserialize(payload).map_err(|error| {
+                            decode_posting_value(payload).map_err(|error| {
                                 IndexError::Backend(format!(
                                     "corrupt FTS posting for index {}: {error}",
                                     self.descriptor.id
@@ -271,8 +311,7 @@ impl IndexBackend for FtsRankedBackend {
         for (identity, tf) in &freq {
             let key = self.posting_key_for_token(identity, &rid);
             let pv = FtsPostingValue { tf: *tf, doc_len };
-            let mut val =
-                bincode::serialize(&pv).map_err(|e| IndexError::Backend(e.to_string()))?;
+            let mut val = encode_posting_value(&pv).to_vec();
             if identity.len() > crate::model::identity::identity_bytes::INLINE_MAX {
                 val.extend_from_slice(identity);
             }
@@ -319,8 +358,7 @@ impl IndexBackend for FtsRankedBackend {
                 tf: *tf,
                 doc_len: new_doc_len,
             };
-            let mut val =
-                bincode::serialize(&pv).map_err(|e| IndexError::Backend(e.to_string()))?;
+            let mut val = encode_posting_value(&pv).to_vec();
             if identity.len() > crate::model::identity::identity_bytes::INLINE_MAX {
                 val.extend_from_slice(identity);
             }

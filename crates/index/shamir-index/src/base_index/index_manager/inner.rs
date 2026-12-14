@@ -53,7 +53,8 @@ pub(super) const BACKFILL_PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(
 ///   recovery to write `SucceededViaCrashRecovery` to the op-status log.
 ///
 /// Persisted under `system:idx_ren` (regular) / `system:uidx_ren` (unique)
-/// as `Vec<HashRenameTombstone>` via bincode. Mirrors #959's
+/// as a `Vec<HashRenameTombstone>` framed by `crate::durable_family`
+/// (`[magic "SDBI"][family][version][postcard]`). Mirrors #959's
 /// `idx_drop`/`uidx_drop` (two keys, one per family) and #962's
 /// `sidx_ren`. See `IndexManager`'s `renaming_regular`/`renaming_unique`
 /// fields and `TableManager::recover_hash_renames`'s crash-state matrix.
@@ -76,8 +77,8 @@ pub struct HashRenameTombstone {
 /// index being dropped and the operation ID minted at dispatch time.
 ///
 /// Persisted under `system:idx_drop` (regular) / `system:uidx_drop` (unique)
-/// as `Vec<HashDropTombstone>` via bincode. An absent key or empty vec means
-/// "no in-progress drops".
+/// as a `Vec<HashDropTombstone>` framed by `crate::durable_family`. An absent
+/// key or empty vec means "no in-progress drops".
 ///
 /// The `op_id` field enables recovery to write `SucceededViaCrashRecovery`
 /// to the op-status log with the correct operation ID, ensuring clients can

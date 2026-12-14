@@ -5,6 +5,7 @@
 //! `hostile_input.rs`; shared helpers live in `super::support`.
 
 use super::support::*;
+use crate::durable_family::{FAMILY_SORTED_DROP, FAMILY_SORTED_RENAME};
 
 // --- // ddl.rs::load_dropping_sorted (system:sidx_drop, Vec<u64>) ---
 
@@ -15,6 +16,7 @@ fn hostile_sorted_drop_accepted_seed_roundtrip() {
         assert_seed_roundtrip(
             "sorted drop",
             &drop_loader(),
+            FAMILY_SORTED_DROP,
             &bytes,
             &value,
             MAX_TOMBSTONE_ALLOC_BYTES,
@@ -35,14 +37,16 @@ fn hostile_sorted_drop_empty_and_prefixes() {
         run_prefix_cases(
             "sorted drop",
             &load,
+            FAMILY_SORTED_DROP,
             &bytes,
             value.clone(),
             MAX_TOMBSTONE_ALLOC_BYTES,
         );
-        // 9-byte seed: full stride (no stride cap needed below 512 B).
+        // Small seed: full stride (no stride cap needed below 512 B).
         run_mutation_matrix(
             "sorted drop replacement",
             &load,
+            FAMILY_SORTED_DROP,
             &value,
             &bytes,
             1,
@@ -56,9 +60,15 @@ fn hostile_sorted_drop_inflated_random_nesting() {
     run_case("sorted drop inflated lengths, random payloads", || {
         let (bytes, _) = produce_drop_seed();
         let load = drop_loader();
-        // Real header: bytes 0..8 are bincode's u64 length of the vec.
+        // The declared count is the first payload byte (control asserted).
+        assert_eq!(
+            bytes[FAMILY_HEADER_BYTES],
+            1,
+            "producer must declare one entry; input {}",
+            hex_head(&bytes)
+        );
         for len in [2u64, u32::MAX as u64, u64::MAX] {
-            let mutated = set_u64(&bytes, 0, len);
+            let mutated = set_declared_count(&bytes, len);
             assert_codec_refusal(
                 "sorted drop",
                 &format!("declared vec len {len}"),
@@ -66,7 +76,7 @@ fn hostile_sorted_drop_inflated_random_nesting() {
                 load(&mutated),
             );
         }
-        assert_random_and_bomb("sorted drop", &load, 96);
+        assert_random_and_bomb("sorted drop", &load, FAMILY_SORTED_DROP, 96);
     });
 }
 
@@ -84,10 +94,10 @@ fn hostile_sorted_drop_refusal_preserves_state() {
             // Valid control on the SAME manager instance.
             let ok = block_on(manager.load_dropping_sorted()).expect("valid control");
             assert_eq!(ok, value);
-            // Hostile overwrite (inflated vec header, u64::MAX at bytes 0..8 per
-            // the encoder layout): a guaranteed typed refusal, so the state
-            // check does not depend on any fallback acceptance.
-            let hostile = set_u64(&bytes, 0, u64::MAX);
+            // Hostile overwrite: the family magic is destroyed, a guaranteed
+            // typed refusal that does not depend on any payload detail.
+            let mut hostile = bytes.clone();
+            hostile[0..4].copy_from_slice(b"BDDR");
             block_on(info_store.set(drop_key(), Bytes::from(hostile.clone())))
                 .expect("tamper stored value");
             let err = block_on(manager.load_dropping_sorted())
@@ -120,6 +130,7 @@ fn hostile_sorted_ren_accepted_seed_roundtrip() {
         assert_seed_roundtrip(
             "sorted ren",
             &ren_loader(),
+            FAMILY_SORTED_RENAME,
             &bytes,
             &value,
             MAX_TOMBSTONE_ALLOC_BYTES,
@@ -139,14 +150,16 @@ fn hostile_sorted_ren_empty_and_prefixes() {
         run_prefix_cases(
             "sorted ren",
             &load,
+            FAMILY_SORTED_RENAME,
             &bytes,
             value.clone(),
             MAX_TOMBSTONE_ALLOC_BYTES,
         );
-        // 17-byte seed: full stride.
+        // Small seed: full stride.
         run_mutation_matrix(
             "sorted ren replacement",
             &load,
+            FAMILY_SORTED_RENAME,
             &value,
             &bytes,
             1,
@@ -160,9 +173,15 @@ fn hostile_sorted_ren_inflated_random_nesting() {
     run_case("sorted ren inflated lengths, random payloads", || {
         let (bytes, _) = produce_ren_seed();
         let load = ren_loader();
-        // Real header: bytes 0..8 are bincode's u64 length of the vec.
+        // The declared count is the first payload byte (control asserted).
+        assert_eq!(
+            bytes[FAMILY_HEADER_BYTES],
+            1,
+            "producer must declare one entry; input {}",
+            hex_head(&bytes)
+        );
         for len in [2u64, u32::MAX as u64, u64::MAX] {
-            let mutated = set_u64(&bytes, 0, len);
+            let mutated = set_declared_count(&bytes, len);
             assert_codec_refusal(
                 "sorted ren",
                 &format!("declared vec len {len}"),
@@ -170,7 +189,7 @@ fn hostile_sorted_ren_inflated_random_nesting() {
                 load(&mutated),
             );
         }
-        assert_random_and_bomb("sorted ren", &load, 128);
+        assert_random_and_bomb("sorted ren", &load, FAMILY_SORTED_RENAME, 128);
     });
 }
 
@@ -188,9 +207,10 @@ fn hostile_sorted_ren_refusal_preserves_state() {
             // Valid control on the SAME manager instance.
             let ok = block_on(manager.load_renaming_sorted()).expect("valid control");
             assert_eq!(ok, value);
-            // Hostile overwrite (inflated vec header, u64::MAX at bytes 0..8):
-            // a guaranteed typed refusal.
-            let hostile = set_u64(&bytes, 0, u64::MAX);
+            // Hostile overwrite: the family magic is destroyed, a guaranteed
+            // typed refusal.
+            let mut hostile = bytes.clone();
+            hostile[0..4].copy_from_slice(b"BDDR");
             block_on(info_store.set(ren_key(), Bytes::from(hostile.clone())))
                 .expect("tamper stored value");
             let err = block_on(manager.load_renaming_sorted())
@@ -216,9 +236,8 @@ fn hostile_sorted_ren_refusal_preserves_state() {
 // Strict trailing-byte refusals
 // ============================================================================
 
-/// Strict bincode options (no trailing bytes) mean `load_dropping_sorted`
-/// (`ddl.rs:80`) refuses a producer seed with a nonempty trailing suffix
-/// appended.
+/// The framed decode consumes exactly one value, so `load_dropping_sorted`
+/// refuses a producer seed with a nonempty trailing suffix appended.
 #[test]
 fn hostile_sorted_drop_trailing_bytes_refused() {
     run_case("sorted drop seed + trailing byte must be refused", || {
@@ -242,9 +261,8 @@ fn hostile_sorted_drop_trailing_bytes_refused() {
     });
 }
 
-/// Same strict trailing-byte refusal for `load_renaming_sorted`
-/// (`ddl.rs:560`): a producer seed with a nonempty trailing suffix is
-/// refused.
+/// Same trailing-byte refusal for `load_renaming_sorted`: a producer seed with
+/// a nonempty trailing suffix is refused.
 #[test]
 fn hostile_sorted_ren_trailing_bytes_refused() {
     run_case("sorted ren seed + trailing byte must be refused", || {

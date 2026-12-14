@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -119,13 +119,13 @@ async fn included_fields_persist_and_reload() {
 }
 
 #[tokio::test]
-async fn backward_compat_v1_defs_load_with_empty_included_fields() {
-    // Simulate data written by the old code (no `included_fields` field)
-    // by serialising a V1-equivalent struct (2-field: u64, Vec<u64>) and
-    // writing it directly to the info_store.  The new manager must load
-    // it without error, producing `included_fields = []`.
+async fn old_format_v1_defs_are_refused() {
+    // Data written by the pre-covering build (no `included_fields` field) is a
+    // `bincode`-era blob: it carries no `SDBI` frame, so the loader refuses it
+    // with a typed error naming the unsupported old format instead of reloading
+    // the index with `included_fields = []` (design §3.1 — no in-place upgrade).
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize)]
     struct OldDef {
         name_interned: u64,
         field_path: Vec<u64>,
@@ -152,20 +152,14 @@ async fn backward_compat_v1_defs_load_with_empty_included_fields() {
         .await
         .unwrap();
 
-    let mgr = SortedIndexManager::new(Arc::clone(&info_store))
+    let err = SortedIndexManager::new(Arc::clone(&info_store))
         .await
-        .unwrap();
-
-    let def1 = mgr.find_by_field(&[201]).expect("def1 must load");
-    assert_eq!(def1.name_interned, 101);
+        .err()
+        .expect("the loader must refuse the old-format defs blob");
     assert!(
-        def1.included_fields.is_empty(),
-        "backward-compat: included_fields must default to empty"
+        err.to_string().contains("unsupported old format"),
+        "refusal must name the unsupported old format, got {err}"
     );
-
-    let def2 = mgr.find_by_field(&[300, 301]).expect("def2 must load");
-    assert_eq!(def2.name_interned, 102);
-    assert!(def2.included_fields.is_empty());
 }
 
 // -----------------------------------------------------------------------

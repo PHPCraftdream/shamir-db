@@ -1,9 +1,16 @@
 //! Hostile-input tests for `IndexInfo::decode_bytes` (task #2157).
+//!
+//! The decoder accepts only this crate's postcard framing
+//! (`[magic "SDBI"][family][version][postcard]`, see `crate::durable_family`).
+//! Seeds come from the crate's own producer `IndexInfo::encode_bytes`; the
+//! `bincode`-era blobs are built with the still-present `bincode` crate purely
+//! as OLD-FORMAT fixtures, and every one of them must be refused.
 use super::IndexInfo;
 use crate::base_index::index_definition::IndexDefinition;
 use crate::base_index::index_info_item::IndexInfoItem;
-use bincode::ErrorKind;
-use serde::Serialize;
+use crate::durable_family::FAMILY_HEADER_BYTES;
+use shamir_storage::error::DbError;
+use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
 use std::thread;
@@ -26,17 +33,22 @@ impl Xorshift {
     }
 }
 
-fn context(case: &str, offset: Option<usize>, byte: Option<u8>, input: &[u8]) -> String {
+fn hex_head(bytes: &[u8]) -> String {
     let mut hex = String::new();
-    for value in input.iter().take(128) {
+    for value in bytes.iter().take(128) {
         hex.push_str(&format!("{value:02x}"));
     }
-    if input.len() > 128 {
+    if bytes.len() > 128 {
         hex.push_str("...");
     }
+    hex
+}
+
+fn context(case: &str, offset: Option<usize>, byte: Option<u8>, input: &[u8]) -> String {
     format!(
-        "case={case} offset={offset:?} byte={byte:?} len={} hex={hex}",
-        input.len()
+        "case={case} offset={offset:?} byte={byte:?} len={} hex={}",
+        input.len(),
+        hex_head(input)
     )
 }
 
@@ -56,24 +68,22 @@ fn run_case(label: &str, detail: String, worker: impl FnOnce() + Send + 'static)
     match rx.recv_timeout(WATCHDOG) {
         Ok(Ok(())) => handle.join().expect("decoder worker join"),
         Ok(Err(())) => panic!("decoder worker panicked: {label}; {detail}"),
-        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("decoder worker disconnected: {label}; {detail}"),
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("2-second watchdog expired: {label}; {detail}; CPU loops that never await cannot be preempted"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("decoder worker disconnected: {label}; {detail}")
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+            "2-second watchdog expired: {label}; {detail}; CPU loops that never await \
+             cannot be preempted"
+        ),
     }
 }
 
-fn refusal(label: &str, detail: &str, bytes: &[u8], err: &ErrorKind) {
+/// Every refusal must be the typed store-level codec error, never a panic and
+/// never a different variant.
+fn refusal(label: &str, detail: &str, bytes: &[u8], err: &DbError) {
     assert!(
-        matches!(
-            err,
-            ErrorKind::Io(_)
-                | ErrorKind::InvalidUtf8Encoding(_)
-                | ErrorKind::InvalidBoolEncoding(_)
-                | ErrorKind::InvalidCharEncoding
-                | ErrorKind::InvalidTagEncoding(_)
-                | ErrorKind::SizeLimit
-                | ErrorKind::Custom(_)
-        ),
-        "expected typed bincode refusal: {label}; {detail}; {}",
+        matches!(err, DbError::Codec(_)),
+        "expected DbError::Codec refusal: {label}; {detail}; {}; got {err}",
         context(label, None, None, bytes)
     );
 }
@@ -83,14 +93,37 @@ fn seed() -> (IndexInfo, Vec<u8>) {
         IndexDefinition::new(11, vec![IndexInfoItem::new(vec![1, 2, 3])]),
         IndexDefinition::new(4242, Vec::new()),
     ]);
-    let bytes = bincode::serialize(&info).expect("crate encoder seed");
+    let bytes = info.encode_bytes().expect("crate encoder seed").to_vec();
     (info, bytes)
 }
 
-/// CHARACTERIZATION (pins master's strict decoding, commit 8c3aa9f0e): the
-/// decoder uses `reject_trailing_bytes`, so a valid record followed by any
-/// trailing byte is REFUSED. The pre-strict-decoding oracle ("trailing
-/// bytes ignored") predates that commit and is obsolete.
+/// LEB128 varint, the length encoding postcard uses for every collection and
+/// string. Test-only: it builds hostile declared lengths, never an expected
+/// payload.
+fn varint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// Replaces the payload's leading declared collection count with `count`.
+fn set_declared_count(seed: &[u8], count: u64) -> Vec<u8> {
+    let mut input = seed[..FAMILY_HEADER_BYTES].to_vec();
+    input.extend_from_slice(&varint(count));
+    input.extend_from_slice(&seed[FAMILY_HEADER_BYTES + 1..]);
+    input
+}
+
+/// CHARACTERIZATION: `decode_bytes` consumes exactly one value, so a valid
+/// record followed by any trailing byte is REFUSED, and the encoder is
+/// canonical (re-encoding the decoded value reproduces the stored bytes).
 #[test]
 fn accepted_seed_roundtrip_canonical_and_trailing_bytes_refused() {
     let (expected, bytes) = seed();
@@ -99,9 +132,14 @@ fn accepted_seed_roundtrip_canonical_and_trailing_bytes_refused() {
         let decoded = IndexInfo::decode_bytes(&bytes).expect("valid crate-encoded seed");
         assert_eq!(decoded, expected, "{detail}");
         assert_eq!(
-            bincode::serialize(&decoded).expect("re-encode"),
-            bytes,
+            decoded.encode_bytes().expect("re-encode"),
+            expected.encode_bytes().expect("re-encode"),
             "{detail}"
+        );
+        assert_eq!(
+            decoded.encode_bytes().expect("re-encode").as_ref(),
+            bytes.as_slice(),
+            "encoder not canonical; {detail}"
         );
     });
     let (_, bytes) = seed();
@@ -118,36 +156,12 @@ fn accepted_seed_roundtrip_canonical_and_trailing_bytes_refused() {
     );
 }
 
-/// A state-less legacy record is byte-identical to the corresponding prefix
-/// of a current-shape record, so it must be refused just like every other
-/// proper prefix. The full current record remains the valid control.
+/// Every proper prefix ends mid-value and must be refused; no legacy tier may
+/// reinterpret a truncated record.
 #[test]
 fn empty_and_proper_prefixes_refuse() {
     let (_, bytes) = seed();
-    let legacy_boundary = bytes.len() - 2 * std::mem::size_of::<u32>();
-    let legacy_shadow = bytes[..legacy_boundary].to_vec();
-    let legacy_map: std::collections::BTreeMap<u64, LegacyDefinitionShadow> =
-        bincode::deserialize(&legacy_shadow).expect("state-less prefix is characterized");
-    assert_eq!(legacy_map.len(), 2);
-    let detail = context(
-        "state_less_prefix",
-        Some(legacy_boundary),
-        None,
-        &legacy_shadow,
-    );
-    run_case(
-        "state_less_prefix",
-        detail.clone(),
-        move || match IndexInfo::decode_bytes(&legacy_shadow) {
-            Ok(_) => panic!("state-less legacy prefix accepted; {detail}"),
-            Err(err) => refusal("state_less_prefix", &detail, &legacy_shadow, &err),
-        },
-    );
-
     for cut in 0..bytes.len() {
-        if cut == legacy_boundary {
-            continue;
-        }
         let input = bytes[..cut].to_vec();
         let detail = context("proper_prefix", Some(cut), None, &input);
         run_case(
@@ -161,14 +175,8 @@ fn empty_and_proper_prefixes_refuse() {
     }
 }
 
-/// A single changed byte can still form a different valid current record;
-/// accepted mutations must round-trip, while structurally invalid ones refuse.
-#[derive(Serialize, serde::Deserialize)]
-struct LegacyDefinitionShadow {
-    name_interned: u64,
-    paths: Vec<IndexInfoItem>,
-}
-
+/// A single changed byte can still form a different valid record; accepted
+/// mutations must round-trip, while structurally invalid ones refuse.
 #[test]
 fn deterministic_replacements_and_random_mutations() {
     let (_, bytes) = seed();
@@ -185,8 +193,7 @@ fn deterministic_replacements_and_random_mutations() {
                 detail.clone(),
                 move || match IndexInfo::decode_bytes(&input) {
                     Ok(value) => {
-                        let re_encoded =
-                            bincode::serialize(&value).expect("re-encode accepted mutation");
+                        let re_encoded = value.encode_bytes().expect("re-encode accepted mutation");
                         let round_tripped = IndexInfo::decode_bytes(&re_encoded)
                             .expect("re-decode accepted mutation");
                         assert_eq!(
@@ -214,8 +221,7 @@ fn deterministic_replacements_and_random_mutations() {
             detail.clone(),
             move || match IndexInfo::decode_bytes(&input) {
                 Ok(value) => {
-                    let re_encoded =
-                        bincode::serialize(&value).expect("re-encode accepted mutation");
+                    let re_encoded = value.encode_bytes().expect("re-encode accepted mutation");
                     let round_tripped =
                         IndexInfo::decode_bytes(&re_encoded).expect("re-decode accepted mutation");
                     assert_eq!(
@@ -229,21 +235,28 @@ fn deterministic_replacements_and_random_mutations() {
     }
 }
 
+/// The declared map count is the first payload byte (postcard writes a varint
+/// count before the pairs, `FAMILY_HEADER_BYTES` after the frame). A count the
+/// input cannot supply is a refusal, never a value that differs from the seed.
 #[test]
-fn parsed_map_count_mutations_refuse_or_preserve_exact_value() {
+fn inflated_map_count_refuses() {
     let (expected, bytes) = seed();
-    // bincode 1.3.3's default fixint BTreeMap layout starts with an 8-byte
-    // little-endian u64 sequence count. The header is parsed, not scanned.
-    assert!(bytes.len() >= 8, "seed must contain bincode count header");
-    let original = u64::from_le_bytes(bytes[..8].try_into().expect("count header"));
-    assert_eq!(original as usize, expected.len(), "writer count mismatch");
+    let original = bytes[FAMILY_HEADER_BYTES];
+    assert_eq!(
+        original as usize,
+        2,
+        "producer count byte ({original:#04x}) is not where the encoder puts it; \
+         payload {}",
+        hex_head(&bytes)
+    );
     for count in [u64::MAX, bytes.len() as u64 + 1, u32::MAX as u64] {
-        if count == original {
-            continue;
-        }
-        let mut input = bytes.clone();
-        input[..8].copy_from_slice(&count.to_le_bytes());
-        let detail = context("inflated_map_count", Some(0), Some(input[0]), &input);
+        let input = set_declared_count(&bytes, count);
+        let detail = context(
+            "inflated_map_count",
+            Some(FAMILY_HEADER_BYTES),
+            None,
+            &input,
+        );
         let expected = expected.clone();
         run_case(
             "inflated_map_count",
@@ -256,5 +269,48 @@ fn parsed_map_count_mutations_refuse_or_preserve_exact_value() {
     }
 }
 
-// No legacy seed is fabricated: repository evidence only provides a test-local
-// `LegacyDefinition` serializer in index_info_tests.rs, not a crate-owned writer.
+/// A `bincode`-era `IndexInfo` blob — the bare `BTreeMap<u64, _>` payload this
+/// key held before the migration, including the state-less pre-`state` shadow —
+/// carries no `SDBI` frame and must be refused as an unsupported old format
+/// instead of being decoded (design §3.1: no in-place upgrade).
+#[test]
+fn old_bincode_metadata_is_refused() {
+    #[derive(serde::Serialize)]
+    struct StateLessShadow {
+        name_interned: u64,
+        paths: Vec<IndexInfoItem>,
+    }
+
+    let current_era =
+        IndexInfo::from_definitions([IndexDefinition::new(7, vec![IndexInfoItem::new(vec![1])])]);
+    let bincode_current = bincode::serialize(&current_era).expect("bincode current fixture");
+    let bincode_state_less = bincode::serialize(&BTreeMap::from([(
+        7_u64,
+        StateLessShadow {
+            name_interned: 7,
+            paths: vec![IndexInfoItem::new(vec![1])],
+        },
+    )]))
+    .expect("bincode state-less fixture");
+    for (label, fixture) in [
+        ("bincode current shape", bincode_current),
+        ("bincode state-less shape", bincode_state_less),
+    ] {
+        let detail = context(label, None, None, &fixture);
+        run_case(
+            label,
+            detail.clone(),
+            move || match IndexInfo::decode_bytes(&fixture) {
+                Ok(_) => panic!("{label} accepted; {detail}"),
+                Err(err) => {
+                    refusal(label, &detail, &fixture, &err);
+                    let message = err.to_string();
+                    assert!(
+                        message.contains("unsupported old format"),
+                        "{label}: refusal must name the unsupported old format; got {message}"
+                    );
+                }
+            },
+        );
+    }
+}
