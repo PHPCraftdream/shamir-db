@@ -279,7 +279,6 @@ pub(crate) async fn activate_subscriptions(
         gate: Arc::new(bridge::RequestActivationGate::new()),
         gate_guard: None,
     };
-    let codec = BodyCodec::Numeric;
     let ActivationRequest {
         conn,
         db,
@@ -287,7 +286,7 @@ pub(crate) async fn activate_subscriptions(
         batch,
         actor,
         selector,
-        ..
+        codec,
     } = request;
     let Some(push) = conn.push.as_ref() else {
         return no_op(); // No push channel — can't activate subscriptions.

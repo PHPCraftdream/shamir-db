@@ -17,13 +17,6 @@ pub(crate) struct BridgeProfile {
 }
 
 impl BridgeProfile {
-    /// The legacy triple for a request with the given ack codec (the rollout
-    /// hold: numeric requests still get named bridge emission; the ack body
-    /// itself follows the request codec elsewhere).
-    pub const fn from_request(_ack: BodyCodec) -> Self {
-        Self::numeric(BodyCodec::Numeric)
-    }
-
     /// The typed triple of the opted-in dual-server cohort (report 451
     /// §3.4): numeric DB ack request, numeric `SubscriptionData` inner
     /// bin and numeric `SubscriptionPush` outer frames. Built ONLY by
