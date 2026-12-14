@@ -16,7 +16,7 @@ pub struct AuthInit {
     pub version: u8,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct ChallengeV2 {
     #[serde(with = "serde_bytes")]
     pub salt: Vec<u8>,
