@@ -369,10 +369,11 @@ def rest_ping(port, token):
     status, payload = http_post(port, "/shamir/v1/ping", token, b"", "GET")
     require(status == 200, f"ping failed: HTTP {status}: "
                            f"{_payload_repr(payload)}")
-    # DbResponse is internally tagged by "kind": the unit variant Pong is the
-    # map {"kind": "pong"} (observed in CI).
+    # GET /ping has no request body, so its reply codec is server-selected.
+    # Accept the shared numeric Pong vector as well as the current named form.
     decoded = mp_decode(payload)
-    require(isinstance(decoded, dict) and decoded.get("kind") == "pong",
+    require(decoded == 0 or
+            (isinstance(decoded, dict) and decoded.get("kind") == "pong"),
             f"ping did not answer pong: {_payload_repr(payload)}")
 
 

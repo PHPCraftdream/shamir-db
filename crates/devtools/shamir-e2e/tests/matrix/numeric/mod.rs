@@ -28,3 +28,5 @@ mod native_wire;
 mod status;
 mod subscription;
 mod subscription_frames;
+mod wire_matrix_byte_tap;
+mod wire_matrix_public;

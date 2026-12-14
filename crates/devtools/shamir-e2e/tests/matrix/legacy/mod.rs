@@ -29,3 +29,4 @@ mod legacy_named_reply;
 mod mixed_codec_one_connection;
 mod named_refusal;
 mod numeric_error_code;
+mod wire_matrix_cutover_refusal;
