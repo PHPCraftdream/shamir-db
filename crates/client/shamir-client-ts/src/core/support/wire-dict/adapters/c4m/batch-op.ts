@@ -45,10 +45,21 @@ const U64_MAX = 0xffff_ffff_ffff_ffffn;
  * `81 59 07` / `81 5a 07` pin the identical `{id: 07}` frames. */
 const BARE_U64_PAYLOADS: ReadonlySet<string> = new Set(['u64', 'RequestExecId', 'CursorId']);
 
+/**
+ * The variants whose payload is a generated ENUM (`ListOp`) rather than a
+ * struct: a struct payload merges its members beside the discriminator
+ * (the flat serde form), while an enum payload keeps its OWN
+ * `{variant, …}` object under the discriminator key — merging it would
+ * replace the `variant` discriminator with the inner enum's. Pinned against
+ * `SLICE_EXT_ENUMS` by the bridge test
+ * (`adapters/impl/c4d/bridge/__tests__/bridge-schema.test.ts`).
+ */
+export const BATCH_OP_ENUM_PAYLOADS: ReadonlySet<string> = new Set(['ListOp']);
+
 /** The closed variant table, in declaration order: `[wire, payload]` where
  * the payload is the snapshot member type text, `'u64'` for the bare
  * handle, or `undefined` for the refused `application_schema`. */
-const VARIANTS: readonly (readonly [string, string | undefined])[] = [
+export const BATCH_OP_VARIANTS: readonly (readonly [string, string | undefined])[] = [
   ['from', 'ReadQuery'],
   ['insert_into', 'InsertOp'],
   ['update', 'UpdateOp'],
@@ -149,7 +160,7 @@ function decodeError(message: string): WireStrictError {
 }
 
 function variantByWire(wire: string): number {
-  const index = VARIANTS.findIndex((candidate) => candidate[0] === wire);
+  const index = BATCH_OP_VARIANTS.findIndex((candidate) => candidate[0] === wire);
   if (index < 0) throw new TypeError(`BatchOp named-form value names the undeclared variant "${wire}"`);
   return index;
 }
@@ -157,11 +168,11 @@ function variantByWire(wire: string): number {
 /** Write one payload value by its resolved kind. */
 function writePayload(writer: WireWriter, id: number, payloadType: string | undefined, raw: unknown, budget: number): void {
   if (payloadType === undefined) {
-    throw new TypeError(`BatchOp variant "${VARIANTS[id]![0]}" is not supported by the TypeScript codec: its payload type has no dictionary entry and no converted TS-reachable oracle pins its bytes`);
+    throw new TypeError(`BatchOp variant "${BATCH_OP_VARIANTS[id]![0]}" is not supported by the TypeScript codec: its payload type has no dictionary entry and no converted TS-reachable oracle pins its bytes`);
   }
   if (BARE_U64_PAYLOADS.has(payloadType)) {
     if (typeof raw !== 'number' && typeof raw !== 'bigint') {
-      throw new TypeError(`BatchOp variant "${VARIANTS[id]![0]}" requires a number or bigint handle`);
+      throw new TypeError(`BatchOp variant "${BATCH_OP_VARIANTS[id]![0]}" requires a number or bigint handle`);
     }
     writer.writeUnsigned(raw);
     return;
@@ -185,10 +196,10 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
     if (count === 0) throw new WireStrictError('invalid-shape', 'BatchOp: wire enum map must contain exactly one entry');
     if (count > 1) throw new WireStrictError('multiple-entries', 'BatchOp: wire enum map must contain exactly one entry');
     const id = reader.readIdentifier('BatchOp variant id');
-    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id >= VARIANTS.length) {
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id >= BATCH_OP_VARIANTS.length) {
       throw new WireStrictError('invalid-identifier', `BatchOp: no wire enum variant owns this identifier`);
     }
-    const [wire, payloadType] = VARIANTS[id]!;
+    const [wire, payloadType] = BATCH_OP_VARIANTS[id]!;
     let payload: unknown;
     if (payloadType === undefined) {
       // Pinned characterization: `SchemaMigrationAdminOp` has no TS
@@ -202,6 +213,9 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
       payload = normalizeInt(value);
     } else {
       payload = sliceCodec().read(reader, payloadType, budget);
+    }
+    if (BATCH_OP_ENUM_PAYLOADS.has(payloadType)) {
+      return { variant: wire, [wire]: payload };
     }
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
       return { variant: wire, [wire]: payload };
@@ -220,7 +234,7 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
       throw new TypeError('BatchOp named-form value must carry the "variant" discriminator as a string');
     }
     const id = variantByWire(variantName);
-    const [wire, payloadType] = VARIANTS[id]!;
+    const [wire, payloadType] = BATCH_OP_VARIANTS[id]!;
     const payload: Record<string, unknown> = { ...record };
     delete payload['variant'];
     writer.writeMapHeader(1);
@@ -234,6 +248,14 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
         throw new TypeError(`BatchOp variant "${wire}" requires the bare handle beside the discriminator ("${wire}")`);
       }
       writer.writeUnsigned(raw);
+      return;
+    }
+    if (BATCH_OP_ENUM_PAYLOADS.has(payloadType)) {
+      const raw = record[wire];
+      if (raw === undefined) {
+        throw new TypeError(`BatchOp variant "${wire}" requires its own "${wire}" enum object`);
+      }
+      sliceCodec().write(writer, payloadType, raw, budget);
       return;
     }
     // A struct payload carries its fields beside the discriminator; the

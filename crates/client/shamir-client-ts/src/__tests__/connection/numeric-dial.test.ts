@@ -38,6 +38,7 @@ import { Query } from '../../core/builders/read/query.js';
 import { filter } from '../../core/builders/read/filter.js';
 import { insert, update, upsert, del } from '../../core/builders/write/write.js';
 import { BATCH_OP_DISCRIMINATOR_KEYS, numericRequestForm } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
+import { encodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 
 // ─── shared vectors ──────────────────────────────────────────────────────────
 
@@ -73,6 +74,11 @@ function bytesOfValue(value: WireValue): Uint8Array {
 /** Numeric QueryResult carrier: records [], `value` = the given value. */
 function resultSlot(value: WireValue): WireValue {
   return { entries: [{ key: 1, value: [] }, { key: 4, value }] };
+}
+
+/** Numeric QueryResult carrier whose `records` are the given row trees. */
+function rowSlot(records: WireValue[]): WireValue {
+  return { entries: [{ key: 1, value: records }] };
 }
 
 /** Numeric BatchResponse body: id 1, results, plan [], time 5. */
@@ -400,9 +406,9 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const live = await pending;
     expect(live.subs.a?.subId).toBe(7);
     expect(live.subs.x).toBeUndefined();
-    // The lookalike decodes as ordinary QueryValue MAP data, untouched.
-    const x = live.response.results.x?.value as unknown as { entries: readonly unknown[] };
-    expect(x.entries).toEqual([{ key: 'sub', value: 7 }]);
+    // The lookalike is ordinary user DATA at a non-designated alias: it is
+    // projected to the user's own fields, never read as a grant.
+    expect(live.response.results.x?.value).toEqual({ sub: 7 });
     await client.close();
   });
 
@@ -424,10 +430,9 @@ describe('native numeric dial (public ShamirClient path)', () => {
     expect(live.subs.a?.subId).toBe(7);
     expect(live.subs.n).toBeUndefined();
     expect(live.subs.inner).toBeUndefined();
-    // The lookalike value rides the shared QueryValue adapter: maps decode
-    // to the generic string-keyed `{ entries }` form, never a plain object.
-    const n = live.response.results.n?.value as unknown as { entries: readonly unknown[] };
-    expect(n.entries).toEqual([{ key: 'nested', value: 'data' }]);
+    // The nested alias's value is ordinary user data, projected to the
+    // user's own fields; no handle is registered for it or its inner alias.
+    expect(live.response.results.n?.value).toEqual({ nested: 'data' });
     await client.close();
   });
 
@@ -559,24 +564,44 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     return (rewritten.batch.queries[alias] ?? {}) as Record<string, unknown>;
   }
 
-  it('read_with_extra_clauses_discriminates_on_from: the rule needs no filter bridge (direct form call)', () => {
-    // The read builder's pagination/select clauses ride the ReadQuery
-    // named form; a serde-form `where` needs the builder-to-adapter
-    // bridge (a separate piece, see the grant-dial header) and is
-    // refused by the Filter adapter — pinned by the public-path refusal
-    // test below.
-    const query = Query.from('users').limit(5).offset(10).build();
-    const entry = formEntry({ id: 1, queries: { r: query } }, 'r');
-    const op = entry.op as { variant?: unknown; from?: unknown; pagination?: unknown };
-    expect(op.variant).toBe('from'); // expected 'from' — actual printed on failure
-    expect(op.from).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
-    expect(op.pagination).toBeDefined(); // the builder's clause stays beside the discriminator
+  it('a_paginated_read_encodes_the_limit_offset_variant_beside_the_table_ref', async () => {
+    // The builder's `{mode:"LimitOffset"}` is the Pagination enum's
+    // `LimitOffset` variant and `from` is the adapter's `{repo,table}` ref:
+    // the WHOLE request frame is pinned against the same production root
+    // encoder fed the adapter named form directly (an independent numeric
+    // byte oracle, not a structural check of an intermediate object).
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').limit(5).offset(10).build() } });
+    await Promise.resolve();
+    const { rid, req } = lastRequest(socket);
+    const expected = encodeDbRequest({
+      op: 'execute',
+      query_version: 4,
+      db: 'app',
+      batch: {
+        id: 1,
+        queries: {
+          r: {
+            op: {
+              variant: 'from',
+              from: { repo: 'main', table: 'users' },
+              pagination: { variant: 'LimitOffset', limit: 5, offset: 10 },
+            },
+          },
+        },
+      },
+    });
+    expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
+    replyGranted(socket, 'r');
+    await pending;
+    await client.close();
   });
 
   it('insert_discriminates_on_insert_into', async () => {
     const socket = new FakeSocket();
     const client = buildClient(socket, 'numeric');
-    const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ entries: [{ key: 'a', value: 1 }] }]) } });
+    const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ a: 1 }]) } });
     await Promise.resolve();
     const op = decodedOp(sentRequest(socket), 'i') as { variant?: unknown };
     expect(op.variant).toBe('insert_into');
@@ -587,19 +612,24 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('update_with_set_discriminates_on_update: `update` + `set` is Update (direct form call)', () => {
     const where = filter.eq('a', 1);
-    const opBuilder = update('users').set({ entries: [{ key: 'a', value: 2 }] }).where(where).build();
+    // The public `set` takes an ordinary JS value (`WriteValue`), so the row
+    // is `{a: 2}`; the numeric arrow-map that carries it is the ADAPTER's
+    // `{entries:[{key,value}]}` form (the QueryValue wire rule,
+    // shamir-types `src/types/value.rs` serialize: a map is string-keyed
+    // entries, never a user field renamed).
+    const opBuilder = update('users').set({ a: 2 }).where(where).build();
     const entry = formEntry({ id: 1, queries: { u: opBuilder } }, 'u');
     const op = entry.op as { variant?: unknown; update?: unknown; set?: unknown; where?: unknown };
     expect(op.variant).toBe('update'); // NOT 'set': update is the discriminator
     expect(op.update).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
-    expect(op.set).toEqual({ entries: [{ key: 'a', value: 2 }] }); // the value untouched
-    expect(op.where).toEqual(where); // the serde filter passes through AS-IS (refused at encode)
+    expect(op.set).toEqual({ entries: [{ key: 'a', value: 2 }] }); // the row lowered to one ordered map
+    expect(op.where).toEqual({ variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } }); // Filter adapter's variant form
   });
 
   it('set_without_update_discriminates_on_set: the upsert keeps its own variant', async () => {
     const socket = new FakeSocket();
     const client = buildClient(socket, 'numeric');
-    const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { entries: [{ key: 'a', value: 1 }] }) } });
+    const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { a: 1 }) } });
     await Promise.resolve();
     const op = decodedOp(sentRequest(socket), 's') as { variant?: unknown };
     expect(op.variant).toBe('set');
@@ -614,20 +644,44 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     const op = entry.op as { variant?: unknown; delete_from?: unknown; where?: unknown };
     expect(op.variant).toBe('delete_from');
     expect(op.delete_from).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
-    expect(op.where).toEqual(where); // the serde filter passes through AS-IS
+    // The builder's internally tagged `{op:"eq",…}` filter becomes the Filter
+    // adapter's `{variant:"eq",…}` form (`read/filter/filter_enum.rs`,
+    // `#[serde(tag = "op")]` on the named side, numeric variant ids on the wire).
+    expect(op.where).toEqual({ variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } });
   });
 
-  it('a_builder_filter_is_refused_until_the_bridge: typed error, nothing sent, no named fallback', async () => {
-    // A read carrying a REAL builder filter: the numeric Filter adapter's
-    // named form is the `{ variant, ... }` object, the builder emits the
-    // serde form — the bridge is a separate piece, so the dial stays
-    // fail-closed: the adapter's typed error, NOTHING sent.
+  it('a_builder_filter_encodes_the_numeric_filter_frame', async () => {
+    // A read carrying a REAL builder filter (`{op:'eq',field:['a'],value:1}`)
+    // lowers into the Filter adapter's discouraged form
+    // (`{variant:'eq',field:['a'],value:{variant:'Int',value:1}}`). The
+    // expected frame is written by the production root encoder from that
+    // adapter form, so the assertion is on BYTES, not on the bridge's own
+    // output shape.
     const socket = new FakeSocket();
     const client = buildClient(socket, 'numeric');
     const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').where(filter.eq('a', 1)).build() } });
-    await expect(pending).rejects.toThrow(TypeError);
-    await expect(pending).rejects.toThrow(/Filter requires a discriminated object with a string "variant"/);
-    expect(socket.sent).toHaveLength(0); // no named fallback
+    await Promise.resolve();
+    const { rid, req } = lastRequest(socket);
+    const expected = encodeDbRequest({
+      op: 'execute',
+      query_version: 4,
+      db: 'app',
+      batch: {
+        id: 1,
+        queries: {
+          r: {
+            op: {
+              variant: 'from',
+              from: { repo: 'main', table: 'users' },
+              where: { variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } },
+            },
+          },
+        },
+      },
+    });
+    expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
+    replyGranted(socket, 'r');
+    await pending;
     await client.close();
   });
 
@@ -671,19 +725,63 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     await client.close();
   });
 
-  it('a_plain_object_row_is_a_typed_refusal_with_nothing_sent: write rows keep the QueryValue named forms', async () => {
-    // DOCUMENTED LIMIT (grant-dial header): the numeric QueryValue adapter
-    // accepts scalars, arrays and `{ entries }` map trees; a plain JS
-    // object row is the adapter's typed TypeError, never a silent
-    // conversion and never a named fallback.
+  it('a_plain_object_row_encodes_an_ordered_queryvalue_map', async () => {
+    // An ordinary JS row is DATA, never a wrapper: the bridge lowers it into
+    // the QueryValue adapter's ordered `{entries:[{key,value}]}` map, so a
+    // user field literally named `entries` stays a field. The expected frame
+    // comes from the production root encoder fed that map form directly.
     const socket = new FakeSocket();
     const client = buildClient(socket, 'numeric');
-    const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ a: 1 }]) } });
-    await expect(pending).rejects.toThrow(TypeError);
-    await expect(pending).rejects.toThrow(/QueryValue requires a scalar, array or \{ entries \} map tree/);
-    expect(socket.sent).toHaveLength(0);
+    const pending = client.execute('app', {
+      id: 1,
+      queries: { i: insert('users', [{ a: 1, entries: [1, 2] }]) },
+    });
+    await Promise.resolve();
+    const { rid, req } = lastRequest(socket);
+    const expected = encodeDbRequest({
+      op: 'execute',
+      query_version: 4,
+      db: 'app',
+      batch: {
+        id: 1,
+        queries: {
+          i: {
+            op: {
+              variant: 'insert_into',
+              insert_into: { repo: 'main', table: 'users' },
+              values: [{
+                entries: [
+                  { key: 'a', value: 1 },
+                  { key: 'entries', value: [1, 2] },
+                ],
+              }],
+            },
+          },
+        },
+      },
+    });
+    expect(hexOfBytes(req)).toBe(hexOfBytes(expected));
+    replyGranted(socket, 'i');
+    await pending;
     await client.close();
   });
+
+  it('a_records_row_is_projected_to_the_user_fields', async () => {
+    // A `QueryRecord` Direct map decodes as `{entries:[…]}`; the public
+    // projection returns the user's OWN fields, never the wrapper.
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').build() } });
+    await Promise.resolve();
+    const { rid } = lastRequest(socket);
+    reply(socket, rid, numericBatchReply({
+      r: rowSlot([{ entries: [{ key: 'a', value: 1 }, { key: 'name', value: 'x' }] }]),
+    }));
+    const response = await pending;
+    expect(response.results.r?.records[0]).toEqual({ a: 1, name: 'x' });
+    await client.close();
+  });
+
 });
 
 // ─── token WS tests ──────────────────────────────────────────────────────────

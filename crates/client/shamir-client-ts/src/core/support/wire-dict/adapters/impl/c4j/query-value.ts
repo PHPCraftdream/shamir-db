@@ -68,6 +68,27 @@ export interface QueryValueMapEntry {
   value: WireValue;
 }
 
+/**
+ * A pre-encoded WRITE-OPERAND extension (`ops/write/operand.rs`, numeric
+ * wire mode): the Rust encoder writes a `QueryValue` map that carries an
+ * executable `$`-marker (`$fn`/`$param`/`$query`/`$cond`/`$expr`) as a
+ * MessagePack `ext` value of type 1 whose payload is the NUMERIC
+ * `FilterValue` frame, and its decoder refuses the plain map form
+ * ("numeric executable slot contains an unencoded operand map"). Only the
+ * four operand slots (`InsertOp.values`, `UpdateOp.set`, `SetOp.key`,
+ * `SetOp.value`) admit it, so only the numeric dial bridge
+ * (`adapters/impl/c4d/bridge/lower-value.ts`) produces one. The DECODE side
+ * never yields this type: a `QueryValue` visitor has no `visit_ext`, so an
+ * incoming ext stays the `decode` refusal below.
+ */
+export class OperandExt {
+  readonly data: Uint8Array;
+
+  constructor(data: Uint8Array) {
+    this.data = data;
+  }
+}
+
 /** True when the value is a normalized QueryValue map tree. */
 export function isQueryValueMap(value: unknown): value is { readonly entries: readonly QueryValueMapEntry[] } {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -210,6 +231,13 @@ export function writeQueryValueTree(writer: WireWriter, value: unknown, depth: n
     // `Bin(Vec<u8>)`: serialize_bytes (value.rs 68-73, `visit_bytes`
     // 201-216); writer.ts 440-447 writes the canonical bin form.
     writer.writeValue(value);
+    return;
+  }
+  if (value instanceof OperandExt) {
+    // The write-operand extension (`ops/write/operand.rs`): ext type 1 over
+    // the NUMERIC `FilterValue` frame of the operand. Produced by the numeric
+    // dial bridge for the four write slots only.
+    writer.writeExt(1, value.data);
     return;
   }
   if (typeof value === 'object' && value !== null) {
