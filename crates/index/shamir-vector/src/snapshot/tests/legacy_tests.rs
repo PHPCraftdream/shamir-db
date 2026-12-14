@@ -142,7 +142,7 @@ async fn legacy_snapshot_in_the_store_is_refused_by_the_loader() {
     let current_manifest = store.get(manifest_key.clone()).await.unwrap();
     let legacy = legacy_envelope();
     store
-        .set(manifest_key, bytes::Bytes::from(legacy.clone()).into())
+        .set(manifest_key, bytes::Bytes::from(legacy.clone()))
         .await
         .unwrap();
     // The record is the old framing, byte for byte, so the mutation provably
@@ -150,7 +150,7 @@ async fn legacy_snapshot_in_the_store_is_refused_by_the_loader() {
     let decoded_new = crate::snapshot::legacy::decode_manifest(&current_manifest).unwrap();
     let sidecar_key = crate::snapshot::codec::sidecar_key(keyspace, decoded_new.gen);
     store
-        .set(sidecar_key, bytes::Bytes::from(legacy_envelope()).into())
+        .set(sidecar_key, bytes::Bytes::from(legacy_envelope()))
         .await
         .unwrap();
     store
