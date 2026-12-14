@@ -15,7 +15,6 @@ use crate::error::ClientError;
 /// `ping`, `execute`, `wait_for_visibility` and `get_ddl_op_status`.
 pub struct TokenHttpClient {
     transport: TokenTransport,
-    validate_ping_payload: bool,
     /// Read ONCE per request; `Named` remains available only via explicit options.
     body_codec: BodyCodec,
 }
@@ -35,7 +34,6 @@ impl TokenHttpClient {
         .await?;
         Ok(Self {
             transport,
-            validate_ping_payload: true,
             body_codec: opts.body_codec,
         })
     }
@@ -56,7 +54,6 @@ impl TokenHttpClient {
         .await?;
         Ok(Self {
             transport,
-            validate_ping_payload: true,
             body_codec: opts.body_codec,
         })
     }
@@ -83,7 +80,6 @@ impl TokenHttpClient {
         .await?;
         Ok(Self {
             transport,
-            validate_ping_payload: true,
             body_codec: opts.body_codec,
         })
     }
@@ -93,7 +89,7 @@ impl TokenHttpClient {
     /// `ping` is the bodyless `GET /shamir/v1/ping` route; a successful response
     /// must carry a typed Pong body.
     pub async fn ping(&self) -> Result<(), ClientError> {
-        let reply = self.transport.get_ping().await?;
+        let reply = self.transport.get_ping_with_codec(self.body_codec).await?;
         match crate::visibility::map_response(map_reply(reply)?)? {
             DbResponse::Pong => Ok(()),
             _ => Err(ClientError::Protocol("expected Pong response".into())),
