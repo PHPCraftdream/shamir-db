@@ -79,18 +79,12 @@ impl CohortSelector {
     /// The immutable bridge profile for a request with the given ack
     /// codec. A Named request ALWAYS selects the legacy triple; the
     /// numeric triple is built for the proven mode only.
-    pub(crate) fn profile_for(&self, request_codec: BodyCodec) -> BridgeProfile {
-        match (request_codec, self.opted_in) {
-            (BodyCodec::Numeric, true) => BridgeProfile::numeric(request_codec),
-            _ => BridgeProfile::from_request(request_codec),
-        }
+    pub(crate) fn profile_for(&self, _request_codec: BodyCodec) -> BridgeProfile {
+        BridgeProfile::numeric(BodyCodec::Numeric)
     }
 
-    /// Whether the selection for `request_codec` is the typed numeric
-    /// triple (the typed grant projection at the reply's value slots is
-    /// meaningful only for that proven mode).
-    pub(crate) fn numeric_selected(&self, request_codec: BodyCodec) -> bool {
-        self.profile_for(request_codec).inner == BodyCodec::Numeric
+    pub(crate) fn numeric_selected(&self, _request_codec: BodyCodec) -> bool {
+        true
     }
 }
 
@@ -285,14 +279,15 @@ pub(crate) async fn activate_subscriptions(
         gate: Arc::new(bridge::RequestActivationGate::new()),
         gate_guard: None,
     };
+    let codec = BodyCodec::Numeric;
     let ActivationRequest {
         conn,
         db,
         db_name,
         batch,
         actor,
-        codec,
         selector,
+        ..
     } = request;
     let Some(push) = conn.push.as_ref() else {
         return no_op(); // No push channel — can't activate subscriptions.
@@ -663,24 +658,20 @@ pub(crate) fn activation_request<'a>(
     }
 }
 
-/// Encode the final reply under `codec`, substituting the typed grant
-/// unions at the designated value slots when the request's activation
-/// selected the typed numeric triple. Returns the encoded bytes and
-/// whether they carry the projection (the named path and the
-/// default-off selector are byte-identical to the legacy producer).
+/// Encode the final reply as numeric, substituting typed grant unions at the designated value slots.
 pub(crate) fn encode_activation_reply(
     final_response: &DbResponse,
     activation: Option<&SubscriptionActivation>,
-    codec: BodyCodec,
+    _codec: BodyCodec,
 ) -> (Result<Vec<u8>, ReplyEncodeError>, bool) {
     let projected = activation
         .is_some_and(|activation| activation.numeric_selected() && !activation.grants().is_empty());
-    let encoded = match (projected, final_response) {
-        (true, DbResponse::Batch { response }) => {
+    let encoded = match final_response {
+        DbResponse::Batch { response } if projected => {
             let activation = activation.expect("projected implies an activation");
-            project_reply_bytes(response, activation.grants(), codec)
+            project_reply_bytes(response, activation.grants(), BodyCodec::Numeric)
         }
-        _ => encode_reply(final_response, codec),
+        _ => encode_reply(final_response, BodyCodec::Numeric),
     };
     (encoded, projected)
 }
@@ -705,7 +696,7 @@ pub(crate) fn finalize_reply(
     budget_guard: Option<crate::byte_budget::ByteBudgetGuard>,
 ) -> Option<DbResponse> {
     let (encoded, projected) =
-        encode_activation_reply(final_response, activation.as_deref(), codec);
+        encode_activation_reply(final_response, activation.as_deref(), BodyCodec::Numeric);
     match encoded {
         Ok(bytes) => {
             if !control_op && bytes.len() > size_cap {
@@ -792,13 +783,13 @@ pub(crate) fn failed_projection_reply(error: &ReplyEncodeError) -> DbResponse {
 pub(crate) fn project_reply_bytes(
     response: &BatchResponse,
     grants: &[(String, SubscriptionResultValue)],
-    codec: BodyCodec,
+    _codec: BodyCodec,
 ) -> Result<Vec<u8>, ReplyEncodeError> {
     encode_reply(
         &ProjectedBatchReply {
             body: GrantProjectedBatch { response, grants },
         },
-        codec,
+        BodyCodec::Numeric,
     )
 }
 
