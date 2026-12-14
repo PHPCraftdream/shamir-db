@@ -256,14 +256,14 @@ pub(crate) fn run_single_case<T>(
     name: String,
     load: Loader<T>,
     family: u8,
-    seed_bytes: Vec<u8>,
-    seed: Vec<T>,
+    seeded: (Vec<u8>, Vec<T>),
     hostile: Vec<u8>,
     at: (usize, u8),
     max_alloc_bytes: usize,
 ) where
     T: DeserializeOwned + Serialize + Clone + Debug + PartialEq + Send + 'static,
 {
+    let (seed_bytes, seed) = seeded;
     let (offset, byte) = at;
     let label = name.clone();
     run_case(&name, move || {
@@ -327,8 +327,7 @@ pub(crate) fn run_prefix_cases<T>(
             format!("{label} prefix len {len}"),
             Arc::clone(load),
             family,
-            seed_bytes.to_vec(),
-            seed.clone(),
+            (seed_bytes.to_vec(), seed.clone()),
             seed_bytes[..len].to_vec(),
             (len, 0),
             max_alloc_bytes,
@@ -360,8 +359,7 @@ pub(crate) fn run_mutation_matrix<T>(
                 format!("{label} offset {offset} byte {byte:#04x}"),
                 Arc::clone(load),
                 family,
-                seed_bytes.to_vec(),
-                seed.to_vec(),
+                (seed_bytes.to_vec(), seed.to_vec()),
                 mutated,
                 (offset, byte),
                 max_alloc_bytes,

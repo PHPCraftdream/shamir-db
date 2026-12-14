@@ -3716,6 +3716,7 @@ dependencies = [
  "futures",
  "log",
  "num-bigint",
+ "postcard",
  "rmp-serde",
  "rust-stemmers",
  "rust_decimal",
