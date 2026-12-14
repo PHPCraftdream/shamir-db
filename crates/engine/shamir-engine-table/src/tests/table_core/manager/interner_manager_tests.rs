@@ -5,9 +5,10 @@ use shamir_engine_repo::meta::MetaKey;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{RecordKey, Store};
-// The retired bincode helper is used ONLY to build the old-generation fixture
-// for the refusal test: the exact bytes the previous writer produced.
-use shamir_types::codecs::basic::bincode as legacy_bincode;
+// The retired generation is reproduced as an UNFRAMED payload (no magic, no
+// version) through the current encoder: the missing frame is what every old
+// file has in common, and it is what the loaders refuse.
+use shamir_types::codecs::basic::postcard;
 use shamir_types::core::interner::{InternerKey, InternerQuota, UserKey};
 use shamir_types::types::record_id::RecordId;
 use std::sync::Arc;
@@ -161,13 +162,15 @@ async fn test_interner_incremental_persist_then_reload() {
 async fn old_bincode_legacy_blob_is_refused() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
 
-    // The exact old bytes: a `Vec<(InternerKey, UserKey)>` as the previous
-    // `persist()` wrote it, produced by the still-present bincode helper.
+    // The retired bytes: a bare `Vec<(InternerKey, UserKey)>` with no frame,
+    // which is exactly what `MetaKey::Internals` held before chunking. The
+    // loader refuses that key outright, so the content is the current
+    // encoder's — the refusal is a property of the key, not of the bytes.
     let legacy_entries = vec![
         (InternerKey::new(1), UserKey::from_str("alpha")),
         (InternerKey::new(2), UserKey::from_str("beta")),
     ];
-    let bytes = legacy_bincode::to_bytes(&legacy_entries).unwrap();
+    let bytes = postcard::to_bytes(&legacy_entries).unwrap();
     store
         .set(MetaKey::Internals.as_record_id().to_bytes().into(), bytes)
         .await
@@ -594,14 +597,14 @@ async fn chunk_header_is_magic_and_version() {
     );
 }
 
-/// Old-file policy: a chunk body in the retired bincode generation (a bare
-/// `Vec<(InternerKey, UserKey)>`) must be refused with a typed error naming
-/// the export/import path — never mis-decoded as a Postcard chunk.
+/// Old-file policy: a chunk body with no `SHIC` frame — the retired
+/// generation's shape — must be refused with a typed error naming the
+/// export/import path, never mis-decoded as a Postcard chunk.
 #[tokio::test]
 async fn old_bincode_chunk_is_refused() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let old_chunk = vec![(InternerKey::new(1), UserKey::from_str("alpha"))];
-    let old_bytes = legacy_bincode::to_bytes(&old_chunk).unwrap();
+    let old_bytes = postcard::to_bytes(&old_chunk).unwrap();
     store
         .set(chunk_key(0), old_bytes.clone())
         .await

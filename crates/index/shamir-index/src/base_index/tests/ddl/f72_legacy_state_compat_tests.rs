@@ -7,7 +7,6 @@
 //! instead of being lifted to `Ready` (design §3.1 — alpha has no in-place
 //! upgrade, so a stale catalog must fail closed).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use shamir_storage::storage_in_memory::InMemoryStore;
@@ -22,25 +21,24 @@ use crate::base_index::sorted_index_manager::{SortedIndexDefinition, SortedIndex
 use crate::durable_family::{self, FAMILY_SORTED_DEFS};
 use crate::state::IndexState;
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct IndexDefinitionNoStateShadow {
-    name_interned: u64,
-    paths: Vec<IndexInfoItem>,
+/// A record with NO family frame: the shape of every pre-migration blob at
+/// these keys (no magic, no family tag, no version). The bytes come from the
+/// real Postcard encoder over the same value, so the case pins the FRAME
+/// dispatch rather than a retired payload codec.
+fn unframed<T: serde::Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_bytes(value).expect("unframed legacy fixture encodes")
 }
 
 #[test]
 fn regular_index_pre_state_blob_is_refused() {
-    let map = BTreeMap::from([(
-        4001_u64,
-        IndexDefinitionNoStateShadow {
-            name_interned: 4001,
-            paths: vec![IndexInfoItem::new(vec![10, 20])],
-        },
+    let info = IndexInfo::from_definitions(vec![IndexDefinition::new(
+        4001,
+        vec![IndexInfoItem::new(vec![10, 20])],
     )]);
-    let bytes = bincode::serialize(&map).expect("state-less shadow must encode");
+    let bytes = unframed(&info);
 
     let err = IndexInfo::decode_bytes(&bytes)
-        .expect_err("state-less regular-index metadata must be refused");
+        .expect_err("an unframed regular-index catalog must be refused");
     assert!(
         err.to_string().contains("unsupported old format"),
         "refusal must name the unsupported old format, got {err}"
@@ -65,24 +63,12 @@ fn regular_index_current_shape_preserves_explicit_building() {
 async fn index_manager_refuses_old_format_catalog() {
     let data_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-    // A `bincode`-era catalog: the pre-`state` shadow shape for two indexes.
-    let legacy_map = BTreeMap::from([
-        (
-            4101_u64,
-            IndexDefinitionNoStateShadow {
-                name_interned: 4101,
-                paths: vec![IndexInfoItem::new(vec![11, 12])],
-            },
-        ),
-        (
-            4102_u64,
-            IndexDefinitionNoStateShadow {
-                name_interned: 4102,
-                paths: Vec::new(),
-            },
-        ),
+    // A pre-migration catalog: the same two definitions, without the frame.
+    let legacy_info = IndexInfo::from_definitions(vec![
+        IndexDefinition::new(4101, vec![IndexInfoItem::new(vec![11, 12])]),
+        IndexDefinition::new(4102, Vec::new()),
     ]);
-    let legacy_bytes = bincode::serialize(&legacy_map).expect("state-less fixture encodes");
+    let legacy_bytes = unframed(&legacy_info);
     let key = RecordId::system("indexes");
     info_store
         .set(
@@ -198,14 +184,10 @@ async fn index_manager_corrupt_indexes_blob_errors() {
 async fn index_manager_state_less_unique_metadata_is_refused() {
     let data_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-    let state_less = bincode::serialize(&BTreeMap::from([(
-        4401_u64,
-        IndexDefinitionNoStateShadow {
-            name_interned: 4401,
-            paths: vec![IndexInfoItem::new(vec![41])],
-        },
-    )]))
-    .expect("state-less unique-index metadata encodes");
+    let state_less = unframed(&IndexInfo::from_definitions(vec![IndexDefinition::new(
+        4401,
+        vec![IndexInfoItem::new(vec![41])],
+    )]));
     let key = RecordId::system("indexes_unique");
     info_store
         .set(key.to_bytes().into(), bytes::Bytes::from(state_less))
@@ -236,27 +218,15 @@ async fn index_manager_missing_blobs_open_clean() {
     );
 }
 
-#[derive(serde::Serialize)]
-struct SortedIndexDefinitionNoStateShadow {
-    name_interned: u64,
-    field_path: Vec<u64>,
-    included_fields: Vec<Vec<String>>,
-    ready_at_version: u64,
-}
-
-/// A sorted definition blob from the `bincode` era (including the pre-`state`
-/// shape) is an unsupported old format: it is refused rather than lifted to
-/// `Ready`, so an operator re-exports instead of running on a half-read catalog.
+/// A sorted definition blob with no family frame — the shape a pre-migration
+/// record had — is an unsupported old format: it is refused rather than lifted
+/// to `Ready`, so an operator re-exports instead of running on a half-read
+/// catalog.
 #[tokio::test]
 async fn sorted_index_pre_state_blob_is_refused() {
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-    let defs = vec![SortedIndexDefinitionNoStateShadow {
-        name_interned: 5001,
-        field_path: vec![40],
-        included_fields: Vec::new(),
-        ready_at_version: 999,
-    }];
-    let bytes = bincode::serialize(&defs).expect("pre-state shadow must encode");
+    let defs = vec![SortedIndexDefinition::new(5001, vec![40])];
+    let bytes = unframed(&defs);
     let key = RecordId::system("sorted_indexes");
     info_store
         .set(key.to_bytes().into(), bytes::Bytes::from(bytes))

@@ -790,12 +790,29 @@ async fn p03_3c_recovery_does_not_affect_surviving_indexes() {
 // #1051: hash DROP tombstone format dispatch
 // ============================================================================
 
-/// A pre-#1051 tombstone (bare `bincode` `Vec<u64>`, no op_id field) and the
-/// post-#1051 bare `bincode` `Vec<(u64, Option<String>)>` shape are both
-/// UNSUPPORTED OLD FORMATS: each is refused with a typed `DbError::Codec`
-/// naming the old format, instead of being decoded with `op_id: None`
-/// (design §3.1 — the alpha has no in-place upgrade, so a stale tombstone must
-/// fail closed rather than silently un-guard a name).
+/// A pre-#1051 tombstone (bare `Vec<u64>`, no op_id field) and the post-#1051
+/// bare `Vec<(u64, Option<String>)>` shape are both UNSUPPORTED OLD FORMATS:
+/// each is refused with a typed `DbError::Codec` naming the old format, instead
+/// of being decoded with `op_id: None` (design §3.1 — the alpha has no
+/// in-place upgrade, so a stale tombstone must fail closed rather than
+/// silently un-guard a name).
+///
+/// Both fixtures are fixed byte arrays: a fixed-width `u64` element count
+/// followed by fixed-width little-endian entries, `Option` as a one-byte tag
+/// — the layout the retired encoder wrote. It is pinned because nothing in the
+/// tree can produce it any more.
+const LEGACY_DROP_VEC_U64: [u8; 24] = [
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // count = 2
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 1
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 2
+];
+
+const LEGACY_DROP_BARE_PAIRS: [u8; 26] = [
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // count = 2
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // (1, None)
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // (2, None)
+];
+
 #[tokio::test]
 async fn p1051_old_bincode_tombstones_are_refused() {
     let (data_store, info_store) = make_stores();
@@ -804,15 +821,12 @@ async fn p1051_old_bincode_tombstones_are_refused() {
         .await
         .unwrap();
 
-    let legacy_vec_u64 = bincode::serialize(&vec![1u64, 2u64]).expect("legacy fixture");
-    let legacy_pairs =
-        bincode::serialize(&vec![(1u64, None::<String>), (2u64, None)]).expect("legacy fixture");
     for is_unique in [false, true] {
         let key_str = if is_unique { "uidx_drop" } else { "idx_drop" };
         let key = RecordId::system(key_str).to_bytes();
-        for fixture in [&legacy_vec_u64, &legacy_pairs] {
+        for fixture in [&LEGACY_DROP_VEC_U64[..], &LEGACY_DROP_BARE_PAIRS[..]] {
             info_store
-                .set(key.clone().into(), Bytes::from(fixture.clone()))
+                .set(key.clone().into(), Bytes::from(fixture.to_vec()))
                 .await
                 .unwrap();
             let err = manager

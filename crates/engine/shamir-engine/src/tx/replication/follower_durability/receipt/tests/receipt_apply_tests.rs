@@ -9,11 +9,11 @@
 
 use bytes::Bytes;
 use futures::StreamExt;
+use shamir_engine_table::RecordCounter;
 use shamir_storage::error::DbError;
 use shamir_storage::types::RecordKey;
 use shamir_tx::{decode_version_key, encode_version_key, ChangeOp, ChangelogEvent, RecordChange};
 use shamir_types::access::Actor;
-use shamir_types::codecs::basic::bincode as bincode_codec;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 use std::path::Path;
@@ -24,7 +24,6 @@ use crate::meta::repl::bookmark_v3::load_bookmark_v3;
 use crate::meta::repl::receipt::receipt_key;
 use crate::meta::repl::{decode_receipt, ReceiptPhase, MAX_RECEIPT_EVENTS};
 use crate::meta::repl_bookmark::{save_fence_record_v3_aware, FenceRecord};
-use crate::meta::MetaKey;
 use crate::repo::RepoWriteError;
 use crate::repo::{BoxRepoFactory, RepoInstance};
 use crate::table::TableConfig;
@@ -109,10 +108,6 @@ async fn journal(repo: &RepoInstance, version: u64) -> Option<Bytes> {
         .ok()
 }
 
-fn count_key() -> RecordKey {
-    RecordKey::from_slice(MetaKey::Count.as_record_id().as_bytes())
-}
-
 async fn history_row(repo: &RepoInstance, key: &[u8], version: u64) -> Option<Bytes> {
     let store = repo.raw_store("__history__items").await.unwrap();
     store
@@ -140,8 +135,13 @@ async fn history_versions(repo: &RepoInstance, key: &[u8]) -> Vec<u64> {
 
 async fn persisted_count(repo: &RepoInstance) -> u64 {
     let store = repo.raw_store("__info__items").await.unwrap();
-    let bytes = store.get(count_key()).await.unwrap();
-    bincode_codec::from_bytes::<u64>(&bytes).unwrap()
+    // Production reader: the durable counter blob has exactly one decoder
+    // (`RecordCounter`'s hydration), so a test that re-implemented it could
+    // not tell a format drift from a stale expectation.
+    RecordCounter::new(store)
+        .get()
+        .await
+        .unwrap_or_else(|error| panic!("count read failed: {error}"))
 }
 
 /// `(bookmark v3, stored receipt phase)` — `None` when no receipt is stored.

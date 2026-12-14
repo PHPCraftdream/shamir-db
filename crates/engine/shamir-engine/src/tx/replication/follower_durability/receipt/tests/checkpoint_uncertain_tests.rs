@@ -12,11 +12,11 @@ use std::path::Path;
 
 use bytes::Bytes;
 use futures::StreamExt;
+use shamir_engine_table::RecordCounter;
 use shamir_storage::error::DbError;
 use shamir_storage::types::RecordKey;
 use shamir_tx::{decode_version_key, ChangeOp, ChangelogEvent, RecordChange};
 use shamir_types::access::Actor;
-use shamir_types::codecs::basic::bincode as bincode_codec;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
@@ -28,7 +28,6 @@ use crate::meta::repl::bookmark::load_clean_horizon;
 use crate::meta::repl::bookmark_v3::load_bookmark_v3;
 use crate::meta::repl::receipt::receipt_key;
 use crate::meta::repl::{decode_receipt, MAX_RECEIPT_EVENTS};
-use crate::meta::MetaKey;
 use crate::repo::{BoxRepoFactory, RepoInstance};
 use crate::table::TableConfig;
 use crate::tx::apply_replicated::{apply_replicated_batch, ApplyOutcome, ApplyPolicy};
@@ -128,16 +127,11 @@ async fn history_versions_for(repo: &RepoInstance, table: &str, key: &[u8]) -> V
 
 async fn persisted_count_for(repo: &RepoInstance, table: &str) -> u64 {
     let store = repo.raw_store(&format!("__info__{table}")).await.unwrap();
-    match store
-        .get(RecordKey::from_slice(
-            MetaKey::Count.as_record_id().as_bytes(),
-        ))
+    // Production reader: one decoder for the durable counter blob.
+    RecordCounter::new(store)
+        .get()
         .await
-    {
-        Ok(bytes) => bincode_codec::from_bytes::<u64>(&bytes).unwrap(),
-        Err(DbError::NotFound(_)) => 0,
-        Err(error) => panic!("count read failed for {table}: {error}"),
-    }
+        .unwrap_or_else(|error| panic!("count read failed for {table}: {error}"))
 }
 /// The settled post-checkpoint state, asserted identically on the live
 /// handle and after each reopen: bookmark v3 advanced with no outstanding

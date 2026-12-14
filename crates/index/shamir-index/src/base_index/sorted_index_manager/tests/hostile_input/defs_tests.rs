@@ -27,55 +27,17 @@ const STATE_AT: usize = READY_AT + 1;
 
 #[test]
 fn hostile_sorted_defs_old_four_tier_blobs_refused() {
-    #[derive(Serialize)]
-    struct HistoricalCoveringDef {
-        name_interned: u64,
-        field_path: Vec<u64>,
-        included_fields: Vec<Vec<String>>,
-    }
-
-    #[derive(Serialize)]
-    struct NoStateDef {
-        name_interned: u64,
-        field_path: Vec<u64>,
-        included_fields: Vec<Vec<String>>,
-        ready_at_version: u64,
-    }
-
-    #[derive(Serialize)]
-    struct V1Def {
-        name_interned: u64,
-        field_path: Vec<u64>,
-    }
+    // The producer's own bytes, with the family frame removed: no magic, no
+    // family tag, no version — the shape every pre-migration record had. The
+    // payload is the real encoder's, so these cases pin the FRAME dispatch
+    // (design §3.1: an old file fails closed, it is never decoded).
+    let (framed, _) = produce_defs_seed();
+    let unframed = framed[FAMILY_HEADER_BYTES..].to_vec();
+    let truncated = unframed[..unframed.len() - 1].to_vec();
 
     let fixtures: Vec<(&str, Vec<u8>)> = vec![
-        (
-            "pre-F-71 covering shape",
-            bincode::serialize(&vec![HistoricalCoveringDef {
-                name_interned: 0x10,
-                field_path: vec![0x20],
-                included_fields: vec![vec!["a".to_string()]],
-            }])
-            .expect("historical covering fixture"),
-        ),
-        (
-            "pre-`state` shape",
-            bincode::serialize(&vec![NoStateDef {
-                name_interned: 0x10,
-                field_path: vec![0x20],
-                included_fields: Vec::new(),
-                ready_at_version: 7,
-            }])
-            .expect("no-state fixture"),
-        ),
-        (
-            "V1 shape",
-            bincode::serialize(&vec![V1Def {
-                name_interned: 0x10,
-                field_path: vec![0x20],
-            }])
-            .expect("V1 fixture"),
-        ),
+        ("unframed payload", unframed),
+        ("unframed truncated payload", truncated),
     ];
     for (label, fixture) in fixtures {
         let name = format!("sorted defs old blob refused: {label}");

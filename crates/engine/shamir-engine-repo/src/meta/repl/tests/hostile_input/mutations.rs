@@ -42,6 +42,29 @@ where
     .expect("envelope encode")
 }
 
+/// The retired envelope generation: the magic every pre-migration record
+/// began with. A record still carrying it is a typed old-format refusal, never
+/// a decode attempt (design `bincode-to-postcard.md` §3).
+pub const RETIRED_ENVELOPE_MAGIC: [u8; 4] = *b"SDB2";
+
+/// A record in the retired envelope generation: the retired magic, payload
+/// version `1` and timestamp `0` over `body`, with NO outer generation byte
+/// (the retired shape had none).
+///
+/// The typed encoder that wrote these files no longer exists in the tree, so
+/// `body` is pinned by the caller rather than produced. Dispatch is on the
+/// magic alone — the structural fact every real old file carries — so that
+/// header, not the body, is what the refusal cases exercise.
+pub fn retired_envelope_record(body: &[u8]) -> Vec<u8> {
+    // magic (4) + payload version u16 (2) + written_at_nanos u64 (8).
+    let mut bytes = Vec::with_capacity(14 + body.len());
+    bytes.extend_from_slice(&RETIRED_ENVELOPE_MAGIC);
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&0u64.to_le_bytes());
+    bytes.extend_from_slice(body);
+    bytes
+}
+
 /// The EMPTY prefix (`end == 0`) plus every proper prefix.
 pub fn proper_prefixes(bytes: &[u8]) -> Vec<(usize, Vec<u8>)> {
     (0..bytes.len())

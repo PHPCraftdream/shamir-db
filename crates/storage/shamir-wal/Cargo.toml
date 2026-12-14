@@ -20,10 +20,6 @@ shamir-storage = { path = "../shamir-storage", default-features = false }
 log = "0.4"
 
 [dev-dependencies]
-# Old-format refusal fixtures only: builds the bincode bodies that entry
-# versions 1-3 wrote, so the typed refusal is proven against the bytes a real
-# old release produced. No production path encodes or decodes bincode.
-bincode = "1.3.3"
 tokio = { version = "1.49.0", features = ["full", "test-util"] }
 tempfile = "3"
 bench-scale-tool = { workspace = true, features = ["async"] }

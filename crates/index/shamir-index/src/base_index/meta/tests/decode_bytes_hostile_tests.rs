@@ -3,14 +3,13 @@
 //! The decoder accepts only this crate's postcard framing
 //! (`[magic "SDBI"][family][version][postcard]`, see `crate::durable_family`).
 //! Seeds come from the crate's own producer `IndexInfo::encode_bytes`; the
-//! `bincode`-era blobs are built with the still-present `bincode` crate purely
-//! as OLD-FORMAT fixtures, and every one of them must be refused.
+//! pre-migration blobs are pinned as unframed payloads (no magic, no family,
+//! no version) and every one of them must be refused.
 use super::IndexInfo;
 use crate::base_index::index_definition::IndexDefinition;
 use crate::base_index::index_info_item::IndexInfoItem;
 use crate::durable_family::FAMILY_HEADER_BYTES;
 use shamir_storage::error::DbError;
-use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
 use std::thread;
@@ -269,32 +268,24 @@ fn inflated_map_count_refuses() {
     }
 }
 
-/// A `bincode`-era `IndexInfo` blob — the bare `BTreeMap<u64, _>` payload this
-/// key held before the migration, including the state-less pre-`state` shadow —
-/// carries no `SDBI` frame and must be refused as an unsupported old format
-/// instead of being decoded (design §3.1: no in-place upgrade).
+/// A pre-migration `IndexInfo` blob — the payload this key held before the
+/// family frame existed — carries no `SDBI` header and must be refused as an
+/// unsupported old format instead of being decoded (design §3.1: no in-place
+/// upgrade). The payload comes from the real encoder, so the case pins the
+/// FRAME dispatch.
 #[test]
 fn old_bincode_metadata_is_refused() {
-    #[derive(serde::Serialize)]
-    struct StateLessShadow {
-        name_interned: u64,
-        paths: Vec<IndexInfoItem>,
-    }
-
     let current_era =
         IndexInfo::from_definitions([IndexDefinition::new(7, vec![IndexInfoItem::new(vec![1])])]);
-    let bincode_current = bincode::serialize(&current_era).expect("bincode current fixture");
-    let bincode_state_less = bincode::serialize(&BTreeMap::from([(
-        7_u64,
-        StateLessShadow {
-            name_interned: 7,
-            paths: vec![IndexInfoItem::new(vec![1])],
-        },
-    )]))
-    .expect("bincode state-less fixture");
+    let unframed_catalog = postcard::to_bytes(&current_era).expect("unframed catalog fixture");
+    let unframed_list = postcard::to_bytes(&vec![IndexDefinition::new(
+        7,
+        vec![IndexInfoItem::new(vec![1])],
+    )])
+    .expect("unframed definition-list fixture");
     for (label, fixture) in [
-        ("bincode current shape", bincode_current),
-        ("bincode state-less shape", bincode_state_less),
+        ("unframed catalog", unframed_catalog),
+        ("unframed definition list", unframed_list),
     ] {
         let detail = context(label, None, None, &fixture);
         run_case(

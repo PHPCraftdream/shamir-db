@@ -98,9 +98,10 @@ const SEG_MAX_BYTES_ENV: &str = "SHAMIR_WAL_SEGMENT_MAX_BYTES";
 /// Number of records the truncation child commits. Must be large enough that:
 ///
 /// 1. The WAL seals MULTIPLE segments under `TRUNC_SEG_CAP` (so `wal_mid_delete`
-///    has >= 2 truncatable segments to delete between). At ~186 bytes/record
-///    (single-field map, bincode `WalEntryV2`) and a 4096-byte cap, a segment
-///    seals roughly every 22 records, so 96 records seal ~4 segments.
+///    has >= 2 truncatable segments to delete between). At a few hundred bytes
+///    per record (single-field map, one WAL entry body) and a 4096-byte cap, a
+///    segment seals every few dozen records, so 96 records seal several
+///    segments.
 ///
 /// 2. The commit count clears `INTERNER_CHECKPOINT_INTERVAL` (64). Each record
 ///    references the interned `"body"` field id, so every entry carries a

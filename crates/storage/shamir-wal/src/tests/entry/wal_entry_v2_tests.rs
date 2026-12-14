@@ -49,14 +49,17 @@ fn assert_bytes_eq(actual: &[u8], expected: &[u8], what: &str) {
     );
 }
 
-/// Frame an already-bincode-encoded body the way entry versions 1-3 did:
-/// `[magic][version][bincode body]`. The body is produced by the real bincode
-/// writer (a dev-dependency kept for exactly these fixtures), so the refusal
-/// is proven against the bytes an older release actually wrote.
-fn legacy_frame(version: u8, body: &impl serde::Serialize) -> Vec<u8> {
+/// Frame an entry the way versions 1-3 did: `[magic][version][body]`.
+///
+/// The body is never reached — the header check refuses a retired version
+/// before a single body byte is parsed — so it is the CURRENT encoder's bytes.
+/// That keeps these fixtures independent of the retired body codec while still
+/// exercising the real dispatch.
+fn legacy_frame(version: u8, entry: &WalEntryV2) -> Vec<u8> {
+    let body = entry.encode().expect("current body for a legacy frame");
     let mut bytes = WAL_V2_MAGIC.to_vec();
     bytes.push(version);
-    bincode::serialize_into(&mut bytes, body).expect("bincode old-format fixture");
+    bytes.extend_from_slice(&body[5..]);
     bytes
 }
 
@@ -180,55 +183,25 @@ fn frame_header_validation_is_cheap_and_version_aware() {
 
 #[test]
 fn old_format_frames_of_every_historical_layout_are_refused_and_name_the_version() {
-    #[derive(serde::Serialize)]
-    struct V1PreHigh5 {
-        txn_id: u64,
-        repo_id_interned: u64,
-        started_at_ns: u64,
-        ops: Vec<WalOpV2>,
-    }
-    #[derive(serde::Serialize)]
-    struct V2Shape {
-        txn_id: u64,
-        repo_id_interned: u64,
-        started_at_ns: u64,
-        commit_version: u64,
-        ops: Vec<WalOpV2>,
-        interner_delta: Vec<(u64, String, u64)>,
-    }
-
     let base = sample_entry();
-    // Version 3 wrote exactly today's struct over a bincode body, version 2 the
-    // same without `event`, version 1 the pre-HIGH-5 layout without
-    // `commit_version` (that historical pair is why version 1 used to need two
-    // shadow shapes and an ambiguity check; both are gone).
-    let v1 = V1PreHigh5 {
-        txn_id: base.txn_id,
-        repo_id_interned: base.repo_id_interned,
-        started_at_ns: base.started_at_ns,
-        ops: base.ops.clone(),
-    };
+    // The three retired versions exist and are refused by the header alone;
+    // version 3 carried today's struct, version 2 the same without `event`,
+    // version 1 the pre-HIGH-5 layout without `commit_version` (that
+    // historical pair is why version 1 used to need two shadow shapes and an
+    // ambiguity check; both are gone).
     let v3_source = WalEntryV2 {
         event: Some(sample_header()),
         ..base.clone()
-    };
-    let v2 = V2Shape {
-        txn_id: v3_source.txn_id,
-        repo_id_interned: v3_source.repo_id_interned,
-        started_at_ns: v3_source.started_at_ns,
-        commit_version: v3_source.commit_version,
-        ops: v3_source.ops.clone(),
-        interner_delta: v3_source.interner_delta.clone(),
     };
 
     for (version, frame) in [
         (
             WAL_V2_VERSION_LEGACY,
-            legacy_frame(WAL_V2_VERSION_LEGACY, &v1),
+            legacy_frame(WAL_V2_VERSION_LEGACY, &base),
         ),
         (
             WAL_V2_VERSION_PRE_EVENT,
-            legacy_frame(WAL_V2_VERSION_PRE_EVENT, &v2),
+            legacy_frame(WAL_V2_VERSION_PRE_EVENT, &base),
         ),
         (
             WAL_V2_LAST_BINCODE_VERSION,

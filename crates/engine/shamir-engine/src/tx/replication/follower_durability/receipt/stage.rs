@@ -20,6 +20,7 @@ use std::sync::Mutex;
 
 use bytes::Bytes;
 use shamir_collections::TFxMap;
+use shamir_engine_table::record_counter;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{AtomicBatch, AtomicCommitOutcome, KvOp, RecordKey, Store};
 use shamir_tx::{encode_version_key, version_key, ChangelogEvent, MvccStore};
@@ -755,7 +756,10 @@ async fn stage_materialized_batch(
                 Bytes::from(ts_ms.to_le_bytes().to_vec()),
             )?;
         }
-        let bytes = shamir_types::codecs::basic::bincode::to_bytes(&count_after)
+        // One encoder for the `MetaKey::Count` blob: `RecordCounter` hydrates
+        // this same key through the same codec, so the receipt batch must not
+        // stage a second, incompatible shape here.
+        let bytes = record_counter::encode_count(count_after)
             .map_err(|error| DbError::Codec(format!("failed to serialize count: {error}")))?;
         batch.set(&info_store, marker_key(MetaKey::Count), bytes)?;
     }

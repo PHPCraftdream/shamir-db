@@ -477,34 +477,18 @@ async fn unclean_restart_rebuilds_lost_deferred_event() {
     }
 }
 
-// (d) A pending version whose WAL entry is legacy (pre-header v2 wire
-// format, event underivable) declares the minimal gap and retires.
-#[derive(serde::Serialize)]
-struct LegacyV2Shape {
-    txn_id: u64,
-    repo_id_interned: u64,
-    started_at_ns: u64,
-    commit_version: u64,
-    ops: Vec<shamir_wal::WalOpV2>,
-    interner_delta: Vec<(u64, String, u64)>,
-}
-
+// (d) A pending version whose WAL entry carries no journal-event header
+// (event underivable) declares the minimal gap and retires.
 #[tokio::test]
-async fn legacy_entry_declares_minimal_gap() {
+async fn event_less_entry_declares_minimal_gap() {
     let (repo, feed, _store) = fixture("rp_legacy").await;
     let v = repo.current_commit_version().await.unwrap() + 1;
-    let body = LegacyV2Shape {
-        txn_id: 77,
-        repo_id_interned: 0,
-        started_at_ns: 0,
-        commit_version: v,
-        ops: vec![],
-        interner_delta: vec![],
-    };
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&shamir_wal::WAL_V2_MAGIC);
-    bytes.push(2); // pre-event format version
-    bincode::serialize_into(&mut bytes, &body).unwrap();
+    // Written through the current WAL entry writer: `event` stays `None`, so
+    // no journal event is derivable from the frame. A pre-postcard (version
+    // 1-3) frame would be refused at the header instead and never reach the
+    // replay path at all.
+    let entry = shamir_wal::WalEntryV2::new(77, 0, Vec::new()).with_commit_version(v);
+    let bytes = entry.encode().unwrap();
     repo.wal_group()
         .await
         .unwrap()
@@ -517,7 +501,7 @@ async fn legacy_entry_declares_minimal_gap() {
     assert_eq!(
         feed.first_gap_version(),
         v,
-        "legacy evidence declares a gap"
+        "event-less evidence declares a gap"
     );
     assert_eq!(feed.repair_pending_depth(), 0);
     assert_eq!(feed.repair_pending().repair_mismatch_total(), 0);

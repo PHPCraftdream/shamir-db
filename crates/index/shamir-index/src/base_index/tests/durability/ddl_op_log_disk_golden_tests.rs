@@ -107,9 +107,13 @@ fn rv_query_types_a984dfed_ddl_op_log_disk_bytes_unchanged() {
     assert!(matches!(back.state, DdlOpState::InProgress));
 }
 
-/// A record written by the previous release (version `0x01`, bincode payload)
+/// A record written by the previous release (the retired `0x01` version byte)
 /// is an unsupported old format: the decoder refuses it with a typed
 /// `DbError::Codec` naming the old format instead of mis-decoding it.
+///
+/// The payload is the REAL encoder's, so the case isolates the version-byte
+/// dispatch: the only thing that makes these bytes an old record is the retired
+/// version byte in front of them.
 #[test]
 fn ddl_op_log_old_bincode_record_is_refused() {
     let op_id = RecordId::try_from_bytes(&(0x01u8..=0x10).collect::<Vec<u8>>()).unwrap();
@@ -120,18 +124,12 @@ fn ddl_op_log_old_bincode_record_is_refused() {
         },
         state: DdlOpState::InProgress,
     };
-    #[derive(serde::Serialize)]
-    struct BincodeShadow {
-        op_id: RecordId,
-        kind: DdlOpKind,
-        state: DdlOpState,
-    }
-    let payload = bincode::serialize(&BincodeShadow {
+    let payload = postcard::to_bytes(&DiskStatusShadow {
         op_id,
         kind: status.kind.clone(),
         state: status.state.clone(),
     })
-    .expect("bincode-era fixture");
+    .expect("real encoder for the retired record's payload");
     let mut old_bytes = Vec::with_capacity(1 + payload.len());
     old_bytes.push(0x01); // DDL_OP_LOG_VERSION_BINCODE
     old_bytes.extend_from_slice(&payload);
