@@ -7,7 +7,9 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{Endpoint as TokenEndpoint, Verified};
 use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
-use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec, DecodedRequest};
+use shamir_query_types::wire::preflight::{
+    decode_db_request, encode_reply, BodyCodec, DecodedRequest,
+};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{ExecOutcome, ExecStatus, RequestMetadata, RestExecutor};
 
