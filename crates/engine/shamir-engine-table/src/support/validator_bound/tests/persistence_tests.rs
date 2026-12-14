@@ -181,8 +181,7 @@ async fn retired_envelope_record_is_refused() {
         .unwrap();
     let err = load_validators_metadata(&store)
         .await
-        .err()
-        .expect("a retired record must be refused through the loader too");
+        .expect_err("a retired record must be refused through the loader too");
     assert!(
         matches!(err, DbError::Internal(_)),
         "the loader maps a codec refusal to DbError::Internal, got {err:?}"

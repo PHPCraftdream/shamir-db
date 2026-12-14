@@ -77,7 +77,7 @@ async fn old_format_v1_defs_are_refused() {
     // absence is the one fact every pre-migration record carries. The payload
     // comes from the real encoder.
     let v1s = vec![SortedIndexDefinition::new(202, vec![9])];
-    let bytes = postcard::to_bytes(&v1s).unwrap();
+    let bytes = postcard::to_allocvec(&v1s).unwrap();
     let sys_id = RecordId::system("sorted_indexes");
     info_store
         .set(sys_id.to_bytes().into(), bytes::Bytes::from(bytes))

@@ -26,7 +26,7 @@ use crate::state::IndexState;
 /// real Postcard encoder over the same value, so the case pins the FRAME
 /// dispatch rather than a retired payload codec.
 fn unframed<T: serde::Serialize>(value: &T) -> Vec<u8> {
-    postcard::to_bytes(value).expect("unframed legacy fixture encodes")
+    postcard::to_allocvec(value).expect("unframed legacy fixture encodes")
 }
 
 #[test]

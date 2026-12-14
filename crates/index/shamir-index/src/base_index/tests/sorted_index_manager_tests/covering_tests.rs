@@ -129,7 +129,7 @@ async fn old_format_v1_defs_are_refused() {
             SortedIndexDefinition::new(101, vec![201]),
             SortedIndexDefinition::new(102, vec![300, 301]),
         ];
-        postcard::to_bytes(&old_defs).expect("encode old defs")
+        postcard::to_allocvec(&old_defs).expect("encode old defs")
     };
 
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());

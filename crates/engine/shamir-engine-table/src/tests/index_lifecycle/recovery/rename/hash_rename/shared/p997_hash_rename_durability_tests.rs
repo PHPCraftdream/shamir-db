@@ -141,7 +141,7 @@ pub(crate) async fn seed_regular_rename_tombstone(
     entry: &HashRenameTombstone,
 ) {
     let key = RecordId::system("idx_ren").to_bytes();
-    let bytes = rename_tombstone_frame(&[entry.clone()]);
+    let bytes = rename_tombstone_frame(std::slice::from_ref(entry));
     info_store.set(key.into(), bytes.into()).await.unwrap();
 }
 
@@ -151,7 +151,7 @@ pub(crate) async fn seed_unique_rename_tombstone(
     entry: &HashRenameTombstone,
 ) {
     let key = RecordId::system("uidx_ren").to_bytes();
-    let bytes = rename_tombstone_frame(&[entry.clone()]);
+    let bytes = rename_tombstone_frame(std::slice::from_ref(entry));
     info_store.set(key.into(), bytes.into()).await.unwrap();
 }
 

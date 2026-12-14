@@ -277,8 +277,8 @@ fn inflated_map_count_refuses() {
 fn old_bincode_metadata_is_refused() {
     let current_era =
         IndexInfo::from_definitions([IndexDefinition::new(7, vec![IndexInfoItem::new(vec![1])])]);
-    let unframed_catalog = postcard::to_bytes(&current_era).expect("unframed catalog fixture");
-    let unframed_list = postcard::to_bytes(&vec![IndexDefinition::new(
+    let unframed_catalog = postcard::to_allocvec(&current_era).expect("unframed catalog fixture");
+    let unframed_list = postcard::to_allocvec(&vec![IndexDefinition::new(
         7,
         vec![IndexInfoItem::new(vec![1])],
     )])

@@ -22,7 +22,7 @@ fn constructors_deserializers_and_clone_share_cached_topology() {
 /// discriminator now. The payload comes from the real encoder.
 #[test]
 fn decode_bytes_refuses_state_less_legacy_blob() {
-    let legacy_bytes = postcard::to_bytes(&vec![IndexDefinition::new(7, Vec::new())])
+    let legacy_bytes = postcard::to_allocvec(&vec![IndexDefinition::new(7, Vec::new())])
         .expect("unframed legacy fixture");
     let err = IndexInfo::decode_bytes(&legacy_bytes)
         .expect_err("an unframed IndexInfo payload must be refused, not lifted to Ready");
