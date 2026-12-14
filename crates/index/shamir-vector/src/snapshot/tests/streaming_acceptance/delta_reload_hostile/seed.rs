@@ -1,18 +1,24 @@
 //! Seed producers: every hostile-input byte string originates from this
-//! crate's real writers (`append_delta`, `dump_snapshot_with_gen`) and is
-//! read back through the crate's real readers. No hand-typed byte encodings.
+//! crate's real writers (`append_delta`, `dump_snapshot_with_gen`, the codec's
+//! record encoders) and is read back through the crate's real readers. No
+//! hand-typed byte encodings.
 
 #![cfg(test)]
 
 use crate::adapter::VectorAdapter;
 use crate::hnsw_adapter::{HnswAdapter, HnswConfig};
-use crate::snapshot::codec::{chunk_key, manifest_key, sidecar_key, ChunkHeader};
+use crate::snapshot::codec::{
+    chunk_key, decode_chunk_record, encode_chunk_record, encode_sidecar, manifest_key, sidecar_key,
+    ChunkHeader,
+};
+use crate::snapshot::legacy::{decode_manifest, decode_sidecar};
 use crate::snapshot::manifest::integrity_key;
-use crate::snapshot::{dump_snapshot_with_gen, DeltaOp, SnapshotManifest, SnapshotSidecar};
+use crate::snapshot::{
+    dump_snapshot_with_gen, DeltaOp, SnapshotError, SnapshotManifest, SnapshotSidecar,
+};
 use bytes::Bytes;
 use futures::StreamExt;
 use shamir_index_core::kind::VectorMetric;
-use shamir_index_core::meta_envelope::{MetaEnvelope, MetaError};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{KvOp, RecordKey, Store};
 use shamir_types::types::record_id::RecordId;
@@ -38,10 +44,10 @@ pub(super) fn seed_ops() -> Vec<DeltaOp> {
     ]
 }
 
-/// Decode through the production delta-chunk decoder
-/// (`load.rs:581 decode_delta_chunk` wraps exactly this `MetaEnvelope::open_exact`).
-pub(super) fn decode_delta(bytes: &[u8]) -> Result<Vec<DeltaOp>, MetaError> {
-    MetaEnvelope::<Vec<DeltaOp>>::open_exact(bytes)
+/// Decode through the production delta-chunk decoder (`load.rs`
+/// `decode_delta_chunk`, the `SVD1` framed postcard record).
+pub(super) fn decode_delta(bytes: &[u8]) -> Result<Vec<DeltaOp>, SnapshotError> {
+    crate::snapshot::decode_delta_chunk_for_test(bytes)
 }
 
 pub(super) fn ops_equal(expected: &[DeltaOp], actual: &[DeltaOp]) -> bool {
@@ -51,6 +57,26 @@ pub(super) fn ops_equal(expected: &[DeltaOp], actual: &[DeltaOp]) -> bool {
             (DeltaOp::Delete(er), DeltaOp::Delete(ar)) => er == ar,
             _ => false,
         })
+}
+
+/// A ONE-op delta seed. Every declared-length varint in it is followed only by
+/// that op's own payload, so an inflated count cannot consume a later field:
+/// the decoder must hit end-of-input, not reinterpret a shifted stream.
+pub(super) async fn single_op_delta_seed() -> (RecordKey, Vec<u8>, Vec<DeltaOp>) {
+    let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    let ops = vec![DeltaOp::Upsert(rid(5), vec![1.5, -2.5])];
+    crate::snapshot::append_delta(&store, KEYSPACE_DELTA, 0, &ops)
+        .await
+        .unwrap();
+    let bytes = delta_chunk_bytes(&store, KEYSPACE_DELTA, 0)
+        .await
+        .expect("delta seed chunk missing");
+    let key = delta_keys(&store, KEYSPACE_DELTA)
+        .await
+        .into_iter()
+        .next()
+        .expect("delta seed key missing");
+    (key, bytes, ops)
 }
 
 /// Write the seed chunk with the real writer (`append_delta`) and read the
@@ -103,46 +129,50 @@ pub(super) async fn delta_chunk_bytes(
     None
 }
 
-/// Wire offsets inside the persisted delta chunk, derived by PARSING the
-/// encoder's own output (`bincode::serialize` of the seed payload and of its
-/// first op), never by hand-computed layout arithmetic. Every offset is
-/// proven against the real stored bytes before it may be mutated.
+/// Wire offsets inside the persisted delta chunk, derived from the ENCODER's
+/// own output (postcard widths of the seed payload and of its first op), never
+/// from hand-computed layout constants. Every offset is proven against the
+/// real stored bytes before it may be mutated.
+///
+/// Postcard varints drive these widths, so the derivation asks the encoder for
+/// each width instead of assuming one byte per field.
 pub(super) struct DeltaOffsets {
-    /// Offset of the bincode `Vec<DeltaOp>` sequence length (u64 LE).
+    /// Offset of the `Vec<DeltaOp>` element-count varint.
     pub(super) seq_len: usize,
-    /// Offset of the first op's bincode enum variant tag (u32 LE).
+    /// Offset of the first op's enum-variant tag varint.
     pub(super) first_tag: usize,
-    /// Offset of the first op's `Vec<f32>` length (u64 LE).
+    /// Offset of the first op's `Vec<f32>` length varint.
     pub(super) first_vec_len: usize,
 }
 
+/// Width of the postcard varint the encoder emits for `value`.
+fn varint_width(value: u64) -> usize {
+    postcard::to_bytes(&value).expect("u64 encodes").len()
+}
+
 pub(super) fn delta_offsets(envelope: &[u8], ops: &[DeltaOp]) -> DeltaOffsets {
-    let payload_len = bincode::serialize(ops)
-        .expect("seed payload must encode")
-        .len();
-    let first_len = bincode::serialize(&ops[0])
-        .expect("seed first op must encode")
-        .len();
-    let seq_len = envelope.len() - payload_len;
-    let first_tag = seq_len + 8;
-    // The op ends with its `Vec<f32>`: DIM f32 values preceded by the u64 length.
-    let first_vec_len = seq_len + 8 + first_len - 8 - 4 * DIM;
-    let read_u64 = |off: usize| {
-        u64::from_le_bytes(envelope[off..off + 8].try_into().expect("in-bounds window"))
-    };
-    let read_u32 = |off: usize| {
-        u32::from_le_bytes(envelope[off..off + 4].try_into().expect("in-bounds window"))
-    };
+    // `[magic: 4]` then the payload, whose first field is the op count.
+    let seq_len = crate::snapshot::codec::RECORD_MAGIC_LEN;
+    let count_width = varint_width(ops.len() as u64);
+    let first_tag = seq_len + count_width;
+    let first_op = postcard::to_bytes(&ops[0]).expect("seed first op must encode");
+    // The op ends with its `Vec<f32>`: DIM f32 values preceded by the length.
+    let first_vec_len =
+        first_tag + first_op.len() - varint_width(DIM as u64) - DIM * std::mem::size_of::<f32>();
+    assert_eq!(
+        count_width, 1,
+        "the seed's op count must stay a one-byte varint for these mutations"
+    );
     assert!(
-        read_u64(seq_len) == ops.len() as u64,
+        envelope[seq_len] == ops.len() as u8,
         "derived seq-len offset does not match the encoder's real output"
     );
     assert!(
-        read_u32(first_tag) == 0,
+        envelope[first_tag] == 0,
         "derived tag offset must land on the first `Upsert` variant tag"
     );
     assert!(
-        read_u64(first_vec_len) == DIM as u64,
+        envelope[first_vec_len] == DIM as u8,
         "derived vec-len offset must land on the first op's dim-2 vector length"
     );
     DeltaOffsets {
@@ -193,8 +223,7 @@ pub(super) async fn snapshot_seed() -> SnapshotSeed {
         .await
         .unwrap()
         .to_vec();
-    let manifest: SnapshotManifest =
-        MetaEnvelope::<SnapshotManifest>::open(&manifest_bytes).unwrap();
+    let manifest: SnapshotManifest = decode_manifest(&manifest_bytes).unwrap();
     assert!(
         manifest.graph_chunks >= 1 && manifest.data_chunks >= 1,
         "seed must carry graph and data chunks"
@@ -206,7 +235,7 @@ pub(super) async fn snapshot_seed() -> SnapshotSeed {
         .await
         .unwrap()
         .to_vec();
-    let sidecar: SnapshotSidecar = MetaEnvelope::<SnapshotSidecar>::open(&sidecar_bytes).unwrap();
+    let sidecar: SnapshotSidecar = decode_sidecar(&sidecar_bytes).unwrap();
     SnapshotSeed {
         store,
         manifest,
@@ -238,7 +267,7 @@ async fn read_section(
             ))
             .await
             .unwrap();
-        let header: ChunkHeader = bincode::deserialize(&record).unwrap();
+        let header = decode_chunk_record(&record).unwrap();
         assert_eq!(header.idx, idx, "seed chunk order must be dense");
         bytes.extend_from_slice(&header.bytes);
     }
@@ -278,22 +307,25 @@ pub(super) async fn install_section_mutation(seed: &SnapshotSeed, graph: &[u8], 
         "seed writer must emit a single data chunk for the mutated section to be coherently re-crc'd"
     );
     clear_integrity(&seed.store).await;
-    let header = |bytes: &[u8]| ChunkHeader {
-        idx: 0,
-        crc32: crc32fast::hash(bytes),
-        bytes: bytes.to_vec(),
+    let section_record = |bytes: &[u8]| {
+        encode_chunk_record(&ChunkHeader {
+            idx: 0,
+            crc32: crc32fast::hash(bytes),
+            bytes: bytes.to_vec(),
+        })
+        .expect("chunk record encodes")
     };
     seed.store
         .set(
             chunk_key(KEYSPACE_SNAP, seed.manifest.gen, "graph", 0),
-            Bytes::from(bincode::serialize(&header(graph)).unwrap()),
+            section_record(graph),
         )
         .await
         .unwrap();
     seed.store
         .set(
             chunk_key(KEYSPACE_SNAP, seed.manifest.gen, "data", 0),
-            Bytes::from(bincode::serialize(&header(data)).unwrap()),
+            section_record(data),
         )
         .await
         .unwrap();
@@ -302,7 +334,7 @@ pub(super) async fn install_section_mutation(seed: &SnapshotSeed, graph: &[u8], 
     hasher.update(graph);
     hasher.update(data);
     hostile_sidecar.sections_crc32 = hasher.finalize();
-    let bytes = MetaEnvelope::new(hostile_sidecar).encode().unwrap();
+    let bytes = encode_sidecar(&hostile_sidecar).expect("sidecar record encodes");
     seed.store
         .set(
             sidecar_key(KEYSPACE_SNAP, seed.manifest.gen),
