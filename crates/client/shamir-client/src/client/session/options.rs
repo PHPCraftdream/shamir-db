@@ -59,8 +59,8 @@ pub struct ConnectOptions {
 }
 
 /// Connection options plus an explicit request body codec (wire-dict-3).
-/// The codec is read ONCE per request and passed down as an explicit
-/// parameter; the default is `Named` (via `Client::connect`).
+/// C1 deletes this compatibility surface with its named-behavior tests.
+#[doc(hidden)]
 #[derive(Clone)]
 pub struct BodyCodecOptions {
     /// The unchanged connection options this wrapper owns.

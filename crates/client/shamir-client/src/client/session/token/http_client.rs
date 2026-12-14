@@ -8,7 +8,7 @@ use shamir_query_types::wire::preflight::BodyCodec;
 use super::options::TokenHttpOptions;
 use super::request_filter::check_request_allowed;
 use crate::client::api::encode_request_into;
-use crate::client::transport::token::{map_ping_reply, map_reply, TokenTransport};
+use crate::client::transport::token::{map_reply, TokenTransport};
 use crate::error::ClientError;
 
 /// Token-authenticated client over the REST endpoint. Supports only
@@ -16,7 +16,7 @@ use crate::error::ClientError;
 pub struct TokenHttpClient {
     transport: TokenTransport,
     validate_ping_payload: bool,
-    /// Read ONCE per request; `Named` keeps today's wire bytes.
+    /// Read ONCE per request; `Named` remains available only via explicit options.
     body_codec: BodyCodec,
 }
 
@@ -35,7 +35,7 @@ impl TokenHttpClient {
         .await?;
         Ok(Self {
             transport,
-            validate_ping_payload: false,
+            validate_ping_payload: true,
             body_codec: opts.body_codec,
         })
     }
@@ -90,16 +90,10 @@ impl TokenHttpClient {
 
     /// cancel-safe: NO — a cancelled call may leave a request in flight.
     ///
-    /// `ping` is the bodyless `GET /shamir/v1/ping` route: a client built
-    /// with `BodyCodec::Numeric` carries the `x-shamir-body-codec: numeric`
-    /// selector on it (the only codec signal a bodyless request has), a
-    /// `Named` client sends no selector. The codec of a complete POST is
-    /// never affected — that is chosen per request body by `request`.
+    /// `ping` is the bodyless `GET /shamir/v1/ping` route; a successful response
+    /// must carry a typed Pong body.
     pub async fn ping(&self) -> Result<(), ClientError> {
-        let reply = self.transport.get_ping_with_codec(self.body_codec).await?;
-        if !self.validate_ping_payload {
-            return map_ping_reply(reply);
-        }
+        let reply = self.transport.get_ping().await?;
         match crate::visibility::map_response(map_reply(reply)?)? {
             DbResponse::Pong => Ok(()),
             _ => Err(ClientError::Protocol("expected Pong response".into())),
@@ -114,14 +108,10 @@ impl TokenHttpClient {
     pub async fn request(&self, req: &DbRequest) -> Result<DbResponse, ClientError> {
         check_request_allowed(req)?;
         let mut body = Zeroizing::new(Vec::<u8>::new());
-        // Codec read ONCE per request (wire-dict-3) into one local value
-        // used for BOTH the encode and the header; `Named` is the
-        // byte-identical `write_named` path with no codec header.
-        let codec = self.body_codec;
-        encode_request_into(&mut body, req, codec)?;
+        encode_request_into(&mut body, req, self.body_codec)?;
         let reply = self
             .transport
-            .post_request(std::mem::take(&mut *body), codec)
+            .post_request(std::mem::take(&mut *body), self.body_codec)
             .await?;
         crate::visibility::map_response(map_reply(reply)?)
     }
