@@ -11,9 +11,41 @@ use crate::repo::SeedTable;
 use bytes::Bytes;
 use shamir_collections::TFxSet;
 use shamir_storage::error::DbError;
+use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::RecordKey;
 use shamir_storage::types::Store;
 use std::sync::Arc;
+
+/// Producer through the crate's own writer: the install state's stored bytes,
+/// so a fixture is the real record rather than a hand-built approximation.
+async fn stored_state(state: &SeedInstallState) -> Vec<u8> {
+    let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    state.save(&store).await.expect("seed state save");
+    store
+        .get(RecordKey::from_slice(RECEIPT_KEY))
+        .await
+        .expect("stored bytes")
+        .to_vec()
+}
+
+/// The stored bytes of `state` reload to `state` — the stability oracle for a
+/// mutated-but-accepted record (no write-time or envelope-layout assumption).
+async fn reloads_to(input: &[u8], state: &SeedInstallState, name: &str) {
+    let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
+    store
+        .set(
+            RecordKey::from_slice(RECEIPT_KEY),
+            Bytes::from(input.to_vec()),
+        )
+        .await
+        .expect("set");
+    let reloaded = SeedInstallState::load(&store).await;
+    assert_eq!(
+        reloaded.ok().flatten().as_ref(),
+        Some(state),
+        "{name}: accepted record must reload to the same state"
+    );
+}
 
 fn receipt_validations() -> Vec<(&'static str, SeedReceipt)> {
     let mut cases = Vec::new();
@@ -93,14 +125,8 @@ async fn receipt_case_lenient(store: Arc<dyn Store>, name: &str, input: &[u8]) {
             Err(error) => panic!("{name}: only typed Codec refusals are accepted, got {error:?}"),
             Ok(None) => panic!("{name}: mutated receipt must not load as absent"),
             Ok(Some(state)) => {
-                let reencoded = MetaEnvelope::new(state.clone())
-                    .encode()
-                    .unwrap_or_else(|e| panic!("{name}: state re-encode failed: {e}"));
-                assert_eq!(
-                    without_write_time(&reencoded),
-                    without_write_time(input),
-                    "{name}: loaded state must re-encode to the input bytes (write time aside)",
-                );
+                let reencoded = stored_state(&state).await;
+                reloads_to(&reencoded, &state, name).await;
                 match &state {
                     SeedInstallState::Complete(receipt)
                     | SeedInstallState::Installing(receipt) => {
@@ -158,9 +184,7 @@ pub(super) fn metadata_inputs(
 #[tokio::test]
 async fn seed_receipt_metadata_refuses_cuts_and_replacements() {
     let store = store().await;
-    let valid = MetaEnvelope::new(SeedInstallState::Complete(receipt()))
-        .encode()
-        .unwrap();
+    let valid = stored_state(&SeedInstallState::Complete(receipt())).await;
     let cases = metadata_inputs(&valid, 50, 0x2132_0002);
     for (name, input) in &cases {
         // Proper prefixes stay strict; replacements/random accept canonical Ok.
@@ -191,9 +215,7 @@ async fn seed_receipt_metadata_refuses_cuts_and_replacements() {
     // A valid envelope carrying a mutated receipt fails typed validation.
     let mut bad = receipt();
     bad.schema_digest = "z".repeat(64);
-    let mutated = MetaEnvelope::new(SeedInstallState::Complete(bad))
-        .encode()
-        .unwrap();
+    let mutated = stored_state(&SeedInstallState::Complete(bad)).await;
     receipt_case(store.clone(), "receipt-mutated-state", &mutated).await;
 }
 

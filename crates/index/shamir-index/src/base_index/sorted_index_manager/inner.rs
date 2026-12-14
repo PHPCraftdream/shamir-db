@@ -1,12 +1,10 @@
-use bincode::Options;
-use bytes::Bytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::SortedIndexDefinition;
-use crate::base_index::sorted_index_definition::{
-    SortedIndexDefinitionLegacyCovering, SortedIndexDefinitionNoState, SortedIndexDefinitionV1,
+use crate::durable_family::{
+    self, FAMILY_SORTED_DEFS, FAMILY_SORTED_DROP, MAX_INDEX_METADATA_BYTES,
 };
 use shamir_storage::error::DbResult;
 use shamir_storage::types::Store;
@@ -658,13 +656,9 @@ impl SortedIndexManager {
 
     pub(super) async fn persist_defs(&self) -> DbResult<()> {
         let defs: Vec<SortedIndexDefinition> = self.iter_indexes();
-        let bytes = bincode::serialize(&defs).map_err(|e| {
-            shamir_storage::error::DbError::Codec(format!("sorted-index defs encode: {e}"))
-        })?;
+        let bytes = durable_family::seal(FAMILY_SORTED_DEFS, &defs)?;
         let sys_id = RecordId::system("sorted_indexes");
-        self.info_store
-            .set(sys_id.to_bytes().into(), Bytes::from(bytes))
-            .await?;
+        self.info_store.set(sys_id.to_bytes().into(), bytes).await?;
         Ok(())
     }
 
@@ -683,74 +677,19 @@ impl SortedIndexManager {
         if bytes.is_empty() {
             return Ok(());
         }
-        // F-72 (#899): four-tier decode, try current shape first, falling
-        // back to progressively older shapes — mirrors
-        // `persistence::load_index2_metadata`'s pattern (see
-        // `sorted_index_definition.rs`'s `state` field doc for why
-        // `#[serde(default)]` alone does NOT rescue a pre-`state` blob under
-        // this workspace's pinned bincode). Tier 2 (`SortedIndexDefinitionNoState`)
-        // handles covering records from before `state`; tier 3 handles the
-        // pre-F-71 covering layout without `ready_at_version`; tier 4
-        // (`SortedIndexDefinitionV1`) handles the original pre-covering shape.
-        // Each legacy tier lifts definitions to `state = Ready` — every
-        // pre-`state` persisted index was, by definition, fully built.
-        let defs: Vec<SortedIndexDefinition> = match bincode::DefaultOptions::new()
-            .with_fixint_encoding()
-            .reject_trailing_bytes()
-            .deserialize::<Vec<SortedIndexDefinition>>(bytes.as_ref())
-        {
-            Ok(d) => d,
-            Err(new_err) => {
-                match bincode::DefaultOptions::new()
-                    .with_fixint_encoding()
-                    .reject_trailing_bytes()
-                    .deserialize::<Vec<SortedIndexDefinitionNoState>>(bytes.as_ref())
-                {
-                    Ok(no_state) => {
-                        log::warn!(
-                            "sorted-index defs: decoded with pre-`state` legacy fallback \
-                                 ({} definition(s) lifted to state=Ready). New-shape decode \
-                                 error: {}",
-                            no_state.len(),
-                            new_err
-                        );
-                        no_state
-                            .into_iter()
-                            .map(SortedIndexDefinition::from)
-                            .collect()
-                    }
-                    Err(_) => match bincode::DefaultOptions::new()
-                        .with_fixint_encoding()
-                        .reject_trailing_bytes()
-                        .deserialize::<Vec<SortedIndexDefinitionLegacyCovering>>(bytes.as_ref())
-                    {
-                        Ok(legacy_covering) => {
-                            log::warn!(
-                                "sorted-index defs: decoded with pre-F-71 covering legacy fallback \
-                                     ({} definition(s) lifted to ready_at_version=0, state=Ready).",
-                                legacy_covering.len(),
-                            );
-                            legacy_covering
-                                .into_iter()
-                                .map(SortedIndexDefinition::from)
-                                .collect()
-                        }
-                        Err(_) => {
-                            let v1s: Vec<SortedIndexDefinitionV1> = bincode::DefaultOptions::new()
-                                .with_fixint_encoding()
-                                .reject_trailing_bytes()
-                                .deserialize(bytes.as_ref())
-                                .map_err(|e| {
-                                    shamir_storage::error::DbError::Codec(format!(
-                                        "sorted-index defs decode: {e}"
-                                    ))
-                                })?;
-                            v1s.into_iter().map(SortedIndexDefinition::from).collect()
-                        }
-                    },
-                }
-            }
-        };
+        // One format, one decoder (design §3: never "try postcard then
+        // bincode"). The three pre-`state` / pre-F-71 / pre-covering legacy
+        // shapes this loader used to lift to `state = Ready` are gone: their
+        // bytes do not carry this crate's `SDBI` framing, so they are refused
+        // with a typed error naming the unsupported old format. Lifting them
+        // silently is exactly what the old four-tier chain did, and it cannot
+        // be told apart from a truncated current record by byte position.
+        let defs: Vec<SortedIndexDefinition> = durable_family::open::<Vec<SortedIndexDefinition>>(
+            FAMILY_SORTED_DEFS,
+            "system:sorted_indexes",
+            bytes.as_ref(),
+            MAX_INDEX_METADATA_BYTES,
+        )?;
         // Last-write-wins dedup by name_interned (matches the previous
         // DashMap::insert loop, on disk Vec is already deduped via
         // persist_defs / iter_indexes but we defensively dedup here too).
@@ -838,12 +777,11 @@ impl SortedIndexManager {
             self.persist_defs().await?;
         }
 
-        // Clear the tombstone (write empty Vec<u64>; the load path treats
-        // empty-vec and NotFound identically — cheaper than a remove).
-        let empty = bincode::serialize(&Vec::<u64>::new())
-            .map_err(|e| shamir_storage::error::DbError::Codec(e.to_string()))?;
+        // Clear the tombstone (write an empty framed Vec<u64>; the load path
+        // treats empty-vec and NotFound identically — cheaper than a remove).
+        let empty = durable_family::seal(FAMILY_SORTED_DROP, &Vec::<u64>::new())?;
         let key = RecordId::system("sidx_drop").to_bytes();
-        self.info_store.set(key.into(), Bytes::from(empty)).await?;
+        self.info_store.set(key.into(), empty).await?;
 
         log::info!(
             "P0-3b (#972): recovery complete — {} sorted DROP(s) finalized",

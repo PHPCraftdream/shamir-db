@@ -187,11 +187,11 @@ fn corrupt_entry_refuses_and_keeps_cursor() {
                 .expect("read producer row")
                 .to_vec();
             assert_eq!(
-                producer_bytes_lsn2[0], 0x01,
-                "captured producer bytes must carry the shadow-log version byte"
+                producer_bytes_lsn2[0], 0x02,
+                "captured producer bytes must carry the Postcard-generation shadow-log version byte"
             );
             let mut corrupt = producer_bytes_lsn2.clone();
-            corrupt[0] = 0x02; // one producer-derived byte: unknown version
+            corrupt[0] = 0x7f; // one producer-derived byte: unrecognized version
                                // Damaged raw entry over the SAME LSN 2 key.
             store
                 .set(

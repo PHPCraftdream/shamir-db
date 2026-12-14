@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use crate::codecs::basic::bincode;
+    use crate::codecs::basic::postcard;
     use crate::types::base::{self, Base58Error};
     use crate::types::common::new_set;
     use crate::types::record_id::{RecordId, MAX_TEXT_LEN};
@@ -212,16 +212,16 @@ mod tests {
     #[test]
     fn test_roundtrip() {
         let id = RecordId::new();
-        let bytes = bincode::to_bytes(&id).unwrap();
-        let deserialized: RecordId = bincode::from_bytes(&bytes).unwrap();
+        let bytes = postcard::to_bytes(&id).unwrap();
+        let deserialized: RecordId = postcard::from_bytes(&bytes, 64).unwrap();
         assert_eq!(id, deserialized);
     }
 
     #[test]
-    fn test_bincode_roundtrip() {
+    fn test_postcard_roundtrip() {
         let id = RecordId::new();
-        let bytes = bincode::to_bytes(&id).unwrap();
-        let id2 = bincode::from_bytes::<RecordId>(&bytes).unwrap();
+        let bytes = postcard::to_bytes(&id).unwrap();
+        let id2 = postcard::from_bytes::<RecordId>(&bytes, 64).unwrap();
         assert_eq!(id2.0, id.0);
     }
 

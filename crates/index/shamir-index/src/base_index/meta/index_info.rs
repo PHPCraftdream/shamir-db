@@ -2,17 +2,21 @@
 //!
 //! # Persisted `IndexDefinition::state` (F-72, #899)
 //!
-//! bincode is positional, so a pre-`state` record can be an exact prefix of
-//! a truncated current-shape record. The bytes do not identify which shape
-//! was written. `decode_bytes` therefore accepts only the complete current
-//! shape and refuses state-less legacy records rather than inferring `Ready`.
-//! The derived `Deserialize` impl below is kept for current-shape round trips;
-//! every load-from-disk call site MUST go through `decode_bytes`.
+//! The durable framing is `[magic "SDBI"][family][version][postcard]` (see
+//! `crate::durable_family`), so a pre-`state` record and a truncated
+//! current-shape record are now told apart by the framing, not by byte
+//! position: any bytes from the `bincode` era are refused with a typed
+//! `DbError::Codec` ("unsupported old format, export and import") instead of
+//! being inferred as `Ready`. The derived `Deserialize` impl below is kept for
+//! current-shape round trips; every load-from-disk call site MUST go through
+//! `decode_bytes`.
 
 use crate::base_index::index_definition::IndexDefinition;
 use crate::base_index::index_status::IndexStatus;
-use bincode::Options;
+use crate::durable_family::{self, FAMILY_INDEX_INFO, MAX_INDEX_METADATA_BYTES};
+use bytes::Bytes;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use shamir_storage::error::{DbError, DbResult};
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
@@ -136,15 +140,26 @@ impl IndexInfo {
         }
     }
 
-    /// Decode a persisted `IndexInfo` blob from raw bincode bytes. Only the
-    /// complete current shape is accepted; a state-less legacy record is
-    /// indistinguishable from a truncated current record and is refused.
-    /// Exact consumption also refuses trailing bytes.
-    pub fn decode_bytes(bytes: &[u8]) -> Result<Self, bincode::Error> {
-        bincode::DefaultOptions::new()
-            .with_fixint_encoding()
-            .reject_trailing_bytes()
-            .deserialize::<IndexInfo>(bytes)
+    /// Encode this registry as the durable bytes of `system:indexes` /
+    /// `system:indexes_unique`. The single encode path: `save_index_info` and
+    /// `save_index_info_unique` call it, and the persistence tests assert the
+    /// disk format against it.
+    pub(crate) fn encode_bytes(&self) -> DbResult<Bytes> {
+        durable_family::seal(FAMILY_INDEX_INFO, self)
+    }
+
+    /// Decode a persisted `IndexInfo` blob. Only this crate's postcard framing
+    /// is accepted; `bincode`-era bytes (including a state-less legacy record)
+    /// are refused with a typed [`DbError::Codec`] naming the old format rather
+    /// than being decoded as a possibly different shape. Exact consumption also
+    /// refuses trailing bytes.
+    pub fn decode_bytes(bytes: &[u8]) -> Result<Self, DbError> {
+        durable_family::open::<Self>(
+            FAMILY_INDEX_INFO,
+            "index definitions",
+            bytes,
+            MAX_INDEX_METADATA_BYTES,
+        )
     }
 
     /// Check if indexing is enabled

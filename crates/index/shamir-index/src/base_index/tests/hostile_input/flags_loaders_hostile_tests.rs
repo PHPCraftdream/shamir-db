@@ -1,42 +1,35 @@
 //! Hostile-input tests for `IndexManager` tombstone-list loaders (task
 //! #2171, group B): `load_dropping_set_standalone` and `load_renaming_list`
-//! (`src/base_index/index_manager/flags.rs`). Both read bincode values back
-//! from the info-store on reopen, so every stored byte is adversary-chosen.
+//! (`src/base_index/index_manager/flags.rs`). Both read values back from the
+//! info-store on reopen, so every stored byte is adversary-chosen.
 //!
 //! Seeds come ONLY from the crate's own producers: `add_to_dropping` /
 //! `add_to_renaming` (which persist via `save_dropping_*` /
-//! `save_renaming_*`), read back as raw store bytes. The legacy `Vec<u64>`
-//! shape has no surviving writer; its seed uses the crate's own codec
-//! (bincode 1.3.3) over the documented legacy type.
+//! `save_renaming_*`), read back as raw store bytes. Old-format fixtures are
+//! built from those same producer bytes with the family frame removed, because
+//! the missing frame is exactly what the loader must refuse now.
 //!
-//! Oracles: a typed `DbError::Codec` refusal (variant, never Display) or a
-//! documented `Ok`; every case terminates; never panics.
+//! Format (see `crate::durable_family`):
+//! `[magic "SDBI":4][family:1][version:1][postcard]`, postcard payload =
+//! varint count, then one entry per tombstone (varint `u64` id, then for the
+//! hash-drop family an `Option` tag byte + varint-length string).
 //!
-//! Persisted layout facts (`flags.rs:118-129`): the current
-//! `Vec<(u64, Option<String>)>` decode runs first; on failure the legacy
-//! `Vec<u64>` fallback consumes the 24-byte prefix (8-byte vec header +
-//! two u64 ids read from bytes 8..24). Strict bincode options now back
-//! every persisted loader, so the hostile outcomes are:
+//! Oracles:
 //!
-//! 1. a valid producer seed with a nonempty trailing suffix: refused;
-//! 2. a damaged CURRENT record at byte >= 16 (invalid Option tag or inflated
-//!    op_id String length): refused — no legacy fallback reinterpretation;
-//! 3. ONLY the exact length-24 prefix of the seed is accepted as legacy: it
-//!    is a complete documented legacy `Vec<u64>` (8-byte header 2 + two
-//!    u64 ids), decoded as `[(16, None), (1025, None)]`; every longer
-//!    proper prefix (len 25..37) is that valid legacy 24-byte blob plus
-//!    trailing bytes and is refused by strict full consumption.
+//! 1. a producer seed plus a nonempty trailing suffix: refused;
+//! 2. every proper prefix: refused (one format, one decoder — no legacy tier
+//!    may reinterpret a truncated record);
+//! 3. a `bincode`-era record (the retired `Vec<u64>` shape or the retired bare
+//!    `Vec<(u64, Option<String>)>` / `Vec<HashRenameTombstone>` shape):
+//!    refused by name ("unsupported old format");
+//! 4. a damaged current record (invalid `Option` tag, inflated declared string
+//!    length, inflated declared count): refused.
 //!
-//! Trailing-byte strict refusals are asserted as ordinary tests at the
-//! bottom of this file (strict bincode options: no trailing bytes), and a
-//! damaged CURRENT record must not be rescued by the legacy `Vec<u64>`
-//! fallback. The green matrix keeps only the exact len-24 legacy
-//! acceptance; lengths 25..37 are refused by strict full consumption.
-//!
-//! Allocation bound derivation (details at `MAX_ALLOC_BYTES` below): serde
-//! 1.0.229 caps each hinted collection reservation at 1 MiB; one hostile
-//! loader call can make TWO such reservations, and CI measured 1,573,028 B
-//! (dropping) and 1,129,755 B (renaming) — the old 160 KiB bound was false.
+//! Trailing-byte strict refusals are asserted as ordinary tests at the bottom of
+//! this file. Allocation bound: one collection reservation per decode is capped
+//! at 1 MiB by serde's cautious size hint (serde 1.0.229
+//! `core/private/size_hint.rs:12-21`), and the legacy fallback that used to make
+//! TWO reservations is gone — see `MAX_ALLOC_BYTES`.
 //!
 //! Watchdog: each case runs on its own worker thread with a 32 MiB stack
 //! and a 2 s join timeout. A CPU loop that never awaits CANNOT be
@@ -57,22 +50,20 @@ use std::thread;
 use std::time::Duration;
 
 use crate::base_index::index_manager::{HashRenameTombstone, IndexManager};
+use crate::durable_family::{self, FAMILY_HASH_DROP, FAMILY_HASH_RENAME, FAMILY_HEADER_BYTES};
 use crate::tests::support::allocation_counter::Window;
 
 /// Derived allocation cap (serde 1.0.229, `core/private/size_hint.rs:12-21`):
-/// each hinted collection reservation is capped at 1 MiB.
-/// `load_dropping_set_standalone` attempts the current
-/// `Vec<(u64, Option<String>)>` and then the legacy `Vec<u64>` fallback
-/// sequentially, so one hostile call can make TWO 1 MiB reservations;
-/// `load_renaming_list` makes one outer `Vec` reservation plus nested
-/// `String`s. CI measured 1,573,028 B (dropping) and 1,129,755 B
-/// (renaming) — see `idx2_inner_panics.txt` group B entries. Worst loader
-/// is therefore 2 * 1 MiB; the fixed +256 KiB margin is code-derived
-/// (largest element `size_of::<(u64, Option<String>)>()` = 32 B, nested
-/// `String` payloads, decode scratch). `u64::MAX` declared lengths are
-/// refused, never reserved: the inflated-length tests below prove the
-/// decode fails without allocating anywhere near `u64::MAX` bytes.
-const MAX_ALLOC_BYTES: usize = 2 * 1024 * 1024 + 256 * 1024;
+/// each hinted collection reservation is capped at 1 MiB. Both loaders decode
+/// exactly ONE collection now (the `bincode`-era legacy `Vec<u64>` fallback that
+/// made a second reservation is gone), so the worst case is one 1 MiB outer
+/// `Vec` reservation plus the per-entry `String` payloads, which are bounded by
+/// the input itself. The fixed +256 KiB margin is code-derived (largest element
+/// `size_of::<(u64, Option<String>)>()` = 32 B, nested `String` payloads, decode
+/// scratch). `u64::MAX` declared lengths are refused, never reserved: the
+/// inflated-length tests below prove the decode fails without allocating
+/// anywhere near `u64::MAX` bytes.
+const MAX_ALLOC_BYTES: usize = 1024 * 1024 + 256 * 1024;
 
 const WATCHDOG: Duration = Duration::from_secs(2);
 const WORKER_STACK: usize = 32 * 1024 * 1024;
@@ -215,11 +206,38 @@ fn produce_renaming_seed() -> (Vec<u8>, Vec<HashRenameTombstone>) {
     (bytes.to_vec(), value)
 }
 
-/// Rewrites the bincode vec length header (bytes 0..8, u64 LE) of a
-/// producer seed — parsed from the real header, never scanned raw bytes.
-fn rewrite_vec_len(seed: &[u8], new_len: u64) -> Vec<u8> {
-    let mut m = seed.to_vec();
-    m[0..8].copy_from_slice(&new_len.to_le_bytes());
+/// LEB128 varint, postcard's length encoding. Test-only: it builds hostile
+/// declared lengths, never an expected payload.
+fn varint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// The producer's own payload with the family frame removed: no magic, no
+/// family tag, no version — the shape every pre-migration record had. The
+/// payload is the real encoder's, so a case built on it pins the FRAME
+/// dispatch rather than a retired payload codec.
+fn unframed_legacy(framed: &[u8]) -> Vec<u8> {
+    framed[FAMILY_HEADER_BYTES..].to_vec()
+}
+
+/// Rewrites the payload's declared collection count — the first payload byte
+/// (`FAMILY_HEADER_BYTES` into the framed record, a varint) — of a producer
+/// seed. The seed's own count is one byte wide (`assert_eq!` in every caller
+/// checks that against the producer bytes first), so the hostile varint simply
+/// replaces that byte.
+fn rewrite_declared_count(seed: &[u8], new_len: u64) -> Vec<u8> {
+    let mut m = seed[..FAMILY_HEADER_BYTES].to_vec();
+    m.extend_from_slice(&varint(new_len));
+    m.extend_from_slice(&seed[FAMILY_HEADER_BYTES + 1..]);
     m
 }
 
@@ -229,19 +247,20 @@ fn rewrite_vec_len(seed: &[u8], new_len: u64) -> Vec<u8> {
 /// (`decode(encode(x)) == x`); when `refuse_or_differ` a decode equal to
 /// the seed after a real byte change is an ignored-byte finding. The
 /// accepted-value oracle deliberately does NOT require the re-encoded
-/// bytes to equal the mutated input (bincode trailing-byte leniency and
-/// legacy fallback make the canonical form legitimately differ).
+/// bytes to equal the mutated input: a mutated byte can encode a different,
+/// equally valid value, so the stable oracle is `decode(encode(v)) == v`.
 fn run_single_case<T>(
     name: String,
     load: Loader<T>,
-    seed_bytes: Vec<u8>,
-    seed: Vec<T>,
+    family: u8,
+    seeded: (Vec<u8>, Vec<T>),
     hostile: Vec<u8>,
     at: (usize, u8),
     refuse_or_differ: bool,
 ) where
     T: DeserializeOwned + Serialize + Clone + Debug + PartialEq + Send + 'static,
 {
+    let (seed_bytes, seed) = seeded;
     let (offset, byte) = at;
     let label = name.clone();
     run_case(&name, move || {
@@ -274,7 +293,7 @@ fn run_single_case<T>(
                         hex_head(&hostile)
                     );
                 }
-                let re = bincode::serialize(&v).expect("re-encode accepted value");
+                let re = durable_family::seal(family, &v).expect("re-encode accepted value");
                 match load(&re) {
                     Ok(v2) => assert_eq!(
                         v2,
@@ -293,9 +312,9 @@ fn run_single_case<T>(
     });
 }
 
-/// Every proper prefix (bincode slice decode of a truncated value), with
-/// allocation window and typed-refusal assertion.
-fn run_prefix_cases<T>(label: &str, load: &Loader<T>, seed_bytes: &[u8])
+/// Every proper prefix (a truncated framed record), with allocation window and
+/// typed-refusal assertion.
+fn run_prefix_cases<T>(label: &str, load: &Loader<T>, _family: u8, seed_bytes: &[u8])
 where
     T: DeserializeOwned + Serialize + Clone + Debug + PartialEq + 'static,
 {
@@ -327,6 +346,7 @@ where
 fn run_mutation_matrix<T>(
     label: &str,
     load: &Loader<T>,
+    family: u8,
     seed: &[T],
     seed_bytes: &[u8],
     stride: usize,
@@ -344,8 +364,8 @@ fn run_mutation_matrix<T>(
             run_single_case(
                 name,
                 Arc::clone(load),
-                seed_bytes.to_vec(),
-                seed.to_vec(),
+                family,
+                (seed_bytes.to_vec(), seed.to_vec()),
                 mutated,
                 (offset, byte),
                 true,
@@ -391,7 +411,7 @@ fn hostile_flags_dropping_accepted_seed_roundtrip() {
         // Canonical encoder: re-serializing the decoded value reproduces the
         // exact producer bytes.
         assert_eq!(
-            bincode::serialize(&decoded).expect("re-encode"),
+            durable_family::seal(FAMILY_HASH_DROP, &decoded).expect("re-encode"),
             bytes,
             "encoder not canonical"
         );
@@ -419,119 +439,61 @@ fn hostile_flags_dropping_empty_is_documented_ok() {
 }
 
 #[test]
-fn hostile_flags_dropping_proper_prefixes_codec_and_legacy() {
-    run_case(
-        "dropping prefixes: len 1..23 Codec refusal, len 24 legacy acceptance, \
-         len 25..37 Codec refusal",
-        || {
-            let (bytes, _) = produce_dropping_seed();
-            let load = dropping_loader();
-            let total = bytes.len();
-            assert_eq!(total, 38, "producer seed layout drifted");
-            // Producer controls: vec header 2, first id 0x10 at bytes 8..16,
-            // and bytes 16..24 = Option tag 0x01 + op_id String length 4 LE,
-            // i.e. 0x0401 (1025) — exactly what the legacy `Vec<u64>` reader
-            // (flags.rs:118-129) sees at bytes 8..24.
-            assert_eq!(bytes[16], 0x01, "Some tag not where the encoder puts it");
-            assert_eq!(
-                u64::from_le_bytes(bytes[16..24].try_into().expect("len field")),
-                0x0401,
-                "bytes 16..24 must be Option tag 1 + String length 4 = 0x0401"
-            );
-            // Exactly length 24 is the complete documented legacy `Vec<u64>`
-            // (8-byte length header 2 + two u64 ids read from bytes 8..24;
-            // the strict legacy fallback consumes a fixed 24-byte prefix and
-            // must see no trailing bytes). Prefixes 1..23 cannot satisfy even
-            // the legacy reader: typed Codec refusals under the allocation
-            // window, with case name and input hex capped at 128 bytes.
-            for len in 1..24usize {
-                let name = format!("dropping prefix len {len} of {total} is a Codec refusal");
-                let load = Arc::clone(&load);
-                let prefix = bytes[..len].to_vec();
-                run_case(&name.clone(), move || {
-                    let window = Window::start();
-                    let result = load(&prefix);
-                    let used = window.finish();
-                    assert!(used <= MAX_ALLOC_BYTES, "{name}: allocated {used} B");
-                    match result {
-                        Err(DbError::Codec(_)) => {}
-                        Err(e) => {
-                            panic!("{name}: non-Codec error {e}, input {}", hex_head(&prefix))
-                        }
-                        Ok(v) => panic!("{name}: accepted as {v:?}, input {}", hex_head(&prefix)),
-                    }
-                });
-            }
-            // Exactly len 24: full documented legacy acceptance, decoded as
-            // the two u64s at bytes 8..24, stable under re-encode + re-decode,
-            // under watchdog and allocation window.
-            {
-                let prefix = bytes[..24].to_vec();
-                let name = "dropping prefix len 24 of 38 decodes as legacy Vec<u64>";
+fn hostile_flags_dropping_proper_prefixes_refuse() {
+    run_case("dropping every proper prefix is a Codec refusal", || {
+        let (bytes, _) = produce_dropping_seed();
+        let load = dropping_loader();
+        let total = bytes.len();
+        // Frame controls: the magic, the family tag and the format version
+        // are where `crate::durable_family` puts them, and the payload's
+        // declared count is the producer's real entry count.
+        assert_eq!(
+            bytes[..FAMILY_HEADER_BYTES - 2],
+            b"SDBI"[..],
+            "producer does not start with the family magic; input {}",
+            hex_head(&bytes)
+        );
+        assert_eq!(bytes[FAMILY_HEADER_BYTES - 2], FAMILY_HASH_DROP);
+        assert_eq!(
+            bytes[FAMILY_HEADER_BYTES],
+            2,
+            "producer declares two entries; input {}",
+            hex_head(&bytes)
+        );
+        for len in 1..total {
+            let name = format!("dropping prefix len {len} of {total} is a Codec refusal");
+            let load = Arc::clone(&load);
+            let prefix = bytes[..len].to_vec();
+            run_case(&name.clone(), move || {
                 let window = Window::start();
-                let decoded = match load(&prefix) {
-                    Ok(v) => v,
-                    Err(e) => panic!(
-                        "{name}: expected documented legacy acceptance, got {e}, input {}",
-                        hex_head(&prefix)
-                    ),
-                };
+                let result = load(&prefix);
                 let used = window.finish();
                 assert!(used <= MAX_ALLOC_BYTES, "{name}: allocated {used} B");
-                assert_eq!(
-                    decoded,
-                    vec![(0x10u64, None), (0x0401u64, None)],
-                    "{name}: legacy decode must be the two u64s read from bytes 8..24 \
-                     (flags.rs:119-129), input {}",
-                    hex_head(&prefix)
-                );
-                let re = bincode::serialize(&decoded).expect("re-encode");
-                let again = load(&re).expect("re-decode");
-                assert_eq!(
-                    again,
-                    decoded,
-                    "{name}: legacy-decoded value unstable under current re-encode, \
-                     input {}",
-                    hex_head(&prefix)
-                );
-            }
-            // Prefixes 25..37 are a valid legacy 24-byte prefix plus trailing
-            // bytes: strict full consumption must refuse them as typed Codec
-            // errors — each under watchdog and allocation window.
-            for len in 25..total {
-                let name = format!(
-                    "dropping prefix len {len} of {total} is a Codec refusal (legacy prefix + trailing bytes)"
-                );
-                let load = Arc::clone(&load);
-                let prefix = bytes[..len].to_vec();
-                run_case(&name.clone(), move || {
-                    let window = Window::start();
-                    let result = load(&prefix);
-                    let used = window.finish();
-                    assert!(used <= MAX_ALLOC_BYTES, "{name}: allocated {used} B");
-                    match result {
-                        Err(DbError::Codec(_)) => {}
-                        Err(e) => {
-                            panic!("{name}: non-Codec error {e}, input {}", hex_head(&prefix))
-                        }
-                        Ok(v) => panic!(
-                            "{name}: accepted legacy prefix with trailing bytes as {v:?}, input {}",
-                            hex_head(&prefix)
-                        ),
+                match result {
+                    Err(DbError::Codec(_)) => {}
+                    Err(e) => {
+                        panic!("{name}: non-Codec error {e}, input {}", hex_head(&prefix))
                     }
-                });
-            }
-        },
-    );
+                    Ok(v) => panic!("{name}: accepted as {v:?}, input {}", hex_head(&prefix)),
+                }
+            });
+        }
+    });
 }
-
 #[test]
 fn hostile_flags_dropping_single_byte_replacements() {
     run_case("dropping single-byte replacement matrix", || {
         let (bytes, value) = produce_dropping_seed();
         let load = dropping_loader();
-        // 38-byte seed: full stride (no stride cap needed below 512 B).
-        run_mutation_matrix("dropping replacement", &load, &value, &bytes, 1);
+        // Small seed: full stride (no stride cap needed below 512 B).
+        run_mutation_matrix(
+            "dropping replacement",
+            &load,
+            FAMILY_HASH_DROP,
+            &value,
+            &bytes,
+            1,
+        );
     });
 }
 
@@ -542,13 +504,19 @@ fn hostile_flags_dropping_inflated_declared_lengths() {
         || {
             let (bytes, _) = produce_dropping_seed();
             let load = dropping_loader();
-            // Producer really wrote TWO current entries. A declared count of
-            // 3 still fits the legacy layout (8 + 3 * 8 = 32 <= 38 bytes), so
-            // the first count that fits neither layout is 4; all of these are
-            // refused, and none reserves anywhere near the declared bytes
-            // (serde 1.0.229 caps hinted reservations at 1 MiB per collection).
-            for len in [4u64, u32::MAX as u64, u64::MAX] {
-                let mutated = rewrite_vec_len(&bytes, len);
+            // The declared entry count is the first payload byte (control
+            // asserted, so the rewrite lands where the encoder puts it). Any
+            // count the input cannot supply is refused, and none reserves
+            // anywhere near the declared bytes (serde 1.0.229 caps hinted
+            // reservations at 1 MiB per collection).
+            assert_eq!(
+                bytes[FAMILY_HEADER_BYTES],
+                2,
+                "producer declares two entries; input {}",
+                hex_head(&bytes)
+            );
+            for len in [3u64, u32::MAX as u64, u64::MAX] {
+                let mutated = rewrite_declared_count(&bytes, len);
                 assert_codec_refusal(
                     "dropping",
                     &format!("declared vec len {len}"),
@@ -556,51 +524,76 @@ fn hostile_flags_dropping_inflated_declared_lengths() {
                     load(&mutated),
                 );
             }
-            // Legacy producer list [7, 9] has real count 2; declared lengths
-            // 3, u32::MAX and u64::MAX are all above it and must be refused
-            // by the legacy fallback (never trusted).
-            let legacy = bincode::serialize(&vec![7u64, 9u64]).expect("legacy encode");
-            for len in [3u64, u32::MAX as u64, u64::MAX] {
-                let mutated = rewrite_vec_len(&legacy, len);
-                assert_codec_refusal(
-                    "dropping legacy",
-                    &format!("declared vec len {len}"),
-                    &mutated,
-                    load(&mutated),
-                );
-            }
-            // Inflated op_id String length INSIDE the first entry (offsets
-            // 17..25 per the encoder layout) is NOT asserted here: it breaks the
-            // current decode but is silently accepted by the legacy `Vec<u64>`
-            // fallback (only the 16-byte prefix is consumed) — see
-            // `hostile_flags_dropping_damaged_current_tag_refused`.
+            // A pre-migration list (no family frame) is refused outright — its
+            // declared count is never trusted, because the record itself is
+            // unsupported.
+            let legacy = unframed_legacy(&bytes);
+            assert_codec_refusal("dropping legacy", "unframed record", &legacy, load(&legacy));
+            // Inflated op_id String length INSIDE the first entry: the string
+            // length varint sits two bytes after the count (entry id, then the
+            // `Some` tag), asserted against the producer bytes first.
+            let string_len_at = FAMILY_HEADER_BYTES + 3;
+            assert_eq!(
+                bytes[string_len_at],
+                4,
+                "op_id length varint not where the encoder puts it; input {}",
+                hex_head(&bytes)
+            );
+            let mut mutated = bytes.clone();
+            mutated[string_len_at] = 0x7f;
+            assert_codec_refusal(
+                "dropping",
+                "declared op_id len 127",
+                &mutated,
+                load(&mutated),
+            );
         },
     );
 }
 
+/// Both pre-migration shapes of this key — the retired pre-#1051 id-only list
+/// and the retired bare `(id, op_id)` pair list — are UNSUPPORTED OLD FORMATS:
+/// each is refused with a typed error naming the old format (design §3.1),
+/// never reinterpreted as `(id, None)` entries.
+///
+/// Each fixture is the producer's own payload with the family frame removed:
+/// the frame is what dispatch keys on, and its absence is the one fact every
+/// real old file carries.
 #[test]
-fn hostile_flags_dropping_legacy_fallback_and_damaged_current() {
-    run_case("dropping legacy fallback is documented", || {
+fn hostile_flags_dropping_old_bincode_shapes_refused() {
+    run_case("dropping old bincode shapes are refused", || {
         let load = dropping_loader();
-        // Green: documented legacy shape decodes to (id, None) entries.
-        let legacy = bincode::serialize(&vec![7u64, 9u64]).expect("legacy encode");
-        let decoded = load(&legacy).expect("legacy decode");
-        assert_eq!(
-            decoded,
-            vec![(7u64, None), (9u64, None)],
-            "legacy fallback must map ids to op_id = None"
-        );
-        assert_eq!(
-            bincode::serialize(&decoded).expect("re-encode"),
-            bincode::serialize(&vec![(7u64, None::<String>), (9u64, None)]).expect("expect encode"),
-            "legacy-decoded value unstable under current re-encode"
-        );
-        // Damaged CURRENT record (invalid Option tag 0x02 at byte 16, the
-        // encoder layout asserted below) is refused by the strict loader:
-        // the typed refusal is asserted in
-        // `hostile_flags_dropping_damaged_current_tag_refused`.
+        let (framed, _) = produce_dropping_seed();
+        let legacy_pairs = unframed_legacy(&framed);
+        // The pre-#1051 record carried no op_id at all, so it was one field
+        // shorter than today's pairs; a payload missing its trailing byte
+        // stands in for that shorter shape.
+        let legacy_without_op_id = legacy_pairs[..legacy_pairs.len() - 1].to_vec();
+        for (label, fixture) in [
+            ("retired id-only list", legacy_without_op_id),
+            ("retired bare pair list", legacy_pairs),
+        ] {
+            match load(&fixture) {
+                Err(DbError::Codec(message)) => assert!(
+                    message.contains("unsupported old format"),
+                    "{label}: refusal must name the old format, got {message}"
+                ),
+                Err(e) => panic!("{label}: non-Codec error {e}"),
+                Ok(v) => panic!(
+                    "{label}: old-format bytes accepted as {v:?}, input {}",
+                    hex_head(&fixture)
+                ),
+            }
+        }
+        // Damage control used by the dedicated damaged-tag test: the first
+        // entry's `Some` tag sits after the count and the id varint.
         let (bytes, _) = produce_dropping_seed();
-        assert_eq!(bytes[16], 0x01, "Some tag not where the encoder puts it");
+        assert_eq!(
+            bytes[FAMILY_HEADER_BYTES + 2],
+            0x01,
+            "Some tag not where the encoder puts it; input {}",
+            hex_head(&bytes)
+        );
     });
 }
 
@@ -615,15 +608,16 @@ fn hostile_flags_dropping_random_and_nesting_payloads() {
                 Err(DbError::Codec(_)) => {}
                 Err(e) => panic!("rng seed {rng_seed:#x}: non-Codec error {e}"),
                 Ok(v) => {
-                    let re = bincode::serialize(&v).expect("re-encode");
+                    let re = durable_family::seal(FAMILY_HASH_DROP, &v).expect("re-encode");
                     let again = load(&re).expect("re-decode accepted value");
                     assert_eq!(again, v, "rng seed {rng_seed:#x} unstable");
                 }
             }
         }
         // Nesting beyond any documented bound built by repetition: 10_000
-        // back-to-back u64::MAX declared-length fields (bincode is
-        // iterative for vecs — no recursion; must refuse, not hang).
+        // back-to-back u64::MAX declared-length fields. The first four bytes are
+        // not the family magic, so this is refused as an old/foreign record —
+        // the decoder never walks a declared length.)
         let mut bomb = Vec::new();
         for _ in 0..10_000 {
             bomb.extend_from_slice(&u64::MAX.to_le_bytes());
@@ -645,12 +639,11 @@ fn hostile_flags_dropping_refusal_preserves_state() {
             let ok = block_on(IndexManager::load_dropping_set_standalone(false, &store))
                 .expect("valid control");
             assert_eq!(ok, value);
-            // Hostile overwrite: inflated vec header (u64::MAX at bytes 0..8 per
-            // the encoder layout). Unlike a damaged Option tag, this is refused
-            // by BOTH the current and legacy decoders, so the refusal path is
-            // exercised without depending on the fallback behavior.
+            // Hostile overwrite: the magic is destroyed, so the record is
+            // refused as an old/foreign format — a guaranteed refusal that does
+            // not depend on any payload detail.
             let mut hostile = bytes.clone();
-            hostile[0..8].copy_from_slice(&u64::MAX.to_le_bytes());
+            hostile[0..4].copy_from_slice(b"BDDR");
             block_on(store.set(key.clone(), Bytes::from(hostile.clone())))
                 .expect("tamper stored value");
             assert_codec_refusal(
@@ -686,7 +679,7 @@ fn hostile_flags_renaming_accepted_seed_roundtrip() {
         assert!(used <= MAX_ALLOC_BYTES, "seed decode allocated {used} B");
         assert_eq!(decoded, value, "decode(encode(x)) != x");
         assert_eq!(
-            bincode::serialize(&decoded).expect("re-encode"),
+            durable_family::seal(FAMILY_HASH_RENAME, &decoded).expect("re-encode"),
             bytes,
             "encoder not canonical"
         );
@@ -702,7 +695,7 @@ fn hostile_flags_renaming_empty_and_prefixes() {
             "empty bytes must decode to an empty list"
         );
         let (bytes, _) = produce_renaming_seed();
-        run_prefix_cases("renaming", &load, &bytes);
+        run_prefix_cases("renaming", &load, FAMILY_HASH_RENAME, &bytes);
     });
 }
 
@@ -714,7 +707,14 @@ fn hostile_flags_renaming_single_byte_replacements() {
         // Stride 2: the ~77-byte seed with a per-case manager build keeps
         // the matrix inside the ~5 s budget while covering every other
         // offset for all four replacement bytes.
-        run_mutation_matrix("renaming replacement", &load, &value, &bytes, 2);
+        run_mutation_matrix(
+            "renaming replacement",
+            &load,
+            FAMILY_HASH_RENAME,
+            &value,
+            &bytes,
+            2,
+        );
     });
 }
 
@@ -723,9 +723,16 @@ fn hostile_flags_renaming_inflated_lengths_and_random() {
     run_case("renaming inflated lengths, random payloads", || {
         let (bytes, _) = produce_renaming_seed();
         let load = renaming_loader();
-        // Real header: bytes 0..8 are bincode's u64 vec length.
+        // The declared entry count is the first payload byte; a count the input
+        // cannot supply is a typed refusal.
+        assert_eq!(
+            bytes[FAMILY_HEADER_BYTES],
+            1,
+            "producer declares one entry; input {}",
+            hex_head(&bytes)
+        );
         for len in [2u64, u32::MAX as u64, u64::MAX] {
-            let mutated = rewrite_vec_len(&bytes, len);
+            let mutated = rewrite_declared_count(&bytes, len);
             assert_codec_refusal(
                 "renaming",
                 &format!("declared vec len {len}"),
@@ -733,19 +740,21 @@ fn hostile_flags_renaming_inflated_lengths_and_random() {
                 load(&mutated),
             );
         }
-        // Inflated String length of the first field (old_name), derived
-        // from the encoder layout: bytes 8..16 are its u64 length —
-        // asserted against the producer bytes before rewriting.
-        let mut mutated = bytes.clone();
+        // Inflated String length of the first field (old_name): its length
+        // varint is the payload byte right after the count — asserted against
+        // the producer bytes before rewriting.
+        let old_name_len_at = FAMILY_HEADER_BYTES + 1;
         assert_eq!(
-            u64::from_le_bytes(mutated[8..16].try_into().expect("len field")),
+            bytes[old_name_len_at],
             7,
-            "old_idx length field not where the encoder puts it"
+            "old_idx length varint not where the encoder puts it; input {}",
+            hex_head(&bytes)
         );
-        mutated[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+        let mut mutated = bytes.clone();
+        mutated[old_name_len_at] = 0x7f;
         assert_codec_refusal(
             "renaming",
-            "declared old_name len u64::MAX",
+            "declared old_name len 127",
             &mutated,
             load(&mutated),
         );
@@ -759,13 +768,15 @@ fn hostile_flags_renaming_inflated_lengths_and_random() {
                 Err(DbError::Codec(_)) => {}
                 Err(e) => panic!("rng seed {rng_seed:#x}: non-Codec error {e}"),
                 Ok(v) => {
-                    let re = bincode::serialize(&v).expect("re-encode");
+                    let re = durable_family::seal(FAMILY_HASH_RENAME, &v).expect("re-encode");
                     let again = load(&re).expect("re-decode accepted value");
                     assert_eq!(again, v, "rng seed {rng_seed:#x} unstable");
                 }
             }
         }
-        // Nesting bomb: 10_000 repeated u64::MAX declared-length fields.
+        // Nesting bomb: 10_000 repeated u64::MAX declared-length fields. The
+        // first four bytes are not the family magic, so this is refused as an
+        // old/foreign record without walking any declared length.
         let mut bomb = Vec::new();
         for _ in 0..10_000 {
             bomb.extend_from_slice(&u64::MAX.to_le_bytes());
@@ -793,9 +804,16 @@ fn hostile_flags_renaming_refusal_preserves_state() {
             // Valid control on the SAME manager instance.
             let ok = block_on(manager.load_renaming_list(false)).expect("valid control");
             assert_eq!(ok, value);
-            // Hostile overwrite (invalid String length, bytes 8..16 per layout).
+            // Hostile overwrite: the first field's length varint (payload byte
+            // after the count) inflates past the bytes the input can supply.
             let mut hostile = bytes.clone();
-            hostile[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+            hostile[FAMILY_HEADER_BYTES + 1] = 0x7f;
+            assert_eq!(
+                bytes[FAMILY_HEADER_BYTES + 1],
+                7,
+                "old_idx length varint not where the encoder puts it; input {}",
+                hex_head(&bytes)
+            );
             block_on(info_store.set(key.clone(), Bytes::from(hostile.clone())))
                 .expect("tamper stored value");
             assert_codec_refusal(
@@ -823,7 +841,7 @@ fn hostile_flags_renaming_refusal_preserves_state() {
 // Strict trailing-byte and damaged-record refusals
 // ============================================================================
 
-/// Strict bincode options (no trailing bytes) mean
+/// The decoder consumes exactly one framed value, so
 /// `load_dropping_set_standalone` refuses a producer seed with a nonempty
 /// trailing suffix appended. Controls prove the base bytes are the
 /// encoder's canonical seed and the suffix is nonempty.
@@ -851,96 +869,86 @@ fn hostile_flags_dropping_trailing_bytes_refused() {
     )
 }
 
-/// A damaged CURRENT record — invalid Option tag 0x02 at byte 16 (8-byte
-/// vec header + 8-byte id, per the encoder layout asserted in controls) —
-/// must be refused, NOT silently rescued by the legacy `Vec<u64>` fallback
-/// (`flags.rs:118-129`), which reads only the two u64s at bytes 8..24 and
-/// would reinterpret the damaged Option tag byte as a second id. The
-/// producer seed contains TWO current entries: `(0x10, Some("op-1"))` and
-/// `(0x20, None)`, so the vec header at bytes 0..8 is 2 and the legacy
-/// layout would read bytes 8..16 = `0x10` and, after the tag byte 16 is
-/// damaged from 0x01 to 0x02, bytes 16..24 = `0x402` (1026). Fixture
-/// checks prove the mutation lands exactly where the encoder puts the tag.
+/// A damaged CURRENT record — the first entry's `Option` tag (the payload byte
+/// after the declared count and the id varint) replaced by `0x02`, an invalid
+/// `Option` discriminant — must be refused, and must not be rescued by any
+/// legacy reinterpretation (there is none). The producer seed contains TWO
+/// entries: `(0x10, Some("op-1"))` and `(0x20, None)`, so the payload is
+/// `[count:2][id:0x10][tag:0x01][len:4]"op-1"[id:0x20][tag:0x00]`. The control
+/// assertions prove the mutation lands exactly where the encoder puts the tag.
 #[test]
 fn hostile_flags_dropping_damaged_current_tag_refused() {
-    run_case(
-        "damaged current Option tag must be refused, not fallback-accepted",
-        || {
-            let load = dropping_loader();
-            let (bytes, _) = produce_dropping_seed();
-            let mut damaged = bytes.clone();
-            // Control: the producer writes TWO current entries — vec header 2 at
-            // bytes 0..8, first id 0x10 at 8..16, first Option tag 0x01 at byte 16
-            // followed by the 8-byte string length 4 at bytes 17..25 — so the
-            // legacy `Vec<u64>` layout reads exactly two u64 ids from bytes
-            // 8..24 before any mutation.
-            assert_eq!(
-                u64::from_le_bytes(damaged[0..8].try_into().unwrap()),
-                2,
-                "producer vec header must declare 2 current entries"
-            );
-            assert_eq!(
-                u64::from_le_bytes(damaged[8..16].try_into().unwrap()),
-                0x10,
-                "first legacy-layout id must be the untouched first id 0x10"
-            );
-            assert_eq!(
-                u64::from_le_bytes(damaged[16..24].try_into().unwrap()),
-                0x401,
-                "UNMUTATED producer control: bytes 16..24 must be Option tag 1 + \
-             string length 4, i.e. 0x401 (1025)"
-            );
-            assert_eq!(damaged[16], 0x01, "Some tag not where the encoder puts it");
-            // Damage only the Option tag: byte 16 goes from 0x01 to 0x02, so
-            // bytes 16..24 become 0x0402 (1026).
-            damaged[16] = 0x02;
-            assert_eq!(
-                u64::from_le_bytes(damaged[16..24].try_into().unwrap()),
-                0x402,
-                "after damaging byte 16 from 0x01 to 0x02, bytes 16..24 must be \
-             0x402 (1026)"
-            );
-            let damaged_hex = hex_head(&damaged);
-            let window = Window::start();
-            let result = load(&damaged);
-            let used = window.finish();
-            assert!(used <= MAX_ALLOC_BYTES, "damaged tag allocated {used} B");
-            assert!(
-                matches!(result, Err(DbError::Codec(_))),
-                "damaged current Option tag must be refused with DbError::Codec, \
+    run_case("damaged current Option tag must be refused", || {
+        let load = dropping_loader();
+        let (bytes, _) = produce_dropping_seed();
+        let mut damaged = bytes.clone();
+        assert_eq!(
+            bytes[FAMILY_HEADER_BYTES],
+            2,
+            "producer must declare two entries; input {}",
+            hex_head(&bytes)
+        );
+        assert_eq!(
+            bytes[FAMILY_HEADER_BYTES + 1],
+            0x10,
+            "first entry id must be 0x10; input {}",
+            hex_head(&bytes)
+        );
+        assert_eq!(
+            bytes[FAMILY_HEADER_BYTES + 2],
+            0x01,
+            "Some tag not where the encoder puts it; input {}",
+            hex_head(&bytes)
+        );
+        assert_eq!(
+            bytes[FAMILY_HEADER_BYTES + 3],
+            4,
+            "op_id length varint not where the encoder puts it; input {}",
+            hex_head(&bytes)
+        );
+        // Damage only the Option tag.
+        damaged[FAMILY_HEADER_BYTES + 2] = 0x02;
+        let damaged_hex = hex_head(&damaged);
+        let window = Window::start();
+        let result = load(&damaged);
+        let used = window.finish();
+        assert!(used <= MAX_ALLOC_BYTES, "damaged tag allocated {used} B");
+        assert!(
+            matches!(result, Err(DbError::Codec(_))),
+            "damaged current Option tag must be refused with DbError::Codec, \
                  input {damaged_hex}"
-            );
-        },
-    )
+        );
+        // The undamaged seed still decodes on the same loader.
+        let ok = load(&bytes).expect("undamaged seed decodes");
+        assert_eq!(ok.len(), 2, "undamaged seed keeps both entries");
+    })
 }
 
-/// The exact 24-byte prefix is both a valid legacy `Vec<u64>` and a
-/// truncated current record with a damaged Option tag (byte 16 changed to
-/// `0x02`). Frozen epoch-1 bytes have no discriminator to distinguish them;
-/// the legacy Vec interpretation is retained. A format discriminator is a
-/// follow-up after 0.1.0. The full 38-byte damaged record remains refused by
-/// `hostile_flags_dropping_damaged_current_tag_refused`.
+/// The longest proper prefix that still contains the whole payload has already
+/// been covered above; this test pins the specific truncation that USED to be
+/// ambiguous — a prefix ending mid-entry. With the framing in place there is no
+/// second interpretation to fall back to, so it is a typed refusal.
 #[test]
-fn ambiguous_hostile_flags_prefix_uses_legacy_vec() {
-    run_case(
-        "ambiguous 24-byte prefix uses legacy Vec interpretation",
-        || {
-            let load = dropping_loader();
-            let (bytes, _) = produce_dropping_seed();
-            assert_eq!(bytes.len(), 38, "producer seed layout drifted");
-            assert_eq!(bytes[16], 0x01, "Some tag not where the encoder puts it");
-            let mut damaged = bytes;
-            damaged[16] = 0x02;
-            let truncated: Vec<u8> = damaged[..24].to_vec();
-            assert_eq!(truncated.len(), 24);
-            let decoded = load(&truncated).expect("ambiguous prefix uses legacy Vec");
-            assert_eq!(decoded, vec![(0x10u64, None), (0x402u64, None)]);
-        },
-    );
+fn truncated_tombstone_prefix_is_refused() {
+    run_case("truncated tombstone prefix is refused", || {
+        let load = dropping_loader();
+        let (bytes, _) = produce_dropping_seed();
+        // Everything but the last payload byte.
+        let truncated = bytes[..bytes.len() - 1].to_vec();
+        match load(&truncated) {
+            Err(DbError::Codec(_)) => {}
+            Err(e) => panic!("non-Codec error {e}, input {}", hex_head(&truncated)),
+            Ok(v) => panic!(
+                "truncated prefix accepted as {v:?}, input {}",
+                hex_head(&truncated)
+            ),
+        }
+    });
 }
 
-/// Strict bincode options (no trailing bytes) mean `load_renaming_list`
-/// refuses a producer seed with a nonempty trailing suffix appended.
+/// The current decoder consumes exactly one framed value, so
+/// `load_renaming_list` refuses a producer seed with a nonempty trailing suffix
+/// appended.
 #[test]
 fn hostile_flags_renaming_trailing_bytes_refused() {
     run_case(

@@ -10,8 +10,9 @@
 //! settle, data buffers and WAL evidence are all durable — so a surviving
 //! `Clean` certificate implies all of them. On open, an `Armed` record with
 //! no later `Clean` certificate triggers the history-epoch bump (followers
-//! must re-seed). Codec mirrors the identity record below: versioned-tuple
-//! `MetaEnvelope` over one `MetaKey` store value, `set` then `flush`.
+//! must re-seed). Both records are one versioned Postcard payload
+//! (crate::record_blob) inside one `MetaEnvelope` value under one
+//! `MetaKey`, written `set` then `flush`.
 
 use rand::TryRngCore;
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,17 @@ use shamir_storage::types::{RecordKey, Store};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use crate::meta::{MetaEnvelope, MetaKey};
+use crate::meta::MetaKey;
+use crate::record_blob;
+
+/// Name every repository-identity refusal carries.
+const IDENTITY_RECORD: &str = "repository identity";
+/// Byte budget of the repository-identity record, enforced before decoding.
+const MAX_IDENTITY_RECORD_BYTES: usize = 256;
+/// Name every lifecycle-record refusal carries.
+const LIFECYCLE_RECORD: &str = "lifecycle record";
+/// Byte budget of the lifecycle record, enforced before decoding.
+const MAX_LIFECYCLE_RECORD_BYTES: usize = 64;
 
 /// S5c-X PR7 (leader-side honesty): the lineage id identifies a DURABLE
 /// incarnation of the repository. `in_memory` and `hybrid` repositories keep
@@ -80,29 +91,12 @@ impl RepoIdentity {
         let key = RecordKey::from_slice(MetaKey::RepoIdentity.as_record_id().as_bytes());
         match store.get(key).await {
             Ok(bytes) => {
-                if bytes.len() != 41 && bytes.len() != 57 {
-                    return Err(DbError::Storage(
-                        "invalid repository identity length".into(),
-                    ));
-                }
-                let (version, identity, receipt): (u16, Self, Option<[u8; 16]>) =
-                    MetaEnvelope::open(&bytes)
-                        .map_err(|e| DbError::Storage(format!("repository identity codec: {e}")))?;
-                if version != 1 {
-                    return Err(DbError::Storage(format!(
-                        "unsupported repository identity version {version}"
-                    )));
-                }
-                // Fixed-width bincode envelope: 14-byte header, 27-byte
-                // payload without receipt, 43-byte payload with receipt.
-                // Reject trailing bytes (bincode's default decoder permits them).
-                let expected_length = if receipt.is_some() { 57 } else { 41 };
-                if bytes.len() != expected_length {
-                    return Err(DbError::Storage(
-                        "invalid repository identity length".into(),
-                    ));
-                }
-                Ok((identity, receipt))
+                // One atomic store value: the incarnation plus the optional
+                // receipt of the operation that bumped it. The strict decode
+                // refuses any byte after the payload, so a torn or suffixed
+                // record is a typed refusal rather than a truncated read.
+                record_blob::decode(&bytes, MAX_IDENTITY_RECORD_BYTES)
+                    .map_err(|error| record_blob::storage_error(IDENTITY_RECORD, error))
             }
             Err(DbError::NotFound(_)) => {
                 let identity = Self {
@@ -134,9 +128,8 @@ impl RepoIdentity {
         flush: bool,
     ) -> DbResult<()> {
         // One atomic store value includes the bump AND its operation receipt.
-        let bytes = MetaEnvelope::new((1u16, identity, receipt))
-            .encode()
-            .map_err(|e| DbError::Storage(format!("repository identity codec: {e}")))?;
+        let bytes = record_blob::encode(&(identity, receipt))
+            .map_err(|error| record_blob::storage_error(IDENTITY_RECORD, error))?;
         store
             .set(
                 RecordKey::from_slice(MetaKey::RepoIdentity.as_record_id().as_bytes()),
@@ -218,16 +211,10 @@ pub fn requires_unclean_bump(record: Option<LifecycleState>) -> bool {
 async fn load_lifecycle_record(store: &Arc<dyn Store>) -> DbResult<Option<LifecycleState>> {
     let key = RecordKey::from_slice(MetaKey::LifecycleRecord.as_record_id().as_bytes());
     match store.get(key).await {
-        Ok(bytes) => {
-            let (version, state): (u16, LifecycleState) = MetaEnvelope::open(&bytes)
-                .map_err(|e| DbError::Storage(format!("lifecycle record codec: {e}")))?;
-            if version != 1 {
-                return Err(DbError::Storage(format!(
-                    "unsupported lifecycle record version {version}"
-                )));
-            }
-            Ok(Some(state))
-        }
+        Ok(bytes) => Ok(Some(
+            record_blob::decode(&bytes, MAX_LIFECYCLE_RECORD_BYTES)
+                .map_err(|error| record_blob::storage_error(LIFECYCLE_RECORD, error))?,
+        )),
         Err(DbError::NotFound(_)) => Ok(None),
         Err(e) => Err(e),
     }
@@ -241,9 +228,8 @@ async fn save_lifecycle_record_inner(
     state: LifecycleState,
     flush: bool,
 ) -> DbResult<()> {
-    let bytes = MetaEnvelope::new((1u16, state))
-        .encode()
-        .map_err(|e| DbError::Storage(format!("lifecycle record codec: {e}")))?;
+    let bytes = record_blob::encode(&state)
+        .map_err(|error| record_blob::storage_error(LIFECYCLE_RECORD, error))?;
     store
         .set(
             RecordKey::from_slice(MetaKey::LifecycleRecord.as_record_id().as_bytes()),

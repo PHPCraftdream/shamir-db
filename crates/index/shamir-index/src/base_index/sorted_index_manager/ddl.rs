@@ -1,9 +1,9 @@
-use bincode::Options;
 use bytes::Bytes;
 use futures::StreamExt;
 use std::sync::atomic::Ordering;
 
 use super::SortedIndexDefinition;
+use crate::durable_family::{self, FAMILY_SORTED_DROP, FAMILY_SORTED_RENAME, MAX_TOMBSTONE_BYTES};
 use shamir_storage::error::DbResult;
 use shamir_storage::types::{KvOp, RecordKey};
 use shamir_tunables::store_defaults::{FULL_SCAN_BATCH, MAINT_SCAN_BATCH};
@@ -32,12 +32,12 @@ impl super::inner::SortedIndexManager {
     // rejected by `register` (the sorted CREATE entry point) until the
     // tombstone clears, preventing ghost postings from namespace reuse.
     //
-    // Tombstone shape: `Vec<u64>` serialized via bincode under
+    // Tombstone shape: `Vec<u64>` framed by `crate::durable_family` (family
+    // `FAMILY_SORTED_DROP`, `[magic "SDBI"][family][version][postcard]`) under
     // `system:sidx_drop`. A separate key was chosen (mirroring #959's
-    // `idx_drop`/`uidx_drop`) to avoid touching `persist_defs`/`load`'s
-    // three-tier bincode forward-compat fallback chain (current-shape →
-    // pre-`state` → V1). An absent key or empty vec means "no in-progress
-    // drops".
+    // `idx_drop`/`uidx_drop`) so this list never changes `persist_defs`/`load`'s
+    // record. `bincode`-era bytes for this key are refused with a typed error.
+    // An absent key or empty vec means "no in-progress drops".
     //
     // **CRITICAL** (the hard-won #959 collision lesson): the key name
     // `"sidx_drop"` is short by design — `RecordId::system(name)` truncates
@@ -61,9 +61,8 @@ impl super::inner::SortedIndexManager {
             set.iter().copied().collect()
         };
         let key = RecordId::system("sidx_drop").to_bytes();
-        let bytes = bincode::serialize(&snapshot)
-            .map_err(|e| shamir_storage::error::DbError::Codec(e.to_string()))?;
-        self.info_store.set(key.into(), Bytes::from(bytes)).await?;
+        let bytes = durable_family::seal(FAMILY_SORTED_DROP, &snapshot)?;
+        self.info_store.set(key.into(), bytes).await?;
         Ok(())
     }
 
@@ -78,15 +77,12 @@ impl super::inner::SortedIndexManager {
                 if bytes.is_empty() {
                     return Ok(Vec::new());
                 }
-                bincode::DefaultOptions::new()
-                    .with_fixint_encoding()
-                    .reject_trailing_bytes()
-                    .deserialize::<Vec<u64>>(&bytes)
-                    .map_err(|e| {
-                        shamir_storage::error::DbError::Codec(format!(
-                            "system:sidx_drop decode failed: {e}"
-                        ))
-                    })
+                durable_family::open::<Vec<u64>>(
+                    FAMILY_SORTED_DROP,
+                    "system:sidx_drop",
+                    &bytes,
+                    MAX_TOMBSTONE_BYTES,
+                )
             }
             Err(shamir_storage::error::DbError::NotFound(_)) => Ok(Vec::new()),
             Err(e) => Err(e),
@@ -142,9 +138,8 @@ impl super::inner::SortedIndexManager {
         };
         // Persist first.
         let key = RecordId::system("sidx_drop").to_bytes();
-        let bytes = bincode::serialize(&snapshot)
-            .map_err(|e| shamir_storage::error::DbError::Codec(e.to_string()))?;
-        self.info_store.set(key.into(), Bytes::from(bytes)).await?;
+        let bytes = durable_family::seal(FAMILY_SORTED_DROP, &snapshot)?;
+        self.info_store.set(key.into(), bytes).await?;
         // Only now update in-memory.
         {
             let mut set = Self::lock_ddl_guard(&self.dropping_sorted);
@@ -521,10 +516,10 @@ impl super::inner::SortedIndexManager {
     // loop for each recorded `(old_id, new_id)` pair.
     //
     // Tombstone shape: `Vec<(u64, u64)>` (the `old_id → new_id` pairs),
-    // serialized via bincode under `system:sidx_ren`. A separate key was chosen
-    // (mirroring #972's `system:sidx_drop`) to avoid touching `persist_defs`/
-    // `load`'s three-tier bincode forward-compat fallback chain. An absent key
-    // or empty vec means "no in-progress renames".
+    // framed by `crate::durable_family` (family `FAMILY_SORTED_RENAME`) under
+    // `system:sidx_ren`. A separate key was chosen (mirroring #972's
+    // `system:sidx_drop`) so this list never changes `persist_defs`/`load`'s
+    // record. An absent key or empty vec means "no in-progress renames".
     //
     // **CRITICAL** (the hard-won #959 collision lesson): `RecordId::system(name)`
     // truncates `name` to 12 bytes (see `shamir_types::types::record_id::system`).
@@ -545,9 +540,8 @@ impl super::inner::SortedIndexManager {
             map.iter().map(|(&o, &n)| (o, n)).collect()
         };
         let key = RecordId::system("sidx_ren").to_bytes();
-        let bytes = bincode::serialize(&snapshot)
-            .map_err(|e| shamir_storage::error::DbError::Codec(e.to_string()))?;
-        self.info_store.set(key.into(), Bytes::from(bytes)).await?;
+        let bytes = durable_family::seal(FAMILY_SORTED_RENAME, &snapshot)?;
+        self.info_store.set(key.into(), bytes).await?;
         Ok(())
     }
 
@@ -562,15 +556,12 @@ impl super::inner::SortedIndexManager {
                 if bytes.is_empty() {
                     return Ok(Vec::new());
                 }
-                bincode::DefaultOptions::new()
-                    .with_fixint_encoding()
-                    .reject_trailing_bytes()
-                    .deserialize::<Vec<(u64, u64)>>(&bytes)
-                    .map_err(|e| {
-                        shamir_storage::error::DbError::Codec(format!(
-                            "system:sidx_ren decode failed: {e}"
-                        ))
-                    })
+                durable_family::open::<Vec<(u64, u64)>>(
+                    FAMILY_SORTED_RENAME,
+                    "system:sidx_ren",
+                    &bytes,
+                    MAX_TOMBSTONE_BYTES,
+                )
             }
             Err(shamir_storage::error::DbError::NotFound(_)) => Ok(Vec::new()),
             Err(e) => Err(e),
@@ -622,9 +613,8 @@ impl super::inner::SortedIndexManager {
         };
         // Persist first.
         let key = RecordId::system("sidx_ren").to_bytes();
-        let bytes = bincode::serialize(&snapshot)
-            .map_err(|e| shamir_storage::error::DbError::Codec(e.to_string()))?;
-        self.info_store.set(key.into(), Bytes::from(bytes)).await?;
+        let bytes = durable_family::seal(FAMILY_SORTED_RENAME, &snapshot)?;
+        self.info_store.set(key.into(), bytes).await?;
         // Only now update in-memory.
         {
             let mut map = Self::lock_ddl_guard(&self.renaming_sorted);
@@ -747,10 +737,9 @@ impl super::inner::SortedIndexManager {
 
         // Clear the tombstone (write empty Vec; the load path treats empty-vec
         // and NotFound identically — cheaper than a remove).
-        let empty = bincode::serialize(&Vec::<(u64, u64)>::new())
-            .map_err(|e| shamir_storage::error::DbError::Codec(e.to_string()))?;
+        let empty = durable_family::seal(FAMILY_SORTED_RENAME, &Vec::<(u64, u64)>::new())?;
         let key = RecordId::system("sidx_ren").to_bytes();
-        self.info_store.set(key.into(), Bytes::from(empty)).await?;
+        self.info_store.set(key.into(), empty).await?;
 
         log::info!(
             "P0-5b (#962): recovery complete — {} sorted RENAME(s) finalized",

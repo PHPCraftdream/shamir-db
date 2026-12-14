@@ -1,7 +1,8 @@
 //! Hostile-input tests for the persisted index metadata decoders
-//! (task #2156; inventory entries `index_options.rs:16`,
-//! `persistence.rs:192`, `persistence.rs:594`, `persistence.rs:743`,
-//! `persistence.rs:752`). The generic `MetaEnvelope` lane is covered by
+//! (task #2156). Targets: `index_options::decode`, the `_m.idx` envelope
+//! decoder `persistence::decode_persisted_indexes_with_version`, and the two
+//! tombstone decoders behind `load_dropping_index2` / `load_renaming_index2`.
+//! The generic `MetaEnvelope` lane is covered by
 //! the existing envelope tests; this folder targets the typed parsers
 //! on top of it. Coverage is asserted via shared oracles in
 //! [`crate::tests::hostile_input`]; the GlobalAlloc in

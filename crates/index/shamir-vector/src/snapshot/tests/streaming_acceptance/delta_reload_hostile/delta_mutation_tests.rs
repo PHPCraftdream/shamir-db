@@ -1,40 +1,45 @@
 //! Hostile-input tests for the persisted delta-chunk format
-//! (`load.rs:581 decode_delta_chunk` -> bincode `MetaEnvelope<Vec<DeltaOp>>`).
-//! Every refusal must be a typed `MetaError`; every acceptance must decode to
-//! EXACTLY the seed ops. The format is checksum-free, so a payload-byte
-//! substitution can decode silently into different ops — that behavior is
-//! pinned by the characterization test below (owner decision pending in
-//! `docs/dev-artifacts/design/bincode-to-postcard.md`).
+//! (`load.rs decode_delta_chunk` -> the `SVD1` framed postcard record, its own
+//! dispatch generation independent of the snapshot layout version).
+//! Every refusal must be a typed `SnapshotError`; every acceptance must decode
+//! to EXACTLY the seed ops. The frame and payload are checksum-free, so a
+//! payload-byte substitution can decode silently into different ops — that
+//! behavior is pinned by the characterization test below. A record in the
+//! REMOVED bincode framing is refused with `UnsupportedOldFormat`
+//! (see `snapshot/tests/legacy_tests.rs`).
 
 #![cfg(test)]
 
 use super::prng::XorShift;
 use super::seed::{
-    decode_delta, delta_chunk_seed, delta_offsets, ops_equal, seed_ops, KEYSPACE_DELTA,
+    decode_delta, delta_chunk_seed, delta_offsets, ops_equal, seed_ops, single_op_delta_seed,
+    KEYSPACE_DELTA,
 };
 use super::watchdog::{hex_head, run_case};
 use crate::adapter::VectorAdapter;
 use crate::hnsw_adapter::{HnswAdapter, HnswConfig};
+use crate::snapshot::load::encode_delta_chunk_for_test;
 use crate::snapshot::{replay_delta, DeltaOp, SnapshotError};
 use bytes::Bytes;
 use shamir_index_core::kind::VectorMetric;
-use shamir_index_core::meta_envelope::{MetaEnvelope, MetaError};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use std::sync::Arc;
 
 const PSEUDORANDOM_CASES: usize = 256;
 const SUBSTITUTION_BYTES: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
-/// `[magic: 4][version: 2][written_at_nanos: 8]` — bytes past this are payload.
-const DELTA_HEADER_LEN: usize = 14;
+/// `[magic: 4]` — bytes past this are the postcard payload.
+const DELTA_HEADER_LEN: usize = 4;
 
-/// The only typed refusals the envelope decoder can produce here; anything
+/// The only typed refusals the record decoder can produce here; anything
 /// else (panic, hang, Ok-with-different-value) fails the test.
-fn assert_typed_meta_error(error: MetaError, case: &str, input: &[u8]) {
+fn assert_typed_refusal(error: SnapshotError, case: &str, input: &[u8]) {
     assert!(
         matches!(
             error,
-            MetaError::Decode(_) | MetaError::BadMagic { .. } | MetaError::UnsupportedVersion(_)
+            SnapshotError::Corrupt(_)
+                | SnapshotError::VersionMismatch(_)
+                | SnapshotError::UnsupportedOldFormat(_)
         ),
         "typed refusal expected: case={case} got {error} input={}",
         hex_head(input)
@@ -51,12 +56,16 @@ async fn delta_seed_control_roundtrip_and_canonical_bytes() {
         "accepted seed control failed: writer/decoder roundtrip mismatch, input={}",
         hex_head(&bytes)
     );
-    let envelope = MetaEnvelope::new(seed);
-    let first = envelope.encode().expect("encode");
-    let second = envelope.encode().expect("encode");
+    let first = encode_delta_chunk_for_test(&seed);
+    let second = encode_delta_chunk_for_test(&seed);
     assert_eq!(
         first, second,
-        "encoder is not canonical for an identical envelope value"
+        "encoder is not canonical for an identical delta-chunk value"
+    );
+    assert_eq!(
+        &first[..],
+        bytes.as_slice(),
+        "the stored record is not what the writer's own framing produces"
     );
 }
 
@@ -73,7 +82,7 @@ async fn delta_every_proper_prefix_refuses_with_typed_error() {
                 ops.len(),
                 hex_head(cut)
             ),
-            Err(error) => assert_typed_meta_error(error, &case, cut),
+            Err(error) => assert_typed_refusal(error, &case, cut),
         }
     }
     let outcome = decode_delta(&[]);
@@ -81,20 +90,18 @@ async fn delta_every_proper_prefix_refuses_with_typed_error() {
         Err(error) => error,
         Ok(_) => panic!("empty input must refuse"),
     };
-    assert_typed_meta_error(error, "prefix:empty", &[]);
+    assert_typed_refusal(error, "prefix:empty", &[]);
 }
 
 #[tokio::test]
 async fn delta_byte_substitutions_typed_refusal_or_pinned_decode() {
     let seed = seed_ops();
     let (_key, bytes) = delta_chunk_seed().await;
-    // Header layout: [magic: 0..4][version: 4..6][written_at_nanos: 6..14]
-    // [payload: 14..]. The envelope is checksum-free and tag-less, so a
-    // substitution inside the payload region is just another well-formed
-    // value: the decoder accepts it silently. That is the pinned CURRENT
-    // behavior (finding for the owner, bincode-to-postcard.md); only
-    // header-region mutations must refuse or decode to the seed ops, and
-    // EVERY refusal must stay a typed MetaError.
+    // Header layout: [magic: 0..4][payload: 4..]. The record is checksum-free
+    // and tag-less, so a substitution inside the payload region can be another
+    // well-formed value: the decoder may accept it silently. That is the pinned
+    // CURRENT behavior; only header-region mutations must refuse or decode to
+    // the seed ops, and EVERY refusal must stay a typed `SnapshotError`.
     for offset in 0..bytes.len() {
         for replacement in SUBSTITUTION_BYTES {
             if bytes[offset] == replacement {
@@ -115,28 +122,32 @@ async fn delta_byte_substitutions_typed_refusal_or_pinned_decode() {
                         );
                     }
                 }
-                Err(error) => assert_typed_meta_error(error, &case, &hostile),
+                Err(error) => assert_typed_refusal(error, &case, &hostile),
             }
         }
     }
 }
 
+/// Inflated declared lengths. Both varints are one byte wide in the one-op
+/// seed (asserted by `delta_offsets`), so an in-place inflation stays a
+/// well-formed record whose declared element counts exceed the bytes present —
+/// the decoder must refuse it instead of allocating for the declared count.
+/// The seed carries exactly ONE op so no inflated count can consume a later
+/// field and turn the refusal into a shifted decode.
 #[tokio::test]
 async fn delta_inflated_declared_lengths_refuse_with_typed_error() {
-    let seed = seed_ops();
-    let (_key, bytes) = delta_chunk_seed().await;
+    let (_key, bytes, seed) = single_op_delta_seed().await;
     let offsets = delta_offsets(&bytes, &seed);
-    let one_above = seed.len() as u64 + 1;
+    let one_above = seed.len() as u8 + 1;
     for (label, off, declared) in [
         ("seq-len:one-above", offsets.seq_len, one_above),
-        ("seq-len:u32max", offsets.seq_len, u64::from(u32::MAX)),
-        ("seq-len:u64max", offsets.seq_len, u64::MAX),
+        ("seq-len:127", offsets.seq_len, 0x7f),
         ("vec-len:one-above", offsets.first_vec_len, 3),
         ("vec-len:16", offsets.first_vec_len, 16),
-        ("vec-len:u64max", offsets.first_vec_len, u64::MAX),
+        ("vec-len:127", offsets.first_vec_len, 0x7f),
     ] {
         let mut hostile = bytes.clone();
-        hostile[off..off + 8].copy_from_slice(&declared.to_le_bytes());
+        hostile[off] = declared;
         let case = label.to_owned();
         let outcome = run_case(&case, &hostile, async { decode_delta(&hostile) }).await;
         match outcome {
@@ -145,7 +156,7 @@ async fn delta_inflated_declared_lengths_refuse_with_typed_error() {
                 ops.len(),
                 hex_head(&hostile)
             ),
-            Err(error) => assert_typed_meta_error(error, &case, &hostile),
+            Err(error) => assert_typed_refusal(error, &case, &hostile),
         }
     }
 }
@@ -155,10 +166,10 @@ async fn delta_unknown_op_tag_refuses_with_typed_error() {
     let seed = seed_ops();
     let (_key, bytes) = delta_chunk_seed().await;
     let offsets = delta_offsets(&bytes, &seed);
-    for tag in [2u32, u32::MAX] {
+    for tag in [2u8, 0x7f] {
         let mut hostile = bytes.clone();
-        hostile[offsets.first_tag..offsets.first_tag + 4].copy_from_slice(&tag.to_le_bytes());
-        let case = format!("op-tag:{tag:#x}");
+        hostile[offsets.first_tag] = tag;
+        let case = format!("op-tag:{tag:#04x}");
         let outcome = run_case(&case, &hostile, async { decode_delta(&hostile) }).await;
         match outcome {
             Ok(ops) => panic!(
@@ -166,15 +177,15 @@ async fn delta_unknown_op_tag_refuses_with_typed_error() {
                 ops.len(),
                 hex_head(&hostile)
             ),
-            Err(error) => assert_typed_meta_error(error, &case, &hostile),
+            Err(error) => assert_typed_refusal(error, &case, &hostile),
         }
     }
 }
 
-/// Trailing bytes after a complete envelope must be a typed refusal:
-/// `MetaEnvelope::open` decodes with `no_trailing_bytes` configured
-/// (meta_envelope.rs `deserialize_no_trailing`), matching the strict
-/// behavior the hostile-input oracle requires.
+/// Trailing bytes after a complete record must be a typed refusal: the strict
+/// postcard helper rejects a non-empty remainder after the value
+/// (`shamir-types/src/codecs/basic/postcard.rs`), matching the strict behavior
+/// the hostile-input oracle requires.
 #[tokio::test]
 async fn delta_trailing_bytes_refused() {
     let seed = seed_ops();
@@ -191,7 +202,7 @@ async fn delta_trailing_bytes_refused() {
                 ops_equal(&seed, &ops),
                 hex_head(&hostile)
             ),
-            Err(error) => assert_typed_meta_error(error, &case, &hostile),
+            Err(error) => assert_typed_refusal(error, &case, &hostile),
         }
     }
 }
@@ -212,7 +223,7 @@ async fn delta_pseudorandom_inputs_refuse_with_typed_error() {
                 "pseudorandom input accepted with a different value: case={case} input={}",
                 hex_head(&hostile)
             ),
-            Err(error) => assert_typed_meta_error(error, &case, &hostile),
+            Err(error) => assert_typed_refusal(error, &case, &hostile),
         }
     }
 }

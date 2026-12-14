@@ -1,3 +1,4 @@
+use crate::meta::repl::tests::hostile_input::mutations::envelope_with_generation;
 use crate::meta::repl::{
     decode_receipt, encode_receipt, receipt_id, ReceiptBinding, ReceiptCounterDelta, ReceiptOp,
     ReceiptPhase, ReceiptTimestamp, ReceiptVersionMapping, ReplicationReceipt, MAX_RECEIPT_EVENTS,
@@ -142,23 +143,19 @@ fn decode_rejects_trailing_bytes() {
 }
 
 #[test]
-fn decode_rejects_v1_tagged_receipt() {
-    // Tuple version 1 never shipped a writer; the codec bumped to 2 so the
-    // same binary that writes a receipt can always recover it. A v1-tagged
-    // envelope must fail closed.
+fn decode_rejects_retired_generation() {
+    // A record written before the Postcard migration carries no generation
+    // byte at all, so the previous generation is refused rather than
+    // re-interpreted.
     let receipt = full_receipt();
-    let bytes = crate::meta::MetaEnvelope::new((1u16, receipt.clone()))
-        .encode()
-        .unwrap();
+    let bytes = envelope_with_generation(1, &receipt);
     assert!(decode_receipt(&receipt_id(&receipt), &bytes).is_err());
 }
 
 #[test]
-fn decode_rejects_unknown_version() {
+fn decode_rejects_unknown_generation() {
     let receipt = full_receipt();
-    let bytes = crate::meta::MetaEnvelope::new((7u16, receipt.clone()))
-        .encode()
-        .unwrap();
+    let bytes = envelope_with_generation(7, &receipt);
     assert!(decode_receipt(&receipt_id(&receipt), &bytes).is_err());
 }
 

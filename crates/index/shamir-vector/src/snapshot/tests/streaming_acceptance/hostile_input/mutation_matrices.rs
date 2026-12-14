@@ -3,7 +3,7 @@
 //! fixed-seed xorshift pseudo-random sample (ported from the #2132 fuzz
 //! lane, task #2214 round 2). Harness in `super::support`.
 
-use crate::snapshot::codec::ChunkHeader;
+use crate::snapshot::codec::decode_chunk_record;
 use crate::snapshot::legacy::{decode_manifest, decode_sidecar};
 use crate::snapshot::HNSW_RS_VERSION;
 
@@ -36,8 +36,7 @@ fn truncated_prefixes_are_rejected() {
             } else {
                 run_case(&label, Some(k), None, input, || {
                     if name == "chunk_prefix" {
-                        let outcome: Result<ChunkHeader, _> = bincode::deserialize(input);
-                        assert!(outcome.is_err(), "{label} accepted");
+                        assert!(decode_chunk_record(input).is_err(), "{label} accepted");
                     } else {
                         assert!(decode_sidecar(input).is_err(), "{label} accepted");
                     }
@@ -47,8 +46,7 @@ fn truncated_prefixes_are_rejected() {
         // Full seed must be accepted.
         run_case(&format!("{name}_full"), None, None, &seed, || {
             if name == "chunk_prefix" {
-                let outcome: Result<ChunkHeader, _> = bincode::deserialize(&seed);
-                assert!(outcome.is_ok());
+                assert!(decode_chunk_record(&seed).is_ok());
             } else if name == "manifest_prefix" {
                 assert!(decode_manifest(&seed).is_ok());
             } else {
@@ -109,10 +107,10 @@ fn sidecar_byte_mutations_never_panic() {
 
 #[test]
 fn chunk_byte_mutations_never_panic() {
-    // The chunk header carries crc32 of its body; a mutated crc32/idx field
-    // here only pins that the bincode decode itself is panic-free.
-    // Allocation is bounded by serde's cautious size_hint (4096) — bincode
-    // itself imposes NO byte limit.
+    // The chunk header carries crc32 of its body; a mutated crc32/idx/generation
+    // byte here only pins that the record decode itself is panic-free.
+    // Allocation is bounded by serde's cautious size_hint (4096) plus the
+    // `CHUNK_RECORD_MAX_BYTES` pre-decode budget.
     let seed = empty_chunk();
     let stride = stride_of(seed.len());
     let mut cases = 0usize;
@@ -121,8 +119,7 @@ fn chunk_byte_mutations_never_panic() {
             let mut input = seed.clone();
             input[offset] = byte;
             run_case("chunk_mut", Some(offset), Some(byte), &input, || {
-                let header: Result<ChunkHeader, _> = bincode::deserialize(&input);
-                if let Ok(header) = header {
+                if let Ok(header) = decode_chunk_record(&input) {
                     let _ = crc32fast::hash(&header.bytes);
                 }
             });
@@ -168,8 +165,7 @@ fn xorshift_mutation_sample_never_panics() {
             } else if kind == "sidecar" {
                 let _ = decode_sidecar(&input);
             } else {
-                let header: Result<ChunkHeader, _> = bincode::deserialize(&input);
-                let _ = header;
+                let _ = decode_chunk_record(&input);
             }
         });
         cases += 1;
