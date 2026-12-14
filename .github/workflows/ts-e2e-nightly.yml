@@ -61,18 +61,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Verify the checked-out candidate commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$GITHUB_SHA" ]; then
+            echo "::error::checked out $actual, expected the candidate $GITHUB_SHA"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
       - name: Build shamir-server release binary
         run: cargo build --release --locked -p shamir-server
       # Export an explicit, verified release-binary path: the TS suites self-skip
       # when the server is missing, so a successful build must never silently
-      # turn this lane into a skip-only run.
+      # turn this lane into a skip-only run. The sha256 of that exact file is the
+      # identity the live-evidence contract checks below.
       - name: Verify shamir-server release binary
         shell: bash
         run: |
-          test -x "$GITHUB_WORKSPACE/target/release/shamir-server"
-          echo "SHAMIR_SERVER_BIN=$GITHUB_WORKSPACE/target/release/shamir-server" >> "$GITHUB_ENV"
+          set -euo pipefail
+          bin="$GITHUB_WORKSPACE/target/release/shamir-server"
+          test -x "$bin"
+          {
+            echo "SHAMIR_SERVER_BIN=$bin"
+            echo "SHAMIR_SERVER_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)"
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: '22'
@@ -85,10 +100,35 @@ jobs:
         run: npm run typecheck
         working-directory: crates/client/shamir-client-ts
       # `SERVER_AVAILABLE` is now true via the explicit SHAMIR_SERVER_BIN above;
-      # a non-zero exit (any failed test) fails the job.
+      # a non-zero exit (any failed test) fails the job. The JSON reporter
+      # (`--outputFile.json`, the documented two-reporter form) feeds the
+      # live-evidence contract: the default reporter keeps the log readable.
       - name: TS client e2e (vitest)
-        run: npm test
         working-directory: crates/client/shamir-client-ts
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm test -- --reporter=default --reporter=json \
+            --outputFile.json="$RUNNER_TEMP/ts-e2e.json" 2>&1 | tee "$RUNNER_TEMP/ts-e2e.log"
+      # Fail closed: a wrong candidate SHA, a missing/unhashed server binary, a
+      # missing refusal fixture, zero executed tests or any test reported
+      # skipped (no declared allowance in this lane) fails the run even when the
+      # test step above passed. Runs on failure too, so a green run always has
+      # its evidence checked and a red one names the reason twice.
+      - name: Live-evidence contract (fail closed)
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/gates/merge_gate_check.py --live-evidence \
+            --expected-sha "$GITHUB_SHA" \
+            --actual-sha "$(git rev-parse HEAD)" \
+            --server-binary "${SHAMIR_SERVER_BIN:-}" \
+            --server-sha256 "${SHAMIR_SERVER_SHA256:-}" \
+            --fixture crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json \
+            --fixture crates/devtools/shamir-e2e/tests/matrix/legacy/fixtures/captured_named_ping_body.bin \
+            --counts "$RUNNER_TEMP/ts-e2e.json" \
+            --counts-kind vitest-json
   # ── Node napi e2e (native binding, tests/e2e/) ────────────────────────────
   #
   # WHY WINDOWS, NOT UBUNTU: napi-rs IS cross-platform in principle
@@ -128,6 +168,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Verify the checked-out candidate commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$GITHUB_SHA" ]; then
+            echo "::error::checked out $actual, expected the candidate $GITHUB_SHA"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@eb0a44f258ec94ab9ee0f14f998f4cf332c25d3a  # 1.95.0
       - uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31  # v2
       # No `cache: npm` here (unlike the `ts-e2e` job above): F-68 cluster B
@@ -166,6 +215,43 @@ jobs:
       # drives the native binding through the full TLS+SCRAM+Batch flow. A
       # non-zero exit fails the job.
       - name: Build server + napi binding, run node e2e
-        run: npm install && npm run build && npm test
+        run: |
+          set -euo pipefail
+          npm install && npm run build
+          npm test 2>&1 | tee "$RUNNER_TEMP/node-e2e.log"
         working-directory: tests/e2e
         shell: bash
+      # The harness always drives `<repo>/target/release/shamir-server.exe`;
+      # verify that exact file exists after the build and record its sha256 so
+      # the contract below ties the run to the candidate binary, not to a
+      # leftover in the workspace.
+      - name: Verify the server binary the harness drove
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$GITHUB_WORKSPACE/target/release/shamir-server.exe"
+          test -f "$bin"
+          {
+            echo "SHAMIR_SERVER_BIN=$bin"
+            echo "SHAMIR_SERVER_SHA256=$(sha256sum "$bin" | cut -d' ' -f1)"
+          } >> "$GITHUB_ENV"
+      # Fail closed on the same contract as the TS lane. The Node runner prints
+      # one bullet per registered skip; the single allowance below names the
+      # legacy-named `replication_status` leg that has no addon numeric dial yet
+      # (tests/e2e/tests/16-replication.test.js). Any OTHER skipped test fails
+      # the run, and a test that stops skipping only prints a retirement notice.
+      - name: Live-evidence contract (fail closed)
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/gates/merge_gate_check.py --live-evidence \
+            --expected-sha "$GITHUB_SHA" \
+            --actual-sha "$(git rev-parse HEAD)" \
+            --server-binary "${SHAMIR_SERVER_BIN:-}" \
+            --server-sha256 "${SHAMIR_SERVER_SHA256:-}" \
+            --fixture crates/query/shamir-query-types/src/wire/tests/wire_dictionary/vectors/numeric_vectors.json \
+            --fixture crates/devtools/shamir-e2e/tests/matrix/legacy/fixtures/captured_named_ping_body.bin \
+            --counts "$RUNNER_TEMP/node-e2e.log" \
+            --counts-kind node-runner-log \
+            --allow-skip 'numeric connection: replication_status returns the same rows as the named reply'

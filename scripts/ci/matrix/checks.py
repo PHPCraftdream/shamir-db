@@ -337,6 +337,11 @@ def run_checks(root, metadata, edge_text, content_provider=None, source_paths=No
         findings.extend(f"edges.toml names unknown workspace crate {name}" for name in sorted(unknown))
         unsupported = set(edge.get("flags", ())) - {"ts", "node"}
         findings.extend(f"edges.toml has unsupported edge flag {flag}" for flag in sorted(unsupported))
+        # An edge with no crates and no flags changes no job: the reader it
+        # was written to protect is silently unselected, so it must not stay.
+        if not edge.get("crates") and not edge.get("flags"):
+            findings.append("edges.toml edge selects neither crates nor flags: " +
+                            ", ".join(edge.get("paths", ())))
     sources = source_paths if source_paths is not None else _tracked_rust(root)
     if content_provider is None:
         def content_provider(path):
