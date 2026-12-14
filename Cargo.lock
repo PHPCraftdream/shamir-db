@@ -3750,6 +3750,7 @@ dependencies = [
  "log",
  "loom",
  "num-bigint",
+ "postcard",
  "rmp-serde",
  "rust_decimal",
  "scc",
