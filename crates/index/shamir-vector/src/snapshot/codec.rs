@@ -278,7 +278,7 @@ where
 {
     verify_framing(kind, record)?;
     postcard::take_from_bytes::<([u8; 4], T)>(record)
-        .map(|(_, prefix)| prefix)
+        .map(|((_, value), _rest)| value)
         .map_err(|error| {
             SnapshotError::Corrupt(format!("{} record header decode: {error}", kind.label()))
         })
