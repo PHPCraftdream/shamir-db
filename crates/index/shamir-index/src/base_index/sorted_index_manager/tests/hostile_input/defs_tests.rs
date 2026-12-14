@@ -1,68 +1,106 @@
-//! Hostile-input tests for `inner.rs::load` (defs blob, four-tier decode),
-//! plus the three defs strict refusal tests (trailing bytes, damaged state
+//! Hostile-input tests for `inner.rs::load` (defs blob, one framed postcard
+//! decode), plus the defs strict refusal tests (trailing bytes, damaged state
 //! tag, inflated covering length). Split from the former monolithic
 //! `hostile_input.rs`; shared helpers live in `super::support`.
+//!
+//! The retired four-tier `bincode` chain (current → pre-`state` → pre-F-71
+//! covering → V1) is gone: those blobs are old formats and every one of them —
+//! including the "ambiguous prefix" shapes the chain used to lift to
+//! `state = Ready` — must now be refused.
 
 use super::support::*;
+use crate::durable_family::FAMILY_SORTED_DEFS;
+
+/// Structural offsets inside the defs payload, derived from the writer's
+/// shape (varints, in field order) and asserted against the producer bytes in
+/// every test that uses them. The seed's values all fit a one-byte varint
+/// (`name_interned = 0x10`, the single path entry `0x20`, the covering path
+/// `["a"]`), which is what makes the offsets below fixed:
+///
+/// ```text
+///   [count][name][field_path len][path..][included len][inner len][str len]"a"
+///   [ready_at_version][state]
+/// ```
+const COUNT_AT: usize = FAMILY_HEADER_BYTES;
+const FIELD_PATH_LEN_AT: usize = COUNT_AT + 2;
+const INCLUDED_LEN_AT: usize = FIELD_PATH_LEN_AT + 2;
+/// `included len`, `inner len`, the covering segment's `str len` and its single
+/// byte sit back to back, so `ready_at_version` follows four bytes later.
+const READY_AT: usize = INCLUDED_LEN_AT + 4;
+const STATE_AT: usize = READY_AT + 1;
 
 #[test]
-fn hostile_sorted_defs_pre_f71_covering_legacy_roundtrip() {
-    #[derive(Serialize)]
-    struct HistoricalCoveringDef {
-        name_interned: u64,
-        field_path: Vec<u64>,
-        included_fields: Vec<Vec<String>>,
+fn hostile_sorted_defs_old_four_tier_blobs_refused() {
+    // The producer's own bytes, with the family frame removed: no magic, no
+    // family tag, no version — the shape every pre-migration record had. The
+    // payload is the real encoder's, so these cases pin the FRAME dispatch
+    // (design §3.1: an old file fails closed, it is never decoded).
+    let (framed, _) = produce_defs_seed();
+    let unframed = framed[FAMILY_HEADER_BYTES..].to_vec();
+    let truncated = unframed[..unframed.len() - 1].to_vec();
+
+    let fixtures: Vec<(&str, Vec<u8>)> = vec![
+        ("unframed payload", unframed),
+        ("unframed truncated payload", truncated),
+    ];
+    for (label, fixture) in fixtures {
+        let name = format!("sorted defs old blob refused: {label}");
+        run_case(&name, move || match defs_loader()(&fixture) {
+            Err(DbError::Codec(message)) => assert!(
+                message.contains("unsupported old format"),
+                "{label}: refusal must name the old format, got {message}"
+            ),
+            Err(e) => panic!("{label}: non-Codec error {e}"),
+            Ok(v) => panic!(
+                "{label}: old-format blob accepted as {v:?} ({} definitions), input {}",
+                v.len(),
+                hex_head(&fixture)
+            ),
+        });
     }
-
-    let historical = vec![HistoricalCoveringDef {
-        name_interned: 0x10,
-        field_path: vec![0x20],
-        included_fields: vec![vec!["a".to_string()]],
-    }];
-    let bytes = bincode::serialize(&historical).expect("serialize historical covering shape");
-    assert_eq!(bytes.len(), 57, "historical one-def encoding drifted");
-
-    let defs = defs_loader()(&bytes).expect("load historical covering definitions");
-    assert_eq!(defs.len(), 1);
-    assert_eq!(defs[0].name_interned, 0x10);
-    assert_eq!(defs[0].field_path, vec![0x20]);
-    assert_eq!(defs[0].included_fields, vec![vec!["a".to_string()]]);
-    assert_eq!(defs[0].ready_at_version, 0);
-    assert_eq!(defs[0].state, IndexState::Ready);
 }
 
-// --- // inner.rs::load (defs blob, three-tier decode) ---
-
-/// Encoder layout controls for the 69-byte covering-def seed: vec len at
-/// 0..8, name at 8..16, field_path len at 16..24, included_fields len at
-/// 32..40, ready_at_version at 57..65, state tag at 65..69 (u32 LE,
-/// Building = 1). Asserted here so every rewrite below sits where the
-/// ENCODER puts the field.
+/// Encoder layout controls for the covering-def seed, asserted here so every
+/// rewrite below sits where the ENCODER puts the field.
 #[test]
 fn hostile_sorted_defs_accepted_seed_roundtrip() {
     run_case("sorted defs accepted-seed control roundtrip", || {
         let (bytes, value) = produce_defs_seed();
-        assert_eq!(u64::from_le_bytes(bytes[0..8].try_into().expect("hdr")), 1);
+        assert_eq!(bytes[FAMILY_HEADER_BYTES - 2], FAMILY_SORTED_DEFS);
         assert_eq!(
-            u64::from_le_bytes(bytes[16..24].try_into().expect("path len")),
-            1
-        );
-        assert_eq!(
-            u64::from_le_bytes(bytes[32..40].try_into().expect("incl len")),
-            1
-        );
-        assert_eq!(
-            u64::from_le_bytes(bytes[57..65].try_into().expect("ready")),
-            7
-        );
-        assert_eq!(
-            u32::from_le_bytes(bytes[65..69].try_into().expect("state tag")),
+            bytes[COUNT_AT],
             1,
-            "Building tag not where the encoder puts it"
+            "producer must declare one definition; input {}",
+            hex_head(&bytes)
+        );
+        assert_eq!(
+            bytes[FIELD_PATH_LEN_AT],
+            1,
+            "field_path length not where the encoder puts it; input {}",
+            hex_head(&bytes)
+        );
+        assert_eq!(
+            bytes[INCLUDED_LEN_AT],
+            1,
+            "included_fields length not where the encoder puts it; input {}",
+            hex_head(&bytes)
+        );
+        assert_eq!(
+            bytes[READY_AT],
+            7,
+            "ready_at_version not where the encoder puts it; input {}",
+            hex_head(&bytes)
+        );
+        assert_eq!(
+            bytes[STATE_AT],
+            1,
+            "Building tag not where the encoder puts it; input {}",
+            hex_head(&bytes)
         );
         assert_seed_roundtrip(
             "sorted defs",
             &defs_loader(),
+            FAMILY_SORTED_DEFS,
             &bytes,
             &value,
             MAX_DEFS_ALLOC_BYTES,
@@ -96,18 +134,18 @@ fn hostile_sorted_defs_empty_is_documented_ok() {
 
 #[test]
 fn hostile_sorted_defs_proper_prefixes() {
-    run_case(
-        "sorted defs every proper prefix: refusal or stable legacy lift",
-        || {
-            let (bytes, value) = produce_defs_seed();
-            let load = defs_loader();
-            // The legacy fallback tiers legitimately accept prefixes that fully
-            // contain an older tier's shape (V1 needs 32 B, NoState 57 B of the
-            // 69-byte record) — each acceptance is asserted to differ from the
-            // seed and to be stable under re-encode, never discarded.
-            run_prefix_cases("sorted defs", &load, &bytes, value, MAX_DEFS_ALLOC_BYTES);
-        },
-    );
+    run_case("sorted defs every proper prefix is a Codec refusal", || {
+        let (bytes, value) = produce_defs_seed();
+        let load = defs_loader();
+        run_prefix_cases(
+            "sorted defs",
+            &load,
+            FAMILY_SORTED_DEFS,
+            &bytes,
+            value,
+            MAX_DEFS_ALLOC_BYTES,
+        );
+    });
 }
 
 #[test]
@@ -115,12 +153,13 @@ fn hostile_sorted_defs_single_byte_replacements() {
     run_case("sorted defs single-byte replacement matrix", || {
         let (bytes, value) = produce_defs_seed();
         let load = defs_loader();
-        // Stride 2 on the 69-byte seed keeps the per-case manager build
-        // inside the ~5 s budget while covering every second offset for all
-        // four replacement bytes.
+        // Stride 2 on the small seed keeps the per-case manager build inside
+        // the ~5 s budget while covering every second offset for all four
+        // replacement bytes.
         run_mutation_matrix(
             "sorted defs replacement",
             &load,
+            FAMILY_SORTED_DEFS,
             &value,
             &bytes,
             2,
@@ -136,19 +175,16 @@ fn hostile_sorted_defs_inflated_declared_lengths() {
         || {
             let (bytes, _) = produce_defs_seed();
             let load = defs_loader();
-            // Real vec header (bytes 0..8): one above what the input supports
-            // (the producer seed holds ONE definition, but the valid trailing
-            // handling of the header=2 blob makes bincode consume a SECOND
-            // definition from the existing bytes — so 2 is a valid decode and
-            // not above the buffer; the first attack is len+1, verified to
-            // exceed the producer count of 1).
-            let attack = u64::try_from(bytes.len())
-                .expect("input length fits u64")
-                .checked_add(1)
-                .expect("input length + 1 fits u64");
-            assert!(attack > 1, "attack must exceed the producer def count");
-            for len in [attack, u32::MAX as u64, u64::MAX] {
-                let mutated = set_u64(&bytes, 0, len);
+            assert_eq!(
+                bytes[COUNT_AT],
+                1,
+                "producer must declare one definition; input {}",
+                hex_head(&bytes)
+            );
+            // A declared count above what the input can supply, at u32::MAX and
+            // at u64::MAX.
+            for len in [2u64, u32::MAX as u64, u64::MAX] {
+                let mutated = set_declared_count(&bytes, len);
                 assert_codec_refusal(
                     "sorted defs",
                     &format!("declared vec len {len}"),
@@ -156,21 +192,16 @@ fn hostile_sorted_defs_inflated_declared_lengths() {
                     load(&mutated),
                 );
             }
-            // Inflated field_path length (bytes 16..24 per the encoder layout,
-            // asserted in the roundtrip control) — every tier reads it, so all
-            // three must refuse.
-            let mutated = set_u64(&bytes, 16, u64::MAX);
+            // Inflated field_path length (varint at a control-asserted offset).
+            assert_eq!(bytes[FIELD_PATH_LEN_AT], 1);
+            let mut mutated = bytes.clone();
+            mutated[FIELD_PATH_LEN_AT] = 0x7f;
             assert_codec_refusal(
                 "sorted defs",
-                "declared field_path len u64::MAX",
+                "declared field_path len 127",
                 &mutated,
                 load(&mutated),
             );
-            // Inflated lengths INSIDE included_fields (bytes 32..48) are
-            // asserted separately: the V1 tier ignores everything from byte
-            // 32 on, so such a damaged blob must be refused instead of
-            // silently dropping the covering projection — see
-            // `hostile_sorted_defs_covering_len_refused`.
         },
     );
 }
@@ -179,7 +210,7 @@ fn hostile_sorted_defs_inflated_declared_lengths() {
 fn hostile_sorted_defs_random_and_nesting_payloads() {
     run_case("sorted defs pseudo-random and nesting payloads", || {
         let load = defs_loader();
-        assert_random_and_bomb("sorted defs", &load, 96);
+        assert_random_and_bomb("sorted defs", &load, FAMILY_SORTED_DEFS, 96);
     });
 }
 
@@ -197,9 +228,10 @@ fn hostile_sorted_defs_refusal_preserves_state() {
                 .expect("valid control")
                 .iter_indexes();
             assert_eq!(ok, value);
-            // Hostile overwrite (inflated vec header, u64::MAX at bytes 0..8 per
-            // the encoder layout): refused by ALL three tiers.
-            let hostile = set_u64(&bytes, 0, u64::MAX);
+            // Hostile overwrite: the family magic is destroyed, so the record is
+            // refused as an old/foreign format.
+            let mut hostile = bytes.clone();
+            hostile[0..4].copy_from_slice(b"BDDR");
             block_on(store.set(defs_key(), Bytes::from(hostile.clone())))
                 .expect("tamper stored value");
             let err = block_on(SortedIndexManager::new(Arc::clone(&store)))
@@ -227,8 +259,8 @@ fn hostile_sorted_defs_refusal_preserves_state() {
     );
 }
 
-/// Strict full consumption: the three-tier defs decode (`inner.rs:673-702`)
-/// refuses a producer seed with a nonempty trailing suffix appended.
+/// Strict full consumption: the framed defs decode refuses a producer seed with
+/// a nonempty trailing suffix appended.
 #[test]
 fn hostile_sorted_defs_trailing_bytes_refused() {
     run_case("sorted defs seed + trailing byte must be refused", || {
@@ -252,155 +284,79 @@ fn hostile_sorted_defs_trailing_bytes_refused() {
     });
 }
 
-/// A damaged CURRENT record — the `IndexState` enum tag (u32 LE at bytes
-/// 65..69 of the encoder layout, asserted in the control) replaced by the
-/// invalid ordinal 3 — must be refused by the strict three-tier decode,
-/// NOT silently lifted to `state = Ready` by the
-/// `SortedIndexDefinitionNoState` tier (inner.rs:676-690), which reads only
-/// the first four fields and ignores the rest. A lift would make the
-/// planner serve an index whose durable record says Building.
+/// A damaged CURRENT record — the `IndexState` variant ordinal at the last
+/// payload byte replaced by the invalid ordinal 3 — must be refused by the
+/// single decode, NOT lifted to `state = Ready` (there is no lifting tier any
+/// more). A lift would make the planner serve an index whose durable record says
+/// Building.
 #[test]
 fn hostile_sorted_defs_damaged_state_tag_refused() {
-    run_case(
-        "damaged state tag must be refused, not lifted to Ready",
-        || {
-            let load = defs_loader();
-            let (bytes, seed) = produce_defs_seed();
-            let mut damaged = bytes.clone();
-            // Control: the state tag is exactly where the encoder puts it.
-            assert_eq!(
-                u32::from_le_bytes(damaged[65..69].try_into().expect("tag")),
-                1,
-                "Building tag not where the encoder puts it"
-            );
-            damaged[65..69].copy_from_slice(&3u32.to_le_bytes());
-            let damaged_hex = hex_head(&damaged);
-            let window = Window::start();
-            let result = load(&damaged);
-            let used = window.finish();
-            assert!(
-                used <= MAX_DEFS_ALLOC_BYTES,
-                "damaged tag allocated {used} B"
-            );
-            assert!(
-                matches!(result, Err(DbError::Codec(_))),
-                "damaged state tag must be refused with DbError::Codec, \
-                 input {damaged_hex}"
-            );
-            // Fixture check kept green: the UNDAMAGED seed still decodes to
-            // the producer value (mutation explained by the layout controls).
-            let ok = load(&bytes).expect("undamaged seed decodes");
-            assert_eq!(ok, seed);
-        },
-    );
-}
-
-/// The exact 65-byte prefix is both a complete `SortedIndexDefinitionNoState`
-/// and a current definition truncated before its state. Frozen epoch-1 bytes
-/// have no discriminator; the no-state interpretation is retained, lifting
-/// the state to `Ready`. A format discriminator is a follow-up after 0.1.0.
-/// The full damaged 69-byte record remains refused by
-/// `hostile_sorted_defs_damaged_state_tag_refused`.
-#[test]
-fn ambiguous_hostile_sorted_defs_prefix_uses_no_state() {
-    run_case(
-        "ambiguous 65-byte prefix uses NoState interpretation",
-        || {
-            let load = defs_loader();
-            let (bytes, seed) = produce_defs_seed();
-            assert_eq!(bytes.len(), 69, "producer seed layout drifted");
-            assert_eq!(
-                u32::from_le_bytes(bytes[65..69].try_into().expect("tag")),
-                1,
-                "Building tag not where the encoder puts it"
-            );
-            let truncated: Vec<u8> = bytes[..65].to_vec();
-            assert_eq!(truncated.len(), 65);
-            let decoded = load(&truncated).expect("ambiguous prefix uses NoState");
-            assert_eq!(decoded.len(), 1);
-            let def = &decoded[0];
-            assert_eq!(def.name_interned, seed[0].name_interned);
-            assert_eq!(def.field_path, seed[0].field_path);
-            assert_eq!(def.included_fields, seed[0].included_fields);
-            assert_eq!(def.state, IndexState::Ready);
-            assert_eq!(def.ready_at_version, seed[0].ready_at_version);
-            assert_ne!(
-                decoded, seed,
-                "decoded Ready value differs from Building seed"
-            );
-        },
-    );
-}
-
-/// The exact 32-byte prefix is both a valid pre-covering V1 definition and a
-/// current covering definition truncated mid-record. Frozen epoch-1 bytes
-/// have no discriminator; the V1 interpretation is retained, with no included
-/// fields. A format discriminator is a follow-up after 0.1.0.
-#[test]
-fn ambiguous_hostile_sorted_defs_prefix_uses_v1() {
-    run_case("ambiguous 32-byte prefix uses V1 interpretation", || {
+    run_case("damaged state tag must be refused", || {
         let load = defs_loader();
         let (bytes, seed) = produce_defs_seed();
-        assert_eq!(bytes.len(), 69, "producer seed layout drifted");
-        assert_eq!(u64::from_le_bytes(bytes[0..8].try_into().expect("hdr")), 1);
+        let mut damaged = bytes.clone();
+        // Control: the state tag is exactly where the encoder puts it.
         assert_eq!(
-            u64::from_le_bytes(bytes[16..24].try_into().expect("path len")),
-            1
+            damaged[STATE_AT],
+            1,
+            "Building tag not where the encoder puts it; input {}",
+            hex_head(&damaged)
         );
-        let truncated: Vec<u8> = bytes[..32].to_vec();
-        assert_eq!(truncated.len(), 32);
-        let decoded = load(&truncated).expect("ambiguous prefix uses V1");
-        assert_eq!(decoded.len(), 1);
-        let def = &decoded[0];
-        assert_eq!(def.name_interned, seed[0].name_interned);
-        assert_eq!(def.field_path, seed[0].field_path);
-        assert!(def.included_fields.is_empty());
-        assert_eq!(def.state, IndexState::Ready);
-        assert_eq!(def.ready_at_version, 0);
-        assert_ne!(decoded, seed, "V1 value differs from covering seed");
+        damaged[STATE_AT] = 3;
+        let damaged_hex = hex_head(&damaged);
+        let window = Window::start();
+        let result = load(&damaged);
+        let used = window.finish();
+        assert!(
+            used <= MAX_DEFS_ALLOC_BYTES,
+            "damaged tag allocated {used} B"
+        );
+        assert!(
+            matches!(result, Err(DbError::Codec(_))),
+            "damaged state tag must be refused with DbError::Codec, \
+             input {damaged_hex}"
+        );
+        // Fixture check kept green: the UNDAMAGED seed still decodes to
+        // the producer value (mutation explained by the layout controls).
+        let ok = load(&bytes).expect("undamaged seed decodes");
+        assert_eq!(ok, seed);
     });
 }
 
-/// An inflated `included_fields` length (u64::MAX rewritten into the REAL
-/// header field at bytes 32..40 of the encoder layout, asserted in the
-/// control) fails the tier-1 and tier-2 decodes and must also be refused
-/// by the strict decode — NOT silently accepted by the
-/// `SortedIndexDefinitionV1` tier (inner.rs:692-698), which reads only
-/// `name_interned` + `field_path` and ignores the rest, reloading a
-/// covering index with its covering projection DROPPED
-/// (`included_fields = []`).
+/// An inflated `included_fields` length (the varint at the control-asserted
+/// offset) must be refused — NOT silently accepted by a tier that reads only
+/// `name_interned` + `field_path` and reloads a covering index with its
+/// covering projection dropped.
 #[test]
 fn hostile_sorted_defs_covering_len_refused() {
-    run_case(
-        "inflated included_fields length must be refused, not V1-dropped",
-        || {
-            let load = defs_loader();
-            let (bytes, seed) = produce_defs_seed();
-            let mut damaged = bytes.clone();
-            // Control: the included_fields length is where the encoder puts it.
-            assert_eq!(
-                u64::from_le_bytes(damaged[32..40].try_into().expect("incl len")),
-                1,
-                "included_fields length not where the encoder puts it"
-            );
-            damaged[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
-            let damaged_hex = hex_head(&damaged);
-            let window = Window::start();
-            let result = load(&damaged);
-            let used = window.finish();
-            assert!(
-                used <= MAX_DEFS_ALLOC_BYTES,
-                "inflated incl len allocated {used} B"
-            );
-            assert!(
-                matches!(result, Err(DbError::Codec(_))),
-                "inflated included_fields length must be refused with DbError::Codec, \
+    run_case("inflated included_fields length must be refused", || {
+        let load = defs_loader();
+        let (bytes, seed) = produce_defs_seed();
+        let mut damaged = bytes.clone();
+        // Control: the included_fields length is where the encoder puts it.
+        assert_eq!(
+            damaged[INCLUDED_LEN_AT],
+            1,
+            "included_fields length not where the encoder puts it; input {}",
+            hex_head(&damaged)
+        );
+        damaged[INCLUDED_LEN_AT] = 0x7f;
+        let damaged_hex = hex_head(&damaged);
+        let window = Window::start();
+        let result = load(&damaged);
+        let used = window.finish();
+        assert!(
+            used <= MAX_DEFS_ALLOC_BYTES,
+            "inflated incl len allocated {used} B"
+        );
+        assert!(
+            matches!(result, Err(DbError::Codec(_))),
+            "inflated included_fields length must be refused with DbError::Codec, \
                  input {damaged_hex}"
-            );
-            // Fixture check kept green: the UNDAMAGED seed still decodes with
-            // its covering projection intact.
-            let ok = load(&bytes).expect("undamaged seed decodes");
-            assert_eq!(ok, seed);
-        },
-    );
+        );
+        // Fixture check kept green: the UNDAMAGED seed still decodes with
+        // its covering projection intact.
+        let ok = load(&bytes).expect("undamaged seed decodes");
+        assert_eq!(ok, seed);
+    });
 }

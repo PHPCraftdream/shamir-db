@@ -20,13 +20,16 @@ use std::sync::Mutex;
 
 use bytes::Bytes;
 use shamir_collections::TFxMap;
+use shamir_engine_table::record_counter;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{AtomicBatch, AtomicCommitOutcome, KvOp, RecordKey, Store};
 use shamir_tx::{encode_version_key, version_key, ChangelogEvent, MvccStore};
 
 use super::super::super::{reproject_for_downstream, PreparedEvent};
 use crate::repo::changelog_store::write_domain::RepoWritePermit;
-use crate::repo::meta::recovery_marker::{load_last_committed, load_next_tx_id_snapshot};
+use crate::repo::meta::recovery_marker::{
+    encode_marker, load_last_committed, load_next_tx_id_snapshot,
+};
 use crate::repo::meta::repl::bookmark::load_fence_record;
 use crate::repo::meta::repl::bookmark_v3::{encode_bookmark_v3, load_bookmark_v3, BookmarkV3};
 use crate::repo::meta::repl::receipt::{decode_receipt, load_outstanding_receipt, receipt_key};
@@ -35,7 +38,7 @@ use crate::repo::meta::repl::{
     ReceiptTimestamp, ReceiptVersionMapping, ReplicationReceipt, MAX_RECEIPT_EVENTS,
     MAX_RECEIPT_OPS,
 };
-use crate::repo::meta::{MetaEnvelope, MetaKey};
+use crate::repo::meta::MetaKey;
 use crate::tx::commit::core::RepoCore;
 
 const TX_STORE: &str = "__tx__";
@@ -238,11 +241,10 @@ pub(crate) fn bookmark_record_key() -> RecordKey {
     RecordKey::from_slice(MetaKey::ReplicationBookmark.as_record_id().as_bytes())
 }
 
+/// Stage the floor marker exactly as `recovery_marker` writes it: the shared
+/// encoder keeps the batch's bytes identical to a standalone marker write.
 fn marker_bytes(value: u64) -> DbResult<Bytes> {
-    MetaEnvelope::new(value)
-        .encode()
-        .map(Bytes::from)
-        .map_err(|error| DbError::Storage(format!("recovery marker codec: {error}")))
+    encode_marker(value)
 }
 
 fn marker_key(key: MetaKey) -> RecordKey {
@@ -754,7 +756,10 @@ async fn stage_materialized_batch(
                 Bytes::from(ts_ms.to_le_bytes().to_vec()),
             )?;
         }
-        let bytes = shamir_types::codecs::basic::bincode::to_bytes(&count_after)
+        // One encoder for the `MetaKey::Count` blob: `RecordCounter` hydrates
+        // this same key through the same codec, so the receipt batch must not
+        // stage a second, incompatible shape here.
+        let bytes = record_counter::encode_count(count_after)
             .map_err(|error| DbError::Codec(format!("failed to serialize count: {error}")))?;
         batch.set(&info_store, marker_key(MetaKey::Count), bytes)?;
     }

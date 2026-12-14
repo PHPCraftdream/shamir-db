@@ -8,7 +8,7 @@ use shamir_tx::{IndexFamily, Provenance};
 /// `PartialEq`/`Eq` are hand-written (NOT derived) so that `instance_epoch`
 /// (in-memory-only identity, see that field's doc) does NOT participate in
 /// equality — two definitions that are otherwise identical but were minted
-/// at different times (e.g. a bincode round-trip, which mints a fresh epoch
+/// at different times (e.g. a durable round-trip, which mints a fresh epoch
 /// on decode) must still compare equal, matching every pre-existing
 /// round-trip equality test (`index_definition_tests.rs`) and the general
 /// expectation that equality reflects PERSISTED content, not process-local
@@ -29,16 +29,12 @@ pub struct IndexDefinition {
     /// site) and is flipped to `Ready` once its backfill fully completes —
     /// see `IndexManager::create_index_from_records`.
     ///
-    /// `Ready` is the default for freshly-constructed definitions. State-less
-    /// persisted records are refused because they can be truncated
-    /// current-shape records; only a complete current `IndexInfo` shape is
-    /// accepted by `decode_bytes`.
+    /// `Ready` is the default for freshly-constructed definitions.
     ///
-    /// bincode forward-compat NOTE: `#[serde(default)]` on this NEW trailing
-    /// field does NOT rescue a read of pre-`state` on-disk bytes (see
-    /// `shamir_index::state`'s module doc for the positional-format ambiguity).
-    /// `IndexInfo::decode_bytes` requires the complete current shape and
-    /// propagates decode failures.
+    /// Persistence NOTE: a state-less record from the `bincode` era is refused
+    /// outright — its bytes do not carry this crate's `SDBI` framing, so
+    /// `IndexInfo::decode_bytes` reports an unsupported old format instead of
+    /// inferring `Ready` from a possibly truncated current-shape record.
     #[serde(default)]
     pub state: IndexState,
 

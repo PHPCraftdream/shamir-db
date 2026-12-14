@@ -163,23 +163,26 @@ async fn identity_version_length_and_receipt_roundtrip_validation() {
         lineage_id: [1; 16],
         history_epoch: 0,
     };
-    let valid = MetaEnvelope::new((1u16, identity, None::<[u8; 16]>))
-        .encode()
+    RepoIdentity::save_record(&store, identity, None)
+        .await
         .unwrap();
+    // The production writer's own bytes: every mutation below is a mutation of
+    // a record this release accepts.
+    let valid = store
+        .get(RecordKey::from_slice(
+            MetaKey::RepoIdentity.as_record_id().as_bytes(),
+        ))
+        .await
+        .unwrap()
+        .to_vec();
     let mut bad_magic = valid.clone();
     bad_magic[0] ^= 1;
     let mut trailing = valid.clone();
     trailing.push(0);
-    let unsupported = MetaEnvelope::new((2u16, identity, None::<[u8; 16]>))
-        .encode()
-        .unwrap();
-    for bytes in [
-        vec![],
-        bad_magic,
-        trailing,
-        unsupported,
-        valid[..40].to_vec(),
-    ] {
+    // A payload generation this release never wrote.
+    let unsupported = MetaEnvelope::new(vec![u8::MAX]).encode().unwrap();
+    let truncated = valid[..valid.len() - 1].to_vec();
+    for bytes in [vec![], bad_magic, trailing, unsupported, truncated] {
         store
             .set(
                 RecordKey::from_slice(MetaKey::RepoIdentity.as_record_id().as_bytes()),

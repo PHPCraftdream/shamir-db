@@ -14,24 +14,24 @@
 //! case runs (post-run measurement only).
 //!
 //! Format facts exercised (source: `model/meta/meta_envelope.rs`):
-//! * wire layout `[magic="SDB2": 4][version: u16][written_at_nanos: u64]
-//!   [payload: T]` (bincode 1.3 default: little-endian, fixed-width
-//!   integers, NO size limit, NO checksum).
+//! * wire layout `[magic="SDP1": 4][version: u16 LE][written_at_nanos: u64
+//!   LE][payload: Postcard]` (fixed-width header, varint payload, NO
+//!   checksum).
 //! * `MetaEnvelope::open` accepts only version 1; `open_accepting` accepts
-//!   an explicit set. Trailing bytes are tolerated by the tolerant open;
-//!   strictness lives only in `open_exact` / `open_accepting_exact`.
+//!   an explicit set. Trailing bytes are tolerated by the tolerant
+//!   (payload-prefix) open; strictness lives only in `open_exact` /
+//!   `open_accepting_exact`.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
+use shamir_types::codecs::basic::postcard::to_bytes as postcard_bytes;
+
 use crate::meta_envelope::{MetaEnvelope, MetaError, ENVELOPE_MAGIC, ENVELOPE_VERSION};
 use crate::model::meta::persistence::{decode_persisted_indexes_with_version, PersistedIndexes};
 
-/// Envelope overhead: magic(4) + version u16(2) + written_at_nanos u64(8).
+/// Envelope overhead: magic(4) + version u16 LE(2) + written_at_nanos u64 LE(8).
 const ENVELOPE_HEADER_LEN: usize = 4 + 2 + 8;
-/// bincode 1.3 `PersistedIndexes` payload (empty descriptors):
-/// next_id u32(4) + Vec length u64(8).
-const EMPTY_PAYLOAD_LEN: usize = 4 + 8;
 
 /// Hex prefix of the hostile input, capped at 128 bytes.
 fn input_prefix(input: &[u8]) -> String {
@@ -78,13 +78,29 @@ fn seed_bytes() -> Vec<u8> {
 #[test]
 fn writer_seed_round_trips_through_accepting_open() {
     let seed = seed_bytes();
-    // Named-length assertion derived from the wire schema: outer envelope
-    // header (14) + bincode `PersistedIndexes` payload with an empty
-    // descriptor Vec — u32 next_id (4) + u64 Vec length (8) = 12.
+    // Length and payload region come from the shared Postcard encoder applied
+    // to the same payload — never from hand arithmetic over the payload shape.
+    let expected_payload = postcard_bytes(&PersistedIndexes {
+        next_id: 7,
+        descriptors: Vec::new(),
+    })
+    .expect("payload encode")
+    .to_vec();
     assert_eq!(
         seed.len(),
-        ENVELOPE_HEADER_LEN + EMPTY_PAYLOAD_LEN,
-        "seed layout changed"
+        ENVELOPE_HEADER_LEN + expected_payload.len(),
+        "seed layout changed: actual {} byte(s), expected {} header + {} payload; actual={}",
+        seed.len(),
+        ENVELOPE_HEADER_LEN,
+        expected_payload.len(),
+        input_prefix(&seed)
+    );
+    assert_eq!(
+        seed[ENVELOPE_HEADER_LEN..].to_vec(),
+        expected_payload,
+        "payload region is not the shared encoder's bytes: actual={} expected={}",
+        input_prefix(&seed[ENVELOPE_HEADER_LEN..]),
+        input_prefix(&expected_payload)
     );
     run_case("writer_seed", &seed, || {
         let (version, persisted) = decode_persisted_indexes_with_version(&seed).unwrap();

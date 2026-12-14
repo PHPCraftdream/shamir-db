@@ -1,27 +1,27 @@
 //! Hostile-input cases for `meta::repl::receipt` (`decode_receipt`):
-//! producer-made seed controls, prefix/replacement/inflation/random
-//! mutations, allocation behavior, post-refusal state.
+//! producer-made seed controls, prefix/replacement/random mutations, budget
+//! behavior, post-refusal state.
 //!
-//! Cap notes observed in production code: `MAX_RECEIPT_EVENTS` /
-//! `MAX_RECEIPT_OPS` (receipt.rs:22-24) are enforced by the allocation-free
-//! declared-count pre-scan BEFORE bincode decode, then re-checked in
-//! `validate`; `MAX_RECEIPT_BYTES`
-//! (receipt.rs:28) is NOT enforced anywhere in this codec — the caller
-//! `load_outstanding_receipt` (receipt.rs:411-416) reads store bytes with
-//! no byte cap and must enforce it (or the storage layer must).
+//! A stored receipt is `[envelope][generation: u8][Postcard payload]` (see
+//! `crate::record_blob`), and that framing is what the cases below attack:
 //!
-//! Allocation bound derivation: serde's Vec visitor reserves at most
-//! `min(declared_len, 1 MiB / size_of::<T>())` per vector (serde 1.0.229
-//! `cautious` cap), and bincode 1.3.3 hands it the exact declared length;
-//! subsequent geometric growth sums to <2x the final size. With two full
-//! streams (decode plus the strict re-encode) the conservative ceiling is
-//! `4 * encoded_len` plus one 1 MiB reservation per relevant vector plus a
-//! fixed error-string allowance.
+//! * every producer here is the real encoder (`encode_payload` /
+//!   `encode_receipt`), never hand-written hex;
+//! * `MAX_RECEIPT_BYTES` (8 MiB) is now enforced BEFORE any decoding, which
+//!   the over-budget case pins together with its allocation bound — the bound
+//!   the old bincode format documented but did not enforce;
+//! * the bincode-era record is a typed refusal, never a re-interpretation:
+//!   it has no generation byte and its typed payload is not Postcard;
+//! * the declared-count pre-scan of the bincode format is gone with the
+//!   format. Decoding is bounded by the 8 MiB input cap and, after the
+//!   decode, by `validate`'s structural bounds, which the over-policy cases
+//!   still drive.
 
 use crate::meta::repl::bookmark_v3::receipt_pointer_resolves;
-use crate::meta::repl::receipt::{load_outstanding_receipt, receipt_key};
+use crate::meta::repl::receipt::{load_outstanding_receipt, receipt_key, MAX_RECEIPT_BYTES};
 use crate::meta::repl::tests::hostile_input::mutations::{
-    byte_replacements, first_diff_offset, proper_prefixes, random_strings, rewrite_le,
+    byte_replacements, envelope_of, envelope_with_generation, first_diff_offset, proper_prefixes,
+    random_strings, retired_envelope_record, rewrite_le,
 };
 use crate::meta::repl::tests::hostile_input::prng::SEED_RECEIPT;
 use crate::meta::repl::tests::hostile_input::watchdog::{
@@ -31,7 +31,7 @@ use crate::meta::repl::{
     decode_receipt, encode_receipt, receipt_id, ReceiptOp, ReceiptPhase, ReceiptVersionMapping,
     ReplicationReceipt, MAX_RECEIPT_EVENTS, MAX_RECEIPT_OPS,
 };
-use crate::meta::{MetaEnvelope, ENVELOPE_MAGIC, ENVELOPE_VERSION};
+use crate::record_blob;
 use bytes::Bytes;
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
@@ -62,19 +62,6 @@ fn seed_receipt() -> ReplicationReceipt {
         counters: Vec::new(),
         phase: ReceiptPhase::Prepared,
     }
-}
-
-/// Producer: the crate's own encoder with a FIXED envelope timestamp so two
-/// encodes of the same receipt are byte-identical (canonical bytes).
-fn envelope_of(receipt: &ReplicationReceipt) -> Vec<u8> {
-    MetaEnvelope {
-        magic: ENVELOPE_MAGIC,
-        version: ENVELOPE_VERSION,
-        written_at_nanos: 0,
-        payload: (2u16, receipt.clone()),
-    }
-    .encode()
-    .expect("envelope encode")
 }
 
 fn refused(name: &str, offset: usize, byte: u8, input: &[u8], got: &DbError) -> ! {
@@ -154,8 +141,85 @@ fn single_byte_replacements_refuse_or_reproduce_seed() {
 }
 
 #[test]
-fn declared_counts_above_policy_are_refused() {
-    // Structural: MAX_RECEIPT_EVENTS + 1 mapping entries (receipt.rs:149-157).
+fn retired_generation_is_refused() {
+    let receipt = seed_receipt();
+    let id = receipt_id(&receipt);
+    let current = envelope_of(&receipt);
+    // Locate the generation byte by diffing two real encoder outputs that
+    // differ only in it: a one-byte field in every envelope framing.
+    let probe = envelope_with_generation(record_blob::GENERATION.wrapping_add(1), &receipt);
+    let offset = first_diff_offset(&current, &probe).expect("generation byte not located");
+    for (label, generation) in [
+        ("previous", record_blob::GENERATION - 1),
+        ("unknown", record_blob::GENERATION.wrapping_add(1)),
+        ("max", u8::MAX),
+    ] {
+        let name = format!("receipt:generation:{label}");
+        let mutated = rewrite_le(&current, offset, 1, u64::from(generation));
+        assert_ne!(current, mutated, "generation mutation did not change bytes");
+        let case_input = mutated.clone();
+        run_case(&name, &case_input, {
+            let name = name.clone();
+            let input = mutated.clone();
+            move || match decode_receipt(&id, &input) {
+                Ok(_) => case_fail(
+                    &name,
+                    offset,
+                    generation,
+                    &input,
+                    "retired generation decoded",
+                ),
+                Err(DbError::Storage(message)) => {
+                    assert!(
+                        message.contains("record generation"),
+                        "expected a generation refusal, got: {message}"
+                    );
+                }
+                Err(other) => refused(&name, offset, generation, &input, &other),
+            }
+        });
+    }
+}
+
+/// The pre-migration record: the retired envelope magic over a typed payload,
+/// with no generation byte. Built through [`retired_envelope_record`] because
+/// the encoder that wrote such files is gone; the refusal dispatches on the
+/// magic, which is the fact every real old file carries.
+#[test]
+fn retired_envelope_record_is_refused() {
+    // The receipt is recovered from its own id, so any id resolves the case.
+    let id = receipt_id(&seed_receipt());
+    // Leading `u16` of the retired receipt record: its tuple version word.
+    let legacy = retired_envelope_record(&[0x02, 0x00]);
+    let case_input = legacy.clone();
+    run_case(
+        "receipt:retired-envelope",
+        &case_input,
+        move || match decode_receipt(&id, &legacy) {
+            Ok(_) => case_fail(
+                "receipt:retired-envelope",
+                0,
+                legacy.first().copied().unwrap_or(0),
+                &legacy,
+                "pre-migration record decoded",
+            ),
+            Err(DbError::Storage(_)) => {}
+            Err(other) => refused(
+                "receipt:retired-envelope",
+                0,
+                legacy.first().copied().unwrap_or(0),
+                &legacy,
+                &other,
+            ),
+        },
+    );
+}
+
+#[test]
+fn content_counts_above_policy_are_refused() {
+    // Structural: MAX_RECEIPT_EVENTS + 1 mapping entries (receipt.rs's
+    // `validate`). The producer encodes it — the payload encoder does not
+    // validate — so the refusal must come from the decoder.
     let mut receipt = seed_receipt();
     receipt.mapping = vec![
         ReceiptVersionMapping {
@@ -172,39 +236,20 @@ fn declared_counts_above_policy_are_refused() {
     run_case(
         "receipt:counts:events-over-policy",
         &case_input,
-        move || {
-            let spent = allocated_bytes();
-            let element_allocs = large_allocation_count();
-            match decode_receipt(&id, &bytes) {
-                Ok(_) => case_fail("receipt:counts:events-over-policy", 0, 0, &bytes, "decoded"),
-                Err(DbError::Storage(message)) => {
-                    assert!(
-                        message.contains("structural size bounds"),
-                        "wrong refusal: {message}"
-                    );
-                }
-                Err(other) => refused("receipt:counts:events-over-policy", 0, 0, &bytes, &other),
+        move || match decode_receipt(&id, &bytes) {
+            Ok(_) => case_fail("receipt:counts:events-over-policy", 0, 0, &bytes, "decoded"),
+            Err(DbError::Storage(message)) => {
+                assert!(
+                    message.contains("structural size bounds"),
+                    "wrong refusal: {message}"
+                );
             }
-            // Green oracle: the declared counts are validated by the
-            // allocation-free pre-scan before deserialize, so no event
-            // element buffer is reserved for a refused count.
-            assert_eq!(
-                large_allocation_count() - element_allocs,
-                0,
-                "event policy refusal allocated event element buffers before validation"
-            );
-            // Bounded either way: serde's initial reserves are capped at
-            // 1 MiB per vector and geometric growth stays under 2x the
-            // final size, for both the decode and the strict re-encode.
-            assert!(
-                allocated_bytes() - spent <= 4 * bytes.len() as u64 + 8 * 1_048_576 + 64 * 1024,
-                "refusal allocated far beyond the derived bound"
-            );
+            Err(other) => refused("receipt:counts:events-over-policy", 0, 0, &bytes, &other),
         },
     );
 
-    // Combined event bound (receipt.rs:158-166): 2049 + 2049 = 4098 > 4096,
-    // with each vector still inside the structural cap.
+    // Combined event bound: 2049 + 2049 = 4098 > 4096, with each vector still
+    // inside the structural cap.
     let mut receipt = seed_receipt();
     receipt.mapping = vec![
         ReceiptVersionMapping {
@@ -234,18 +279,12 @@ fn declared_counts_above_policy_are_refused() {
         },
     );
 
-    // Per-op cap relation: the combined bound (4096) fires before the ops
-    // cap (65536) can be reached by the structural check on its own, so the
-    // ops cap is exercised via MAX_RECEIPT_OPS mapping entries (each event
-    // may hold up to MAX_RECEIPT_OPS ops) with the other vectors empty.
+    // Per-op cap: MAX_RECEIPT_OPS + 1 ops with the other vectors empty.
     let mut receipt = seed_receipt();
-    receipt.mapping = vec![
-        ReceiptVersionMapping {
-            upstream_version: 1,
-            local_version: 1,
-        };
-        1
-    ];
+    receipt.mapping = vec![ReceiptVersionMapping {
+        upstream_version: 1,
+        local_version: 1,
+    }];
     let ops_over_policy = u32::try_from(MAX_RECEIPT_OPS)
         .expect("MAX_RECEIPT_OPS fits u32")
         .checked_add(1)
@@ -262,10 +301,10 @@ fn declared_counts_above_policy_are_refused() {
     let bytes = envelope_of(&receipt);
     let id = receipt_id(&receipt);
     let case_input = bytes.clone();
-    run_case("receipt:counts:ops-over-policy", &case_input, move || {
-        let spent = allocated_bytes();
-        let element_allocs = large_allocation_count();
-        match decode_receipt(&id, &bytes) {
+    run_case(
+        "receipt:counts:ops-over-policy",
+        &case_input,
+        move || match decode_receipt(&id, &bytes) {
             Ok(_) => case_fail("receipt:counts:ops-over-policy", 0, 0, &bytes, "decoded"),
             Err(DbError::Storage(message)) => {
                 assert!(
@@ -274,112 +313,65 @@ fn declared_counts_above_policy_are_refused() {
                 );
             }
             Err(other) => refused("receipt:counts:ops-over-policy", 0, 0, &bytes, &other),
-        }
-        // Green oracle: the declared op count is validated by the
-        // allocation-free pre-scan before deserialize.
-        assert_eq!(
-            large_allocation_count() - element_allocs,
-            0,
-            "op policy refusal allocated op element buffers before validation"
-        );
-        assert!(
-            allocated_bytes() - spent <= 4 * bytes.len() as u64 + 8 * 1_048_576 + 64 * 1024,
-            "refusal allocated far beyond the derived bound"
-        );
-    });
+        },
+    );
 }
 
+/// Budget of the over-cap case: building the 8 MiB body dominates, the refusal
+/// itself must not decode it.
+const OVER_BUDGET_BUDGET: Duration = Duration::from_secs(30);
+
 #[test]
-fn inflated_declared_counts_are_refused_before_bounded_allocation() {
-    let base = seed_receipt();
-    let id = receipt_id(&base);
-
-    // Locate the mapping-length field by parsing two real encoder outputs.
-    let mut short = base.clone();
-    short.mapping.clear();
-    let offset = first_diff_offset(&envelope_of(&base), &envelope_of(&short))
-        .expect("mapping length field not located");
-    let encoded_base = envelope_of(&base);
-    let remaining_bytes = encoded_base
-        .len()
-        .checked_sub(offset)
-        .expect("mapping offset within encoded receipt");
-    let one_above_buffer = u64::try_from(remaining_bytes)
-        .expect("remaining receipt bytes fit u64")
-        .checked_add(1)
-        .expect("one-above-buffer count fits u64");
-    for (label, value) in [
-        ("u64-max", u64::MAX),
-        ("one-above-buffer", one_above_buffer),
-        ("u32-max", u32::MAX as u64),
-    ] {
-        let name = format!("receipt:inflate:mapping:{label}");
-        let mutated = rewrite_le(&envelope_of(&base), offset, 8, value);
-        let case_input = mutated.clone();
-        run_case(&name, &case_input, {
-            let mutated = mutated.clone();
-            let name = name.clone();
-            move || {
-                let spent = allocated_bytes();
-                match decode_receipt(&id, &mutated) {
-                    Ok(_) => case_fail(&name, offset, 0, &mutated, "inflated count decoded"),
-                    Err(DbError::Storage(_)) => {}
-                    Err(other) => refused(&name, offset, 0, &mutated, &other),
+fn over_budget_record_is_refused_before_decode() {
+    let mut receipt = seed_receipt();
+    let body_len = MAX_RECEIPT_BYTES + 1;
+    receipt.ops = vec![ReceiptOp {
+        table: "big".into(),
+        key: vec![0u8; 16],
+        value: Some(vec![7u8; body_len]),
+    }];
+    let id = receipt_id(&receipt);
+    let encoded = envelope_of(&receipt);
+    assert!(
+        encoded.len() > MAX_RECEIPT_BYTES,
+        "body not over the byte cap: {} <= {MAX_RECEIPT_BYTES}",
+        encoded.len()
+    );
+    let head: Vec<u8> = encoded[..128].to_vec();
+    run_case_within(
+        "receipt:over-budget",
+        &head,
+        OVER_BUDGET_BUDGET,
+        move || {
+            let spent = allocated_bytes();
+            let large = large_allocation_count();
+            match decode_receipt(&id, &encoded) {
+                Ok(_) => case_fail(
+                    "receipt:over-budget",
+                    0,
+                    0,
+                    &encoded[..128],
+                    "over-budget record decoded",
+                ),
+                Err(DbError::Storage(message)) => {
+                    assert!(message.contains("budget"), "wrong refusal: {message}");
                 }
-                // serde caps the single initial Vec reserve at
-                // min(declared_count, 1 MiB / size_of::<T>()); the crafted
-                // header keeps only the seed's actual remaining wire bytes,
-                // so deserialized elements (and geometric growth) are
-                // bounded by those bytes, never by the declared count.
-                assert!(
-                    allocated_bytes() - spent <= 4 * mutated.len() as u64 + 1_048_576 + 64 * 1024,
-                    "inflated count allocated beyond the derived bound"
-                );
+                Err(other) => refused("receipt:over-budget", 0, 0, &encoded[..128], &other),
             }
-        });
-    }
-
-    // Same for the ops vector length (declared 1 -> inflated).
-    let mut probe = base.clone();
-    probe.ops.clear();
-    probe.ops_per_event = Vec::new();
-    let probe_bytes = envelope_of(&probe);
-    let ops_offset =
-        first_diff_offset(&envelope_of(&base), &probe_bytes).expect("ops length field not located");
-    let ops_encoded = envelope_of(&base);
-    let ops_remaining_bytes = ops_encoded
-        .len()
-        .checked_sub(ops_offset)
-        .expect("ops offset within encoded receipt");
-    let ops_one_above_buffer = u64::try_from(ops_remaining_bytes)
-        .expect("remaining receipt bytes fit u64")
-        .checked_add(1)
-        .expect("one-above-buffer ops count fits u64");
-    for (label, value) in [
-        ("u64-max", u64::MAX),
-        ("one-above-buffer", ops_one_above_buffer),
-        ("u32-max", u32::MAX as u64),
-    ] {
-        let name = format!("receipt:inflate:ops:{label}");
-        let mutated = rewrite_le(&ops_encoded, ops_offset, 8, value);
-        let case_input = mutated.clone();
-        run_case(&name, &case_input, {
-            let mutated = mutated.clone();
-            let name = name.clone();
-            move || {
-                let spent = allocated_bytes();
-                match decode_receipt(&id, &mutated) {
-                    Ok(_) => case_fail(&name, ops_offset, 0, &mutated, "inflated count decoded"),
-                    Err(DbError::Storage(_)) => {}
-                    Err(other) => refused(&name, ops_offset, 0, &mutated, &other),
-                }
-                assert!(
-                    allocated_bytes() - spent <= 4 * mutated.len() as u64 + 1_048_576 + 64 * 1024,
-                    "inflated ops count allocated beyond the derived bound"
-                );
-            }
-        });
-    }
+            // The cap is a PRE-decode check: no element buffer and no payload may
+            // be reserved for a record that is already over budget.
+            assert_eq!(
+                large_allocation_count() - large,
+                0,
+                "over-budget refusal allocated a large buffer"
+            );
+            assert!(
+                allocated_bytes() - spent < 64 * 1024,
+                "over-budget refusal allocated {} bytes",
+                allocated_bytes() - spent
+            );
+        },
+    );
 }
 
 #[test]
@@ -403,84 +395,6 @@ fn pseudo_random_inputs_refuse_typed() {
             }
         });
     }
-}
-
-/// Budget of the 8 MiB case: the body is decoded and re-encoded element by
-/// element by serde in an unoptimized test build, so its honest cost scales
-/// with the body (3.5 s on a loaded runner) and is far from a hang.
-const EIGHT_MIB_BUDGET: Duration = Duration::from_secs(30);
-
-#[test]
-fn eight_mib_body_allocates_and_byte_cap_is_unenforced() {
-    // 8 MiB + 1 value payload: MAX_RECEIPT_BYTES (receipt.rs:28) is NOT
-    // enforced by this codec and no byte cap is enforced by the codec at
-    // all — the input keeps its full serialized body and the caller
-    // `load_outstanding_receipt` (receipt.rs:272-277) must enforce it.
-    let mut receipt = seed_receipt();
-    let body_len = 8 * 1024 * 1024 + 1;
-    receipt.ops = vec![ReceiptOp {
-        table: "big".into(),
-        key: vec![0u8; 16],
-        value: Some(vec![7u8; body_len]),
-    }];
-    let id = receipt_id(&receipt);
-    let mut encoded = envelope_of(&receipt);
-    assert!(
-        encoded.len() > 8 * 1024 * 1024,
-        "body not over the byte cap"
-    );
-    let head: Vec<u8> = encoded[..128].to_vec();
-    run_case_within("receipt:8mib-body", &head, EIGHT_MIB_BUDGET, {
-        let encoded = encoded.clone();
-        move || {
-            let spent = allocated_bytes();
-            let decoded = decode_receipt(&id, &encoded)
-                .expect("codec must decode (documents: byte cap NOT enforced)");
-            assert_eq!(decoded, receipt);
-            let spent = allocated_bytes() - spent;
-            assert!(
-                spent >= body_len as u64,
-                "codec allocated less than the body"
-            );
-            // Conservative ceiling for this concrete seed model: two full
-            // streams (decode + strict re-encode) each sum to <2x the final
-            // size, the seed has up to 8 nonempty vector/string/binary
-            // allocations (mapping, ops, ops_per_event, downstream_events,
-            // its event bytes, ops table String, op key, op value), each
-            // with a serde reserve capped at 1 MiB, plus a fixed error
-            // overhead. CI observed 40,894,812 bytes, well within this.
-            assert!(
-                spent <= 4 * encoded.len() as u64 + 8 * 1_048_576 + 64 * 1024,
-                "decode allocated beyond the derived bound: {spent}"
-            );
-        }
-    });
-
-    // Torn record: one appended byte must be refused as trailing
-    // (strict re-encoding length check, receipt.rs:371-380).
-    encoded.push(0xAA);
-    run_case_within("receipt:8mib-trailing", &head, EIGHT_MIB_BUDGET, {
-        let encoded = encoded.clone();
-        move || match decode_receipt(&id, &encoded) {
-            Ok(_) => case_fail(
-                "receipt:8mib-trailing",
-                encoded.len() - 1,
-                0xAA,
-                &encoded,
-                "appended byte decoded",
-            ),
-            Err(DbError::Storage(message)) => {
-                assert!(message.contains("trailing"), "wrong refusal: {message}");
-            }
-            Err(other) => refused(
-                "receipt:8mib-trailing",
-                encoded.len() - 1,
-                0xAA,
-                &encoded,
-                &other,
-            ),
-        }
-    });
 }
 
 #[tokio::test]

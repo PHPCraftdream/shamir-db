@@ -27,6 +27,7 @@ use shamir_db::codecs::interned::query_value_to_inner_with;
 use shamir_db::core::interner::Interner;
 use shamir_db::engine::db_instance::logical_export::MaintenanceGate;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
+use shamir_db::engine::table::table_token_for;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write;
@@ -548,21 +549,27 @@ fn exact_single_record_bound(record: &RecordItem) -> u64 {
     let inner =
         query_value_to_inner_with(&value, &|name| intern_string_key(&interner, name)).unwrap();
     let raw_key: [u8; 16] = record.raw_key.clone().try_into().unwrap();
+    // Postcard encodes the table token as a varint: the real hash token is
+    // wider than the placeholder 0, so the exact bound needs the real one.
+    let token = table_token_for(&record.table);
     let put = WalOpV2::Put {
-        table_id_interned: 0,
+        table_id_interned: token,
         rid: RecordId(raw_key),
         body: inner.to_bytes().unwrap(),
     };
     let counter_delta = WalOpV2::CounterDelta {
-        table_id_interned: 0,
+        table_id_interned: token,
         delta: 1,
     };
-    complete_entry_len(
+    make_simulation_entry_for(
+        token,
         &record.repository,
         &record.table,
-        &[put, counter_delta],
+        vec![put, counter_delta],
         &BTreeMap::new(),
     )
+    .encoded_len()
+    .unwrap() as u64
 }
 
 fn encoded_delta_len(repo: &str, table: &str, delta: &BTreeMap<u64, String>) -> u64 {
@@ -589,21 +596,28 @@ fn complete_entry_len(
 fn make_simulation_entry(
     repo: &str,
     table: &str,
+    puts: Vec<WalOpV2>,
+    delta: &BTreeMap<u64, String>,
+) -> WalEntryV2 {
+    make_simulation_entry_for(0, repo, table, puts, delta)
+}
+
+fn make_simulation_entry_for(
+    token: u64,
+    repo: &str,
+    table: &str,
     mut puts: Vec<WalOpV2>,
     delta: &BTreeMap<u64, String>,
 ) -> WalEntryV2 {
     if !puts.iter().any(|op| {
         matches!(
             op,
-            WalOpV2::CounterDelta {
-                table_id_interned: 0,
-                ..
-            }
+            WalOpV2::CounterDelta { table_id_interned, .. } if *table_id_interned == token
         )
     }) {
         let counter_delta = puts.len() as i64;
         puts.push(WalOpV2::CounterDelta {
-            table_id_interned: 0,
+            table_id_interned: token,
             delta: counter_delta,
         });
     }
@@ -622,7 +636,7 @@ fn make_simulation_entry(
             actor: Actor::System,
             tx_id: 0,
             timestamp_ns: 0,
-            table_names: vec![(0, table.to_owned())],
+            table_names: vec![(token, table.to_owned())],
             extra_changes: vec![],
         }),
     }

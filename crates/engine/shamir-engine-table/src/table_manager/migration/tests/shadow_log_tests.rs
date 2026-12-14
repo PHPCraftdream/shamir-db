@@ -12,7 +12,7 @@ use futures::{Stream, StreamExt};
 
 use crate::table_manager::migration::shadow_key::ShadowKey;
 use crate::table_manager::migration::shadow_log::{
-    MigrationShadowLog, ShadowEntry, ShadowOp, READ_FROM_PAGE_CAP,
+    MigrationShadowLog, ShadowOp, READ_FROM_PAGE_CAP,
 };
 
 type TestStream = Pin<Box<dyn Stream<Item = Result<Vec<(RecordKey, Bytes)>, DbError>> + Send>>;
@@ -212,26 +212,58 @@ async fn read_from_fails_closed_on_unrecognized_version_byte() {
     // Crash-recovery-critical path: an unrecognized version byte on a
     // shadow-log entry must fail closed with a coded error, never a
     // panic and never a silent misparse as the current `ShadowEntry`
-    // shape.
+    // shape. The mutant keeps the PRODUCER's body byte for byte (read back
+    // from the store after a real `append`) and only rewrites the version
+    // byte, so the refusal is about the version and nothing else.
     let store = mem_store();
     let log = MigrationShadowLog::new("m6".into(), Arc::clone(&store));
-
-    let entry = ShadowEntry {
-        lsn: 1,
-        op: ShadowOp::Delete {
-            record_id: RecordId::new(),
-        },
-    };
-    let body = bincode::serialize(&entry).unwrap();
-    let mut bad_bytes = vec![0xFFu8]; // unrecognized version byte
-    bad_bytes.extend_from_slice(&body);
     let key = ShadowKey::new("m6", 1).to_record_key();
+
+    log.append(ShadowOp::Delete {
+        record_id: RecordId::new(),
+    })
+    .await
+    .unwrap();
+    let mut bad_bytes = store.get(key.clone()).await.unwrap().to_vec();
+    assert_eq!(
+        bad_bytes[0], 0x02,
+        "producer stamps the current version byte"
+    );
+    bad_bytes[0] = 0xFF; // unrecognized version byte
     store.set(key, bytes::Bytes::from(bad_bytes)).await.unwrap();
 
     let err = log.read_from(1).await.unwrap_err();
     assert!(
         matches!(err, DbError::Codec(_)),
         "expected a coded Codec error on unrecognized shadow_log version, got {err:?}"
+    );
+}
+
+/// Old-file policy: `0x01` was the bincode generation of this log. It must be
+/// refused with the typed "unsupported old format, export and import" error
+/// rather than decoded as Postcard (which would misparse crash-recovery
+/// state).
+#[tokio::test]
+async fn read_from_refuses_the_retired_bincode_generation() {
+    let store = mem_store();
+    let log = MigrationShadowLog::new("m8".into(), Arc::clone(&store));
+    let key = ShadowKey::new("m8", 1).to_record_key();
+
+    log.append(ShadowOp::Delete {
+        record_id: RecordId::new(),
+    })
+    .await
+    .unwrap();
+    let mut old_bytes = store.get(key.clone()).await.unwrap().to_vec();
+    old_bytes[0] = 0x01; // the retired bincode generation
+    store.set(key, bytes::Bytes::from(old_bytes)).await.unwrap();
+
+    let err = log.read_from(1).await.unwrap_err();
+    let message = format!("{err}");
+    assert!(matches!(err, DbError::Codec(_)), "got {err:?}");
+    assert!(
+        message.contains("retired bincode generation") && message.contains("export"),
+        "refusal must name the old generation and the export/import path, got: {message}"
     );
 }
 

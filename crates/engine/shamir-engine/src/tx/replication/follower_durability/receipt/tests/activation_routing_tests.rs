@@ -68,13 +68,8 @@ fn seed_receipt() -> SeedReceipt {
 }
 
 async fn write_seed_install_state(info: &Arc<dyn Store>, state: &SeedInstallState) {
-    let bytes = MetaEnvelope::new(state.clone()).encode().unwrap();
-    info.set(
-        RecordKey::from_slice(b"__meta__/seed_install/receipt"),
-        Bytes::from(bytes),
-    )
-    .await
-    .unwrap();
+    // The production writer owns the record's bytes.
+    state.save(info).await.unwrap();
 }
 
 fn event(leader_version: u64) -> ReplicatedEvent {

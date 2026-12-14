@@ -13,7 +13,7 @@ use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
-use crate::meta::{MetaEnvelope, MetaKey};
+use crate::meta::MetaKey;
 use crate::repo::{BoxRepo, RepoInstance};
 use crate::table::TableConfig;
 use crate::tx::apply_replicated::follower_durability::in_flight_range;
@@ -110,12 +110,11 @@ async fn corrupt_marker_refuses_gate_initialization() {
 async fn corrupt_tx_id_refuses_gate_initialization() {
     let repo = repo();
     let info = repo.tx_info_store().await.unwrap();
-    info.set(
-        marker_key(),
-        Bytes::from(MetaEnvelope::new(8u64).encode().unwrap()),
-    )
-    .await
-    .unwrap();
+    // A VALID committed-version marker (the production writer owns its bytes)
+    // next to a corrupt tx-id marker: only the tx-id marker may fail the gate.
+    crate::meta::recovery_marker::save_last_committed(&info, 8)
+        .await
+        .unwrap();
     info.set(
         RecordKey::from_slice(MetaKey::NextTxId.as_record_id().as_bytes()),
         Bytes::from_static(b"corrupt"),

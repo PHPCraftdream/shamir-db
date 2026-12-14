@@ -12,6 +12,7 @@
 //! nothing changed).
 
 use async_trait::async_trait;
+use bytes::Bytes;
 
 use crate::Persistable;
 use shamir_engine_repo::meta::MetaKey;
@@ -19,7 +20,7 @@ use shamir_engine_repo::RepoWriteDomain;
 use shamir_engine_repo::RepoWritePermit;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::{RecordKey, Store};
-use shamir_types::codecs::basic::bincode;
+use shamir_types::codecs::basic::postcard::{self, PostcardError};
 use shamir_types::types::record_id::RecordId;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -29,6 +30,81 @@ use tokio::sync::OnceCell;
 /// Get the system record key for storing record count
 fn count_key() -> RecordId {
     MetaKey::Count.as_record_id()
+}
+
+/// Magic that opens the current (Postcard) generation of the durable count
+/// record stored under [`MetaKey::Count`].
+///
+/// The previous generation was a bare 8-byte fixint-bincode `u64` — an
+/// unversioned integer with no room for a version byte, so a bare version
+/// byte in front of it would be indistinguishable from the low byte of a
+/// small count (the `0x81` lesson, `bincode-to-postcard.md` §1.2). A 4-byte
+/// ASCII magic is what makes the two generations tell apart instead of
+/// mis-decoding an old blob as a new count.
+pub const COUNT_MAGIC: [u8; 4] = *b"SHCT";
+
+/// Layout version of the `[COUNT_MAGIC][version][postcard u64]` record.
+pub const COUNT_VERSION: u8 = 1;
+
+/// Decode budget for the count record: the 5-byte header plus at most a
+/// 10-byte Postcard `u64` varint. Enforced BEFORE any decoding.
+pub(crate) const COUNT_MAX_BYTES: usize = 32;
+
+/// Encode a durable record count as `[COUNT_MAGIC][COUNT_VERSION][postcard u64]`.
+///
+/// This is the ONE encoder of the [`MetaKey::Count`] blob. The table-side
+/// counter is not the only writer: the follower receipt batch
+/// (`shamir-engine`'s `follower_durability::receipt::stage`) stages the same
+/// key into the same atomic batch, so it must call this function too — a
+/// bincode `u64` written there would be refused as an old-format blob by
+/// [`RecordCounter`]'s hydration on the next open.
+pub fn encode_count(count: u64) -> Result<Bytes, PostcardError> {
+    let body = postcard::to_bytes(&count)?;
+    let mut bytes = Vec::with_capacity(COUNT_MAGIC.len() + 1 + body.len());
+    bytes.extend_from_slice(&COUNT_MAGIC);
+    bytes.push(COUNT_VERSION);
+    bytes.extend_from_slice(&body);
+    Ok(Bytes::from(bytes))
+}
+
+/// Decode a durable record count written by [`encode_count`].
+///
+/// Refused with a coded [`DbError::Codec`] (never a defaulted `0`, never a
+/// panic): a blob without the current magic — i.e. the pre-Postcard bincode
+/// generation, rejected outright per the no-in-place-upgrade policy — an
+/// unknown version byte, an input over [`COUNT_MAX_BYTES`], a truncated
+/// varint, and trailing bytes after the count.
+pub(crate) fn decode_count(bytes: &[u8]) -> DbResult<u64> {
+    // The budget bounds the WHOLE record and is enforced before anything is
+    // parsed, so a hostile blob is refused on its length alone (the Postcard
+    // helper's own cap only sees the body, which would otherwise let a
+    // 33-byte record be reported as trailing bytes after a valid count).
+    if bytes.len() > COUNT_MAX_BYTES {
+        return Err(DbError::Codec(format!(
+            "record counter record of {} bytes exceeds the {COUNT_MAX_BYTES}-byte decode cap",
+            bytes.len()
+        )));
+    }
+    let Some(rest) = bytes.strip_prefix(COUNT_MAGIC.as_slice()) else {
+        return Err(DbError::Codec(format!(
+            "unsupported old record-counter format ({} bytes without the current \
+             {COUNT_MAGIC:?} magic): pre-Postcard bincode data is not read — export \
+             the repository with the previous release and import it into this one",
+            bytes.len()
+        )));
+    };
+    let Some((&version, body)) = rest.split_first() else {
+        return Err(DbError::Codec(
+            "record counter record ends after its magic (missing version byte)".to_string(),
+        ));
+    };
+    if version != COUNT_VERSION {
+        return Err(DbError::Codec(format!(
+            "unsupported record-counter version {version:#04x} (expected {COUNT_VERSION:#04x})"
+        )));
+    }
+    postcard::from_bytes(body, COUNT_MAX_BYTES)
+        .map_err(|e| DbError::Codec(format!("record counter decode failed: {e}")))
 }
 
 /// Manages record count in a table.
@@ -302,7 +378,7 @@ impl RecordCounter {
             .get_or_try_init(|| async move {
                 let key = RecordKey::from_slice(count_key().as_bytes());
                 let initial: u64 = match info_store.get(key).await {
-                    Ok(bytes) => bincode::from_bytes(&bytes).map_err(|e| {
+                    Ok(bytes) => decode_count(&bytes).map_err(|e| {
                         DbError::Codec(format!(
                             "Record counter blob is corrupt — refusing to default to 0 \
                              (that would let the next persist() overwrite the durable \
@@ -340,7 +416,7 @@ impl Persistable for RecordCounter {
 impl RecordCounter {
     async fn write_through(&self, count: u64) -> DbResult<()> {
         let key = RecordKey::from_slice(count_key().as_bytes());
-        let bytes = bincode::to_bytes(&count)
+        let bytes = encode_count(count)
             .map_err(|e| DbError::Codec(format!("Failed to serialize count: {}", e)))?;
         self.info_store.set(key, bytes).await?;
         Ok(())

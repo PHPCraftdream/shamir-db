@@ -1,4 +1,3 @@
-use bytes::Bytes;
 use shamir_storage::error::DbResult;
 use shamir_types::types::record_id::RecordId;
 
@@ -322,16 +321,15 @@ impl IndexManager {
 
     /// Сохраняет метаданные индексов в служебное хранилище.
     ///
-    /// Сериализует IndexInfo через bincode и сохраняет под системным ключом.
+    /// Фрейм `[magic "SDBI"][family][version][postcard]` (см.
+    /// `crate::durable_family`); старые `bincode`-байты этим билдом больше не
+    /// читаются — их отвергает `IndexInfo::decode_bytes`.
     /// Сериализует напрямую без клонирования — IndexInfo::serialize конвертирует
     /// DashMap в BTreeMap внутри себя.
     pub(in crate::base_index) async fn save_index_info(&self) -> DbResult<()> {
         let indexes_key = RecordId::system("indexes").to_bytes();
-        let bytes = bincode::serialize(&*self.indexes)
-            .map_err(|e| shamir_storage::error::DbError::Codec(e.to_string()))?;
-        self.info_store
-            .set(indexes_key.into(), Bytes::from(bytes))
-            .await?;
+        let bytes = self.indexes.encode_bytes()?;
+        self.info_store.set(indexes_key.into(), bytes).await?;
         Ok(())
     }
 }

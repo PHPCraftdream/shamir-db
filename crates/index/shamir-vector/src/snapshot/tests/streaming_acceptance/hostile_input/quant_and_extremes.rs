@@ -7,10 +7,11 @@
 //! `super::support`.
 
 use shamir_index_core::kind::VectorMetric;
-use shamir_index_core::meta_envelope::MetaEnvelope;
 
 use crate::quant::quant_meta::QuantMeta;
-use crate::snapshot::codec::{chunk_key, manifest_key, sidecar_key, QUANT_METHOD_SQ8};
+use crate::snapshot::codec::{
+    chunk_key, encode_quant_meta, encode_sidecar, manifest_key, sidecar_key, QUANT_METHOD_SQ8,
+};
 use crate::snapshot::legacy::decode_sidecar;
 use crate::snapshot::load_snapshot;
 use crate::snapshot::manifest::{integrity_bytes, integrity_key};
@@ -115,25 +116,25 @@ fn quant_meta_extremes_are_typed_rejections() {
 }
 
 /// Writer-derived QuantMeta hostile values through the FULL load path: a
-/// quantizer-consistent store whose `quantization` blob is a bincode
+/// quantizer-consistent store whose `quantization` blob is a framed
 /// `QuantMeta` with an extreme dimension — must fail with a typed error
 /// before any graph load runs.
 #[tokio::test]
 async fn quant_meta_extreme_dim_is_rejected_before_graph_load() {
-    let quant = bincode::serialize(&QuantMeta {
+    let quant = encode_quant_meta(&QuantMeta {
         method: QUANT_METHOD_SQ8.to_string(),
         dim: usize::MAX,
         mins: vec![0.0],
         scales: vec![0.0],
     })
-    .unwrap();
+    .expect("quantizer metadata record encodes");
     let manifest = quant_manifest_bytes();
     let sidecar = sidecar_bytes(Vec::new(), Some(quant), HNSW_RS_VERSION);
     let store = store_with(quantized_entries(&manifest, &sidecar)).await;
     assert_load_rejects(
         "quant_meta_dim_usize_max",
         store,
-        "bincode QuantMeta with dim=usize::MAX against sidecar dim 2",
+        "framed QuantMeta with dim=usize::MAX against sidecar dim 2",
         Some(&sidecar),
     )
     .await;
@@ -143,20 +144,20 @@ async fn quant_meta_extreme_dim_is_rejected_before_graph_load() {
 /// asserted condition (the store is otherwise fully consistent).
 #[tokio::test]
 async fn quant_meta_nonfinite_params_are_rejected_before_graph_load() {
-    let quant = bincode::serialize(&QuantMeta {
+    let quant = encode_quant_meta(&QuantMeta {
         method: QUANT_METHOD_SQ8.to_string(),
         dim: DIM as usize,
         mins: vec![f32::NAN, 0.0],
         scales: vec![0.0, 0.0],
     })
-    .unwrap();
+    .expect("quantizer metadata record encodes");
     let manifest = quant_manifest_bytes();
     let sidecar = sidecar_bytes(Vec::new(), Some(quant), HNSW_RS_VERSION);
     let store = store_with(quantized_entries(&manifest, &sidecar)).await;
     assert_load_rejects(
         "quant_meta_nan_mins",
         store,
-        "bincode QuantMeta with NaN in mins, consistent quantized manifest",
+        "framed QuantMeta with NaN in mins, consistent quantized manifest",
         Some(&sidecar),
     )
     .await;
@@ -201,7 +202,7 @@ async fn nan_vector_bodies_are_rejected_before_graph_load() {
 #[tokio::test]
 async fn dimension_u32_max_is_rejected_by_length_validation() {
     let manifest = manifest_bytes();
-    let sidecar = MetaEnvelope::new(SnapshotSidecar {
+    let sidecar = encode_sidecar(&SnapshotSidecar {
         format_version: SNAPSHOT_FORMAT_VERSION,
         dim: u32::MAX,
         metric: VectorMetric::L2,
@@ -221,8 +222,7 @@ async fn dimension_u32_max_is_rejected_by_length_validation() {
         graph_len: 0,
         data_len: 0,
     })
-    .encode()
-    .unwrap();
+    .expect("sidecar record encodes");
     let store = store_with(vec![
         (manifest_key(KS), manifest.clone()),
         (sidecar_key(KS, 0), sidecar.clone()),
@@ -249,7 +249,7 @@ async fn dimension_u32_max_is_rejected_by_length_validation() {
 #[tokio::test]
 async fn declared_section_len_u64_max_is_rejected() {
     let manifest = manifest_bytes();
-    let sidecar = MetaEnvelope::new(SnapshotSidecar {
+    let sidecar = encode_sidecar(&SnapshotSidecar {
         format_version: SNAPSHOT_FORMAT_VERSION,
         dim: DIM,
         metric: VectorMetric::L2,
@@ -269,8 +269,7 @@ async fn declared_section_len_u64_max_is_rejected() {
         graph_len: u64::MAX,
         data_len: 0,
     })
-    .encode()
-    .unwrap();
+    .expect("sidecar record encodes");
     let store = store_with(vec![
         (manifest_key(KS), manifest.clone()),
         (sidecar_key(KS, 0), sidecar.clone()),

@@ -2,7 +2,7 @@
 //! (ported from the #2132 fuzz lane, task #2214 round 2). Shared harness
 //! lives in `super::support`.
 
-use crate::snapshot::codec::ChunkHeader;
+use crate::snapshot::codec::decode_chunk_record;
 use crate::snapshot::legacy::{decode_manifest, decode_sidecar};
 use crate::snapshot::{read_manifest, HNSW_RS_VERSION, SNAPSHOT_FORMAT_VERSION};
 
@@ -33,7 +33,7 @@ fn writer_seeds_round_trip_through_decoders() {
         assert!(decoded.quantization.is_none());
     });
     run_case("roundtrip_chunk", None, None, &chunk, || {
-        let header: ChunkHeader = bincode::deserialize(&chunk).unwrap();
+        let header = decode_chunk_record(&chunk).unwrap();
         assert_eq!(header.idx, 0);
         assert_eq!(header.crc32, crc32fast::hash(&[]));
         assert_eq!(header.bytes, Vec::<u8>::new());

@@ -8,9 +8,17 @@ use shamir_wal::{WalEntryV2, WalOpV2};
 use super::super::record::{admission_for, Admission};
 
 const CAP: u64 = 32 * 1024 * 1024;
+
+/// The table token the import charges for a real table. Postcard encodes it as
+/// a LEB128 varint, so a 64-bit hash costs 1..=10 bytes — never the fixed 8 of
+/// the bincode generation these lengths were once modelled on.
+fn table_token() -> u64 {
+    shamir_db::engine::table::table_token_for("table")
+}
+
 fn put(body_len: usize) -> WalOpV2 {
     WalOpV2::Put {
-        table_id_interned: 0,
+        table_id_interned: table_token(),
         rid: RecordId([0; 16]),
         body: Bytes::from(vec![b'x'; body_len]),
     }
@@ -22,7 +30,7 @@ fn fixed_entry() -> WalEntryV2 {
         started_at_ns: 0,
         commit_version: 0,
         ops: vec![WalOpV2::CounterDelta {
-            table_id_interned: 0,
+            table_id_interned: table_token(),
             delta: 0,
         }],
         interner_delta: vec![],
@@ -31,13 +39,40 @@ fn fixed_entry() -> WalEntryV2 {
             actor: Actor::System,
             tx_id: 0,
             timestamp_ns: 0,
-            table_names: vec![(0, "table".into())],
+            table_names: vec![(table_token(), "table".into())],
             extra_changes: vec![],
         }),
     }
 }
 fn fixed() -> u64 {
     fixed_entry().encoded_len().unwrap() as u64
+}
+
+/// Encoded row charge of the SMALLEST length that still exceeds a 512th of the
+/// cap (`CAP / 512 = 65_536`), so 512 such rows cross the BYTE bound and the
+/// split at row 512 is decided by bytes rather than by `RECORDS_PER_TX`.
+///
+/// The body length is solved against the real `WalOpV2::encoded_len` instead of
+/// a hand-written byte model: a Postcard `Put` is a one-byte variant tag, a
+/// varint table token, a varint length plus the 16-byte rid and a varint body
+/// length, so the bincode-era 65_504 literal no longer lands on that boundary.
+/// Every candidate below keeps the three-byte body-length varint, so the
+/// encoded length moves one byte per body byte and the step lands on `target`
+/// exactly.
+fn row_just_above_a_512th_of_the_cap() -> u64 {
+    let target = CAP / 512 + 1;
+    let mut body_len = (CAP / 512) as usize;
+    loop {
+        let encoded = put(body_len).encoded_len() as u64;
+        if encoded == target {
+            return encoded;
+        }
+        if encoded > target {
+            body_len -= (encoded - target) as usize;
+        } else {
+            body_len += (target - encoded) as usize;
+        }
+    }
 }
 
 #[test]
@@ -100,8 +135,8 @@ fn encoded_cap_is_inclusive() {
 }
 
 #[test]
-fn batch_of_65504_byte_bodies_splits_before_row_512() {
-    let row = put(65_504).encoded_len() as u64;
+fn batch_of_rows_above_a_512th_of_the_cap_splits_before_row_512() {
+    let row = row_just_above_a_512th_of_the_cap();
     let empty_fixed = fixed();
     let mut pending = 0;
     let mut batch = 0u64;
@@ -128,7 +163,7 @@ fn batch_of_65504_byte_bodies_splits_before_row_512() {
 
 #[test]
 fn counted_entry_operations_split_before_row_512() {
-    let row = put(65_504).encoded_len() as u64;
+    let row = row_just_above_a_512th_of_the_cap();
     let fixed = fixed();
     let rows_512 = fixed + row * 512;
     assert!(rows_512 > CAP);

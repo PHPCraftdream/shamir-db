@@ -5,6 +5,7 @@
 pub mod gate_visibility;
 pub mod journal;
 pub mod meta;
+pub(crate) mod record_blob;
 pub mod seed;
 
 // Preserved historical module paths (the modules moved into `journal/`;

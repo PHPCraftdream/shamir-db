@@ -2,10 +2,11 @@
 //! lane, task #2214 round 2).
 //!
 //! Seeds are produced ONLY by the in-crate writers:
-//! * manifest/sidecar envelopes via `MetaEnvelope::new(..).encode()` — the
-//!   exact writer path `codec.rs` uses in `dump_snapshot_with_gen`;
-//! * chunk records via `bincode::serialize(&ChunkHeader{..})` — the exact
-//!   shape `stream_section` writes;
+//! * manifest/sidecar records via `codec::encode_manifest` /
+//!   `codec::encode_sidecar` - the exact writer path `codec.rs` uses in
+//!   `dump_snapshot_with_gen`;
+//! * chunk records via `codec::encode_chunk_record` - the exact shape
+//!   `stream_section` writes;
 //! * integrity records via the codec's own `integrity_bytes`.
 //!
 //! No hand-typed serialized literals. Every decoder invocation is
@@ -23,21 +24,26 @@
 //!   quantized consistency check; `validate_basename`; per-chunk `idx` and
 //!   crc32 verification (`stream_section_to_file`); cross-section crc32;
 //!   `verify_section_len`.
-//! * `codec.rs`: `SNAPSHOT_FORMAT_VERSION = 2`,
-//!   `SNAPSHOT_SUPPORTED_VERSIONS = &[1, 2]`, `HNSW_RS_VERSION = "0.3.5"`.
+//! * `codec.rs`: `SNAPSHOT_FORMAT_VERSION = 3`,
+//!   `SNAPSHOT_SUPPORTED_VERSIONS = &[3]`, record magics `SVM1`/`SVS1`/`SVC1`
+//!   with the `MANIFEST_RECORD_MAX_BYTES` (64 KiB), `SIDECAR_RECORD_MAX_BYTES`
+//!   (1 GiB) and `CHUNK_RECORD_MAX_BYTES` (1 MiB + 64) decode budgets
+//!   enforced BEFORE any payload byte is decoded, `HNSW_RS_VERSION = "0.3.5"`.
 //! * `manifest.rs`: `validate_basename` (portable filename component incl.
 //!   Windows reserved names), `verify_integrity` (crc32 over
 //!   `len || manifest || sidecar`).
 //!
 //! Absent caps (verified by reading the source, asserted where cheap):
-//! * `MetaEnvelope` carries NO payload-size limit and NO checksum of its
-//!   own; `bincode::serialize`/`deserialize` are called with default
-//!   options, i.e. NO `with_limit` byte budget. Excessive allocation is
-//!   bounded only by serde's `size_hint` caution cap (4096) inside serde's
-//!   `Vec`/`String` deserialization. `streaming_acceptance/
-//!   allocation_counter.rs` already installs the process-wide
-//!   `#[global_allocator]` for this test binary — a second allocator is
-//!   illegal, so no test-only allocation instrumentation is added here.
+//! * the record frame and payloads carry NO checksum of their own (the chunk
+//!   body crc32 and the `SVI\x01` metadata companion are separate records),
+//!   so a payload-byte substitution inside one valid record can still decode
+//!   silently. Decode budgets bound the INPUT, not the declared element
+//!   counts: excessive allocation is bounded by serde's `size_hint` caution
+//!   cap (4096) inside serde's `Vec`/`String` deserialization plus the
+//!   postcard varint width. `streaming_acceptance/allocation_counter.rs`
+//!   already installs the process-wide `#[global_allocator]` for this test
+//!   binary — a second allocator is illegal, so no test-only allocation
+//!   instrumentation is added here.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
@@ -45,12 +51,14 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use shamir_index_core::kind::VectorMetric;
-use shamir_index_core::meta_envelope::MetaEnvelope;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::{KvOp, RecordKey, Store};
 use shamir_types::types::record_id::RecordId;
 
-use crate::snapshot::codec::{chunk_key, manifest_key, sidecar_key, ChunkHeader};
+use crate::snapshot::codec::{
+    chunk_key, encode_chunk_record, encode_manifest, encode_sidecar, manifest_key, sidecar_key,
+    ChunkHeader,
+};
 use crate::snapshot::legacy::decode_manifest;
 use crate::snapshot::manifest::{integrity_bytes, integrity_key};
 use crate::snapshot::{
@@ -166,9 +174,9 @@ pub(crate) fn rid(seed: u8) -> RecordId {
 }
 
 /// Exactly the manifest `dump_snapshot_with_gen` would write for a fresh
-/// non-quantized snapshot (codec.rs: `MetaEnvelope::new(manifest)`).
+/// non-quantized snapshot (codec.rs: `encode_manifest`).
 pub(crate) fn manifest_bytes() -> Vec<u8> {
-    MetaEnvelope::new(SnapshotManifest {
+    encode_manifest(&SnapshotManifest {
         format_version: SNAPSHOT_FORMAT_VERSION,
         gen: 0,
         graph_chunks: 1,
@@ -179,15 +187,14 @@ pub(crate) fn manifest_bytes() -> Vec<u8> {
         qbasename: String::new(),
         delta_applied_upto: 0,
     })
-    .encode()
-    .unwrap()
+    .expect("manifest record encodes")
 }
 
 pub(crate) fn manifest_with_version(version: u16) -> Vec<u8> {
     // Mutate the writer's seed field-by-field via the writer itself: rebuild
     // the struct and re-encode (never hand-edit serialized bytes to obtain a
     // valid seed).
-    MetaEnvelope::new(SnapshotManifest {
+    encode_manifest(&SnapshotManifest {
         format_version: version,
         gen: 0,
         graph_chunks: 1,
@@ -198,8 +205,7 @@ pub(crate) fn manifest_with_version(version: u16) -> Vec<u8> {
         qbasename: String::new(),
         delta_applied_upto: 0,
     })
-    .encode()
-    .unwrap()
+    .expect("manifest record encodes")
 }
 
 pub(crate) fn valid_vectors() -> Vec<(usize, Vec<f32>)> {
@@ -207,13 +213,13 @@ pub(crate) fn valid_vectors() -> Vec<(usize, Vec<f32>)> {
 }
 
 /// Exactly the sidecar `dump_snapshot_with_gen` would write for a small
-/// non-quantized snapshot (codec.rs: `MetaEnvelope::new(sidecar)`).
+/// non-quantized snapshot (codec.rs: `encode_sidecar`).
 pub(crate) fn sidecar_bytes(
     vectors: Vec<(usize, Vec<f32>)>,
     quantization: Option<Vec<u8>>,
     hnsw_rs_version: &str,
 ) -> Vec<u8> {
-    MetaEnvelope::new(SnapshotSidecar {
+    encode_sidecar(&SnapshotSidecar {
         format_version: SNAPSHOT_FORMAT_VERSION,
         dim: DIM,
         metric: VectorMetric::L2,
@@ -233,13 +239,12 @@ pub(crate) fn sidecar_bytes(
         graph_len: 0,
         data_len: 0,
     })
-    .encode()
-    .unwrap()
+    .expect("sidecar record encodes")
 }
 
 /// Manifest declaring one quantized graph + data section (writer-stamped).
 pub(crate) fn quant_manifest_bytes() -> Vec<u8> {
-    MetaEnvelope::new(SnapshotManifest {
+    encode_manifest(&SnapshotManifest {
         format_version: SNAPSHOT_FORMAT_VERSION,
         gen: 0,
         graph_chunks: 1,
@@ -250,8 +255,7 @@ pub(crate) fn quant_manifest_bytes() -> Vec<u8> {
         qbasename: "shamirq".to_string(),
         delta_applied_upto: 0,
     })
-    .encode()
-    .unwrap()
+    .expect("manifest record encodes")
 }
 
 /// Metadata set for a quantizer-consistent store: manifest declaring
@@ -273,16 +277,19 @@ pub(crate) fn quantized_entries(manifest: &[u8], sidecar: &[u8]) -> Vec<(RecordK
 
 /// The chunk record `stream_section` writes for a zero-length section.
 pub(crate) fn empty_chunk() -> Vec<u8> {
-    bincode::serialize(&ChunkHeader {
+    encode_chunk_record(&ChunkHeader {
         idx: 0,
         crc32: crc32fast::hash(&[]),
         bytes: Vec::new(),
     })
-    .unwrap()
+    .expect("chunk record encodes")
+    .to_vec()
 }
 
 pub(crate) fn chunk_with(idx: u32, crc32: u32, bytes: Vec<u8>) -> Vec<u8> {
-    bincode::serialize(&ChunkHeader { idx, crc32, bytes }).unwrap()
+    encode_chunk_record(&ChunkHeader { idx, crc32, bytes })
+        .expect("chunk record encodes")
+        .to_vec()
 }
 
 pub(crate) async fn store_with(entries: Vec<(RecordKey, Vec<u8>)>) -> Arc<dyn Store> {

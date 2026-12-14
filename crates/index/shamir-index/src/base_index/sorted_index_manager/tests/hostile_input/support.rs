@@ -19,56 +19,34 @@ use std::time::Duration;
 
 use crate::base_index::sorted_index_manager::SortedIndexDefinition;
 pub(crate) use crate::base_index::sorted_index_manager::SortedIndexManager;
+pub(crate) use crate::durable_family::{self, FAMILY_HEADER_BYTES};
 pub(crate) use crate::tests::support::allocation_counter::Window;
 pub(crate) use crate::IndexState;
 
 /// Per-loader allocation bounds.
 ///
-/// `inner.rs::load` attempts the four Vec tiers SEQUENTIALLY. The pinned bincode's `size_hint::cautious` (serde
-/// 1.0.229 `core/private/size_hint.rs:12-21`) caps each collection's
-/// cautious reservation at 1 MiB per container, so a crafted hostile
-/// input that presents each nested declared count before failing can
-/// drive ONE reserve PER `Vec` DESERIALIZED FIELD, per tier.
+/// `inner.rs::load` decodes exactly ONE shape now (the four-tier `bincode`
+/// chain is gone), through `crate::durable_family::open`. The pinned bincode's
+/// `size_hint::cautious` (serde 1.0.229 `core/private/size_hint.rs:12-21`) caps
+/// each collection's cautious reservation at 1 MiB per container, so a crafted
+/// hostile input that presents each nested declared count before failing can
+/// drive ONE reserve PER `Vec` DESERIALIZED FIELD.
 ///
-/// Exact `Vec` fields per tier (observed in
-/// `base_index/meta/sorted_index_definition.rs`):
-/// - Tier 1 current `SortedIndexDefinition` (lines 39-55): outer
-///   `Vec<SortedIndexDefinition>`, `field_path: Vec<u64>` (line 44),
-///   `included_fields: Vec<Vec<String>>` (line 49), and each inner
-///   `Vec<String>` — 4 reserves. (`included_fields_interned` is
-///   `#[serde(skip)]` at line 54, so it never reserves.)
-/// - Tier 2 `SortedIndexDefinitionNoState` (lines 257-264): same four
-///   shapes — outer, `field_path` (line 259), `included_fields` outer
-///   (line 261), each inner `Vec<String>` — 4 reserves.
-/// - Tier 3 `SortedIndexDefinitionLegacyCovering` (pre-F-71 covering
-///   layout): the same four shapes — 4 reserves.
-/// - Tier 4 `SortedIndexDefinitionV1` (lines 225-228): outer plus
-///   `field_path: Vec<u64>` — 2 reserves.
+/// Exact `Vec` fields of the current `SortedIndexDefinition`
+/// (`base_index/meta/sorted_index_definition.rs`): outer
+/// `Vec<SortedIndexDefinition>`, `field_path: Vec<u64>`,
+/// `included_fields: Vec<Vec<String>>`, and each inner `Vec<String>` — 4
+/// reserves. (`included_fields_interned` is `#[serde(skip)]`, so it never
+/// reserves.)
 ///
-/// Upper bound across the four sequential attempts: 4 + 4 + 4 + 2 = 14 MiB.
-/// The prior 4 MiB bound was under-derived for the fully hostile
-/// nested-count input above.
-///
-/// Margin: +256 KiB is a small CODE-BASED input/scratch allowance, NOT a
-/// measured result — the actual input fixtures are < 100 B and the
-/// manager/store scaffolding is bounded, but we do not claim a measured
-/// allocation total. The tombstone loaders (`ddl.rs:73-88,553-568`)
-/// decode a single `Vec<u64>` / `Vec<(u64, u64)>` (regular/unique hash
-/// flags are handled separately), so they only ever hit ONE such
-/// reserve → 1 x 1 MiB plus the same modest margin → 1.5 MiB.
-///
-/// Large declared counts stay capped by the cautious reservation per tier;
-/// we do NOT derive a larger bound from the whole input (the fixed
-/// production input is only ~70 B).
-///
-/// NOTE on the defs V1 fixture: the CI-measured allocation of
-/// 2,103,491 B is BELOW this corrected bound (14 MiB + 256 KiB) — it is
-/// therefore NOT an allocation-bound concern. The hostile input there is
-/// asserted to be refused (no legacy-format data-loss reinterpretation: a
-/// legacy-tier accept that silently discards newer fields is a defect),
-/// not measured against the allocation window.
-pub(crate) const MAX_DEFS_ALLOC_BYTES: usize = 14 * 1024 * 1024 + 256 * 1024;
-pub(crate) const MAX_TOMBSTONE_ALLOC_BYTES: usize = 3 * 1024 * 1024 / 2;
+/// Bound: 4 * 1 MiB, plus a +256 KiB CODE-BASED input/scratch allowance (NOT a
+/// measured result — the hostile fixtures are < 100 B and the manager/store
+/// scaffolding is bounded). The tombstone loaders (`ddl.rs`) decode a single
+/// `Vec<u64>` / `Vec<(u64, u64)>` (regular/unique hash flags are handled
+/// separately), so they only ever hit ONE such reserve → 1 MiB plus the same
+/// modest margin.
+pub(crate) const MAX_DEFS_ALLOC_BYTES: usize = 4 * 1024 * 1024 + 256 * 1024;
+pub(crate) const MAX_TOMBSTONE_ALLOC_BYTES: usize = 1024 * 1024 + 256 * 1024;
 
 pub(crate) const WATCHDOG: Duration = Duration::from_secs(2);
 pub(crate) const WORKER_STACK: usize = 32 * 1024 * 1024;
@@ -165,10 +143,29 @@ pub(crate) fn run_case(name: &str, case: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// Rewrites a u64 LE field at a known encoder offset.
-pub(crate) fn set_u64(input: &[u8], offset: usize, value: u64) -> Vec<u8> {
-    let mut m = input.to_vec();
-    m[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+/// LEB128 varint, postcard's length encoding. Test-only: it builds hostile
+/// declared lengths, never an expected payload.
+pub(crate) fn varint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// Rewrites the payload's declared collection count — the first payload byte
+/// (`FAMILY_HEADER_BYTES` into the framed record, a varint). Every caller
+/// asserts the producer's own count byte first, so the hostile varint simply
+/// replaces that byte.
+pub(crate) fn set_declared_count(input: &[u8], value: u64) -> Vec<u8> {
+    let mut m = input[..FAMILY_HEADER_BYTES].to_vec();
+    m.extend_from_slice(&varint(value));
+    m.extend_from_slice(&input[FAMILY_HEADER_BYTES + 1..]);
     m
 }
 
@@ -258,14 +255,15 @@ pub(crate) fn produce_ren_seed() -> (Vec<u8>, Vec<(u64, u64)>) {
 pub(crate) fn run_single_case<T>(
     name: String,
     load: Loader<T>,
-    seed_bytes: Vec<u8>,
-    seed: Vec<T>,
+    family: u8,
+    seeded: (Vec<u8>, Vec<T>),
     hostile: Vec<u8>,
     at: (usize, u8),
     max_alloc_bytes: usize,
 ) where
     T: DeserializeOwned + Serialize + Clone + Debug + PartialEq + Send + 'static,
 {
+    let (seed_bytes, seed) = seeded;
     let (offset, byte) = at;
     let label = name.clone();
     run_case(&name, move || {
@@ -296,7 +294,7 @@ pub(crate) fn run_single_case<T>(
                      (offset {offset}, byte {byte:#04x}) — byte ignored, input {}",
                     hex_head(&hostile)
                 );
-                let re = bincode::serialize(&v).expect("re-encode accepted value");
+                let re = durable_family::seal(family, &v).expect("re-encode accepted value");
                 let v2 = load(&re).expect("case {label}: re-encode of accepted value refused");
                 assert_eq!(
                     v2,
@@ -317,6 +315,7 @@ pub(crate) fn run_single_case<T>(
 pub(crate) fn run_prefix_cases<T>(
     label: &str,
     load: &Loader<T>,
+    family: u8,
     seed_bytes: &[u8],
     seed: Vec<T>,
     max_alloc_bytes: usize,
@@ -327,8 +326,8 @@ pub(crate) fn run_prefix_cases<T>(
         run_single_case(
             format!("{label} prefix len {len}"),
             Arc::clone(load),
-            seed_bytes.to_vec(),
-            seed.clone(),
+            family,
+            (seed_bytes.to_vec(), seed.clone()),
             seed_bytes[..len].to_vec(),
             (len, 0),
             max_alloc_bytes,
@@ -341,6 +340,7 @@ pub(crate) fn run_prefix_cases<T>(
 pub(crate) fn run_mutation_matrix<T>(
     label: &str,
     load: &Loader<T>,
+    family: u8,
     seed: &[T],
     seed_bytes: &[u8],
     stride: usize,
@@ -358,8 +358,8 @@ pub(crate) fn run_mutation_matrix<T>(
             run_single_case(
                 format!("{label} offset {offset} byte {byte:#04x}"),
                 Arc::clone(load),
-                seed_bytes.to_vec(),
-                seed.to_vec(),
+                family,
+                (seed_bytes.to_vec(), seed.to_vec()),
                 mutated,
                 (offset, byte),
                 max_alloc_bytes,
@@ -388,8 +388,12 @@ pub(crate) fn assert_codec_refusal<T: Debug>(
     }
 }
 
-pub(crate) fn assert_random_and_bomb<T>(label: &str, load: &Loader<T>, payload_len: usize)
-where
+pub(crate) fn assert_random_and_bomb<T>(
+    label: &str,
+    load: &Loader<T>,
+    family: u8,
+    payload_len: usize,
+) where
     T: DeserializeOwned + Serialize + Debug + PartialEq + 'static,
 {
     for rng_seed in [0xdead_beefu64, 0x0f1e_2d3c, 0x1234_abcd] {
@@ -399,7 +403,7 @@ where
             Err(DbError::Codec(_)) => {}
             Err(e) => panic!("{label} rng seed {rng_seed:#x}: non-Codec error {e}"),
             Ok(v) => {
-                let re = bincode::serialize(&v).expect("re-encode");
+                let re = durable_family::seal(family, &v).expect("re-encode");
                 let again = load(&re).expect("re-decode accepted value");
                 assert_eq!(again, v, "{label} rng seed {rng_seed:#x} unstable");
             }
@@ -420,6 +424,7 @@ where
 pub(crate) fn assert_seed_roundtrip<T>(
     label: &str,
     load: &Loader<T>,
+    family: u8,
     bytes: &[u8],
     seed: &[T],
     max_alloc_bytes: usize,
@@ -435,7 +440,7 @@ pub(crate) fn assert_seed_roundtrip<T>(
     );
     assert_eq!(decoded, seed, "{label} decode(encode(x)) != x");
     assert_eq!(
-        bincode::serialize(&decoded).expect("re-encode"),
+        durable_family::seal(family, &decoded).expect("re-encode"),
         bytes,
         "{label} encoder not canonical"
     );
