@@ -211,7 +211,7 @@ describe('PlainFrameSocket dispatch under hostile peer bytes', () => {
     expect(mutants.length).toBe(3);
   });
 
-  it('empty and proper prefixes deliver nothing and end in the peer close marker', () => {
+  it('an empty prefix closes cleanly and a proper prefix closes with a truncated-frame error', () => {
     let cases = 0;
     for (const m of prefixMutants(seed)) {
       const d = deliver(m.bytes, [m.bytes]);
@@ -219,14 +219,18 @@ describe('PlainFrameSocket dispatch under hostile peer bytes', () => {
         expect(d.syncThrow).toBeUndefined();
         expect(d.messages).toHaveLength(0);
         expect(d.closeFired).toBe(true);
-        expect(d.closeErr).toBeUndefined();
+        if (m.bytes.length === 0) {
+          expect(d.closeErr).toBeUndefined();
+        } else {
+          expect(d.closeErr?.message).toBe('truncated frame at close');
+        }
       });
       cases++;
     }
     expect(cases).toBe(seed.length);
   });
 
-  it('zero declared length is the peer close marker, closed by the reader itself', () => {
+  it('zero declared length is the peer close marker, trailing bytes are reported', () => {
     // Real producer seed with a rewritten real 4-byte header (declared 0):
     // NOT a hand-typed prefix, and delivered with forceClose=false so the
     // close can only come from the reader's own zero-length handling — the
@@ -235,7 +239,8 @@ describe('PlainFrameSocket dispatch under hostile peer bytes', () => {
     expect(d.syncThrow).toBeUndefined();
     expect(d.messages).toHaveLength(0);
     expect(d.closeFired).toBe(true);
-    expect(d.closeErr).toBeUndefined();
+    // The reader reports bytes that trail the close marker instead of dropping them.
+    expect(d.closeErr?.message).toBe('bytes after close marker');
     expect(d.destroyed).toBe(true);
   });
 

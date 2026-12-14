@@ -19,9 +19,10 @@ use std::time::Duration;
 #[path = "fixtures/handshake.rs"]
 mod fixture;
 
-use fixture::{WireAuthInit, WireAuthOk, WireChallenge, WireClientProof};
+use fixture::{WireAuthInit, WireAuthOk, WireClientProof};
 use rmp_serde::{from_slice, to_vec_named};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 const HANG_LIMIT: Duration = Duration::from_secs(2);
 const DIAG_HEX_MAX: usize = 128;
@@ -178,6 +179,20 @@ fn seed_init() -> WireAuthInit {
         binding_mode: 1,
         version: 1,
     }
+}
+
+/// The v1 (pre-identity) challenge shape: the server still answers it to v1 clients,
+/// so its hostile-byte contract stays pinned here, apart from the v2 fixture.
+#[derive(Serialize, Deserialize)]
+struct WireChallenge {
+    #[serde(with = "serde_bytes")]
+    salt: Vec<u8>,
+    memory_kb: u32,
+    time: u32,
+    parallelism: u32,
+    argon2_version: u8,
+    #[serde(with = "serde_bytes")]
+    server_nonce: Vec<u8>,
 }
 
 fn seed_challenge() -> WireChallenge {
