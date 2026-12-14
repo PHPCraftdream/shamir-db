@@ -147,7 +147,7 @@ pub(super) struct DeltaOffsets {
 
 /// Width of the postcard varint the encoder emits for `value`.
 fn varint_width(value: u64) -> usize {
-    postcard::to_bytes(&value).expect("u64 encodes").len()
+    postcard::to_allocvec(&value).expect("u64 encodes").len()
 }
 
 pub(super) fn delta_offsets(envelope: &[u8], ops: &[DeltaOp]) -> DeltaOffsets {
@@ -155,7 +155,7 @@ pub(super) fn delta_offsets(envelope: &[u8], ops: &[DeltaOp]) -> DeltaOffsets {
     let seq_len = crate::snapshot::codec::RECORD_MAGIC_LEN;
     let count_width = varint_width(ops.len() as u64);
     let first_tag = seq_len + count_width;
-    let first_op = postcard::to_bytes(&ops[0]).expect("seed first op must encode");
+    let first_op = postcard::to_allocvec(&ops[0]).expect("seed first op must encode");
     // The op ends with its `Vec<f32>`: DIM f32 values preceded by the length.
     let first_vec_len =
         first_tag + first_op.len() - varint_width(DIM as u64) - DIM * std::mem::size_of::<f32>();
