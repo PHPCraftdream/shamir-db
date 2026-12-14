@@ -72,6 +72,9 @@ pub(in crate::shamir_db) mod admin_db_schema_migration;
 #[path = "admin_db/visibility_sample/mod.rs"]
 mod visibility_sample;
 
+#[path = "admin_db/reply_carrier/mod.rs"]
+mod reply_carrier;
+
 // ── admin_meta/ — buffer config, list, describe, access ────────────────────
 
 #[path = "admin_meta/admin_buffer.rs"]
