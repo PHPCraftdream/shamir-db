@@ -72,7 +72,7 @@ pub enum PostcardError {
 /// ```
 pub fn to_bytes<T>(value: &T) -> Result<Bytes, PostcardError>
 where
-    T: Serialize,
+    T: Serialize + ?Sized,
 {
     postcard::to_stdvec(value)
         .map(Bytes::from)
