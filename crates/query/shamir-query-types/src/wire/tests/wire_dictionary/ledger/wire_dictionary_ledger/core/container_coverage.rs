@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_tests::{Corpus, SnapAttr};
 use crate::wire::tests::wire_dictionary::scan::wire_dictionary_scan_typegraph::reachable_syn;
 
+use super::super::removal_register::surface_scan;
 use super::detector::converted_types;
 use super::named_only::{
     validate_named_only_helper_state, validate_named_only_helpers,
@@ -24,6 +25,13 @@ pub(in crate::wire::tests::wire_dictionary) struct LedgerReport {
     pub(in crate::wire::tests::wire_dictionary) covered: usize,
     pub(in crate::wire::tests::wire_dictionary) open: usize,
     pub(in crate::wire::tests::wire_dictionary) named_descendants: usize,
+    /// Lane A1 (task #2031): the whole-product named-surface count of
+    /// `wire_dictionary_ledger/removal_register/surface_scan.rs`, the
+    /// mechanical counterpart of the per-type conversion evidence this report
+    /// already counts. It is an inventory unit (product `*.rs` files under
+    /// `crates/`), never a coverage claim; the register gate that ratchets it
+    /// is `wire_dictionary_ledger/removal_register/register.rs`.
+    pub(in crate::wire::tests::wire_dictionary) named_surface: usize,
 }
 
 pub(in crate::wire::tests::wire_dictionary) fn is_covered(
@@ -182,9 +190,10 @@ pub(in crate::wire::tests::wire_dictionary) fn report(
         covered,
         open,
         named_descendants: union.len(),
+        named_surface: surface_scan::workspace_total()?,
     };
     eprintln!(
-        "ratchet named={} pending={:?} classified={} converted={} hooks={} containers={} covered={} open={} named_descendants={}",
+        "ratchet named={} pending={:?} classified={} converted={} hooks={} containers={} covered={} open={} named_descendants={} named_surface={}",
         report.named,
         report.pending_by_step,
         report.classified,
@@ -193,7 +202,8 @@ pub(in crate::wire::tests::wire_dictionary) fn report(
         report.containers,
         report.covered,
         report.open,
-        report.named_descendants
+        report.named_descendants,
+        report.named_surface
     );
     Ok(report)
 }

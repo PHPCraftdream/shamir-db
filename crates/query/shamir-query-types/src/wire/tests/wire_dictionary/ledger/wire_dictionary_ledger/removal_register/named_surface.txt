@@ -1,0 +1,114 @@
+# Lane A1 (task #2031, plan section 4 item 1): the removal register of the
+# legacy named NETWORK surface. Machine-checked by
+# crates/query/shamir-query-types/src/wire/tests/wire_dictionary/ledger/
+# wire_dictionary_ledger/removal_register/register.rs (fn check), which every wave must satisfy.
+#
+# The four counters below must each reach EXACTLY zero at release (report
+# section 4 item 1); until then they are pinned with the value OBSERVED in the
+# tree at this baseline and may only be lowered, never paid for by a removal.
+# The plan's owner questions (section 5: outer envelopes, auth frames, HTTP
+# login, observability, napi Buffer ABI, shell output, replication event
+# interior, local contracts) are OPEN: no identity below covers them, and
+# nothing in this register decides them. Local-only named codecs (shell
+# projection, WASM guest, storage/signing bytes) are deliberately NOT counted
+# here; they only appear in the mechanical [tokens] baseline.
+#
+# Identity row columns (TAB separated, sorted and unique by the whole row):
+#   class      emitter | acceptor | selector | fixture  (the four counters)
+#   boundary   stable slug of the exchange boundary
+#   root_slot  wire root (or root.member of a bin/slot) the identity carries
+#   direction  c2s | s2c | both | -  (local-only identities are not listed)
+#   producer   short symbol that writes the named bytes, or -
+#   acceptor   short symbol that reads them, or -
+#   fixture    positive legacy fixture symbol (fixture rows only), or -
+#   consumer   short owner of the reading side, or -
+#   path       repository-relative probe file
+#   token      spelling that must occur there while the row is live
+#   state      live | retired
+# A LIVE row whose token is gone from its file is stale; the wave that removed
+# the mechanism retires the row in the same change. A RETIRED row whose token
+# is back is a resurrection and fails. Retired rows are kept forever.
+#
+# [counters] class<TAB>live rows; must equal the live rows of [identities].
+[counters]
+acceptor	9
+emitter	15
+fixture	6
+selector	12
+# [identities] the legacy named-network identities, OBSERVED at this baseline.
+[identities]
+acceptor	client-mux	DbResponse	s2c	-	classify_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	classify_frame	live
+acceptor	db-body	DbRequest	c2s	-	decode_db_request_named	-	server-db-handler	crates/query/shamir-query-types/src/wire/preflight/request_decode.rs	BodyCodec::Named	live
+acceptor	db-rest	DbRequest	c2s	-	named_body_is_one_value	-	http-rest-executor	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	named_body_is_one_value	live
+acceptor	native-db	DbRequest	c2s	-	native_handler_named_decode	-	server-db-handler	crates/server/shamir-server/src/engine/db_handler/repo_admin/native_handler.rs	BodyCodec::Named	live
+acceptor	reply-decode	DbResponse	s2c	-	decode_db_response_named_fallback	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/decode.rs	BodyCodec::Named	live
+acceptor	rust-client-api	DbResponse	s2c	-	client_decode_db_response	-	rust-client	crates/client/shamir-client/src/client/api/codec.rs	BodyCodec	live
+acceptor	rust-client-grant	QueryResult.value	s2c	-	grant_reader_sniff	-	rust-client	crates/client/shamir-client/src/client/subscription/grant_reader.rs	sniff_root	live
+acceptor	token-ws	DbRequest	c2s	-	token_loop_named_decode	-	token-ws-server	crates/server/shamir-sync/src/sync/connection/token_ws/token_loop.rs	BodyCodec::Named	live
+acceptor	ts-client	QueryResult.value	s2c	-	namedGrantFromValue	-	ts-sdk	crates/client/shamir-client-ts/src/core/client/db.ts	namedGrantFromValue	live
+emitter	builder-public	BatchRequest	c2s	Batch::to_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_vec_named	live
+emitter	client-dial	DbRequest	c2s	encode_named_into	-	-	server-db-handler	crates/client/shamir-client/src/client/api/codec.rs	encode_named_into	live
+emitter	db-body	DbResponse	s2c	encode_reply_named	-	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	to_vec_named	live
+emitter	db-rest	DbResponse	s2c	http_rest_encode_reply	-	-	rest-client	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	BodyCodec::Named	live
+emitter	db-rest-ping	DbResponse.Pong	s2c	launcher_named_ping	-	-	python-reference-datadir	crates/server/shamir-server/src/engine/server/server_launcher/http/launcher.rs	to_vec_named	live
+emitter	native-db	DbResponse	s2c	handler_core_encode_reply	-	-	rust-client	crates/server/shamir-server/src/engine/db_handler/handler/core.rs	encode_reply	live
+emitter	replication-event-interior	Pull.events.bin	s2c	repl_handler_events_named	-	-	follower-loop	crates/server/shamir-server/src/engine/db_handler/handlers/repl_handler.rs	to_vec_named	live
+emitter	replication-event-interior-inproc	Pull.events.bin	s2c	in_process_events_named	-	-	follower-loop	crates/server/shamir-sync/src/sync/replication/transport/in_process.rs	to_vec_named	live
+emitter	replication-transport	ReplRequest	both	prod_factory_named	-	-	follower-dial	crates/server/shamir-sync/src/sync/replication/transport/prod_factory.rs	BodyCodec::Named	live
+emitter	subscription-ack	DbResponse	s2c	subscribe_handler_encode_reply	-	-	grant-readers	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	encode_reply	live
+emitter	subscription-bridge	SubscriptionPush.data.bin	s2c	BridgeProfile::from_request	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/core/profile.rs	BodyCodec::Named	live
+emitter	subscription-cache	SubscriptionData	s2c	deliver_cache_named	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/cache/deliver_cache.rs	BodyCodec	live
+emitter	subscription-reactive	QueryResult.value	s2c	reactive_nested_named	-	-	ts-named-grant-scan	crates/server/shamir-server/src/engine/subscriptions/flow/reactive.rs	to_vec_named	live
+emitter	sync-request-loop	SessionResponse	s2c	request_loop_write_named	-	-	native-client	crates/server/shamir-sync/src/sync/connection/request_loop.rs	write_named	live
+emitter	token-ws	DbResponse	s2c	token_loop_write_named	-	-	token-ws-client	crates/server/shamir-sync/src/sync/connection/token_ws/token_loop.rs	write_named	live
+fixture	builder-wire-ops-matrix	BatchRequest	c2s	builder-fixture-writer	-	wire_ops_matrix	query-builder-tests	crates/query/shamir-query-builder/tests/wire_ops_matrix.rs	to_vec_named	live
+fixture	e2e-legacy-capture	DbRequest.Ping	c2s	old-named-client	-	captured_named_ping_body	e2e-matrix	crates/devtools/shamir-e2e/tests/matrix/legacy/fixture.rs	captured_named_ping_body	live
+fixture	python-reference-datadir	DbResponse.Pong	s2c	reference-datadir-verifier	-	-	ci-reference-datadir	scripts/runners/make_reference_datadir.py	pong	live
+fixture	server-benches	BatchRequest	c2s	bench-senders	-	db_handler_rps	server-benches	crates/server/shamir-server/benches/db_handler_rps.rs	to_vec_named	live
+fixture	shell-raw-scram	DbRequest	c2s	raw-named-client	-	-	shell-admin-tests	crates/server/shamir-server/tests/admin/shell/access_activity/raw_scram.rs	to_vec_named	live
+fixture	ts-numeric-dial	DbResponse	s2c	-	-	default_named_request_bytes_unchanged	ts-suite	crates/client/shamir-client-ts/src/__tests__/connection/numeric-dial.test.ts	bodyCodec	live
+selector	body-codec-enum	-	-	BodyCodec	-	-	every-dial	crates/query/shamir-query-types/src/wire/preflight/root_sniff.rs	pub enum BodyCodec	live
+selector	body-codec-header	-	-	parse_body_codec_header	-	-	http-rest	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	BodyCodecHeaderError	live
+selector	bridge-profile	-	-	BridgeProfile	-	-	subscription-bridge	crates/server/shamir-server/src/engine/subscriptions/core/bridge.rs	BridgeProfile	live
+selector	builder-msgpack-conversion	-	-	to_request_via_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_request_via_msgpack	live
+selector	client-dial-option	-	-	with_body_codec	-	-	rust-client	crates/client/shamir-client/src/client/session/options.rs	with_body_codec	live
+selector	cohort-selector	-	-	CohortSelector::DEFAULT	-	-	subscription-bridge	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	CohortSelector	live
+selector	http-header-knob	-	-	X-Shamir-Body-Codec	-	-	http-clients	crates/net/shamir-transport-http/src/gate.rs	X-Shamir-Body-Codec	live
+selector	replication-factory-selector	-	-	build_prod_factory_with_codec	-	-	replication-dial	crates/server/shamir-sync/src/sync/replication/transport/prod_factory.rs	build_prod_factory_with_codec	live
+selector	root-sniff	-	-	sniff_root	-	-	every-dial	crates/query/shamir-query-types/src/wire/preflight/root_sniff.rs	pub fn sniff_root	live
+selector	ts-body-codec-option	-	-	bodyCodec	-	-	ts-sdk	crates/client/shamir-client-ts/src/core/types/connection.ts	bodyCodec?:	live
+selector	ts-client-codec-default	-	-	_bodyCodec	-	-	ts-sdk	crates/client/shamir-client-ts/src/core/client/client.ts	_bodyCodec	live
+selector	wire-mode-global	-	-	is_wire_mode	-	-	local-conversions	crates/query/shamir-query-types/src/wire/codec/entry.rs	is_wire_mode	live
+# [tokens] mechanical whole-product named-surface baseline (surface_scan.rs):
+# product `*.rs` under crates/ (no tests/benches/examples/node_modules/dist/
+# target segment, no dot-directory, no `*_tests.rs`/`*_test.rs` file),
+# non-overlapping hits of the four counted
+# spellings, keyed by `<group>/<crate>` + token. It may only shrink; a new pair
+# or a higher count fails, and all four counters at zero beside a non-zero
+# total is refused as a vacuous zero.
+[tokens]
+client/shamir-client	BodyCodec::Named	13
+client/shamir-client	to_vec_named	20
+client/shamir-client	write_named	2
+client/shamir-client-node	to_vec_named	3
+engine/shamir-db	BodyCodec::Named	1
+engine/shamir-db	to_vec_named	12
+engine/shamir-engine	to_vec_named	7
+engine/shamir-engine-table	to_vec_named	1
+foundation/shamir-types	to_vec_named	2
+index/shamir-index	to_vec_named	2
+index/shamir-index-core	to_vec_named	1
+net/shamir-connect	to_vec_named	5
+query/shamir-query-builder	to_vec_named	8
+query/shamir-query-types	BodyCodec::Named	10
+query/shamir-query-types	named_with	1
+query/shamir-query-types	to_vec_named	6
+query/shamir-wire-derive	named_with	41
+server/shamir-server	BodyCodec::Named	14
+server/shamir-server	to_vec_named	15
+server/shamir-server-security	BodyCodec::Named	3
+server/shamir-server-security	to_vec_named	24
+server/shamir-sync	BodyCodec::Named	4
+server/shamir-sync	to_vec_named	9
+server/shamir-sync	write_named	3
+wasm/shamir-sdk	to_vec_named	1
