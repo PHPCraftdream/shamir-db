@@ -18,8 +18,8 @@ use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 use shamir_connect::server::{
-    AuthInitView, AuthOkView, ListenerPolicy, ProofOutcome, ServerHandshake, ServerSecrets,
-    UserRecord,
+    AuthInitView, AuthOkView, IdentitySnapshot, ListenerPolicy, ProofOutcome, ServerHandshake,
+    ServerSecrets, UserRecord,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -112,7 +112,7 @@ where
         return None;
     };
     assert_eq!(init.binding_mode, BindingMode::TlsExporter as u8);
-    assert_eq!(init.version, ProtocolVersion::V1.as_u8());
+    assert_eq!(init.version, ProtocolVersion(2).as_u8());
     let Ok(username) = NormalizedUsername::from_raw(&init.user) else {
         return None;
     };
@@ -150,8 +150,14 @@ where
     ) else {
         return None;
     };
-    // Nonce-dependent values come from the handshake state itself.
-    let challenge = handshake.challenge();
+    // Nonce-dependent values come from the handshake state itself. The
+    // challenge identity is signed by the SAME signer whose key `auth_ok`
+    // later carries, so the client's continuity check accepts the peer.
+    let server_identity = Ed25519Keypair::from_seed(&[9; 32]);
+    let snapshot = IdentitySnapshot::single(server_identity.clone());
+    let challenge = handshake
+        .challenge_signed(&snapshot)
+        .expect("signed challenge");
     let mut challenge_wire = WireChallenge {
         salt: challenge.salt.to_vec(),
         memory_kb: challenge.kdf_params.memory_kb,
@@ -159,6 +165,15 @@ where
         parallelism: challenge.kdf_params.parallelism,
         argon2_version: challenge.kdf_params.argon2_version,
         server_nonce: challenge.server_nonce.to_vec(),
+        server_pub_key: challenge
+            .server_pub_key
+            .expect("v2 challenge carries the signer key")
+            .to_vec(),
+        challenge_sig: challenge
+            .challenge_sig
+            .expect("v2 challenge carries its signature")
+            .to_vec(),
+        challenge_rotation: Vec::new(),
     };
     match tweak {
         ChallengeTweak::None => {}
@@ -198,11 +213,7 @@ where
     let Ok(proof) = <[u8; 32]>::try_from(wire_proof.client_proof.as_slice()) else {
         return None;
     };
-    let Ok(outcome) = handshake.verify_proof(
-        &proof,
-        &Ed25519Keypair::from_seed(&[9; 32]),
-        SESSION_MAX_AGE_NS,
-    ) else {
+    let Ok(outcome) = handshake.verify_proof(&proof, &snapshot, SESSION_MAX_AGE_NS) else {
         return None;
     };
     match (outcome, finish) {
@@ -255,6 +266,7 @@ async fn exchange(
                 username: NormalizedUsername::from_raw("scram-hostile").expect("valid username"),
                 binding: ChannelBinding::tcp_tls_exporter(EXPORTER),
                 trusted_pin: None,
+                protocol_version: ProtocolVersion(2),
                 accept_new_host: true,
                 password: PASSWORD,
                 phase: None,
@@ -287,22 +299,22 @@ async fn valid_exchange_yields_the_server_issued_session() {
 }
 
 #[tokio::test]
-async fn short_salt_is_typed_protocol_refusal() {
+async fn short_salt_is_typed_layout_refusal() {
     let (result, _issued) = exchange(ChallengeTweak::ShortSalt, Finish::CloseAfterProof).await;
     let err = match result {
         Err(err) => err,
         Ok(_) => panic!("short salt must refuse"),
     };
     match err {
-        ClientError::Protocol(message) => {
-            assert_eq!(message, "salt size 3", "exact diagnostic");
+        ClientError::Handshake { context, .. } => {
+            assert_eq!(context, "invalid challenge layout", "exact diagnostic");
         }
-        other => panic!("expected Protocol, got {other}"),
+        other => panic!("expected Handshake, got {other}"),
     }
 }
 
 #[tokio::test]
-async fn short_server_nonce_is_typed_protocol_refusal() {
+async fn short_server_nonce_is_typed_layout_refusal() {
     let (result, _issued) =
         exchange(ChallengeTweak::ShortServerNonce, Finish::CloseAfterProof).await;
     let err = match result {
@@ -310,10 +322,10 @@ async fn short_server_nonce_is_typed_protocol_refusal() {
         Ok(_) => panic!("short server nonce must refuse"),
     };
     match err {
-        ClientError::Protocol(message) => {
-            assert_eq!(message, "server_nonce size 3", "exact diagnostic");
+        ClientError::Handshake { context, .. } => {
+            assert_eq!(context, "invalid challenge layout", "exact diagnostic");
         }
-        other => panic!("expected Protocol, got {other}"),
+        other => panic!("expected Handshake, got {other}"),
     }
 }
 
@@ -367,15 +379,17 @@ async fn corrupted_identity_signature_is_typed_handshake_refusal() {
 }
 
 #[tokio::test]
-async fn trailing_bytes_after_challenge_are_typed_decode_refusal() {
+async fn trailing_bytes_after_challenge_are_typed_layout_refusal() {
     let (result, _issued) = exchange(ChallengeTweak::TrailingByte, Finish::CloseAfterProof).await;
     let err = match result {
         Err(err) => err,
         Ok(_) => panic!("a challenge with trailing bytes must refuse"),
     };
     match err {
-        ClientError::Decode(_) => {}
-        other => panic!("expected Decode, got {other}"),
+        ClientError::Handshake { context, .. } => {
+            assert_eq!(context, "invalid challenge layout", "exact diagnostic");
+        }
+        other => panic!("expected Handshake, got {other}"),
     }
 }
 

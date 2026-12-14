@@ -44,10 +44,12 @@ export class NodeSocket implements Socket {
       const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
       for (const h of this.messageHandlers) h(bytes);
     });
-    ws.on('close', () => {
+    ws.on('close', (code: number, reason: Buffer) => {
       if (this.closeFired) return;
       this.closeFired = true;
-      for (const h of this.closeHandlers) h(undefined);
+      const clean = code === 1000 || code === 1001;
+      const error = clean ? undefined : new Error(`abnormal WebSocket close (${code}): ${reason.toString()}`);
+      for (const h of this.closeHandlers) h(error);
     });
     ws.on('error', (err: Error) => {
       if (this.closeFired) return;
@@ -199,7 +201,7 @@ export class NodeIpcSocket implements Socket {
     socket.on('close', () => {
       if (this.closeFired) return;
       this.closeFired = true;
-      for (const h of this.closeHandlers) h(undefined);
+      for (const h of this.closeHandlers) h(this.writePos > this.readPos ? new Error('truncated frame at close') : undefined);
     });
     socket.on('error', (err: Error) => {
       if (this.closeFired) return;
@@ -257,6 +259,17 @@ export class NodeIpcSocket implements Socket {
       const available = this.writePos - this.readPos;
       if (available < 4) return;
       const declared = this.buffer.readUInt32BE(this.readPos);
+      if (declared === 0) {
+        // A zero length is the peer's close marker (as in the Rust transport
+        // and the TLS/plain frame sockets): drop the buffered bytes, report
+        // any trailing bytes as a protocol error and close from this side.
+        const trailing = available - 4;
+        this.readPos = this.writePos;
+        this.closeFired = true;
+        for (const h of this.closeHandlers) h(trailing > 0 ? new Error('bytes after close marker') : undefined);
+        this.socket.destroy();
+        return;
+      }
       const limit = this.authenticated
         ? MAX_FRAME_SIZE_DEFAULT
         : NodeIpcSocket.MAX_PRE_AUTH_FRAME_BYTES;

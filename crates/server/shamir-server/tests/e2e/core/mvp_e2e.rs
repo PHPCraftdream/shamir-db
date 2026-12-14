@@ -21,6 +21,7 @@
 
 use crate::common;
 
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,14 +32,13 @@ use tokio::io::{split, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk, ServerChallenge};
+use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk};
 use shamir_connect::common::crypto::sha256;
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
-use shamir_connect::common::kdf_params::KdfParams;
-use shamir_connect::common::types::{BindingMode, TransportKind};
+use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
 
-use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
+use shamir_transport_tcp::framing::{read_frame, write_frame, FrameError, MAX_FRAME_SIZE_DEFAULT};
 use shamir_transport_tcp::tls::{
     extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
 };
@@ -61,18 +61,6 @@ struct WireAuthInit {
 }
 
 #[derive(Serialize, Deserialize)]
-struct WireChallenge {
-    #[serde(with = "serde_bytes")]
-    salt: Vec<u8>,
-    memory_kb: u32,
-    time: u32,
-    parallelism: u32,
-    argon2_version: u8,
-    #[serde(with = "serde_bytes")]
-    server_nonce: Vec<u8>,
-}
-
-#[derive(Serialize, Deserialize)]
 struct WireClientProof {
     #[serde(with = "serde_bytes")]
     client_proof: Vec<u8>,
@@ -89,9 +77,8 @@ struct WireAuthOk {
     #[serde(with = "serde_bytes")]
     session_id: Vec<u8>,
     expires_at_ns: u64,
-    /// Resumption ticket — present iff the server issued one. v1 server
-    /// always issues; an empty `Vec` here means the issuance failed
-    /// (warned in server logs) and the client must re-auth from scratch.
+    /// Resumption ticket — present iff issued. An empty `Vec` means issuance
+    /// failed (warned in server logs) and the client must re-auth from scratch.
     #[serde(default, with = "serde_bytes")]
     resumption_ticket: Vec<u8>,
     #[serde(default)]
@@ -146,6 +133,77 @@ where
 // --------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn raw_v2_peer_verifies_signed_challenge_and_four_handshake_frames() {
+    let temp = TempDir::new().expect("tempdir");
+    let password = b"raw v2 peer password";
+    let handle = common::spawn_ephemeral(&temp, password).await;
+    let addr = handle.first_tls_exporter_addr().expect("TLS listener addr");
+    let client_cfg = make_client_config_app_authenticated(AppLayerServerAuth::exporter_bound())
+        .expect("client TLS config");
+    let connector = TlsConnector::from(client_cfg);
+    let server_name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let tcp = TcpStream::connect(addr).await.expect("connect");
+    let mut tls = connector
+        .connect(server_name, tcp)
+        .await
+        .expect("TLS handshake");
+    let exporter = extract_tls_exporter(&tls).expect("TLS exporter");
+    shamir_scram_test_support::v2_scram_exchange(&mut tls, "admin", password, exporter).await;
+    let _ = tls.shutdown().await;
+    handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invalid_v2_auth_init_layout_is_observably_closed_without_challenge() {
+    let temp = TempDir::new().expect("tempdir");
+    let handle = common::spawn_ephemeral(&temp, b"refused version password").await;
+    let addr = handle.first_tls_exporter_addr().expect("TLS listener addr");
+    let client_cfg = make_client_config_app_authenticated(AppLayerServerAuth::exporter_bound())
+        .expect("client TLS config");
+    let connector = TlsConnector::from(client_cfg);
+    let server_name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let tcp = TcpStream::connect(addr).await.expect("connect");
+    let mut tls = connector
+        .connect(server_name, tcp)
+        .await
+        .expect("TLS handshake");
+    let init = WireAuthInit {
+        user: "admin".to_owned(),
+        client_nonce: vec![0x53; 32],
+        binding_mode: BindingMode::TlsExporter.as_u8(),
+        version: 2,
+    };
+    let mut invalid_layout = rmp_serde::to_vec(&init).expect("encode v2 hello");
+    assert_eq!(invalid_layout[0], 0x94, "auth_init has four array fields");
+    invalid_layout[0] = 0x95;
+    invalid_layout.push(0xc0);
+    write_frame(&mut tls, &invalid_layout)
+        .await
+        .expect("write invalid v2 auth_init layout");
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        read_frame(&mut tls, MAX_FRAME_SIZE_DEFAULT),
+    )
+    .await
+    .expect("server closes invalid v2 hello promptly");
+    // Only an observable close counts: an oversized or truncated frame must fail the test.
+    match result {
+        Err(FrameError::PeerEof | FrameError::PeerClose) => {}
+        Err(FrameError::Io(error))
+            if matches!(
+                error.kind(),
+                ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+            ) => {}
+        other => panic!("invalid v2 hello must be closed without a challenge, got {other:?}"),
+    }
+    let _ = tls.shutdown().await;
+    handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mvp_full_pipeline_tls_scram_batch_query() {
     let temp = TempDir::new().expect("tempdir");
     let password = b"correct horse battery staple".to_vec();
@@ -194,6 +252,7 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     // Step 1 — auth_init. First-time client: TOFU mode (no pin yet,
     // `accept_new_host(true)`). The `process_auth_ok` callback delivers
     // the real Ed25519 pub-key hash, which we capture for assertion.
+    // Full SCRAM v2 path preserves the batch-pipeline MVP.
     let hs = HandshakeBuilder::new(
         username.clone(),
         TransportKind::Tcp,
@@ -204,7 +263,8 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     .build()
     .expect("handshake builder");
 
-    let init = hs.auth_init();
+    let init = hs.auth_init_version(ProtocolVersion(2));
+    assert_eq!(init.version, 2, "MVP batch pipeline uses v2");
     let init_wire = WireAuthInit {
         user: init.user,
         client_nonce: init.client_nonce.to_vec(),
@@ -219,26 +279,12 @@ async fn mvp_full_pipeline_tls_scram_batch_query() {
     let ch_bytes = read_frame(&mut r, MAX_FRAME_SIZE_DEFAULT)
         .await
         .expect("read challenge");
-    let ch_wire: WireChallenge = rmp_serde::from_slice(&ch_bytes).unwrap();
-    let mut salt = [0u8; 16];
-    salt.copy_from_slice(&ch_wire.salt);
-    let mut server_nonce = [0u8; 32];
-    server_nonce.copy_from_slice(&ch_wire.server_nonce);
-    let challenge = ServerChallenge {
-        salt,
-        kdf_params: KdfParams {
-            memory_kb: ch_wire.memory_kb,
-            time: ch_wire.time,
-            parallelism: ch_wire.parallelism,
-            argon2_version: ch_wire.argon2_version,
-        },
-        server_nonce,
-    };
+    let challenge = common::decode_signed_challenge(&ch_bytes, &hs);
 
     // Step 3 — derive proof.
     let mut password_buf = password.clone();
     let (proof, derived, am) = hs
-        .process_challenge(&challenge, &mut password_buf)
+        .process_challenge_version(&challenge, &mut password_buf, ProtocolVersion(2))
         .expect("process challenge");
 
     // Step 4 — send proof.

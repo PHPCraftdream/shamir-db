@@ -13,7 +13,14 @@ import { describe, expect, it } from 'vitest';
 import type { Socket, Platform } from '../../../../core/support/platform.js';
 import { WsFramer, encode, decode } from '../../../../core/protocol/framing.js';
 import { runHandshake } from '../../../../core/protocol/protocol.js';
+import {
+  BINDING_MODE_TLS_NO_EXPORT,
+  TRANSPORT_KIND_WS,
+} from '../../../../core/protocol/scram.js';
 import { verifyResumeIdentityProof } from '../../../../core/protocol/session/resume.js';
+import { serverChallenge } from '../../../../core/support/__tests__/challenge-fixtures.js';
+import * as ed from '@noble/ed25519';
+import { sha512 } from '@noble/hashes/sha512';
 import {
   assertTyped,
   byteMutants,
@@ -22,6 +29,8 @@ import {
   randomMutants,
   withDiagnostics,
 } from './harness.js';
+
+if (ed.etc.sha512Sync === undefined) ed.etc.sha512Sync = (...m) => sha512(ed.etc.concatBytes(...m));
 
 class FakeSocket implements Socket {
   sent: Uint8Array[] = [];
@@ -87,9 +96,65 @@ function strictPlatform(): Platform {
   };
 }
 
-/** Producer seeds: positional Challenge / AuthOk wire arrays. */
+/** Fixed identity seed: the v2 challenge signature over the transcript is real Ed25519. */
+const TEST_IDENTITY_SEED = new Uint8Array(32).fill(0x39);
+const TEST_IDENTITY_PUB = ed.getPublicKey(TEST_IDENTITY_SEED);
+/** `stubPlatform().sha256` output — the key hash the client signs against. */
+const STUB_SHA256 = new Uint8Array(32).fill(10);
+const CHALLENGE_SALT = new Uint8Array(16).fill(3);
+const CHALLENGE_SERVER_NONCE = new Uint8Array(32).fill(4);
+const CHALLENGE_KDF = { memoryKb: 19456, time: 2, parallelism: 1, argon2Version: 0x13 };
+
+/** The client nonce `stubPlatform().randomBytes(32)` yields — the seed must match it. */
+function stubClientNonce(): Uint8Array {
+  const out = new Uint8Array(32);
+  for (let i = 0; i < out.length; i++) out[i] = (i * 31 + 7) & 0xff;
+  return out;
+}
+
+/** `SHAMIR-CHALLENGE-ID-v1` transcript, byte-identical to `scram.ts`. */
+function challengeIdentityInput(
+  clientNonce: Uint8Array,
+  fields: { salt: Uint8Array; serverNonce: Uint8Array; memoryKb: number; time: number; parallelism: number; argon2Version: number },
+  pubKeyHash: Uint8Array,
+): Uint8Array {
+  const u32 = (n: number) => Uint8Array.of(n >>> 24, n >>> 16, n >>> 8, n);
+  const chunks: Uint8Array[] = [new TextEncoder().encode('SHAMIR-CHALLENGE-ID-v1'), pubKeyHash, clientNonce,
+    fields.serverNonce, fields.salt, u32(fields.memoryKb), u32(fields.time), u32(fields.parallelism),
+    Uint8Array.of(fields.argon2Version, TRANSPORT_KIND_WS, BINDING_MODE_TLS_NO_EXPORT), new Uint8Array(32)];
+  const input = new Uint8Array(chunks.reduce((sum, part) => sum + part.length, 0));
+  let off = 0;
+  for (const part of chunks) { input.set(part, off); off += part.length; }
+  return input;
+}
+
+/** Sign a challenge transcript with the fixture identity (real Ed25519). */
+function signEd25519(message: Uint8Array, seed: Uint8Array): Uint8Array {
+  const messageCopy: Uint8Array<ArrayBuffer> = Uint8Array.from(message);
+  const seedCopy: Uint8Array<ArrayBuffer> = Uint8Array.from(seed);
+  return ed.sign(messageCopy, seedCopy);
+}
+
+/** Producer seed: the v2 positional Challenge array with a genuine signature. */
 function challengeSeed(): Uint8Array {
-  return encode([new Uint8Array(16).fill(3), 19456, 2, 1, 19, new Uint8Array(32).fill(4)]);
+  const fields = {
+    salt: CHALLENGE_SALT,
+    serverNonce: CHALLENGE_SERVER_NONCE,
+    memoryKb: CHALLENGE_KDF.memoryKb,
+    time: CHALLENGE_KDF.time,
+    parallelism: CHALLENGE_KDF.parallelism,
+    argon2Version: CHALLENGE_KDF.argon2Version,
+  };
+  const signature = signEd25519(
+    challengeIdentityInput(stubClientNonce(), fields, STUB_SHA256),
+    TEST_IDENTITY_SEED,
+  );
+  return encode(serverChallenge(2, {
+    ...fields,
+    serverPubKey: TEST_IDENTITY_PUB,
+    challengeSig: signature,
+    challengeRotation: new Uint8Array(0),
+  }));
 }
 
 function authOkSeed(): Uint8Array {
@@ -194,35 +259,22 @@ describe('SCRAM handshake dispatch under hostile peer frames', () => {
     expect(accepted).toBeGreaterThan(0);
   });
 
-  it('every single-byte replacement of the challenge frame rejects typed or binds a differing session', async () => {
+  it('every single-byte replacement of the signed challenge frame rejects typed', async () => {
     const challenge = challengeSeed();
     const authOk = authOkSeed();
-    const authOkSessionId = bytesAt(asArr(decode(authOk)), 3);
     const mutants = byteMutants(challenge);
     let cases = 0;
-    let accepted = 0;
     for (const m of mutants) {
       const o = await handshakeOutcome(m.bytes, authOk, m.name);
       withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
-        if (o.kind === 'rejected') {
-          // Length/value gate violations (salt 16B, nonce 32B, KDF bounds).
-          assertTyped(m.name, m.bytes, o.error, m.offset, m.byte);
-        } else if (o.kind === 'resolved') {
-          // Content-only mutations (salt/nonce bytes) still complete against
-          // the stub crypto; the session must be the auth_ok wire session id.
-          accepted++;
-          const mut = asArr(decode(m.bytes));
-          expect(decode(encode(mut))).toEqual(mut);
-          expect(byteEq(m.bytes, challenge)).toBe(false);
-          expect(byteEq((o.value as { sessionId: Uint8Array }).sessionId, authOkSessionId)).toBe(true);
-        } else {
-          throw new Error(`HANG ${m.name}`);
-        }
+        // Every challenge byte is authenticated by the v2 identity signature
+        // (or gated by the exact-marker layout), so no mutation may pass.
+        expect(o.kind).toBe('rejected');
+        assertTyped(m.name, m.bytes, (o as { error: unknown }).error, m.offset, m.byte);
       });
       cases++;
     }
     expect(cases).toBe(mutants.length);
-    expect(accepted).toBeGreaterThan(0);
   });
 
   it('prefixes of the challenge and auth_ok frames reject typed', async () => {

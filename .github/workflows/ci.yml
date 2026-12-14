@@ -1478,10 +1478,13 @@ jobs:
         with:
           # Node 22 = active LTS; satisfies the binding's `>=18` engines
           # floor (same pin as the ts-unit job). npm cache keyed on the
-          # binding lockfile so `npm ci` below stays reproducible.
+          # binding and TypeScript client lockfiles so both `npm ci` steps
+          # below stay reproducible.
           node-version: '22'
           cache: npm
-          cache-dependency-path: crates/client/shamir-client-node/package-lock.json
+          cache-dependency-path: |
+            crates/client/shamir-client-node/package-lock.json
+            crates/client/shamir-client-ts/package-lock.json
       - name: npm ci (binding)
         if: needs.affected.outputs.run_node == 'true'
         working-directory: crates/client/shamir-client-node
@@ -1490,9 +1493,22 @@ jobs:
         if: needs.affected.outputs.run_node == 'true'
         shell: bash
         run: git hash-object Cargo.lock > "$RUNNER_TEMP/cargo-lock-before"
+      # The binding's `prebuild:debug` typechecks sources of the TypeScript
+      # client (`--rootDir ..`), whose protocol code imports `@noble/*`:
+      # they resolve only from that package's own node_modules.
+      - name: npm ci (typescript client sources)
+        if: needs.affected.outputs.run_node == 'true'
+        working-directory: crates/client/shamir-client-ts
+        run: npm ci
       - name: napi build (debug)
         if: needs.affected.outputs.run_node == 'true'
         working-directory: crates/client/shamir-client-node
+        # `prebuild:debug` runs the wrapper test on the compiled TypeScript
+        # client sources: their `@noble/*` imports resolve at run time from the
+        # client package's node_modules (test-only; the shipped package files
+        # are the wrapper and the native module).
+        env:
+          NODE_PATH: ${{ github.workspace }}/crates/client/shamir-client-ts/node_modules
         run: npm run build:debug
       - name: require Cargo lock unchanged
         if: needs.affected.outputs.run_node == 'true'

@@ -326,6 +326,11 @@ fn shell_transport_tcp_ping_and_catalogue() {
     assert_profile_clean(&fixture, &path);
     seed_catalogue(&fixture);
     run_catalogue_matrix(&fixture);
+    let run = run_shell_ok(&fixture, &["connect"]);
+    assert_no_leak(&fixture, &run);
+    let record = parse_one_record(&run);
+    expect_result(&record, "connect", None);
+    assert_eq!(record.pointer("/data/connected"), Some(&Value::Bool(true)));
 }
 
 /// The IPC transport profile: the same matrix over the local IPC endpoint (SCRAM + pin, no TLS — §3.2 T4).
@@ -973,12 +978,8 @@ fn shell_transport_scripted_interactive() {
     // failed command would carry the fixed error block instead).
     let human = String::from_utf8_lossy(&stderr);
     assert!(
-        human.contains("ping"),
-        "interactive stderr must contain the ping success table"
-    );
-    assert!(
         human.contains("ping\nfield  value\nok     true\n"),
-        "named-server Ping keeps the legacy human table bytes"
+        "interactive stderr must contain the ping success table (legacy bytes)"
     );
     assert!(
         human.contains("index list"),
