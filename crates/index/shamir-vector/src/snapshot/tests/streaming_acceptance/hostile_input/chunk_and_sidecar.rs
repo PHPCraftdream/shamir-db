@@ -4,10 +4,9 @@
 //! Harness in `super::support`.
 
 use shamir_index_core::kind::VectorMetric;
-use shamir_index_core::meta_envelope::MetaEnvelope;
 
 use crate::snapshot::codec::chunk_key;
-use crate::snapshot::codec::{manifest_key, sidecar_key};
+use crate::snapshot::codec::{encode_manifest, encode_sidecar, manifest_key, sidecar_key};
 use crate::snapshot::legacy::decode_sidecar;
 use crate::snapshot::manifest::{integrity_bytes, integrity_key};
 use crate::snapshot::{
@@ -65,7 +64,7 @@ async fn chunk_decode_garbage_is_rejected() {
     assert_load_rejects(
         "chunk_garbage",
         store,
-        "graph chunk 0: 64 bytes of 0xff, not a bincode ChunkHeader",
+        "graph chunk 0: 64 bytes of 0xff, not a framed chunk record",
         None,
     )
     .await;
@@ -122,7 +121,7 @@ async fn max_layer_over_cap_is_rejected() {
     // load.rs cap: `max_layer > 16`. Reach it via the writer seed: rebuild a
     // sidecar with max_layer=17 through the writer struct (never hand-edit
     // serialized bytes).
-    let sidecar = MetaEnvelope::new(SnapshotSidecar {
+    let sidecar = encode_sidecar(&SnapshotSidecar {
         format_version: SNAPSHOT_FORMAT_VERSION,
         dim: DIM,
         metric: VectorMetric::L2,
@@ -142,8 +141,7 @@ async fn max_layer_over_cap_is_rejected() {
         graph_len: 0,
         data_len: 0,
     })
-    .encode()
-    .unwrap();
+    .expect("sidecar record encodes");
     let manifest = manifest_bytes();
     let store = store_with(vec![
         (manifest_key(KS), manifest.clone()),
@@ -194,7 +192,7 @@ async fn quantizer_manifest_mismatch_is_rejected() {
 /// Orphan quantized sections declared without a quantizer blob.
 #[tokio::test]
 async fn orphan_quantized_sections_are_rejected() {
-    let manifest = MetaEnvelope::new(SnapshotManifest {
+    let manifest = encode_manifest(&SnapshotManifest {
         format_version: SNAPSHOT_FORMAT_VERSION,
         gen: 0,
         graph_chunks: 1,
@@ -205,8 +203,7 @@ async fn orphan_quantized_sections_are_rejected() {
         qbasename: "shamirq".to_string(),
         delta_applied_upto: 0,
     })
-    .encode()
-    .unwrap();
+    .expect("manifest record encodes");
     let sidecar = sidecar_bytes(Vec::new(), None, HNSW_RS_VERSION);
     let store = store_with(vec![
         (manifest_key(KS), manifest.clone()),
@@ -232,7 +229,7 @@ async fn orphan_quantized_sections_are_rejected() {
 /// at QuantMeta decode, before any graph loader runs.
 #[tokio::test]
 async fn garbage_quantizer_blob_is_rejected() {
-    let manifest = MetaEnvelope::new(SnapshotManifest {
+    let manifest = encode_manifest(&SnapshotManifest {
         format_version: SNAPSHOT_FORMAT_VERSION,
         gen: 0,
         graph_chunks: 1,
@@ -243,8 +240,7 @@ async fn garbage_quantizer_blob_is_rejected() {
         qbasename: "shamirq".to_string(),
         delta_applied_upto: 0,
     })
-    .encode()
-    .unwrap();
+    .expect("manifest record encodes");
     let sidecar = sidecar_bytes(Vec::new(), Some(vec![0xffu8; 32]), HNSW_RS_VERSION);
     let store = store_with(vec![
         (manifest_key(KS), manifest.clone()),
@@ -262,7 +258,7 @@ async fn garbage_quantizer_blob_is_rejected() {
     assert_load_rejects(
         "quantizer_blob_garbage",
         store,
-        "quantizer blob: 32 bytes of 0xff, not a bincode QuantMeta",
+        "quantizer blob: 32 bytes of 0xff, not a framed quantizer record",
         Some(&sidecar),
     )
     .await;
@@ -271,7 +267,7 @@ async fn garbage_quantizer_blob_is_rejected() {
 /// Reserved basename (`CON`) through the public load path.
 #[tokio::test]
 async fn reserved_basename_is_rejected() {
-    let manifest = MetaEnvelope::new(SnapshotManifest {
+    let manifest = encode_manifest(&SnapshotManifest {
         format_version: SNAPSHOT_FORMAT_VERSION,
         gen: 0,
         graph_chunks: 1,
@@ -282,8 +278,7 @@ async fn reserved_basename_is_rejected() {
         qbasename: String::new(),
         delta_applied_upto: 0,
     })
-    .encode()
-    .unwrap();
+    .expect("manifest record encodes");
     let sidecar = sidecar_bytes(Vec::new(), None, HNSW_RS_VERSION);
     let store = store_with(vec![
         (manifest_key(KS), manifest.clone()),
@@ -308,7 +303,7 @@ async fn reserved_basename_is_rejected() {
 /// Path-traversal basename (`..\evil`) through the public load path.
 #[tokio::test]
 async fn traversal_basename_is_rejected() {
-    let manifest = MetaEnvelope::new(SnapshotManifest {
+    let manifest = encode_manifest(&SnapshotManifest {
         format_version: SNAPSHOT_FORMAT_VERSION,
         gen: 0,
         graph_chunks: 1,
@@ -319,8 +314,7 @@ async fn traversal_basename_is_rejected() {
         qbasename: String::new(),
         delta_applied_upto: 0,
     })
-    .encode()
-    .unwrap();
+    .expect("manifest record encodes");
     let sidecar = sidecar_bytes(Vec::new(), None, HNSW_RS_VERSION);
     let store = store_with(vec![
         (manifest_key(KS), manifest.clone()),

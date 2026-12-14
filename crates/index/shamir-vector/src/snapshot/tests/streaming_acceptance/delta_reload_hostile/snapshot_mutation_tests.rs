@@ -22,11 +22,10 @@ use super::seed::{clear_integrity, install_section_mutation, snapshot_seed, KEYS
 use super::watchdog::{hex_head, run_case};
 use crate::adapter::VectorAdapter;
 use crate::hnsw_adapter::HnswAdapter;
-use crate::snapshot::codec::{manifest_key, sidecar_key};
+use crate::snapshot::codec::{encode_manifest, encode_sidecar, manifest_key, sidecar_key};
 use crate::snapshot::{
     load_snapshot, read_manifest, SnapshotError, SnapshotManifest, SnapshotSidecar,
 };
-use shamir_index_core::meta_envelope::MetaEnvelope;
 use shamir_storage::types::Store;
 use std::sync::Arc;
 
@@ -97,7 +96,7 @@ async fn snapshot_sidecar_bound_fields_refuse_state_preserved() {
         clear_integrity(&seed.store).await;
         let mut hostile_sidecar = seed.sidecar.clone();
         mutate(&mut hostile_sidecar);
-        let bytes = MetaEnvelope::new(hostile_sidecar).encode().unwrap();
+        let bytes = encode_sidecar(&hostile_sidecar).expect("sidecar record encodes");
         seed.store
             .set(
                 sidecar_key(KEYSPACE_SNAP, seed.manifest.gen),
@@ -129,7 +128,7 @@ async fn snapshot_manifest_inflated_chunk_count_refuses_without_proportional_all
         graph_chunks: u32::MAX,
         ..seed.manifest.clone()
     };
-    let bytes = MetaEnvelope::new(inflated).encode().unwrap();
+    let bytes = encode_manifest(&inflated).expect("manifest record encodes");
     seed.store
         .set(manifest_key(KEYSPACE_SNAP), bytes.clone().into())
         .await
@@ -143,7 +142,7 @@ async fn snapshot_manifest_inflated_chunk_count_refuses_without_proportional_all
         graph_chunks: u32::MAX,
         ..seed.manifest.clone()
     };
-    let bytes = MetaEnvelope::new(inflated).encode().unwrap();
+    let bytes = encode_manifest(&inflated).expect("manifest record encodes");
     seed.store
         .set(manifest_key(KEYSPACE_SNAP), bytes.clone().into())
         .await
