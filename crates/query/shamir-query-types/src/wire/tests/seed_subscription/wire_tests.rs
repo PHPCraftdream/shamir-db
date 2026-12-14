@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::admin::types::repl_ops::SeedRepositoryStatus;
 use crate::admin::{CreatePublicationOp, CreateSubscriptionOp, ReplScope};
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::repl::{ReplRepoInfo, ReplResponse};
 
 /// Old-protocol fixtures: the shapes peers sent before the additive fields.
@@ -144,4 +145,33 @@ fn legacy_hello_and_subscription_decode_defaults_and_new_metadata_roundtrips() {
     );
     let bytes = rmp_serde::to_vec_named(&info).unwrap();
     assert_eq!(rmp_serde::from_slice::<ReplRepoInfo>(&bytes).unwrap(), info);
+}
+
+/// Named-only classification proof for the legacy DTO (S8 graduation): in
+/// WIRE mode the derived encoding round-trips through the strict reader,
+/// but a reply-record ID 8 body NEVER decodes as this type — the legacy
+/// DTO is unreachable from the live roots including the live ID 8 slot
+/// (`SeedSubscriptionLiveStatus` is its payload). This is the codec-call
+/// evidence of the plain-struct drift proof in the ledger.
+#[test]
+fn legacy_status_dto_round_trips_in_wire_mode_and_never_the_id8_slot() {
+    let status = SeedRepositoryStatus {
+        upstream_bookmark: Some(73),
+        next_pull_version: Some(74),
+        local_baseline_version: Some(1),
+        local_consistent_version: Some(2),
+        subscription_state: Some("paused".into()),
+        ..SeedRepositoryStatus::default()
+    };
+    let bytes = wire_encode(&status).expect("wire encode");
+    let decoded: SeedRepositoryStatus = wire_decode(&bytes).expect("wire decode");
+    assert_eq!(decoded, status, "the derived wire form round-trips");
+
+    // The empty ID 8 envelope (`8108810090`, shared vector
+    // typed-reply-seed-status-empty-envelope) is not a legacy DTO body.
+    let slot = [0x81, 0x08, 0x81, 0x00, 0x90];
+    assert!(
+        wire_decode::<SeedRepositoryStatus>(&slot).is_err(),
+        "a reply-record ID 8 body never decodes as the legacy DTO"
+    );
 }

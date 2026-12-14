@@ -165,19 +165,39 @@ impl RawNative {
         })
     }
 
-    /// Send one DB request body under one request id and return the
-    /// decoded reply. The native frame written is exactly
+    /// Send one DB request body under one request id WITHOUT waiting for
+    /// its reply. The native frame written is exactly
     /// `prefix || envelope` with `envelope.req == body`, carried per the
     /// transport (raw on TCP, one masked WS BINARY message on WS).
-    pub fn request(&mut self, request_id: u32, body: &[u8]) -> Result<RawReply, String> {
+    /// Pairs with [`Self::recv_frame`]: interleaved traffic (subscription
+    /// pushes between requests) is handled by reading frames explicitly
+    /// instead of assuming the next frame is the ack.
+    pub fn send_request(&mut self, request_id: u32, body: &[u8]) -> Result<(), String> {
         let envelope = shamir_connect::common::envelope::RequestEnvelope::new(
             self.sid,
             Some(request_id),
             body.to_vec(),
         );
         let bytes = envelope.to_msgpack().map_err(|e| e.to_string())?;
-        write_msg(&mut self.socket, self.ws, &bytes)?;
-        let envelope_bytes = read_msg(&mut self.socket, self.ws)?;
+        write_msg(&mut self.socket, self.ws, &bytes)
+    }
+
+    /// Read the next native frame payload (the mux body) without
+    /// interpreting it: a `{rid, res|error}` envelope or a named push
+    /// map, per the transport carrier. A caller sharing the socket with
+    /// subscription pushes classifies frames itself instead of assuming
+    /// the next frame is the ack of its last request.
+    pub fn recv_frame(&mut self) -> Result<Vec<u8>, String> {
+        read_msg(&mut self.socket, self.ws)
+    }
+
+    /// Send one DB request body under one request id and return the
+    /// decoded reply. The native frame written is exactly
+    /// `prefix || envelope` with `envelope.req == body`, carried per the
+    /// transport (raw on TCP, one masked WS BINARY message on WS).
+    pub fn request(&mut self, request_id: u32, body: &[u8]) -> Result<RawReply, String> {
+        self.send_request(request_id, body)?;
+        let envelope_bytes = self.recv_frame()?;
         decode_response_envelope(&envelope_bytes)
     }
 

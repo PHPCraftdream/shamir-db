@@ -1,5 +1,6 @@
-/// Pinned numeric reply-record identifiers. IDs 0–2 and 4 are currently supported;
-/// ID 3 is reserved and IDs 5–7 are deferred to later reply families.
+/// Pinned numeric reply-record identifiers. IDs 0–2 and 4–8 are currently
+/// supported; ID 3 is reserved for the legacy seed status shape and is
+/// refused on every path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ReplyTypeId {
@@ -19,6 +20,9 @@ pub enum ReplyTypeId {
     SchemaMigrationPlanResultDeferred = 6,
     /// Schema-migration status result.
     SchemaMigrationStatusResultDeferred = 7,
+    /// Real replication status (the live `{subscriptions: [row...]}`
+    /// envelope; the reserved ID 3 stays forbidden).
+    SeedRepositoryStatusLive = 8,
 }
 
 impl ReplyTypeId {

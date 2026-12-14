@@ -53,6 +53,9 @@ impl<'de> Visitor<'de> for TypedReplyDtoVisitor {
             ReplyTypeId::SchemaMigrationStatusResultDeferred => {
                 TypedReplyDto::SchemaMigrationStatusResult(map.next_value()?)
             }
+            ReplyTypeId::SeedRepositoryStatusLive => {
+                TypedReplyDto::SeedRepositoryStatusLive(map.next_value()?)
+            }
             ReplyTypeId::SeedRepositoryStatusReserved => {
                 return Err(de::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER));
             }

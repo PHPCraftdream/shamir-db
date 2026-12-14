@@ -730,10 +730,10 @@ describe('nested slice tables drift', () => {
         continue;
       }
       if (entry.kind === 'enum' && (entry.variants ?? []).length > 0 && (entry.variants ?? []).every((variant) => variant.shape === 'unit')) {
-        expect(entry.verdict, name).toBe('indexed'); expect(entry.impl, name).toBe('derived');
-        expect(Object.hasOwn(SLICE_ENUMS, name), name).toBe(true);
-        enums += 1;
-        continue;
+        // Round SW6a: PushKind/SubscriptionDataOp have no standalone serde impl (the hand-written subscription adapters project their ids).
+        const impl = name === 'PushKind' || name === 'SubscriptionDataOp' ? 'hand_written' : 'derived';
+        expect(entry.verdict, name).toBe('indexed'); expect(entry.impl, name).toBe(impl); expect(Object.hasOwn(SLICE_ENUMS, name), name).toBe(true);
+        enums += 1; continue;
       }
       if (
         name === 'VisibilityWait' || name === 'VisibilityState' ||
@@ -773,7 +773,7 @@ describe('nested slice tables drift', () => {
         throw new Error(`unexpected slice kind ${String(entry.kind)} on ${name}`);
       }
     }
-    expect(enums).toBe(56);
+    expect(enums).toBe(59); // 56 (the C4l pin) + SeedInstallationState + PushKind + SubscriptionDataOp (the generated SLICE_ENUMS additions of this batch)
     expect(newtypes).toBe(3);
     expect(structs).toBeGreaterThanOrEqual(124);
     expect(SLICE.has('ByteBuf')).toBe(false);

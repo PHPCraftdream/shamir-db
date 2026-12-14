@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use shamir_collections::TFxMap;
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
+use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::conn_services::PushSink;
 use shamir_db::access::{Action, Actor, ResourcePath};
 use shamir_db::engine::table::InternerReadView;
@@ -18,7 +18,6 @@ use shamir_query_types::filter::Filter;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscribe::event_mask::EventMask;
 use shamir_query_types::subscribe::source::SubscriptionSource;
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_tx::ChangeOp;
 use tracing::Instrument;
 
@@ -32,13 +31,17 @@ use crate::subscriptions::deliver_cache::{
 use crate::subscriptions::filter_eval::{bytes_to_arc, CompiledFilterSlot};
 use crate::subscriptions::journal_drain::JournalDrain;
 use crate::subscriptions::journal_source::wait_for_closed;
-use crate::subscriptions::push::{make_deliver_data, push_required_gated, try_push_event_gated};
+use crate::subscriptions::payload::{make_snapshot_data, make_snapshot_keys_data};
+use crate::subscriptions::push::{
+    encode_outer_frame, make_deliver_data, push_required_gated, try_push_event_gated,
+};
 use crate::subscriptions::registry::SubscriptionRegistry;
 use crate::subscriptions::target_match::{
     any_target_interested_indexed, build_target_index, matches_any_indexed,
 };
 #[cfg(test)]
 use crate::subscriptions::tests::bridge::bridge_snapshot_cut_tests;
+use crate::subscriptions::BridgeProfile;
 
 /// RAII drop-guard that removes a subscription's registry slot on EVERY
 /// bridge-task exit path — natural stream completion, an early error return,
@@ -137,7 +140,10 @@ pub(crate) struct BridgeTask {
     pub(crate) initial: bool,
     pub(crate) query_limits: BatchLimits,
     pub(crate) registry: Arc<SubscriptionRegistry>,
-    pub(crate) codec: BodyCodec,
+    /// Immutable wire-emission triple snapshotted at subscribe time
+    /// (report 451 §3.4): `inner` selects the push `data` payload codec,
+    /// `outer` selects the push frame root; `ack` is recorded, not used here.
+    pub(crate) profile: BridgeProfile,
 }
 
 #[cfg(test)]
@@ -154,7 +160,7 @@ pub(crate) async fn bridge_task(
     initial: bool,
     query_limits: BatchLimits,
     registry: Arc<SubscriptionRegistry>,
-    codec: BodyCodec,
+    profile: BridgeProfile,
 ) {
     bridge_task_inner(
         BridgeTask {
@@ -169,7 +175,7 @@ pub(crate) async fn bridge_task(
             initial,
             query_limits,
             registry,
-            codec,
+            profile,
         },
         None,
     )
@@ -196,7 +202,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
         initial,
         query_limits,
         registry,
-        codec,
+        profile,
     } = task;
     // Release this subscription's registry slot on EVERY exit path. Bound
     // before any `.await` so cancellation-unwind fires its `Drop` too.
@@ -383,7 +389,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                 let db_name = &db_name;
                 let actor = &actor;
                 let query_limits = &query_limits;
-                let codec = &codec;
+                let profile = &profile;
                 let push = &push;
                 let seq = &seq;
                 async move {
@@ -488,7 +494,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 event.commit_version,
                                 change_idx,
                                 mode,
-                                *codec,
+                                profile.inner,
                             ) {
                                 cached_arc = arc;
                                 &cached_arc
@@ -515,16 +521,30 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                     value_qv.as_ref(),
                                     event.commit_version,
                                     query_limits,
-                                    *codec,
+                                    profile.inner,
                                 )
                                 .await;
+                                // An encoding failure is a delivery failure:
+                                // never cache (let alone send) empty success
+                                // bytes for it.
+                                let built = match built {
+                                    Ok(bytes) => bytes,
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            sub_id,
+                                            %error,
+                                            "deliver payload encoding failed; closing the subscription",
+                                        );
+                                        return false;
+                                    }
+                                };
                                 cached_arc = deliver_cache_insert(
                                     db_disc,
                                     repo,
                                     event.commit_version,
                                     change_idx,
                                     mode,
-                                    *codec,
+                                    profile.inner,
                                     built,
                                 );
                                 &cached_arc
@@ -532,7 +552,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                         } else {
                             // Batch/Call: `make_deliver_data` ignores the
                             // value_qv arg, so pass None and skip the decode.
-                            owned_buf = make_deliver_data(
+                            owned_buf = match make_deliver_data(
                                 deliver,
                                 db,
                                 db_name,
@@ -541,12 +561,25 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                 None,
                                 event.commit_version,
                                 query_limits,
-                                *codec,
+                                profile.inner,
                             )
-                            .await;
+                            .await
+                            {
+                                Ok(bytes) => bytes,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        sub_id,
+                                        %error,
+                                        "deliver payload encoding failed; closing the subscription",
+                                    );
+                                    return false;
+                                }
+                            };
                             &owned_buf
                         };
-                        if !try_push_event_gated(gate, push, sub_id, seq, data_ref).await {
+                        if !try_push_event_gated(gate, push, sub_id, seq, data_ref, profile.outer)
+                            .await
+                        {
                             tracing::warn!(
                                 repo = %repo,
                                 commit_version = event.commit_version,
@@ -575,15 +608,17 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
             let emit_gap = |at| {
                 let push = &push;
                 let seq = &seq;
+                let profile = &profile;
                 async move {
-                    let envelope = PushEnvelope {
-                        push: PushKind::Gap,
-                        sub: sub_id,
-                        seq: seq.load(Ordering::Relaxed),
-                        data: None,
-                        gap_at: Some(at),
-                    };
-                    if let Ok(frame) = encode_reply(&envelope, BodyCodec::Named) {
+                    let frame = encode_outer_frame(
+                        PushKind::Gap,
+                        sub_id,
+                        seq.load(Ordering::Relaxed),
+                        None,
+                        Some(at),
+                        profile.outer,
+                    );
+                    if let Ok(frame) = frame {
                         let _ = push.try_push(frame);
                     }
                 }
@@ -663,49 +698,18 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                             .cloned()
                                             .unwrap_or(QueryValue::Null);
                                         let value_qv: QueryValue = record_val.into_owned();
-                                        #[derive(serde::Serialize)]
-                                        struct SnapshotEvent<'x> {
-                                            table: &'x str,
-                                            op: &'x str,
-                                            key: &'x QueryValue,
-                                            value: &'x QueryValue,
-                                            commit_version: u64,
-                                        }
-                                        // Keys-mode snapshots carry the same
-                                        // field set as the live Keys payload
-                                        // (`KeysData`): a numeric subscriber
-                                        // decodes snapshot frames with the
-                                        // SAME declared field order, so a
-                                        // Records-shaped frame (with `value`
-                                        // before `commit_version`) would
-                                        // decode as garbage.
-                                        #[derive(serde::Serialize)]
-                                        struct SnapshotKeys<'x> {
-                                            table: &'x str,
-                                            op: &'x str,
-                                            key: &'x QueryValue,
-                                            commit_version: u64,
-                                        }
                                         let encoded = if matches!(deliver, DeliverMode::Keys) {
-                                            encode_reply(
-                                                &SnapshotKeys {
-                                                    table: target_table,
-                                                    op: "put",
-                                                    key: &key_qv,
-                                                    commit_version: 0,
-                                                },
-                                                codec,
+                                            make_snapshot_keys_data(
+                                                target_table,
+                                                &key_qv,
+                                                profile.inner,
                                             )
                                         } else {
-                                            encode_reply(
-                                                &SnapshotEvent {
-                                                    table: target_table,
-                                                    op: "put",
-                                                    key: &key_qv,
-                                                    value: &value_qv,
-                                                    commit_version: 0,
-                                                },
-                                                codec,
+                                            make_snapshot_data(
+                                                target_table,
+                                                &key_qv,
+                                                &value_qv,
+                                                profile.inner,
                                             )
                                         };
                                         let data = match encoded {
@@ -728,6 +732,7 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                                             sub_id,
                                             &seq,
                                             &data,
+                                            profile.outer,
                                         )
                                         .await
                                         {
@@ -759,22 +764,17 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
                 }
 
                 let s = seq.load(Ordering::Relaxed);
-                let ready = PushEnvelope {
-                    push: PushKind::Ready,
-                    sub: sub_id,
-                    seq: s,
-                    data: None,
-                    gap_at: None,
-                };
-                let frame = match encode_reply(&ready, BodyCodec::Named) {
-                    Ok(frame) => frame,
-                    Err(error) => {
-                        tracing::warn!(sub_id, %error, "control serialization failed");
-                        return;
-                    }
-                };
+                let frame =
+                    match encode_outer_frame(PushKind::Ready, sub_id, s, None, None, profile.outer)
+                    {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            tracing::warn!(sub_id, %error, "control serialization failed");
+                            return;
+                        }
+                    };
                 if let Some(gate) = delivery_gates.first() {
-                    if !push_required_gated(gate, &push, sub_id, &seq, frame).await {
+                    if !push_required_gated(gate, &push, sub_id, &seq, frame, profile.outer).await {
                         return;
                     }
                 }
@@ -821,14 +821,8 @@ async fn bridge_task_inner(task: BridgeTask, activation_gate: Option<Arc<Request
     // unknown subscription. Once activated, self-exits remain observable.
     if activated.load(Ordering::Acquire) {
         let s = seq.load(Ordering::Relaxed);
-        let closed = PushEnvelope {
-            push: PushKind::Closed,
-            sub: sub_id,
-            seq: s,
-            data: None,
-            gap_at: None,
-        };
-        if let Ok(frame) = encode_reply(&closed, BodyCodec::Named) {
+        let frame = encode_outer_frame(PushKind::Closed, sub_id, s, None, None, profile.outer);
+        if let Ok(frame) = frame {
             let _ = push.try_push(frame);
         }
     }

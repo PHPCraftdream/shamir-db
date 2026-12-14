@@ -95,13 +95,13 @@ describe('hostile: byte substitutions 00/ff/7f/80 at every offset', () => {
     const meta = metaAt('corpus-integrity', 0, input?.[0]);
     expect(
       corpusSize,
-      `corpus size mismatch: expected 615 vectors, got ${corpusSize}; ` +
+      `corpus size mismatch: expected 681 vectors, got ${corpusSize}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(615);
+    ).toBe(681);
     expect(
       accepts.length,
-      `accept seed count mismatch: expected 435, got ${accepts.length}; ` +
+      `accept seed count mismatch: expected 468, got ${accepts.length}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(435);
+    ).toBe(468);
   });
 });

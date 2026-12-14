@@ -10,14 +10,21 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
     list_subscriptions, paused_subscription, repl_scope, replication_profile, replication_status,
 };
-use shamir_query_types::admin::{ReplDirection, ReplMode, ReplScope, ReplStream, SubAction};
-use shamir_query_types::batch::BatchOp;
+use shamir_query_types::admin::{
+    ReplDirection, ReplMode, ReplScope, ReplStream, SeedRepositoryLiveStatus, SeedStatusRow,
+    SeedSubscriptionLiveStatus, SubAction,
+};
+use shamir_query_types::batch::{BatchOp, ExecPolicy};
+use shamir_query_types::read::query_record::QueryRecord;
+use shamir_query_types::read::TypedReplyDto;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::ReplResponse;
 use shamir_types::types::value::QueryValue;
 
 use super::super::catalogue::rows;
 use super::validation::{hello, receipt, MetadataCase};
-use crate::{ResumeProbe, SeedRefusal, ShamirDb};
+use crate::access::Actor;
+use crate::{AdminExecOptions, AdminReplyCodec, ResumeProbe, SeedRefusal, ShamirDb};
 
 struct Probe(ReplResponse);
 #[async_trait]
@@ -774,4 +781,217 @@ async fn status_bookmark_overflow_pins_big_decimal_and_nil_next() {
         actual.contains(OVERFLOW_BOOKMARK_WINDOW_HEX),
         "frozen Big-domain bookmark window must appear verbatim"
     );
+}
+
+// ── S8 producer side: the NUMERIC (reply-record ID 8) status arm. Every
+// ── expected byte string below is the shared vector
+// ── `typed-reply-seed-status-empty-envelope` or a reader-side round trip.
+
+/// Run one builder op under the given admin reply codec (the real
+/// network-shaped dispatch path) and return the single result record.
+async fn codec_record(
+    home: &ShamirDb,
+    alias: &str,
+    op: BatchOp,
+    codec: AdminReplyCodec,
+) -> Result<QueryRecord, crate::query::batch::BatchError> {
+    let mut batch = Batch::new();
+    batch.op(alias, op);
+    let response = home
+        .execute_with_admin_options(
+            Actor::System,
+            "app",
+            &batch
+                .to_request_via_msgpack()
+                .expect("batch request encoding"),
+            AdminExecOptions {
+                policy: ExecPolicy::EMBEDDED,
+                repo_admin_observer: None,
+                cancel: None,
+                admin_codec: codec,
+            },
+        )
+        .await?;
+    let result = response
+        .results
+        .get(alias)
+        .unwrap_or_else(|| panic!("batch lost alias {alias}"));
+    let [record] = result.records.as_slice() else {
+        panic!("expected exactly one record for alias {alias}");
+    };
+    Ok(record.clone())
+}
+
+/// Decode the typed ID 8 slot record of a numeric status request.
+async fn numeric_status(home: &ShamirDb) -> SeedSubscriptionLiveStatus {
+    let record = codec_record(
+        home,
+        "status",
+        replication_status(),
+        AdminReplyCodec::Numeric,
+    )
+    .await
+    .expect("numeric status executes");
+    let QueryRecord::TypedReply(TypedReplyDto::SeedRepositoryStatusLive(envelope)) = record else {
+        panic!("the numeric status arm must emit the typed reply-record ID 8");
+    };
+    envelope
+}
+
+/// The NUMERIC arm emits the typed slot record: the empty envelope
+/// re-encodes to exactly the pinned shared vector bytes and round-trips
+/// through the reader's strict decoder; `list_subscriptions` under the
+/// same codec keeps its NAMED Direct record (the slot is status-only).
+#[tokio::test]
+async fn numeric_status_emits_typed_id8_and_delegates_other_ops() {
+    let home = home(false).await;
+    let envelope = numeric_status(&home).await;
+    assert!(
+        envelope.subscriptions.is_empty(),
+        "empty catalogue is legitimate"
+    );
+    let dto = TypedReplyDto::SeedRepositoryStatusLive(envelope.clone());
+    let bytes = wire_encode(&dto).expect("wire encode");
+    assert_eq!(
+        to_hex(&bytes),
+        "8108810090",
+        "empty ID 8 envelope (shared vector typed-reply-seed-status-empty-envelope)"
+    );
+    let decoded: TypedReplyDto = wire_decode(&bytes).expect("strict reader decode");
+    assert_eq!(decoded, dto, "producer bytes decode through the reader");
+    let list = codec_record(
+        &home,
+        "list",
+        list_subscriptions(),
+        AdminReplyCodec::Numeric,
+    )
+    .await
+    .expect("numeric list executes");
+    assert!(
+        matches!(list, QueryRecord::Direct(_)),
+        "list_subscriptions keeps its named direct record"
+    );
+}
+
+/// Producer → reader agreement: the NUMERIC row equals the strict NAMED
+/// decode of the named Direct record (the slot reader's named decode
+/// path), leaf for leaf, identities included.
+#[tokio::test]
+async fn numeric_rows_equal_the_named_rows_reader_decode() {
+    let home = home(true).await;
+    create(&home).await;
+    let status = builder_result_value(&home, "status", replication_status()).await;
+    let entries = subscription_entries(&status);
+    assert_eq!(entries.len(), 1, "one stream with a concrete repo");
+    let envelope = numeric_status(&home).await;
+    let [row] = envelope.subscriptions.as_slice() else {
+        panic!("one status row");
+    };
+    let SeedStatusRow::Repository(typed) = row else {
+        panic!("a resolved repo expands to the repository row variant");
+    };
+    let bytes = rmp_serde::to_vec_named(&entries[0]).expect("named row encode");
+    let named_decode: SeedRepositoryLiveStatus = rmp_serde::from_slice(&bytes).expect("decode");
+    assert_eq!(
+        **typed, named_decode,
+        "the numeric row equals the reader's named decode of the named row"
+    );
+    assert_eq!(typed.seed_source_version, Some(10), "fixed receipt");
+    assert_eq!(typed.local_baseline_version, Some(1), "fixed receipt");
+    assert_eq!(
+        typed.installation_state,
+        shamir_query_types::admin::SeedInstallationState::Complete
+    );
+}
+
+/// The overflow window on the NUMERIC side: `u64::MAX` rides the typed row
+/// EXACTLY (never the named decimal string) and `next_pull_version`
+/// collapses to nil (checked-add overflow).
+#[tokio::test]
+async fn numeric_status_keeps_u64_max_bookmark_exact() {
+    let home = home(true).await;
+    create(&home).await;
+    let repo = home.get_db("app").unwrap().get_repo("main").unwrap();
+    let info = repo.tx_info_store().await.unwrap();
+    save_bookmark_v3(
+        &info,
+        &BookmarkV3 {
+            fence: None,
+            bookmark: u64::MAX,
+            clean_through: None,
+            outstanding_receipt: None,
+        },
+    )
+    .await
+    .unwrap();
+    let envelope = numeric_status(&home).await;
+    let SeedStatusRow::Repository(typed) = &envelope.subscriptions[0] else {
+        panic!("repository row variant");
+    };
+    assert_eq!(typed.upstream_bookmark, Some(u64::MAX));
+    assert_eq!(typed.next_pull_version, None);
+}
+
+/// The catalogue fallback on the numeric side: a MODELLABLE record is the
+/// `{1: fields}` variant carrying the original record unchanged, and an
+/// UNMODELLED key (the frozen named fallback's `operator_note`) is an
+/// EXPLICIT refusal — a named protocol map is never hidden in the numeric
+/// variant, while the named arm keeps serving the record unchanged.
+#[tokio::test]
+async fn numeric_fallback_classifies_rows_and_refuses_unmodelled_records() {
+    let make_record = |extra_note: bool| {
+        let mut fields = crate::types::common::new_map();
+        fields.insert("name".into(), QueryValue::Str("sub2".into()));
+        fields.insert("upstream".into(), QueryValue::Str("peer".into()));
+        fields.insert("publication".into(), QueryValue::Str("pub".into()));
+        fields.insert("profile".into(), QueryValue::Str("missing".into()));
+        fields.insert("status_message".into(), QueryValue::Null);
+        fields.insert("binding_version".into(), QueryValue::Int(1));
+        fields.insert("binding_generation".into(), QueryValue::Int(1));
+        let mut destination = crate::types::common::new_map();
+        destination.insert("db".into(), QueryValue::Str("app".into()));
+        destination.insert("repo".into(), QueryValue::Str("main".into()));
+        fields.insert(
+            "binding_destinations".into(),
+            QueryValue::List(vec![QueryValue::Map(destination)]),
+        );
+        fields.insert("state".into(), QueryValue::Str("paused".into()));
+        if extra_note {
+            fields.insert("operator_note".into(), QueryValue::Str("watch".into()));
+        }
+        QueryValue::Map(fields)
+    };
+
+    // Modelled record: the catalogue variant, fields intact, round trip.
+    let home = home(false).await;
+    super::super::catalogue::persist(&home, make_record(false))
+        .await
+        .unwrap();
+    let envelope = numeric_status(&home).await;
+    let SeedStatusRow::Catalogue(fallback) = &envelope.subscriptions[0] else {
+        panic!("a fallback row keeps the catalogue variant");
+    };
+    assert_eq!(fallback.fields(), &make_record(false), "fields intact");
+
+    // Unmodelled record: an explicit numeric refusal; named serves it.
+    let home = self::home(false).await;
+    super::super::catalogue::persist(&home, make_record(true))
+        .await
+        .unwrap();
+    let error = codec_record(
+        &home,
+        "status",
+        replication_status(),
+        AdminReplyCodec::Numeric,
+    )
+    .await
+    .expect_err("an unmodelled catalogue record is refused in the numeric form");
+    assert!(
+        error
+            .to_string()
+            .contains("not representable in the numeric form"),
+        "the refusal names the numeric projection, got: {error}"
+    );
+    let named = builder_result_value(&home, "status", replication_status()).await;
+    assert_eq!(subscription_entries(&named).len(), 1, "named arm serves it");
 }

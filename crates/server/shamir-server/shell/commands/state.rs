@@ -37,8 +37,9 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::replication::replication_status;
 use shamir_query_builder::select::count_all;
 use shamir_query_builder::Query;
+use shamir_query_types::admin::SeedSubscriptionLiveStatus;
 use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::read::{QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::db_message::{
     OperatorStatus, StatusRepository, StatusRole, StatusStampOutcome, StatusWal,
 };
@@ -371,7 +372,7 @@ fn single_direct_value(result: &QueryResult) -> Result<&QueryValue, ShellError> 
 /// does not match the engine's own record is the typed `Server` refusal
 /// rather than data — the offending value is never echoed.
 fn project_subscriptions(result: &QueryResult) -> Result<Value, ShellError> {
-    let qv = single_direct_value(result)?;
+    let qv = subscription_projection_input(result)?;
     let QueryValue::Map(fields) = qv else {
         return Err(ShellError::Server);
     };
@@ -395,6 +396,32 @@ fn project_subscriptions(result: &QueryResult) -> Result<Value, ShellError> {
         projected.push(Value::Object(item));
     }
     Ok(json!({ "subscriptions": projected }))
+}
+
+/// The projection input of `replication subscriptions`: the legacy named
+/// Direct record, or — the S8 parity path — the typed reply-record ID 8,
+/// whose VALIDATED public named projection (the strict named serialization
+/// of the decoded envelope, never raw DTO JSON) feeds the SAME 17-field
+/// allowlist projector. Any other record shape is the typed `Server`
+/// refusal.
+fn subscription_projection_input(result: &QueryResult) -> Result<QueryValue, ShellError> {
+    if let [QueryRecord::TypedReply(TypedReplyDto::SeedRepositoryStatusLive(envelope))] =
+        result.records.as_slice()
+    {
+        return typed_status_value(envelope);
+    }
+    let qv = single_direct_value(result)?;
+    Ok(qv.clone())
+}
+
+/// The validated public named projection of a typed ID 8 envelope: the
+/// envelope is serialized in NAMED mode (the reader-side convention — a
+/// named reply never produces a typed record) and decoded back into the
+/// plain `QueryValue` map the allowlist projector consumes. A projection
+/// failure is a protocol mismatch, reported as `Server`.
+fn typed_status_value(envelope: &SeedSubscriptionLiveStatus) -> Result<QueryValue, ShellError> {
+    let bytes = rmp_serde::to_vec_named(envelope).map_err(|_| ShellError::Server)?;
+    rmp_serde::from_slice(&bytes).map_err(|_| ShellError::Server)
 }
 
 /// ONE table keyed on the allowlisted field name: the typed shape of every

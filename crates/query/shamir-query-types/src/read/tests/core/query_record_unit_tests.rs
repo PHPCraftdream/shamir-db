@@ -155,8 +155,9 @@ fn reply_type_ids_pin_export_and_reserved_slots() {
         ReplyTypeId::SchemaMigrationApplyResultDeferred,
         ReplyTypeId::SchemaMigrationPlanResultDeferred,
         ReplyTypeId::SchemaMigrationStatusResultDeferred,
+        ReplyTypeId::SeedRepositoryStatusLive,
     ];
-    assert_eq!(ids.map(ReplyTypeId::id), [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(ids.map(ReplyTypeId::id), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
 #[test]

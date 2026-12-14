@@ -23,15 +23,19 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::read::{QueryRecord, QueryResult};
 use shamir_query_types::subscribe::DeliverMode;
-use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::subscription_wire::{decode_subscription_data, SubscriptionData};
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::{mpsc, Notify};
 
-use crate::db_handler::subscribe_handler::activate_subscriptions;
+use crate::db_handler::subscribe_handler::{
+    activate_subscriptions, ActivationRequest, CohortSelector,
+};
 use crate::subscriptions::bridge::bridge_task;
 use crate::subscriptions::deliver_cache::{deliver_cache_evict_up_to, deliver_cache_get};
 use crate::subscriptions::payload::hex_encode;
 use crate::subscriptions::registry::SubscriptionRegistry;
+use crate::subscriptions::tests::payload::payload_numeric_tests::op_str;
+use crate::subscriptions::BridgeProfile;
 
 /// (table, hex of the record's 16-byte RecordId) for every row a helper
 /// write committed — the journal payload key form for that record.
@@ -129,6 +133,22 @@ fn row(frame: &PushEnvelope) -> Row {
     row
 }
 
+#[rustfmt::skip]
+fn numeric_row(bytes: &[u8]) -> Row {
+    let SubscriptionData::Records(record) = decode_subscription_data(bytes).unwrap() else {
+        panic!("numeric records payload must be the tagged Records variant");
+    };
+    Row { table: record.table, op: op_str(record.op), key: record.key, value: record.value, commit_version: record.commit_version }
+}
+
+#[rustfmt::skip]
+fn numeric_keys_row(bytes: &[u8]) -> KeysRow {
+    let SubscriptionData::Keys(record) = decode_subscription_data(bytes).unwrap() else {
+        panic!("numeric keys payload must be the tagged Keys variant");
+    };
+    KeysRow { table: record.table, op: op_str(record.op), key: record.key, commit_version: record.commit_version }
+}
+
 fn assert_payload(
     frame: &PushEnvelope,
     codec: BodyCodec,
@@ -140,7 +160,7 @@ fn assert_payload(
         DeliverMode::Records => {
             let mut row: Row = match codec {
                 BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
-                BodyCodec::Numeric => wire_decode(frame.data.as_deref().unwrap()).unwrap(),
+                BodyCodec::Numeric => numeric_row(frame.data.as_deref().unwrap()),
             };
             row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);
             assert_eq!(row.table, "users");
@@ -157,7 +177,7 @@ fn assert_payload(
         DeliverMode::Keys => {
             let mut row: KeysRow = match codec {
                 BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
-                BodyCodec::Numeric => wire_decode(frame.data.as_deref().unwrap()).unwrap(),
+                BodyCodec::Numeric => numeric_keys_row(frame.data.as_deref().unwrap()),
             };
             row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);
             assert_eq!(row.table, "users");
@@ -345,7 +365,7 @@ async fn interleaving(stage: u8, resume: bool) {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BodyCodec::Named,
+            BridgeProfile::with_inner(BodyCodec::Named),
         ),
     ));
     tokio::select! {
@@ -536,7 +556,7 @@ async fn snapshot_failure_closes_without_ready_and_releases_pin() {
             true,
             limits,
             registry.clone(),
-            BodyCodec::Named,
+            BridgeProfile::with_inner(BodyCodec::Named),
         ));
         let terminal = tokio::select! {
             biased;
@@ -601,7 +621,7 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
             false,
             BatchLimits::default(),
             Arc::clone(&registry),
-            codec,
+            BridgeProfile::with_inner(codec),
         ));
         let event = tokio::time::timeout(Duration::from_secs(5), observed.recv())
             .await
@@ -663,21 +683,26 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
         "watch".to_owned(),
         QueryResult::with_value(QueryValue::Map(new_map())),
     );
-    // `activate_subscriptions` returns a FAILURE flag (true = failed) — the
-    // same bool `repo_admin/execute.rs` consumes; success must return false.
-    assert!(
-        !activate_subscriptions(
-            &conn,
-            &db,
+    // `activate_subscriptions` reports whole-request failure on its outcome.
+    let mut activation = activate_subscriptions(
+        ActivationRequest {
+            conn: &conn,
+            db: &db,
             db_name,
-            &batch,
-            &mut response,
-            Actor::System,
-            BodyCodec::Named,
-        )
-        .await,
+            batch: &batch,
+            actor: Actor::System,
+            codec: BodyCodec::Named,
+            selector: CohortSelector::DEFAULT,
+        },
+        &mut response,
+    )
+    .await;
+    assert!(
+        !activation.failed(),
         "activation with a push channel must grant the subscription",
     );
+    // Ack accepted: release the gate so the live events below push legally (mirrors finalize_reply).
+    activation.release_ok();
     let grant = response.results["watch"]
         .value
         .as_ref()
@@ -801,7 +826,7 @@ async fn snapshot_preserves_actor_filters_and_authorization() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BodyCodec::Named,
+        BridgeProfile::with_inner(BodyCodec::Named),
     ));
     let snapshot = tokio::select! {
         biased;
@@ -849,7 +874,7 @@ async fn missing_source_activation_emits_no_frame_or_grant() {
         true,
         BatchLimits::default(),
         registry.clone(),
-        BodyCodec::Named,
+        BridgeProfile::with_inner(BodyCodec::Named),
     ));
     bridge.await;
     assert!(
@@ -895,7 +920,7 @@ async fn snapshot_reauthorizes_reads_as_subscriber() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BodyCodec::Named,
+            BridgeProfile::with_inner(BodyCodec::Named),
         ),
     ));
     tokio::select! {
@@ -960,7 +985,7 @@ async fn cancellation_during_snapshot_releases_pin_and_registry() {
             true,
             BatchLimits::default(),
             registry.clone(),
-            BodyCodec::Named,
+            BridgeProfile::with_inner(BodyCodec::Named),
         ),
     ));
     tokio::select! {

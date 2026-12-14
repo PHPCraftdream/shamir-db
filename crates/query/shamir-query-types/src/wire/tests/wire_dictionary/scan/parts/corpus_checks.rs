@@ -7,7 +7,20 @@ use super::super::wire_dictionary_scan_typegraph::{reachable_syn, EXCLUDED_TYPE_
 /// never from `snapshot.roots`, so a corrupted/trimmed roots list cannot
 /// make completeness vacuous. `check_snapshot_sanity` separately asserts
 /// the snapshot's own roots list is exactly this set.
-pub(in super::super) const FIXED_ROOTS: &[&str] = &["DbRequest", "DbResponse"];
+///
+/// The two DB roots plus the three independent subscription roots of the
+/// numeric subscription path (report 451 §2, lane 6 registration): the
+/// outer push struct, the inner data union inside the Event `data` bin,
+/// and the slot-qualified grant union at `results[alias].value`. The root
+/// COUNT below is derived from this list — adding a root here is the only
+/// way the snapshot's roots list may grow.
+pub(in super::super) const FIXED_ROOTS: &[&str] = &[
+    "DbRequest",
+    "DbResponse",
+    "SubscriptionPush",
+    "SubscriptionData",
+    "SubscriptionResultValue",
+];
 
 /// CHECK 0 — snapshot sanity: the roots list must be non-empty and must be
 /// EXACTLY the fixed wire roots, and every in-crate snapshot type must
@@ -20,7 +33,7 @@ pub(in super::super) fn check_snapshot_sanity(c: &Corpus) -> Result<(), String> 
             c.snapshot.schema_version
         ));
     }
-    if c.snapshot.roots.len() != 2 {
+    if c.snapshot.roots.len() != FIXED_ROOTS.len() {
         return Err(format!(
             "snapshot roots list must hold exactly {} fixed roots, got {} entries {:?} — \
              wire-dictionary.json is corrupted — protocol version change required",
@@ -85,8 +98,9 @@ pub(in super::super) fn check_snapshot_sanity(c: &Corpus) -> Result<(), String> 
 }
 
 /// CHECK 2 — real completeness from the FIXED roots, computed in the
-/// SOURCE: every crate-defined type reachable from DbRequest/DbResponse
-/// must be a snapshot key or a documented exclusion. A name that a scan of
+/// SOURCE: every crate-defined type reachable from the fixed wire roots
+/// (the two DB roots and the three subscription roots) must be a snapshot
+/// key or a documented exclusion. A name that a scan of
 /// this crate finds as a struct/enum but that has no snapshot entry is a
 /// NEW wire type and fails loudly. This ALSO covers a DELETED snapshot
 /// entry whose type is still reachable: the check fails regardless of the

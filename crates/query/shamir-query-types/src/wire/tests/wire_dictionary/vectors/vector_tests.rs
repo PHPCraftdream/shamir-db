@@ -10,6 +10,7 @@
 //!
 //! No typed value is built in this file: the JSON vectors are the source.
 
+use super::subscription_vectors::{observe_reject, roundtrip, Expected, ObserveFn, RoundtripFn};
 use crate::admin::types::function_ops::{
     AlterFunctionOp, CheckFunctionOp, CheckFunctionSpec, CreateFunctionOp, DropFunctionOp,
     RenameFunctionOp,
@@ -39,7 +40,6 @@ use crate::read::{
 };
 use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
-use crate::wire::codec::{wire_decode, StrictIdsError};
 use crate::wire::{
     ApiTokenChannels, ApiTokenMode, ApiTokenView, ChangePasswordSecrets, CreatedApiToken, CursorId,
     DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
@@ -48,7 +48,8 @@ use crate::wire::{
 use crate::write::{
     DeleteOp, InsertOp, InsertedRecord, SetOp, UpdateOp, UpdateReturnMode, UpdateSelect,
 };
-use serde::de::DeserializeOwned;
+// Round SW6a: the subscription families ride the sibling dispatch tables.
+use super::subscription_vectors;
 // Round C4j: the QueryValue data terminal and the status request payload.
 use crate::admin::types::schema_migration::protocol::SchemaMigrationStatusRequest;
 use shamir_types::types::value::QueryValue;
@@ -58,51 +59,7 @@ use crate::admin::types::schema_migration::protocol::{
     SchemaMigrationPredecessor, SchemaMigrationTarget,
 };
 
-/// Typed-error classes of the shared contract
-/// (`wire/codec/tests/derive/typed_error_contract.rs`). That module is private
-/// to `wire::codec::tests`, so its four classes are restated here over the
-/// public `StrictIdsError` variants.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Expected {
-    InvalidIdentifier,
-    InvalidShape,
-    MultipleEntries,
-    Decode,
-}
-
-fn matches<E>(error: &StrictIdsError<E>, expected: Expected) -> bool {
-    matches!(
-        (error, expected),
-        (
-            StrictIdsError::InvalidIdentifier,
-            Expected::InvalidIdentifier
-        ) | (StrictIdsError::InvalidShape, Expected::InvalidShape)
-            | (StrictIdsError::MultipleEntries, Expected::MultipleEntries)
-            | (StrictIdsError::Decode(_), Expected::Decode)
-    )
-}
-
-/// Function-pointer aliases keep the dispatch tables readable
-/// (`clippy::type_complexity`).
-type RoundtripFn = fn(&[u8]) -> Result<Vec<u8>, String>;
-type ObserveFn = fn(&[u8]) -> Option<Expected>;
-
 const VECTORS_JSON: &str = include_str!("numeric_vectors.json");
-
-/// Decode-then-re-encode one frame and require the exact original bytes.
-fn roundtrip<T>(bytes: &[u8]) -> Result<Vec<u8>, String>
-where
-    T: DeserializeOwned + serde::Serialize,
-{
-    let value: T = wire_decode(bytes).map_err(|e| format!("decode failed: {e:?}"))?;
-    crate::wire::codec::wire_encode(&value).map_err(|e| format!("re-encode failed: {e}"))
-}
-
-/// Observe the typed-error class of a failed decode, or `None` on success.
-fn observe_reject<T: DeserializeOwned>(bytes: &[u8]) -> Option<Expected> {
-    let error = wire_decode::<T>(bytes).err()?;
-    classify(&error)
-}
 
 /// The exhaustive accept table: `(type name, roundtrip fn)`. Every accept
 /// vector's `type` must appear here exactly once, and every entry must be
@@ -445,6 +402,28 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         "SetTableSchemaOp",
         roundtrip::<crate::admin::SetTableSchemaOp>,
     ),
+    // Round S8a (task #2072 reader side): the live replication-status reply
+    // family — the typed carrier at reply-record ID 8, the strict envelope,
+    // the 23-field repository row and the raw catalogue record whose
+    // numeric projection maps the modelled keys onto contract indexes.
+    // Exact bytes are pinned by the seed_status reply oracles and by the
+    // typed_slot client oracles.
+    ("TypedReplyDto", roundtrip::<crate::read::TypedReplyDto>),
+    (
+        "SeedSubscriptionLiveStatus",
+        roundtrip::<crate::admin::SeedSubscriptionLiveStatus>,
+    ),
+    (
+        "SeedRepositoryLiveStatus",
+        roundtrip::<crate::admin::SeedRepositoryLiveStatus>,
+    ),
+    (
+        "SeedCatalogueLiveStatus",
+        roundtrip::<crate::admin::SeedCatalogueLiveStatus>,
+    ),
+    // Round SW6a (registry lane, #459): the numeric subscription path
+    // joins through the sibling `subscription_vectors.rs` tables (see
+    // `accept_table()` / `reject_table()` below).
 ];
 
 /// Reject dispatch: `(type name, classifier fn)`. `FilterValue` is the stable
@@ -688,7 +667,44 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         "SetTableSchemaOp",
         observe_reject::<crate::admin::SetTableSchemaOp>,
     ),
+    // Round S8a: the seed-status reply family rejects. `TypedReplyDto`
+    // refuses the reserved ID 3, string/signed reply keys and multiple
+    // reply entries as InvalidIdentifier/InvalidShape/MultipleEntries and
+    // the trailing bytes as Decode (the carrier visitor, receipts/
+    // typed_reply_dto_decode.rs); a bad row tag beyond {0,1} is
+    // InvalidIdentifier (seed_subscription/row.rs). The envelope refuses a
+    // string row element, the repository row refuses a missing member and
+    // a 15-byte lineage, and the catalogue record refuses the unmodelled
+    // index 14.
+    (
+        "TypedReplyDto",
+        observe_reject::<crate::read::TypedReplyDto>,
+    ),
+    (
+        "SeedSubscriptionLiveStatus",
+        observe_reject::<crate::admin::SeedSubscriptionLiveStatus>,
+    ),
+    (
+        "SeedRepositoryLiveStatus",
+        observe_reject::<crate::admin::SeedRepositoryLiveStatus>,
+    ),
+    (
+        "SeedCatalogueLiveStatus",
+        observe_reject::<crate::admin::SeedCatalogueLiveStatus>,
+    ),
 ];
+
+/// Round SW6a (#459): the subscription families join the exhaustive
+/// dispatch through the sibling tables; the concatenated view keeps the
+/// "every accept/reject type appears exactly once and every entry is
+/// exercised" guarantees over the full set.
+fn accept_table() -> Vec<(&'static str, RoundtripFn)> {
+    subscription_vectors::accept_table(TABLE)
+}
+
+fn reject_table() -> Vec<(&'static str, ObserveFn)> {
+    subscription_vectors::reject_table(REJECT_TABLE)
+}
 
 fn expected_from_name(name: &str) -> Option<Expected> {
     match name {
@@ -698,19 +714,6 @@ fn expected_from_name(name: &str) -> Option<Expected> {
         "decode" => Some(Expected::Decode),
         _ => None,
     }
-}
-
-/// Names of the observed class of a decode error: the unique `Expected`
-/// accepted by the shared classifier.
-fn classify<E>(error: &StrictIdsError<E>) -> Option<Expected> {
-    [
-        Expected::InvalidIdentifier,
-        Expected::InvalidShape,
-        Expected::MultipleEntries,
-        Expected::Decode,
-    ]
-    .into_iter()
-    .find(|&expected| matches(error, expected))
 }
 
 struct Vector {
@@ -831,7 +834,7 @@ fn wire_dictionary_numeric_vectors() {
     // it must decode, and the canonical re-encode is the bare id of its
     // non-nil bare-id twin (same type + variant) in this fixture.
     for v in vectors.iter().filter(|v| v.kind == "accept") {
-        let Some(&(_, roundtrip)) = TABLE.iter().find(|(ty, _)| *ty == v.ty) else {
+        let Some(&(_, roundtrip)) = accept_table().iter().find(|(ty, _)| *ty == v.ty) else {
             failures.push(format!(
                 "`{}` (family `{}`): type `{}` is not in the table",
                 v.name, v.family, v.ty
@@ -881,7 +884,7 @@ fn wire_dictionary_numeric_vectors() {
 
     // Rejects: the shared classifier must name the recorded class.
     for v in vectors.iter().filter(|v| v.kind == "reject") {
-        let Some(&(_, observe)) = REJECT_TABLE.iter().find(|(ty, _)| *ty == v.ty) else {
+        let Some(&(_, observe)) = reject_table().iter().find(|(ty, _)| *ty == v.ty) else {
             failures.push(format!(
                 "`{}` (family `{}`): reject type `{}` is not in the reject table",
                 v.name, v.family, v.ty
@@ -924,13 +927,13 @@ fn wire_dictionary_numeric_vectors() {
     }
 
     // No table entry without a vector: an unused type fails.
-    for (ty, _) in TABLE {
-        if !vectors.iter().any(|v| v.kind == "accept" && &v.ty == ty) {
+    for (ty, _) in accept_table() {
+        if !vectors.iter().any(|v| v.kind == "accept" && v.ty == ty) {
             failures.push(format!("table entry `{ty}` has no accept vector"));
         }
     }
-    for (ty, _) in REJECT_TABLE {
-        if !vectors.iter().any(|v| v.kind == "reject" && &v.ty == ty) {
+    for (ty, _) in reject_table() {
+        if !vectors.iter().any(|v| v.kind == "reject" && v.ty == ty) {
             failures.push(format!("reject table entry `{ty}` has no reject vector"));
         }
     }

@@ -68,11 +68,18 @@ async function assertThrows(fn, predicate, message) {
 
 async function runFile(filePath, sharedCtx) {
   const tests = [];
+  const test = (name, fn) => {
+    tests.push({ name, fn });
+  };
+  // Registration-only skip (e.g. `16-replication.test.js`'s ID 8
+  // placeholder): the item is reported visibly as skipped and never counts
+  // as passed or failed. The callback is never run.
+  test.skip = (name) => {
+    tests.push({ name, skip: true });
+  };
   const ctx = {
     ...sharedCtx,
-    test(name, fn) {
-      tests.push({ name, fn });
-    },
+    test,
     assert,
     assertEq,
     assertDeepEq,
@@ -87,6 +94,10 @@ async function runFile(filePath, sharedCtx) {
 
   const results = [];
   for (const t of tests) {
+    if (t.skip) {
+      results.push({ name: t.name, skip: true });
+      continue;
+    }
     const start = Date.now();
     try {
       await t.fn();
@@ -113,6 +124,7 @@ async function runAll(testDir, sharedCtx) {
   const fileResults = [];
   let pass = 0;
   let fail = 0;
+  let skipped = 0;
 
   for (const file of files) {
     const rel = path.relative(process.cwd(), file);
@@ -120,7 +132,10 @@ async function runAll(testDir, sharedCtx) {
     const r = await runFile(file, sharedCtx);
     fileResults.push(r);
     for (const t of r.results) {
-      if (t.pass) {
+      if (t.skip) {
+        skipped += 1;
+        console.log(`  ◌ ${t.name} skipped`);
+      } else if (t.pass) {
         pass += 1;
         console.log(`  ✓ ${t.name} (${t.ms}ms)`);
       } else {
@@ -136,7 +151,8 @@ async function runAll(testDir, sharedCtx) {
   console.log(`  files:  ${fileResults.length}`);
   console.log(`  passed: ${pass}`);
   console.log(`  failed: ${fail}`);
-  return { pass, fail, fileResults };
+  console.log(`  skipped: ${skipped}`);
+  return { pass, fail, skipped, fileResults };
 }
 
 module.exports = {

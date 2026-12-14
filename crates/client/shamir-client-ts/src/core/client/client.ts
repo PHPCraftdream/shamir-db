@@ -33,9 +33,10 @@ import type { QueryBuildable } from './cursor-iterator.js';
 import { WsFramer, encode, decode } from '../protocol/framing.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../protocol/scram.js';
 import { signCanonical } from '../protocol/hmac.js';
+import { decodePush, looksLikeNumericRoot, type SubscriptionPush } from '../support/wire-dict/adapters/impl/c4k/subscription/push.js';
+import type { PushEnvelope } from '../types/stream/subscribe.js';
 import { Db } from './db.js';
 import { SubscriptionRouter } from './subscription-router.js';
-import type { PushEnvelope } from '../types/stream/subscribe.js';
 import { InternerCacheRegistry } from '../support/field-map.js';
 import { apiTokenAdmin, getDdlOpStatus } from './client-internals.js';
 import { openScramSession, openLocalSession, resumeSession, resumeLocalSession } from '../protocol/session/index.js';
@@ -69,6 +70,33 @@ interface PendingRequest {
    * (`requestTimeoutMs === 0`).
    */
   timer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Classify one raw post-auth frame (report 451 §3, classified exactly
+ * once): returns a typed `PushEnvelope` for a valid numeric push root,
+ * `'invalid'` for a frame that LOOKS numeric (map, unsigned first key)
+ * but refuses the strict push grammar, and `undefined` for the
+ * string-keyed named path.
+ */
+function classifyNumericPushFrame(bytes: Uint8Array): PushEnvelope | 'invalid' | undefined {
+  if (!looksLikeNumericRoot(bytes)) return undefined;
+  try {
+    return toPushEnvelope(decodePush(bytes));
+  } catch {
+    return 'invalid';
+  }
+}
+
+/** Map the typed numeric push root onto the public named envelope shape. */
+function toPushEnvelope(push: SubscriptionPush): PushEnvelope {
+  return {
+    push: push.kind,
+    sub: push.sub,
+    seq: push.seq,
+    ...(push.data !== undefined ? { data: push.data } : {}),
+    ...(push.gapAt !== undefined ? { gap_at: push.gapAt } : {}),
+  };
 }
 
 export class ShamirClient {
@@ -279,6 +307,30 @@ export class ShamirClient {
           err instanceof Error ? err : new Error(String(err));
         this.rejectAll(closeErr);
         return;
+      }
+
+      // Classify raw post-auth bytes ONCE (report 451 §3 rollout step 1):
+      // a nonempty map whose FIRST key is an unsigned integer is a numeric
+      // push root candidate — strict-decoded and routed by exact sub; a
+      // string-keyed path falls through to the checked named decode below.
+      // Never "try numeric, then named", never a generic JS map first.
+      const numeric = classifyNumericPushFrame(frameBytes);
+      if (numeric === 'invalid') {
+        // A numeric-root frame that fails the strict push grammar is a
+        // fatal protocol violation (same semantics as a malformed frame):
+        // typed error, all pending rejected, framer closed, loop stops.
+        const fatal = new ShamirDbError(
+          'protocol_violation',
+          'malformed numeric subscription push frame',
+        );
+        this._terminalError = fatal;
+        this.rejectAll(fatal);
+        void this.framer.close().catch(() => undefined);
+        return;
+      }
+      if (numeric) {
+        this.subscriptionRouter.route(numeric);
+        continue;
       }
 
       let frame: Record<string, unknown>;

@@ -52,6 +52,15 @@ pub(in crate::wire::tests::wire_dictionary) const PLAIN_STRUCT_DRIFT_PROOFS: &[(
         "TransactionInfo",
         "crates/query/shamir-query-types/src/wire/codec/tests/derive/converted/batch_side/transaction_info_tests.rs",
     ),
+    // S8 graduation: the legacy replication-status DTO left the pending
+    // shard once the real producer AND every reader were covered. It stays
+    // named-only compatibility (unreachable from the live roots including
+    // the reply-record ID 8 slot); the wire round-trip + slot-refusal test
+    // is its classification evidence.
+    (
+        "SeedRepositoryStatus",
+        "crates/query/shamir-query-types/src/wire/tests/seed_subscription/wire_tests.rs",
+    ),
 ];
 
 pub(in crate::wire::tests::wire_dictionary) const PLAIN_UNIT_ENUM_DRIFT_PROOFS: &[(&str, &str)] =

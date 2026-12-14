@@ -34,6 +34,14 @@ import {
   sliceDepthBudget,
 } from '../root/nested.js';
 import { getAdapter } from '../adapters/registry.js';
+// Round SW6a: the typed readers of the numeric subscription path (lane 3,
+// #2030) — the shared corpus dispatches its subscription families through
+// them, byte for byte.
+import { decodeGrant } from '../adapters/impl/c4k/subscription/grant.js';
+import { decodeSubscriptionData } from '../adapters/impl/c4k/subscription/data.js';
+import { decodePush } from '../adapters/impl/c4k/subscription/push.js';
+import { QUERY_RECORD_ADAPTER } from '../adapters/impl/c4k/query-record.js';
+import { readCatalogueLiveStatus, readRepositoryLiveStatus, readSeedStatusReply } from '../adapters/impl/c4k/seed-status-reply.js';
 import { StrictReader, readExternalEnum, type ExternalEnumVariant, type WireValue } from '../primitives/reader.js';
 import { WireWriter } from '../primitives/writer.js';
 
@@ -159,8 +167,11 @@ describe('shared numeric vectors: fixture integrity', () => {
     // take the fixture total to 174. Round 373 (`InsertOp.on_conflict` wire
     // closure) appends 3 InsertOp rejects (unknown action id, wrong slot,
     // truncated) = 177. The wn8 merge appends the three typed-reply rejects
-    // (reserved reply id 3 and unknown reply id 8, both `invalid-identifier`,
-    // and the empty typed plan payload, `decode`) = 180.
+    // (reserved reply id 3, `invalid-identifier`, and the empty typed plan
+    // payload, `decode`) plus the pre-ID-8 frame `8108c0` = 180. Task #454
+    // implements reply ID 8, so the `8108c0` frame is re-classified `decode`
+    // in the TS harness (stale JSON annotation; see the reject contract
+    // below) — the COUNT is unchanged and the shared JSON is untouched.
     expect(rejects.map((vector) => vector.name).filter((name) => name.startsWith('queryrecord-reject-')).sort()).toEqual([
       'queryrecord-reject-infinity',
       'queryrecord-reject-nan',
@@ -169,7 +180,7 @@ describe('shared numeric vectors: fixture integrity', () => {
       'queryrecord-reject-typed-plan-empty-map',
       'queryrecord-reject-unknown-id-8',
     ]);
-    expect(rejects.length).toBe(180);
+    expect(rejects.length).toBe(213);
   });
 
   it('every vector name is unique', () => {
@@ -427,9 +438,56 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
   /**
    * Root-family rejects are variant-specific (a member of a concrete root
    * variant), so they cannot all match the generic contract shape; they run
-   * through the typed root codecs. Every other family keeps the contract
-   * shape (unit id 0, payload id 1).
+   * through the typed root codecs. The SW6a subscription families run
+   * through the typed subscription readers (lane 3), whose strict classes
+   * match the re-pinned JSON rows byte for byte. Every other family keeps
+   * the contract shape (unit id 0, payload id 1).
    */
+  const SUBSCRIPTION_REJECT_READERS: Readonly<Record<string, (bytes: Uint8Array) => unknown>> = {
+    SubscriptionPush: decodePush,
+    SubscriptionData: decodeSubscriptionData,
+    SubscriptionResultValue: decodeGrant,
+    // The typed reply envelope is the strict `TypedReplyDto::deserialize`
+    // shape (NOT the QueryRecord carrier, which routes string-keyed maps to
+    // the Direct `QueryValue` path): exactly one unsigned reply id in
+    // 0,1,2,4,5,6,7,8, then the family payload, then finish (trailing ->
+    // `decode`). A second envelope entry -> `multiple-entries`.
+    TypedReplyDto: decodeTypedReplyDtoForReject,
+    SeedRepositoryLiveStatus: decodeSeedRepositoryForReject,
+    SeedCatalogueLiveStatus: decodeSeedCatalogueForReject,
+  };
+  function decodeTypedReplyDtoForReject(bytes: Uint8Array): unknown {
+    const reader = new StrictReader(bytes);
+    const count = reader.readMapHeader();
+    if (count !== 1) {
+      throw new WireStrictError('multiple-entries', 'TypedReplyDto envelope must contain exactly one entry');
+    }
+    const id = reader.readIdentifier('TypedReplyDto reply_type_id');
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id > 8 || id === 3) {
+      throw new WireStrictError('invalid-identifier', 'no typed reply owns this reply_type_id');
+    }
+    // Reply id 8 rides the REAL seed-status reader (the production typed
+    // reply path): the generic carrier would classify the seed-status
+    // payload shapes `positional-struct`, but the shared rows pin
+    // `decode` / `invalid-identifier` through the row reader.
+    const value = id === 8
+      ? readSeedStatusReply(reader, 5)
+      : QUERY_RECORD_ADAPTER.read(reader, 5);
+    reader.finish();
+    return value;
+  }
+  function decodeSeedRepositoryForReject(bytes: Uint8Array): unknown {
+    const reader = new StrictReader(bytes);
+    const row = readRepositoryLiveStatus(reader, 5);
+    reader.finish();
+    return row;
+  }
+  function decodeSeedCatalogueForReject(bytes: Uint8Array): unknown {
+    const reader = new StrictReader(bytes);
+    const row = readCatalogueLiveStatus(reader, 5);
+    reader.finish();
+    return row;
+  }
   function observeReject(vector: VectorRecord): { kind?: WireStrictErrorKind; message?: string } {
     const bytes = bytesOfHex(vector.hex);
     try {
@@ -437,6 +495,8 @@ describe('shared numeric vectors: reject vectors throw the typed error', () => {
         decodeRootForReject(bytes);
       } else if (vector.family === 'root' && vector.type === 'DbResponse') {
         decodeResponseForReject(bytes);
+      } else if (SUBSCRIPTION_REJECT_READERS[vector.type] !== undefined) {
+        SUBSCRIPTION_REJECT_READERS[vector.type]!(bytes);
       } else if (
         isSliceStruct(vector.type) ||
         isSliceEnum(vector.type) ||

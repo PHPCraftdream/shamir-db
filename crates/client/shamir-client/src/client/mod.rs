@@ -35,6 +35,8 @@ pub(crate) use api::should_advertise_interner_epochs;
 #[cfg(test)]
 pub(crate) use api::{decode_db_response, encode_request_into};
 #[cfg(test)]
+pub(crate) use api::{decode_replication_status, replication_status_via};
+#[cfg(test)]
 pub(crate) use handshake::{
     resume_wire_exchange, run_scram, verify_resume_identity_proof, ScramRequest,
 };

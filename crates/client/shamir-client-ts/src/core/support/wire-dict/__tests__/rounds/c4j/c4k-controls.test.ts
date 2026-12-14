@@ -276,13 +276,19 @@ describe('round C4k: the QueryRecord adapter', () => {
     }
   });
 
-  it('pins the wn8 typed reply rejects with their exact classes and bytes', () => {
-    // Reserved reply id 3 and the unknown reply id 8 are
-    // `invalid-identifier` (`ReplyTypeIdVisitor::visit_id`); the empty typed
-    // plan payload misses its required members -> `decode`.
+  it('pins the typed reply rejects with their exact classes and bytes', () => {
+    // Reserved reply id 3 is `invalid-identifier` (`ReplyTypeIdVisitor::visit_id`);
+    // the empty typed plan payload misses its required members -> `decode`.
+    // `queryrecord-reject-unknown-id-8` (`8108c0`) is `decode`: the registry
+    // lane (SW6a, e5174a31b) re-pinned the shared JSON row — reply id 8 went
+    // live in d316d6f47 (#2072), so the frame reaches the
+    // `SeedSubscriptionLiveStatus` struct site, whose nil payload is the
+    // serde invalid-type `decode` class (the Rust parity pin is
+    // `query_record_unit_tests.rs`: ids 5/6/7 nil payloads are `Decode`,
+    // never unknown identifiers). The JSON annotation now matches.
     const typedRejects: Readonly<Record<string, string>> = {
       'queryrecord-reject-reserved-id-3': 'invalid-identifier',
-      'queryrecord-reject-unknown-id-8': 'invalid-identifier',
+      'queryrecord-reject-unknown-id-8': 'decode',
       'queryrecord-reject-typed-plan-empty-map': 'decode',
     };
     for (const [name, kind] of Object.entries(typedRejects)) {

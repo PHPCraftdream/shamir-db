@@ -116,9 +116,13 @@ impl NativeDbHandler for ShamirDbHandler {
         client_rid: Option<u32>,
         codec: BodyCodec,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>> {
-        Box::pin(ShamirDbHandler::handle_decoded_with_request_id(
-            self, session, request, conn, client_rid, codec,
-        ))
+        Box::pin(
+            crate::db_handler::subscribe_handler::with_projected_reply_slot(move || {
+                ShamirDbHandler::handle_decoded_with_request_id(
+                    self, session, request, conn, client_rid, codec,
+                )
+            }),
+        )
     }
 
     fn cleanup_session(&self, sid: &[u8; 32]) {

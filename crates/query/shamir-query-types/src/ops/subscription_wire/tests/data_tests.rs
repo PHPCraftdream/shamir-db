@@ -1,0 +1,245 @@
+//! Frozen byte oracles for the inner `SubscriptionData` bin union.
+//!
+//! Literals from report 451 §2 rows "Live Records / omitted value /
+//! Keys Delete", "Snapshot Records / Keys", "Reactive success /
+//! failure" and the two-layer Event row, plus §1's `c1` raw-key note.
+
+use shamir_types::types::value::Value;
+
+use crate::ops::subscription_wire::{
+    decode_subscription_data, encode_subscription_data, ReactiveError, SubscriptionData,
+    SubscriptionDataOp, SubscriptionRecord, KEYS_TAG, REACTIVE_ERROR_TAG, REACTIVE_SUCCESS_TAG,
+    RECORDS_TAG,
+};
+
+/// §2 row "Live Records": users put k=42 v7.
+const RECORDS_HEX: &str = "81008500a57573657273010002a16b032a0407";
+/// §2 row "omitted value": put v3 with no value member (id 3 absent).
+const RECORDS_NO_VALUE_HEX: &str = "81008400a57573657273010002a16b0403";
+/// §2 present nil: id 3 present with `c0`, map stays len 5.
+const RECORDS_PRESENT_NIL_HEX: &str = "81008500a57573657273010002a16b03c00407";
+/// §2 row "Keys Delete" v9: four-field map, op tag 1, no value id.
+const KEYS_DELETE_HEX: &str = "81018400a57573657273010102a16b0309";
+/// §2 snapshot Records: value `{"_id": "k"}`, commit_version 0.
+const SNAPSHOT_RECORDS_HEX: &str = "81008500a57573657273010002a16b0381a35f6964a16b0400";
+/// §2 snapshot Keys: four-field map with version 0.
+const SNAPSHOT_KEYS_HEX: &str = "81018400a57573657273010002a16b0300";
+/// §2 reactive success: bare BatchResponse `{0:7, 1:{}, 2:[], 4:5}`.
+const REACTIVE_SUCCESS_HEX: &str = "8102840007018002900405";
+/// §2 reactive failure: `{3: {0: "x"}}`.
+const REACTIVE_ERROR_HEX: &str = "81038100a178";
+/// §1: a raw key `[c1]` rides as the hex TEXT `c1` (`a26331`).
+const HEX_KEY_FRAGMENT_HEX: &str = "a26331";
+/// §2 two-layer Event prefix: outer Event whose `data` bin claims the
+/// 19-byte `RECORDS_HEX` vector.
+const TWO_LAYER_EVENT_PREFIX_HEX: &str = "8400000101020203c413";
+/// §2 populated reactive parity: the committed 60-byte numeric body of
+/// `G::BATCH_RESPONSE_NUMERIC` (transcribed verbatim), prefixed by the
+/// two-byte union root `81 02`.
+const BATCH_RESPONSE_NUMERIC_LEN: usize = 60;
+/// The committed 60-byte populated `BatchResponse` numeric body
+/// (`G::BATCH_RESPONSE_NUMERIC`, transcribed verbatim).
+const REACTIVE_SUCCESS_BODY_HEX: &str = "8700070181a17581019002900381a16f81a1750104050586000101a9636f6d6d69747465640529062a07c308000681a364623082000301919201a16e";
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("test hex literal"))
+        .collect()
+}
+
+/// Tag constants match the report allocation (0 Records, 1 Keys,
+/// 2 ReactiveSuccess, 3 ReactiveError).
+#[test]
+fn union_tags_match_the_allocation() {
+    assert_eq!(RECORDS_TAG, 0);
+    assert_eq!(KEYS_TAG, 1);
+    assert_eq!(REACTIVE_SUCCESS_TAG, 2);
+    assert_eq!(REACTIVE_ERROR_TAG, 3);
+}
+
+/// §2 row "Live Records" decodes field by field.
+#[test]
+fn live_records_decode() {
+    let data = decode_subscription_data(&hex(RECORDS_HEX)).expect("records");
+    let SubscriptionData::Records(record) = &data else {
+        panic!("expected variant 0");
+    };
+    assert_eq!(record.table, "users");
+    assert_eq!(record.op, SubscriptionDataOp::Put);
+    assert_eq!(record.key, Value::Str("k".to_owned()));
+    assert_eq!(record.value, Some(Value::Int(42)));
+    assert_eq!(record.commit_version, 7);
+    assert_eq!(
+        encode_subscription_data(&data).expect("re-encode"),
+        hex(RECORDS_HEX)
+    );
+}
+
+/// §2 row "omitted value": id 3 is ABSENT (None), map length 4.
+#[test]
+fn absent_value_stays_absent() {
+    let data = decode_subscription_data(&hex(RECORDS_NO_VALUE_HEX)).expect("records");
+    let SubscriptionData::Records(record) = &data else {
+        panic!("expected variant 0");
+    };
+    assert_eq!(record.value, None);
+    assert_eq!(
+        encode_subscription_data(&data).expect("re-encode"),
+        hex(RECORDS_NO_VALUE_HEX)
+    );
+}
+
+/// §2 present nil: id 3 present with `c0` decodes to `Value::Null`,
+/// distinct from the absent member, and the map stays length 5.
+#[test]
+fn present_nil_is_preserved_as_null() {
+    let data = decode_subscription_data(&hex(RECORDS_PRESENT_NIL_HEX)).expect("records");
+    let SubscriptionData::Records(record) = &data else {
+        panic!("expected variant 0");
+    };
+    assert_eq!(record.value, Some(Value::Null));
+    assert_eq!(
+        encode_subscription_data(&data).expect("re-encode"),
+        hex(RECORDS_PRESENT_NIL_HEX)
+    );
+    let absent = decode_subscription_data(&hex(RECORDS_NO_VALUE_HEX)).expect("records");
+    assert_ne!(absent, data);
+}
+
+/// §2 row "Keys Delete": op tag 1, four fields, no value member.
+#[test]
+fn keys_delete_decode() {
+    let data = decode_subscription_data(&hex(KEYS_DELETE_HEX)).expect("keys");
+    let SubscriptionData::Keys(record) = &data else {
+        panic!("expected variant 1");
+    };
+    assert_eq!(record.table, "users");
+    assert_eq!(record.op, SubscriptionDataOp::Delete);
+    assert_eq!(record.key, Value::Str("k".to_owned()));
+    assert_eq!(record.commit_version, 9);
+    assert_eq!(
+        encode_subscription_data(&data).expect("re-encode"),
+        hex(KEYS_DELETE_HEX)
+    );
+}
+
+/// §2 snapshot rows: variants 0/1 with literal `{"_id": "k"}` value and
+/// commit_version 0.
+#[test]
+fn snapshot_shapes_decode_with_version_zero() {
+    let data = decode_subscription_data(&hex(SNAPSHOT_RECORDS_HEX)).expect("snapshot records");
+    let SubscriptionData::Records(record) = &data else {
+        panic!("expected variant 0");
+    };
+    let mut id_row = shamir_collections::TMap::default();
+    id_row.insert("_id".to_owned(), Value::Str("k".to_owned()));
+    assert_eq!(record.value, Some(Value::Map(id_row)));
+    assert_eq!(record.commit_version, 0);
+    assert_eq!(
+        encode_subscription_data(&data).expect("re-encode"),
+        hex(SNAPSHOT_RECORDS_HEX)
+    );
+    let data = decode_subscription_data(&hex(SNAPSHOT_KEYS_HEX)).expect("snapshot keys");
+    let SubscriptionData::Keys(record) = &data else {
+        panic!("expected variant 1");
+    };
+    assert_eq!(record.commit_version, 0);
+    assert_eq!(
+        encode_subscription_data(&data).expect("re-encode"),
+        hex(SNAPSHOT_KEYS_HEX)
+    );
+}
+
+/// §2 reactive success: a bare `BatchResponse` (no DB root) with the
+/// minimal holes-only body, re-encoded byte-exact.
+#[test]
+fn reactive_success_decodes_and_encodes_bare() {
+    let data = decode_subscription_data(&hex(REACTIVE_SUCCESS_HEX)).expect("reactive success");
+    let SubscriptionData::ReactiveSuccess(response) = &data else {
+        panic!("expected variant 2");
+    };
+    assert_eq!(response.id, Value::Int(7));
+    assert!(response.results.is_empty());
+    assert!(response.execution_plan.is_empty());
+    assert_eq!(response.execution_time_us, 5);
+    assert_eq!(
+        encode_subscription_data(&data).expect("re-encode"),
+        hex(REACTIVE_SUCCESS_HEX)
+    );
+}
+
+/// §2 reactive failure: `{3: {0: "x"}}` decodes the error text.
+#[test]
+fn reactive_error_decodes() {
+    let data = decode_subscription_data(&hex(REACTIVE_ERROR_HEX)).expect("reactive error");
+    assert_eq!(
+        data,
+        SubscriptionData::ReactiveError(ReactiveError {
+            error: "x".to_owned(),
+        })
+    );
+    assert_eq!(
+        encode_subscription_data(&data).expect("re-encode"),
+        hex(REACTIVE_ERROR_HEX)
+    );
+}
+
+/// §2 populated reactive parity: the committed 60-byte BatchResponse
+/// body decodes and re-encodes byte-exact under variant 2 (the exact
+/// 60 bytes of `G::BATCH_RESPONSE_NUMERIC`, not its 64-byte DB wrapper).
+#[test]
+fn populated_reactive_parity_is_sixty_bytes() {
+    let mut full = vec![0x81, REACTIVE_SUCCESS_TAG as u8];
+    full.extend_from_slice(&hex(REACTIVE_SUCCESS_BODY_HEX));
+    assert_eq!(full.len(), 2 + BATCH_RESPONSE_NUMERIC_LEN);
+    let data = decode_subscription_data(&full).expect("populated reactive success");
+    let SubscriptionData::ReactiveSuccess(response) = &data else {
+        panic!("expected variant 2");
+    };
+    let alias = response.results.get("u").expect("alias u");
+    assert!(alias.records.is_empty());
+    assert_eq!(encode_subscription_data(&data).expect("re-encode"), full);
+}
+
+/// §2 two-layer Event: the bin payload is the complete 19-byte
+/// `SubscriptionData` root (not the 17-byte bare record map); the outer
+/// `data` bin header sits at bytes 8..10 and the payload follows it.
+#[test]
+fn two_layer_event_bin_is_the_full_union_root() {
+    let mut bin = hex(RECORDS_HEX);
+    assert_eq!(bin.len(), 19);
+    let mut frame = hex(TWO_LAYER_EVENT_PREFIX_HEX);
+    frame.append(&mut bin);
+    assert_eq!(
+        &frame[8..10],
+        &[0xc4, 0x13],
+        "bin header at bytes 8..10: frame = {:02x?}",
+        frame
+    );
+    let data = decode_subscription_data(&frame[10..]).expect("bin payload");
+    assert!(
+        matches!(data, SubscriptionData::Records(_)),
+        "expected variant 0 in payload {:02x?}",
+        &frame[10..]
+    );
+}
+
+/// §1 raw-key note: the storage key `[c1]` rides as the hex TEXT `c1`
+/// (`a26331`), never as a bin or a truncated number.
+#[test]
+fn raw_key_rides_as_hex_text() {
+    let record = SubscriptionRecord {
+        table: "users".to_owned(),
+        op: SubscriptionDataOp::Put,
+        key: Value::Str("c1".to_owned()),
+        value: Some(Value::Int(2)),
+        commit_version: 3,
+    };
+    let bytes = encode_subscription_data(&SubscriptionData::Records(record)).expect("encode");
+    let needle = hex(HEX_KEY_FRAGMENT_HEX);
+    assert!(
+        bytes.windows(needle.len()).any(|w| w == needle),
+        "expected the hex-text key fragment a26331"
+    );
+}

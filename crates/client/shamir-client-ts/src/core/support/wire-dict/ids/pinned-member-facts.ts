@@ -50,3 +50,58 @@ export const PINNED_WRITE_SLOT_OPERAND_HELPERS: Readonly<Record<string, readonly
   'SetOp.key': ['QueryValue', 'serialize_value', 'deserialize_value'],
   'SetOp.value': ['QueryValue', 'serialize_value', 'deserialize_value'],
 };
+
+/**
+ * Round SW6a (#459, report 451 §2): the pinned member-id facts of the
+ * three independent subscription roots — the generator mirror of the
+ * lane-6 registration. These are the separate push struct / union facts
+ * the snapshot now carries (roots `DbRequest`/`DbResponse` are unchanged,
+ * so `ids.gen.ts` does not move; the push struct and the two unions are
+ * deliberately NOT slice members — their hand-written strict readers live
+ * in `adapters/impl/c4k/subscription/` — so `nested.gen.ts` gains only the
+ * derived `ReactiveError` struct row). Member ids:
+ * - `SubscriptionPush`: `{0 kind, 1 sub, 2 seq, 3 data?:bin, 4 gap_at?}`;
+ *   the data member rides the raw-bin adapter (bins only, absent means
+ *   omitted, never nil).
+ * - `SubscriptionData` union tags ARE declaration order: 0 Records,
+ *   1 Keys, 2 ReactiveSuccess (the bare `BatchResponse`), 3 ReactiveError.
+ * - `SubscriptionResultValue` union tags deliberately SKIP the record-only
+ *   hole 0..=8 and are NOT the declaration order: 9 SubscribeGrant
+ *   (`{0 subscription_grant, 1 sources_count, 2? sub, 3? error}`),
+ *   10 UnsubscribeGrant (`{0 unsubscribe_grant, 1 sub_id}`).
+ * - `PushKind` ids ARE declaration order: Event 0, Gap 1, SlowConsumer 2,
+ *   Ready 3, Closed 4; `SubscriptionDataOp` reuses the `ChangeOpKind`
+ *   discriminants (Put 0, Delete 1).
+ */
+export const SUBSCRIPTION_PUSH_FIELDS: readonly {
+  readonly id: number;
+  readonly name: string;
+  readonly type: string;
+  readonly optional: boolean;
+}[] = [
+  { id: 0, name: 'kind', type: 'PushKind', optional: false },
+  { id: 1, name: 'sub', type: 'u64', optional: false },
+  { id: 2, name: 'seq', type: 'u64', optional: false },
+  { id: 3, name: 'data', type: 'bin(SubscriptionData)', optional: true },
+  { id: 4, name: 'gap_at', type: 'u64', optional: true },
+];
+
+export const SUBSCRIPTION_DATA_TAGS: Readonly<Record<string, number>> = {
+  Records: 0,
+  Keys: 1,
+  ReactiveSuccess: 2,
+  ReactiveError: 3,
+};
+
+export const SUBSCRIPTION_RESULT_VALUE_TAGS: Readonly<Record<string, number>> = {
+  Subscribe: 9,
+  Unsubscribe: 10,
+};
+
+export const PUSH_KIND_IDS: Readonly<Record<string, number>> = {
+  Event: 0,
+  Gap: 1,
+  SlowConsumer: 2,
+  Ready: 3,
+  Closed: 4,
+};

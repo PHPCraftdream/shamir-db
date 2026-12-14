@@ -156,6 +156,21 @@ const QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: 
 ];
 const QUERY_RECORD_ADAPTER_CONTROL_NAMES = new Set(QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS.map((row) => row.name));
 
+/**
+ * Round SW6a (e5174a31b): the subscription-path accept families are owned
+ * by the Rust oracle (`subscription_vectors.rs`) and the hand-written
+ * strict readers of `adapters/impl/c4k/subscription/`; round s8a pins the
+ * three typed reply id-8 seed-status rows (`TypedReplyDto`) through the
+ * hand-written readers of `adapters/impl/c4k/seed-status-reply.ts` and
+ * `typed-reply-families.test.ts` — none is a standalone-table row.
+ */
+const SUBSCRIPTION_ACCEPT_FAMILIES: readonly string[] = [
+  'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue',
+  'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord',
+  'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto',
+  'SeedSubscriptionLiveStatus', 'SeedRepositoryLiveStatus', 'SeedCatalogueLiveStatus',
+];
+
 /** True when the generated slice tables own the type (any of the five kinds). */
 function isSliceType(type: string): boolean {
   return isSliceEnum(type) || isSliceExtEnum(type) || isSliceNewtype(type) || isSliceStruct(type)
@@ -266,6 +281,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     );
     for (const excluded of excludedAccepts) {
       const familyAllowed = ['root', 'scalar', 'read'].includes(excluded.family)
+        || SUBSCRIPTION_ACCEPT_FAMILIES.includes(excluded.family)
         || C4M_ADAPTER_CONTROL_NAMES.has(excluded.name)
         || QUERY_RECORD_ADAPTER_CONTROL_NAMES.has(excluded.name);
       expect(
@@ -472,6 +488,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         && isSliceType(candidate.type)
         && !C4M_ADAPTER_CONTROL_NAMES.has(candidate.name)
         && !QUERY_RECORD_ADAPTER_CONTROL_NAMES.has(candidate.name)
+        && !SUBSCRIPTION_ACCEPT_FAMILIES.includes(candidate.family)
         && (candidate.family === candidate.type || candidate.family === 'admin' || candidate.family === 'batch'
           || (candidate.family === 'read' && !EXCLUDED_STANDALONE_NAMES.has(candidate.name))),
     );
@@ -536,7 +553,12 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // = 609 vectors (432 accept / 177 reject, root counts unchanged). The
     // wn8 merge appends 3 typed reply accepts (ids 5/6/7 over the
     // `QueryRecord` adapter) and 3 typed reply rejects = 615 vectors
-    // (435 accept / 180 reject, root counts unchanged).
+    // (435 accept / 180 reject, root counts unchanged). Round SW6a
+    // (e5174a31b) appends the 27 accept / 23 reject rows of the numeric
+    // subscription path (SubscriptionPush/Data/ResultValue, Subscribe-
+    // /UnsubscribeGrant, SubscriptionRecord, SubscriptionKeyRecord,
+    // ReactiveError; Rust oracle `subscription_vectors.rs`) = 681 vectors
+    // (468 accept / 213 reject, root counts unchanged).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     // The exact accept partition: every accept vector is either a standalone
@@ -549,7 +571,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // rows (all through the vectors.test adapter control). No accept vector
     // has any other family (asserted in the sibling test above), so the
     // union below is exhaustive.
-    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord'] as const;
+    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord', 'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue', 'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord', 'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto', 'SeedSubscriptionLiveStatus', 'SeedRepositoryLiveStatus', 'SeedCatalogueLiveStatus'] as const;
     const expectedAcceptNames = [
       ...NESTED_ACCEPT_VECTORS.map((row) => row.name),
       ...accepts
@@ -557,10 +579,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(435); // 615 vectors = 435 accept / 180 reject (the shared Rust oracle counts).
+    expect(accepts.length).toBe(468); // 681 vectors = 468 accept / 213 reject (the shared Rust oracle counts).
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(32); // 30 + the C4k-remainder two-entry create_cursor root and the nil record payload
-    expect(vectors.length).toBe(615);
+    expect(vectors.length).toBe(681);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

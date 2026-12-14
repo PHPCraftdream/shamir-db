@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
+#[cfg(test)]
+use shamir_connect::common::push_envelope::PushEnvelope;
+use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::conn_services::PushSink;
 use shamir_db::access::Actor;
 use shamir_db::shamir_db::ChangelogDeliveryGate;
@@ -11,6 +13,9 @@ use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
+use shamir_query_types::subscription_wire::{
+    encode_push, PushKind as WirePushKind, SubscriptionPush, SubscriptionWireError,
+};
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_tunables::instance_defaults::SLOW_CONSUMER_THRESHOLD;
 
@@ -34,7 +39,50 @@ struct PushEnvelopeRef<'a> {
     gap_at: Option<u64>,
 }
 
+/// Serialize ONE outer push frame in the profile's outer codec (all five
+/// kinds). Numeric = the tagged `SubscriptionPush` struct root; named = the
+/// historical borrowed `PushEnvelopeRef` shape, byte-identical. The retry
+/// path re-pushes the SAME returned `Vec<u8>` (cloned per attempt by the
+/// sink), so the one owned-bin copy in the numeric arm is paid once per
+/// frame, not per retry — the same allocation envelope the named path has.
+pub(crate) fn encode_outer_frame(
+    kind: PushKind,
+    sub: u64,
+    seq: u64,
+    data: Option<&[u8]>,
+    gap_at: Option<u64>,
+    codec: BodyCodec,
+) -> Result<Vec<u8>, SubscriptionWireError> {
+    if matches!(codec, BodyCodec::Numeric) {
+        let push = SubscriptionPush {
+            kind: match kind {
+                PushKind::Event => WirePushKind::Event,
+                PushKind::Gap => WirePushKind::Gap,
+                PushKind::SlowConsumer => WirePushKind::SlowConsumer,
+                PushKind::Ready => WirePushKind::Ready,
+                PushKind::Closed => WirePushKind::Closed,
+            },
+            sub,
+            seq,
+            data: data.map(<[u8]>::to_vec),
+            gap_at,
+        };
+        encode_push(&push)
+    } else {
+        let envelope = PushEnvelopeRef {
+            push: kind,
+            sub,
+            seq,
+            data,
+            gap_at,
+        };
+        encode_reply(&envelope, codec)
+            .map_err(|error| SubscriptionWireError::Encode(error.to_string()))
+    }
+}
+
 /// Build deliver payload for a single change, dispatching on `DeliverMode`.
+/// `Err` is a real encoding failure: the caller must not cache or push it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn make_deliver_data(
     deliver: &DeliverMode,
@@ -46,7 +94,7 @@ pub(crate) async fn make_deliver_data(
     commit_version: u64,
     query_limits: &BatchLimits,
     codec: BodyCodec,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, SubscriptionWireError> {
     match deliver {
         DeliverMode::Records => make_event_data(change, value_qv, commit_version, codec),
         DeliverMode::Keys => make_keys_data(
@@ -97,6 +145,7 @@ pub(crate) async fn push_required_gated(
     sub_id: u64,
     seq: &AtomicU64,
     frame: Vec<u8>,
+    outer: BodyCodec,
 ) -> bool {
     for attempt in 0..SLOW_CONSUMER_THRESHOLD {
         if let Some(accepted) = gate.try_with_delivery(|| push.try_push(frame.clone()).is_ok()) {
@@ -122,14 +171,15 @@ pub(crate) async fn push_required_gated(
         }
     }
 
-    let slow_consumer = PushEnvelope {
-        push: PushKind::SlowConsumer,
-        sub: sub_id,
-        seq: seq.load(Ordering::Relaxed),
-        data: None,
-        gap_at: None,
-    };
-    if let Ok(frame) = encode_reply(&slow_consumer, BodyCodec::Named) {
+    let slow_consumer_frame = encode_outer_frame(
+        PushKind::SlowConsumer,
+        sub_id,
+        seq.load(Ordering::Relaxed),
+        None,
+        None,
+        outer,
+    );
+    if let Ok(frame) = slow_consumer_frame {
         if let Some(accepted) = gate.try_with_delivery(|| push.try_push(frame).is_ok()) {
             if accepted {
                 seq.fetch_add(1, Ordering::Relaxed);
@@ -147,22 +197,23 @@ pub(crate) async fn try_push_event_gated(
     sub_id: u64,
     seq: &AtomicU64,
     data: &[u8],
+    outer: BodyCodec,
 ) -> bool {
-    let envelope = PushEnvelopeRef {
-        push: PushKind::Event,
-        sub: sub_id,
-        seq: seq.load(Ordering::Relaxed),
-        data: Some(data),
-        gap_at: None,
-    };
-    let frame = match encode_reply(&envelope, BodyCodec::Named) {
+    let frame = match encode_outer_frame(
+        PushKind::Event,
+        sub_id,
+        seq.load(Ordering::Relaxed),
+        Some(data),
+        None,
+        outer,
+    ) {
         Ok(frame) => frame,
         Err(error) => {
             tracing::warn!(sub_id, %error, "event serialization failed - closing subscription");
             return false;
         }
     };
-    push_required_gated(gate, push, sub_id, seq, frame).await
+    push_required_gated(gate, push, sub_id, seq, frame, outer).await
 }
 
 /// Retain a serialized required frame until accepted, or close on exhaustion.

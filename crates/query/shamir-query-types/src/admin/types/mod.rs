@@ -46,7 +46,8 @@ pub use repl_ops::{
     AlterSubscriptionOp, CreatePublicationOp, CreateReplicationProfileOp, CreateSubscriptionOp,
     DropPublicationOp, DropReplicationProfileOp, DropSubscriptionOp, ListPublicationsOp,
     ListSubscriptionsOp, ReplDirection, ReplMode, ReplScope, ReplStream, ReplicationStatusOp,
-    SubAction,
+    SeedCatalogueLiveStatus, SeedInstallationState, SeedLineageIdentity, SeedRepositoryLiveStatus,
+    SeedStatusRow, SeedSubscriptionLiveStatus, SubAction,
 };
 pub use repo_ops::{
     AlterRepoOp, CreateRepoOp, DescribeRepoOp, DropRepoOp, RenameDbOp, RenameRepoOp,

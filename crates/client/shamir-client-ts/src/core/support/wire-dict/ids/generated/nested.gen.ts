@@ -57,12 +57,15 @@ export const SLICE_ENUMS = Object.freeze({
   'ExportFailure': Object.freeze(['timed_out', 'unsupported_content', 'io', 'verification', 'internal']),
   'ReplDirection': Object.freeze(['pull', 'push', 'both']),
   'ReplMode': Object.freeze(['read_only', 'read_write']),
+  'SeedInstallationState': Object.freeze(['ordinary', 'installing', 'complete']),
   'SchemaMigrationErrorCode': Object.freeze(['schema_migration_in_progress', 'schema_migration_in_doubt', 'schema_migration_checksum_mismatch', 'schema_migration_gap', 'schema_migration_predecessor_mismatch', 'schema_migration_follower_read_only', 'schema_migration_durability_unavailable', 'schema_migration_postcondition_failed', 'schema_migration_identity_mismatch']),
   'SchemaMigrationWarning': Object.freeze(['server_global_registration_blast_radius', 'maintenance_fence_required', 'recovery_requires_postcondition', 'dependency_list_must_be_reviewed', 'data_dml_not_admitted']),
   'SchemaMigrationChecksumValidation': Object.freeze(['valid', 'missing_body', 'mismatch', 'unknown_version', 'not_checked']),
   'WriteOp': Object.freeze(['insert', 'update', 'upsert', 'delete']),
   'ApiTokenMode': Object.freeze(['read_only', 'read_write']),
   'ApiTokenChannels': Object.freeze(['rest', 'ws', 'both']),
+  'PushKind': Object.freeze(['Event', 'Gap', 'SlowConsumer', 'Ready', 'Closed']),
+  'SubscriptionDataOp': Object.freeze(['Put', 'Delete']),
 });
 
 export const SLICE_EXT_ENUMS = Object.freeze({
@@ -1289,6 +1292,12 @@ export const SLICE_STRUCTS = Object.freeze({
       Object.freeze({ index: 6, wire: 'databases', type: 'string-array', option: true, serde: [] }),
       Object.freeze({ index: 7, wire: 'created_at_ns', type: 'u64', option: false, serde: [] }),
       Object.freeze({ index: 8, wire: 'expires_at_ns', type: 'u64', option: false, serde: [] }),
+    ]),
+  }),
+  'ReactiveError': Object.freeze({
+    deny: false,
+    fields: Object.freeze([
+      Object.freeze({ index: 0, wire: 'error', type: 'string', option: false, serde: [] }),
     ]),
   }),
 });

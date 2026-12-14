@@ -875,6 +875,17 @@ pub(super) const EXCLUDED_TYPE_NAMES: &[&str] = &[
     // Generic parameter of `Value<Key>` inside the QueryValue snapshot
     // entry — a type parameter, not a wire type.
     "Key",
+    // shamir-types `Value<K>` — the self-describing value cell behind the
+    // `QueryValue` terminal (`pub type QueryValue = Value<String>`). The
+    // subscription record rows (`SubscriptionRecord.key` / `.value`,
+    // `SubscriptionKeyRecord.key`) carry it DIRECTLY as a literal
+    // `QueryValue`-class member (report 451 §2: record data stays literal —
+    // string keys, `$` names, bins or nil — no dictionary/operand walk), so
+    // the closure reaches the head `Value` without passing through the
+    // `QueryValue` terminal stop. Its hand-written serde impl is the same
+    // self-describing form (raw scalars, sequences and maps — no per-field
+    // keys), so the exclusion carries the identical justification.
+    "Value",
 ];
 
 /// Manual `syn::Type` formatter (syn types do not implement Display and

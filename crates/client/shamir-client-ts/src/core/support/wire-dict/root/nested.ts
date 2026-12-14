@@ -132,6 +132,74 @@ function depthError(what: string): WireStrictError {
   return new WireStrictError('decode', `${what}: nested slice depth budget exceeded`);
 }
 
+/**
+ * One immutable cached decode row of an externally tagged enum type: the
+ * classification and the payload reader live here ONCE per type; the
+ * per-call `depth` is a second argument of `readPayload`, never captured —
+ * so the cached structure carries no per-message state.
+ */
+type CachedExtVariant =
+  | { readonly id: number; readonly unit: true }
+  | {
+      readonly id: number;
+      readonly unit: false;
+      readonly readPayload: (payloadReader: StrictReader, depth: number) => Record<string, unknown>;
+    };
+
+/** The per-type immutable decode structures, built once and reused. */
+interface CachedExtTable {
+  readonly variants: readonly CachedExtVariant[];
+  readonly rowById: ReadonlyMap<number, ExtEnumVariantRow>;
+}
+
+// Cache keyed by the TYPE NAME: `readSliceValue` resolves each type through
+// the fixed generated `EXT_ENUMS` tables, so one name identifies exactly one
+// immutable table. Entries are built once and never mutated afterwards (JS
+// is single-threaded); the per-call depth flows through `readPayload`'s
+// second argument, adapted at the single call site in `readSliceValue`.
+const EXT_ENUM_DECODE_TABLES = new Map<string, CachedExtTable>();
+
+function extEnumDecodeTable(type: string, extTable: ExtEnumTable): CachedExtTable {
+  const cached = EXT_ENUM_DECODE_TABLES.get(type);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const variants: CachedExtVariant[] = extTable.variants.map((variant) => {
+    if (variant.unit) {
+      return { id: variant.index, unit: true as const };
+    }
+    // Round C4c-1: a NEWTYPE variant's payload is the single inner value
+    // (the one-entry map `{id: payload}`, pinned by
+    // `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27:
+    // `Field(["x"])` = `81 00 91 a1 78`, `All` = bare `01`).
+    if (variant.newtype === true) {
+      const field = variant.fields[0]!;
+      return {
+        id: variant.index,
+        unit: false as const,
+        readPayload: (payloadReader: StrictReader, depth: number) => {
+          const value = readFieldValue(payloadReader, field, SLICE_CODEC, depth);
+          return { [field.wire]: value } as Record<string, unknown>;
+        },
+      };
+    }
+    return {
+      id: variant.index,
+      unit: false as const,
+      readPayload: (payloadReader: StrictReader, depth: number) => {
+        return readStructPayload(payloadReader, variant.fields, SLICE_CODEC, depth, extTable.deny, type);
+      },
+    };
+  });
+  const rowById = new Map<number, ExtEnumVariantRow>();
+  for (const row of extTable.variants) {
+    rowById.set(row.index, row);
+  }
+  const built: CachedExtTable = { variants: Object.freeze(variants), rowById };
+  EXT_ENUM_DECODE_TABLES.set(type, built);
+  return built;
+}
+
 /** Read one slice-typed value with the remaining `depth` budget. */
 export function readSliceValue(reader: StrictReader, type: string, depth: number): unknown {
   if (depth <= 0) {
@@ -157,41 +225,27 @@ export function readSliceValue(reader: StrictReader, type: string, depth: number
     // error strings). For a `plain: true` table the option below ALSO flips
     // the plain-Serde class set (`readExternalEnum` doc comment): unknown
     // unsigned ids and the empty-map/bare-payload-id/multi-entry-map shape
-    // sites are `decode`, per the same converted oracles.
-    const variants: ExternalEnumVariant<Record<string, unknown>>[] = extTable.variants.map((variant) => {
-      if (variant.unit) {
-        return { id: variant.index, unit: true as const };
-      }
-      // Round C4c-1: a NEWTYPE variant's payload is the single inner value
-      // (the one-entry map `{id: payload}`, pinned by
-      // `converted/read_side/untagged/aggregate_field_tests.rs` lines 15-27:
-      // `Field(["x"])` = `81 00 91 a1 78`, `All` = bare `01`).
-      if (variant.newtype === true) {
-        const field = variant.fields[0]!;
-        return {
-          id: variant.index,
-          unit: false as const,
-          readPayload: (payloadReader: StrictReader) => {
-            const value = readFieldValue(payloadReader, field, SLICE_CODEC, depth - 1);
-            return { [field.wire]: value } as Record<string, unknown>;
+    // sites are `decode`, per the same converted oracles. The immutable
+    // per-type rows come from the once-built cache (`extEnumDecodeTable`);
+    // only the per-call `depth` seam is rebuilt here, closing over nothing
+    // but `depth` and the cached row.
+    const cachedTable = extEnumDecodeTable(type, extTable);
+    const variants: ExternalEnumVariant<Record<string, unknown>>[] = cachedTable.variants.map((variant) =>
+      variant.unit
+        ? { id: variant.id, unit: true as const }
+        : {
+            id: variant.id,
+            unit: false as const,
+            readPayload: (payloadReader: StrictReader) => variant.readPayload(payloadReader, depth - 1),
           },
-        };
-      }
-      return {
-        id: variant.index,
-        unit: false as const,
-        readPayload: (payloadReader: StrictReader) => {
-          return readStructPayload(payloadReader, variant.fields, SLICE_CODEC, depth - 1, extTable.deny, type);
-        },
-      };
-    });
+    );
     const decoded = readExternalEnum(
       reader,
       variants,
       type,
       extTable.plain === true ? { unknownUnsignedIdentifier: 'decode' } : undefined,
     );
-    const row = extTable.variants.find((candidate) => candidate.index === decoded.id);
+    const row = cachedTable.rowById.get(decoded.id);
     if (row === undefined) {
       throw new WireStrictError('decode', `${type} variant id ${decoded.id} outside the declaration order`);
     }

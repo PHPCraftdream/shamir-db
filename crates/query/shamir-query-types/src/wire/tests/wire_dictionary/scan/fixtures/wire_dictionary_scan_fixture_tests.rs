@@ -63,6 +63,9 @@ const FIXTURE_SRC: &str = "mod m { \
     pub struct B1 { x: u32 } \
     pub struct B2 { x: u32 } \
     pub struct C { y: u32 } \
+    pub struct SubscriptionPush {} \
+    pub enum SubscriptionData {} \
+    pub enum SubscriptionResultValue {} \
 }";
 
 /// The same graph with only A's Vec<B1> field removed.
@@ -83,6 +86,9 @@ const FIXTURE_SRC_NO_ROOT: &str = "mod m { \
     pub struct B1 { x: u32 } \
     pub struct B2 { x: u32 } \
     pub struct C { y: u32 } \
+    pub struct SubscriptionPush {} \
+    pub enum SubscriptionData {} \
+    pub enum SubscriptionResultValue {} \
 }";
 
 pub(super) fn scan_of(src: &str) -> FixtureScan {
@@ -157,6 +163,27 @@ fn fixture_snap_variant(name: &str, shape: &str, fields: Vec<SnapField>) -> Snap
 
 pub(super) fn fixture_roots() -> Vec<String> {
     FIXED_ROOTS.iter().map(|r| r.to_string()).collect()
+}
+
+/// The fixture DECLARATIONS of the three production subscription roots.
+/// Every fixture corpus that must PASS `check_snapshot_sanity` has to scan
+/// a definition for each fixed root, and the fixture sources do not read
+/// the production files that define the subscription roots — so the
+/// sanity-passing fixture graphs carry these three seed stubs.
+pub(super) const SUBSCRIPTION_ROOT_STUBS_SRC: &str = "pub struct SubscriptionPush {} pub enum SubscriptionData {} pub enum SubscriptionResultValue {}";
+
+/// The matching snapshot entries for [`SUBSCRIPTION_ROOT_STUBS_SRC`]: the
+/// stub roots are reached by the completeness closure, so each needs its
+/// own (kind-correct) snapshot entry.
+pub(super) fn subscription_root_snap_types() -> Vec<(String, SnapshotType)> {
+    [
+        ("SubscriptionPush", "struct"),
+        ("SubscriptionData", "enum"),
+        ("SubscriptionResultValue", "enum"),
+    ]
+    .into_iter()
+    .map(|(name, kind)| (name.to_string(), fixture_snap_type(kind, vec![])))
+    .collect()
 }
 
 /// CHECK 1 fixture harness: real scan of the given source, a snapshot for A
@@ -245,6 +272,9 @@ fn complete_fixture_corpus() -> Corpus {
     let mut types = BTreeMap::new();
     for name in ["DbRequest", "DbResponse", "A", "B1", "B2", "C"] {
         types.insert(name.to_string(), fixture_snap_type("struct", vec![]));
+    }
+    for (name, snap) in subscription_root_snap_types() {
+        types.insert(name, snap);
     }
     types.insert(
         "DbRequest".to_string(),
@@ -411,6 +441,9 @@ fn fixture_root_without_definition_fails_sanity() {
         ("B1", "struct"),
         ("B2", "struct"),
         ("C", "struct"),
+        ("SubscriptionPush", "struct"),
+        ("SubscriptionData", "enum"),
+        ("SubscriptionResultValue", "enum"),
     ]
     .into_iter()
     .map(|(name, kind)| (name.to_string(), fixture_snap_type(kind, vec![])))

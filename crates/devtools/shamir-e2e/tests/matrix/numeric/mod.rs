@@ -25,3 +25,6 @@ mod legacy;
 mod literal_lengths;
 mod native;
 mod native_wire;
+mod status;
+mod subscription;
+mod subscription_frames;

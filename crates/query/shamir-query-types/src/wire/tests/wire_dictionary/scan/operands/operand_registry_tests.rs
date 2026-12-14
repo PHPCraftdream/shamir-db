@@ -105,3 +105,51 @@ fn synthetic_trailing_operand_fields_are_the_only_unclassified_edges() {
     // from the replaced source entry alone.
     check_operand_registry(operand_registry()).unwrap_or_else(|error| panic!("{error}"));
 }
+
+/// Round SW6a (#459): the subscription record rows' key/value members are
+/// LITERAL edges — registered outside the dynamic operand grammar. Their
+/// Rust type is the shamir-types value cell `Value<String>` (the
+/// `QueryValue` alias target), whose segment name is neither `QueryValue`
+/// nor `FilterValue`, so the source-driven operand walk yields NO edge for
+/// them; the pin below fails if a subscription member ever starts carrying
+/// a dynamic operand type (or if the walk starts matching the alias
+/// target), keeping user record data outside the marker-recognizer path.
+#[test]
+fn subscription_record_members_stay_literal_outside_the_operand_registry() {
+    let derived = super::operand_edges::derive_operand_edges()
+        .unwrap_or_else(|error| panic!("operand-edge derivation failed: {error}"));
+    const SUBSCRIPTION_OWNERS: &[&str] = &[
+        "SubscriptionPush",
+        "SubscriptionData",
+        "SubscriptionResultValue",
+        "SubscribeGrant",
+        "UnsubscribeGrant",
+        "SubscriptionRecord",
+        "SubscriptionKeyRecord",
+        "ReactiveError",
+    ];
+    for owner in SUBSCRIPTION_OWNERS {
+        let leaked: Vec<&String> = derived
+            .iter()
+            .filter(|edge| edge.starts_with(&format!("{owner}.")))
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "subscription owner {owner} must stay outside the dynamic operand grammar, got {leaked:?}"
+        );
+        assert!(
+            !operand_registry()
+                .keys()
+                .any(|edge| edge.starts_with(&format!("{owner}."))),
+            "subscription owner {owner} must have no operand-registry row"
+        );
+    }
+    // The literal value slots stay classified where they exist today: the
+    // grant path itself (`QueryResult.value`) keeps its Literal row, and no
+    // grant-union member ever becomes an operand slot.
+    assert_eq!(
+        operand_registry().get("QueryResult.value"),
+        Some(&SlotClass::Literal),
+        "the grant slot itself stays a Literal classification"
+    );
+}

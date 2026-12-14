@@ -53,6 +53,12 @@ const ROWS: &[(&str, SlotClass)] = &[
     // members are not reachable dynamic operand edges (see
     // `operand_edges::derive_operand_edges`).
     ("CreateIndexOp.functional_args", SlotClass::Literal),
+    // The seed-status lane's raw catalogue record (`catalogue_row.rs:100`):
+    // `fields` is the record MAP as stored — marker-shaped data is DATA, and
+    // `from_record` only validates the modelled protocol keys (an
+    // unmodelled key refuses the row, it never routes a marker into the
+    // filter recognizers) — Literal, like `InsertedRecord.fields`.
+    ("SeedCatalogueLiveStatus.fields", SlotClass::Literal),
     // Executable slots — operands decoded as filter grammar. QueryValue
     // write slots first (same classes as before), then every reachable
     // FilterValue-typed edge.

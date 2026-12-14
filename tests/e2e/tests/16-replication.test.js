@@ -583,4 +583,24 @@ module.exports = async function ({ client, server, fixtures, test, assert, asser
       },
     });
   });
+
+  // S8 NUMERIC-CONNECTION reader leg — SKIPPED PLACEHOLDER, do not delete.
+  //
+  // Blocker (verified against `crates/client/shamir-client-node/src/**`):
+  // the napi addon exposes NO numeric body-codec dial option. Every
+  // connect variant (`connect_local`, `connect_plain`, `connect_ws`,
+  // `connect_ws_browser`, token ws/http) dials the Rust client with the
+  // default NAMED codec; there is no `with_body_codec(BodyCodec::Numeric)`
+  // equivalent in the FFI options, so a numeric (reply-record ID 8)
+  // replication_status reply cannot be requested from JS at all. The Rust
+  // producer->reader parity for both codecs is covered end to end by
+  // `shamir-e2e` `tests/matrix/numeric/status.rs`; this leg must be
+  // written once the addon exposes a numeric dial (then: dial numeric,
+  // run `replication.replicationStatus()` via `client.execute`, and
+  // assert the returned row fields match the named reply's fields —
+  // the reader-side slot decode happens in the Rust client, so the JS
+  // assertion is field-level equality against the named control above).
+  test.skip('numeric connection: replication_status returns the same rows as the named reply', async () => {
+    // Blocked: no numeric dial option in the napi addon (see above).
+  });
 };

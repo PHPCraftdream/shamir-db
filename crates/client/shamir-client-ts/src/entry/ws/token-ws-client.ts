@@ -18,6 +18,8 @@ import { SubscriptionRouter } from '../../core/client/subscription-router.js';
 import type { SubscriptionEvent } from '../../core/client/subscription-router.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { unsubscribeOp } from '../../core/builders/stream/subscribe.js';
+import { namedGrantFromValue } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant.js';
+import type { SubId } from '../../core/types/stream/subscribe.js';
 import { Query } from '../../core/builders/read/query.js';
 import type { WireValue } from '../../core/types/write/write.js';
 import { ShamirDbError } from '../../core/support/errors.js';
@@ -30,10 +32,24 @@ const MAX_SUBSCRIPTIONS = 128;
 const terminalSubscriptionError = (): TokenTransportError => new TokenTransportError('connection_closed', 'Subscription closed');
 class TokenSubscription implements AsyncIterable<LocalSubscriptionEvent> {
   private queue: LocalSubscriptionEvent[] = []; private waiters: Array<(result: LocalSubscriptionEvent | undefined) => void> = []; private done = false; private unsubscribePromise: Promise<void> | undefined; private lifecycleUnsubscribe: () => void = () => undefined;
-  constructor(readonly subId: number, private readonly router: SubscriptionRouter, private readonly lifecycle: TokenWsLifecycle, private readonly sendUnsubscribe: () => Promise<unknown>) { this.router.register(subId, (event) => this.push(event)); this.lifecycleUnsubscribe = this.lifecycle.onTerminal(() => this.terminate()); }
-  private push(event: LocalSubscriptionEvent): void { if (this.done) return; if (event.kind === 'closed' || event.kind === 'slow_consumer') { this.terminate(); return; } const waiter = this.waiters.shift(); if (waiter) waiter(event); else if (this.queue.length < 256) this.queue.push(event); else this.terminate(); }
+  constructor(readonly subId: SubId, private readonly router: SubscriptionRouter, private readonly lifecycle: TokenWsLifecycle, private readonly sendUnsubscribe: () => Promise<unknown>) { this.router.register(subId, (event) => this.push(event)); this.lifecycleUnsubscribe = this.lifecycle.onTerminal(() => this.terminate()); }
+  private push(event: LocalSubscriptionEvent): void { if (this.done) return; if (event.kind === 'closed' || event.kind === 'slow_consumer') { this.terminal(); return; } const waiter = this.waiters.shift(); if (waiter) waiter(event); else if (this.queue.length < 256) this.queue.push(event); else this.terminate(); }
   next(): Promise<LocalSubscriptionEvent | undefined> { const event = this.queue.shift(); if (event) return Promise.resolve(event); if (this.done) return Promise.resolve(undefined); return new Promise((resolve) => this.waiters.push(resolve)); }
   unsubscribe(): Promise<void> { if (this.unsubscribePromise) return this.unsubscribePromise; if (this.done) return Promise.resolve(); this.lifecycle.unregisterSubscription(this.subId); this.unsubscribePromise = (async () => { try { await this.sendUnsubscribe(); } finally { this.terminate(); } })(); return this.unsubscribePromise; }
+  /**
+   * Terminal event (server `closed`/`slow_consumer`): mark done and
+   * remove the route exactly once, but DO NOT erase already queued
+   * events — a Gap queued before the terminal must still be delivered
+   * in order (report 451 §3). Waiting consumers are resolved from the
+   * queue first, then with the done result.
+   */
+  private terminal(): void {
+    if (this.done) return; this.done = true;
+    this.router.unregister(this.subId); this.lifecycle.unregisterSubscription(this.subId); this.lifecycleUnsubscribe();
+    for (const waiter of [...this.waiters]) { const event = this.queue.shift(); waiter(event); }
+    this.waiters = [];
+  }
+  /** User- or lifecycle-initiated cancellation: drop the queue too. */
   terminate(): void { if (this.done) return; this.done = true; this.queue = []; this.router.unregister(this.subId); this.lifecycle.unregisterSubscription(this.subId); this.lifecycleUnsubscribe(); for (const waiter of this.waiters) waiter(undefined); this.waiters = []; }
   private iterator: AsyncIterableIterator<LocalSubscriptionEvent> | undefined;
   [Symbol.asyncIterator](): AsyncIterableIterator<LocalSubscriptionEvent> { if (!this.iterator) this.iterator = { next: async () => { const value = await this.next(); return value === undefined ? { done: true, value: undefined } : { done: false, value }; }, return: async () => { this.terminate(); return { done: true, value: undefined }; }, [Symbol.asyncIterator]() { return this; } }; return this.iterator; }
@@ -112,9 +128,14 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
   }
   async runLive(db: string, batch: Batch): Promise<TokenLiveResult> {
     const response = await this.execute(db, batch.build()); const subs: Record<string, TokenSubscription> = {};
+    // STRICT grant reader (report 451 §2): only the legacy named grant map
+    // `{subscription_grant:true, sources_count, sub?, error?}` registers —
+    // never a data lookalike like a row `{sub:7}`. Ids keep their exact
+    // u64 width (safe number or bigint), normalized identically in both
+    // routers, in `unsubscribe` and in the handle.
     const grants = Object.entries(response.results).flatMap(([alias, result]) => {
-      const value = result.value;
-      return isRecord(value) && typeof value.sub === 'number' && Number.isSafeInteger(value.sub) ? [{ alias, id: value.sub }] : [];
+      const named = namedGrantFromValue(result.value);
+      return named?.sub !== undefined ? [{ alias, id: named.sub }] : [];
     });
     const created: TokenSubscription[] = [];
     try {
@@ -125,6 +146,8 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
         subs[alias] = sub;
       }
     } catch (error) {
+      // Unknown id has no rid: a failed ack cleans up ONLY this request's
+      // grants, never another pending subscription's queue.
       for (const { id } of grants) this.lifecycle.unregisterSubscription(id);
       for (const sub of created) sub.terminate();
       await Promise.all(grants.map(({ id }) => this.execute(db, Batch.create().add('_unsub', unsubscribeOp(id)).build()).catch(() => undefined)));
