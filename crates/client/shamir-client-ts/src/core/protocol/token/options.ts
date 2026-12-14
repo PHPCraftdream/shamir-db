@@ -1,4 +1,5 @@
 import type { TokenTlsOptions, TokenHttpConnectOptions } from '../../types/connection.js';
+import type { GrantExpectation } from '../../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import type { BatchRequest } from '../../types/write/batch.js';
 import type { VisibilityWait } from '../../visibility/types.js';
 import { tokenValueForTransport } from '../../../entry/api-token.js';
@@ -57,7 +58,10 @@ export function normalizeTokenHttpOptions(options: TokenHttpConnectOptions & { t
   };
 }
 
-export interface TokenRequestOptions { signal?: AbortSignal; timeoutMs?: number; }
+/** Per-request transport options; `expectedGrants` is the numeric-dial
+ * grant expectation bound with the pending rid (numeric WebSocket
+ * requests only — the REST transport ignores it). */
+export interface TokenRequestOptions { signal?: AbortSignal; timeoutMs?: number; expectedGrants?: ReadonlyMap<string, GrantExpectation>; }
 export type TokenHttpRequest =
   | { op: 'ping' }
   | { op: 'execute'; db: string; batch: BatchRequest; query_version: 4 }
