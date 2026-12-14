@@ -18,7 +18,7 @@ import { ActivityProtocolError } from '../builders/admin/activity/error.js';
 import type { ActivityPage, ListActivityRequest } from '../builders/admin/activity/model.js';
 import { activityRequest } from '../builders/admin/activity/wire.js';
 import type { Platform } from '../support/platform.js';
-import type { ConnectOptions as ScramConnectOptions, ConnectLocalOptions, ResumeOptions, ResumeLocalOptions, BodyCodec } from '../types/connection.js';
+import type { ConnectOptions as ScramConnectOptions, ConnectLocalOptions, ResumeOptions, ResumeLocalOptions } from '../types/connection.js';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../types/connection.js';
 import type { BatchResponse, TransactionInfo, IsolationLevel } from '../types/write/batch.js';
 import type { ReadQuery } from '../types/read/query.js';
@@ -30,18 +30,14 @@ import type {
 import { ShamirTimeoutError, ShamirDbError } from '../support/errors.js';
 import { CursorIterator } from './cursor-iterator.js';
 import type { QueryBuildable } from './cursor-iterator.js';
-import { WsFramer, encode, decode } from '../protocol/framing.js';
+import { WsFramer, encode } from '../protocol/framing.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../protocol/scram.js';
 import { signCanonical } from '../protocol/hmac.js';
 import { decodePush, looksLikeNumericRoot, type SubscriptionPush } from '../support/wire-dict/adapters/impl/c4k/subscription/push.js';
-import type { PushEnvelope } from '../types/stream/subscribe.js';
+import { type PushEnvelope } from '../types/stream/subscribe.js';
 import { Db } from './db.js';
-import { encodeDbRequest, type DbRequestValue } from '../support/wire-dict/root/request.js';
-import {
-  deriveGrantExpectations,
-  numericDbReply,
-  numericRequestForm,
-} from '../support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
+import { encodeDbRequest } from '../support/wire-dict/root/request.js';
+import { deriveGrantExpectations, decodeDbReply, lowerDbRequest } from '../support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import type { GrantExpectation } from '../support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import { SubscriptionRouter } from './subscription-router.js';
 import { InternerCacheRegistry } from '../support/field-map.js';
@@ -71,8 +67,6 @@ interface PendingRequest {
   resolve: (v: Record<string, unknown>) => void;
   reject: (e: Error) => void;
   expectedResponse?: 'activity_page';
-  /** Numeric-dial flag + request-scoped grant expectation (task #470). */
-  numeric?: boolean;
   expectedGrants?: ReadonlyMap<string, GrantExpectation>;
   /**
    * Per-request timeout handle (Finding 2.2). Cleared when the response
@@ -141,8 +135,6 @@ export class ShamirClient {
   private readonly _channelBinding: ChannelBinding | undefined;
   /** Pin of the server identity this session is bound to: SHA256(serverPubKey). */
   private readonly _trustedPin: Uint8Array;
-  /** Request body codec for Execute/TxExecute (explicit opt-in, task #470). */
-  private readonly _bodyCodec: BodyCodec;
   private nextRequestId = 1;
   /**
    * Terminal error recorded when the outer frame parse/shape check fails.
@@ -181,7 +173,6 @@ export class ShamirClient {
     normalizedUser?: string,
     channelBinding?: ChannelBinding,
     trustedPin: Uint8Array = new Uint8Array(32),
-    bodyCodec?: BodyCodec,
   ) {
     this.platform = platform;
     this.framer = framer;
@@ -195,7 +186,6 @@ export class ShamirClient {
     this._normalizedUser = normalizedUser;
     this._channelBinding = channelBinding;
     this._trustedPin = trustedPin;
-    this._bodyCodec = bodyCodec ?? 'named';
 
     // Start the persistent read loop immediately. The loop is the sole consumer
     // of framer.recv(); it routes each incoming frame to the matching pending
@@ -205,14 +195,12 @@ export class ShamirClient {
 
   /** Open a WS connection, run SCRAM, and return an authenticated client. */
   static async connect(platform: Platform, opts: ScramConnectOptions): Promise<ShamirClient> {
-    return ShamirClient.fromOpened(platform, await openScramSession(platform, opts),
-      opts.requestTimeoutMs, opts.bodyCodec);
+    return ShamirClient.fromOpened(platform, await openScramSession(platform, opts), opts.requestTimeoutMs);
   }
 
   /** Local IPC (Unix socket / Named Pipe, TRANSPORT_UNIX.md); Node-only, see `openLocalSession`. */
   static async connectLocal(platform: Platform, opts: ConnectLocalOptions): Promise<ShamirClient> {
-    return ShamirClient.fromOpened(platform, await openLocalSession(platform, opts),
-      opts.requestTimeoutMs, opts.bodyCodec);
+    return ShamirClient.fromOpened(platform, await openLocalSession(platform, opts), opts.requestTimeoutMs);
   }
 
   /**
@@ -220,8 +208,7 @@ export class ShamirClient {
    * Throws (and closes the socket) if rejected or the response is malformed.
    */
   static async resume(platform: Platform, opts: ResumeOptions): Promise<ShamirClient> {
-    return ShamirClient.fromOpened(platform, await resumeSession(platform, opts),
-      opts.requestTimeoutMs, opts.bodyCodec);
+    return ShamirClient.fromOpened(platform, await resumeSession(platform, opts), opts.requestTimeoutMs);
   }
 
   /**
@@ -230,16 +217,14 @@ export class ShamirClient {
    * closes the socket) if rejected or the response is malformed.
    */
   static async resumeLocal(platform: Platform, opts: ResumeLocalOptions): Promise<ShamirClient> {
-    return ShamirClient.fromOpened(platform, await resumeLocalSession(platform, opts),
-      opts.requestTimeoutMs, opts.bodyCodec);
+    return ShamirClient.fromOpened(platform, await resumeLocalSession(platform, opts), opts.requestTimeoutMs);
   }
 
-  private static fromOpened(platform: Platform, o: SessionOpened, requestTimeoutMs: number | undefined, bodyCodec?: BodyCodec): ShamirClient {
+  private static fromOpened(platform: Platform, o: SessionOpened, requestTimeoutMs: number | undefined): ShamirClient {
     return new ShamirClient(
       platform, o.framer, o.sessionId, o.serverPubKey, o.expiresAtNs,
       o.resumptionTicket, o.resumptionExpiresAtNs, o.serverQueryVersion,
       requestTimeoutMs, o.normalizedUser, o.binding, o.trustedPin,
-      bodyCodec,
     );
   }
 
@@ -441,9 +426,7 @@ export class ShamirClient {
           if (frame.res instanceof Uint8Array) {
             let dbResponse: Record<string, unknown>;
             try {
-              dbResponse = waiter.numeric === true
-                ? numericDbReply(frame.res, waiter.expectedGrants)
-                : decode(frame.res) as Record<string, unknown>;
+              dbResponse = decodeDbReply(frame.res, waiter.expectedGrants);
             } catch (err) {
               waiter.reject(
                 err instanceof Error ? err : new Error(String(err)),
@@ -519,11 +502,7 @@ export class ShamirClient {
         // rid present but not in pending — unrouted (e.g. late/stale push).
       }
 
-      // No rid, no error — server-push or subscription frame.
-      if (typeof frame.push === 'string') {
-        this.subscriptionRouter.route(frame as unknown as PushEnvelope);
-        continue;
-      }
+      // Post-auth pushes use their numeric push-root grammar and are handled above.
       this.onUnroutedFrame?.(frame);
     }
   }
@@ -563,7 +542,7 @@ export class ShamirClient {
    * On send failure the pending slot is removed immediately and the returned
    * promise rejects with the send error.
    */
-  private sendDbRequest(req: object, expectedResponse?: PendingRequest['expectedResponse'], numeric?: boolean, expectedGrants?: ReadonlyMap<string, GrantExpectation>): Promise<Record<string, unknown>> {
+  private sendDbRequest(req: object, expectedResponse?: PendingRequest['expectedResponse']): Promise<Record<string, unknown>> {
     // Terminal client: a fatal outer-frame failure already closed the framer;
     // every future request rejects IMMEDIATELY with that same typed error —
     // no send, no pending slot, and no dependence on `requestTimeoutMs`.
@@ -574,7 +553,8 @@ export class ShamirClient {
 
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       // Register BEFORE sending to avoid missing a fast response.
-      const slot: PendingRequest = { resolve, reject, expectedResponse, numeric: numeric === true, expectedGrants };
+      const expectedGrants = deriveGrantExpectations((req as { batch?: object }).batch ?? {});
+      const slot: PendingRequest = { resolve, reject, expectedResponse, expectedGrants };
       this.pending.set(rid, slot);
 
       // Finding 2.2: arm a per-request deadline. Without this a Ping /
@@ -595,9 +575,8 @@ export class ShamirClient {
 
       let envelope: Uint8Array;
       try {
-        // Outer request envelope. `req` is opaque msgpack bytes (serde_bytes)
-        // carrying the internally-tagged DbRequest (tag = "op").
-        envelope = encode({ sid: this._sessionId, rid, req: numeric === true ? encodeDbRequest(req as DbRequestValue) : encode(req) });
+        const loweredRequest = lowerDbRequest(req as { op: string });
+        envelope = encode({ sid: this._sessionId, rid, req: encodeDbRequest(loweredRequest as never) });
       } catch (err) {
         this.takePending(rid);
         reject(err instanceof Error ? err : new Error(String(err)));
@@ -665,12 +644,7 @@ export class ShamirClient {
     }
 
     if (visibilityWait !== undefined) enrichedBatch.visibility_wait = normalizeWait(visibilityWait);
-    const numeric = this._bodyCodec === 'numeric';
-    const grants = numeric ? deriveGrantExpectations(enrichedBatch) : undefined;
-    const r = await this.sendDbRequest(numeric
-      ? numericRequestForm({ op: 'execute', query_version: CURRENT_QUERY_LANG_VERSION, db, batch: enrichedBatch })
-      : { op: 'execute', query_version: CURRENT_QUERY_LANG_VERSION, db, batch: enrichedBatch },
-    undefined, numeric, grants);
+    const r = await this.sendDbRequest({ op: 'execute', query_version: CURRENT_QUERY_LANG_VERSION, db, batch: enrichedBatch });
     // DbResponse::Batch is `{ kind: "batch", response: BatchResponse }` —
     // unwrap the envelope so callers get the BatchResponse directly.
     if (r.kind === 'batch' && r.response !== undefined) {
@@ -792,12 +766,7 @@ export class ShamirClient {
     txHandle: number,
     batch: object,
   ): Promise<BatchResponse> {
-    const numeric = this._bodyCodec === 'numeric';
-    const grants = numeric ? deriveGrantExpectations(batch) : undefined;
-    const r = await this.sendDbRequest(numeric
-      ? numericRequestForm({ op: 'tx_execute', query_version: CURRENT_QUERY_LANG_VERSION, db, tx_handle: txHandle, batch })
-      : { op: 'tx_execute', query_version: CURRENT_QUERY_LANG_VERSION, db, tx_handle: txHandle, batch },
-    undefined, numeric, grants);
+    const r = await this.sendDbRequest({ op: 'tx_execute', query_version: CURRENT_QUERY_LANG_VERSION, db, tx_handle: txHandle, batch });
     if (r.kind === 'tx_batch' && r.response !== undefined) {
       return r.response as BatchResponse;
     }

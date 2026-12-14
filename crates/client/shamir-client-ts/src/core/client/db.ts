@@ -19,7 +19,6 @@ import type { ExecCtx } from '../support/exec-ctx.js';
 import { Batch } from '../builders/write/batch.js';
 import { Query } from '../builders/read/query.js';
 import { SubscriptionHandle } from './subscription-handle.js';
-import { namedGrantFromValue } from '../support/wire-dict/adapters/impl/c4k/subscription/grant.js';
 import { takeCheckedGrants } from '../support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
 import { CursorIterator } from './cursor-iterator.js';
 import * as ddl from '../builders/ddl/index.js';
@@ -144,41 +143,14 @@ export class Db {
     // grant inside a numeric reply never reaches this path — the reply
     // decode refused it fail-closed before any JS normalization.
     const checked = takeCheckedGrants(response);
-    if (checked !== undefined) {
-      for (const [alias, grant] of checked) {
-        if (grant.kind !== 'subscribe' || grant.sub === undefined) continue;
-        subs[alias] = new SubscriptionHandle(
-          grant.sub,
-          this.client.subscriptions,
-          this.client,
-          this.name,
-        );
-      }
-      return { response, subs };
-    }
-    for (const [alias, result] of Object.entries(response.results)) {
-      // STRICT grant reader (report 451 §2): the value must be the legacy
-      // named grant map `{subscription_grant:true, sources_count,
-      // sub?, error?}` — never a data lookalike such as a row `{sub:7}`.
-      const named = namedGrantFromValue(result.value);
-      if (named === undefined) continue;
-      const expectedSources = subscribeSources.get(alias);
-      if (
-        expectedSources !== undefined &&
-        named.sourcesCount !== expectedSources
-      ) {
-        throw new Error(
-          `subscription grant for alias "${alias}" reports ${String(named.sourcesCount)} sources, the batch subscribed ${expectedSources}`,
-        );
-      }
-      if (named.sub !== undefined) {
-        subs[alias] = new SubscriptionHandle(
-          named.sub,
-          this.client.subscriptions,
-          this.client,
-          this.name,
-        );
-      }
+    for (const [alias, grant] of checked ?? []) {
+      if (grant.kind !== 'subscribe' || grant.sub === undefined) continue;
+      subs[alias] = new SubscriptionHandle(
+        grant.sub,
+        this.client.subscriptions,
+        this.client,
+        this.name,
+      );
     }
     return { response, subs };
   }

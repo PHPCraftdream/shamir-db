@@ -67,7 +67,7 @@ export async function resumeLocal(opts: ResumeLocalOptions): Promise<ShamirClien
 export { ApiToken } from './entry/api-token.js';
 export { TokenTransportError } from './core/protocol/token/errors.js';
 export type { TokenTransportErrorCode, TokenTransportErrorOptions } from './core/protocol/token/errors.js';
-export type { BodyCodec, TokenConnectOptions, NodeTokenConnectOptions, NodeConnectOptions, NodeTokenHttpConnectOptions, NodeTokenWsConnectOptions, TokenTlsOptions } from './core/types/connection.js';
+export type { TokenConnectOptions, NodeTokenConnectOptions, NodeConnectOptions, NodeTokenHttpConnectOptions, NodeTokenWsConnectOptions, TokenTlsOptions } from './core/types/connection.js';
 export type { TokenWsClient, PublicTokenClient } from './entry/ws/token-client.js';
 export type { TokenHttpClient } from './entry/token-client.js';
 export type { TokenCursor } from './entry/ws/token-cursor.js';
