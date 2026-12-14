@@ -1,11 +1,26 @@
 //! Byte-mutation generators: single-byte replacements and prefix
-//! truncations at every offset (no stride for prefixes), plus little-endian u64 inflation for parsed
-//! header count/length fields.
+//! truncations at every offset (no stride for prefixes), plus Postcard varint
+//! inflation for parsed header count/length fields.
 
 /// Mutation stride above this input length (task brief: stride only
 /// if > 512 bytes).
 pub const STRIDE_THRESHOLD: usize = 512;
 pub const STRIDE: usize = 8;
+
+/// LEB128 for `2` — a one-byte length prefix claiming one element too many.
+pub const VARINT_TWO: [u8; 1] = [0x02];
+
+/// LEB128 for `u32::MAX` — the widest count/length prefix a hostile blob can
+/// declare.
+pub const VARINT_MAX_U32: [u8; 5] = [0xFF, 0xFF, 0xFF, 0xFF, 0x0F];
+
+/// Overwrite the Postcard varint at `offset` with `varint`.
+///
+/// Hostile input, so the replacement is written by hand: the point is bytes no
+/// writer would produce, and every caller asserts a typed refusal.
+pub fn overwrite_varint(bytes: &mut [u8], offset: usize, varint: &[u8]) {
+    bytes[offset..offset + varint.len()].copy_from_slice(varint);
+}
 
 /// Calls `f` for every single-byte replacement at every offset. The
 /// >512-byte stride applies only to replacement matrices, never prefixes;
