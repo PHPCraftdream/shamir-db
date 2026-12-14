@@ -10,6 +10,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::token::Endpoint;
 use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::preflight::{decode_db_request, encode_reply, BodyCodec};
+use shamir_query_types::wire::DbResponse;
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_tungstenite::WebSocketStream;
