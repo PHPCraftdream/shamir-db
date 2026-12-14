@@ -496,6 +496,43 @@ fn typed_status_value(envelope: &SeedSubscriptionLiveStatus) -> Result<QueryValu
     Ok(QueryValue::Map(fields))
 }
 
+fn optional_version_value(value: Option<u64>) -> QueryValue {
+    value.map_or(QueryValue::Null, |value| {
+        i64::try_from(value).map_or_else(|_| QueryValue::Str(value.to_string()), QueryValue::Int)
+    })
+}
+
+fn optional_text_value(value: Option<&str>) -> QueryValue {
+    value.map_or(QueryValue::Null, |value| QueryValue::Str(value.to_owned()))
+}
+
+fn optional_lineage_value(value: Option<&[u8; LINEAGE_ID_BYTES]>) -> QueryValue {
+    value.map_or(QueryValue::Null, |bytes| {
+        QueryValue::List(
+            bytes
+                .iter()
+                .map(|byte| QueryValue::Int(i64::from(*byte)))
+                .collect(),
+        )
+    })
+}
+
+fn identity_value(value: Option<&shamir_query_types::admin::SeedLineageIdentity>) -> QueryValue {
+    let Some(value) = value else {
+        return QueryValue::Null;
+    };
+    let mut fields = shamir_collections::new_map();
+    fields.insert(
+        String::from("lineage_id"),
+        optional_lineage_value(Some(&value.lineage_id)),
+    );
+    fields.insert(
+        String::from("history_epoch"),
+        optional_version_value(Some(value.history_epoch)),
+    );
+    QueryValue::Map(fields)
+}
+
 /// ONE table keyed on the allowlisted field name: the typed shape of every
 /// projected subscription value. The shapes are the engine's own record
 /// (`shamir-db` `execute/replication_seed/status.rs`): `recorded_identity`

@@ -24,9 +24,15 @@ pub(crate) fn resume_local(
         connect_timeout: millis(opts.connect_timeout_ms),
     };
     env.spawn_future(async move {
-        let client = bounded(budget, "resume", core::Client::resume_local(core_opts))
-            .await
-            .map_err(infra_error)?;
+        let client = bounded(
+            budget,
+            "resume",
+            core::Client::resume_local_with_body_codec(
+                core_opts.with_body_codec(core::BodyCodec::Numeric),
+            ),
+        )
+        .await
+        .map_err(infra_error)?;
         Ok(from_core(client, req_timeout))
     })
 }

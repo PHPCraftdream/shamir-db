@@ -30,7 +30,9 @@ pub(crate) fn connect_local(
         let client = bounded(
             budget,
             "handshake",
-            core::Client::connect_local(core_opts.with_body_codec(core::BodyCodec::Numeric)),
+            core::Client::connect_local_with_body_codec(
+                core_opts.with_body_codec(core::BodyCodec::Numeric),
+            ),
         )
         .await
         .map_err(infra_error)?;
