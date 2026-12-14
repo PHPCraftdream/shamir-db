@@ -1,9 +1,46 @@
 //! Structured mutations of producer-made seed bytes (property 3): prefixes,
-//! single-byte replacements, header-parsed count inflation, random strings.
+//! single-byte replacements, generation rewrites, random strings.
 
 use crate::meta::repl::tests::hostile_input::prng::Xorshift64;
+use crate::meta::{MetaEnvelope, ENVELOPE_MAGIC, ENVELOPE_VERSION};
+use crate::record_blob;
+use serde::Serialize;
 
 const REPLACEMENT_BYTES: [u8; 4] = [0x00, 0xff, 0x7f, 0x80];
+
+/// Canonical producer: the crate's own versioned payload under a FIXED
+/// envelope timestamp, so two encodes of the same value are byte-identical.
+pub fn envelope_of<T>(value: &T) -> Vec<u8>
+where
+    T: Serialize,
+{
+    constrain_generation(record_blob::GENERATION, value)
+}
+
+/// [`envelope_of`] with the generation byte forced to `generation`: the real
+/// Postcard payload, so only the generation differs from a current record.
+pub fn envelope_with_generation<T>(generation: u8, value: &T) -> Vec<u8>
+where
+    T: Serialize,
+{
+    constrain_generation(generation, value)
+}
+
+fn constrain_generation<T>(generation: u8, value: &T) -> Vec<u8>
+where
+    T: Serialize,
+{
+    let mut payload = record_blob::encode_payload(value).expect("payload encode");
+    payload[0] = generation;
+    MetaEnvelope {
+        magic: ENVELOPE_MAGIC,
+        version: ENVELOPE_VERSION,
+        written_at_nanos: 0,
+        payload,
+    }
+    .encode()
+    .expect("envelope encode")
+}
 
 /// The EMPTY prefix (`end == 0`) plus every proper prefix.
 pub fn proper_prefixes(bytes: &[u8]) -> Vec<(usize, Vec<u8>)> {

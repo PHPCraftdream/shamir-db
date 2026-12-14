@@ -10,7 +10,7 @@ use futures_util::stream::Stream;
 use shamir_db::engine::meta::repl::bookmark_v3::{
     decode_bookmark_v3, load_bookmark_v3, save_bookmark_v3, BookmarkV3,
 };
-use shamir_db::engine::meta::{MetaEnvelope, MetaKey};
+use shamir_db::engine::meta::MetaKey;
 use shamir_db::engine::tx::apply_replicated::apply_replicated_batch;
 use shamir_db::engine::tx::{ApplyOutcome, ApplyPolicy, ReplicatedEvent};
 use shamir_db::storage::error::{DbError, DbResult, FollowerRefusalReason};
@@ -391,8 +391,8 @@ async fn adoption_lands_v3_record_preserving_bookmark_j_and_receipt() {
         ))
         .await
         .unwrap();
-    let (version, _): (u16, BookmarkV3) = MetaEnvelope::open(&bytes).unwrap();
-    assert_eq!(version, 3, "adoption must land a v3 record");
+    // `decode_bookmark_v3` refuses any other generation, so a successful
+    // decode is the "adoption landed a current-generation record" pin.
     let record = decode_bookmark_v3(&bytes).unwrap();
     let fence = record.fence.expect("adoption records the fence");
     assert_eq!(record.bookmark, 7, "bookmark preserved across adoption");

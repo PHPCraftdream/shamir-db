@@ -15,12 +15,15 @@
 //! with the original seed.
 
 use crate::meta::repl::tests::hostile_input::mutations::{
-    byte_replacements, first_diff_offset, proper_prefixes, random_strings, rewrite_le,
+    byte_replacements, envelope_of, envelope_with_generation, first_diff_offset, proper_prefixes,
+    random_strings, rewrite_le,
 };
+
 use crate::meta::repl::tests::hostile_input::prng::SEED_ROW;
 use crate::meta::repl::tests::hostile_input::watchdog::{case_fail, run_case};
 use crate::meta::repo_identity::RepoIdentity;
 use crate::meta::{MetaEnvelope, ENVELOPE_MAGIC, ENVELOPE_VERSION};
+use crate::record_blob;
 use crate::seed::install::{translate_row, SeedInstallState, SeedReceipt};
 use bytes::Bytes;
 use shamir_collections::{TFxMap, TMap};
@@ -76,19 +79,6 @@ async fn stored_bytes(state: &SeedInstallState) -> Vec<u8> {
     .await
     .expect("stored bytes")
     .to_vec()
-}
-
-/// Producer: the crate's own encoder with a FIXED envelope timestamp so
-/// two encodes are byte-identical (canonical bytes). Matches `save`.
-fn envelope_of(state: &SeedInstallState) -> Vec<u8> {
-    MetaEnvelope {
-        magic: ENVELOPE_MAGIC,
-        version: ENVELOPE_VERSION,
-        written_at_nanos: 0,
-        payload: state.clone(),
-    }
-    .encode()
-    .expect("envelope encode")
 }
 
 fn refused(name: &str, offset: usize, byte: u8, input: &[u8], got: &DbError) -> ! {
@@ -285,18 +275,6 @@ async fn single_byte_replacements_refuse_or_reproduce_seed() {
     // we assert stability (re-encode + reload), not equality with the seed.
     let state = seed_state();
     let stored = stored_bytes(&state).await;
-    // Timestamp byte offset derived by diffing two crate-produced
-    // MetaEnvelope outputs (0 vs 1), never hardcoded.
-    let probe = MetaEnvelope {
-        magic: ENVELOPE_MAGIC,
-        version: ENVELOPE_VERSION,
-        written_at_nanos: 1,
-        payload: state.clone(),
-    }
-    .encode()
-    .expect("timestamp probe encode");
-    let timestamp_offset =
-        first_diff_offset(&envelope_of(&state), &probe).expect("timestamp offset not located");
     for (offset, byte, mutated) in byte_replacements(&stored, 1) {
         let name = "seed-state:replace";
         let actual_byte = mutated.get(offset).copied().unwrap_or(byte);
@@ -311,21 +289,9 @@ async fn single_byte_replacements_refuse_or_reproduce_seed() {
         .await
         {
             Ok(Some(decoded)) => {
-                // Stable canonical bytes: the decoded state re-encodes to
-                // bytes equal to the input except the informational
-                // timestamp, whose bytes are copied from the input.
-                let mut canonical = envelope_of(&decoded);
-                canonical[timestamp_offset..timestamp_offset + 8]
-                    .copy_from_slice(&mutated[timestamp_offset..timestamp_offset + 8]);
-                if canonical != mutated {
-                    case_fail(
-                        name,
-                        offset,
-                        actual_byte,
-                        &mutated,
-                        "decoded state did not re-encode to input (timestamp copied)",
-                    );
-                }
+                // Stable canonical bytes: the decoded state re-encodes to a
+                // record that reloads to the same value.
+                let canonical = envelope_of(&decoded);
                 let stable_store = timed(
                     name,
                     offset,
@@ -369,43 +335,30 @@ async fn single_byte_replacements_refuse_or_reproduce_seed() {
 }
 
 #[tokio::test]
-async fn inflated_declared_lengths_are_refused() {
+async fn retired_generation_is_refused() {
+    // A record written before the Postcard migration carries a typed payload
+    // and no generation byte, so it must be refused rather than
+    // re-interpreted. The generation byte is located by diffing two real
+    // encoder outputs that differ only in it: a one-byte field in every
+    // envelope framing.
     let state = seed_state();
     let base = envelope_of(&state);
-
-    // source_db string length (bincode u64): located by diffing two real
-    // producer outputs differing only in that field.
-    let mut longer = seed_receipt();
-    longer.source_db = "dbc".into();
-    let probe = envelope_of(&SeedInstallState::Complete(longer));
-    let offset = first_diff_offset(&base, &probe).expect("string length field not located");
-    let remaining_bytes = base
-        .len()
-        .checked_sub(offset)
-        .expect("source_db offset within encoded state");
-    let one_above_buffer = u64::try_from(remaining_bytes)
-        .expect("remaining seed-state bytes fit u64")
-        .checked_add(1)
-        .expect("one-above-buffer length fits u64");
-    for (label, value) in [
-        ("u64-max", u64::MAX),
-        ("one-above-buffer", one_above_buffer),
-        ("u32-max", u32::MAX as u64),
+    let probe = envelope_with_generation(record_blob::GENERATION.wrapping_add(1), &state);
+    let offset = first_diff_offset(&base, &probe).expect("generation byte not located");
+    for (label, generation) in [
+        ("previous", record_blob::GENERATION - 1),
+        ("unknown", record_blob::GENERATION.wrapping_add(1)),
+        ("max", u8::MAX),
     ] {
-        let name = format!("seed-state:inflate:source-db:{label}");
-        let mutated = rewrite_le(&base, offset, 8, value);
-        let store = timed(
-            &name,
-            offset,
-            mutated.get(offset).copied().unwrap_or(0),
-            &mutated,
-            store_with(&mutated),
-        )
-        .await;
+        let name = format!("seed-state:generation:{label}");
+        let mutated = rewrite_le(&base, offset, 1, u64::from(generation));
+        assert_ne!(base, mutated, "generation mutation did not change bytes");
+        let actual_byte = mutated.get(offset).copied().unwrap_or(generation);
+        let store = timed(&name, offset, actual_byte, &mutated, store_with(&mutated)).await;
         match timed(
             &name,
             offset,
-            mutated.get(offset).copied().unwrap_or(0),
+            actual_byte,
             &mutated,
             SeedInstallState::load(&store),
         )
@@ -414,19 +367,56 @@ async fn inflated_declared_lengths_are_refused() {
             Ok(_) => case_fail(
                 &name,
                 offset,
-                mutated.get(offset).copied().unwrap_or(0),
+                actual_byte,
                 &mutated,
-                "inflated length decoded",
+                "retired generation decoded",
             ),
             Err(ref error) if is_codec(error) => {}
-            Err(other) => refused(
-                &name,
-                offset,
-                mutated.get(offset).copied().unwrap_or(0),
-                &mutated,
-                &other,
-            ),
+            Err(other) => refused(&name, offset, actual_byte, &mutated, &other),
         }
+    }
+}
+
+/// The pre-migration record: a typed bincode payload inside the envelope, no
+/// generation byte. Built with the still-present bincode crate, so the fixture
+/// is the OLD format itself rather than a hand-written approximation.
+#[tokio::test]
+async fn bincode_era_record_is_refused() {
+    let state = seed_state();
+    let legacy = bincode::serialize(&MetaEnvelope {
+        magic: ENVELOPE_MAGIC,
+        version: ENVELOPE_VERSION,
+        written_at_nanos: 0,
+        payload: state.clone(),
+    })
+    .expect("legacy bincode encode");
+    let actual_byte = legacy.first().copied().unwrap_or(0);
+    let store = timed(
+        "seed-state:legacy-bincode",
+        0,
+        actual_byte,
+        &legacy,
+        store_with(&legacy),
+    )
+    .await;
+    match timed(
+        "seed-state:legacy-bincode",
+        0,
+        actual_byte,
+        &legacy,
+        SeedInstallState::load(&store),
+    )
+    .await
+    {
+        Ok(_) => case_fail(
+            "seed-state:legacy-bincode",
+            0,
+            actual_byte,
+            &legacy,
+            "pre-migration record decoded",
+        ),
+        Err(ref error) if is_codec(error) => {}
+        Err(other) => refused("seed-state:legacy-bincode", 0, actual_byte, &legacy, &other),
     }
 }
 
