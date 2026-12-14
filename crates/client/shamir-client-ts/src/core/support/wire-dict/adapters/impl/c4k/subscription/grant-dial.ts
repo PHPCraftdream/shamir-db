@@ -20,7 +20,12 @@
  * form. DOCUMENTED LIMIT: write-op ROW VALUES keep the shared
  * `QueryValue` named forms (scalars, arrays, `{ entries }` map trees) —
  * a plain JS object row is refused by the QueryValue adapter with its
- * typed error, never silently converted. A request
+ * typed error, never silently converted. WHAT THE DIAL ENCODES TODAY:
+ * table refs, subscribe sources, `{ entries }` value trees, clause-free
+ * reads and every op whose members already have adapter named forms;
+ * serde-form filters, select items and other enum-valued builder
+ * members need the builder-to-adapter bridge and are refused with the
+ * adapters' typed errors, never a named fallback. A request
  * the numeric adapters cannot encode surfaces as the adapters' typed
  * error — never a silent named fallback.
  *
@@ -314,6 +319,45 @@ function attachChecked(target: object, checked: ReadonlyMap<string, CheckedGrant
   });
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Uint8Array);
+}
+
+/**
+ * Normalize one decoded numeric response body into the shape the
+ * server's NAMED encoder produces: members whose Rust serde skips them
+ * (`skip_serializing_if = "Option::is_none"` / `"TMap::is_empty"`) are
+ * ABSENT on the named path, while the numeric struct readers synthesize
+ * `null` for every absent Option member (`readStructPayload`) and the
+ * BatchResponse adapter synthesizes empty `interner_delta` — the token
+ * client's strict response validator (`token-response.ts` treats a
+ * present null as malformed and denies any `interner_delta`). Null
+ * members of each QueryResult and the two skipped BatchResponse members
+ * are dropped; real payloads (record rows and their cells, projected
+ * grant values) are untouched. A decoded explicit nil and a synthesized
+ * absent member are indistinguishable in the numeric named form — the
+ * adapter already lost that distinction, this only restates it.
+ */
+function normalizeNamedShape(response: Record<string, unknown>): Record<string, unknown> {
+  if (response['kind'] !== 'batch' && response['kind'] !== 'tx_batch') return response;
+  const inner = response['response'];
+  if (!isPlainObject(inner)) return response;
+  const batch = inner;
+  const delta = batch['interner_delta'];
+  if (isPlainObject(delta) && Object.keys(delta).length === 0) delete batch['interner_delta'];
+  if (batch['transaction'] === null) delete batch['transaction'];
+  const results = batch['results'];
+  if (isPlainObject(results)) {
+    for (const query of Object.values(results)) {
+      if (!isPlainObject(query)) continue;
+      for (const key of Object.keys(query)) {
+        if (query[key] === null) delete query[key];
+      }
+    }
+  }
+  return response;
+}
+
 /**
  * Decode one numeric `res` body: fail-closed classification, then the
  * numeric DB-root decode with the request's grant expectations bound for
@@ -334,12 +378,12 @@ export function numericDbReply(
     );
   }
   if (expectations === undefined || expectations.size === 0) {
-    return decodeDbResponse(bytes) as unknown as Record<string, unknown>;
+    return normalizeNamedShape(decodeDbResponse(bytes) as unknown as Record<string, unknown>);
   }
   bindBatchGrantSlots(expectations);
   let response: Record<string, unknown>;
   try {
-    response = decodeDbResponse(bytes) as unknown as Record<string, unknown>;
+    response = normalizeNamedShape(decodeDbResponse(bytes) as unknown as Record<string, unknown>);
   } finally {
     clearBatchGrantSlots();
   }

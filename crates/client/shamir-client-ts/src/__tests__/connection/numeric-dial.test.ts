@@ -36,7 +36,7 @@ import { subscribe, unsubscribeOp } from '../../core/builders/stream/subscribe.j
 import { Query } from '../../core/builders/read/query.js';
 import { filter } from '../../core/builders/read/filter.js';
 import { insert, update, upsert, del } from '../../core/builders/write/write.js';
-import { BATCH_OP_DISCRIMINATOR_KEYS } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
+import { BATCH_OP_DISCRIMINATOR_KEYS, numericRequestForm } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-dial.js';
 
 // ─── shared vectors ──────────────────────────────────────────────────────────
 
@@ -520,21 +520,26 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     return batch.queries[alias]?.op as Record<string, unknown>;
   }
 
-  it('read_with_extra_clauses_discriminates_on_from: the read builder output keeps `from` and its clauses', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
-    const query = Query.from('users').where(filter.eq('a', 1)).limit(5).build();
-    const pending = client.execute('app', { id: 1, queries: { r: query } });
-    await Promise.resolve();
-    const request = sentRequest(socket);
-    const op = decodedOp(request, 'r') as { variant?: unknown; from?: unknown; where?: unknown };
+  /** The rewritten QueryEntry of one alias from the dial's exported
+   * request rewrite (`numericRequestForm` returns the same object type
+   * it was given — the documented `unknown` hop reaches the queries map). */
+  function formEntry(req: object, alias: string): Record<string, unknown> {
+    const queries = (numericRequestForm(req) as unknown as { queries: Record<string, Record<string, unknown>> }).queries;
+    return (queries[alias] ?? {}) as Record<string, unknown>;
+  }
+
+  it('read_with_extra_clauses_discriminates_on_from: the rule needs no filter bridge (direct form call)', () => {
+    // The read builder's pagination/select clauses ride the ReadQuery
+    // named form; a serde-form `where` needs the builder-to-adapter
+    // bridge (a separate piece, see the grant-dial header) and is
+    // refused by the Filter adapter — pinned by the public-path refusal
+    // test below.
+    const query = Query.from('users').limit(5).offset(10).build();
+    const entry = formEntry({ id: 1, queries: { r: query } }, 'r');
+    const op = entry.op as { variant?: unknown; from?: unknown; pagination?: unknown };
     expect(op.variant).toBe('from'); // expected 'from' — actual printed on failure
-    expect(op.from).toBeDefined(); // the payload fields stay beside the discriminator
-    expect(op.where).toBeDefined();
-    replyGranted(socket, 'r');
-    const response = await pending;
-    expect(response.results.r).toBeDefined();
-    await client.close();
+    expect(op.from).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
+    expect(op.pagination).toBeDefined(); // the builder's clause stays beside the discriminator
   });
 
   it('insert_discriminates_on_insert_into', async () => {
@@ -549,18 +554,15 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     await client.close();
   });
 
-  it('update_with_set_discriminates_on_update: `update` + `set` is Update (set is a payload field)', async () => {
-    const socket = new FakeSocket();
-    const client = buildClient(socket, 'numeric');
-    const opBuilder = update('users').set({ entries: [{ key: 'a', value: 2 }] }).where(filter.eq('a', 1)).build();
-    const pending = client.execute('app', { id: 1, queries: { u: opBuilder } });
-    await Promise.resolve();
-    const op = decodedOp(sentRequest(socket), 'u') as { variant?: unknown; set?: unknown };
+  it('update_with_set_discriminates_on_update: `update` + `set` is Update (direct form call)', () => {
+    const where = filter.eq('a', 1);
+    const opBuilder = update('users').set({ entries: [{ key: 'a', value: 2 }] }).where(where).build();
+    const entry = formEntry({ id: 1, queries: { u: opBuilder } }, 'u');
+    const op = entry.op as { variant?: unknown; update?: unknown; set?: unknown; where?: unknown };
     expect(op.variant).toBe('update'); // NOT 'set': update is the discriminator
-    expect(op.set).toBeDefined(); // `set` rides the Update payload
-    replyGranted(socket, 'u');
-    await pending;
-    await client.close();
+    expect(op.update).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
+    expect(op.set).toEqual({ entries: [{ key: 'a', value: 2 }] }); // the value untouched
+    expect(op.where).toEqual(where); // the serde filter passes through AS-IS (refused at encode)
   });
 
   it('set_without_update_discriminates_on_set: the upsert keeps its own variant', async () => {
@@ -575,15 +577,26 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     await client.close();
   });
 
-  it('delete_discriminates_on_delete_from', async () => {
+  it('delete_discriminates_on_delete_from (direct form call)', () => {
+    const where = filter.eq('a', 1);
+    const entry = formEntry({ id: 1, queries: { d: del('users', where) } }, 'd');
+    const op = entry.op as { variant?: unknown; delete_from?: unknown; where?: unknown };
+    expect(op.variant).toBe('delete_from');
+    expect(op.delete_from).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
+    expect(op.where).toEqual(where); // the serde filter passes through AS-IS
+  });
+
+  it('a_builder_filter_is_refused_until_the_bridge: typed error, nothing sent, no named fallback', async () => {
+    // A read carrying a REAL builder filter: the numeric Filter adapter's
+    // named form is the `{ variant, ... }` object, the builder emits the
+    // serde form — the bridge is a separate piece, so the dial stays
+    // fail-closed: the adapter's typed error, NOTHING sent.
     const socket = new FakeSocket();
     const client = buildClient(socket, 'numeric');
-    const pending = client.execute('app', { id: 1, queries: { d: del('users', filter.eq('a', 1)) } });
-    await Promise.resolve();
-    const op = decodedOp(sentRequest(socket), 'd') as { variant?: unknown };
-    expect(op.variant).toBe('delete_from');
-    replyGranted(socket, 'd');
-    await pending;
+    const pending = client.execute('app', { id: 1, queries: { r: Query.from('users').where(filter.eq('a', 1)).build() } });
+    await expect(pending).rejects.toThrow(TypeError);
+    await expect(pending).rejects.toThrow(/Filter requires a discriminated object with a string "variant"/);
+    expect(socket.sent).toHaveLength(0); // no named fallback
     await client.close();
   });
 
@@ -676,7 +689,15 @@ describe('token WebSocket numeric dial (public createTokenWsClient path)', () =>
     const client = await openTokenClient(socket, 'numeric');
     const db = client.db('app');
     const batch = db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])).add('cap', subscribe([{ store: 'main', table: 'users' }]));
-    const live: TokenLiveResult = await db.runLive(batch);
+    let live: TokenLiveResult;
+    try {
+      live = await db.runLive(batch);
+    } catch (error) {
+      // Rethrow naming the validator that saw the projected reply, so a
+      // regression prints WHICH stage failed, not just 'Malformed batch
+      // response'.
+      throw new Error(`token validator rejected the projected numeric reply (grant projection / normalizeNamedShape): ${String(error)}`);
+    }
     expect(live.subs.ok?.subId).toBe(7);
     expect(live.subs.cap).toBeUndefined();
     const capValue = live.response.results.cap?.value as Record<string, unknown>;
@@ -717,7 +738,12 @@ describe('token WebSocket numeric dial (public createTokenWsClient path)', () =>
     });
     const client = await openTokenClient(socket, 'numeric');
     const db = client.db('app');
-    const live = await db.runLive(db.batch().add('bye', unsubscribeOp(0xffff_ffff_ffff_ffffn)));
+    let live: TokenLiveResult;
+    try {
+      live = await db.runLive(db.batch().add('bye', unsubscribeOp(0xffff_ffff_ffff_ffffn)));
+    } catch (error) {
+      throw new Error(`token validator rejected the projected numeric reply (unsubscribe echo): ${String(error)}`);
+    }
     const bye = live.response.results.bye?.value as Record<string, unknown>;
     expect(bye).toEqual({ unsubscribe_grant: true, sub_id: 0xffff_ffff_ffff_ffffn });
     expect(live.subs.bye).toBeUndefined();
