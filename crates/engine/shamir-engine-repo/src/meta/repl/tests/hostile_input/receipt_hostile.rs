@@ -21,7 +21,7 @@ use crate::meta::repl::bookmark_v3::receipt_pointer_resolves;
 use crate::meta::repl::receipt::{load_outstanding_receipt, receipt_key, MAX_RECEIPT_BYTES};
 use crate::meta::repl::tests::hostile_input::mutations::{
     byte_replacements, envelope_of, envelope_with_generation, first_diff_offset, proper_prefixes,
-    random_strings, rewrite_le,
+    random_strings, retired_envelope_record, rewrite_le,
 };
 use crate::meta::repl::tests::hostile_input::prng::SEED_RECEIPT;
 use crate::meta::repl::tests::hostile_input::watchdog::{
@@ -31,7 +31,6 @@ use crate::meta::repl::{
     decode_receipt, encode_receipt, receipt_id, ReceiptOp, ReceiptPhase, ReceiptVersionMapping,
     ReplicationReceipt, MAX_RECEIPT_EVENTS, MAX_RECEIPT_OPS,
 };
-use crate::meta::{MetaEnvelope, ENVELOPE_MAGIC, ENVELOPE_VERSION};
 use crate::record_blob;
 use bytes::Bytes;
 use shamir_storage::error::DbError;
@@ -182,27 +181,23 @@ fn retired_generation_is_refused() {
     }
 }
 
-/// The pre-migration record: a typed bincode payload inside the envelope, no
-/// generation byte. Built with the still-present bincode crate, so the fixture
-/// is the OLD format itself rather than a hand-written approximation.
+/// The pre-migration record: the retired envelope magic over a typed payload,
+/// with no generation byte. Built through [`retired_envelope_record`] because
+/// the encoder that wrote such files is gone; the refusal dispatches on the
+/// magic, which is the fact every real old file carries.
 #[test]
-fn bincode_era_record_is_refused() {
-    let receipt = seed_receipt();
-    let id = receipt_id(&receipt);
-    let legacy = bincode::serialize(&MetaEnvelope {
-        magic: ENVELOPE_MAGIC,
-        version: ENVELOPE_VERSION,
-        written_at_nanos: 0,
-        payload: (2u16, receipt.clone()),
-    })
-    .expect("legacy bincode encode");
+fn retired_envelope_record_is_refused() {
+    // The receipt is recovered from its own id, so any id resolves the case.
+    let id = receipt_id(&seed_receipt());
+    // Leading `u16` of the retired receipt record: its tuple version word.
+    let legacy = retired_envelope_record(&[0x02, 0x00]);
     let case_input = legacy.clone();
     run_case(
-        "receipt:legacy-bincode",
+        "receipt:retired-envelope",
         &case_input,
         move || match decode_receipt(&id, &legacy) {
             Ok(_) => case_fail(
-                "receipt:legacy-bincode",
+                "receipt:retired-envelope",
                 0,
                 legacy.first().copied().unwrap_or(0),
                 &legacy,
@@ -210,7 +205,7 @@ fn bincode_era_record_is_refused() {
             ),
             Err(DbError::Storage(_)) => {}
             Err(other) => refused(
-                "receipt:legacy-bincode",
+                "receipt:retired-envelope",
                 0,
                 legacy.first().copied().unwrap_or(0),
                 &legacy,

@@ -5,9 +5,9 @@
 //!
 //! Seeds come ONLY from the crate's own producers: `add_to_dropping` /
 //! `add_to_renaming` (which persist via `save_dropping_*` /
-//! `save_renaming_*`), read back as raw store bytes. Old-format fixtures use the
-//! still-present `bincode` crate over the retired types, because those bytes are
-//! exactly what the loader must refuse now.
+//! `save_renaming_*`), read back as raw store bytes. Old-format fixtures are
+//! built from those same producer bytes with the family frame removed, because
+//! the missing frame is exactly what the loader must refuse now.
 //!
 //! Format (see `crate::durable_family`):
 //! `[magic "SDBI":4][family:1][version:1][postcard]`, postcard payload =
@@ -219,6 +219,14 @@ fn varint(mut value: u64) -> Vec<u8> {
         }
         out.push(byte | 0x80);
     }
+}
+
+/// The producer's own payload with the family frame removed: no magic, no
+/// family tag, no version — the shape every pre-migration record had. The
+/// payload is the real encoder's, so a case built on it pins the FRAME
+/// dispatch rather than a retired payload codec.
+fn unframed_legacy(framed: &[u8]) -> Vec<u8> {
+    framed[FAMILY_HEADER_BYTES..].to_vec()
 }
 
 /// Rewrites the payload's declared collection count — the first payload byte
@@ -516,19 +524,11 @@ fn hostile_flags_dropping_inflated_declared_lengths() {
                     load(&mutated),
                 );
             }
-            // A `bincode`-era `Vec<u64>` list is refused outright — its declared
-            // count is never trusted because the record itself is unsupported.
-            let legacy = bincode::serialize(&vec![7u64, 9u64]).expect("legacy encode");
-            for len in [3u64, u32::MAX as u64, u64::MAX] {
-                let mut mutated = legacy.clone();
-                mutated[0..8].copy_from_slice(&len.to_le_bytes());
-                assert_codec_refusal(
-                    "dropping legacy",
-                    &format!("declared vec len {len}"),
-                    &mutated,
-                    load(&mutated),
-                );
-            }
+            // A pre-migration list (no family frame) is refused outright — its
+            // declared count is never trusted, because the record itself is
+            // unsupported.
+            let legacy = unframed_legacy(&bytes);
+            assert_codec_refusal("dropping legacy", "unframed record", &legacy, load(&legacy));
             // Inflated op_id String length INSIDE the first entry: the string
             // length varint sits two bytes after the count (entry id, then the
             // `Some` tag), asserted against the producer bytes first.
@@ -551,23 +551,27 @@ fn hostile_flags_dropping_inflated_declared_lengths() {
     );
 }
 
-/// Both `bincode`-era shapes of this key — the retired pre-#1051 `Vec<u64>`
-/// and the retired bare `Vec<(u64, Option<String>)>` — are UNSUPPORTED OLD
-/// FORMATS: each is refused with a typed error naming the old format (design
-/// §3.1), never reinterpreted as `(id, None)` entries.
+/// Both pre-migration shapes of this key — the retired pre-#1051 id-only list
+/// and the retired bare `(id, op_id)` pair list — are UNSUPPORTED OLD FORMATS:
+/// each is refused with a typed error naming the old format (design §3.1),
+/// never reinterpreted as `(id, None)` entries.
+///
+/// Each fixture is the producer's own payload with the family frame removed:
+/// the frame is what dispatch keys on, and its absence is the one fact every
+/// real old file carries.
 #[test]
 fn hostile_flags_dropping_old_bincode_shapes_refused() {
     run_case("dropping old bincode shapes are refused", || {
         let load = dropping_loader();
-        let legacy_vec_u64 = bincode::serialize(&vec![7u64, 9u64]).expect("legacy encode");
-        let legacy_pairs = bincode::serialize(&vec![
-            (7u64, None::<String>),
-            (9u64, Some("op".to_string())),
-        ])
-        .expect("legacy encode");
+        let (framed, _) = produce_dropping_seed();
+        let legacy_pairs = unframed_legacy(&framed);
+        // The pre-#1051 record carried no op_id at all, so it was one field
+        // shorter than today's pairs; a payload missing its trailing byte
+        // stands in for that shorter shape.
+        let legacy_without_op_id = legacy_pairs[..legacy_pairs.len() - 1].to_vec();
         for (label, fixture) in [
-            ("retired Vec<u64>", legacy_vec_u64),
-            ("retired bare Vec<(u64, Option<String>)>", legacy_pairs),
+            ("retired id-only list", legacy_without_op_id),
+            ("retired bare pair list", legacy_pairs),
         ] {
             match load(&fixture) {
                 Err(DbError::Codec(message)) => assert!(

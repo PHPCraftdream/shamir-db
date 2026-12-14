@@ -66,24 +66,18 @@ async fn restart_restores_epoch_from_persisted_ready_at_version() {
 }
 
 /// A definition persisted by a genuinely pre-F-71 build (no `ready_at_version`
-/// field on disk) is a `bincode`-era blob: the loader refuses it with a typed
-/// error naming the unsupported old format instead of inventing an epoch floor
-/// for it (design §3.1 — the alpha has no in-place upgrade).
+/// field on disk) is a blob written before the family frame existed: the
+/// loader refuses it with a typed error naming the unsupported old format
+/// instead of inventing an epoch floor for it (design §3.1 — the alpha has no
+/// in-place upgrade).
 #[tokio::test]
 async fn old_format_v1_defs_are_refused() {
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-    // The OLD V1 on-disk shape directly (no `included_fields`, no
-    // `ready_at_version` — data written before both fields existed).
-    #[derive(serde::Serialize)]
-    struct V1 {
-        name_interned: u64,
-        field_path: Vec<u64>,
-    }
-    let v1s = vec![V1 {
-        name_interned: 202,
-        field_path: vec![9],
-    }];
-    let bytes = bincode::serialize(&v1s).unwrap();
+    // No family frame — the `SDBI` header is what dispatch keys on, and its
+    // absence is the one fact every pre-migration record carries. The payload
+    // comes from the real encoder.
+    let v1s = vec![SortedIndexDefinition::new(202, vec![9])];
+    let bytes = postcard::to_bytes(&v1s).unwrap();
     let sys_id = RecordId::system("sorted_indexes");
     info_store
         .set(sys_id.to_bytes().into(), bytes::Bytes::from(bytes))

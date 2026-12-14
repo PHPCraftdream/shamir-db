@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use serde::Serialize;
 
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -120,29 +119,17 @@ async fn included_fields_persist_and_reload() {
 
 #[tokio::test]
 async fn old_format_v1_defs_are_refused() {
-    // Data written by the pre-covering build (no `included_fields` field) is a
-    // `bincode`-era blob: it carries no `SDBI` frame, so the loader refuses it
-    // with a typed error naming the unsupported old format instead of reloading
-    // the index with `included_fields = []` (design §3.1 — no in-place upgrade).
-
-    #[derive(Serialize)]
-    struct OldDef {
-        name_interned: u64,
-        field_path: Vec<u64>,
-    }
-
+    // A blob written before the family frame existed carries no `SDBI` header,
+    // so the loader refuses it with a typed error naming the unsupported old
+    // format instead of reloading the index with `included_fields = []`
+    // (design §3.1 — no in-place upgrade). The payload comes from the real
+    // encoder, so the case pins the FRAME dispatch.
     let old_bytes = {
         let old_defs = vec![
-            OldDef {
-                name_interned: 101,
-                field_path: vec![201],
-            },
-            OldDef {
-                name_interned: 102,
-                field_path: vec![300, 301],
-            },
+            SortedIndexDefinition::new(101, vec![201]),
+            SortedIndexDefinition::new(102, vec![300, 301]),
         ];
-        bincode::serialize(&old_defs).expect("encode old defs")
+        postcard::to_bytes(&old_defs).expect("encode old defs")
     };
 
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());

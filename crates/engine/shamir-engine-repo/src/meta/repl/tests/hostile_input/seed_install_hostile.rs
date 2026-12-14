@@ -16,13 +16,12 @@
 
 use crate::meta::repl::tests::hostile_input::mutations::{
     byte_replacements, envelope_of, envelope_with_generation, first_diff_offset, proper_prefixes,
-    random_strings, rewrite_le,
+    random_strings, retired_envelope_record, rewrite_le,
 };
 
 use crate::meta::repl::tests::hostile_input::prng::SEED_ROW;
 use crate::meta::repl::tests::hostile_input::watchdog::{case_fail, run_case};
 use crate::meta::repo_identity::RepoIdentity;
-use crate::meta::{MetaEnvelope, ENVELOPE_MAGIC, ENVELOPE_VERSION};
 use crate::record_blob;
 use crate::seed::install::{translate_row, SeedInstallState, SeedReceipt};
 use bytes::Bytes;
@@ -377,22 +376,18 @@ async fn retired_generation_is_refused() {
     }
 }
 
-/// The pre-migration record: a typed bincode payload inside the envelope, no
-/// generation byte. Built with the still-present bincode crate, so the fixture
-/// is the OLD format itself rather than a hand-written approximation.
+/// The pre-migration record: the retired envelope magic over a typed payload,
+/// with no generation byte. Built through [`retired_envelope_record`] because
+/// the encoder that wrote such files is gone; the refusal dispatches on the
+/// magic, which is the fact every real old file carries.
 #[tokio::test]
-async fn bincode_era_record_is_refused() {
-    let state = seed_state();
-    let legacy = bincode::serialize(&MetaEnvelope {
-        magic: ENVELOPE_MAGIC,
-        version: ENVELOPE_VERSION,
-        written_at_nanos: 0,
-        payload: state.clone(),
-    })
-    .expect("legacy bincode encode");
+async fn retired_envelope_record_is_refused() {
+    // The seed install state has no retired tuple version word, so the body is
+    // the state's own leading byte.
+    let legacy = retired_envelope_record(&[0x01]);
     let actual_byte = legacy.first().copied().unwrap_or(0);
     let store = timed(
-        "seed-state:legacy-bincode",
+        "seed-state:retired-envelope",
         0,
         actual_byte,
         &legacy,
@@ -400,7 +395,7 @@ async fn bincode_era_record_is_refused() {
     )
     .await;
     match timed(
-        "seed-state:legacy-bincode",
+        "seed-state:retired-envelope",
         0,
         actual_byte,
         &legacy,
@@ -409,14 +404,20 @@ async fn bincode_era_record_is_refused() {
     .await
     {
         Ok(_) => case_fail(
-            "seed-state:legacy-bincode",
+            "seed-state:retired-envelope",
             0,
             actual_byte,
             &legacy,
             "pre-migration record decoded",
         ),
         Err(ref error) if is_codec(error) => {}
-        Err(other) => refused("seed-state:legacy-bincode", 0, actual_byte, &legacy, &other),
+        Err(other) => refused(
+            "seed-state:retired-envelope",
+            0,
+            actual_byte,
+            &legacy,
+            &other,
+        ),
     }
 }
 
