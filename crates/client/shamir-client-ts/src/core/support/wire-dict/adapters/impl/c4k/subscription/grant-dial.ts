@@ -14,7 +14,13 @@
  * `after`, `when`, `abort_on_skip`) stays at the entry level where the
  * `QueryEntry` adapter reads it, and the named-only `interner_epochs`
  * ambient-interning hint is dropped (the numeric dial sends no ambient
- * interning state; the server answers with the full delta). A request
+ * interning state; the server answers with the full delta). TableRef
+ * positions are rewritten from the builders' serde form (`string` /
+ * `[repo, table]`) into the numeric adapter's `{ repo, table }` object
+ * form. DOCUMENTED LIMIT: write-op ROW VALUES keep the shared
+ * `QueryValue` named forms (scalars, arrays, `{ entries }` map trees) —
+ * a plain JS object row is refused by the QueryValue adapter with its
+ * typed error, never silently converted. A request
  * the numeric adapters cannot encode surfaces as the adapters' typed
  * error — never a silent named fallback.
  *
@@ -110,6 +116,63 @@ function resolveBatchVariant(op: Record<string, unknown>): string | undefined {
 }
 
 /**
+ * TableRef named forms: the repository builders emit the serde form
+ * (`TableRefWire` — a bare string for the default repo, or the
+ * `[repo, table]` tuple, `core/builders/read/query.ts`), while the C4m
+ * numeric `TableRef` adapter's named form is the `{ repo, table }`
+ * object (the adapter then re-encodes the serde shape on the wire,
+ * `adapters/impl/c4c2/table-ref.ts:105-118`). The dial rewrites the
+ * builder form; anything else passes through so the adapter's own typed
+ * error surfaces.
+ */
+function toNumericTableRef(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return { repo: 'main', table: value };
+  }
+  if (
+    Array.isArray(value) && value.length === 2 &&
+    typeof value[0] === 'string' && typeof value[1] === 'string'
+  ) {
+    return { repo: value[0], table: value[1] };
+  }
+  return value;
+}
+
+/**
+ * Rewrite the TableRef-carrying members of one tagged op into the
+ * numeric adapter's `{ repo, table }` form: the table-position field of
+ * the read/insert/update/delete variants, the upsert's `set` field (the
+ * `update` variant's `set` is a QueryValue VALUE and stays untouched),
+ * and every `table` member of the subscribe variant's sources.
+ */
+function rewriteTableRefs(op: Record<string, unknown>): void {
+  const variant = op['variant'];
+  if (typeof variant !== 'string') return;
+  if (variant === 'set') {
+    op['set'] = toNumericTableRef(op['set']);
+    return;
+  }
+  if (variant === 'from' || variant === 'insert_into' || variant === 'update' || variant === 'delete_from') {
+    op[variant] = toNumericTableRef(op[variant]);
+    return;
+  }
+  if (variant === 'subscribe' && Array.isArray(op['subscribe'])) {
+    // COPY, never mutate: the source objects are the caller's (the native
+    // client passes a shallow-copied batch), so the rewrite maps onto new
+    // source objects; non-object entries pass through unchanged.
+    op['subscribe'] = (op['subscribe'] as unknown[]).map((source) => {
+      if (source === null || typeof source !== 'object' || Array.isArray(source)) {
+        return source;
+      }
+      return {
+        ...(source as Record<string, unknown>),
+        table: toNumericTableRef((source as Record<string, unknown>)['table']),
+      };
+    });
+  }
+}
+
+/**
  * Capture the immutable per-rid grant expectation of a batch request:
  * ONLY returned top-level subscribe/unsubscribe aliases are designated —
  * a nested or ordinary alias with the same op shape inherits nothing.
@@ -152,6 +215,7 @@ function tagQueryEntry(entry: Record<string, unknown>): Record<string, unknown> 
   const variant = resolveBatchVariant(op);
   if (variant !== undefined) {
     op['variant'] = variant;
+    rewriteTableRefs(op);
   }
   const nested = op['batch'];
   if (nested !== null && typeof nested === 'object' && !Array.isArray(nested)) {

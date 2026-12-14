@@ -28,6 +28,7 @@ import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import { ApiToken } from '../../entry/api-token.js';
 import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
 import { createTokenWsClient } from '../../entry/ws/token-ws-client.js';
+import { TokenTransportError } from '../../core/protocol/token/errors.js';
 import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../platform/token/types.js';
 import type { TokenLiveResult } from '../../entry/token-db.js';
 import { Batch } from '../../core/builders/write/batch.js';
@@ -158,10 +159,32 @@ function buildClient(socket: FakeSocket, bodyCodec?: BodyCodec): ShamirClient {
   );
 }
 
-/** The last sent `req` body bytes of the (single) request on `socket`. */
+/**
+ * The last frame the client handed to `Socket.send` — EXACTLY as
+ * production writes it (`WsFramer.send`, core/protocol/framing.ts:271-280):
+ * a 4-byte big-endian length prefix + the msgpack envelope body
+ * `{ sid, rid, req }`. Fails naming the frames seen when the client sent
+ * nothing (sends are synchronous inside `execute`/`runLive`, so an empty
+ * `sent` means the encode refused the request).
+ */
+function sentFrame(socket: FakeSocket): Uint8Array {
+  const frame = socket.sent[socket.sent.length - 1];
+  if (frame === undefined) {
+    throw new Error(
+      `no frame was sent (frames seen: ${String(socket.sent.length)})`,
+    );
+  }
+  return frame;
+}
+
+/** Split the last sent frame as production wrote it and return `{rid, req}`. */
 function lastRequest(socket: FakeSocket): { rid: number; req: Uint8Array } {
-  const envelope = decode(socket.sent[socket.sent.length - 1] as Uint8Array) as Record<string, unknown>;
-  return { rid: envelope.rid as number, req: envelope.req as Uint8Array };
+  const envelope = decode(sentFrame(socket).subarray(4)) as Record<string, unknown>;
+  const rid = envelope.rid;
+  if (typeof rid !== 'number' || !Number.isSafeInteger(rid) || rid < 0) {
+    throw new Error(`sent frame envelope carries no numeric rid: ${String(rid)}`);
+  }
+  return { rid, req: envelope.req as Uint8Array };
 }
 
 function reply(socket: FakeSocket, rid: number, res: Uint8Array): void {
@@ -388,7 +411,10 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const first = client.execute('app', { id: 1, queries: { a: { subscribe: [{ table: 'users' }] } } });
     const second = client.execute('app', { id: 2, queries: { u: { unsubscribe: 7 } } });
     await Promise.resolve();
-    const frames = socket.sent.map((bytes) => decode(bytes) as Record<string, unknown>);
+    const frames = socket.sent.map((bytes) =>
+      // Strip the 4-byte length prefix `WsFramer.send` prepends.
+      decode(bytes.subarray(4)) as Record<string, unknown>,
+    );
     const ridSubscribe = frames[0]?.rid as number;
     const ridUnsub = frames[1]?.rid as number;
     expect(ridUnsub).not.toBe(ridSubscribe);
@@ -412,6 +438,38 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const { rid } = lastRequest(socket);
     reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
     await expect(pending).rejects.toThrow(/does not match the executed op|mismatch/i);
+    await client.close();
+  });
+
+  it('the_numeric_rewrite_never_mutates_the_caller_batch', async () => {
+    // The dial rewrites TableRef serde forms (string / tuple) and tags
+    // variants into its own request copy; the caller's batch — reused by a
+    // named-mode retry or a second send — must come out byte-identical.
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const batch = {
+      id: 1,
+      queries: {
+        a: subscribe([{ store: 'main', table: 'users' }]),
+        r: { from: 'users' },
+        t: { from: ['other', 'items'] },
+      },
+    };
+    const before = structuredClone(batch) as Record<string, unknown>;
+    const pending = client.execute('app', batch);
+    await Promise.resolve();
+    const { rid } = lastRequest(socket);
+    reply(socket, rid, numericBatchReply({ a: resultSlot(vectorValue('subresultvalue-grant-active')) }));
+    await pending;
+    // toEqual prints ACTUAL (the batch after the send) and EXPECTED (the
+    // pre-send snapshot) on failure.
+    expect(batch).toEqual(before);
+    // Pin the serde shapes explicitly: still the builder forms.
+    const queries = batch.queries as Record<string, Record<string, unknown>>;
+    const sources = queries.a?.subscribe as Array<{ table: unknown }>;
+    expect(sources[0]?.table).toBe('users'); // the builder's string form, NOT {repo, table}
+    expect(queries.r?.from).toBe('users');
+    expect(queries.t?.from).toEqual(['other', 'items']);
     await client.close();
   });
 });
@@ -445,14 +503,12 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   /** The numeric DbRequest decoded from the FIRST frame the client sent. */
   function sentRequest(socket: FakeSocket): Record<string, unknown> {
-    const envelope = decode(socket.sent[0] as Uint8Array) as Record<string, unknown>;
-    return decodeDbRequest(envelope.req as Uint8Array) as Record<string, unknown>;
+    return decodeDbRequest(lastRequest(socket).req) as Record<string, unknown>;
   }
 
   /** Answer the first frame's rid with a granted numeric batch reply. */
   function replyGranted(socket: FakeSocket, alias: string): void {
-    const envelope = decode(socket.sent[0] as Uint8Array) as Record<string, unknown>;
-    reply(socket, envelope.rid as number, numericBatchReply({
+    reply(socket, lastRequest(socket).rid, numericBatchReply({
       [alias]: resultSlot({ entries: [{ key: 'x', value: 1 }] }),
     }));
   }
@@ -569,6 +625,20 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     expect(socket.sent).toHaveLength(0);
     await client.close();
   });
+
+  it('a_plain_object_row_is_a_typed_refusal_with_nothing_sent: write rows keep the QueryValue named forms', async () => {
+    // DOCUMENTED LIMIT (grant-dial header): the numeric QueryValue adapter
+    // accepts scalars, arrays and `{ entries }` map trees; a plain JS
+    // object row is the adapter's typed TypeError, never a silent
+    // conversion and never a named fallback.
+    const socket = new FakeSocket();
+    const client = buildClient(socket, 'numeric');
+    const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ a: 1 }]) } });
+    await expect(pending).rejects.toThrow(TypeError);
+    await expect(pending).rejects.toThrow(/QueryValue requires a scalar, array or \{ entries \} map tree/);
+    expect(socket.sent).toHaveLength(0);
+    await client.close();
+  });
 });
 
 // ─── token WS tests ──────────────────────────────────────────────────────────
@@ -630,7 +700,12 @@ describe('token WebSocket numeric dial (public createTokenWsClient path)', () =>
     const client = await openTokenClient(socket, 'numeric');
     const db = client.db('app');
     const pending = db.runLive(db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])));
-    await expect(pending).rejects.toThrow(/named reply to a numeric request/i);
+    // The token client deliberately masks reply-decode failure detail
+    // behind the shared protocol-error terminator (a security property):
+    // the typed CLASS and code are the contract, not the refusal message.
+    const rejection = expect(pending).rejects.toBeInstanceOf(TokenTransportError);
+    await rejection;
+    await expect(pending).rejects.toMatchObject({ code: 'protocol_error' });
     await client.close();
   });
 
