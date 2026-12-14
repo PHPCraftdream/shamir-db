@@ -601,7 +601,7 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
   it('insert_discriminates_on_insert_into', async () => {
     const socket = new FakeSocket();
     const client = buildClient(socket, 'numeric');
-    const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ entries: [{ key: 'a', value: 1 }] }]) } });
+    const pending = client.execute('app', { id: 1, queries: { i: insert('users', [{ a: 1 }]) } });
     await Promise.resolve();
     const op = decodedOp(sentRequest(socket), 'i') as { variant?: unknown };
     expect(op.variant).toBe('insert_into');
@@ -612,19 +612,24 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
 
   it('update_with_set_discriminates_on_update: `update` + `set` is Update (direct form call)', () => {
     const where = filter.eq('a', 1);
-    const opBuilder = update('users').set({ entries: [{ key: 'a', value: 2 }] }).where(where).build();
+    // The public `set` takes an ordinary JS value (`WriteValue`), so the row
+    // is `{a: 2}`; the numeric arrow-map that carries it is the ADAPTER's
+    // `{entries:[{key,value}]}` form (the QueryValue wire rule,
+    // shamir-types `src/types/value.rs` serialize: a map is string-keyed
+    // entries, never a user field renamed).
+    const opBuilder = update('users').set({ a: 2 }).where(where).build();
     const entry = formEntry({ id: 1, queries: { u: opBuilder } }, 'u');
     const op = entry.op as { variant?: unknown; update?: unknown; set?: unknown; where?: unknown };
     expect(op.variant).toBe('update'); // NOT 'set': update is the discriminator
     expect(op.update).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
-    expect(op.set).toEqual({ entries: [{ key: 'a', value: 2 }] }); // the value untouched
-    expect(op.where).toEqual(where); // the serde filter passes through AS-IS (refused at encode)
+    expect(op.set).toEqual({ entries: [{ key: 'a', value: 2 }] }); // the row lowered to one ordered map
+    expect(op.where).toEqual({ variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } }); // Filter adapter's variant form
   });
 
   it('set_without_update_discriminates_on_set: the upsert keeps its own variant', async () => {
     const socket = new FakeSocket();
     const client = buildClient(socket, 'numeric');
-    const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { entries: [{ key: 'a', value: 1 }] }) } });
+    const pending = client.execute('app', { id: 1, queries: { s: upsert('users', 1, { a: 1 }) } });
     await Promise.resolve();
     const op = decodedOp(sentRequest(socket), 's') as { variant?: unknown };
     expect(op.variant).toBe('set');
@@ -639,7 +644,10 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
     const op = entry.op as { variant?: unknown; delete_from?: unknown; where?: unknown };
     expect(op.variant).toBe('delete_from');
     expect(op.delete_from).toEqual({ repo: 'main', table: 'users' }); // the TableRef rewritten
-    expect(op.where).toEqual(where); // the serde filter passes through AS-IS
+    // The builder's internally tagged `{op:"eq",…}` filter becomes the Filter
+    // adapter's `{variant:"eq",…}` form (`read/filter/filter_enum.rs`,
+    // `#[serde(tag = "op")]` on the named side, numeric variant ids on the wire).
+    expect(op.where).toEqual({ variant: 'eq', field: ['a'], value: { variant: 'Int', value: 1 } });
   });
 
   it('a_builder_filter_encodes_the_numeric_filter_frame', async () => {

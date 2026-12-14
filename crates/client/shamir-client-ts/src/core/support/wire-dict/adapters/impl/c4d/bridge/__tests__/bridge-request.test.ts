@@ -51,7 +51,12 @@ describe('numeric dial bridge: request lowering', () => {
       id: 1,
       queries: {
         n: {
-          for_each: { over: filter.queryRef('@r', '[]'), bind_row: 'row', for_each: { id: 2, queries: { inner: { from: 'users' } } } },
+          // `ForEachOp` is the FLAT builder shape (`BatchOpInput` includes
+          // `ForEachOp` itself): `for_each` is its own member AND the
+          // discriminator, never a wrapping key.
+          over: filter.queryRef('@r', '[]'),
+          bind_row: 'row',
+          for_each: { id: 2, queries: { inner: { from: 'users' } } },
         },
         s: { batch: { id: 3, queries: { x: { from: 'users' } } }, bind: { p: filter.param('row') } },
         g: { from: 'users', when: filter.eq('a', 1) },
@@ -150,15 +155,25 @@ describe('numeric dial bridge: request lowering', () => {
     expect(op['from']).toEqual({ repo: 'hot', table: 'sessions' });
     expect(op['pagination']).toEqual({ variant: 'LimitOffset', limit: 5, offset: 0 });
     expect(op['temporal']).toEqual({ variant: 'as_of', at: { variant: 'version', 0: 7 } });
-    const selectForm = op['select'] as { distinct?: unknown; items?: readonly Record<string, unknown>[] };
+    const selectForm = op['select'] as {
+      distinct?: unknown;
+      // A unit variant is the bare wire string; a struct variant the object.
+      items?: readonly (string | Record<string, unknown>)[];
+    };
     expect(selectForm.distinct).toBe(true);
-    expect(selectForm.items?.map((item) => item['variant'])).toEqual([
+    // A UNIT variant's adapter named form is the bare wire string
+    // (`root/nested.ts`: `All` = `01`); a struct variant is the
+    // `{variant, …}` object. Both are read here, so the unit/struct split is
+    // pinned rather than papered over.
+    expect(selectForm.items?.map((item) => (typeof item === 'string' ? item : item['variant']))).toEqual([
       'all', 'field', 'count_all', 'aggregate', 'aggregate_fn', 'function', 'expr',
     ]);
     // `AggregateField` is untagged: a path is the `Field` newtype, `null` the
     // `All` unit wire string.
-    expect(selectForm.items?.[3]?.['field']).toEqual({ variant: 'Field', 0: ['a'] });
-    expect(selectForm.items?.[2]?.['alias']).toBe('n');
+    const itemAt = (index: number): Record<string, unknown> =>
+      (selectForm.items?.[index] ?? {}) as Record<string, unknown>;
+    expect(itemAt(3)['field']).toEqual({ variant: 'Field', 0: ['a'] });
+    expect(itemAt(2)['alias']).toBe('n');
     const where = op['where'] as { variant?: unknown; filters?: readonly Record<string, unknown>[] };
     expect(where.variant).toBe('and');
     expect(where.filters?.[1]?.['variant']).toBe('fts');

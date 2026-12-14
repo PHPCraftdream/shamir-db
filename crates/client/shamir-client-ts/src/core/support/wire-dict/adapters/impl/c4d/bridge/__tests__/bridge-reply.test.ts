@@ -161,7 +161,9 @@ describe('numeric dial bridge: reply projection', () => {
                     entries: [
                       { key: 0, value: 8 },
                       { key: 1, value: 9 },
-                      { key: 2, value: 'timeout' },
+                      // `VisibilityPendingReason` is a UNIT enum on the
+                      // wire: the bare declaration index (0 = timeout).
+                      { key: 2, value: 0 },
                     ],
                   },
                 }],
@@ -207,7 +209,9 @@ describe('numeric dial bridge: reply projection', () => {
     const checked = takeCheckedGrants(decoded['response'] as object);
     expect(checked?.get('a')).toEqual({
       kind: 'subscribe',
-      grant: { sourcesCount: 1n, sub: 7 },
+      // `SubscribeGrant` carries the wire marker field itself
+      // (`adapters/impl/c4k/subscription/grant.ts`: `subscriptionGrant: true`).
+      grant: { subscriptionGrant: true, sourcesCount: 1n, sub: 7 },
       sub: 7,
     });
   });

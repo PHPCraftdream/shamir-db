@@ -83,6 +83,16 @@ function shapeError(message: string): never {
   throw new WireStrictError('invalid-shape', message);
 }
 
+/**
+ * The BatchOp ENUM SITE's own error class: the adapter refuses an untagged
+ * or undeclared-variant entry with a `TypeError` (a caller mistake, not a
+ * wire decode), and the bridge preserves that class so the numeric dial's
+ * failure contract does not change with the lowering.
+ */
+function variantTypeError(message: string): never {
+  throw new TypeError(message);
+}
+
 /** The numeric-adapter `TableRef` named form (`{repo, table}`). */
 export function lowerTableRef(value: unknown, label: string): { repo: string; table: string } {
   if (typeof value === 'string') return { repo: 'main', table: value };
@@ -124,7 +134,7 @@ function resolveBatchVariant(op: Record<string, unknown>): string | undefined {
 /** The payload type of one wire variant, or a typed refusal for id 80. */
 function payloadTypeOf(wire: string): string {
   const row = BATCH_OP_VARIANTS.find(([candidate]) => candidate === wire);
-  if (row === undefined) shapeError(`BatchOp has no variant "${wire}"`);
+  if (row === undefined) variantTypeError(`BatchOp named-form value names the undeclared variant "${wire}"`);
   const payload = row[1];
   if (payload === undefined) {
     throw new BridgeUnsupportedError(
@@ -139,7 +149,10 @@ export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn)
   if (!isPlainRecord(value)) shapeError('BatchOp requires a "variant"-discriminated object');
   const wire = resolveBatchVariant(value);
   if (wire === undefined) {
-    shapeError('BatchOp entry carries no single discriminator key (the BatchOp adapter refuses it)');
+    // None or two competing discriminator keys: left UNTAGGED by the Rust
+    // `BatchOp::deserialize` rule, so the adapter's own typed refusal (a
+    // `TypeError`) is the numeric dial's failure class — never a guess.
+    variantTypeError('BatchOp entry carries no single discriminator key (the BatchOp adapter refuses it)');
   }
   const payloadType = payloadTypeOf(wire);
   if (BARE_U64_PAYLOADS.has(payloadType)) {
