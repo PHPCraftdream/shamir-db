@@ -1,16 +1,15 @@
 //! Hostile reopen tests for `MigrationCoordinator::load_state`
 //! (inventory row I:263, task #2191 lane 5).
 //!
-//! Consumer: `crates/engine/shamir-engine-table/src/table_manager/migration/
-//! coordinator.rs:264` `load_state` (pub; called with the real writer's
-//! stored bytes under the real state key). Producer: `bincode::serialize`
-//! of a `MigrationState` — the exact encoder `persist_state` uses
-//! (coordinator.rs:251-258); the key comes from the private `state_key`
-//! (child module, visibility NOT widened). Oracle: a damaged persisted
-//! migration state must end in the typed `DbError::Codec` refusal and must
-//! NOT replace the last good state — the untouched bytes in the store still
-//! decode to the original value after every refusal, and a sibling record
-//! is preserved.
+//! Consumer: the migration coordinator's `load_state` (pub; called with the
+//! real writer's stored bytes under the real state key). Producer:
+//! `encode_state` — the exact encoder `persist_state` uses, i.e.
+//! `[magic "SHMS"][version][postcard(MigrationState)]`; the key comes from
+//! the private `state_key` (child module, visibility NOT widened). Oracle: a
+//! damaged persisted migration state must end in the typed `DbError::Codec`
+//! refusal and must NOT replace the last good state — the untouched bytes in
+//! the store still decode to the original value after every refusal, and a
+//! sibling record is preserved.
 
 use bytes::Bytes;
 use shamir_storage::error::DbError;
@@ -21,9 +20,12 @@ use std::sync::Arc;
 use super::prng::{hex_head, Xorshift};
 use super::watchdog::run_case;
 // `MigrationCoordinator` is a pub struct on the production module; this
-// module is its grandchild, so the crate path is used (no widening).
-use crate::table_manager::migration::coordinator::MigrationCoordinator;
-use crate::table_manager::migration::coordinator::MigrationState;
+// module is its grandchild, so the crate path is used (no widening). The
+// state encoder/decoder are private to that module — a grandchild may read a
+// private ancestor item without any visibility change.
+use crate::table_manager::migration::coordinator::{
+    decode_state, encode_state, MigrationCoordinator, MigrationState,
+};
 
 async fn load_state(store: &Arc<dyn Store>, id: &str) -> Result<Option<MigrationState>, DbError> {
     MigrationCoordinator::load_state(store, id).await
@@ -53,7 +55,9 @@ fn seed_state() -> MigrationState {
 }
 
 fn seed_bytes() -> Vec<u8> {
-    bincode::serialize(&seed_state()).expect("producer bincode::serialize")
+    encode_state(&seed_state())
+        .expect("producer encode_state")
+        .to_vec()
 }
 
 /// The expected seed VALUE is DERIVED FROM THE EXACT CAPTURED PRODUCER
@@ -62,7 +66,7 @@ fn seed_bytes() -> Vec<u8> {
 /// `started_at_ns` from the wall clock (coordinator.rs:65), so two calls
 /// never compare equal.
 fn seed_value_from(captured_seed_bytes: &[u8]) -> MigrationState {
-    bincode::deserialize(captured_seed_bytes).expect("captured seed bytes must decode")
+    decode_state(captured_seed_bytes).expect("captured seed bytes must decode")
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -94,14 +98,13 @@ fn states_equal(a: &MigrationState, b: &MigrationState) -> bool {
         && a.records_copied == b.records_copied
 }
 
-/// Accepted-mutation stability: producer re-encode (bincode::serialize,
-/// the persist_state codec) -> decode gives the same full state. Runs on
+/// Accepted-mutation stability: producer re-encode (`encode_state`, the
+/// `persist_state` codec) -> decode gives the same full state. Runs on
 /// the CALLER's already-entered runtime (no nested runtime).
 fn assert_state_stable(case: &str, loaded: &MigrationState, input: &[u8]) {
-    let reencoded = bincode::serialize(loaded)
+    let reencoded = encode_state(loaded)
         .unwrap_or_else(|error| panic!("{case}: producer re-encode failed: {error}"));
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-    let reencoded = Bytes::from(reencoded);
     let again = futures::executor::block_on(async move {
         store
             .set(state_key("stable-check"), reencoded)
@@ -256,45 +259,48 @@ fn single_byte_replacements_refuse_or_differ() {
     }
 }
 
-/// Declared-length inflation derived from the encoder: bincode serialises
-/// the first field (`id: String`) as u64-LE length + bytes, so the
-/// declared id length sits at bytes 0..8 of the stored value and must
-/// currently equal `id.len()` (asserted). Inflating it must end in the
-/// typed refusal. VERIFIED against the pinned bincode 1.3.3 source: the
-/// slice reader's `forward_read_str` calls `get_byte_slice`
-/// (de/read.rs:47-56) which checks `length > self.slice.len()` BEFORE any
-/// allocation, so even a 16 MiB claim allocates NOTHING proportional to
-/// it — both claims therefore take the same bounded refusal path (a
-/// u64::MAX claim would follow the same check-before-copy path; the value
-/// is capped here at 1 << 24 out of caution). Watchdog call (lesson 23):
-/// the 2 s watchdog is CORRECT here — bincode 1.3.3's `SliceReader::forward_read_str`
-/// (de/read.rs:111-125) resolves to `get_byte_slice`, which on a length
-/// above the remaining slice errors out BEFORE any copy or allocation, and
-/// on the success path borrows the checked slice without copying it
-/// (`str::from_utf8` + `visit_borrowed_str`), so there is NO megabyte
-/// allocation or decode work for the 16 MiB claim and no 20 s heavy
-/// watchdog is needed. An allocation meter IS installed in this crate's
-/// test binary (the `CountingAlloc` `#[global_allocator]` in
-/// `shadow_log/hostile_input/alloc.rs`) but is NOT armed here; the bound
-/// claim above is derived from the pinned source, not measured.
+/// Declared-length inflation derived from the encoder. The Postcard body
+/// opens with `id: String`, whose LEB128 length sits immediately after the
+/// 5-byte `[magic "SHMS"][version 1]` header; `"hostile-coord"` is 13 bytes,
+/// so the length is one varint byte (asserted below — the offset is a pinned
+/// structural fact of the header, not an arithmetic guess). Rewriting it to
+/// a claim larger than the remaining input must end in the typed refusal.
+///
+/// Verified against the pinned Postcard slice flavor (`de/flavors.rs`
+/// `Slice::try_take_n`, `~197-209` in 1.1.3/1.2.0): the claim is compared
+/// with the remaining byte count BEFORE any slice is taken or any buffer
+/// allocated, so neither claim allocates or copies anything proportional to
+/// it. (The same check-before-copy shape replaced bincode's
+/// `get_byte_slice`; the 2 s watchdog stays correct for the same reason.)
 #[test]
 fn inflated_declared_id_length() {
     let seed = seed_bytes();
-    let declared = u64::from_le_bytes(seed[0..8].try_into().expect("len slice"));
+    const HEADER_LEN: usize = 5; // [magic:4][version:1]
     assert_eq!(
-        declared,
-        "hostile-coord".len() as u64,
-        "located region must hold the declared id length (encoder-derived offset)"
+        seed[HEADER_LEN - 1],
+        1,
+        "located region must hold the layout version byte (encoder-derived offset)"
     );
+    assert_eq!(
+        seed[HEADER_LEN],
+        "hostile-coord".len() as u8,
+        "located region must hold the declared id length (one-byte LEB128 varint)"
+    );
+    // One-byte claim clearly beyond the remaining input.
     let mut small = seed.clone();
-    small[0..8].copy_from_slice(&("hostile-coord".len() as u64 + 1).to_le_bytes());
+    small[HEADER_LEN] = 0x7F;
     let small_snapshot = small.clone();
     let small_diag = small_snapshot.clone(); // diagnostic clone, see `control`
-    run_case("id_len_claim=plus_one", &small_diag, move || {
+    run_case("id_len_claim=127", &small_diag, move || {
         decode_expect_refusal(&small_snapshot);
     });
+    // Multi-byte claim (2^24 = 16 MiB) written over the one-byte length
+    // field: LEB128 0x80 0x80 0x80 0x08.
     let mut big = seed.clone();
-    big[0..8].copy_from_slice(&(1u64 << 24).to_le_bytes());
+    big[HEADER_LEN] = 0x80;
+    big[HEADER_LEN + 1] = 0x80;
+    big[HEADER_LEN + 2] = 0x80;
+    big[HEADER_LEN + 3] = 0x08;
     let big_snapshot = big.clone();
     let big_diag = big_snapshot.clone(); // diagnostic clone, see `control`
     run_case("id_len_claim=16mib", &big_diag, move || {
@@ -328,8 +334,9 @@ fn decode_expect_refusal(snapshot: &[u8]) {
 
 /// The canonical persisted state plus one trailing byte must end in the
 /// typed `DbError::Codec` refusal: the production writer is canonical
-/// (`persist_state`, coordinator.rs:251-258, writes exactly
-/// `bincode::serialize` output), so a trailing byte is never a valid
+/// (`persist_state` writes exactly `encode_state` output, and the strict
+/// Postcard helper refuses an unconsumed suffix that bare
+/// `postcard::from_bytes` would ignore), so a trailing byte is never a valid
 /// encoding of the same persisted migration state.
 #[test]
 fn trailing_byte_must_refuse() {
