@@ -9,7 +9,8 @@
 //! This module is a codec only — no production path writes or reads
 //! receipts in this PR; PR6b-2 activates the writer/reader.
 
-use crate::meta::{MetaEnvelope, MetaKey, ENVELOPE_MAGIC, ENVELOPE_VERSION};
+use crate::meta::MetaKey;
+use crate::record_blob;
 use rustc_hash::FxHasher;
 use serde::{Deserialize, Serialize};
 use shamir_storage::error::{DbError, DbResult};
@@ -22,10 +23,13 @@ use std::sync::Arc;
 pub const MAX_RECEIPT_EVENTS: usize = 4096;
 /// Structural cap on translated operations per receipt.
 pub const MAX_RECEIPT_OPS: usize = 65536;
-/// Approximate encoded-size cap. NOT enforced by this codec: the storage
-/// layer enforces it; this codec enforces only the structural bounds above
-/// (plus the combined-event bound checked in `validate`).
+/// Hard cap on one stored receipt record. Enforced BEFORE any decoding, so an
+/// oversize blob never reaches the payload decoder (the structural bounds
+/// above are re-checked after a decode that stayed inside this cap).
 pub const MAX_RECEIPT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Name every receipt-codec refusal carries.
+const RECEIPT_RECORD: &str = "replication receipt";
 
 /// Where the batch is in the apply pipeline. Advances strictly
 /// `Prepared` → `Materialized` → `Checkpointed`; each advance is a full
@@ -184,209 +188,23 @@ fn validate(receipt: &ReplicationReceipt) -> DbResult<()> {
     Ok(())
 }
 
-/// Sequential reader over a byte slice: `None` on any out-of-bounds or
-/// malformed access. Allocation-free by construction — used to inspect the
-/// declared vector counts of a serialized receipt before `bincode`
-/// reserves any element buffer for them.
-struct ByteWalk<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> ByteWalk<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.offset.checked_add(n)?;
-        let slice = self.bytes.get(self.offset..end)?;
-        self.offset = end;
-        Some(slice)
-    }
-
-    fn u8(&mut self) -> Option<u8> {
-        self.take(1).map(|b| b[0])
-    }
-
-    fn u16(&mut self) -> Option<u16> {
-        self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
-    }
-
-    fn u64(&mut self) -> Option<u64> {
-        self.take(8)
-            .and_then(|b| b.try_into().ok())
-            .map(u64::from_le_bytes)
-    }
-
-    /// One `u64` length prefix plus its body (bincode 1.3 default options
-    /// encode `String` / `Vec<u8>` this way).
-    fn skip_bytes(&mut self) -> Option<()> {
-        let len = usize::try_from(self.u64()?).ok()?;
-        self.take(len)?;
-        Some(())
-    }
-
-    /// `count` fixed-width elements, skipped in one bounds check.
-    fn skip_fixed(&mut self, count: u64, element: usize) -> Option<()> {
-        let total = usize::try_from(count).ok()?.checked_mul(element)?;
-        self.take(total)?;
-        Some(())
-    }
-}
-
-/// The five declared vector counts `validate` bounds, read from the raw
-/// bincode stream (bincode 1.3 default: little-endian fixed integers, u64
-/// length prefixes) WITHOUT allocating: the walk reads length fields only
-/// and skips element bodies. `None` when the stream cannot be walked — the
-/// full deserialize then produces its own (bounded) refusal.
-struct DeclaredCounts {
-    mapping: u64,
-    ops: u64,
-    downstream_events: u64,
-    timestamps: u64,
-    counters: u64,
-}
-
-fn prescan_declared_counts(bytes: &[u8]) -> Option<DeclaredCounts> {
-    let mut w = ByteWalk::new(bytes);
-    w.take(4)?; // envelope magic (already verified by the caller)
-    w.u16()?; // envelope version
-    w.u64()?; // written_at_nanos
-    w.u16()?; // payload tuple version
-    w.take(16)?; // lineage_id
-    w.u64()?; // upstream_epoch
-    w.u64()?; // predecessor_bookmark
-    w.u64()?; // upstream_start
-    w.u64()?; // upstream_end
-    let mapping = w.u64()?;
-    w.skip_fixed(mapping, 16)?;
-    let ops = w.u64()?;
-    for _ in 0..ops {
-        w.skip_bytes()?; // table: String
-        w.skip_bytes()?; // key: Vec<u8>
-        match w.u8()? {
-            // value: Option<Vec<u8>>
-            0 => {}
-            1 => w.skip_bytes()?,
-            _ => return None,
-        }
-    }
-    let ops_per_event = w.u64()?;
-    w.skip_fixed(ops_per_event, 4)?;
-    for _ in 0..w.u64()? {
-        w.u64()?; // binding interned_id
-        w.skip_bytes()?; // binding name: String
-    }
-    let downstream_events = w.u64()?;
-    for _ in 0..downstream_events {
-        w.skip_bytes()?;
-    }
-    let timestamps = w.u64()?;
-    w.skip_fixed(timestamps, 16)?;
-    let counters = w.u64()?;
-    for _ in 0..counters {
-        w.skip_bytes()?;
-        w.u64()?;
-        w.u64()?;
-    }
-    Some(DeclaredCounts {
-        mapping,
-        ops,
-        downstream_events,
-        timestamps,
-        counters,
-    })
-}
-
-/// Policy refusal derived from the declared counts alone, BEFORE any
-/// element buffer is allocated. Mirrors `validate`'s structural and
-/// combined bounds in the same order, so the refusal and its message are
-/// identical to the post-deserialize check.
-fn prescan_policy_refusal(bytes: &[u8]) -> Option<&'static str> {
-    let counts = prescan_declared_counts(bytes)?;
-    if counts.mapping > MAX_RECEIPT_EVENTS as u64
-        || counts.downstream_events > MAX_RECEIPT_EVENTS as u64
-        || counts.timestamps > MAX_RECEIPT_EVENTS as u64
-        || counts.ops > MAX_RECEIPT_OPS as u64
-    {
-        return Some("replication receipt exceeds structural size bounds");
-    }
-    let combined = counts
-        .mapping
-        .checked_add(counts.ops)?
-        .checked_add(counts.downstream_events)?
-        .checked_add(counts.timestamps)?
-        .checked_add(counts.counters)?;
-    if combined > MAX_RECEIPT_EVENTS as u64 {
-        return Some("replication receipt exceeds combined event bound");
-    }
-    None
-}
-
-/// Encode a receipt under tuple version 2 after validation. Version 1 never
-/// shipped (no production writer existed before the format stabilized), so
-/// the tuple version jumps straight to 2: bincode is not self-describing,
-/// and a strict bump guarantees the same binary that writes a receipt can
-/// always recover it.
+/// Encode a receipt after validation: one versioned Postcard payload
+/// (crate::record_blob) inside the metadata envelope. The payload's own
+/// generation byte is what tells a postcard-era record from a pre-migration
+/// one, so the same binary that writes a receipt can always recover it.
 pub fn encode_receipt(receipt: &ReplicationReceipt) -> DbResult<Vec<u8>> {
     validate(receipt)?;
-    MetaEnvelope::new((2u16, receipt.clone()))
-        .encode()
-        .map_err(|e| DbError::Storage(format!("replication receipt codec: {e}")))
+    record_blob::encode(receipt).map_err(|error| record_blob::storage_error(RECEIPT_RECORD, error))
 }
 
-/// Decode and fully verify a receipt: unknown tuple versions fail closed,
-/// structural bounds and range sanity are re-checked, and the decoded
-/// bytes must hash to `id` (identity binding).
+/// Decode and fully verify a receipt: the record must be a postcard-era
+/// payload of exactly one value (the 8 MiB [`MAX_RECEIPT_BYTES`] budget is
+/// checked before anything is decoded), the structural bounds and range
+/// sanity are re-checked, and the decoded bytes must hash to `id` (identity
+/// binding).
 pub fn decode_receipt(id: &[u8; 16], bytes: &[u8]) -> DbResult<ReplicationReceipt> {
-    // bincode trusts Vec lengths, so deserialization of arbitrary garbage
-    // could request an enormous allocation before the envelope's own magic
-    // check runs. Reject a bad magic up front, allocation-free.
-    if bytes.len() < ENVELOPE_MAGIC.len() || bytes[..ENVELOPE_MAGIC.len()] != ENVELOPE_MAGIC[..] {
-        return Err(DbError::Storage(
-            "replication receipt codec: bad envelope magic".into(),
-        ));
-    }
-    // bincode reserves vector element buffers proportional to the
-    // DECLARED lengths, so validate the declared counts against policy
-    // BEFORE deserialization, via the allocation-free pre-scan above.
-    if let Some(message) = prescan_policy_refusal(bytes) {
-        return Err(DbError::Storage(message.into()));
-    }
-    let envelope: MetaEnvelope<(u16, ReplicationReceipt)> = bincode::deserialize(bytes)
-        .map_err(|e| DbError::Storage(format!("replication receipt codec: {e}")))?;
-    if envelope.magic != ENVELOPE_MAGIC {
-        return Err(DbError::Storage(
-            "replication receipt codec: bad envelope magic".into(),
-        ));
-    }
-    if envelope.version != ENVELOPE_VERSION {
-        return Err(DbError::Storage(format!(
-            "replication receipt codec: bad envelope version {}",
-            envelope.version
-        )));
-    }
-    // bincode::deserialize allows trailing bytes (bincode 1.3 default
-    // options); re-encoding the decoded envelope is deterministic, so it
-    // reproduces the input length IFF nothing trailed. This rejects torn /
-    // appended records.
-    if envelope
-        .encode()
-        .map_err(|e| DbError::Storage(format!("replication receipt codec: {e}")))?
-        .len()
-        != bytes.len()
-    {
-        return Err(DbError::Storage(
-            "replication receipt codec: trailing bytes after envelope".into(),
-        ));
-    }
-    let (version, receipt) = envelope.payload;
-    if version != 2 {
-        return Err(DbError::Storage(format!(
-            "replication receipt codec: unsupported version {version}"
-        )));
-    }
+    let receipt: ReplicationReceipt = record_blob::decode(bytes, MAX_RECEIPT_BYTES)
+        .map_err(|error| record_blob::storage_error(RECEIPT_RECORD, error))?;
     validate(&receipt)?;
     if receipt_id(&receipt) != *id {
         return Err(DbError::Storage(
