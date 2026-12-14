@@ -137,8 +137,7 @@ fn ddl_op_log_old_bincode_record_is_refused() {
     old_bytes.extend_from_slice(&payload);
 
     let err = decode_op_status(&Bytes::from(old_bytes))
-        .err()
-        .expect("an old-format record must be refused");
+        .expect_err("an old-format record must be refused");
     match err {
         DbError::Codec(message) => {
             assert!(

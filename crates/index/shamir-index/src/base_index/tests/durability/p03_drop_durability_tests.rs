@@ -818,8 +818,7 @@ async fn p1051_old_bincode_tombstones_are_refused() {
             let err = manager
                 .load_dropping_set(is_unique)
                 .await
-                .err()
-                .expect("an old-format tombstone must be refused");
+                .expect_err("an old-format tombstone must be refused");
             assert!(
                 err.to_string().contains("unsupported old format"),
                 "system:{key_str}: refusal must name the old format, got {err}"

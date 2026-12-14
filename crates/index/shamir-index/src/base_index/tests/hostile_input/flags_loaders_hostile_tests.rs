@@ -245,14 +245,14 @@ fn run_single_case<T>(
     name: String,
     load: Loader<T>,
     family: u8,
-    seed_bytes: Vec<u8>,
-    seed: Vec<T>,
+    seeded: (Vec<u8>, Vec<T>),
     hostile: Vec<u8>,
     at: (usize, u8),
     refuse_or_differ: bool,
 ) where
     T: DeserializeOwned + Serialize + Clone + Debug + PartialEq + Send + 'static,
 {
+    let (seed_bytes, seed) = seeded;
     let (offset, byte) = at;
     let label = name.clone();
     run_case(&name, move || {
@@ -306,7 +306,7 @@ fn run_single_case<T>(
 
 /// Every proper prefix (a truncated framed record), with allocation window and
 /// typed-refusal assertion.
-fn run_prefix_cases<T>(label: &str, load: &Loader<T>, family: u8, seed_bytes: &[u8])
+fn run_prefix_cases<T>(label: &str, load: &Loader<T>, _family: u8, seed_bytes: &[u8])
 where
     T: DeserializeOwned + Serialize + Clone + Debug + PartialEq + 'static,
 {
@@ -357,8 +357,7 @@ fn run_mutation_matrix<T>(
                 name,
                 Arc::clone(load),
                 family,
-                seed_bytes.to_vec(),
-                seed.to_vec(),
+                (seed_bytes.to_vec(), seed.to_vec()),
                 mutated,
                 (offset, byte),
                 true,
