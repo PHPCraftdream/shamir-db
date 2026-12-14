@@ -4,9 +4,11 @@
 //! Every expected byte string comes from a REAL encoder — the envelope's own
 //! `encode` or the shared `shamir_types` Postcard helper applied to the same
 //! value — or from the family's pinned structural facts (magic word, payload
-//! schema version, the fixed 14-byte header). No hand-typed payload hex, no
-//! hand arithmetic on payload sizes. Every byte comparison reports actual,
-//! expected and the first differing offset.
+//! schema version, the fixed 14-byte header). The one exception is the removed
+//! `SDB2` generation's fixture, which is a fixed byte array because nothing in
+//! the tree can encode that format any more. No hand-typed payload hex beyond
+//! it, no hand arithmetic on payload sizes. Every byte comparison reports
+//! actual, expected and the first differing offset.
 
 use serde::{Deserialize, Serialize};
 use shamir_types::codecs::basic::postcard::to_bytes as postcard_bytes;
@@ -162,61 +164,62 @@ fn caller_payload_shapes_round_trip_through_every_open_door() {
     );
 }
 
-/// Old-generation bytes: same 14-byte header layout, `SDB2` magic, fixed-width
-/// bincode payload. Built with the still-present bincode helper (it leaves the
-/// manifest only with lane 5's payload migration).
-fn legacy_bincode_envelope<T: Serialize>(version: u16, payload: &T) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&LEGACY_BINCODE_MAGIC);
-    bytes.extend_from_slice(&version.to_le_bytes());
-    bytes.extend_from_slice(&0u64.to_le_bytes());
-    bytes.extend_from_slice(&bincode::serialize(payload).expect("bincode payload"));
-    bytes
-}
+/// Old-generation bytes for `payload = 5u64`: the removed `SDB2` envelope with
+/// bincode 1.3's fixed-width encoding (same 14-byte header layout — magic,
+/// `u16` LE version, `u64` LE timestamp — then the `u64` payload as 8 LE
+/// bytes).
+const LEGACY_U64_ENVELOPE: &[u8] = &[
+    b'S', b'D', b'B', b'2', // magic "SDB2"
+    0x01, 0x00, // version = 1 (u16 LE)
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // written_at_nanos = 0 (u64 LE)
+    0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // payload u64 = 5
+];
 
 #[test]
 fn sdb2_bincode_envelope_is_a_typed_old_format_refusal() {
-    let old = legacy_bincode_envelope(ENVELOPE_VERSION, &5u64);
+    let old = LEGACY_U64_ENVELOPE;
     // The payload region really is a valid old-generation encoding: the
     // refusal below is the magic dispatch, not garbage bytes.
-    let old_payload: u64 =
-        bincode::deserialize(&old[ENVELOPE_HEADER_LEN..]).expect("old payload region");
-    assert_eq!(old_payload, 5, "legacy fixture payload");
+    assert_same_bytes(
+        "legacy payload region",
+        &old[ENVELOPE_HEADER_LEN..],
+        &5u64.to_le_bytes(),
+    );
 
     assert!(
         matches!(
-            MetaEnvelope::<u64>::open(&old),
+            MetaEnvelope::<u64>::open(old),
             Err(MetaError::OldFormat { magic }) if magic == LEGACY_BINCODE_MAGIC
         ),
         "expected OldFormat(SDB2) from open, got {:?}",
-        MetaEnvelope::<u64>::open(&old).err()
+        MetaEnvelope::<u64>::open(old).err()
     );
     assert!(
         matches!(
-            MetaEnvelope::<u64>::open_exact(&old),
+            MetaEnvelope::<u64>::open_exact(old),
             Err(MetaError::OldFormat { .. })
         ),
         "expected OldFormat from open_exact, got {:?}",
-        MetaEnvelope::<u64>::open_exact(&old).err()
+        MetaEnvelope::<u64>::open_exact(old).err()
     );
     assert!(
         matches!(
-            MetaEnvelope::<u64>::open_accepting(&old, &[1, 2]),
+            MetaEnvelope::<u64>::open_accepting(old, &[1, 2]),
             Err(MetaError::OldFormat { .. })
         ),
         "expected OldFormat from open_accepting, got {:?}",
-        MetaEnvelope::<u64>::open_accepting(&old, &[1, 2]).err()
+        MetaEnvelope::<u64>::open_accepting(old, &[1, 2]).err()
     );
     assert!(
         matches!(
-            MetaEnvelope::<u64>::open_accepting_exact(&old, &[1, 2]),
+            MetaEnvelope::<u64>::open_accepting_exact(old, &[1, 2]),
             Err(MetaError::OldFormat { .. })
         ),
         "expected OldFormat from open_accepting_exact, got {:?}",
-        MetaEnvelope::<u64>::open_accepting_exact(&old, &[1, 2]).err()
+        MetaEnvelope::<u64>::open_accepting_exact(old, &[1, 2]).err()
     );
 
-    let refusal = MetaEnvelope::<u64>::open(&old)
+    let refusal = MetaEnvelope::<u64>::open(old)
         .expect_err("old format must be refused")
         .to_string();
     for needle in ["unsupported old format", "export", "import"] {
@@ -230,8 +233,9 @@ fn sdb2_bincode_envelope_is_a_typed_old_format_refusal() {
 /// Dispatch is by magic alone — never "try Postcard, then bincode".
 #[test]
 fn old_magic_is_refused_without_decoding_the_payload() {
-    let mut postcard_body = legacy_bincode_envelope(ENVELOPE_VERSION, &0u8);
-    postcard_body.truncate(ENVELOPE_HEADER_LEN);
+    // The old 14-byte header alone, then a CURRENT-generation Postcard body:
+    // the magic still decides, so the body is never interpreted.
+    let mut postcard_body = LEGACY_U64_ENVELOPE[..ENVELOPE_HEADER_LEN].to_vec();
     postcard_body.extend_from_slice(&encoded_payload(&7u64));
     assert!(
         matches!(

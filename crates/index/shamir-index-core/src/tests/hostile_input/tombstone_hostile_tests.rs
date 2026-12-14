@@ -1,8 +1,7 @@
 //! Hostile-input tests for index2 tombstone decoders. DROP is emitted by
 //! `add_to_dropping_index2`; RENAME by `add_to_renaming_index2`. Both are one
 //! `[magic | postcard(entries)]` blob since #2208; the legacy bodies the seeds
-//! never produce are built from the removed bincode encoder (still a dependency
-//! of this crate, dropped with it) and must be REFUSED.
+//! never produce are fixed pre-#2208 fixtures and must be REFUSED.
 
 use bytes::Bytes;
 use shamir_storage::storage_in_memory::InMemoryStore;
@@ -31,6 +30,39 @@ const RENAME_MAGIC: &[u8; 4] = b"IDR1";
 
 /// Decode ceiling for the canonical-byte comparisons; every fixture is smaller.
 const MAX_BYTES: usize = 64 * 1024;
+
+/// What the pre-#1204 writer produced for
+/// `vec![(13u32, "legacy_drop".to_string(), Some("legacy-op".to_string()))]`,
+/// byte for byte: bincode 1.3 fixint (`u64` LE sequence length, `u32` LE id,
+/// `u64` LE `String` length then its bytes, one-byte `Option` tag).
+const LEGACY_DROP_ENTRIES: &[u8] = &[
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // sequence length = 1
+    0x0d, 0x00, 0x00, 0x00, // id = 13 (u32 LE)
+    0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // name length = 11
+    b'l', b'e', b'g', b'a', b'c', b'y', b'_', b'd', b'r', b'o', b'p', // "legacy_drop"
+    0x01, // Some
+    0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // op_id length = 9
+    b'l', b'e', b'g', b'a', b'c', b'y', b'-', b'o', b'p', // "legacy-op"
+];
+
+/// The steady-state blob every completed DROP left behind pre-#1204:
+/// `bincode(Vec::<(u32, String, Option<String>)>::new())` — an eight-byte zero
+/// sequence length and nothing else.
+const LEGACY_DROP_EMPTY: &[u8] = &[0x00; 8];
+
+/// What the pre-#1204 writer produced for
+/// `vec![(3u32, "a".to_string(), "b".to_string(), Some("op-3".to_string()))]`.
+const LEGACY_RENAME_ENTRIES: &[u8] = &[
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // sequence length = 1
+    0x03, 0x00, 0x00, 0x00, // id = 3 (u32 LE)
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // old_name length = 1
+    b'a', // "a"
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // new_name length = 1
+    b'b', // "b"
+    0x01, // Some
+    0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // op_id length = 4
+    b'o', b'p', b'-', b'3', // "op-3"
+];
 
 fn drop_key() -> Bytes {
     RecordId::system("_m.idx.drop").to_bytes()
@@ -177,10 +209,8 @@ fn production_writer_round_trips() {
 #[test]
 fn legacy_unversioned_bodies_are_refused() {
     let store = new_store();
-    let entries: DropEntries = vec![(13, "legacy_drop".to_string(), Some("legacy-op".to_string()))];
-    let legacy = bincode::serialize(&entries).unwrap();
-    write_store(&store, drop_key(), &legacy);
-    let result = assert_case("legacy-unversioned-drop", None, &legacy, || {
+    write_store(&store, drop_key(), LEGACY_DROP_ENTRIES);
+    let result = assert_case("legacy-unversioned-drop", None, LEGACY_DROP_ENTRIES, || {
         load_drop(&store)
     });
     assert!(
@@ -189,26 +219,23 @@ fn legacy_unversioned_bodies_are_refused() {
         result.diagnostic("decode")
     );
 
-    let empty = bincode::serialize(&DropEntries::new()).unwrap();
-    write_store(&store, drop_key(), &empty);
-    let result = assert_case("legacy-empty-drop", None, &empty, || load_drop(&store));
+    write_store(&store, drop_key(), LEGACY_DROP_EMPTY);
+    let result = assert_case("legacy-empty-drop", None, LEGACY_DROP_EMPTY, || {
+        load_drop(&store)
+    });
     assert!(
         result.refused_as(&[DbErrorKind::Codec]),
         "legacy empty DROP body must be a typed Codec refusal: {}",
         result.diagnostic("decode")
     );
 
-    let legacy: RenameEntries = vec![(
-        3,
-        "a".to_string(),
-        "b".to_string(),
-        Some("op-3".to_string()),
-    )];
-    let legacy = bincode::serialize(&legacy).unwrap();
-    write_store(&store, rename_key(), &legacy);
-    let result = assert_case("legacy-unversioned-rename", None, &legacy, || {
-        load_rename(&store)
-    });
+    write_store(&store, rename_key(), LEGACY_RENAME_ENTRIES);
+    let result = assert_case(
+        "legacy-unversioned-rename",
+        None,
+        LEGACY_RENAME_ENTRIES,
+        || load_rename(&store),
+    );
     assert!(
         result.refused_as(&[DbErrorKind::Codec]),
         "legacy unversioned RENAME body must be a typed Codec refusal: {}",

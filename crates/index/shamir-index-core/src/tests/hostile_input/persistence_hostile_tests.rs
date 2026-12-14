@@ -4,8 +4,8 @@
 //! this crate's real writer paths (`save_persisted_index2_metadata`,
 //! `MetaEnvelope::encode`); random cases are structured blobs built with the
 //! crate's Postcard encoders from xorshift-generated bounded values, never
-//! hand-typed bytes. Bodies from the removed `SDB2` bincode generation come
-//! from the still-present bincode encoder and must be REFUSED.
+//! hand-typed bytes. Bodies from the removed `SDB2` bincode generation are
+//! fixed pre-#2208 fixtures and must be REFUSED.
 //!
 //! Layout offsets are derived by walking the ACTUAL writer bytes with the real
 //! Postcard decoder (magic, version and timestamp are fixed-width fields at the
@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::backend::{IndexBackend, IndexError, IndexQuery, IndexResult};
-use crate::meta_envelope::{ENVELOPE_HEADER_LEN, LEGACY_BINCODE_MAGIC};
+use crate::meta_envelope::ENVELOPE_HEADER_LEN;
 use crate::persistence::{
     decode_persisted_indexes_with_version, save_index2_metadata_with_pending, PersistedIndexes,
 };
@@ -411,6 +411,40 @@ fn v2_writer_seed_round_trip() {
     assert_eq!(canonical_bytes(2, &decoded), canonical_bytes(2, &seeded));
 }
 
+/// The removed `SDB2` envelope of the pre-#2208 generation, exactly as bincode
+/// 1.3 wrote it for a pre-`state` descriptor list:
+/// `{ next_id: 8, descriptors: [ { id: 7, name: "users_email",
+/// name_interned: 42, paths: [[1, 2, 3]], kind: IndexKind::Btree { unique:
+/// false }, created_at_nanos: 1_700_000_000_000, options: [] } ] }`.
+///
+/// bincode 1.3 fixint layout: `u32` = 4 bytes LE, `u64` = 8 bytes LE,
+/// sequence/`String`/`Vec` length = `u64` LE prefix, enum variant = `u32` LE.
+const LEGACY_PRE_STATE_SDB2: &[u8] = &[
+    b'S', b'D', b'B', b'2', // magic "SDB2"
+    0x01, 0x00, // version = 1 (u16 LE)
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // written_at_nanos = 0 (u64 LE)
+    0x08, 0x00, 0x00, 0x00, // payload next_id = 8 (u32 LE)
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // descriptor count = 1
+    0x07, 0x00, 0x00, 0x00, // id = 7 (u32 LE)
+    0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // name length = 11
+    b'u', b's', b'e', b'r', b's', b'_', b'e', b'm', b'a', b'i', b'l', // "users_email"
+    0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // name_interned = 42 (u64 LE)
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // paths length = 1
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // path[0] length = 3
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // path[0][0] = 1 (u64 LE)
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // path[0][1] = 2 (u64 LE)
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // path[0][2] = 3 (u64 LE)
+    0x00, 0x00, 0x00, 0x00, // kind = IndexKind::Btree (variant index 0, u32 LE)
+    0x00, // unique = false
+    0x00, 0x68, 0xe5, 0xcf, 0x8b, 0x01, 0x00, 0x00, // created_at_nanos = 1_700_000_000_000
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // options = [] (length 0)
+];
+
+/// The trailing field `IndexDescriptor` gained after that shape:
+/// `state: IndexState::Ready`, whose bincode encoding is the enum variant index
+/// `0` as a `u32` LE.
+const LEGACY_STATE_READY: [u8; 4] = [0x00; 4];
+
 /// The pre-`state` shadow shape (#2208 removed its forward-compat fallback):
 /// such a blob carried the `SDB2` magic of the bincode generation, so it is
 /// refused as an unsupported old format before any payload byte is read — in
@@ -418,57 +452,13 @@ fn v2_writer_seed_round_trip() {
 /// in-place upgrade path; data is exported with the previous release.
 #[test]
 fn sdb2_bincode_bodies_are_typed_old_format_refusals() {
-    #[derive(serde::Serialize)]
-    struct NoStateIndex {
-        id: u32,
-        name: String,
-        name_interned: u64,
-        paths: SmallVec<[Vec<u64>; 2]>,
-        kind: IndexKind,
-        created_at_nanos: u64,
-        #[serde(default)]
-        options: Vec<u8>,
-    }
-    #[derive(serde::Serialize)]
-    struct NoStatePersisted {
-        next_id: u32,
-        descriptors: Vec<NoStateIndex>,
-    }
-    let seeded = seed_persisted();
-    let original = &seeded.descriptors[0];
-    let legacy = NoStatePersisted {
-        next_id: 5,
-        descriptors: vec![NoStateIndex {
-            id: original.id,
-            name: original.name.clone(),
-            name_interned: original.name_interned,
-            paths: original.paths.clone(),
-            kind: original.kind.clone(),
-            created_at_nanos: original.created_at_nanos,
-            options: original.options.clone(),
-        }],
-    };
-    // The old writer laid the header out as fixed-width little-endian fields,
-    // which is what `bincode` does for the envelope's fields, so this is
-    // byte-faithful to the pre-#2208 writer under the removed magic.
-    let shadow_form = bincode::serialize(&MetaEnvelope {
-        magic: LEGACY_BINCODE_MAGIC,
-        version: 1,
-        written_at_nanos: 0,
-        payload: legacy,
-    })
-    .unwrap();
-    let current_form = bincode::serialize(&MetaEnvelope {
-        magic: LEGACY_BINCODE_MAGIC,
-        version: 1,
-        written_at_nanos: 0,
-        payload: seeded.clone(),
-    })
-    .unwrap();
+    // The current shape is the same legacy body plus the trailing `state`
+    // field: the only difference between the two pre-#2208 generations.
+    let current_shape = [LEGACY_PRE_STATE_SDB2, &LEGACY_STATE_READY[..]].concat();
 
     for (name, bytes) in [
-        ("pre-state-bincode", shadow_form),
-        ("current-state-bincode", current_form),
+        ("pre-state-bincode", LEGACY_PRE_STATE_SDB2.to_vec()),
+        ("current-state-bincode", current_shape),
     ] {
         let outcome = assert_case(name, None, &bytes, || run_decode(bytes.clone()));
         assert!(
