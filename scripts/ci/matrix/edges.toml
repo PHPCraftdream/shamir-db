@@ -29,6 +29,13 @@ flags = ["ts"]
 reason = "TypeScript wire-dictionary suites compare their codec bytes against the numeric vectors produced by the Rust oracle; a vectors-only change must run ts-unit"
 
 [[edge]]
+paths = ["crates/query/shamir-query-types/src/ops/batch/ops/op_kind.rs"]
+crates = []
+propagate = "tests"
+flags = ["ts"]
+reason = "the TypeScript numeric-dial test pins its BatchOp discriminator table against the Rust op_kind list; an op_kind-only change must run ts-unit"
+
+[[edge]]
 paths = ["crates/query/shamir-query-builder/tests/fixtures/wire_ops_matrix.json"]
 crates = []
 propagate = "tests"

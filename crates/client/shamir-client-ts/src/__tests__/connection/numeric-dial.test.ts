@@ -208,7 +208,7 @@ async function openTokenClient(socket: TokenWireSocket, bodyCodec?: BodyCodec) {
 
 /** A subscribe batch with one source, added under `alias`. */
 function liveBatch(db: { batch(): Batch }, alias: string): Batch {
-  return db.batch().add(alias, subscribe([{ store: 'users' }]));
+  return db.batch().add(alias, subscribe([{ store: 'main', table: 'users' }]));
 }
 
 // ─── native tests ────────────────────────────────────────────────────────────
@@ -288,7 +288,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const socket = new FakeSocket();
     const client = buildClient(socket, 'numeric');
     const db = client.db('app');
-    const batch = db.batch().add('ok', subscribe([{ store: 'users' }])).add('cap', subscribe([{ store: 'users' }]));
+    const batch = db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])).add('cap', subscribe([{ store: 'main', table: 'users' }]));
     const pending = db.runLive(batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
@@ -316,7 +316,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const db = client.db('app');
     const big = 9007199254740993n; // 2^53 + 1
     const batch = db.batch()
-      .add('big', subscribe([{ store: 'users' }]))
+      .add('big', subscribe([{ store: 'main', table: 'users' }]))
       .add('bye', unsubscribeOp(0xffff_ffff_ffff_ffffn));
     const pending = db.runLive(batch);
     await Promise.resolve();
@@ -340,7 +340,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const socket = new FakeSocket();
     const client = buildClient(socket, 'numeric');
     const db = client.db('app');
-    const batch = db.batch().add('a', subscribe([{ store: 'users' }]));
+    const batch = db.batch().add('a', subscribe([{ store: 'main', table: 'users' }]));
     const pending = db.runLive(batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
@@ -352,7 +352,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     expect(live.subs.a?.subId).toBe(7);
     expect(live.subs.x).toBeUndefined();
     // The lookalike decodes as ordinary QueryValue MAP data, untouched.
-    const x = live.response.results.x?.value as { entries: readonly unknown[] };
+    const x = live.response.results.x?.value as unknown as { entries: readonly unknown[] };
     expect(x.entries).toEqual([{ key: 'sub', value: 7 }]);
     await client.close();
   });
@@ -362,8 +362,8 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const client = buildClient(socket, 'numeric');
     const db = client.db('app');
     const batch = db.batch()
-      .add('a', subscribe([{ store: 'users' }]))
-      .add('n', { batch: { id: 2, queries: { inner: subscribe([{ store: 'users' }]) } } });
+      .add('a', subscribe([{ store: 'main', table: 'users' }]))
+      .add('n', { batch: { id: 2, queries: { inner: subscribe([{ store: 'main', table: 'users' }]) } } });
     const pending = db.runLive(batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
@@ -377,7 +377,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     expect(live.subs.inner).toBeUndefined();
     // The lookalike value rides the shared QueryValue adapter: maps decode
     // to the generic string-keyed `{ entries }` form, never a plain object.
-    const n = live.response.results.n?.value as { entries: readonly unknown[] };
+    const n = live.response.results.n?.value as unknown as { entries: readonly unknown[] };
     expect(n.entries).toEqual([{ key: 'nested', value: 'data' }]);
     await client.close();
   });
@@ -406,7 +406,7 @@ describe('native numeric dial (public ShamirClient path)', () => {
     const client = buildClient(socket, 'numeric');
     const db = client.db('app');
     // Two sources requested; the shared vector echoes ONE.
-    const batch = db.batch().add('a', subscribe([{ store: 'users' }, { store: 'items' }]));
+    const batch = db.batch().add('a', subscribe([{ store: 'main', table: 'users' }, { store: 'main', table: 'items' }]));
     const pending = db.runLive(batch);
     await Promise.resolve();
     const { rid } = lastRequest(socket);
@@ -604,7 +604,7 @@ describe('token WebSocket numeric dial (public createTokenWsClient path)', () =>
     });
     const client = await openTokenClient(socket, 'numeric');
     const db = client.db('app');
-    const batch = db.batch().add('ok', subscribe([{ store: 'users' }])).add('cap', subscribe([{ store: 'users' }]));
+    const batch = db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])).add('cap', subscribe([{ store: 'main', table: 'users' }]));
     const live: TokenLiveResult = await db.runLive(batch);
     expect(live.subs.ok?.subId).toBe(7);
     expect(live.subs.cap).toBeUndefined();
@@ -629,7 +629,7 @@ describe('token WebSocket numeric dial (public createTokenWsClient path)', () =>
     });
     const client = await openTokenClient(socket, 'numeric');
     const db = client.db('app');
-    const pending = db.runLive(db.batch().add('ok', subscribe([{ store: 'users' }])));
+    const pending = db.runLive(db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])));
     await expect(pending).rejects.toThrow(/named reply to a numeric request/i);
     await client.close();
   });
