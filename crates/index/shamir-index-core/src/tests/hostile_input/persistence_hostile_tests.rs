@@ -194,7 +194,7 @@ where
     T: for<'de> Deserialize<'de>,
 {
     let (value, tail) =
-        postcard::take_from_bytes::<T>(*rest).expect("walk the real writer bytes field by field");
+        postcard::take_from_bytes::<T>(rest).expect("walk the real writer bytes field by field");
     *rest = tail;
     value
 }

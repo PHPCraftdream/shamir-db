@@ -87,7 +87,7 @@ pub const MAX_INDEX_EXPR_DEPTH: u32 = 32;
 
 thread_local! {
     /// Nesting depth of the `IndexExpr` decode in progress on this thread.
-    static INDEX_EXPR_DECODE_DEPTH: Cell<u32> = Cell::new(0);
+    static INDEX_EXPR_DECODE_DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Restores the thread's decode depth when a guarded field finishes, including

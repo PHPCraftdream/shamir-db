@@ -58,16 +58,6 @@ pub fn for_each_prefix(input: &[u8], mut f: impl FnMut(usize, Vec<u8>)) {
     }
 }
 
-/// Overwrites the 8-byte little-endian u64 at `offset` with `value`.
-pub fn inflate_u64_le(bytes: &mut [u8], offset: usize, value: u64) {
-    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-}
-
-/// Overwrites the 4-byte little-endian u32 at `offset` with `value`.
-pub fn inflate_u32_le(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-
 /// Clamps the MessagePack markers whose length field would make
 /// `rmp_serde` attempt a real multi-megabyte allocation before
 /// hitting the (short) end of the blob: str32/bin32/array32/map32 and
