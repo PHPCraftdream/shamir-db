@@ -52,11 +52,15 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::StreamOwned;
 use rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
 
-use shamir_connect::client::handshake::{HandshakeBuilder, ServerAuthOk, ServerChallenge};
+use shamir_connect::client::handshake::{
+    HandshakeBuilder, ServerAuthOk, ServerChallenge, ServerChallengeV2,
+};
 use shamir_connect::common::domain_tags::TLS_EXPORTER_LABEL;
 use shamir_connect::common::kdf_params::KdfParams;
+use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::{BindingMode, ProtocolVersion, TransportKind};
 use shamir_connect::common::username::NormalizedUsername;
+use shamir_connect::common::wire::ChallengeRotationWire;
 
 /// Per-read bound; callers also hold a `tokio::time::timeout` around the
 /// whole run, so no wait is unbounded.
@@ -248,25 +252,33 @@ fn handshake(
     // binding_mode(uint), version(uint)] — the exact field order the
     // production client sends. Frame recount: 0x94 (fixarray4) + fixstr
     // user (1 + len) + bin nonce (0xc4 + 1 + 32) + binding_mode (1) +
-    // version (1); carried per transport via write_msg.
-    let init = hs.auth_init();
+    // version (1); carried per transport via write_msg. The server speaks
+    // handshake v2 only, so the hello states v2.
+    let version = ProtocolVersion(2);
+    let init = hs.auth_init_version(version);
     let mut frame = Vec::with_capacity(64);
     frame.push(0x94);
     enc_str(&mut frame, &init.user);
     enc_bin(&mut frame, &init.client_nonce);
     frame.push(init.binding_mode);
-    frame.push(ProtocolVersion::V1.as_u8());
+    frame.push(version.as_u8());
     write_msg(socket, ws, &frame)?;
 
-    // challenge: [salt(bin16), memory_kb(u32), time(u32),
-    // parallelism(u32), argon2_version(u8), server_nonce(bin32)]
+    // challenge: [salt(bin16), memory_kb(u32), time(u32), parallelism(u32),
+    // argon2_version(u8), server_nonce(bin32), server_pub_key(bin32),
+    // challenge_sig(bin64), challenge_rotation(bin)]
     let ch_bytes = read_msg(socket, ws)?;
     let challenge = decode_challenge(&ch_bytes)?;
+
+    // Identity before any password-derived work: the v2 challenge carries
+    // the server's key and its signature over the challenge transcript.
+    hs.verify_challenge_identity(&challenge, UnixNanos::now().as_u64())
+        .map_err(|e| e.to_string())?;
 
     // Argon2id (~50 ms with the fixture's fast KDF tuple).
     let mut password_buf = password.to_vec();
     let (proof, derived, auth_message) = hs
-        .process_challenge(&challenge, &mut password_buf)
+        .process_challenge_version(&challenge.challenge, &mut password_buf, version)
         .map_err(|e| e.to_string())?;
     drop(password_buf);
 
@@ -290,29 +302,54 @@ fn handshake(
     Ok(success.session_id)
 }
 
-fn decode_challenge(bytes: &[u8]) -> Result<ServerChallenge, String> {
+fn decode_challenge(bytes: &[u8]) -> Result<ServerChallengeV2, String> {
     let mut c = Cursor::new(bytes);
-    c.expect_array(6)?;
+    c.expect_array(9)?;
     let salt = c.read_bin()?;
     let memory_kb = c.read_uint()? as u32;
     let time = c.read_uint()? as u32;
     let parallelism = c.read_uint()? as u32;
     let argon2_version = c.read_uint()? as u8;
     let server_nonce = c.read_bin()?;
+    let server_pub_key = c.read_bin()?;
+    let challenge_sig = c.read_bin()?;
+    let challenge_rotation = c.read_bin()?;
     c.expect_end()?;
-    Ok(ServerChallenge {
-        salt: salt
-            .try_into()
-            .map_err(|v: Vec<u8>| format!("salt {}", v.len()))?,
-        kdf_params: KdfParams {
-            memory_kb,
-            time,
-            parallelism,
-            argon2_version,
+    let rotation = if challenge_rotation.is_empty() {
+        None
+    } else {
+        Some(
+            ChallengeRotationWire::decode(&challenge_rotation)
+                .and_then(ChallengeRotationWire::into_payload)
+                .map_err(|e| format!("challenge_rotation: {e}"))?,
+        )
+    };
+    Ok(ServerChallengeV2 {
+        challenge: ServerChallenge {
+            salt: salt
+                .try_into()
+                .map_err(|v: Vec<u8>| format!("salt {}", v.len()))?,
+            kdf_params: KdfParams {
+                memory_kb,
+                time,
+                parallelism,
+                argon2_version,
+            },
+            server_nonce: server_nonce
+                .try_into()
+                .map_err(|v: Vec<u8>| format!("server_nonce {}", v.len()))?,
         },
-        server_nonce: server_nonce
-            .try_into()
-            .map_err(|v: Vec<u8>| format!("server_nonce {}", v.len()))?,
+        server_pub_key: Some(
+            server_pub_key
+                .try_into()
+                .map_err(|v: Vec<u8>| format!("server_pub_key {}", v.len()))?,
+        ),
+        challenge_sig: Some(
+            challenge_sig
+                .try_into()
+                .map_err(|v: Vec<u8>| format!("challenge_sig {}", v.len()))?,
+        ),
+        challenge_rotation: rotation,
     })
 }
 

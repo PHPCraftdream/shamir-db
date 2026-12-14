@@ -16,8 +16,8 @@ pub struct AuthInit {
     pub version: u8,
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct Challenge {
+#[derive(Serialize)]
+pub struct ChallengeV2 {
     #[serde(with = "serde_bytes")]
     pub salt: Vec<u8>,
     pub memory_kb: u32,
@@ -26,6 +26,12 @@ pub struct Challenge {
     pub argon2_version: u8,
     #[serde(with = "serde_bytes")]
     pub server_nonce: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub server_pub_key: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub challenge_sig: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub challenge_rotation: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]

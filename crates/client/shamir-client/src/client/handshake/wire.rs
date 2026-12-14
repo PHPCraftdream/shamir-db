@@ -23,6 +23,12 @@ pub(crate) struct WireChallenge {
     pub argon2_version: u8,
     #[serde(with = "serde_bytes")]
     pub server_nonce: Vec<u8>,
+    #[serde(default, with = "serde_bytes")]
+    pub server_pub_key: Vec<u8>,
+    #[serde(default, with = "serde_bytes")]
+    pub challenge_sig: Vec<u8>,
+    #[serde(default, with = "serde_bytes")]
+    pub challenge_rotation: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,8 +76,6 @@ pub(crate) struct WireResumeOk {
     pub resumption_ticket: ProtectedResumeBuffer,
     #[serde(default)]
     pub resumption_expires_at_ns: u64,
-    /// Max query-language version this server supports; `0` when absent
-    /// (old server). Client emits v2 id-keyed write/read only when >= 2.
     #[serde(default)]
     pub server_query_version: u8,
 }
@@ -87,19 +91,77 @@ pub(crate) struct WireAuthOk {
     #[serde(with = "serde_bytes")]
     pub session_id: Vec<u8>,
     pub expires_at_ns: u64,
-    /// Resumption ticket — empty `Vec` if the server didn't issue one.
     #[serde(default, with = "serde_bytes")]
     pub resumption_ticket: Vec<u8>,
     #[serde(default)]
     pub resumption_expires_at_ns: u64,
-    /// Max query-language version this server supports; `0` when absent
-    /// (old server). Client emits v2 id-keyed write/read only when >= 2.
     #[serde(default)]
     pub server_query_version: u8,
-    /// Presently informational; identity recovery requires explicit policy.
     #[serde(default)]
     pub rotation_in_progress: Option<shamir_connect::common::wire::RotationInProgressWire>,
-    /// Informational KDF-upgrade request from the authenticated server.
     #[serde(default)]
     pub kdf_upgrade_required: Option<bool>,
+}
+
+pub(crate) struct WireAuthOkEnvelope {
+    pub server_pub_key: Vec<u8>,
+    frame: Vec<u8>,
+}
+
+impl WireAuthOkEnvelope {
+    pub(crate) fn ensure_continuity(
+        &self,
+        server_pub_key: &[u8; 32],
+    ) -> Result<(), crate::error::ClientError> {
+        if self.server_pub_key.as_slice() != server_pub_key {
+            return Err(crate::error::ClientError::handshake_with(
+                "server identity continuity failure",
+                shamir_connect::Error::ServerIdentityChanged,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn parse_recovery(self) -> Result<WireAuthOk, crate::error::ClientError> {
+        crate::error::decode_strict(&self.frame)
+    }
+}
+
+pub(crate) fn decode_auth_ok_envelope(
+    bytes: &[u8],
+) -> Result<WireAuthOkEnvelope, crate::error::ClientError> {
+    // `auth_ok` is a positional array (see `WireAuthOk`): the key is element 1 and the
+    // length varies with the defaulted tail, so only the leading elements are read.
+    struct Head(Vec<u8>);
+    impl<'de> Deserialize<'de> for Head {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct HeadVisitor;
+            impl<'de> serde::de::Visitor<'de> for HeadVisitor {
+                type Value = Head;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("an auth_ok array")
+                }
+
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> Result<Head, A::Error> {
+                    seq.next_element::<serde::de::IgnoredAny>()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                    let key = seq
+                        .next_element::<serde_bytes::ByteBuf>()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
+                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                    Ok(Head(key.into_vec()))
+                }
+            }
+            deserializer.deserialize_seq(HeadVisitor)
+        }
+    }
+    let head: Head = crate::error::decode_strict(bytes)?;
+    Ok(WireAuthOkEnvelope {
+        server_pub_key: head.0,
+        frame: bytes.to_vec(),
+    })
 }

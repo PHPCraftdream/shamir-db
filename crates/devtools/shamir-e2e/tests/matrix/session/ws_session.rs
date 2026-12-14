@@ -11,7 +11,11 @@ async fn session_over_websocket_runs_batches_and_serves_a_concurrent_second_clie
     let first = Client::connect_ws(options(matrix.ws))
         .await
         .expect("connect_ws first");
-    assert_ne!(first.server_pub_key_pin(), [0u8; 32], "TOFU pin captured");
+    assert_ne!(
+        first.server_pub_key_pin(),
+        [0u8; 32],
+        "production v2 TOFU pin capture"
+    );
     assert!(
         first.resumption_ticket().is_some(),
         "server should issue a resumption ticket"

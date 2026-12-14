@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use shamir_connect::common::crypto::Ed25519Keypair;
 use shamir_connect::common::kdf_params::KdfParams;
 use shamir_connect::common::scram::DerivedKeys;
 use shamir_connect::common::time::UnixNanos;
@@ -232,7 +231,6 @@ pub(crate) struct FixtureCores {
     pub(crate) user_id: [u8; 16],
     pub(crate) session_store: Arc<SessionStore>,
     pub(crate) identity: Arc<ServerIdentityState>,
-    pub(crate) keypair: Ed25519Keypair,
     pub(crate) secrets: Arc<shamir_connect::server::config::ServerSecrets>,
     pub(crate) audit: Arc<AuditChainWriter>,
     pub(crate) appender: Arc<RecordingAppender>,
@@ -300,7 +298,6 @@ impl FixtureCores {
             user_dir,
             session_store: Arc::new(SessionStore::new()),
             identity: Arc::new(ServerIdentityState::from_material(&[13; 32], None, None, 0)),
-            keypair: Ed25519Keypair::from_seed(&[13; 32]),
             secrets: Arc::new(shamir_connect::server::config::ServerSecrets {
                 server_secret: [7; 32],
                 lockout_secret: [8; 32],
@@ -319,7 +316,6 @@ impl FixtureCores {
         let now = UnixNanos::try_now().expect("fixture clock").as_u64();
         ConnectionContext::new(
             Arc::clone(&self.identity),
-            self.keypair.clone(),
             Arc::clone(&self.secrets),
             KdfParams::DEFAULT,
             Arc::clone(&self.session_store),
@@ -504,7 +500,7 @@ pub(crate) fn auth_init_seed(user: &str) -> Vec<u8> {
         user: user.to_owned(),
         client_nonce: vec![7u8; 32],
         binding_mode: FIXTURE_BINDING.as_u8(),
-        version: ProtocolVersion::V1.as_u8(),
+        version: ProtocolVersion(2).as_u8(),
     })
     .expect("encode AuthInit seed")
 }

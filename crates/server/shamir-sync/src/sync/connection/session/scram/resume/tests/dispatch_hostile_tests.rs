@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::connection::wire::{
-    AuthInit, Challenge, ClientProof, ResumeProofInit, ResumeProofOkWire,
+    AuthInit, ChallengeV2, ClientProof, ResumeProofInit, ResumeProofOkWire,
 };
 use shamir_connect::common::crypto::ed25519_verify_strict;
 use shamir_connect::common::identity::resume_proof_message;
@@ -43,14 +43,17 @@ fn assert_challenge_observed(written: &[Vec<u8>], case: &str) {
         !written.is_empty(),
         "{case}: frame enters the handshake but no challenge was written"
     );
-    let challenge: Challenge = rmp_serde::from_slice(&written[0]).unwrap_or_else(|e| {
+    let challenge: ChallengeV2 = rmp_serde::from_slice(&written[0]).unwrap_or_else(|e| {
         panic!(
             "{case}: first written frame is not a Challenge: {e}; hex={}",
             hex_head(&written[0])
         )
     });
     assert!(
-        challenge.salt.len() == 16 && challenge.server_nonce.len() == 32,
+        challenge.salt.len() == 16
+            && challenge.server_nonce.len() == 32
+            && challenge.server_pub_key.len() == 32
+            && challenge.challenge_sig.len() == 64,
         "{case}: challenge shape deviates from the producer shape"
     );
 }
