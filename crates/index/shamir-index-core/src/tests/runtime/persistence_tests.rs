@@ -264,18 +264,14 @@ async fn legacy_rebuild_when_old_version() {
 }
 
 // ============================================================================
-// #1051 — index2 DROP tombstone backward compatibility
+// #1051 / #1204 / #2208 — index2 DROP tombstone format generations
 // ============================================================================
 
-/// #1204 DELIBERATE BACK-COMPAT BREAK (see `decode_dropping_index2`'s doc
-/// for the full reasoning): the pre-#1051 bare `Vec<u32>` tombstone shape
-/// (no name/op_id fields) is no longer decoded. This inverts what this test
-/// asserted pre-#1204 — a bare `Vec<u32>` blob used to be silently
-/// resurrected with a synthesized empty name / `op_id: None`; it must now
-/// fail closed with `DbError::Codec`. Rationale: that shape could only be
-/// produced by a process that crashed mid-DROP on a pre-#1051 binary
-/// (before 2026-08-09) and has never been reopened since — any reopen on a
-/// #1051-or-later binary already recovers and rewrites this key.
+/// Every pre-#2208 DROP tombstone body is an unsupported old format (#2208
+/// removed the bincode decoders): the tombstone now carries a four-byte magic,
+/// and nothing else is decoded. The pre-#1051 bare `Vec<u32>` shape is refused
+/// by the same dispatch, so this test keeps its original expectation while its
+/// reason changed.
 #[tokio::test]
 async fn p1051_old_format_index2_drop_tombstone_now_errors() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
@@ -288,16 +284,14 @@ async fn p1051_old_format_index2_drop_tombstone_now_errors() {
     let result = load_dropping_index2(&store).await;
     assert!(
         result.is_err(),
-        "pre-#1051 bare Vec<u32> tombstone must now fail closed \
-         (#1204 deliberately dropped this fallback), got: {:?}",
+        "pre-#1051 bare Vec<u32> tombstone must fail closed, got: {:?}",
         result
     );
 }
 
-/// #1204: a single-entry pre-#1051 `Vec<u32>` tombstone must ALSO fail
-/// closed, not just the two-entry case above — structurally it's too short
-/// to parse as the current tuple shape (only 4 bytes remain after the
-/// length prefix; one tuple entry needs at least 13).
+/// #2208: a single-entry pre-#1051 `Vec<u32>` tombstone must fail closed too,
+/// not just the two-entry case above — since #2208 the refusal is decided by
+/// the four-byte magic dispatch, so no legacy body decodes at any length.
 #[tokio::test]
 async fn p1051_old_format_single_entry_index2_drop_tombstone_now_errors() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
@@ -341,13 +335,13 @@ async fn p1051_new_format_index2_drop_tombstone_round_trips_name_and_op_id() {
 }
 
 // ============================================================================
-// #1204 — index2 DROP tombstone version-byte envelope
+// #2208 — index2 DROP tombstone magic envelope
 // ============================================================================
 
-/// #1204: `add_to_dropping_index2` writes the version-tagged envelope — the
-/// first on-disk byte is `0x81`, not a raw bincode length prefix.
+/// #2208: `add_to_dropping_index2` writes `[IDD1 | postcard(entries)]` — the
+/// first four on-disk bytes are the generation's magic, not a length prefix.
 #[tokio::test]
-async fn p1204_write_path_carries_version_byte() {
+async fn p2208_write_path_carries_the_tombstone_magic() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     add_to_dropping_index2(1, "idx".to_string(), None, &store)
         .await
@@ -356,15 +350,17 @@ async fn p1204_write_path_carries_version_byte() {
     let key = RecordId::system("_m.idx.drop").to_bytes();
     let bytes = store.get(key.into()).await.unwrap();
     assert_eq!(
-        bytes[0], 0x81,
-        "on-disk tombstone must start with the #1204 version byte"
+        &bytes[..4],
+        b"IDD1",
+        "on-disk tombstone must start with the #2208 magic, got {:?}",
+        &bytes[..bytes.len().min(4)]
     );
 }
 
-/// #1204: round-trips through the real add/load/clear path, with the
-/// version envelope in place end to end.
+/// #1204/#2208: round-trips through the real add/load/clear path, with the
+/// magic envelope in place end to end.
 #[tokio::test]
-async fn p1204_round_trip_versioned_envelope() {
+async fn p2208_round_trip_magic_envelope() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let op_id = RecordId::new();
     add_to_dropping_index2(42, "vec_idx".to_string(), Some(op_id.to_string()), &store)
@@ -388,16 +384,14 @@ async fn p1204_round_trip_versioned_envelope() {
     assert_eq!(loaded, vec![(43, "fts_idx".to_string(), None)]);
 }
 
-/// #1204: an unrecognized version byte must fail closed with a decode
-/// error, never silently misinterpreted as the current shape.
+/// #1204: the retired one-byte version envelope is gone — a `[0x81 | bincode]`
+/// body is an unsupported OLD format under #2208 and must fail closed with a
+/// decode error, never decoded as if it were current.
 #[tokio::test]
-async fn p1204_unrecognized_version_byte_fails_closed() {
+async fn p1204_version_byte_body_fails_closed() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let key = RecordId::system("_m.idx.drop").to_bytes();
-    // 0x82 looks like a versioned envelope (high bit set) but is not the
-    // current version (0x81) — must not be decoded as if it were, and must
-    // not fall through to the legacy tier either.
-    let mut bytes = vec![0x82u8];
+    let mut bytes = vec![0x81u8];
     bytes.extend_from_slice(
         &bincode::serialize(&Vec::<(u32, String, Option<String>)>::new()).unwrap(),
     );
@@ -406,19 +400,18 @@ async fn p1204_unrecognized_version_byte_fails_closed() {
     let result = load_dropping_index2(&store).await;
     assert!(
         result.is_err(),
-        "unrecognized version byte must fail closed, got: {:?}",
+        "a retired version-byte body must fail closed, got: {:?}",
         result
     );
 }
 
-/// #1204 verdict B: a pre-#1204 UNVERSIONED tombstone — the exact shape
-/// every `add_to_dropping_index2` wrote between #1051 and #1204 — must
-/// still decode correctly. This is deliberately kept (unlike the pre-#1051
-/// `Vec<u32>` shape above): dropping it would fail `TableManager::create`
-/// on every database that has ever completed one index2 DROP, since
-/// `clear_from_dropping_index2` never deletes the key.
+/// #2208 policy: the pre-#1204 UNVERSIONED tombstone — the exact shape
+/// `add_to_dropping_index2` wrote between #1051 and #1204 — is no longer
+/// decoded. The alpha has no in-place upgrade path (design
+/// bincode-to-postcard §3.1 removes every bincode durable decoder), so data from
+/// a pre-#2208 binary is exported there and imported here.
 #[tokio::test]
-async fn p1204_legacy_unversioned_tuple_tombstone_still_decodes() {
+async fn old_unversioned_tuple_tombstone_is_refused() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let op_id = RecordId::new();
     let legacy: Vec<(u32, String, Option<String>)> = vec![
@@ -429,31 +422,38 @@ async fn p1204_legacy_unversioned_tuple_tombstone_still_decodes() {
     let bytes = bincode::serialize(&legacy).unwrap();
     store.set(key.into(), Bytes::from(bytes)).await.unwrap();
 
-    let loaded = load_dropping_index2(&store).await.unwrap();
-    assert_eq!(loaded, legacy);
+    let error = load_dropping_index2(&store)
+        .await
+        .expect_err("a pre-#1204 body must be refused");
+    let text = error.to_string();
+    for needle in ["unsupported old", "export", "import"] {
+        assert!(
+            text.contains(needle),
+            "old-format refusal must name the remedy: {needle:?} missing from {text:?}"
+        );
+    }
 }
 
-/// #1204: the legacy-tuple steady-state empty blob — what
-/// `clear_from_dropping_index2` wrote pre-#1204, and what every already-
-/// completed index2 DROP leaves on disk forever — must decode to an empty
-/// Vec, not error.
+/// #2208: the legacy steady-state EMPTY blob (`bincode(Vec::new())`, what
+/// `clear_from_dropping_index2` wrote pre-#1204) is refused like every other
+/// old body — it is not "no in-progress drops" any more, because it is not this
+/// generation's bytes.
 #[tokio::test]
-async fn p1204_legacy_unversioned_empty_tombstone_decodes_to_empty() {
+async fn old_unversioned_empty_tombstone_is_refused() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let key = RecordId::system("_m.idx.drop").to_bytes();
     let bytes = bincode::serialize(&Vec::<(u32, String, Option<String>)>::new()).unwrap();
     store.set(key.into(), Bytes::from(bytes)).await.unwrap();
 
-    let loaded = load_dropping_index2(&store).await.unwrap();
-    assert!(loaded.is_empty());
+    assert!(load_dropping_index2(&store).await.is_err());
 }
 
-/// #1204: proves the `0x81` version byte choice does NOT collide with a
-/// genuine one-entry legacy tombstone's first byte (`0x01` — the low byte
-/// of bincode's `u64` length-1 prefix). The legacy blob must decode via the
-/// legacy tier, not be misread as a (garbage) versioned payload.
+/// #2208: a genuine one-entry legacy body starts with `0x01` — the low byte of
+/// bincode's `u64` length-1 prefix — which is exactly the ambiguity the #1204
+/// one-byte tag had to dodge with `0x81`. The four-byte magic removes it: the
+/// legacy body must be REFUSED, never misread as a current payload.
 #[tokio::test]
-async fn p1204_version_byte_does_not_collide_with_legacy_len_1_first_byte() {
+async fn legacy_len_1_first_byte_does_not_match_the_magic() {
     let store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let legacy: Vec<(u32, String, Option<String>)> = vec![(99, String::new(), None)];
     let bytes = bincode::serialize(&legacy).unwrap();
@@ -463,8 +463,14 @@ async fn p1204_version_byte_does_not_collide_with_legacy_len_1_first_byte() {
     );
 
     let key = RecordId::system("_m.idx.drop").to_bytes();
-    store.set(key.into(), Bytes::from(bytes)).await.unwrap();
+    store
+        .set(key.into(), Bytes::from(bytes.clone()))
+        .await
+        .unwrap();
 
-    let loaded = load_dropping_index2(&store).await.unwrap();
-    assert_eq!(loaded, legacy);
+    assert!(
+        load_dropping_index2(&store).await.is_err(),
+        "legacy bytes {:?} must not decode as the current generation",
+        &bytes[..bytes.len().min(8)]
+    );
 }

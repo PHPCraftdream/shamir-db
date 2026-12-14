@@ -1,13 +1,18 @@
 //! Hostile-input tests for `decode_persisted_indexes_with_version`
-//! (`src/model/meta/persistence.rs:192`, inventory #2156): the `_m.idx`
-//! versioned-envelope decoder with its pre-`state` legacy fallback and
-//! per-descriptor `index_options` decode. Base inputs are produced
-//! ONLY by this crate's real writer paths (`save_persisted_index2_metadata`,
-//! `MetaEnvelope::encode`); random cases are structured blobs built
-//! with the crate's bincode/envelope encoders from xorshift-generated
-//! bounded values, never hand-typed bytes.
+//! (`src/model/meta/persistence.rs`, inventory #2156): the `SDP1` envelope with
+//! its per-descriptor `index_options` decode. Base inputs are produced ONLY by
+//! this crate's real writer paths (`save_persisted_index2_metadata`,
+//! `MetaEnvelope::encode`); random cases are structured blobs built with the
+//! crate's Postcard encoders from xorshift-generated bounded values, never
+//! hand-typed bytes. Bodies from the removed `SDB2` bincode generation come
+//! from the still-present bincode encoder and must be REFUSED.
+//!
+//! Layout offsets are derived by walking the ACTUAL writer bytes with the real
+//! Postcard decoder (magic, version and timestamp are fixed-width fields at the
+//! envelope's documented offsets), never by hand arithmetic.
 
 use bytes::Bytes;
+use serde::Deserialize;
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -17,14 +22,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::backend::{IndexBackend, IndexError, IndexQuery, IndexResult};
+use crate::meta_envelope::{ENVELOPE_HEADER_LEN, LEGACY_BINCODE_MAGIC};
 use crate::persistence::{
     decode_persisted_indexes_with_version, save_index2_metadata_with_pending, PersistedIndexes,
 };
 use crate::registry::IndexRegistry;
 use crate::tests::hostile_input::case::{assert_case, DbErrorKind};
 use crate::tests::hostile_input::mutate::{
-    clamp_msgpack_length_markers, for_each_prefix, for_each_replacement, inflate_u32_le,
-    inflate_u64_le,
+    clamp_msgpack_length_markers, for_each_prefix, for_each_replacement, overwrite_varint,
+    VARINT_MAX_U32, VARINT_TWO,
 };
 use crate::tests::hostile_input::rng::{Xorshift64Star, SEED_PERSISTENCE_RANDOM};
 use crate::{
@@ -35,6 +41,9 @@ use crate::{
 /// Random-case count chosen so the whole matrix lands near ~5s under
 /// the counting allocator (each case is catch_unwind + tally + decode).
 const RANDOM_CASES: usize = 30_000;
+
+/// Offset of the payload schema version inside the fixed envelope header.
+const VERSION_OFFSET: usize = ENVELOPE_MAGIC.len();
 
 fn meta_key_indexes() -> RecordId {
     RecordId::system("_m.idx")
@@ -151,10 +160,8 @@ fn canonical_bytes(version: u16, persisted: &PersistedIndexes) -> Vec<u8> {
 }
 
 /// Invariants every ACCEPTED decode must satisfy (no silent misparse):
-/// the version is one the decoder accepts; an envelope decoded in its
-/// current shape re-encodes to the canonical bytes of the seeded
-/// payload; the legacy-fallback shape lifts every descriptor to
-/// `Ready`.
+/// the version is one the decoder accepts, the seed's `Ready` state survives,
+/// and a v2 decode re-encodes to the seeded canonical bytes.
 fn assert_accepted(
     where_at: &str,
     version: u16,
@@ -168,7 +175,7 @@ fn assert_accepted(
     for descriptor in &persisted.descriptors {
         assert!(
             descriptor.state == crate::IndexState::Ready,
-            "{where_at}: accepted descriptor state not Ready after lift: {:?}",
+            "{where_at}: accepted descriptor state changed: {:?}",
             descriptor.state
         );
     }
@@ -181,74 +188,80 @@ fn assert_accepted(
     }
 }
 
-fn parse_version_offset(bytes: &[u8]) -> usize {
-    let mut cursor = std::io::Cursor::new(bytes);
-    let _: [u8; 4] = bincode::deserialize_from(&mut cursor).unwrap();
-    cursor.position() as usize
+/// Consume one field of ACTUAL writer bytes with the real Postcard decoder.
+fn take_field<T>(rest: &mut &[u8]) -> T
+where
+    T: for<'de> Deserialize<'de>,
+{
+    let (value, tail) =
+        postcard::take_from_bytes::<T>(*rest).expect("walk the real writer bytes field by field");
+    *rest = tail;
+    value
 }
 
-/// Derive mutation offsets by walking the actual bincode envelope and payload layout.
-fn parse_layout(bytes: &[u8]) -> (usize, usize, usize) {
-    let mut cursor = std::io::Cursor::new(bytes);
-    let magic: [u8; 4] = bincode::deserialize_from(&mut cursor).unwrap();
-    assert_eq!(magic, ENVELOPE_MAGIC);
-    let version: u16 = bincode::deserialize_from(&mut cursor).unwrap();
-    assert!(version == 1 || version == 2);
-    let _: u64 = bincode::deserialize_from(&mut cursor).unwrap(); // written_at_nanos
-    let next_id_offset = cursor.position() as usize;
-    let _: u32 = bincode::deserialize_from(&mut cursor).unwrap();
-    let count_offset = cursor.position() as usize;
-    let count: u64 = bincode::deserialize_from(&mut cursor).unwrap();
-    assert_eq!(count, 1);
-    let _: u32 = bincode::deserialize_from(&mut cursor).unwrap(); // descriptor id
-    let name_offset = cursor.position() as usize;
-    let _: String = bincode::deserialize_from(&mut cursor).unwrap();
-    (next_id_offset, count_offset, name_offset)
+/// Width of the Postcard varint at `offset` in actual writer bytes.
+fn varint_width_at(bytes: &[u8], offset: usize) -> usize {
+    let mut rest = &bytes[offset..];
+    let _: u32 = take_field(&mut rest);
+    bytes.len() - offset - rest.len()
+}
+
+/// Field boundaries of the `_m.idx` blob, derived by walking the ACTUAL writer
+/// bytes: `[magic: 4][version: u16][written_at_nanos: u64]` then the Postcard
+/// payload `PersistedIndexes { next_id: u32, descriptors: Vec<IndexDescriptor> }`
+/// whose single descriptor is `id, name, name_interned, paths, kind,
+/// created_at_nanos, options, state`, in that order.
+struct Layout {
+    next_id: usize,
+    count: usize,
+    count_len: usize,
+    name: usize,
+}
+
+fn parse_layout(bytes: &[u8]) -> Layout {
+    assert_eq!(
+        &bytes[..4],
+        &ENVELOPE_MAGIC,
+        "walker precondition: this blob must be the current generation, got {:?}",
+        &bytes[..4]
+    );
+    let version = u16::from_le_bytes([bytes[VERSION_OFFSET], bytes[VERSION_OFFSET + 1]]);
+    assert!(
+        version == 1 || version == 2,
+        "walker precondition: payload schema version {version}"
+    );
+
+    let mut rest = &bytes[ENVELOPE_HEADER_LEN..];
+    let next_id = bytes.len() - rest.len();
+    let _: u32 = take_field(&mut rest); // next_id
+    let count = bytes.len() - rest.len();
+    let declared: u32 = take_field(&mut rest);
+    assert_eq!(
+        declared, 1,
+        "walker precondition: one descriptor in the seed"
+    );
+    let count_len = bytes.len() - rest.len() - count;
+    let _: u32 = take_field(&mut rest); // descriptor id
+    let name = bytes.len() - rest.len();
+    let name_value: String = take_field(&mut rest);
+    let name_len = varint_width_at(bytes, name);
+    assert_eq!(
+        bytes.len() - rest.len() - name,
+        name_len + name_value.len(),
+        "walker precondition: the name field is one length prefix plus its bytes"
+    );
+    Layout {
+        next_id,
+        count,
+        count_len,
+        name,
+    }
 }
 
 fn assert_layout(bytes: &[u8]) {
-    let (next_id_offset, count_offset, name_offset) = parse_layout(bytes);
-    assert!(next_id_offset < count_offset);
-    assert!(count_offset < name_offset);
-}
-
-/// Fieldwise parse of ACTUAL writer-produced v1 bytes: walks the bincode
-/// envelope layout (magic, version, written_at_nanos, next_id, descriptor
-/// count) and then EVERY descriptor's full field sequence (id / name /
-/// name_interned / paths / kind / created_at_nanos / options / state).
-/// Returns the descriptor count read from the header and the start offset
-/// of the per-descriptor `state` field (the pre-state legacy shape ends
-/// exactly at each such offset). No hardcoded offsets or lengths.
-fn parse_state_field_offsets(bytes: &[u8]) -> (u64, Vec<usize>) {
-    let mut cursor = std::io::Cursor::new(bytes);
-    let magic: [u8; 4] = bincode::deserialize_from(&mut cursor).unwrap();
-    assert_eq!(magic, ENVELOPE_MAGIC);
-    let version: u16 = bincode::deserialize_from(&mut cursor).unwrap();
-    assert_eq!(
-        version, 1,
-        "legacy state offsets only defined for v1 writer bytes"
-    );
-    let _: u64 = bincode::deserialize_from(&mut cursor).unwrap(); // written_at_nanos
-    let _: u32 = bincode::deserialize_from(&mut cursor).unwrap(); // next_id
-    let count: u64 = bincode::deserialize_from(&mut cursor).unwrap();
-    let mut state_offsets = Vec::new();
-    for _ in 0..count {
-        let _: u32 = bincode::deserialize_from(&mut cursor).unwrap(); // id
-        let _: String = bincode::deserialize_from(&mut cursor).unwrap(); // name
-        let _: u64 = bincode::deserialize_from(&mut cursor).unwrap(); // name_interned
-        let _: SmallVec<[Vec<u64>; 2]> = bincode::deserialize_from(&mut cursor).unwrap(); // paths
-        let _: IndexKind = bincode::deserialize_from(&mut cursor).unwrap(); // kind
-        let _: u64 = bincode::deserialize_from(&mut cursor).unwrap(); // created_at_nanos
-        let _: Vec<u8> = bincode::deserialize_from(&mut cursor).unwrap(); // options
-        state_offsets.push(cursor.position() as usize); // state field starts here
-        let _: crate::IndexState = bincode::deserialize_from(&mut cursor).unwrap();
-    }
-    assert_eq!(
-        state_offsets.len(),
-        count as usize,
-        "parsed state offsets must match header count"
-    );
-    (count, state_offsets)
+    let layout = parse_layout(bytes);
+    assert!(layout.next_id < layout.count);
+    assert!(layout.count < layout.name);
 }
 
 fn run_decode(bytes: Vec<u8>) -> Result<(u16, PersistedIndexes), DbError> {
@@ -398,10 +411,13 @@ fn v2_writer_seed_round_trip() {
     assert_eq!(canonical_bytes(2, &decoded), canonical_bytes(2, &seeded));
 }
 
+/// The pre-`state` shadow shape (#2208 removed its forward-compat fallback):
+/// such a blob carried the `SDB2` magic of the bincode generation, so it is
+/// refused as an unsupported old format before any payload byte is read — in
+/// BOTH its current-shape and pre-`state`-shadow form. The alpha has no
+/// in-place upgrade path; data is exported with the previous release.
 #[test]
-fn pre_state_legacy_fallback_is_accepted_and_lifted() {
-    // This legacy shape has no current production writer: it is a fixture
-    // serialized by the crate bincode serializer; the oracle is decoded values.
+fn sdb2_bincode_bodies_are_typed_old_format_refusals() {
     #[derive(serde::Serialize)]
     struct NoStateIndex {
         id: u32,
@@ -432,19 +448,42 @@ fn pre_state_legacy_fallback_is_accepted_and_lifted() {
             options: original.options.clone(),
         }],
     };
-    let bytes = bincode::serialize(&MetaEnvelope {
-        magic: ENVELOPE_MAGIC,
+    // The old writer laid the header out as fixed-width little-endian fields,
+    // which is what `bincode` does for the envelope's fields, so this is
+    // byte-faithful to the pre-#2208 writer under the removed magic.
+    let shadow_form = bincode::serialize(&MetaEnvelope {
+        magic: LEGACY_BINCODE_MAGIC,
         version: 1,
         written_at_nanos: 0,
         payload: legacy,
     })
     .unwrap();
-    let (version, decoded) = decode_persisted_indexes_with_version(&bytes).unwrap();
-    assert_eq!(version, 1);
-    // The pre-state serialization is a fixture only; assert its decoded fields.
-    assert_eq!(decoded.next_id, 5);
-    assert_eq!(decoded.descriptors.len(), 1);
-    assert_eq!(decoded.descriptors[0].state, crate::IndexState::Ready);
+    let current_form = bincode::serialize(&MetaEnvelope {
+        magic: LEGACY_BINCODE_MAGIC,
+        version: 1,
+        written_at_nanos: 0,
+        payload: seeded.clone(),
+    })
+    .unwrap();
+
+    for (name, bytes) in [
+        ("pre-state-bincode", shadow_form),
+        ("current-state-bincode", current_form),
+    ] {
+        let outcome = assert_case(name, None, &bytes, || run_decode(bytes.clone()));
+        assert!(
+            outcome.refused_as(&[DbErrorKind::Internal]),
+            "{name}: an SDB2 body must be a typed Internal refusal; {}",
+            outcome.diagnostic("decode")
+        );
+        let text = run_decode(bytes).unwrap_err().to_string();
+        for needle in ["unsupported old format", "export", "import"] {
+            assert!(
+                text.contains(needle),
+                "{name}: old-format refusal must name the remedy: {needle:?} missing from {text:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -462,11 +501,13 @@ fn bad_magic_and_future_version_refused_typed() {
     );
 
     let mut future = persist_bytes(seeded.clone());
-    let header = parse_version_offset(&future);
-    future[header..header + 2].copy_from_slice(&3u16.to_le_bytes());
-    let outcome = assert_case("future-version", Some((header, Some(3))), &future, || {
-        run_decode(future.clone())
-    });
+    future[VERSION_OFFSET..VERSION_OFFSET + 2].copy_from_slice(&3u16.to_le_bytes());
+    let outcome = assert_case(
+        "future-version",
+        Some((VERSION_OFFSET, Some(3))),
+        &future,
+        || run_decode(future.clone()),
+    );
     assert!(
         outcome.refused_as(&[DbErrorKind::Internal]),
         "future-version: typed Internal refusal expected; {}",
@@ -474,10 +515,10 @@ fn bad_magic_and_future_version_refused_typed() {
     );
 }
 
-/// GREEN regression (strict production path): `MetaEnvelope::open_accepting`
-/// and `open` (meta_envelope.rs) decode with a reject-trailing decoder, so
-/// a persisted envelope with a trailing byte is refused as a typed
-/// Internal error instead of silently decoding the payload prefix.
+/// GREEN regression (strict production path): the `_m.idx` payload is the
+/// WHOLE record, so it is read through the exact door — a persisted envelope
+/// with a trailing byte is refused as a typed Internal error instead of
+/// silently decoding the payload prefix.
 #[test]
 fn persisted_envelope_trailing_bytes_strictly_refused() {
     let seeded = seed_persisted();
@@ -493,296 +534,99 @@ fn persisted_envelope_trailing_bytes_strictly_refused() {
     );
 }
 
-/// A v1 writer seed truncated at a parsed state-field start + 1 keeps the
-/// pre-`state` legacy payload PLUS the first stray state byte. The
-/// decoder's fallback (persistence.rs) uses the strict reject-trailing
-/// envelope open (meta_envelope.rs), so the stray byte is a typed
-/// Internal refusal — not an accepted "legacy shape".
-#[test]
-fn pre_state_stray_first_state_byte_strictly_refused() {
-    let bytes = persist_bytes(seed_persisted());
-    let (_, state_offsets) = parse_state_field_offsets(&bytes);
-    let state_start = state_offsets[0];
-    let truncated = bytes[..state_start + 1].to_vec();
-    let outcome = assert_case(
-        "pre-state-stray-byte",
-        Some((state_start, None)),
-        &truncated,
-        || run_decode(truncated.clone()),
-    );
-    assert!(
-        outcome.refused_as(&[DbErrorKind::Internal]),
-        "pre-state-stray-byte: v1 seed truncated at parsed state start +1 (first stray state byte) must be a typed Internal refusal; prefix_len={} hex={} full_len={} details: {}",
-        truncated.len(),
-        crate::tests::hostile_input::case::hex_prefix(&truncated),
-        bytes.len(),
-        outcome.diagnostic(&format!("{outcome:?}"))
-    );
-}
-
-/// PINNED current behavior (characterization, NOT a defect oracle): a v1
-/// writer seed truncated at its fieldwise-parsed `state` field start is
-/// byte-identical to a genuine pre-`state` legacy blob (the format is
-/// tag-less and checksum-free), so the decoder cannot refuse it without
-/// also rejecting real legacy data — and the state bytes themselves are
-/// gone, so it cannot preserve them either. The prefix decodes through
-/// the legacy fallback with every surviving field preserved and the
-/// state lifted to `Ready` (the documented F-50 Step 3a lift). A
-/// `Building`/`Failed` blob truncated exactly there is therefore served
-/// as `Ready` — disambiguating that case needs a format change
-/// (bincode-to-postcard, an open owner decision), not a decoder tweak.
-#[test]
-fn state_truncation_at_field_start_decodes_as_legacy_shape_with_ready_lift() {
-    for state in [
-        crate::IndexState::Ready,
-        crate::IndexState::Building,
-        crate::IndexState::Failed,
-    ] {
-        let bytes = persist_bytes(seed_persisted_with_state(state));
-        let (_, state_offsets) = parse_state_field_offsets(&bytes);
-        assert_eq!(state_offsets.len(), 1);
-        let state_start = state_offsets[0];
-        let truncated = bytes[..state_start].to_vec();
-        let outcome = assert_case(
-            "state-truncation-at-field-start",
-            Some((state_start, None)),
-            &truncated,
-            || run_decode(truncated.clone()),
-        );
-        assert!(
-            outcome.accepted(),
-            "state-truncation-at-field-start: the exact legacy-shape prefix must decode; {}",
-            outcome.diagnostic(&format!("{outcome:?}"))
-        );
-        let (version, decoded) = run_decode(truncated.clone()).unwrap();
-        assert_eq!(version, 1);
-        assert_eq!(decoded.descriptors.len(), 1);
-        assert_eq!(
-            decoded.descriptors[0].state,
-            crate::IndexState::Ready,
-            "state-truncation-at-field-start: the state is lifted to Ready regardless of the seed state; seed state was {state:?}"
-        );
-        assert_eq!(decoded.descriptors[0].id, 71);
-        assert_eq!(decoded.descriptors[0].name, "hostile_seed_idx");
-        assert_eq!(decoded.next_id, 72);
-    }
-}
-
 #[test]
 fn mutation_matrix_replacements_and_prefixes() {
     let seeded = seed_persisted();
     let bytes = persist_bytes(seeded.clone());
     let control = decode_persisted_indexes_with_version(&bytes).unwrap().1;
-    let seeded_canonical = canonical_bytes(1, &control);
     let v2_seeded = seed_persisted_v2();
     let v2_bytes = MetaEnvelope::new_with_version(2, v2_seeded.clone())
         .encode()
         .unwrap();
     let v2_control = decode_persisted_indexes_with_version(&v2_bytes).unwrap().1;
-    let v2_canonical = canonical_bytes(2, &v2_control);
     let label = |kind: &str, off: usize, byte: Option<u8>| -> String {
         match byte {
             Some(b) => format!("{kind}@{off}={b:#04x}"),
             None => format!("{kind}@{off}"),
         }
     };
-    for (seed_name, seed_bytes, canonical, original) in [
-        (
-            "v1",
-            bytes.as_slice(),
-            seeded_canonical.as_slice(),
-            &control,
-        ),
-        (
-            "v2",
-            v2_bytes.as_slice(),
-            v2_canonical.as_slice(),
-            &v2_control,
-        ),
+    for (seed_name, seed_bytes, original) in [
+        ("v1", bytes.as_slice(), &control),
+        ("v2", v2_bytes.as_slice(), &v2_control),
     ] {
+        let layout = parse_layout(seed_bytes);
         for_each_replacement(seed_bytes, |offset, byte, mutated| {
-            let (next_id_offset, count_offset, name_offset) = parse_layout(seed_bytes);
-            // Count and name length windows now RUN their full 8-byte
-            // span: serde's MAX_PREALLOC_BYTES (1 MiB per hinted
-            // collection, counting_alloc docs) keeps any declared count
-            // inside the 4 MiB counting-allocator cap. On a refusal the
-            // typed DbError variant is asserted; on an ACCEPTED outcome
-            // the decoded value is compared FIELD-BY-FIELD against the
-            // known original — a silent different-content decode must
-            // never pass as acceptance.
-            let in_count_window = count_offset <= offset && offset < count_offset + 8;
-            let in_name_window = name_offset <= offset && offset < name_offset + 8;
-            if in_count_window || in_name_window {
-                let name = label(seed_name, offset, Some(byte));
-                let outcome = assert_case(&name, Some((offset, Some(byte))), &mutated, || {
-                    run_decode(mutated.clone())
-                });
-                assert!(
-                    outcome.refused_as(&[DbErrorKind::Internal, DbErrorKind::Codec])
-                        || outcome.accepted(),
-                    "{name}: count/name window mutation must refuse typed or decode; {}",
-                    outcome.diagnostic("decode")
-                );
-                // An ACCEPTED count or name window mutation decodes to a different
-                // list (a shortened count drops the rest of the payload; the
-                // strict reject-trailing envelope open — meta_envelope.rs —
-                // refuses such a prefix as typed Internal). That refusal is
-                // required by the matrix branch below.
-                return;
-            }
-            if offset >= next_id_offset {
-                eprintln!("unrun {seed_name} payload mutation offset={offset} byte={byte:#04x}; exact reason: accepted payload changes require independent mutated-byte projection; input={}", crate::tests::hostile_input::case::hex_prefix(&mutated));
-                return;
-            }
             let name = label(seed_name, offset, Some(byte));
             let outcome = assert_case(&name, Some((offset, Some(byte))), &mutated, || {
                 run_decode(mutated.clone())
             });
-            match (&outcome.error, outcome.accepted()) {
-                (Some(_), _) => assert!(
-                    outcome.refused_as(&[DbErrorKind::Internal]),
-                    "{name}: header refusal must be typed Internal; {}",
-                    outcome.input_diagnostic
-                ),
-                (None, true) => {
-                    let (version, decoded) = run_decode(mutated.clone()).unwrap();
-                    assert_eq!(
-                        decoded.next_id, original.next_id,
-                        "{name}: next_id changed; {}",
+            if offset < ENVELOPE_HEADER_LEN {
+                if offset < VERSION_OFFSET + 2 {
+                    // Magic and payload schema version: nothing decodes.
+                    assert!(
+                        outcome.refused_as(&[DbErrorKind::Internal]),
+                        "{name}: header refusal must be typed Internal; {}",
                         outcome.input_diagnostic
                     );
-                    assert_eq!(
-                        decoded.descriptors.len(),
-                        original.descriptors.len(),
-                        "{name}: descriptor count changed; {}",
-                        outcome.input_diagnostic
-                    );
-                    let descriptor = &decoded.descriptors[0];
-                    let expected = &original.descriptors[0];
-                    assert_eq!(
-                        descriptor.id, expected.id,
-                        "{name}: descriptor id changed; {}",
-                        outcome.input_diagnostic
-                    );
-                    assert_eq!(
-                        descriptor.name, expected.name,
-                        "{name}: descriptor name changed; {}",
-                        outcome.input_diagnostic
-                    );
-                    assert_eq!(
-                        descriptor.name_interned, expected.name_interned,
-                        "{name}: interned name changed; {}",
-                        outcome.input_diagnostic
-                    );
-                    assert_eq!(
-                        descriptor.options, expected.options,
-                        "{name}: options changed; {}",
-                        outcome.input_diagnostic
-                    );
-                    assert_eq!(
-                        format!("{:?}", descriptor.kind),
-                        format!("{:?}", expected.kind),
-                        "{name}: kind changed; {}",
-                        outcome.input_diagnostic
-                    );
-                    assert_eq!(
-                        descriptor.state, expected.state,
-                        "{name}: state changed; {}",
-                        outcome.input_diagnostic
-                    );
-                    assert_accepted(&name, version, decoded, canonical);
+                    return;
                 }
-                (None, false) => panic!(
-                    "{name}: outcome neither accepted nor refused; {}",
-                    outcome.input_diagnostic
-                ),
-            }
-        });
-        // Prefix classes derived from the ACTUAL bytes: for v1, the prefix
-        // at each per-descriptor `state` field start offset `s` is EXACTLY
-        // the pre-`state` legacy shape (zero trailing bytes) and decodes
-        // through the legacy fallback. Longer prefixes carry stray state
-        // bytes and are refused by the strict reject-trailing envelope
-        // open (meta_envelope.rs), as is every v2 prefix.
-        let (descriptor_count, state_offsets) = if seed_name == "v1" {
-            let (count, offsets) = parse_state_field_offsets(seed_bytes);
-            (Some(count), Some(offsets))
-        } else {
-            (None, None)
-        };
-        let legacy_accept_offsets: Vec<usize> = state_offsets.unwrap_or_default();
-        for_each_prefix(seed_bytes, |kept, mutated| {
-            if legacy_accept_offsets.contains(&kept) {
-                let name = format!("v1-legacy-fallback-prefix@{kept}");
-                let outcome = assert_case(&name, Some((kept, None)), &mutated, || {
-                    run_decode(mutated.clone())
-                });
+                // `written_at_nanos` is metadata only: the payload decodes
+                // unchanged.
                 assert!(
                     outcome.accepted(),
-                    "{name}: v1 prefix at the exact state-start (the pre-`state` legacy shape, zero trailing bytes) is the expected acceptance class and must decode; prefix_len={kept} full_len={} hex={} details: {}",
-                    seed_bytes.len(),
-                    crate::tests::hostile_input::case::hex_prefix(&mutated),
-                    outcome.diagnostic(&format!("{outcome:?}"))
+                    "{name}: a timestamp byte must not change decodability; {}",
+                    outcome.diagnostic("decode")
                 );
                 let (version, decoded) = run_decode(mutated.clone()).unwrap();
-                assert_eq!(version, 1, "{name}: legacy fallback decodes as v1");
-                // Lift invariant: the legacy shape cannot drop descriptors —
-                // the header count is read from the prefix itself, and each
-                // state-start..=+3 window still contains the full count, so
-                // the exact complete-descriptor count from the header must
-                // survive; every decoded field matches the v1 original
-                // (whose state was Ready, so the lift loses nothing).
-                let expected_count = descriptor_count.unwrap() as usize;
-                assert!(
-                    decoded.descriptors.len() >= expected_count,
-                    "{name}: legacy decode has fewer descriptors ({}) than the header complete-descriptor count ({expected_count}); prefix_len={kept} hex={}",
-                    decoded.descriptors.len(),
-                    crate::tests::hostile_input::case::hex_prefix(&mutated)
-                );
                 assert_eq!(
-                    decoded.descriptors.len(),
-                    expected_count,
-                    "{name}: descriptor count differs from the header complete-descriptor count; prefix_len={kept} hex={}",
-                    crate::tests::hostile_input::case::hex_prefix(&mutated)
-                );
-                let descriptor = &decoded.descriptors[0];
-                let expected = &original.descriptors[0];
-                assert_eq!(descriptor.id, expected.id, "{name}: id differs");
-                assert_eq!(descriptor.name, expected.name, "{name}: name differs");
-                assert_eq!(
-                    descriptor.name_interned, expected.name_interned,
-                    "{name}: name_interned differs"
-                );
-                assert_eq!(descriptor.paths, expected.paths, "{name}: paths differ");
-                assert_eq!(
-                    format!("{:?}", descriptor.kind),
-                    format!("{:?}", expected.kind),
-                    "{name}: kind differs"
-                );
-                assert_eq!(
-                    descriptor.created_at_nanos, expected.created_at_nanos,
-                    "{name}: created_at_nanos differs"
-                );
-                assert_eq!(
-                    descriptor.options, expected.options,
-                    "{name}: options differ"
-                );
-                assert_eq!(
-                    descriptor.state, expected.state,
-                    "{name}: lifted state must match the Ready seed state"
-                );
-                assert_eq!(decoded.next_id, original.next_id, "{name}: next_id differs");
-                // Canonical stability: re-encode and decode again, values stable.
-                let re_encoded = canonical_bytes(version, &decoded);
-                let (_, decoded_again) = run_decode(re_encoded.clone()).unwrap();
-                assert_eq!(
-                    canonical_bytes(version, &decoded_again),
                     canonical_bytes(version, &decoded),
-                    "{name}: canonical re-encode/decode is not value-stable"
+                    canonical_bytes(version, original),
+                    "{name}: a timestamp byte changed the decoded metadata"
                 );
-                assert_accepted(&name, version, decoded, canonical);
                 return;
             }
+            // The descriptor-count prefix decides the parse shape: any other
+            // count over-reads EOF or leaves trailing bytes — both typed
+            // refusals, whatever the replacement byte.
+            let count_window = layout.count..layout.count + layout.count_len;
+            if count_window.contains(&offset) {
+                assert!(
+                    outcome.refused_as(&[DbErrorKind::Internal]),
+                    "{name}: descriptor-count mutation must be a typed Internal refusal; {}",
+                    outcome.diagnostic("decode")
+                );
+                return;
+            }
+            // Payload bytes: a mutation either refuses typed or decodes to a
+            // value that must itself re-encode/decode to the SAME value — the
+            // decoder must never be self-inconsistent.
+            if outcome.accepted() {
+                let (version, decoded) = run_decode(mutated.clone()).unwrap();
+                let re_encoded = canonical_bytes(version, &decoded);
+                let (version_again, decoded_again) = run_decode(re_encoded.clone()).unwrap();
+                assert_eq!(
+                    version_again, version,
+                    "{name}: canonical re-encode changed the version"
+                );
+                assert_eq!(
+                    canonical_bytes(version_again, &decoded_again),
+                    re_encoded,
+                    "{name}: canonical re-encode/decode is not value-stable"
+                );
+            } else {
+                // A payload byte can also land in a descriptor's `options`
+                // blob, whose MessagePack decode is a typed `Codec` refusal.
+                assert!(
+                    outcome.refused_as(&[DbErrorKind::Internal, DbErrorKind::Codec]),
+                    "{name}: payload refusal must be typed (Internal or Codec); {}",
+                    outcome.input_diagnostic
+                );
+            }
+        });
+        // Every proper prefix is refused typed: the header is fixed-width and
+        // the payload is read through the exact door, so neither a half header
+        // nor a half payload can decode.
+        for_each_prefix(seed_bytes, |kept, mutated| {
             let name = label(seed_name, kept, None);
             let outcome = assert_case(&name, Some((kept, None)), &mutated, || {
                 run_decode(mutated.clone())
@@ -797,62 +641,48 @@ fn mutation_matrix_replacements_and_prefixes() {
 }
 
 #[test]
-fn inflated_header_counts() {
+fn inflated_length_prefixes_refuse_typed() {
     let seeded = seed_persisted();
     let bytes = persist_bytes(seeded);
-    let (next_id_offset, count_offset, name_offset) = parse_layout(&bytes);
+    let layout = parse_layout(&bytes);
 
-    let mut max_id = bytes.clone();
-    inflate_u32_le(&mut max_id, next_id_offset, u32::MAX);
-    let outcome = assert_case("next-id-max", None, &max_id, || run_decode(max_id.clone()));
+    // A same-width `next_id` change decodes as the new value and moves nothing
+    // else: varints are positional-free, so this proves the field boundary the
+    // walker derived.
+    let mut next_id = bytes.clone();
+    overwrite_varint(&mut next_id, layout.next_id, &[0x7f]);
+    let outcome = assert_case("next-id", None, &next_id, || run_decode(next_id.clone()));
     assert!(
         outcome.accepted(),
-        "next-id-max must decode: {}",
-        outcome.diagnostic(&format!("{outcome:?}"))
+        "a same-width next_id change must decode: {}",
+        outcome.diagnostic("decode")
     );
-    let (version, decoded) = run_decode(max_id).unwrap();
+    let (version, decoded) = run_decode(next_id).unwrap();
     assert_eq!(version, 1);
-    assert_eq!(decoded.next_id, u32::MAX);
+    assert_eq!(decoded.next_id, 0x7f);
 
-    let mut over = bytes.clone();
-    inflate_u64_le(&mut over, count_offset, 2);
-    let outcome = assert_case("desc-len-remaining+1", None, &over, || {
-        run_decode(over.clone())
-    });
-    assert!(
-        outcome.refused_as(&[DbErrorKind::Internal]),
-        "descriptor count +1 must be a typed Internal refusal: {}",
-        outcome.diagnostic(&format!("{outcome:?}"))
-    );
-
-    // Max declared counts run under the 4 MiB counting allocator: serde's
-    // `cautious` caps each hinted collection's preallocation at
-    // MAX_PREALLOC_BYTES = 1 MiB (counting_alloc docs), so u64::MAX stays
-    // observable — structural refusal asserted, never eprintln-only.
-    for (name, value) in [
-        ("desc-len-max", u64::MAX),
-        ("desc-len-max-minus-one", u64::MAX - 1),
+    // Count +1 (one entry too many) and the widest declared counts run under
+    // the 4 MiB counting allocator: serde's `cautious` caps each hinted
+    // collection's preallocation at MAX_PREALLOC_BYTES = 1 MiB, so the
+    // structural refusal is observable — never an eprintln-only unrun band.
+    for (name, varint) in [
+        ("desc-len-two", VARINT_TWO.as_slice()),
+        ("desc-len-max", VARINT_MAX_U32.as_slice()),
     ] {
         let mut inflated = bytes.clone();
-        inflate_u64_le(&mut inflated, count_offset, value);
+        overwrite_varint(&mut inflated, layout.count, varint);
         let outcome = assert_case(name, None, &inflated, || run_decode(inflated.clone()));
         assert!(
             outcome.refused_as(&[DbErrorKind::Internal]),
-            "{name}: max declared count must be a typed Internal refusal; {}",
+            "{name}: inflated descriptor count must be a typed Internal refusal; {}",
             outcome.diagnostic("decode")
         );
     }
 
-    let mut inflated = bytes.clone();
-    inflate_u64_le(&mut inflated, name_offset, u64::MAX);
-    let outcome = assert_case("name-len-max", None, &inflated, || {
-        run_decode(inflated.clone())
-    });
-    assert!(
-        outcome.refused_as(&[DbErrorKind::Internal]),
-        "name-len-max: max declared length must be a typed Internal refusal; {}",
-        outcome.diagnostic("decode")
-    );
+    // The per-descriptor NAME length is not pinned here: shortening it shifts
+    // the following fields, which may legitimately land on another valid
+    // parse. Those offsets are covered by `mutation_matrix_replacements_and_
+    // prefixes`, which accepts such a decode only when it is value-stable.
 }
 
 #[test]
