@@ -44,7 +44,7 @@ use shamir_connect::server::resume::issue_initial_ticket;
 use crate::connection::handle_connection;
 use crate::connection::strict_decode::{decode_strict, is_resume_init_frame};
 use crate::connection::wire::{
-    AuthInit, AuthOk, Challenge, ClientProof, ResumeInit, ResumeOkWire, ResumeProofInit,
+    AuthInit, AuthOk, ChallengeV2, ClientProof, ResumeInit, ResumeOkWire, ResumeProofInit,
 };
 
 use super::dispatch_fixture::{
@@ -137,7 +137,7 @@ async fn run_conn(
 /// the proof from the REAL `DerivedKeys` returned by
 /// `FixtureCores::open_with_stored_key`. The server verifies this proof
 /// against the very stored key it issued the challenge for.
-fn valid_client_proof_seed(derived: &DerivedKeys, challenge: &Challenge) -> Vec<u8> {
+fn valid_client_proof_seed(derived: &DerivedKeys, challenge: &ChallengeV2) -> Vec<u8> {
     let salt: [u8; 16] = challenge
         .salt
         .as_slice()
@@ -162,7 +162,7 @@ fn valid_client_proof_seed(derived: &DerivedKeys, challenge: &Challenge) -> Vec<
         transport_kind: TransportKind::Tcp,
         binding_mode: FIXTURE_BINDING,
         tls_exporter_or_zeros: &FIXTURE_EXPORTER,
-        supported_version: ProtocolVersion::V1,
+        supported_version: ProtocolVersion(2),
     })
     .expect("build fixture auth_message");
     let proof = build_client_proof(&derived.client_key, &derived.stored_key, &am);
@@ -180,7 +180,7 @@ fn valid_client_proof_seed(derived: &DerivedKeys, challenge: &Challenge) -> Vec<
 async fn run_conn_two_phase(
     cores: &Arc<FixtureCores>,
     first: Vec<u8>,
-    proof_of: impl FnOnce(&Challenge) -> Vec<u8>,
+    proof_of: impl FnOnce(&ChallengeV2) -> Vec<u8>,
     case: &str,
 ) -> (Vec<Vec<u8>>, bool, bool) {
     let (framer, mut peer) = duplex();
@@ -192,7 +192,7 @@ async fn run_conn_two_phase(
     ));
     peer.send_frame(first, case);
     let ch_frame = peer.recv_frame(case).await;
-    let challenge: Challenge = rmp_serde::from_slice(&ch_frame)
+    let challenge: ChallengeV2 = rmp_serde::from_slice(&ch_frame)
         .unwrap_or_else(|e| panic!("{case}: first response is not a Challenge: {e}"));
     peer.send_frame(proof_of(&challenge), case);
     peer.close_inbound();

@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(target_os = "linux")]
+// macOS file systems refuse non-UTF-8 names (EILSEQ), so the test cannot create one.
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::os::unix::ffi::OsStrExt;
 
 use crate::sync::durability::backup::offline::exact_spelling_mismatch;
@@ -265,7 +266,7 @@ fn exact_spelling_mismatch_matches_production_membership_logic() {
 }
 
 // APFS refuses non-UTF-8 names, so the file cannot be created on macOS.
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn v2_verify_refuses_non_utf8_disk_name() {
     let dir = temp_dir("verify_non_utf8_name");

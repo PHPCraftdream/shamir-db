@@ -12,7 +12,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
 import merge_gate_check as mgc  # noqa: E402
 
 CI = os.path.join(ROOT, ".github", "workflows", "ci.yml")
+RELEASE = os.path.join(ROOT, ".github", "workflows", "release.yml")
+NIGHTLY = os.path.join(ROOT, ".github", "workflows", "ts-e2e-nightly.yml")
 OUTSIDE_THE_AGGREGATE = {"engine-features-fast", "merge-gate"}
+LIVE_EVIDENCE_JOBS = ("ts-e2e", "node-e2e")
+LIVE_EVIDENCE_CONSUMERS = ("build", "sbom", "sign", "github-release")
 EXPECTED_TREE_SKIP_JOBS = frozenset(
     {
         "test-build",
@@ -29,6 +33,11 @@ EXPECTED_TREE_SKIP_JOBS = frozenset(
 
 def read_ci():
     with open(CI, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def read_workflow(path):
+    with open(path, encoding="utf-8") as handle:
         return handle.read()
 
 
@@ -51,6 +60,17 @@ def merge_gate_needs(text):
     if not match:
         raise AssertionError("merge-gate has no inline `needs: [...]` list")
     return [item.strip() for item in match.group(1).split(",") if item.strip()]
+
+
+def job_needs(text, name):
+    block = job_block(text, name)
+    inline = re.search(r"(?m)^    needs: \[([^\]]*)\]\s*$", block)
+    if inline:
+        return [item.strip() for item in inline.group(1).split(",") if item.strip()]
+    wrapped = re.search(r"(?m)^    needs:\s*\n\s+\[([^\]]*)\]\s*$", block)
+    if not wrapped:
+        raise AssertionError("%s has no inline or wrapped `needs:` list" % name)
+    return [item.strip() for item in wrapped.group(1).split(",") if item.strip()]
 
 
 class GateInventoryTests(unittest.TestCase):
@@ -110,6 +130,61 @@ class GateInventoryTests(unittest.TestCase):
         }
         self.assertLessEqual(guarded_jobs, EXPECTED_TREE_SKIP_JOBS)
         self.assertNotIn("wasm32-guest-check", guarded_jobs)
+
+
+class LiveEvidenceInventoryTests(unittest.TestCase):
+    """Brief 478 lane A4: the live lanes and the release chain that requires them.
+
+    A live cell that is never executed is not evidence, and a release job that
+    does not depend on the live lane is not gated by it. These assertions pin
+    the job set, the needs chains and the fail-closed contract text so a later
+    edit cannot silently unhook either half.
+    """
+
+    def test_release_defines_both_live_lanes_and_every_consumer_needs_them(self):
+        text = read_workflow(RELEASE)
+        keys = set(job_keys(text))
+        for job in LIVE_EVIDENCE_JOBS:
+            self.assertIn(job, keys, "release.yml lost the %s live lane" % job)
+        for consumer in LIVE_EVIDENCE_CONSUMERS:
+            self.assertIn(consumer, keys)
+            needs = job_needs(text, consumer)
+            for job in LIVE_EVIDENCE_JOBS:
+                self.assertIn(job, needs, "%s does not require %s" % (consumer, job))
+
+    def test_live_lanes_fail_closed_on_their_own_evidence(self):
+        for path in (RELEASE, NIGHTLY):
+            text = read_workflow(path)
+            for job in LIVE_EVIDENCE_JOBS:
+                block = job_block(text, job)
+                with self.subTest(workflow=os.path.basename(path), job=job):
+                    self.assertIn("scripts/ci/gates/merge_gate_check.py --live-evidence", block)
+                    self.assertIn('--expected-sha "$GITHUB_SHA"', block)
+                    self.assertIn('--actual-sha "$(git rev-parse HEAD)"', block)
+                    self.assertIn('--server-binary "${SHAMIR_SERVER_BIN:-}"', block)
+                    self.assertIn('--server-sha256 "${SHAMIR_SERVER_SHA256:-}"', block)
+                    self.assertIn("--fixture crates/query/shamir-query-types", block)
+                    self.assertIn("--fixture crates/devtools/shamir-e2e/tests/matrix/legacy", block)
+                    self.assertRegex(block, r"(?m)^        if: always\(\)$")
+
+    def test_nightly_lanes_keep_their_two_platforms(self):
+        text = read_workflow(NIGHTLY)
+        self.assertIn("runs-on: ubuntu-latest", job_block(text, "ts-e2e"))
+        self.assertIn("runs-on: windows-latest", job_block(text, "node-e2e"))
+
+    def test_only_the_node_lane_declares_a_skip_allowance(self):
+        for path in (RELEASE, NIGHTLY):
+            text = read_workflow(path)
+            self.assertNotIn("--allow-skip", job_block(text, "ts-e2e"),
+                             "the pure-TS lane must run every suite")
+            self.assertIn("--allow-skip 'numeric connection: replication_status", job_block(text, "node-e2e"))
+
+    def test_no_macos_leg_is_added_to_a_pull_request_path(self):
+        # macOS runs only on workflow_dispatch/schedule (owner decision
+        # 2026-12-14); every inline matrix that names it is gated that way.
+        for line in read_ci().splitlines():
+            if '"macos-latest"' in line:
+                self.assertIn('["workflow_dispatch","schedule"]', line, line)
 
 
 if __name__ == "__main__":
