@@ -32,11 +32,8 @@ async fn test_has_indexes_true_after_load() {
     let index_def = IndexDefinition::new(1001, vec![IndexInfoItem::new(vec![1])]);
     let indexes = IndexInfo::from_definitions(vec![index_def]);
     let indexes_key = RecordId::system("indexes").to_bytes();
-    let bytes = bincode::serialize(&indexes).unwrap();
-    info_store
-        .set(indexes_key.into(), bytes.into())
-        .await
-        .unwrap();
+    let bytes = indexes.encode_bytes().unwrap();
+    info_store.set(indexes_key.into(), bytes).await.unwrap();
 
     let manager = IndexManager::new(data_store, info_store).await.unwrap();
 
@@ -52,9 +49,9 @@ async fn test_has_unique_indexes_true_after_load() {
     let index_def = IndexDefinition::new(1002, vec![IndexInfoItem::new(vec![1])]);
     let indexes = IndexInfo::from_definitions(vec![index_def]);
     let indexes_unique_key = RecordId::system("indexes_unique").to_bytes();
-    let bytes = bincode::serialize(&indexes).unwrap();
+    let bytes = indexes.encode_bytes().unwrap();
     info_store
-        .set(indexes_unique_key.into(), bytes.into())
+        .set(indexes_unique_key.into(), bytes)
         .await
         .unwrap();
 

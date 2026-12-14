@@ -456,11 +456,8 @@ impl IndexManager {
     /// Сохраняет метаданные уникальных индексов в служебное хранилище.
     pub(in crate::base_index) async fn save_index_info_unique(&self) -> DbResult<()> {
         let indexes_key = RecordId::system("indexes_unique").to_bytes();
-        let bytes = bincode::serialize(&*self.indexes_unique)
-            .map_err(|e| shamir_storage::error::DbError::Codec(e.to_string()))?;
-        self.info_store
-            .set(indexes_key.into(), Bytes::from(bytes))
-            .await?;
+        let bytes = self.indexes_unique.encode_bytes()?;
+        self.info_store.set(indexes_key.into(), bytes).await?;
         Ok(())
     }
 

@@ -3,17 +3,16 @@
 //! The stored bytes are read back from the info-store on reopen, i.e. from
 //! a data directory a damaged or malicious producer controls: every byte is
 //! adversary-chosen. Seeds come ONLY from the crate's own producer
-//! `encode_disk_status` (`[VERSION_BYTE | bincode(DiskDdlOpStatus)]`).
+//! `encode_disk_status` (`[VERSION_BYTE | postcard(DiskDdlOpStatus)]`).
 //!
 //! Oracles: a typed `DbError::Codec` refusal or a documented `Ok`; every
-//! case terminates; never panics. The persisted decoder uses strict
-//! bincode options, so a seed plus a nonempty trailing suffix is refused —
-//! asserted as an ordinary test below. Allocation bound derivation: bincode's
-//! slice reader is bounded by the input buffer itself
-//! (`bincode::deserialize(&bytes[1..])`, `ddl_op_log.rs`), and a decoded
-//! record is at most the seed record (~80 B), so a decode window over an
-//! input of at most 128 B cannot legitimately request more than 4 KiB —
-//! that constant below is derived from this, not guessed. The counting
+//! case terminates; never panics. The decoder consumes exactly one value, so a
+//! seed plus a nonempty trailing suffix is refused — asserted as an ordinary
+//! test below. Allocation bound derivation: the postcard slice decoder is
+//! bounded by the input buffer itself (`postcard::from_bytes(&bytes[1..], cap)`,
+//! `ddl_op_log.rs`) and a decoded record is at most the seed record (~80 B), so
+//! a decode window over an input of at most 128 B cannot legitimately request
+//! more than 4 KiB — that constant below is derived from this, not guessed. The counting
 //! allocator (`src/tests/support/allocation_counter.rs`, the crate's single
 //! `#[global_allocator]` — never a second one here) counts requested bytes
 //! on the measuring thread only.
@@ -39,9 +38,9 @@ use crate::base_index::infra::ddl_op_log::{
 };
 use crate::tests::support::allocation_counter::Window;
 
-/// Derived bound: input <= 128 B + one decoded record ~100 B + small
-/// scratch — bincode's slice reader cannot reserve past the buffer, so any
-/// window above 4 KiB means the parser allocated on a declared length.
+/// Derived bound: input <= 128 B + one decoded record ~100 B + small scratch —
+/// the slice decoder cannot reserve past the buffer, so any window above 4 KiB
+/// means the parser allocated on a declared length.
 const MAX_ALLOC_BYTES: usize = 4096;
 
 const WATCHDOG: Duration = Duration::from_secs(2);
@@ -143,7 +142,7 @@ fn run_case(name: &str, case: impl FnOnce() + Send + 'static) {
 
 /// Outcome oracle for a mutated non-empty input: a typed `DbError::Codec`
 /// refusal, or a decoded value that DIFFERS from the seed (a checksum-free
-/// bincode value may accept a mutated byte as a different VALID value —
+/// encoding may accept a mutated byte as a different VALID value —
 /// equality after a real byte change would mean an ignored byte). Also
 /// asserts the allocation window stays under the derived cap.
 fn assert_refusal_or_differs(
@@ -303,13 +302,15 @@ fn hostile_ddl_op_status_single_byte_replacements_inprogress_seed() {
 #[test]
 fn hostile_ddl_op_status_inflated_declared_lengths() {
     run_case("inflated op_id length field is a typed refusal", || {
-        // Parse the REAL header: byte 0 is the version, bytes 1..9 are
-        // bincode's u64 length for the 16-byte op_id (per the golden test's
-        // derivation). Rewrite only that field; never scan raw bytes.
+        // Parse the REAL header: byte 0 is the version byte, then the postcard
+        // payload starts with the op_id's length varint (16, one byte wide for
+        // the 16-byte id — control-asserted below). Rewrite only that varint;
+        // never scan raw bytes.
         let original = disk_bytes(&seed_succeeded());
-        for len in [17u64, u32::MAX as u64, u64::MAX] {
+        assert_eq!(original[1], 16, "op_id length varint must lead the payload");
+        for len in [17u8, 0x7f, 0xff] {
             let mut mutated = original.clone();
-            mutated[1..9].copy_from_slice(&len.to_le_bytes());
+            mutated[1] = len;
             let window = Window::start();
             let result = decode_op_status(&Bytes::copy_from_slice(&mutated));
             let used = window.finish();
@@ -331,8 +332,8 @@ fn hostile_ddl_op_status_inflated_declared_lengths() {
 }
 
 /// Strict full consumption: `decode_op_status` refuses a producer seed
-/// with exactly one nonempty trailing byte appended (strict bincode
-/// options; no silent suffix ignoring).
+/// with exactly one nonempty trailing byte appended (one value per record; no
+/// silent suffix ignoring).
 ///
 /// Structure (single decode call — never re-decodes after a refusal):
 /// controls prove the input's base is encoder-produced
@@ -367,7 +368,8 @@ fn hostile_ddl_op_status_pseudo_random_payloads() {
             // Fixed seeds only; N sized so the matrix stays well under budget.
             for seed in [0xdead_beefu64, 0x0f1e_2d3c, 0x1234_abcd] {
                 let mut rng = Xorshift::new(seed);
-                let mut payload = vec![0x01u8]; // current version byte
+                // Current version byte, read from the production encoder.
+                let mut payload = vec![disk_bytes(&seed_in_progress())[0]];
                 payload.extend((0..96).map(|_| rng.byte()));
                 let window = Window::start();
                 let result = decode_op_status(&Bytes::copy_from_slice(&payload));

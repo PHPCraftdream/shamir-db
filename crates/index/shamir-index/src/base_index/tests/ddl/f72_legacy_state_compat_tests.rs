@@ -1,9 +1,11 @@
 //! F-72 (#899): persistence tests for the `IndexDefinition::state` field on
-//! the regular/unique hash-index family and sorted-index family.
+//! the regular/unique hash-index family and the sorted-index family.
 //!
-//! This lane refuses the state-less regular-index shape because it is
-//! byte-identical to a truncated current-shape record. Sorted-index
-//! compatibility behavior remains unchanged.
+//! The durable framing (`crate::durable_family`) is the discriminator now: the
+//! state-less regular-index shape, the pre-`state` sorted shape and every other
+//! `bincode`-era blob are REFUSED with a typed error ("unsupported old format")
+//! instead of being lifted to `Ready` (design §3.1 — alpha has no in-place
+//! upgrade, so a stale catalog must fail closed).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,6 +19,7 @@ use crate::base_index::index_info::IndexInfo;
 use crate::base_index::index_info_item::IndexInfoItem;
 use crate::base_index::index_manager::IndexManager;
 use crate::base_index::sorted_index_manager::{SortedIndexDefinition, SortedIndexManager};
+use crate::durable_family::{self, FAMILY_SORTED_DEFS};
 use crate::state::IndexState;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -36,9 +39,11 @@ fn regular_index_pre_state_blob_is_refused() {
     )]);
     let bytes = bincode::serialize(&map).expect("state-less shadow must encode");
 
+    let err = IndexInfo::decode_bytes(&bytes)
+        .expect_err("state-less regular-index metadata must be refused");
     assert!(
-        IndexInfo::decode_bytes(&bytes).is_err(),
-        "state-less regular-index metadata must be refused"
+        err.to_string().contains("unsupported old format"),
+        "refusal must name the unsupported old format, got {err}"
     );
 }
 
@@ -48,47 +53,58 @@ fn regular_index_current_shape_preserves_explicit_building() {
     def.state = IndexState::Building;
     let info = IndexInfo::from_definitions(vec![def]);
 
-    let bytes = bincode::serialize(&info).expect("current-shape IndexInfo must encode");
+    let bytes = info
+        .encode_bytes()
+        .expect("current-shape IndexInfo must encode");
     let decoded = IndexInfo::decode_bytes(&bytes).expect("current-shape bytes must decode");
     let got = decoded.get_index(4002).expect("definition must be present");
     assert_eq!(got.state, IndexState::Building);
 }
 
 #[tokio::test]
-async fn index_manager_refuses_colliding_state_less_prefix() {
+async fn index_manager_refuses_old_format_catalog() {
     let data_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
-    let current = IndexInfo::from_definitions([
-        IndexDefinition::new(4101, vec![IndexInfoItem::new(vec![11, 12])]),
-        IndexDefinition::new(4102, Vec::new()),
+    // A `bincode`-era catalog: the pre-`state` shadow shape for two indexes.
+    let legacy_map = BTreeMap::from([
+        (
+            4101_u64,
+            IndexDefinitionNoStateShadow {
+                name_interned: 4101,
+                paths: vec![IndexInfoItem::new(vec![11, 12])],
+            },
+        ),
+        (
+            4102_u64,
+            IndexDefinitionNoStateShadow {
+                name_interned: 4102,
+                paths: Vec::new(),
+            },
+        ),
     ]);
-    let current_bytes = bincode::serialize(&current).expect("current-shape metadata encodes");
-    let state_less_prefix =
-        current_bytes[..current_bytes.len() - 2 * std::mem::size_of::<u32>()].to_vec();
-    let legacy_map: BTreeMap<u64, IndexDefinitionNoStateShadow> =
-        bincode::deserialize(&state_less_prefix)
-            .expect("the characterized prefix decodes as the state-less shape");
-    assert_eq!(legacy_map.len(), 2);
-
+    let legacy_bytes = bincode::serialize(&legacy_map).expect("state-less fixture encodes");
     let key = RecordId::system("indexes");
     info_store
         .set(
             key.to_bytes().into(),
-            bytes::Bytes::from(state_less_prefix.clone()),
+            bytes::Bytes::from(legacy_bytes.clone()),
         )
         .await
-        .expect("seed the colliding system:indexes prefix");
+        .expect("seed the old-format system:indexes record");
 
     let result = IndexManager::new(Arc::clone(&data_store), Arc::clone(&info_store)).await;
+    let err = result
+        .err()
+        .expect("catalog load must refuse the old-format record instead of publishing Ready");
     assert!(
-        result.is_err(),
-        "catalog load must refuse the colliding state-less prefix instead of publishing Ready"
+        err.to_string().contains("unsupported old format"),
+        "refusal must name the unsupported old format, got {err}"
     );
     let persisted = info_store
         .get(key.to_bytes().into())
         .await
         .expect("refused metadata remains present");
-    assert_eq!(persisted.as_ref(), state_less_prefix);
+    assert_eq!(persisted.as_ref(), legacy_bytes);
 }
 
 #[tokio::test]
@@ -99,10 +115,12 @@ async fn index_manager_loads_current_building_and_ready_states() {
     building.state = IndexState::Building;
     let ready = IndexDefinition::new(4202, vec![IndexInfoItem::new(vec![22])]);
     let current = IndexInfo::from_definitions([building, ready]);
-    let bytes = bincode::serialize(&current).expect("current-shape metadata encodes");
+    let bytes = current
+        .encode_bytes()
+        .expect("current-shape metadata encodes");
     let key = RecordId::system("indexes");
     info_store
-        .set(key.to_bytes().into(), bytes::Bytes::from(bytes))
+        .set(key.to_bytes().into(), bytes)
         .await
         .expect("seed current-shape metadata");
 
@@ -138,7 +156,10 @@ async fn index_manager_refuses_trailing_metadata_bytes() {
         4301,
         vec![IndexInfoItem::new(vec![31])],
     )]);
-    let mut bytes = bincode::serialize(&current).expect("current-shape metadata encodes");
+    let mut bytes = current
+        .encode_bytes()
+        .expect("current-shape metadata encodes")
+        .to_vec();
     bytes.push(0xa5);
     let key = RecordId::system("indexes");
     info_store
@@ -146,8 +167,9 @@ async fn index_manager_refuses_trailing_metadata_bytes() {
         .await
         .expect("seed current metadata with a trailing byte");
 
+    let result = IndexManager::new(data_store, info_store).await;
     assert!(
-        IndexManager::new(data_store, info_store).await.is_err(),
+        result.is_err(),
         "catalog load must refuse trailing metadata bytes"
     );
 }
@@ -160,7 +182,7 @@ async fn index_manager_corrupt_indexes_blob_errors() {
     info_store
         .set(
             key.to_bytes().into(),
-            bytes::Bytes::from_static(b"NOT_A_VALID_BINCODE_PAYLOAD_AT_ALL_______________"),
+            bytes::Bytes::from_static(b"NOT_A_VALID_POSTCARD_PAYLOAD_AT_ALL______________"),
         )
         .await
         .unwrap();
@@ -184,17 +206,18 @@ async fn index_manager_state_less_unique_metadata_is_refused() {
         },
     )]))
     .expect("state-less unique-index metadata encodes");
-    let legacy_map: BTreeMap<u64, IndexDefinitionNoStateShadow> =
-        bincode::deserialize(&state_less).expect("unique state-less shape is characterized");
-    assert_eq!(legacy_map.len(), 1);
     let key = RecordId::system("indexes_unique");
     info_store
         .set(key.to_bytes().into(), bytes::Bytes::from(state_less))
         .await
         .expect("seed state-less unique-index metadata");
+    let result = IndexManager::new(data_store, info_store).await;
+    let err = result
+        .err()
+        .expect("a state-less system:indexes_unique blob must be refused during catalog load");
     assert!(
-        IndexManager::new(data_store, info_store).await.is_err(),
-        "a state-less system:indexes_unique blob must be refused during catalog load"
+        err.to_string().contains("unsupported old format"),
+        "refusal must name the unsupported old format, got {err}"
     );
 }
 
@@ -221,8 +244,11 @@ struct SortedIndexDefinitionNoStateShadow {
     ready_at_version: u64,
 }
 
+/// A sorted definition blob from the `bincode` era (including the pre-`state`
+/// shape) is an unsupported old format: it is refused rather than lifted to
+/// `Ready`, so an operator re-exports instead of running on a half-read catalog.
 #[tokio::test]
-async fn sorted_index_pre_state_blob_decodes_as_ready() {
+async fn sorted_index_pre_state_blob_is_refused() {
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let defs = vec![SortedIndexDefinitionNoStateShadow {
         name_interned: 5001,
@@ -237,20 +263,13 @@ async fn sorted_index_pre_state_blob_decodes_as_ready() {
         .await
         .unwrap();
 
-    let manager = SortedIndexManager::new(Arc::clone(&info_store))
+    let err = SortedIndexManager::new(Arc::clone(&info_store))
         .await
-        .expect("SortedIndexManager::new must retain sorted-family compatibility");
-    let def = manager
-        .find_by_name_interned(5001)
-        .expect("the persisted definition must be present after load");
-    assert_eq!(def.state, IndexState::Ready);
-    assert_eq!(
-        def.ready_at_version, 999,
-        "the ready_at_version field must survive sorted compatibility decoding"
-    );
+        .err()
+        .expect("the sorted loader must refuse the old-format blob");
     assert!(
-        manager.find_by_field_ready(&[40]).is_some(),
-        "the sorted definition remains visible to its planner Ready-gate"
+        err.to_string().contains("unsupported old format"),
+        "refusal must name the unsupported old format, got {err}"
     );
 }
 
@@ -259,12 +278,10 @@ async fn sorted_index_current_shape_preserves_explicit_building() {
     let info_store: Arc<dyn Store> = Arc::new(InMemoryStore::new());
     let mut def = SortedIndexDefinition::new(5002, vec![50]);
     def.state = IndexState::Building;
-    let bytes = bincode::serialize(&vec![def]).expect("current-shape defs must encode");
+    let bytes =
+        durable_family::seal(FAMILY_SORTED_DEFS, &vec![def]).expect("current-shape defs encode");
     let key = RecordId::system("sorted_indexes");
-    info_store
-        .set(key.to_bytes().into(), bytes::Bytes::from(bytes))
-        .await
-        .unwrap();
+    info_store.set(key.to_bytes().into(), bytes).await.unwrap();
 
     let manager = SortedIndexManager::new(Arc::clone(&info_store))
         .await
@@ -286,7 +303,7 @@ async fn sorted_index_corrupt_blob_errors() {
     info_store
         .set(
             key.to_bytes().into(),
-            bytes::Bytes::from_static(b"NOT_A_VALID_BINCODE_PAYLOAD_AT_ALL_______________"),
+            bytes::Bytes::from_static(b"NOT_A_VALID_POSTCARD_PAYLOAD_AT_ALL______________"),
         )
         .await
         .unwrap();

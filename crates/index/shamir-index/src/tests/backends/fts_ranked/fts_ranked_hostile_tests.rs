@@ -1,14 +1,17 @@
 //! Hostile-input tests for `FtsRankedBackend::scan_token_with_values`
-//! (task #2171, group E). The decoder reads bincode posting payloads
-//! (`FtsPostingValue { tf, doc_len }`, fixed 8 bytes) back from the store,
-//! so every stored byte is adversary-chosen through a damaged data dir.
+//! (task #2171, group E). The decoder reads fixed 8-byte posting payloads
+//! (`FtsPostingValue { tf, doc_len }`, two LE `u32`s — see
+//! `crate::fts_ranked_backend::POSTING_PAYLOAD_BYTES`) back from the store,
+//! so every stored byte is adversary-chosen through a damaged data dir. The
+//! payload layout is unchanged by the postcard migration on purpose: the
+//! recovery replay path copies posting values as opaque bytes.
 //!
 //! Seeds come ONLY from the crate's own producer path: `plan_insert` on a
 //! deterministic record (`RecordId::from_ts_seq`), applied through the real
 //! `apply_index_ops` on the SAME backend/store instance the test then
 //! queries (`install_seed`); the hostile bytes then overwrite the exact key
 //! the producer emitted, and the public `IndexBackend::lookup` path reaches
-//! the private scan decoder. No hand-made bincode payloads, no guessed key
+//! the private scan decoder. No hand-made payloads, no guessed key
 //! bytes, and the seeded index stats (`BumpFtsStats`) are always present.
 //!
 //! Oracles: a typed `IndexError::Backend` refusal (variant, never Display)
@@ -24,7 +27,7 @@
 //!
 //! Allocation bound derivation: `scan_token_with_values` reserves
 //! `Vec::with_capacity(16)` postings (~16 * 24 B = 384 B) plus key/prefix
-//! scratch; the bincode payload is fixed 8 B with NO input-driven
+//! scratch; the posting payload is fixed 8 B with NO input-driven
 //! reservation; the rest is futures plumbing. 64 KiB leaves two orders of
 //! margin and is derived, not guessed. The crate's single
 //! `#[global_allocator]` counting allocator
@@ -102,8 +105,8 @@ fn make_backend(
     crate::fts_ranked_backend::FtsRankedBackend::new(desc, vec![intern(interner, "body")], store)
 }
 
-/// Parses the two LE u32 fields of a producer posting payload — the real
-/// bincode wire layout of `FtsPostingValue`, asserted by the control test.
+/// Parses the two LE u32 fields of a producer posting payload — the real wire
+/// layout of `FtsPostingValue`, asserted by the control test.
 fn parse_payload(payload: &[u8]) -> (u32, u32) {
     (
         u32::from_le_bytes(payload[0..4].try_into().unwrap()),
@@ -319,7 +322,7 @@ fn run_value_case(name: String, hostile: Vec<u8>, expect_refusal: Option<&'stati
 /// GREEN control: the producer seed, applied through the real apply path
 /// on the same backend/store that is queried, is accepted; its wire layout
 /// parses to the seeded `(tf=3, doc_len=3)` and re-encodes to the identical
-/// bytes (bincode u32 is canonical fixed 4-byte LE), and the public lookup
+/// bytes (the payload is a canonical fixed 4-byte LE pair), and the public lookup
 /// path surfaces the seeded record with the crate's own BM25 score over the
 /// observed stats (N=1, df=1, avgdl=3). Also the refusal-state oracle:
 /// nothing observable advanced on a refused lookup.
@@ -339,8 +342,20 @@ fn seed_control_accepted_layout_canonical_and_score_stable() {
                 (3, 3),
                 "producer layout must be (tf, doc_len) LE u32s"
             );
-            let re = bincode::serialize(&FtsPostingValue { tf, doc_len }).expect("re-encode");
-            assert_eq!(re, seed, "producer encoding must be canonical");
+            let re =
+                crate::fts_ranked_backend::encode_posting_value(&FtsPostingValue { tf, doc_len });
+            assert_eq!(
+                re.as_ref(),
+                seed.as_slice(),
+                "producer encoding must be canonical; actual {:02x?}, expected {:02x?}, \
+                 first differing offset {}",
+                re.as_ref(),
+                seed,
+                re.iter()
+                    .zip(seed.iter())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(0)
+            );
             let rows = lookup_seed(&backend).expect("seed lookup");
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].0, rid);
