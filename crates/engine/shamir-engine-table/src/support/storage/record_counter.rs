@@ -75,6 +75,16 @@ pub fn encode_count(count: u64) -> Result<Bytes, PostcardError> {
 /// unknown version byte, an input over [`COUNT_MAX_BYTES`], a truncated
 /// varint, and trailing bytes after the count.
 pub(crate) fn decode_count(bytes: &[u8]) -> DbResult<u64> {
+    // The budget bounds the WHOLE record and is enforced before anything is
+    // parsed, so a hostile blob is refused on its length alone (the Postcard
+    // helper's own cap only sees the body, which would otherwise let a
+    // 33-byte record be reported as trailing bytes after a valid count).
+    if bytes.len() > COUNT_MAX_BYTES {
+        return Err(DbError::Codec(format!(
+            "record counter record of {} bytes exceeds the {COUNT_MAX_BYTES}-byte decode cap",
+            bytes.len()
+        )));
+    }
     let Some(rest) = bytes.strip_prefix(COUNT_MAGIC.as_slice()) else {
         return Err(DbError::Codec(format!(
             "unsupported old record-counter format ({} bytes without the current \

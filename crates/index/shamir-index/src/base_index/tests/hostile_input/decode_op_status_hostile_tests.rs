@@ -269,7 +269,16 @@ fn hostile_ddl_op_status_empty_and_short_prefixes() {
 fn hostile_ddl_op_status_wrong_version_bytes() {
     run_case("wrong version byte is a typed Codec refusal", || {
         let original = disk_bytes(&seed_succeeded());
-        for byte in [0x00u8, 0x02, 0x7f, 0x80, 0xff] {
+        // The producer stamps the Postcard generation's version byte; every
+        // OTHER byte value — including `0x01`, the retired bincode generation —
+        // must be refused.
+        assert_eq!(
+            original[0],
+            0x02,
+            "producer must stamp the current layout version byte, input {}",
+            hex_head(&original)
+        );
+        for byte in [0x00u8, 0x01, 0x03, 0x7f, 0x80, 0xff] {
             let mut mutated = original.clone();
             mutated[0] = byte;
             let window = Window::start();

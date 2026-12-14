@@ -7,6 +7,7 @@
 //! removed `SDB2` magic of the bincode generation). No hand-typed payload hex.
 
 use shamir_engine::meta::{ENVELOPE_MAGIC, ENVELOPE_VERSION};
+use shamir_types::codecs::basic::postcard::from_bytes as decode_postcard;
 use shamir_types::types::value::QueryValue;
 
 use crate::DbError;
@@ -25,8 +26,9 @@ fn sample_records() -> Vec<QueryValue> {
     ]
 }
 
-/// The payload region is still MessagePack: it decodes with the MessagePack
-/// decoder alone, and the production decoder round-trips the records.
+/// The payload BYTES are still MessagePack, but their carrier changed with the
+/// `SDP1` envelope: the payload region is a Postcard `Vec<u8>` (varint length
+/// prefix plus the raw MessagePack bytes), not MessagePack-framed records.
 #[test]
 fn payload_stays_messagepack_under_the_sdp1_envelope() {
     let records = sample_records();
@@ -44,11 +46,24 @@ fn payload_stays_messagepack_under_the_sdp1_envelope() {
         "payload schema version"
     );
     let payload = &bytes[HEADER_LEN..];
+    let carried: Vec<u8> = decode_postcard(payload, payload.len())
+        .expect("envelope payload region must be the Postcard Vec<u8> carrier");
+    let messagepack = rmp_serde::to_vec_named(&records).expect("msgpack encode");
+    assert_eq!(
+        carried, messagepack,
+        "the carrier must hold exactly the MessagePack bytes of the records"
+    );
     let direct: Vec<QueryValue> =
-        rmp_serde::from_slice(payload).expect("payload region must be plain MessagePack");
+        rmp_serde::from_slice(&carried).expect("carried bytes must be plain MessagePack");
     assert_eq!(direct.len(), 3);
     assert_eq!(direct[0].as_str(), Some("app"));
     assert_eq!(direct[1].as_i64(), Some(9));
+    assert!(
+        rmp_serde::from_slice::<Vec<QueryValue>>(payload).is_err(),
+        "the envelope payload region is Postcard-framed, not MessagePack-framed records \
+         (got {:?})",
+        &payload[..payload.len().min(8)]
+    );
 
     let decoded = decode_schema_records(&bytes).expect("decode");
     assert_eq!(decoded.len(), records.len());

@@ -13,16 +13,20 @@ use crate::durable_family::FAMILY_SORTED_DEFS;
 
 /// Structural offsets inside the defs payload, derived from the writer's
 /// shape (varints, in field order) and asserted against the producer bytes in
-/// every test that uses them:
+/// every test that uses them. The seed's values all fit a one-byte varint
+/// (`name_interned = 0x10`, the single path entry `0x20`, the covering path
+/// `["a"]`), which is what makes the offsets below fixed:
 ///
 /// ```text
-///   [count][name][field_path len][path..][included len][inner len]"a"
+///   [count][name][field_path len][path..][included len][inner len][str len]"a"
 ///   [ready_at_version][state]
 /// ```
 const COUNT_AT: usize = FAMILY_HEADER_BYTES;
 const FIELD_PATH_LEN_AT: usize = COUNT_AT + 2;
 const INCLUDED_LEN_AT: usize = FIELD_PATH_LEN_AT + 2;
-const READY_AT: usize = INCLUDED_LEN_AT + 3;
+/// `included len`, `inner len`, the covering segment's `str len` and its single
+/// byte sit back to back, so `ready_at_version` follows four bytes later.
+const READY_AT: usize = INCLUDED_LEN_AT + 4;
 const STATE_AT: usize = READY_AT + 1;
 
 #[test]
