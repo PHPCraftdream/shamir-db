@@ -31,9 +31,10 @@ pub(super) fn resume_with(
                 pinned_hash,
             };
             if websocket {
-                core::Client::resume_ws_secure(secure).await
+                core::Client::resume_ws_secure(secure.with_body_codec(core::BodyCodec::Numeric))
+                    .await
             } else {
-                core::Client::resume_secure(secure).await
+                core::Client::resume_secure(secure.with_body_codec(core::BodyCodec::Numeric)).await
             }
         };
         let client = bounded(budget, "resume", resumed)

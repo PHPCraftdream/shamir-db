@@ -414,14 +414,86 @@ fn subscription_projection_input(result: &QueryResult) -> Result<QueryValue, She
     Ok(qv.clone())
 }
 
-/// The validated public named projection of a typed ID 8 envelope: the
-/// envelope is serialized in NAMED mode (the reader-side convention — a
-/// named reply never produces a typed record) and decoded back into the
-/// plain `QueryValue` map the allowlist projector consumes. A projection
-/// failure is a protocol mismatch, reported as `Server`.
+/// Directly projects the typed status envelope into the shell's display values.
 fn typed_status_value(envelope: &SeedSubscriptionLiveStatus) -> Result<QueryValue, ShellError> {
-    let bytes = rmp_serde::to_vec_named(envelope).map_err(|_| ShellError::Server)?;
-    rmp_serde::from_slice(&bytes).map_err(|_| ShellError::Server)
+    let subscriptions = envelope
+        .subscriptions
+        .iter()
+        .map(|row| match row {
+            shamir_query_types::admin::SeedStatusRow::Repository(row) => {
+                let mut fields = shamir_collections::new_map();
+                fields.insert(String::from("db"), QueryValue::Str(row.db.clone()));
+                fields.insert(String::from("repo"), QueryValue::Str(row.repo.clone()));
+                fields.insert(String::from("name"), QueryValue::Str(row.name.clone()));
+                fields.insert(String::from("state"), QueryValue::Str(row.state.clone()));
+                fields.insert(
+                    String::from("installation_state"),
+                    QueryValue::Str(
+                        match row.installation_state {
+                            shamir_query_types::admin::SeedInstallationState::Ordinary => {
+                                "ordinary"
+                            }
+                            shamir_query_types::admin::SeedInstallationState::Installing => {
+                                "installing"
+                            }
+                            shamir_query_types::admin::SeedInstallationState::Complete => {
+                                "complete"
+                            }
+                        }
+                        .to_owned(),
+                    ),
+                );
+                fields.insert(
+                    String::from("recorded_identity"),
+                    identity_value(row.recorded_identity.as_ref()),
+                );
+                fields.insert(
+                    String::from("observed_identity"),
+                    identity_value(row.observed_identity.as_ref()),
+                );
+                fields.insert(
+                    String::from("upstream_bookmark"),
+                    optional_version_value(row.upstream_bookmark),
+                );
+                fields.insert(
+                    String::from("next_pull_version"),
+                    optional_version_value(row.next_pull_version),
+                );
+                fields.insert(
+                    String::from("local_consistent_version"),
+                    optional_version_value(row.local_consistent_version),
+                );
+                fields.insert(
+                    String::from("certified_gap_first"),
+                    optional_version_value(row.certified_gap_first),
+                );
+                fields.insert(
+                    String::from("certified_gap_through"),
+                    optional_version_value(row.certified_gap_through),
+                );
+                fields.insert(
+                    String::from("artifact_digest"),
+                    optional_text_value(row.artifact_digest.as_deref()),
+                );
+                fields.insert(
+                    String::from("source_lineage_id"),
+                    optional_lineage_value(row.source_lineage_id.as_ref()),
+                );
+                fields.insert(
+                    String::from("source_history_epoch"),
+                    optional_version_value(row.source_history_epoch),
+                );
+                QueryValue::Map(fields)
+            }
+            shamir_query_types::admin::SeedStatusRow::Catalogue(row) => row.fields().clone(),
+        })
+        .collect();
+    let mut fields = shamir_collections::new_map();
+    fields.insert(
+        String::from("subscriptions"),
+        QueryValue::List(subscriptions),
+    );
+    Ok(QueryValue::Map(fields))
 }
 
 /// ONE table keyed on the allowlisted field name: the typed shape of every

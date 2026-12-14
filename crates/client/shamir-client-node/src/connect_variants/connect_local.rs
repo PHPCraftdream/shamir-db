@@ -27,9 +27,13 @@ pub(crate) fn connect_local(
         request_timeout: req_timeout,
     };
     env.spawn_future(async move {
-        let client = bounded(budget, "handshake", core::Client::connect_local(core_opts))
-            .await
-            .map_err(infra_error)?;
+        let client = bounded(
+            budget,
+            "handshake",
+            core::Client::connect_local(core_opts.with_body_codec(core::BodyCodec::Numeric)),
+        )
+        .await
+        .map_err(infra_error)?;
         Ok(from_core(client, req_timeout))
     })
 }

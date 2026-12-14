@@ -80,6 +80,7 @@ impl ShamirTokenHttpClient {
             if request_timeout.is_some() {
                 core_opts = core_opts.with_request_timeout(request_timeout);
             }
+            core_opts = core_opts.with_body_codec(core::BodyCodec::Numeric);
             let client = core::TokenHttpClient::connect(core_opts)
                 .await
                 .map_err(infra_error)?;

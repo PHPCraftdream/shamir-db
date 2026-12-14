@@ -12,8 +12,9 @@ use std::time::Duration;
 use rustix::fs::{open, Mode, OFlags};
 use serde_json::Value;
 use shamir_client::{
-    ApiToken, Client, ClientError, ExportCancelReceipt, ExportStartReceipt, ExportStatusReceipt,
-    TokenEndpoint, TokenHttpClient, TokenHttpOptions, TokenTrust, TokenWsOptions,
+    ApiToken, BodyCodec, Client, ClientError, ExportCancelReceipt, ExportStartReceipt,
+    ExportStatusReceipt, TokenEndpoint, TokenHttpClient, TokenHttpOptions, TokenTrust,
+    TokenWsOptions,
 };
 use shamir_query_types::admin::activity::{
     ActivityPage, CancelOutcome, ListActivityReq, RequestExecId,
@@ -398,7 +399,8 @@ impl TokenConnection {
             let opts = TokenWsOptions::new(endpoint, token)
                 .with_connect_timeout(dial_remaining)
                 .with_handshake_timeout(Some(auth_remaining))
-                .with_request_timeout(Some(REQUEST_TIMEOUT));
+                .with_request_timeout(Some(REQUEST_TIMEOUT))
+                .with_body_codec(BodyCodec::Numeric);
             timeout_at(budget.auth_deadline(), Client::connect_token_ws(opts))
                 .await
                 .map_err(|_| ShellError::Connection)?
@@ -412,7 +414,8 @@ impl TokenConnection {
             // per-step budget).
             let opts = TokenHttpOptions::new(endpoint, token)
                 .with_connect_timeout(Some(auth_remaining))
-                .with_request_timeout(Some(REQUEST_TIMEOUT));
+                .with_request_timeout(Some(REQUEST_TIMEOUT))
+                .with_body_codec(BodyCodec::Numeric);
             budget
                 .authenticate(async {
                     let client =
