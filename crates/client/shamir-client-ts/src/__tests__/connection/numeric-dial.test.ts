@@ -25,6 +25,7 @@ import type { BodyCodec } from '../../core/types/connection.js';
 import { StrictReader, type WireValue } from '../../core/support/wire-dict/primitives/reader.js';
 import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
+import { decodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { ApiToken } from '../../entry/api-token.js';
 import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
 import { createTokenWsClient } from '../../entry/ws/token-ws-client.js';
@@ -189,6 +190,31 @@ function lastRequest(socket: FakeSocket): { rid: number; req: Uint8Array } {
 
 function reply(socket: FakeSocket, rid: number, res: Uint8Array): void {
   socket.pushFrame(encode({ rid, res }));
+}
+
+const hexOfBytes = (bytes: Uint8Array): string =>
+  [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+
+/** Bigint-safe JSON for failure prints (bigint -> "123n", bytes -> 0x hex). */
+function debugJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, (_key: string, item: unknown) => {
+      if (typeof item === 'bigint') return `${item.toString()}n`;
+      if (item instanceof Uint8Array) return `0x${hexOfBytes(item)}`;
+      return item;
+    });
+  } catch (error) {
+    return `<unprintable: ${String(error)}>`;
+  }
+}
+
+/** Print one numeric reply body: the decoded shape, or its bytes if it refuses. */
+function debugReply(bytes: Uint8Array): string {
+  try {
+    return debugJson(decodeDbResponse(bytes));
+  } catch {
+    return `0x${hexOfBytes(bytes)}`;
+  }
 }
 
 // ─── token WS fake socket (public createTokenWsClient path) ─────────────────
@@ -521,11 +547,16 @@ describe('numeric request discriminator rule (Rust BatchOp::deserialize)', () =>
   }
 
   /** The rewritten QueryEntry of one alias from the dial's exported
-   * request rewrite (`numericRequestForm` returns the same object type
-   * it was given — the documented `unknown` hop reaches the queries map). */
-  function formEntry(req: object, alias: string): Record<string, unknown> {
-    const queries = (numericRequestForm(req) as unknown as { queries: Record<string, Record<string, unknown>> }).queries;
-    return (queries[alias] ?? {}) as Record<string, unknown>;
+   * request rewrite. `numericRequestForm` takes the DbRequest the public
+   * path sends (`{op: 'execute', query_version, db, batch}` — see
+   * client.execute), so the harness wraps the built batch the same way
+   * and reads `batch.queries[alias]` through the documented `unknown` hop. */
+  function formEntry(batch: object, alias: string): Record<string, unknown> {
+    const request = { op: 'execute', query_version: 4, db: 'app', batch };
+    const rewritten = numericRequestForm(request) as unknown as {
+      batch: { queries: Record<string, Record<string, unknown>> };
+    };
+    return (rewritten.batch.queries[alias] ?? {}) as Record<string, unknown>;
   }
 
   it('read_with_extra_clauses_discriminates_on_from: the rule needs no filter bridge (direct form call)', () => {
@@ -678,31 +709,42 @@ describe('token WebSocket numeric dial (public createTokenWsClient path)', () =>
     // iterated every result value through the named grant reader with no
     // request alias/count filter.
     const socket = new TokenWireSocket();
+    const replies: Uint8Array[] = [];
     socket.onRespond((rid, req) => {
       const request = decodeDbRequest(req) as Record<string, unknown>;
       expect(request.op).toBe('execute'); // numeric round-trip of the body
-      socket.receive({ rid, res: numericBatchReply({
-        ok: resultSlot(vectorValue('subresultvalue-grant-active')),
-        cap: resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
-      }) });
+      const queries = (request.batch as { queries: Record<string, unknown> }).queries;
+      // Each request gets ITS OWN reply: the handle's later `_unsub`
+      // execute is answered with the unsubscribe echo, never with a
+      // grant-slot body — a numeric grant union at an UNDESIGNATED alias
+      // is refused by the generic carrier (the shared QueryValue adapter
+      // denies the union's integer map keys).
+      const body = Object.prototype.hasOwnProperty.call(queries, '_unsub')
+        ? numericBatchReply({ _unsub: resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) })
+        : numericBatchReply({
+          ok: resultSlot(vectorValue('subresultvalue-grant-active')),
+          cap: resultSlot(vectorValue('subresultvalue-grant-cap-refusal')),
+        });
+      replies.push(body);
+      socket.receive({ rid, res: body });
     });
     const client = await openTokenClient(socket, 'numeric');
     const db = client.db('app');
     const batch = db.batch().add('ok', subscribe([{ store: 'main', table: 'users' }])).add('cap', subscribe([{ store: 'main', table: 'users' }]));
-    let live: TokenLiveResult;
     try {
-      live = await db.runLive(batch);
+      const live: TokenLiveResult = await db.runLive(batch);
+      expect(live.subs.ok?.subId).toBe(7);
+      expect(live.subs.cap).toBeUndefined();
+      const capValue = live.response.results.cap?.value as Record<string, unknown>;
+      expect(capValue.error).toBe('subscription limit reached (1 per connection)');
+      await live.subs.ok?.unsubscribe();
     } catch (error) {
-      // Rethrow naming the validator that saw the projected reply, so a
-      // regression prints WHICH stage failed, not just 'Malformed batch
-      // response'.
-      throw new Error(`token validator rejected the projected numeric reply (grant projection / normalizeNamedShape): ${String(error)}`);
+      // Name the stage and print every reply body the responder produced
+      // (bigint-safe), so the next regression is diagnosable from the log.
+      throw new Error(
+        `token numeric dial rejected (receive decode / grant projection / normalizeNamedShape / validator): ${String(error)}; replies: [${replies.map(debugReply).join(', ')}]`,
+      );
     }
-    expect(live.subs.ok?.subId).toBe(7);
-    expect(live.subs.cap).toBeUndefined();
-    const capValue = live.response.results.cap?.value as Record<string, unknown>;
-    expect(capValue.error).toBe('subscription limit reached (1 per connection)');
-    await live.subs.ok?.unsubscribe();
     await client.close();
   });
 
