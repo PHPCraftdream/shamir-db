@@ -1,5 +1,5 @@
 use crate::filter::filter_enum::{check_filter_depth, Filter, MAX_FILTER_DEPTH};
-use crate::filter::{Cond, FilterValue};
+use crate::filter::{Cond, FieldId, FilterValue, IdPath};
 
 fn roundtrip_filter(f: &Filter) -> Filter {
     let bytes = rmp_serde::to_vec_named(f).unwrap();
@@ -13,7 +13,7 @@ fn nested_filter_unknown_key_is_a_compatibility_exemption() {
         "filters": [
             {
                 "op": "is_null",
-                "field": ["x"],
+                "field": [1],
                 "stray": true
             }
         ]
@@ -31,7 +31,7 @@ fn persisted_conditional_filter_accepts_future_fields() {
                 "filters": [
                     {
                         "op": "is_null",
-                        "field": ["x"],
+                        "field": [1],
                         "future_field": true
                     }
                 ]
@@ -48,7 +48,7 @@ fn persisted_conditional_filter_accepts_future_fields() {
 #[test]
 fn fts_serde_round_trip() {
     let f = Filter::Fts {
-        field: vec!["body".to_string()],
+        field: IdPath::new(vec![FieldId::new(9).unwrap()]).unwrap(),
         query: "hello world".to_string(),
         mode: "and".to_string(),
         limit: None,
@@ -60,7 +60,7 @@ fn fts_serde_round_trip() {
             mode,
             limit,
         } => {
-            assert_eq!(field, &["body"]);
+            assert_eq!(field, &IdPath::new(vec![FieldId::new(9).unwrap()]).unwrap());
             assert_eq!(query, "hello world");
             assert_eq!(mode, "and");
             assert_eq!(*limit, None);
@@ -76,7 +76,7 @@ fn fts_default_mode_is_and() {
     let f: Filter = serde_json::from_str(
         r#"{
             "op": "fts",
-            "field": "body",
+            "field": [1],
             "query": "test"
         }"#,
     )
@@ -90,7 +90,7 @@ fn fts_default_mode_is_and() {
 #[test]
 fn vector_similarity_serde_round_trip() {
     let f = Filter::VectorSimilarity {
-        field: vec!["emb".to_string()],
+        field: IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap(),
         query: vec![1.0, 0.0, 0.5],
         k: 10,
         ef_search: None,
@@ -100,7 +100,10 @@ fn vector_similarity_serde_round_trip() {
         Filter::VectorSimilarity {
             field, query, k, ..
         } => {
-            assert_eq!(field, &["emb"]);
+            assert_eq!(
+                field,
+                &IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap()
+            );
             assert_eq!(query.len(), 3);
             assert_eq!(*k, 10);
         }
@@ -122,7 +125,7 @@ fn vector_similarity_serde_round_trip() {
 #[test]
 fn vector_similarity_back_compat_old_payload_without_ef_fields() {
     let bare = Filter::VectorSimilarity {
-        field: vec!["emb".to_string()],
+        field: IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap(),
         query: vec![1.0, 0.0, 0.5],
         k: 10,
         ef_search: None,
@@ -159,7 +162,7 @@ fn vector_similarity_back_compat_old_payload_without_ef_fields() {
 #[test]
 fn vector_similarity_with_ef_and_oversample_round_trip() {
     let f = Filter::VectorSimilarity {
-        field: vec!["emb".to_string()],
+        field: IdPath::new(vec![FieldId::new(10).unwrap()]).unwrap(),
         query: vec![1.0, 0.0],
         k: 5,
         ef_search: Some(400),
@@ -175,7 +178,7 @@ fn vector_similarity_with_ef_and_oversample_round_trip() {
 #[test]
 fn vector_similarity_none_fields_omitted_from_wire() {
     let f = Filter::VectorSimilarity {
-        field: vec!["v".to_string()],
+        field: IdPath::new(vec![FieldId::new(11).unwrap()]).unwrap(),
         query: vec![0.0],
         k: 1,
         ef_search: None,
@@ -197,7 +200,7 @@ fn vector_similarity_none_fields_omitted_from_wire() {
 fn computed_serde_round_trip() {
     let f = Filter::Computed {
         expr_op: "lower".to_string(),
-        field: vec!["email".to_string()],
+        field: IdPath::new(vec![FieldId::new(12).unwrap()]).unwrap(),
         cmp: "eq".to_string(),
         value: FilterValue::String("alice".into()),
         expr_args: None,
@@ -211,7 +214,10 @@ fn computed_serde_round_trip() {
             expr_args,
         } => {
             assert_eq!(expr_op, "lower");
-            assert_eq!(field, &["email"]);
+            assert_eq!(
+                field,
+                &IdPath::new(vec![FieldId::new(12).unwrap()]).unwrap()
+            );
             assert_eq!(cmp, "eq");
             assert_eq!(value, &FilterValue::String("alice".into()));
             assert!(expr_args.is_none());
@@ -225,37 +231,35 @@ fn computed_serde_round_trip() {
 #[test]
 fn existing_eq_still_works() {
     let f = Filter::Eq {
-        field: vec!["age".to_string()],
+        field: IdPath::new(vec![FieldId::new(13).unwrap()]).unwrap(),
         value: FilterValue::Int(30),
     };
     assert!(matches!(f, Filter::Eq { .. }));
 }
 
 #[test]
-fn field_accepts_bare_string_as_single_segment() {
-    // A bare JSON string `"field": "id"` must decode to a one-segment path.
-    let f: Filter = serde_json::from_str(
-        r#"{
-            "op": "eq",
-            "field": "id",
-            "value": "user:42"
-        }"#,
-    )
-    .unwrap();
-    match &f {
-        Filter::Eq { field, .. } => assert_eq!(field, &["id"]),
-        _ => panic!("expected Eq"),
+fn field_refuses_text_map_empty_and_zero_paths() {
+    for input in [
+        r#"{"op":"eq","field":"id","value":1}"#,
+        r#"{"op":"eq","field":{"id":1},"value":1}"#,
+        r#"{"op":"eq","field":[],"value":1}"#,
+        r#"{"op":"eq","field":[0],"value":1}"#,
+    ] {
+        assert!(serde_json::from_str::<Filter>(input).is_err(), "{input}");
     }
 }
 
 #[test]
 fn field_accepts_nested_path_array() {
     let f = Filter::Eq {
-        field: vec!["address".to_string(), "city".to_string()],
+        field: IdPath::new(vec![FieldId::new(14).unwrap(), FieldId::new(15).unwrap()]).unwrap(),
         value: FilterValue::String("NY".into()),
     };
     match &f {
-        Filter::Eq { field, .. } => assert_eq!(field, &["address", "city"]),
+        Filter::Eq { field, .. } => assert_eq!(
+            field,
+            &IdPath::new(vec![FieldId::new(14).unwrap(), FieldId::new(15).unwrap()]).unwrap()
+        ),
         _ => panic!("expected Eq"),
     }
 }
@@ -264,7 +268,7 @@ fn field_accepts_nested_path_array() {
 /// The leaf sits at depth `levels` (the root is depth 1).
 fn not_chain(levels: usize) -> Filter {
     let mut f = Filter::IsNull {
-        field: vec!["id".to_string()],
+        field: IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
     };
     for _ in 1..levels {
         f = Filter::Not {
@@ -288,7 +292,7 @@ fn rv_query_types_3bfd1858_depth_cap_rejects_max_plus_one() {
 fn deep_filter_rejected_by_depth_check() {
     // Build a deeply nested Not chain: Not(Not(Not(...(Eq)...)))
     let mut f = Filter::Eq {
-        field: vec!["id".into()],
+        field: IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
         value: FilterValue::String("x".into()),
     };
     for _ in 0..100 {
@@ -314,7 +318,7 @@ fn deep_filter_value_array_rejected_by_depth_check() {
         value = FilterValue::Array(vec![value]);
     }
     let f = Filter::Eq {
-        field: vec!["id".into()],
+        field: IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
         value,
     };
     assert!(
@@ -334,7 +338,7 @@ fn deep_cond_chain_in_filter_value_rejected_by_depth_check() {
         value = FilterValue::Cond {
             cond: Box::new(Cond::new(
                 Filter::IsNotNull {
-                    field: vec!["x".into()],
+                    field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                 },
                 value,
                 FilterValue::Null,
@@ -342,7 +346,7 @@ fn deep_cond_chain_in_filter_value_rejected_by_depth_check() {
         };
     }
     let f = Filter::Eq {
-        field: vec!["id".into()],
+        field: IdPath::new(vec![FieldId::new(16).unwrap()]).unwrap(),
         value,
     };
     assert!(
@@ -357,12 +361,12 @@ fn normal_filter_depth_passes() {
     let f = Filter::And {
         filters: vec![
             Filter::Eq {
-                field: vec!["a".into()],
+                field: IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(),
                 value: FilterValue::String("b".into()),
             },
             Filter::Not {
                 filter: Box::new(Filter::Eq {
-                    field: vec!["c".into()],
+                    field: IdPath::new(vec![FieldId::new(18).unwrap()]).unwrap(),
                     value: FilterValue::Int(1),
                 }),
             },

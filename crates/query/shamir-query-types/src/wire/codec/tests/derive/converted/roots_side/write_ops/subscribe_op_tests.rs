@@ -1,4 +1,4 @@
-use crate::filter::Filter;
+use crate::filter::{FieldId, Filter, IdPath};
 use crate::subscribe::{DeliverMode, EventMask, SubscribeOp, SubscriptionSource};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
@@ -6,7 +6,7 @@ use crate::TableRef;
 
 fn filter_eq() -> Filter {
     Filter::Eq {
-        field: vec!["status".into()],
+        field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
         value: crate::filter::FilterValue::String("active".into()),
     }
 }

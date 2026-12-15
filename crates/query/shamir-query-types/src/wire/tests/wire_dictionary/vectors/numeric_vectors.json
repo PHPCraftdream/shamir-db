@@ -4,42 +4,57 @@
     "family": "read",
     "type": "Filter",
     "kind": "accept",
-    "hex": "8100820091a178018105a179"
+    "hex": "810082009101018105a179"
   },
   {
     "name": "filter-and-or-not-is-null",
     "family": "read",
     "type": "Filter",
     "kind": "accept",
-    "hex": "81138100918114810091811581008109810091a178"
+    "hex": "8113810091811481009181158100810981009101"
   },
   {
     "name": "filter-computed-lower-eq",
     "family": "read",
     "type": "Filter",
     "kind": "accept",
-    "hex": "811a8400a56c6f7765720191a17803a26571048105a179"
+    "hex": "811a8400a56c6f77657201910103a26571048105a179"
   },
   {
     "name": "filter-contains-param",
     "family": "read",
     "type": "Filter",
     "kind": "accept",
-    "hex": "810d820091a17801810c8100a170"
+    "hex": "810d8200910101810c8100a170"
   },
   {
     "name": "filter-fts-and-mode",
     "family": "read",
     "type": "Filter",
     "kind": "accept",
-    "hex": "8118830091a17801a17102a3616e64"
+    "hex": "81188300910101a17102a3616e64"
   },
   {
     "name": "filter-between-ints",
     "family": "read",
     "type": "Filter",
     "kind": "accept",
-    "hex": "8110830091a1780181020102810202"
+    "hex": "8110830091010181020102810202"
+  },
+  {
+    "name": "filter-nested-field-id",
+    "family": "read",
+    "type": "Filter",
+    "kind": "accept",
+    "hex": "810082009211cd012c0100"
+  },
+  {
+    "name": "filter-text-field-path-rejected",
+    "family": "reject",
+    "type": "Filter",
+    "kind": "reject",
+    "hex": "8100820091a178018101c3",
+    "error": "decode"
   },
   {
     "name": "filter-value-bool-true",
@@ -88,7 +103,7 @@
     "family": "read",
     "type": "FilterValue",
     "kind": "accept",
-    "hex": "8107810091a178"
+    "hex": "810781009108"
   },
   {
     "name": "filter-value-query-ref",
@@ -116,7 +131,7 @@
     "family": "read",
     "type": "FilterValue",
     "kind": "accept",
-    "hex": "810b810083008109810091a178018105a37965730200"
+    "hex": "810b81008300810981009108018105a37965730200"
   },
   {
     "name": "filter-value-param",
@@ -313,6 +328,62 @@
     "type": "ListShapeStatsReq",
     "kind": "accept",
     "hex": "8200a46d61696e0140"
+  },
+  {
+    "name": "reject-field-ref-text-segment",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "8107810091a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-field-ref-map-instead-of-array",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "81078100810001",
+    "error": "decode"
+  },
+  {
+    "name": "reject-field-ref-zero-id",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "810781009100",
+    "error": "decode"
+  },
+  {
+    "name": "reject-field-ref-empty-path",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "8107810090",
+    "error": "decode"
+  },
+  {
+    "name": "reject-field-ref-wrong-path-shape",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "81078100a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-field-ref-signed-id",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "8107810091d008",
+    "error": "decode"
+  },
+  {
+    "name": "reject-field-ref-trailing-bytes",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "810781009108ff",
+    "error": "decode"
   },
   {
     "name": "reject-unknown-identifier",

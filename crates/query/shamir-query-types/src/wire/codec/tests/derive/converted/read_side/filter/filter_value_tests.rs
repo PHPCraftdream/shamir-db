@@ -1,4 +1,5 @@
 use crate::read::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall};
+use crate::read::{FieldId, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract;
 use crate::wire::codec::{wire_decode, wire_encode};
 
@@ -30,14 +31,6 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
             6,
             &[0x81, 0x06, 0x91, 0x00],
             &[0x91, 0xc0],
-        ),
-        (
-            FilterValue::FieldRef {
-                path: vec!["x".into()],
-            },
-            7,
-            &[0x81, 0x07, 0x81, 0x00, 0x91, 0xa1, b'x'],
-            &[0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0xa1, b'x'],
         ),
         (
             FilterValue::QueryRef {
@@ -73,7 +66,7 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
             FilterValue::Cond {
                 cond: Box::new(Cond::new(
                     Filter::IsNull {
-                        field: vec!["x".into()],
+                        field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                     },
                     FilterValue::String("yes".into()),
                     FilterValue::Null,
@@ -87,8 +80,8 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
             &[
                 0x81, 0xa5, b'$', b'c', b'o', b'n', b'd', 0x83, 0xa2, b'i', b'f', 0x82, 0xa2, b'o',
                 b'p', 0xa7, b'i', b's', b'_', b'n', b'u', b'l', b'l', 0xa5, b'f', b'i', b'e', b'l',
-                b'd', 0x91, 0xa1, b'x', 0xa4, b't', b'h', b'e', b'n', 0xa3, b'y', b'e', b's', 0xa4,
-                b'e', b'l', b's', b'e', 0xc0,
+                b'd', 0x91, 0x11, 0xa4, b't', b'h', b'e', b'n', 0xa3, b'y', b'e', b's', 0xa4, b'e',
+                b'l', b's', b'e', 0xc0,
             ],
         ),
         (
@@ -103,7 +96,7 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
 #[test]
 fn all_filter_value_ids_round_trip_and_preserve_named_bytes() {
     let cases = cases();
-    assert_eq!(cases.len(), 13);
+    assert_eq!(cases.len(), 12);
     for (value, id, numeric_golden, named_golden) in cases {
         let numeric = wire_encode(&value).unwrap();
         assert_eq!(numeric, numeric_golden, "FilterValue id {id}");
@@ -119,6 +112,22 @@ fn all_filter_value_ids_round_trip_and_preserve_named_bytes() {
         assert_eq!(named_round_trip, value);
         assert_eq!(rmp_serde::to_vec_named(&named_round_trip).unwrap(), named);
     }
+    assert!(!crate::wire::codec::is_wire_mode());
+}
+
+#[test]
+fn filter_value_field_ref_uses_numeric_tag_seven_and_refuses_named_codec() {
+    let value = FilterValue::FieldRef {
+        path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+    };
+    const NUMERIC: &[u8] = &[0x81, 0x07, 0x81, 0x00, 0x91, 0x11];
+    assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
+    assert_eq!(wire_decode::<FilterValue>(NUMERIC).unwrap(), value);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
+    assert!(rmp_serde::from_slice::<FilterValue>(&[
+        0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0x11
+    ])
+    .is_err());
     assert!(!crate::wire::codec::is_wire_mode());
 }
 

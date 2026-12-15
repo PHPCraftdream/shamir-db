@@ -61,7 +61,7 @@
 
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
 use crate::read::filter::{Filter, FilterValue};
-use crate::read::{Pagination, ReadQuery, Select, Temporal};
+use crate::read::{FieldId, IdPath, Pagination, ReadQuery, Select, Temporal};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::DbRequest;
@@ -102,7 +102,7 @@ fn read_query_where() -> ReadQuery {
     ReadQuery {
         from: TableRef::new("users"),
         r#where: Some(Filter::Eq {
-            field: vec!["status".into()],
+            field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
             value: FilterValue::String("active".into()),
         }),
         pagination: Pagination::None,
@@ -123,7 +123,7 @@ fn read_entry(query: ReadQuery) -> QueryEntry {
 fn when_entry() -> QueryEntry {
     QueryEntry {
         when: Some(Filter::IsNull {
-            field: vec!["active".into()],
+            field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
         }),
         ..read_entry(ReadQuery::new("users"))
     }

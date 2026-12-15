@@ -65,7 +65,6 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "deserialize_aggregate_input",
         "SelectItem",
     ),
-    ("read::filter::filter_enum", "de_field_path", "Filter"),
     (
         "read::filter::filter_value",
         "serde_bytes::serialize",

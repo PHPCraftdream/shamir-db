@@ -2,7 +2,7 @@ use serde::Serialize;
 use shamir_types::{mpack, types::value::QueryValue};
 
 use crate::batch::{BatchOp, QueryEntry};
-use crate::filter::{Filter, FilterValue};
+use crate::filter::{FieldId, Filter, FilterValue, IdPath};
 use crate::read::ReadQuery;
 
 fn when_entry(abort_on_skip: bool) -> QueryEntry {
@@ -11,7 +11,7 @@ fn when_entry(abort_on_skip: bool) -> QueryEntry {
         return_result: true,
         after: Vec::new(),
         when: Some(Filter::Eq {
-            field: vec!["enabled".to_owned()],
+            field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
             value: FilterValue::Bool(true),
         }),
         abort_on_skip,

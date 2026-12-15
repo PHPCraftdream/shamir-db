@@ -1,6 +1,7 @@
 //! Wire-contract and rejection tests for FilterValue decoding.
 
 use crate::filter::{Cond, Filter, FilterExpr, FilterValue, FnCall};
+use crate::read::{FieldId, IdPath};
 use serde::de::{Deserializer, Visitor};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -8,14 +9,6 @@ use serde_json::{json, Value};
 #[test]
 fn marker_wire_shapes_and_round_trips() {
     let cases = vec![
-        (
-            json!({
-                "$ref": ["a", "b"]
-            }),
-            FilterValue::FieldRef {
-                path: vec!["a".into(), "b".into()],
-            },
-        ),
         (
             json!({
                 "$query": "q"
@@ -70,7 +63,7 @@ fn marker_wire_shapes_and_round_trips() {
                 "$cond": {
                     "if": {
                         "op": "eq",
-                        "field": ["a"],
+                        "field": [8],
                         "value": 1
                     },
                     "then": true,
@@ -80,7 +73,7 @@ fn marker_wire_shapes_and_round_trips() {
             FilterValue::Cond {
                 cond: Box::new(Cond::new(
                     Filter::Eq {
-                        field: vec!["a".into()],
+                        field: IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(),
                         value: FilterValue::Int(1),
                     },
                     FilterValue::Bool(true),
@@ -121,19 +114,30 @@ fn marker_wire_shapes_and_round_trips() {
 
 #[test]
 fn named_messagepack_marker_serialization_matches_wire_bytes() {
-    let cases: [(FilterValue, &[u8]); 8] = [
-        (FilterValue::field_ref("a"), b"\x81\xa4$ref\x91\xa1a"),
+    let cases: [(FilterValue, &[u8]); 7] = [
         (FilterValue::query_ref("q"), b"\x81\xa6$query\xa1q"),
         (FilterValue::query_ref_with_path("q", "x"), b"\x82\xa6$query\xa1q\xa4path\xa1x"),
         (FilterValue::Param { name: "p".into() }, b"\x81\xa6$param\xa1p"),
         (FilterValue::FnCall { call: FnCall::simple("NOW") }, b"\x81\xa3$fn\xa3NOW"),
         (FilterValue::FnCall { call: FnCall::complex("F", vec![FilterValue::Int(1)]) }, b"\x81\xa3$fn\x82\xa4name\xa1F\xa4args\x91\x01"),
         (FilterValue::Expr { expr: FilterExpr::add(vec![FilterValue::Int(1)]) }, b"\x81\xa5$expr\x82\xa2op\xa3add\xa4args\x91\x01"),
-        (FilterValue::Cond { cond: Box::new(Cond::new(Filter::Eq { field: vec!["a".into()], value: FilterValue::Int(1) }, FilterValue::Bool(true), FilterValue::Bool(false))) }, b"\x81\xa5$cond\x83\xa2if\x83\xa2op\xa2eq\xa5field\x91\xa1a\xa5value\x01\xa4then\xc3\xa4else\xc2"),
+        (FilterValue::Cond { cond: Box::new(Cond::new(Filter::Eq { field: IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(), value: FilterValue::Int(1) }, FilterValue::Bool(true), FilterValue::Bool(false))) }, b"\x81\xa5$cond\x83\xa2if\x83\xa2op\xa2eq\xa5field\x91\x08\xa5value\x01\xa4then\xc3\xa4else\xc2"),
     ];
     for (value, expected_bytes) in cases {
         assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), expected_bytes);
     }
+}
+
+#[test]
+fn named_field_refs_are_refused_for_text_and_map_paths() {
+    for input in [r#"{"$ref":["a","b"]}"#, r#"{"$ref":{"a":1}}"#] {
+        assert!(
+            serde_json::from_str::<FilterValue>(input).is_err(),
+            "accepted named field reference: {input}"
+        );
+    }
+    let path = IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap();
+    assert!(serde_json::to_value(FilterValue::field_ref(path)).is_err());
 }
 
 #[test]

@@ -13,9 +13,9 @@ use shamir_types::mpack;
 use shamir_types::types::common::{new_map, TSet};
 use shamir_types::types::value::QueryValue;
 
-use crate::filter::filter_enum::Filter;
 use crate::filter::filter_value::{filter_value_to_query_value, query_value_to_filter_value};
 use crate::filter::FilterValue;
+use crate::filter::{filter_enum::Filter, FieldId, IdPath};
 
 #[test]
 fn filter_value_msgpack_wire_shapes_and_rejections() {
@@ -332,7 +332,7 @@ fn fallible_conversion_rejects_maps_even_inside_lists() {
 /// PASSES after the fix: decodes to `FilterValue::Binary(vec![1, 2, 3])`.
 #[test]
 fn real_wire_bytes_bin8_payload_decodes_as_binary_not_string() {
-    let hex = "83a26f70a26571a56669656c6491a4626c6f62a576616c7565c403010203";
+    let hex = "83a26f70a26571a56669656c649113a576616c7565c403010203";
     let bytes: Vec<u8> = (0..hex.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
@@ -343,7 +343,7 @@ fn real_wire_bytes_bin8_payload_decodes_as_binary_not_string() {
 
     match filter {
         Filter::Eq { field, value } => {
-            assert_eq!(field, vec!["blob".to_string()]);
+            assert_eq!(field, IdPath::new(vec![FieldId::new(19).unwrap()]).unwrap());
             assert_eq!(
                 value,
                 FilterValue::Binary(vec![1, 2, 3]),
@@ -361,7 +361,7 @@ fn real_wire_bytes_bin8_payload_decodes_as_binary_not_string() {
 #[test]
 fn binary_value_all_ascii_range_round_trips_as_binary() {
     let f = Filter::Eq {
-        field: vec!["blob".to_string()],
+        field: IdPath::new(vec![FieldId::new(19).unwrap()]).unwrap(),
         value: FilterValue::Binary(vec![1, 2, 3]),
     };
     let bytes = rmp_serde::to_vec_named(&f).unwrap();
@@ -380,7 +380,7 @@ fn binary_value_all_ascii_range_round_trips_as_binary() {
 #[test]
 fn binary_value_invalid_utf8_round_trips_as_binary() {
     let f = Filter::Eq {
-        field: vec!["blob".to_string()],
+        field: IdPath::new(vec![FieldId::new(19).unwrap()]).unwrap(),
         value: FilterValue::Binary(vec![0xDE, 0xAD, 0xBE, 0xEF]),
     };
     let bytes = rmp_serde::to_vec_named(&f).unwrap();
@@ -405,7 +405,7 @@ fn binary_value_invalid_utf8_round_trips_as_binary() {
 #[test]
 fn string_value_still_decodes_as_string_after_reorder() {
     let f = Filter::Eq {
-        field: vec!["tag".to_string()],
+        field: IdPath::new(vec![FieldId::new(3).unwrap()]).unwrap(),
         value: FilterValue::String("hello".to_string()),
     };
     let bytes = rmp_serde::to_vec_named(&f).unwrap();
@@ -425,7 +425,7 @@ fn string_value_still_decodes_as_string_after_reorder() {
 #[test]
 fn array_value_still_decodes_as_array_not_binary() {
     let f = Filter::Eq {
-        field: vec!["tags".to_string()],
+        field: IdPath::new(vec![FieldId::new(20).unwrap()]).unwrap(),
         value: FilterValue::Array(vec![
             FilterValue::Int(1),
             FilterValue::Int(2),

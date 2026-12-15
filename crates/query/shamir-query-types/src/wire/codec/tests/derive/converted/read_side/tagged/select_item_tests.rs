@@ -1,7 +1,7 @@
 use crate::filter::FilterValue;
-use crate::read::{AggFunc, AggregateField, SelectExpr, SelectItem};
+use crate::read::{AggFunc, AggregateField, FieldId, IdPath, SelectExpr, SelectItem};
 use crate::wire::codec::tests::derive::typed_error_contract;
-use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{StrictIdsError, wire_decode, wire_encode};
 use serde::{Deserialize, Serialize};
 
 fn deserialize_aggregate_input<'de, D>(deserializer: D) -> Result<Option<FilterValue>, D::Error>
@@ -41,7 +41,7 @@ enum SelectExprTwin {
         right: Box<SelectExprTwin>,
     },
     Field {
-        path: Vec<String>,
+        path: Vec<u64>,
     },
     Literal {
         value: SelectExprValueTwin,
@@ -159,36 +159,30 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
         (
             SelectItem::Expression {
                 expr: SelectExpr::Field {
-                    path: vec!["x".to_string()],
+                    path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                 },
                 alias: None,
             },
             SelectItemTwin::Expression {
-                expr: SelectExprTwin::Field {
-                    path: vec!["x".to_string()],
-                },
+                expr: SelectExprTwin::Field { path: vec![17] },
                 alias: None,
             },
-            vec![
-                0x81, 0x06, 0x81, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, b'x',
-            ],
+            vec![0x81, 0x06, 0x81, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0x11],
         ),
         (
             SelectItem::Expression {
                 expr: SelectExpr::Field {
-                    path: vec!["x".to_string()],
+                    path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                 },
                 alias: Some("lbl".to_string()),
             },
             SelectItemTwin::Expression {
-                expr: SelectExprTwin::Field {
-                    path: vec!["x".to_string()],
-                },
+                expr: SelectExprTwin::Field { path: vec![17] },
                 alias: Some("lbl".to_string()),
             },
             vec![
-                0x81, 0x06, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, b'x', 0x01, 0xa3, b'l',
-                b'b', b'l',
+                0x81, 0x06, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0x11, 0x01, 0xa3, b'l', b'b',
+                b'l',
             ],
         ),
         (
@@ -408,14 +402,14 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
         ),
         // Function args: literal Int(7) + field-reference $ref + $query operand forms.
         // 24 bytes; recount: 81 05 (2) + 82 (1) + [00+a1"f"=3]
-        // + [01+93 + Int FV 81 02 07 + $ref FV 81 07 81 00 91 a1"x" + $query FV 81 08 81 00 a1"q" = 18].
+        // + [01+93 + Int FV 81 02 07 + $ref FV 81 07 81 00 91 11 + $query FV 81 08 81 00 a1"q" = 18].
         (
             SelectItem::Function {
                 name: "f".to_string(),
                 args: vec![
                     FilterValue::Int(7),
                     FilterValue::FieldRef {
-                        path: vec!["x".to_string()],
+                        path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                     },
                     FilterValue::QueryRef {
                         alias: "q".to_string(),
@@ -429,7 +423,7 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
                 args: vec![
                     FilterValue::Int(7),
                     FilterValue::FieldRef {
-                        path: vec!["x".to_string()],
+                        path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                     },
                     FilterValue::QueryRef {
                         alias: "q".to_string(),
@@ -442,7 +436,7 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
                 0x81, 0x05, 0x82, 0x00, 0xa1, b'f', 0x01,
                 0x93, // variant + name + args header
                 0x81, 0x02, 0x07, // Int(7)
-                0x81, 0x07, 0x81, 0x00, 0x91, 0xa1, b'x', // $ref ["x"]
+                0x81, 0x07, 0x81, 0x00, 0x91, 0x11, // $ref [17]
                 0x81, 0x08, 0x81, 0x00, 0xa1, b'q', // $query "q"
             ],
         ),
@@ -471,7 +465,7 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
         // AggregateFn + args [Int(7), $ref["x"]] (literal + field reference):
         // ids {0,1,3,5} -> fixmap4.
         // 22 bytes; recount: 81 04 (2) + 84 (1) + [00+a1"f"=3] + [01+01=2]
-        // + [03 + 92 + Int FV 81 02 07 + $ref FV 81 07 81 00 91 a1"x" = 12]
+        // + [03 + 92 + Int FV 81 02 07 + $ref FV 81 07 81 00 91 11 = 12]
         // + [05+c2=2].
         (
             SelectItem::AggregateFn {
@@ -481,7 +475,7 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
                 args: vec![
                     FilterValue::Int(7),
                     FilterValue::FieldRef {
-                        path: vec!["x".to_string()],
+                        path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                     },
                 ],
                 alias: None,
@@ -494,7 +488,7 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
                 args: vec![
                     FilterValue::Int(7),
                     FilterValue::FieldRef {
-                        path: vec!["x".to_string()],
+                        path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                     },
                 ],
                 alias: None,
@@ -502,7 +496,7 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
             },
             vec![
                 0x81, 0x04, 0x84, 0x00, 0xa1, b'f', 0x01, 0x01, 0x03, 0x92, 0x81, 0x02, 0x07, 0x81,
-                0x07, 0x81, 0x00, 0x91, 0xa1, b'x', 0x05, 0xc2,
+                0x07, 0x81, 0x00, 0x91, 0x11, 0x05, 0xc2,
             ],
         ),
         // AggregateFn + alias "t": ids {0,1,3,4,5} -> fixmap5.

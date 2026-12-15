@@ -1,7 +1,7 @@
 //! Aggregate input presence on the MessagePack wire.
 
 use crate::filter::FilterValue;
-use crate::read::{AggFunc, AggregateField, SelectItem};
+use crate::read::{AggFunc, AggregateField, FieldId, IdPath, SelectItem};
 
 #[test]
 fn literal_null_decodes_as_filter_value() {
@@ -19,7 +19,9 @@ fn aggregate_input_states_roundtrip_msgpack() {
     for input in [
         None,
         Some(FilterValue::Null),
-        Some(FilterValue::field_ref("v")),
+        Some(FilterValue::field_ref(
+            IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+        )),
     ] {
         for item in [
             SelectItem::Aggregate {

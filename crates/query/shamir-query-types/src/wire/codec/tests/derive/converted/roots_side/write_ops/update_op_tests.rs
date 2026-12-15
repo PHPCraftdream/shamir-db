@@ -1,4 +1,4 @@
-use crate::filter::{Filter, FilterValue};
+use crate::filter::{FieldId, Filter, FilterValue, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::write::{UpdateOp, UpdateReturnMode, UpdateSelect};
@@ -7,7 +7,7 @@ use shamir_types::types::value::QueryValue;
 
 fn filter_eq() -> Filter {
     Filter::Eq {
-        field: vec!["status".into()],
+        field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
         value: FilterValue::String("active".into()),
     }
 }

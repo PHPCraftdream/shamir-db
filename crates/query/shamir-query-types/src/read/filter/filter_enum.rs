@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{FieldPath, FilterValue};
+use super::{FilterValue, IdPath};
 use crate::read::SelectExpr;
 use crate::wire::codec::WireCodec;
 
@@ -17,87 +17,87 @@ pub const MAX_FILTER_DEPTH: usize = 64;
 pub enum Filter {
     // Comparison operators
     Eq {
-        field: FieldPath,
+        field: IdPath,
         value: FilterValue,
     },
     Ne {
-        field: FieldPath,
+        field: IdPath,
         value: FilterValue,
     },
     Gt {
-        field: FieldPath,
+        field: IdPath,
         value: FilterValue,
     },
     Gte {
-        field: FieldPath,
+        field: IdPath,
         value: FilterValue,
     },
     Lt {
-        field: FieldPath,
+        field: IdPath,
         value: FilterValue,
     },
     Lte {
-        field: FieldPath,
+        field: IdPath,
         value: FilterValue,
     },
 
     // Pattern matching
     Like {
-        field: FieldPath,
+        field: IdPath,
         pattern: String,
     },
     ILike {
-        field: FieldPath,
+        field: IdPath,
         pattern: String,
     },
     Regex {
-        field: FieldPath,
+        field: IdPath,
         pattern: String,
     },
 
     // Null checks
     IsNull {
-        field: FieldPath,
+        field: IdPath,
     },
     IsNotNull {
-        field: FieldPath,
+        field: IdPath,
     },
 
     // Array/containment operators
     In {
-        field: FieldPath,
+        field: IdPath,
         values: Vec<FilterValue>,
     },
     NotIn {
-        field: FieldPath,
+        field: IdPath,
         values: Vec<FilterValue>,
     },
     Contains {
-        field: FieldPath,
+        field: IdPath,
         value: FilterValue,
     },
     ContainsAny {
-        field: FieldPath,
+        field: IdPath,
         values: Vec<FilterValue>,
     },
     ContainsAll {
-        field: FieldPath,
+        field: IdPath,
         values: Vec<FilterValue>,
     },
 
     // Range
     Between {
-        field: FieldPath,
+        field: IdPath,
         from: FilterValue,
         to: FilterValue,
     },
 
     // Existence
     Exists {
-        field: FieldPath,
+        field: IdPath,
     },
     NotExists {
-        field: FieldPath,
+        field: IdPath,
     },
 
     // Logical operators
@@ -114,7 +114,7 @@ pub enum Filter {
     // Shortcut: field equals value
     #[serde(rename = "field")]
     FieldEq {
-        field: FieldPath,
+        field: IdPath,
         value: FilterValue,
     },
 
@@ -123,7 +123,7 @@ pub enum Filter {
     /// literal, exactly like `FilterValue::Expr`) at MATCH time, then
     /// compared. This is the ONLY comparison shape meaningful inside a
     /// `when` guard (see `QueryEntry.when`), which has no per-row record
-    /// to resolve a `FieldPath` against — unlike `Eq`/`Ne`/`Gt`/`Gte`/`Lt`/
+    /// to resolve a `IdPath` against — unlike `Eq`/`Ne`/`Gt`/`Gte`/`Lt`/
     /// `Lte`/`FieldEq` above, which stay strictly record-field-based and
     /// are used for real per-row WHERE-clause filtering.
     ValueCompare {
@@ -139,7 +139,7 @@ pub enum Filter {
     /// Full-text search on a text field.
     /// mode: "and" (all tokens must match) or "or" (any token matches).
     Fts {
-        field: FieldPath,
+        field: IdPath,
         query: String,
         #[serde(default = "default_fts_mode")]
         mode: String,
@@ -159,7 +159,7 @@ pub enum Filter {
     ///   and retries with a doubled `k′` (up to `MAX_TOPK`) when fewer than
     ///   `k` survive. Default (when `None`) is 2×. Clamped to ≥1×.
     VectorSimilarity {
-        field: FieldPath,
+        field: IdPath,
         query: Vec<f32>,
         k: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,7 +173,7 @@ pub enum Filter {
     /// cmp: "eq" | "lt" | "gt" | "lte" | "gte"
     Computed {
         expr_op: String,
-        field: FieldPath,
+        field: IdPath,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expr_args: Option<Vec<FilterValue>>,
         cmp: String,

@@ -2,7 +2,7 @@
 
 use crate::admin::{CreateIndexOp, CreateTableOp};
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding};
-use crate::filter::{Filter, FilterValue};
+use crate::filter::{FieldId, Filter, FilterValue, IdPath};
 use crate::read::ReadQuery;
 use crate::wire::codec::indexed_keys::IndexedKeys;
 use crate::wire::db_message::{DbRequest, DbResponse};
@@ -128,7 +128,7 @@ fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
         QueryEntry {
             op: BatchOp::Read(ReadQuery {
                 r#where: Some(Filter::Eq {
-                    field: vec!["status".into()],
+                    field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
                     value: FilterValue::String("active".into()),
                 }),
                 ..ReadQuery::new("events")

@@ -1,3 +1,6 @@
+use std::fmt;
+
+use serde::de::{Error, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A nonzero field identifier published by the owning repository.
@@ -22,8 +25,33 @@ impl Serialize for FieldId {
 
 impl<'de> Deserialize<'de> for FieldId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = u64::deserialize(deserializer)?;
-        Self::new(value).ok_or_else(|| serde::de::Error::custom("field id must be nonzero"))
+        deserializer.deserialize_any(FieldIdVisitor)
+    }
+}
+
+struct FieldIdVisitor;
+
+impl<'de> Visitor<'de> for FieldIdVisitor {
+    type Value = FieldId;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a nonzero unsigned field identifier")
+    }
+
+    fn visit_u8<E: Error>(self, value: u8) -> Result<Self::Value, E> {
+        self.visit_u64(u64::from(value))
+    }
+
+    fn visit_u16<E: Error>(self, value: u16) -> Result<Self::Value, E> {
+        self.visit_u64(u64::from(value))
+    }
+
+    fn visit_u32<E: Error>(self, value: u32) -> Result<Self::Value, E> {
+        self.visit_u64(u64::from(value))
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+        FieldId::new(value).ok_or_else(|| E::custom("field id must be nonzero"))
     }
 }
 
