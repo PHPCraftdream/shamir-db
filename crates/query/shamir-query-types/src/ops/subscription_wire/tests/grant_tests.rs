@@ -194,7 +194,7 @@ fn legacy_named_grant_value_is_refused() {
 #[test]
 fn request_directed_grant_decode_keeps_tags_9_and_10() {
     assert!(matches!(
-        QueryResultValue::decode(&hex(GRANT_MARKER_HEX), QueryResultValueKind::Grant),
+        QueryResultValue::decode(&hex(GRANT_INCOMPLETE_HEX), QueryResultValueKind::Grant),
         Ok(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(
             _
         )))

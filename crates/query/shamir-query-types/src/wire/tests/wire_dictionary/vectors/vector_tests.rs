@@ -33,7 +33,7 @@ use crate::batch::{
     ResultEncoding, TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use crate::call::CallOp;
-use crate::read::filter::{Filter, FilterExprOp, ValueCompareOp};
+use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
 use crate::read::{
     AggFunc, At, CorruptRecordRef, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem,
     OrderDirection, Pagination, QueryRecord, SelectItem,
