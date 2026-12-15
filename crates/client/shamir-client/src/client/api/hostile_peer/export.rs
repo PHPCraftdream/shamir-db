@@ -10,8 +10,9 @@
 //! (no serde detail leaked). One valid receipt is the accepted control.
 
 use shamir_collections::new_map;
-use shamir_query_types::admin::ExportPhase;
+use shamir_query_types::admin::{ExportPhase, ExportStatusReceipt};
 use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
+use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::read::{QueryRecord, QueryResult};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
@@ -65,6 +66,28 @@ fn batch_with(alias: &str, record: QueryRecord) -> DbResponse {
     }
 }
 
+fn typed_batch_with(alias: &str, reply: TypedReplyDto) -> DbResponse {
+    let mut results = shamir_collections::new_map();
+    results.insert(
+        alias.to_string(),
+        QueryResult {
+            records: vec![QueryRecord::TypedReply(reply)],
+            ..QueryResult::default()
+        },
+    );
+    DbResponse::Batch {
+        response: BatchResponse {
+            id: QueryValue::Null,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: shamir_collections::new_map(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: shamir_collections::new_map(),
+        },
+    }
+}
+
 async fn scripted_status(
     peer_reply: DbResponse,
 ) -> Result<shamir_query_types::admin::ExportStatusReceipt, ClientError> {
@@ -98,9 +121,20 @@ async fn scripted_status(
 
 #[tokio::test]
 async fn valid_receipt_is_accepted() {
-    let receipt = scripted_status(batch_with(ALIAS, QueryRecord::Direct(receipt_value())))
-        .await
-        .expect("valid receipt must decode");
+    let receipt = scripted_status(typed_batch_with(
+        ALIAS,
+        TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
+            export_id: "job-1".into(),
+            phase: ExportPhase::Exporting,
+            sections: 2,
+            items: 40,
+            bytes: 4096,
+            artifact_name: None,
+            failure: None,
+        }),
+    ))
+    .await
+    .expect("valid receipt must decode");
     assert_eq!(receipt.export_id, "job-1");
     assert_eq!(receipt.phase, ExportPhase::Exporting);
     assert_eq!(receipt.sections, 2);

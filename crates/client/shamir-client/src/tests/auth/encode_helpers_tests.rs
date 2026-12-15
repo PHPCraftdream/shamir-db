@@ -3,6 +3,7 @@
 //! RV-TRANSPORT-TCP-79910BA5).
 
 use shamir_connect::common::envelope::{RequestEnvelopeRef, ResponseEnvelope};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_transport_tcp::framing::write_frame;
 use tokio::io::{duplex, AsyncReadExt, AsyncWrite};
 
@@ -66,7 +67,7 @@ fn rv_client_79910ba5_preframed_scratch_bytes_match_to_msgpack_layout() {
 
 /// A valid framed Pong answer so the production roundtrip completes.
 async fn answer_pong(writer: &mut (impl AsyncWrite + Unpin), rid: u32) {
-    let payload = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode pong");
+    let payload = wire_encode(&DbResponse::Pong).expect("encode pong");
     let env = ResponseEnvelope::ok(Some(rid), payload);
     let bytes = env.to_msgpack().expect("encode response envelope");
     write_frame(writer, &bytes).await.expect("write_frame");
@@ -115,7 +116,7 @@ async fn rv_client_79910ba5_production_roundtrip_bytes_match_envelope_encoding()
     let (res, raw) = tokio::join!(fut, peer);
     res.expect("ping roundtrip ok");
 
-    let req = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode DbRequest::Ping");
+    let req = wire_encode(&DbRequest::Ping).expect("encode DbRequest::Ping");
     let envelope = RequestEnvelopeRef {
         session_id: &client.session_id(),
         request_id: Some(7),

@@ -7,6 +7,7 @@ use std::time::Duration;
 use shamir_collections::TMap;
 use shamir_connect::server::token::{encode_token, generate_token_parts};
 use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
@@ -18,7 +19,7 @@ use crate::builder::query::Query;
 use crate::{ApiToken, ClientError, CloseCause, TokenEndpoint, TokenHttpClient, TokenHttpOptions};
 
 fn pong_body() -> Vec<u8> {
-    rmp_serde::encode::to_vec_named(&DbResponse::Pong).expect("encode pong")
+    wire_encode(&DbResponse::Pong).expect("encode pong")
 }
 
 fn find_head_end(buf: &[u8]) -> Option<usize> {
@@ -160,8 +161,7 @@ async fn with_closing_peer<T, F: Future<Output = T>>(
 
 #[tokio::test]
 async fn connect_once_ping_rejects_typed_non_pong_on_200() {
-    let body = rmp_serde::encode::to_vec_named(&DbResponse::DdlOpStatus { status: None })
-        .expect("encode DDL status");
+    let body = wire_encode(&DbResponse::DdlOpStatus { status: None }).expect("encode DDL status");
     let (err, _) = with_closing_peer(body, |addr| async move {
         let client = TokenHttpClient::connect_once(options(addr))
             .await
@@ -230,7 +230,7 @@ async fn unauthorized_maps_to_http_error() {
 
 #[tokio::test]
 async fn forbidden_maps_to_db_error() {
-    let body = rmp_serde::encode::to_vec_named(&DbResponse::Error {
+    let body = wire_encode(&DbResponse::Error {
         code: "token_read_only".into(),
         message: "read only".into(),
     })
@@ -251,7 +251,7 @@ async fn execute_returns_batch_response() {
         transaction: None,
         interner_delta: TMap::default(),
     };
-    let body = rmp_serde::encode::to_vec_named(&DbResponse::Batch {
+    let body = wire_encode(&DbResponse::Batch {
         response: expected.clone(),
     })
     .expect("encode batch");

@@ -23,6 +23,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::Insert;
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, ResultEncoding};
 use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_query_types::write::InsertOp;
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
@@ -72,7 +73,7 @@ async fn harness(warm: &[(&str, u64)]) -> Harness {
             .await
             .expect("client request frame");
         let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
-        let req: DbRequest = rmp_serde::from_slice(&env.req).expect("decode DbRequest");
+        let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { batch, .. } = req else {
             panic!("expected Execute")
         };
@@ -96,7 +97,7 @@ async fn harness(warm: &[(&str, u64)]) -> Harness {
             transaction: None,
             interner_delta: new_map(),
         };
-        let payload = rmp_serde::to_vec_named(&DbResponse::Batch { response }).unwrap();
+        let payload = wire_encode(&DbResponse::Batch { response }).unwrap();
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
             .unwrap();

@@ -5,6 +5,7 @@ use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_builder::token_admin::create_api_token;
 use shamir_query_types::auth::SecretString;
 use shamir_query_types::hmac::{canonical_db_request, compute_tag_hex, verify_tag_hex};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::token_admin::{
     ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken,
 };
@@ -38,12 +39,12 @@ async fn read_request<R: AsyncRead + Unpin>(reader: &mut R) -> (u32, DbRequest) 
     assert_eq!(envelope.session_id, [0; 32]);
     (
         envelope.request_id.expect("request id"),
-        rmp_serde::from_slice(&envelope.req).expect("request payload"),
+        wire_decode(&envelope.req).expect("request payload"),
     )
 }
 
 async fn answer<W: AsyncWrite + Unpin>(writer: &mut W, id: u32, response: DbResponse) {
-    let payload = rmp_serde::to_vec_named(&response).expect("response payload");
+    let payload = wire_encode(&response).expect("response payload");
     let frame = ResponseEnvelope::ok(Some(id), payload)
         .to_msgpack()
         .expect("response envelope");
