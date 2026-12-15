@@ -20,9 +20,14 @@ pub enum ReplyTypeId {
     SchemaMigrationPlanResultDeferred = 6,
     /// Schema-migration status result.
     SchemaMigrationStatusResultDeferred = 7,
-    /// Real replication status (the live `{subscriptions: [row...]}`
-    /// envelope; the reserved ID 3 stays forbidden).
+    /// Real replication status (the live envelope; ID 3 remains reserved).
     SeedRepositoryStatusLive = 8,
+    /// LIST INDEXES record.
+    ListIndexes = 13,
+    /// Schema receipt.
+    SchemaReceipt = 18,
+    /// DESCRIBE TABLE record.
+    DescribeTable = 25,
 }
 
 impl ReplyTypeId {

@@ -26,70 +26,46 @@ pub struct CreateIndexOp {
     pub create_index: String,
     pub table: String,
     pub fields: Vec<IdPath>,
-    #[serde(default)]
     pub unique: bool,
     /// Register as sorted (value-ordered) index for range / order /
     /// min queries. See doc-comment on the struct.
-    #[serde(default)]
     pub sorted: bool,
-    #[serde(default = "default_repo")]
     pub repo: String,
 
     /// Index type: "btree" (default), "fts", "functional", "vector".
     pub index_type: Option<String>,
 
     /// FTS tokenizer: "whitespace" (default) or "unicode".
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_fts_tokenizer"
-    )]
     pub fts_tokenizer: Option<String>,
 
     /// FTS language hint (for future stemming).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fts_language: Option<String>,
 
     /// Functional index expression operator: "lower", "upper", "trim",
     /// "length", "substring", "mod", "coalesce", "concat".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub functional_op: Option<String>,
 
     /// Additional args for functional expr (e.g., mod divisor).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub functional_args: Option<Vec<QueryValue>>,
 
     /// Vector dimension (required for vector indexes).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_dim: Option<u32>,
 
     /// Vector metric: "l2", "cosine" (default), "dot".
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_vector_metric"
-    )]
     pub vector_metric: Option<String>,
 
     /// Vector quantization (V5.2 #411): "sq8" for SQ8 scalar quantization
     /// (deferred fit at 256 vectors, then a u8-code HNSW graph with
     /// dequant-rescore). `None` / omitted selects the unquantized f32 path.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_vector_quantization"
-    )]
     pub vector_quantization: Option<String>,
 
     /// Covering index: extra fields whose values are stored directly in the
     /// index entry so a covered range query is served from the index alone
     /// (no data-store fetch). Only meaningful for `sorted` indexes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<IdPath>,
 
     /// When `true`, a pre-existing index with the same name is NOT an
     /// error — the operation returns `{"created": false, "existed": true}`.
-    #[serde(default, skip_serializing_if = "is_false")]
     pub if_not_exists: bool,
 }
 

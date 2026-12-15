@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use shamir_types::types::value::QueryValue;
 
 use crate::filter::FilterValue;
-use crate::read::{FieldId, IdPath};
+use crate::read::IdPath;
 use crate::wire::codec::WireCodec;
 
 use super::fk_action::FkAction;
@@ -183,7 +183,7 @@ impl<'de> Deserialize<'de> for FieldRuleDto {
                 "FieldRuleDto requires numeric wire decoding",
             ));
         }
-        FieldRuleWire::deserialize(deserializer)
+        FieldRuleWire::deserialize(deserializer).map(Self::from)
     }
 }
 
@@ -331,7 +331,6 @@ pub struct ForeignKeyDto {
     /// `skip_serializing_if = "FkAction::is_no_action"`. The *builder* default
     /// for a new foreign key is `Restrict` (safe-by-default), set explicitly by
     /// the builder — not via this serde default.
-    #[serde(default, skip_serializing_if = "FkAction::is_no_action")]
     pub on_delete: FkAction,
     /// Referential action on parent update (Phase ②.2a — surface only;
     /// enforcement lands in ②.2b).
@@ -345,7 +344,6 @@ pub struct ForeignKeyDto {
     /// [`foreign_key_on_update`](shamir_query_builder::ddl::schema::FieldBuilder::foreign_key_on_update)
     /// or
     /// [`foreign_key_with_actions`](shamir_query_builder::ddl::schema::FieldBuilder::foreign_key_with_actions).
-    #[serde(default, skip_serializing_if = "FkAction::is_no_action")]
     pub on_update: FkAction,
 }
 

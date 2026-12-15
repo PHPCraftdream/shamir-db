@@ -37,8 +37,8 @@ fn field_id(value: u64) -> crate::read::FieldId {
 
 // ── shared fixtures ─────────────────────────────────────────────────────────
 
-/// The simple rule whose named bytes are pinned by
-/// `constraints_dto_tests.rs:38-57` (`field_rule_keeps_flat_serialization_bytes`).
+/// Hand-derived named fixture bytes are retained only to assert strict named
+/// refusal; this DTO no longer supports the legacy flattened form.
 fn simple_rule() -> FieldRuleDto {
     FieldRuleDto {
         path: id_path(1),
@@ -128,13 +128,8 @@ const MINIMAL_NUMERIC: &[u8] = &[
     0x01, 0xa3, 0x69, 0x6e, 0x74, // type: "int"
 ];
 
-/// Hand-derived named bytes of [`full_rule`] (261 bytes). Key order follows
-/// `FieldRuleNamed`: `path`, `type`, the flattened `ConstraintsDto` in its
-/// declaration order, then `keyset_safe`. Every `Some`/`true` field is
-/// present (21 entries → `map16`). Nested named forms: `NumDto` untagged →
-/// bare int; `FilterValue::Int(42)` untagged → `2a`; `QueryValue` dynamic;
-/// `CompareDto`/`ForeignKeyDto` named string-key maps; `FkAction` snake_case
-/// string with `no_action` skipped (`on_update` absent).
+/// Hand-derived named bytes of [`full_rule`] with a numeric one-segment
+/// foreign-key path. Named DTO serialization and decoding are refused.
 const FULL_NAMED: &[u8] = &[
     0xde, 0x00, 0x15, // map16, 21 entries
     // id — named key: value
@@ -159,9 +154,9 @@ const FULL_NAMED: &[u8] = &[
     0xa1, 0x62, 0xa2, 0x6f, 0x70, 0xa1, 0x3e, // "compare": {"other":["b"],"op":">"}
     0xab, 0x66, 0x6f, 0x72, 0x65, 0x69, 0x67, 0x6e, 0x5f, 0x6b, 0x65, 0x79, 0x83, 0xa9, 0x72, 0x65,
     0x66, 0x5f, 0x74, 0x61, 0x62, 0x6c, 0x65, 0xa1, 0x74, 0xa9, 0x72, 0x65, 0x66, 0x5f, 0x66, 0x69,
-    0x65, 0x6c, 0x64, 0xa1, 0x63, 0xa9, 0x6f, 0x6e, 0x5f, 0x64, 0x65, 0x6c, 0x65, 0x74, 0x65, 0xa8,
+    0x65, 0x6c, 0x64, 0x91, 0x03, 0xa9, 0x6f, 0x6e, 0x5f, 0x64, 0x65, 0x6c, 0x65, 0x74, 0x65, 0xa8,
     0x72, 0x65, 0x73, 0x74, 0x72, 0x69, 0x63,
-    0x74, // "foreign_key": {"ref_table":"t","ref_field":"c","on_delete":"restrict"} (on_update: no_action skipped)
+    0x74, // named field keys with a numeric one-segment ref_field path
     0xa6, 0x75, 0x6e, 0x69, 0x71, 0x75, 0x65, 0xc3, // "unique": true
     0xa8, 0x61, 0x75, 0x74, 0x6f, 0x5f, 0x6e, 0x6f, 0x77, 0xc3, // "auto_now": true
     0xac, 0x61, 0x75, 0x74, 0x6f, 0x5f, 0x6e, 0x6f, 0x77, 0x5f, 0x61, 0x64, 0x64,
@@ -208,8 +203,7 @@ const FULL_NUMERIC: &[u8] = &[
 
 // ── A. named exact bytes ────────────────────────────────────────────────────
 
-/// The pinned named fixture (`constraints_dto_tests.rs:38-57`), kept
-/// verbatim, round-tripping through the manual pair's named branch.
+/// Named field names with a numeric one-segment FK path are refused.
 #[test]
 fn field_rule_named_fixture_round_trips() {
     let rule = simple_rule();
@@ -227,7 +221,7 @@ fn field_rule_named_fixture_round_trips() {
     );
 }
 
-/// Fully populated rule against a hand-derived named literal.
+/// Fully populated rule: named serialization and named payload decoding are refused.
 #[test]
 fn field_rule_named_full_literal_round_trips() {
     let rule = full_rule();
@@ -396,11 +390,10 @@ fn field_rule_numeric_full_round_trip_and_absence() {
     );
 }
 
-// ── D. numeric vs named From equivalence ────────────────────────────────────
+/// ── D. named forms are refused ─────────────────────────────────────────────
 
-/// Decoding the fully populated numeric bytes and the same rule's named
-/// bytes must yield equal `FieldRuleDto` values (single `From`-shaped
-/// conversion from `FieldRuleWire` feeds both branches).
+/// Decoding the fully populated numeric bytes yields the expected DTO;
+/// the corresponding named form is refused.
 #[test]
 fn field_rule_numeric_and_named_decode_to_equal_dto() {
     let rule = full_rule();

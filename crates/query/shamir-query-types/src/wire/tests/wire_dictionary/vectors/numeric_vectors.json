@@ -1564,6 +1564,21 @@
     "hex": "8b00c30103020303030403050306030703080309030a03"
   },
   {
+    "name": "typed-reply-schema-get-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "811282000137018400a17401a17202900301"
+  },
+  {
+    "name": "typed-reply-schema-named-ddl-refused",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8112a174"
+  },
+  {
     "name": "typed-reply-seed-status-empty-envelope",
     "family": "TypedReplyDto",
     "type": "TypedReplyDto",
@@ -4218,11 +4233,49 @@
     "hex": "810d820091a16201a13e"
   },
   {
+    "name": "compare-dto-numeric-path",
+    "family": "CompareDto",
+    "type": "CompareDto",
+    "kind": "accept",
+    "hex": "8200910101a13e"
+  },
+  {
+    "name": "reject-compare-dto-named-path",
+    "family": "CompareDto",
+    "type": "CompareDto",
+    "kind": "reject",
+    "hex": "820091a17801a13e",
+    "error": "decode"
+  },
+  {
     "name": "constraints-dto-foreign-key",
     "family": "ConstraintsDto",
     "type": "ConstraintsDto",
     "kind": "accept",
     "hex": "810e8300a17401a1630201"
+  },
+  {
+    "name": "foreign-key-dto-numeric-ref-field",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "accept",
+    "hex": "8300a1740191030201"
+  },
+  {
+    "name": "reject-foreign-key-dto-multi-segment-ref-field",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "reject",
+    "hex": "8400a1740192020302020301",
+    "error": "decode"
+  },
+  {
+    "name": "reject-foreign-key-dto-named-ref-field",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "reject",
+    "hex": "8200a17401a163",
+    "error": "decode"
   },
   {
     "name": "constraints-dto-unique",
@@ -4259,6 +4312,13 @@
     "kind": "reject",
     "hex": "8600a2697801a174029191a16103c204c205a46d61696e",
     "error": "decode"
+  },
+  {
+    "name": "create-index-op-fields-includes-numeric",
+    "family": "CreateIndexOp",
+    "type": "CreateIndexOp",
+    "kind": "accept",
+    "hex": "8600a2697801a1740291910103c204c205a46d61696e0e9191020fc2"
   },
   {
     "name": "reject-create-index-op-unknown-member",
@@ -4299,6 +4359,13 @@
     "kind": "reject",
     "hex": "00",
     "error": "decode"
+  },
+  {
+    "name": "field-rule-full-numeric",
+    "family": "FieldRuleDto",
+    "type": "FieldRuleDto",
+    "kind": "accept",
+    "hex": "de001500910101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa475756964108200910201a13e118300a1740103020112c313c314c3"
   },
   {
     "name": "readquery-smallest",
@@ -4355,6 +4422,21 @@
     "type": "AddSchemaRuleOp",
     "kind": "accept",
     "hex": "8300a5757365727301a46d61696e028400910101a6737472696e6703c30a02"
+  },
+  {
+    "name": "remove-schema-rule-numeric-path",
+    "family": "RemoveSchemaRuleOp",
+    "type": "RemoveSchemaRuleOp",
+    "kind": "accept",
+    "hex": "8300a17401a46d61696e029101"
+  },
+  {
+    "name": "reject-remove-schema-rule-named-path",
+    "family": "RemoveSchemaRuleOp",
+    "type": "RemoveSchemaRuleOp",
+    "kind": "reject",
+    "hex": "8300a17401a46d61696e0291a178",
+    "error": "decode"
   },
   {
     "name": "create-table-minimal",
@@ -5018,72 +5100,5 @@
     "kind": "reject",
     "error": "decode",
     "hex": "81090285"
-  },
-  {
-    "name": "reject-compare-dto-named-path",
-    "family": "CompareDto",
-    "type": "CompareDto",
-    "kind": "reject",
-    "hex": "820091a17801a13e",
-    "error": "decode"
-  },
-  {
-    "name": "reject-foreign-key-dto-named-ref-field",
-    "family": "ForeignKeyDto",
-    "type": "ForeignKeyDto",
-    "kind": "reject",
-    "hex": "8200a17401a163",
-    "error": "decode"
-  },
-  {
-    "name": "reject-remove-schema-rule-named-path",
-    "family": "RemoveSchemaRuleOp",
-    "type": "RemoveSchemaRuleOp",
-    "kind": "reject",
-    "hex": "8300a17401a46d61696e0291a178",
-    "error": "decode"
-  },
-  {
-    "name": "create-index-op-fields-includes-numeric",
-    "family": "CreateIndexOp",
-    "type": "CreateIndexOp",
-    "kind": "accept",
-    "hex": "8600a2697801a1740291910103c204c205a46d61696e0e9191020fc2"
-  },
-  {
-    "name": "field-rule-full-numeric",
-    "family": "FieldRuleDto",
-    "type": "FieldRuleDto",
-    "kind": "accept",
-    "hex": "de001500910101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa475756964108200910201a13e118300a1740103020112c313c314c3"
-  },
-  {
-    "name": "compare-dto-numeric-path",
-    "family": "CompareDto",
-    "type": "CompareDto",
-    "kind": "accept",
-    "hex": "8200910101a13e"
-  },
-  {
-    "name": "foreign-key-dto-numeric-ref-field",
-    "family": "ForeignKeyDto",
-    "type": "ForeignKeyDto",
-    "kind": "accept",
-    "hex": "8300a1740191030201"
-  },
-  {
-    "name": "reject-foreign-key-dto-multi-segment-ref-field",
-    "family": "ForeignKeyDto",
-    "type": "ForeignKeyDto",
-    "kind": "reject",
-    "hex": "8200a17401920203",
-    "error": "decode"
-  },
-  {
-    "name": "remove-schema-rule-numeric-path",
-    "family": "RemoveSchemaRuleOp",
-    "type": "RemoveSchemaRuleOp",
-    "kind": "accept",
-    "hex": "8300a17401a46d61696e029101"
   }
 ]

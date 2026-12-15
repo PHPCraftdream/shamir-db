@@ -1,5 +1,5 @@
 use super::body::{Encoder, SchemaMigrationCanonicalError};
-use crate::admin::types::schema_ops::{FieldRuleDto, NumDto};
+use crate::admin::types::schema_ops::NumDto;
 use crate::admin::types::{
     AddSchemaRuleOp, AlterFunctionOp, BindValidatorOp, CheckFunctionOp, CreateIndexOp,
     CreateTableOp, RemoveSchemaRuleOp, RenameFunctionOp, RenameIndexOp, RenameTableOp,
