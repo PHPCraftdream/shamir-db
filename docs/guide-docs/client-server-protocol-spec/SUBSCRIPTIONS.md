@@ -458,9 +458,7 @@ builder only" in `CLAUDE.md`):
 
 The dictionary (`wire-dictionary.json`) now registers three INDEPENDENT
 roots for the numeric subscription path (report 451 §2). They are typed
-readers and canonical writers only — **no writer is enabled**; the live
-profile is still the named forms of §§6–9. The named projections of §6 stay
-byte-identical; these numeric forms never replace the named envelope.
+readers and canonical writers; current branch emission behavior is described below. Status: subject to owner decision, see open questions. The numeric-only database wire does not convert SDK-facing named concepts into wire field names; ids are mapped through the dictionary.
 
 - **`SubscriptionResultValue`** — the slot-qualified grant union at
   `results[alias].value`: a one-entry unsigned map `{9: SubscribeGrant}` /
@@ -485,7 +483,7 @@ byte-identical; these numeric forms never replace the named envelope.
   `{0: table:str, 1: op(0=put/1=delete), 2: key, 3?: value, 4:
   commit_version:u64}`; `Keys` = `{0,1,2,3: commit_version}` with NO value
   member. The op discriminants are the numeric `ChangeOpKind` values; the
-  named format keeps spelling lower-case `put`/`delete` strings. Absent vs
+  SDK representation uses named `put`/`delete` concepts; the wire event metadata remains subject to owner decision. Status: subject to owner decision, see open questions. Absent vs
   PRESENT nil user value is preserved by member presence (a present nil is
   never dropped; `Delete` never carries a value). `key`/`value` are literal
   `QueryValue` cells — string keys, `$` names, bins or nil — with no

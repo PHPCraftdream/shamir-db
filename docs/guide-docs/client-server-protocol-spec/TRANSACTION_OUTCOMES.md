@@ -1,8 +1,6 @@
 # Transaction outcomes and execution error codes
 
-Reference for the current implementation; additive fields must be tolerated by
-clients. The payload is named-field MessagePack; JSON below illustrates only the
-wire format, not query construction.
+Reference for current transaction outcome semantics; additive fields must be tolerated by clients. JSON examples below illustrate decoded SDK-level values, not the wire representation. The wire is numeric-only; the SDK maps dictionary ids to named client-facing APIs. Numeric ids and field positions are defined by [wire-dictionary.json](wire-dictionary.json).
 
 ## TransactionInfo
 
@@ -160,7 +158,7 @@ state/reason tags, and invalid sampled-prefix arithmetic are malformed, never
 inferred to be visible. `is_committed()` remains a commit-decision predicate;
 `is_visible()` independently checks committed status and `state: "visible"`.
 
-The named-field MessagePack shapes are illustrated as JSON:
+For numeric wire ids and field positions, use [wire-dictionary.json](wire-dictionary.json). The JSON below illustrates decoded SDK-level transaction metadata, not the wire representation:
 
 ```json
 {
