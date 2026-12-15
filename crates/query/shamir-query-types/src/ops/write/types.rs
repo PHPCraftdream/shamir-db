@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use shamir_types::types::value::QueryValue;
 
-use crate::filter::Filter;
+use crate::read::FieldTarget;
 use crate::write::insert_conflict::InsertConflict;
 use crate::write::operand::{
     deserialize_value, deserialize_values, serialize_value, serialize_values,
@@ -44,7 +44,7 @@ pub struct UpdateSelect {
     pub return_mode: UpdateReturnMode,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fields: Option<Vec<String>>,
+    pub fields: Option<Vec<FieldTarget>>,
 }
 
 /// Configuration for returning records from DELETE operation.
@@ -57,7 +57,7 @@ pub struct UpdateSelect {
 #[serde(deny_unknown_fields)]
 pub struct DeleteSelect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fields: Option<Vec<String>>,
+    pub fields: Option<Vec<FieldTarget>>,
 }
 
 /// Optional projection applied to records returned from INSERT.
@@ -72,7 +72,7 @@ pub struct DeleteSelect {
 #[serde(deny_unknown_fields)]
 pub struct InsertSelect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fields: Option<Vec<String>>,
+    pub fields: Option<Vec<FieldTarget>>,
 }
 
 // ============================================================================

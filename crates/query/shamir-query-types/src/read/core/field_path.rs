@@ -112,7 +112,7 @@ pub struct OutputSlot(pub u64);
 pub struct LabelSlot(pub String);
 
 /// A field source or a request-local projected column.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum FieldTarget {
     Source(IdPath),
     Output(OutputSlot),

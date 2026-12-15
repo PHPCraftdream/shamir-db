@@ -13,7 +13,6 @@ fn literal_null_decodes_as_filter_value() {
     assert_eq!(rmp_serde::to_vec_named(&FilterValue::Null).unwrap(), [0xc0]);
 }
 
-/// Red before the presence deserializer: Some(Null) decodes as None.
 #[test]
 fn aggregate_input_states_roundtrip_msgpack() {
     for input in [
@@ -26,14 +25,14 @@ fn aggregate_input_states_roundtrip_msgpack() {
         for item in [
             SelectItem::Aggregate {
                 func: AggFunc::Count,
-                field: AggregateField::Field(vec!["v".into()]),
+                field: AggregateField::Field(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
                 input: input.clone(),
                 alias: None,
                 distinct: false,
             },
             SelectItem::AggregateFn {
                 name: "median".into(),
-                field: AggregateField::Field(vec!["v".into()]),
+                field: AggregateField::Field(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
                 input: input.clone(),
                 args: Vec::new(),
                 alias: None,

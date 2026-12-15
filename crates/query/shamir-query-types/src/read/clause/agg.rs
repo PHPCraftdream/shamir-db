@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::filter::FieldPath;
+use crate::read::IdPath;
 use crate::wire::codec::WireCodec;
 
 /// Aggregation functions
@@ -22,7 +22,7 @@ pub enum AggFunc {
 #[wire_codec(crate = "crate")]
 pub enum AggregateField {
     /// Regular field
-    Field(FieldPath),
+    Field(IdPath),
     /// All fields (*)
     All,
 }

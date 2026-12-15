@@ -53,9 +53,9 @@ enum SelectExprTwin {
 enum SelectItemTwin {
     All,
     Field {
-        path: Vec<String>,
+        path: crate::read::FieldTarget,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<crate::read::OutputSlot>,
     },
     Aggregate {
         func: AggFunc,
@@ -67,13 +67,13 @@ enum SelectItemTwin {
         )]
         input: Option<FilterValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<crate::read::OutputSlot>,
         #[serde(default)]
         distinct: bool,
     },
     CountAll {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<crate::read::OutputSlot>,
     },
     AggregateFn {
         name: String,
@@ -87,7 +87,7 @@ enum SelectItemTwin {
         #[serde(default)]
         args: Vec<FilterValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<crate::read::OutputSlot>,
         #[serde(default)]
         distinct: bool,
     },
@@ -96,13 +96,13 @@ enum SelectItemTwin {
         #[serde(default)]
         args: Vec<FilterValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<crate::read::OutputSlot>,
     },
     #[serde(rename = "expr")]
     Expression {
         expr: SelectExprTwin,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<crate::read::OutputSlot>,
     },
 }
 
@@ -112,11 +112,15 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
         (SelectItem::All, SelectItemTwin::All, vec![0x00]),
         (
             SelectItem::Field {
-                path: vec!["catalog".to_string(), "orders".to_string()],
+                path: crate::read::FieldTarget::Source(
+                    crate::read::IdPath::new(vec![crate::read::FieldId::new(17).unwrap()]).unwrap(),
+                ),
                 alias: None,
             },
             SelectItemTwin::Field {
-                path: vec!["catalog".to_string(), "orders".to_string()],
+                path: crate::read::FieldTarget::Source(
+                    crate::read::IdPath::new(vec![crate::read::FieldId::new(17).unwrap()]).unwrap(),
+                ),
                 alias: None,
             },
             vec![
@@ -126,12 +130,16 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
         ),
         (
             SelectItem::Field {
-                path: vec!["catalog".to_string(), "orders".to_string()],
-                alias: Some("order_label".to_string()),
+                path: crate::read::FieldTarget::Source(
+                    crate::read::IdPath::new(vec![crate::read::FieldId::new(17).unwrap()]).unwrap(),
+                ),
+                alias: Some(crate::read::OutputSlot(0)),
             },
             SelectItemTwin::Field {
-                path: vec!["catalog".to_string(), "orders".to_string()],
-                alias: Some("order_label".to_string()),
+                path: crate::read::FieldTarget::Source(
+                    crate::read::IdPath::new(vec![crate::read::FieldId::new(17).unwrap()]).unwrap(),
+                ),
+                alias: Some(crate::read::OutputSlot(0)),
             },
             vec![
                 0x81, 0x01, 0x82, 0x00, 0x92, 0xa7, b'c', b'a', b't', b'a', b'l', b'o', b'g', 0xa6,
@@ -174,11 +182,11 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
                 expr: SelectExpr::Field {
                     path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                 },
-                alias: Some("lbl".to_string()),
+                alias: Some(crate::read::OutputSlot(0)),
             },
             SelectItemTwin::Expression {
                 expr: SelectExprTwin::Field { path: vec![17] },
-                alias: Some("lbl".to_string()),
+                alias: Some(crate::read::OutputSlot(0)),
             },
             vec![
                 0x81, 0x06, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0x11, 0x01, 0xa3, b'l', b'b',
@@ -230,7 +238,9 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
     // Literal named string-key map: {"type":"field","path":["catalog","orders"]}.
     assert_eq!(
         rmp_serde::to_vec_named(&SelectItem::Field {
-            path: vec!["catalog".to_string(), "orders".to_string()],
+            path: crate::read::FieldTarget::Source(
+                crate::read::IdPath::new(vec![crate::read::FieldId::new(17).unwrap()]).unwrap()
+            ),
             alias: None,
         })
         .unwrap(),

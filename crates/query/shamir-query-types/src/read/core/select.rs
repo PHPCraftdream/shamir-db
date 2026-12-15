@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::filter::{FieldPath, FilterValue};
-use crate::read::{AggFunc, AggregateField, SelectExpr};
+use crate::filter::FilterValue;
+use crate::read::{AggFunc, AggregateField, FieldTarget, OutputSlot, SelectExpr};
 use crate::wire::codec::WireCodec;
 
 /// Called only for a present field; `serde(default)` handles absence as None.
@@ -37,13 +37,14 @@ impl Select {
     }
 
     /// Select specific fields
-    pub fn fields(fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    pub fn fields(fields: impl IntoIterator<Item = FieldTarget>) -> Self {
         Select {
             items: fields
                 .into_iter()
-                .map(|f| SelectItem::Field {
-                    path: vec![f.into()],
-                    alias: None,
+                .enumerate()
+                .map(|(slot, path)| SelectItem::Field {
+                    path,
+                    alias: Some(OutputSlot(slot as u64)),
                 })
                 .collect(),
             distinct: false,
@@ -72,9 +73,9 @@ pub enum SelectItem {
 
     /// Select a field with optional alias
     Field {
-        path: FieldPath,
+        path: FieldTarget,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<OutputSlot>,
     },
 
     /// Aggregation function
@@ -92,7 +93,7 @@ pub enum SelectItem {
         )]
         input: Option<FilterValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<OutputSlot>,
         #[serde(default)]
         distinct: bool,
     },
@@ -100,7 +101,7 @@ pub enum SelectItem {
     /// Count all records
     CountAll {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<OutputSlot>,
     },
 
     /// Library aggregate dispatched by name through the funclib aggregate
@@ -131,7 +132,7 @@ pub enum SelectItem {
         #[serde(default)]
         args: Vec<FilterValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<OutputSlot>,
         #[serde(default)]
         distinct: bool,
     },
@@ -146,7 +147,7 @@ pub enum SelectItem {
         #[serde(default)]
         args: Vec<FilterValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<OutputSlot>,
     },
 
     /// Expression (computed fields) — a simple arithmetic expression tree
@@ -163,6 +164,6 @@ pub enum SelectItem {
     Expression {
         expr: SelectExpr,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
+        alias: Option<OutputSlot>,
     },
 }

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::filter::FieldPath;
+use crate::read::FieldTarget;
 
 /// ORDER BY clause
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -19,14 +19,14 @@ impl OrderBy {
     }
 
     /// Order by single field ascending
-    pub fn asc(field: impl Into<String>) -> Self {
+    pub fn asc(field: FieldTarget) -> Self {
         OrderBy {
             items: vec![OrderByItem::asc(field)],
         }
     }
 
     /// Order by single field descending
-    pub fn desc(field: impl Into<String>) -> Self {
+    pub fn desc(field: FieldTarget) -> Self {
         OrderBy {
             items: vec![OrderByItem::desc(field)],
         }
@@ -37,7 +37,7 @@ impl OrderBy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrderByItem {
-    pub field: FieldPath,
+    pub field: FieldTarget,
     #[serde(default)]
     pub direction: OrderDirection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,17 +45,17 @@ pub struct OrderByItem {
 }
 
 impl OrderByItem {
-    pub fn asc(field: impl Into<String>) -> Self {
+    pub fn asc(field: FieldTarget) -> Self {
         OrderByItem {
-            field: vec![field.into()],
+            field,
             direction: OrderDirection::Asc,
             nulls: None,
         }
     }
 
-    pub fn desc(field: impl Into<String>) -> Self {
+    pub fn desc(field: FieldTarget) -> Self {
         OrderByItem {
-            field: vec![field.into()],
+            field,
             direction: OrderDirection::Desc,
             nulls: None,
         }

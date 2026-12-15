@@ -1,7 +1,7 @@
 //! SelectExpr — simple expressions for computed fields.
 
 use crate::read::filter::{FilterExpr, FilterExprOp, FilterValue};
-use crate::read::IdPath;
+use crate::read::FieldTarget;
 use crate::wire::codec::WireCodec;
 
 /// Simple expressions (for future expansion)
@@ -34,7 +34,7 @@ pub enum SelectExpr {
 
     // Field reference
     Field {
-        path: IdPath,
+        path: FieldTarget,
     },
 
     // Literal value
@@ -53,8 +53,8 @@ impl SelectExpr {
     /// `FilterExpr`/`FilterValue`'s already-implemented-and-evaluated shape:
     /// `Add`/`Sub`/`Mul`/`Div` map onto the identical `FilterExprOp`
     /// variants, `Field { path }` maps onto `FilterValue::FieldRef { path }`
-    /// (both share the exact same `IdPath` type — no lossy
-    /// conversion needed), and each `SelectExprValue` literal maps 1:1 onto
+    /// (both share the exact same `FieldTarget` type — no lossy conversion
+    /// needed), and each `SelectExprValue` literal maps 1:1 onto
     /// its `FilterValue` literal counterpart.
     pub fn to_filter_value(&self) -> FilterValue {
         match self {
