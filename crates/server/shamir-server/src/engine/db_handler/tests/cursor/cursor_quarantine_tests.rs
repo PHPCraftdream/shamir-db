@@ -27,8 +27,7 @@ use shamir_query_builder::wire::admin::get_record;
 use shamir_query_builder::write::{insert, Insert};
 use shamir_query_types::admin::{ReplDirection, ReplMode, ResourceRef};
 use shamir_query_types::read::{QueryRecord, ReadQuery};
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
 use shamir_types::types::record_id::RecordId;

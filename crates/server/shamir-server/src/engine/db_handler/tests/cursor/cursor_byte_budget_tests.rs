@@ -26,8 +26,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::{OrderBy, ReadQuery};
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
 use crate::byte_budget::{run_with_guard_slot, take_stashed_guard, ByteBudget, ByteBudgetGuard};

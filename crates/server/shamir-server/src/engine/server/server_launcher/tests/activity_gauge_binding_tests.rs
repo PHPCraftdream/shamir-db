@@ -64,7 +64,7 @@ use shamir_query_builder::write::{insert, Insert};
 use shamir_query_types::admin::activity::{
     ActivityKind, ActivityRequestState, ActivityRow, ActivityScope, CancelOutcome, ListActivityReq,
 };
-use shamir_query_types::batch::{BatchLimits, BatchRequest, BatchResponse};
+use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::decode_db_response;
 use shamir_query_types::wire::{CursorId, DbRequest};

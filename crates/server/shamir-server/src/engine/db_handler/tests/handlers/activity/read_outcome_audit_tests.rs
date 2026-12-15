@@ -36,7 +36,7 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::wire::admin::get_record;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::QueryRecord;
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use shamir_types::types::record_id::RecordId;
