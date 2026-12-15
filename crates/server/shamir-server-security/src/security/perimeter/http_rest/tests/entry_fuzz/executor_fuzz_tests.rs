@@ -534,8 +534,9 @@ fn raw_numeric_cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
 fn numeric_spliced_nested_execute_request(depth: usize) -> Vec<u8> {
     // The shallow producer request holds exactly one `{6: [Null]}` filter value;
     // the requested depth is spliced in below, never built recursively.
-    let filter =
-        shamir_query_types::filter::FilterValue::Array(vec![shamir_query_types::filter::FilterValue::Null]);
+    let filter = shamir_query_types::filter::FilterValue::Array(vec![
+        shamir_query_types::filter::FilterValue::Null,
+    ]);
     let mut batch = shamir_query_builder::batch::Batch::new();
     batch.id("v");
     batch.query(

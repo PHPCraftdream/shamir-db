@@ -424,7 +424,11 @@ async fn malformed_transaction_and_invalid_reason_shapes_are_kind_three() {
         ),
         (
             "aborted reason non-string",
-            raw_response_with_transaction(Some(transaction("aborted", Some(QueryValue::Int(9)), None))),
+            raw_response_with_transaction(Some(transaction(
+                "aborted",
+                Some(QueryValue::Int(9)),
+                None,
+            ))),
         ),
         (
             "committed present non-string reason",
