@@ -87,7 +87,7 @@ impl Executor {
         };
         let decoded = match wire_decode::<DbRequest>(&body) {
             Ok(decoded) => decoded,
-            Err(err) => {
+            Err(_) => {
                 let body = encode_reply(
                     &DbResponse::Error {
                         code: "invalid_request".into(),
@@ -110,12 +110,8 @@ impl Executor {
                 };
             }
         };
-        let reply_codec = if metadata.bodyless {
-            codec
-        } else {
-            decoded.codec
-        };
-        match encode_reply(&DbResponse::Pong, reply_codec) {
+        let _ = decoded;
+        match encode_reply(&DbResponse::Pong, codec) {
             Ok(body) => ExecOutcome {
                 status: ExecStatus::Ok,
                 body: Bytes::from(body),
