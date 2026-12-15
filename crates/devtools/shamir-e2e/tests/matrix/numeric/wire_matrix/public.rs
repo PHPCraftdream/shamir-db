@@ -152,7 +152,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         .execute(db, list.build())
         .await
         .expect("admin catalogue request");
-    assert!(admin_response.results["databases"].records.len() >= 1);
+    assert!(!admin_response.results["databases"].records.is_empty());
 
     let mut receipt_batch = Batch::new();
     receipt_batch.id("a5-receipt-write");

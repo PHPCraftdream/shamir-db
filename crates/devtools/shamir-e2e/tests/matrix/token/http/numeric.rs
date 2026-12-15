@@ -265,6 +265,7 @@ fn numeric_request_body(batch: &BatchRequest) -> Vec<u8> {
     wire_encode(&subscription_execute_request(batch.clone())).expect("numeric request body encode")
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rest_numeric_subscribe_and_unsubscribe_posts_are_refused_400() {
     let guard = FlakeGuard::new("rest numeric subscription refusal leg");
     let fixture = boot().await;

@@ -101,7 +101,7 @@ async fn wire_matrix_public_client_post_auth_requests_are_numeric() {
     client.ping().await.expect("numeric ping succeeds");
     create_db_and_items(&client, "a5_byte_tap").await;
 
-    let requests = captures.lock().expect("capture lock");
+    let requests = captures.lock().expect("capture lock").clone();
     assert!(requests.len() >= 3, "post-auth DB requests were captured");
     for body in requests.iter() {
         assert_eq!(
@@ -111,7 +111,6 @@ async fn wire_matrix_public_client_post_auth_requests_are_numeric() {
         );
         let _: DbRequest = wire_decode(body).expect("numeric DB request decodes strictly");
     }
-    drop(requests);
     client.close().await;
     matrix.shutdown().await;
     let _ = forwarder.join();
