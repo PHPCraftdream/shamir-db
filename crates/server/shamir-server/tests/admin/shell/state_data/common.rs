@@ -71,7 +71,13 @@ pub(super) const STAMP_OUTCOMES: &[&str] = &[
 /// nonempty command id whose lowercase form contains `command_part`, and
 /// `kind: result`.
 pub(super) fn data(run: &ShellRun, command_part: &str) -> Value {
-    assert_eq!(run.exit_code, 0, "shell command failed (exit code only)");
+    assert_eq!(
+        run.exit_code,
+        0,
+        "shell command failed: exit {}, stderr: {}",
+        run.exit_code,
+        String::from_utf8_lossy(&run.stderr)
+    );
     let line = run
         .stdout
         .strip_suffix(b"\n")
