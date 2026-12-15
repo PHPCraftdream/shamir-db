@@ -85,11 +85,10 @@ async fn subscribe_via_macro() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     ));
     let sub_id = sub_id_of(&resp, "m");
 
@@ -156,11 +155,10 @@ async fn value_filter_on_put_is_respected() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     ));
     let sub_id = sub_id_of(&resp, "m");
     settle().await;
