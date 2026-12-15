@@ -152,6 +152,10 @@ export function projectQueryResult(value: unknown): unknown {
       // serde skips an absent Option on the named side: drop, never emit.
       continue;
     }
+    // `skip_serializing_if`: `skipped == false` and an empty `corrupt_records`
+    // are absent on the named path.
+    if (field.wire === 'skipped' && raw === false) continue;
+    if (field.wire === 'corrupt_records' && Array.isArray(raw) && raw.length === 0) continue;
     if (field.wire === 'records' && Array.isArray(raw)) {
       out[field.wire] = raw.map((item) => projectRecord(item));
       continue;
