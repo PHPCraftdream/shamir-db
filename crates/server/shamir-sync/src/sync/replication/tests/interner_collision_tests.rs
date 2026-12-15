@@ -11,6 +11,7 @@ use shamir_query_builder::ddl::create_index;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::response::BatchResponseExt;
 use shamir_query_builder::write::{doc, insert};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::ReplResponse;
 use tokio_util::sync::CancellationToken;
 
@@ -55,7 +56,12 @@ impl ReplSource for EmittedSource {
             gap_first: None,
             gap_through: None,
             leader_epoch: self.leader.epoch(),
-            events: rmp_serde::to_vec_named(std::slice::from_ref(&self.event)).unwrap(),
+            events: wire_encode(
+                &crate::replication::follower_loop::test_support::wire_events(
+                    std::slice::from_ref(&self.event),
+                ),
+            )
+            .unwrap(),
             gap_at: None,
             current_version: self.event.event.commit_version,
         })

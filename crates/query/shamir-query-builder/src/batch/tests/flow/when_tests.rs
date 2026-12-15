@@ -438,6 +438,6 @@ fn abort_on_skip_msgpack_matches_batch_request_serde() {
         .abort_on_skip(&guarded);
 
     let request = batch.try_build().unwrap();
-    let expected = rmp_serde::to_vec_named(&request).unwrap();
+    let expected = shamir_query_types::wire::codec::wire_encode(&request).unwrap();
     assert_eq!(batch.to_msgpack().unwrap(), expected);
 }

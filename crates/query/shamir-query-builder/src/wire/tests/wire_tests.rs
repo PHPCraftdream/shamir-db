@@ -88,7 +88,7 @@ fn batch_msgpack_roundtrips() {
     batch.query("u", Query::from("users").where_eq("active", true));
 
     let bytes = batch.to_msgpack().unwrap();
-    let parsed: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
+    let parsed: BatchRequest = shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
 
     assert_eq!(parsed, batch.build());
 }
@@ -103,7 +103,7 @@ fn batch_to_msgpack_roundtrips() {
     batch.query("u", Query::from("users").where_eq("active", true));
 
     let bytes = batch.to_msgpack().unwrap();
-    let decoded: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
+    let decoded: BatchRequest = shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
 
     assert_eq!(decoded, batch.build());
 }
@@ -115,7 +115,7 @@ fn batch_to_msgpack_via_trait_roundtrips() {
 
     let built = batch.build();
     let bytes = built.to_msgpack().unwrap();
-    let decoded: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
+    let decoded: BatchRequest = shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
 
     assert_eq!(decoded, built);
 }
@@ -143,7 +143,8 @@ fn read_query_to_query_value() {
 fn read_query_to_msgpack_roundtrips() {
     let rq = Query::from("tasks").where_eq("done", false).build();
     let bytes = rq.to_msgpack().unwrap();
-    let decoded: shamir_query_types::read::ReadQuery = rmp_serde::from_slice(&bytes).unwrap();
+    let decoded: shamir_query_types::read::ReadQuery =
+        shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
 
     assert_eq!(decoded, rq);
 }
@@ -159,7 +160,7 @@ fn multi_op_batch_msgpack_roundtrip() {
     batch.query("o", Query::from("orders").where_gt("total", 100));
 
     let bytes = batch.to_msgpack().unwrap();
-    let decoded: BatchRequest = rmp_serde::from_slice(&bytes).unwrap();
+    let decoded: BatchRequest = shamir_query_types::wire::codec::wire_decode(&bytes).unwrap();
 
     assert_eq!(decoded, batch.build());
 }
