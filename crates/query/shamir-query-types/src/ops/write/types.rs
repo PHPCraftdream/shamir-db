@@ -155,6 +155,10 @@ impl Serialize for InsertOp {
                 "InsertOp requires numeric wire encoding",
             ));
         }
+        for record in &self.records_idmsgpack {
+            crate::wire::preflight::raw_cursor::walk_storage_value(record)
+                .map_err(serde::ser::Error::custom)?;
+        }
         let mut member_count = 1;
         if !self.records_idmsgpack.is_empty() {
             member_count += 1;

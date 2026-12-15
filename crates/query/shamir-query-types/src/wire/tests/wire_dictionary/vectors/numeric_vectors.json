@@ -3785,6 +3785,11 @@
   {"name": "insertop-reject-onconflict-unknown-action", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40581c40101070482009191010101"},
   {"name": "insertop-reject-onconflict-wrong-slot", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40581c401010704820091910101c0"},
   {"name": "insertop-reject-onconflict-truncated", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40581c40101070482"},
+  {"name": "insertop-returning-address", "family": "InsertOp", "type": "InsertOp", "kind": "accept", "hex": "8400a1740291c40b81c4011181c4022c01a15a038100919111"},
+  {"name": "insertop-reject-record-array", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a17402919191c40107"},
+  {"name": "insertop-reject-record-multiple-values", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a1740291c4020107"},
+  {"name": "insertop-reject-record-noncanonical-field-key", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a1740291c40681c402010007"},
+  {"name": "insertop-reject-trailing-bytes", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8200a575736572730291c40581c401010700"},
   {
     "name": "update-select-changed-fields",
     "family": "UpdateSelect",
