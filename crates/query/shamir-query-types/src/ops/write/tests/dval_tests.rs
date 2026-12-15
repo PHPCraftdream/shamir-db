@@ -30,7 +30,7 @@ fn dval_requires_numeric_wire_mode() {
         rmp_serde::to_vec_named(&DVal::Executable(FilterValue::Param {
             slot: crate::read::BindingSlot(1),
         }))
-            .is_err()
+        .is_err()
     );
 }
 
@@ -43,8 +43,8 @@ fn document_map_decoder_rejects_non_bin_and_noncanonical_keys() {
 #[test]
 fn executable_extension_accepts_only_top_level_executable_values() {
     let value = DVal::Executable(FilterValue::Param {
-            slot: crate::read::BindingSlot(1),
-        });
+        slot: crate::read::BindingSlot(1),
+    });
     let bytes = wire_encode(&value).unwrap();
     assert_eq!(bytes, [0xc7, 0x04, 0x01, 0x81, 0x0c, 0xa1, b'p']);
     assert_eq!(wire_decode::<DVal>(&bytes).unwrap(), value);
@@ -52,8 +52,9 @@ fn executable_extension_accepts_only_top_level_executable_values() {
     assert!(wire_decode::<DVal>(&[0xd4, 0x01, 0x02]).is_err());
     assert!(wire_decode::<DVal>(&[0xc7, 0x03, 0x01, 0x81, 0x02, 0x01]).is_err());
     let payload = wire_encode(&FilterValue::Param {
-            slot: crate::read::BindingSlot(1),
-        }).unwrap();
+        slot: crate::read::BindingSlot(1),
+    })
+    .unwrap();
     let mut trailing = vec![0xc7, (payload.len() + 1) as u8, 0x01];
     trailing.extend(payload);
     trailing.push(0x00);
