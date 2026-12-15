@@ -12,8 +12,13 @@ new question Q8, as given by the owner on 2026-12-15. Binding.
    map names to numbers; the server needs no mapping.
 2. Plain objects are returned only by the service and monitoring REST endpoints, which are
    not OQL/DDL. They stay as they are.
-3. User data keys (record field names chosen by the user) are not mapped to numbers by this
-   program.
+3. User data keys (field names chosen by the user) never travel over the network as text
+   either. The user writes text keys in the query; the client interner maps them to numeric
+   ids by the rules downloaded from the server (field map), and the server works with ids
+   only. Replies carry ids and the client de-interns. The `name` result encoding, named
+   `values` rows and any text field key on the wire are therefore retired like every other
+   named form. Scope of table, database and index identifiers is an open question (see
+   `2026-12-15-intern-scope.md` once produced).
 
 ## Derived answers
 
@@ -26,7 +31,7 @@ new question Q8, as given by the owner on 2026-12-15. Binding.
 | Q5 shell output, SDK property names | Readable names for people; hidden named byte round trips removed. |
 | Q6 replication Pull events | Numeric: server-to-server channel carrying OQL/DDL operations (lane B5). Stored history and seed artifacts are not changed. |
 | Q7 WASM, catalogue, journal, HMAC, ticket local contracts | Not part of this program; unchanged. |
-| Q8 optimized writes for API-token clients | Moot: API tokens are removed. The restriction stays until removal. |
+| Q8 optimized (id-keyed) writes | Not an optimization any more: id-keyed records and id result encoding become the only form. The token-client restriction is moot because API tokens are removed. |
 
 ## Consequences
 
