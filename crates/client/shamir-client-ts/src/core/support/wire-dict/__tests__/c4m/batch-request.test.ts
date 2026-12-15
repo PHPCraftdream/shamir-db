@@ -149,7 +149,7 @@ describe('round C4m: the BatchRequest / QueryEntry / BatchOp components', () => 
         protocol_version: 1,
         target: { database_identity: '1111111111111111' },
       },
-    })).toEqual(status);
+    })).toBe(hexOf(bytes(status)));
   });
 
   it('BatchRequest denies unknown members, duplicates and missing required members', () => {
