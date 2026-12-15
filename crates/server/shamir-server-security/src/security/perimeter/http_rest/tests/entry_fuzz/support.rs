@@ -14,7 +14,6 @@ use shamir_connect::server::token::{OwnerFloors, TokenChannels, TokenMode, Verif
 use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
-use shamir_query_types::filter::FilterValue;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
@@ -306,8 +305,8 @@ pub(crate) async fn execute(
     execute_bounded(executor, grant, case, body, EXEC_BOUND).await
 }
 
-/// Producer-encoded numeric request nested iteratively by replacing its one
-/// actual `[Null]` filter sequence; no deep Rust value is built or dropped.
+/// Producer-encoded numeric request nested iteratively in the encoded filter
+/// region; no deep Rust filter value is constructed or dropped.
 pub(crate) fn spliced_nested_execute_request(depth: usize) -> Vec<u8> {
     let shallow = nested_execute_request(1);
     assert!(
@@ -345,12 +344,7 @@ pub(crate) fn hex_head(input: &[u8]) -> String {
     out
 }
 
-/// Offset helpers for numeric map-header rewriting. They follow unsigned
-/// declaration-index ids from a strict numeric producer and never rewrite unproduced bytes.
-
-/// Control: the bytes must be a genuine producer encoding — the strict
-/// numeric MessagePack reader (`wire_decode`) must decode them. These
-/// helpers are never pointed at hand-typed or hostile bytes.
+/// Declaration-index locator; the strict numeric reader validates producer controls before mutation.
 fn assert_producer_bytes(bytes: &[u8]) -> bool {
     wire_decode::<DbRequest>(bytes).is_ok()
 }

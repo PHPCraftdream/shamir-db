@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::prng::Xorshift;
 use super::support::{
     execute, execute_bounded, execute_request, fixture, hex_head, inflate_declared_map_count,
-    locate_map_header, mint_rest_token, recording_executor, same_status,
+    locate_map_header, mint_rest_token, recording_executor, same_status, shutdown_gate,
     spliced_nested_execute_request, verified_grant,
 };
 use shamir_query_types::wire::DbResponse;
@@ -401,7 +401,7 @@ fn run_deep_nesting_worker(report_tx: SyncSender<DeepWorkerReport>) {
         let token = mint_rest_token(&f, "entry-nesting-10k").await;
         let grant = verified_grant(&f, &token).await;
         let recording = recording_executor(&f);
-        let deep = numeric_spliced_nested_execute_request(DEEP_DEPTH);
+        let deep = spliced_nested_execute_request(DEEP_DEPTH);
         let before = recording.calls();
         let deep_outcome = execute_bounded(
             &recording.handler,
@@ -672,10 +672,8 @@ fn request_at_encoded_depth_cap_traverses_gate_on_nominal_stack() {
                             &recording.handler,
                             &grant,
                             "numeric_control_after_at_cap",
-                            shamir_query_types::wire::codec::wire_encode(
-                                &shamir_query_types::wire::DbRequest::Ping,
-                            )
-                            .expect("numeric shallow request"),
+                            wire_encode(&shamir_query_types::wire::DbRequest::Ping)
+                                .expect("numeric shallow request"),
                         )
                         .await;
                         assert_status(

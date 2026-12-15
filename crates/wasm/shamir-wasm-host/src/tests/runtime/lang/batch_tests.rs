@@ -15,10 +15,9 @@ use shamir_query_builder::filter::{and, eq};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::shamir_query_types::batch::BatchRequest;
 use shamir_query_builder::shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_builder::shamir_query_types::wire::BatchResponse;
 use shamir_query_builder::shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_builder::shamir_query_types::wire::{BatchResponse, DbResponse};
-use shamir_query_builder::write::{delete, doc, insert, update};
-use shamir_query_builder::ToWire;
+use shamir_query_builder::shamir_query_types::wire::DbResponse;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 use std::sync::{Arc, Mutex};
@@ -88,15 +87,14 @@ fn canned_response() -> Vec<u8> {
     wire_encode(&DbResponse::Batch {
         response: BatchResponse {
             id: QueryValue::Null,
-            results: [
-                ("u".to_string(), result(1, "Ada")),
-                ("b".to_string(), result(2, "Zed")),
-            ]
-            .into_iter()
-            .collect(),
+            results: [("u".to_string(), result(1, "Ada")), ("b".to_string(), result(2, "Zed"))]
+                .into_iter()
+                .collect(),
             execution_plan: Vec::new(),
             execution_time_us: 0,
-            ..Default::default()
+            edge_provenance: Default::default(),
+            transaction: None,
+            interner_delta: Default::default(),
         },
     })
     .expect("response encodes")
@@ -429,8 +427,10 @@ async fn batch_update_delete_match_native_builder_bytes_and_keep_order() {
         )
         .expect("native update builds");
 
-    let decoded = assert_matches_native_batch(&requests[0], &native);
-    assert_eq!(query_aliases(&decoded), ["zeta", "alpha", "mid"]);
+    assert_eq!(
+        assert_matches_native_batch(&requests[0], &native),
+        vec!["zeta", "alpha", "mid"]
+    );
 }
 
 /// The mutation intrinsics reuse the existing single `db_execute` import;

@@ -8,8 +8,8 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::value_eq;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::shamir_query_types::batch::{BatchResponse, TransactionInfo};
-use shamir_query_builder::shamir_query_types::wire::codec::wire_encode;
 use shamir_query_builder::shamir_query_types::wire::DbResponse;
+use shamir_query_builder::shamir_query_types::wire::codec::wire_encode;
 use shamir_query_builder::val::{func, qref};
 use shamir_query_builder::write::{doc, insert};
 use shamir_types::types::common::{new_map, TMap};
@@ -113,8 +113,9 @@ fn response_with_transaction(transaction: Option<QueryValue>) -> Vec<u8> {
             results: Default::default(),
             execution_plan: Vec::new(),
             execution_time_us: 0,
+            edge_provenance: Default::default(),
+            interner_delta: Default::default(),
             transaction,
-            ..Default::default()
         },
     })
     .expect("canned response encodes")
