@@ -43,7 +43,7 @@
 //!   PascalCase variant name `"LimitOffset"` (NO rename_all on the enum —
 //!   pinned by `pagination_tests.rs`'s unrenamed twin).
 //! - `InsertOp` is custom-decoded only in wire mode; its records are member 2
-//! storage MessagePack BIN values. Named InsertOp bodies are refused.
+//!   storage MessagePack BIN values. Named InsertOp bodies are refused.
 //! - `BatchLimits` is a plain derived struct (`batch_limits.rs`), numeric
 //!   ids 0..9 in declaration order, ten fields -> fixmap header `0x8a`;
 //!   defaults 50,10,30,10485760,4,1000,10000,1000000,100000,1000000.
@@ -441,6 +441,7 @@ fn frame_c_named() -> Vec<u8> {
 ///   batch: 86(1) 00 c0(2) 02 c2(2) 07(1) queries 83(1) a1"r"(2)
 ///   + ENTRY_R_NUMERIC(34) + a1"i"(2) + ENTRY_I_NUMERIC(13)
 ///     + a1"w"(2) + when entry(34) = 88
+///
 ///   08 c2(2) 0a(1) LIMITS(41) 0c 00(2) = 46
 ///   batch = 1 + 2 + 2 + 1 + 88 + 2 + 1 + 41 + 2 = 140;
 ///   total = 2 + 9 + 140 = 151 bytes.
