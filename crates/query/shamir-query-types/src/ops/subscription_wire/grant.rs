@@ -11,7 +11,8 @@
 //!
 //! Canonical numeric form: one-entry unsigned map `{tag: payload}`,
 //! payload a numeric-keyed struct map. Canonical writers omit absent
-//! optional members (`sub`/`error`); a present member is never nil.
+//! optional members (`sub`/`error`); a present member is never nil. A
+//! subscribe payload must contain exactly one of `sub` or `error`.
 //! Decode is strict: unsigned keys only (wider uint markers such as
 //! `cc`/`cf` are accepted; signed, string or byte keys refused),
 //! duplicates refused, unknown ids refused, whole input consumed.
@@ -65,12 +66,10 @@ impl From<StrictIdsError<rmp_serde::decode::Error>> for SubscriptionWireError {
 /// Typed subscribe grant carried in `results[alias].value`.
 ///
 /// Numeric form `{0: true, 1: sources_count, 2: sub?, 3: error?}`.
-/// Validity rules enforced on decode: the marker must be `true`;
-/// `sub` (granted stream id) and `error` (per-alias cap refusal) are
-/// mutually exclusive; a granted stream always carries `sub`; a cap
-/// refusal carries `error` and no id. A whole-request refusal is a DB
-/// error, never a grant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Validity rules enforced on decode: the marker must be `true`; exactly
+/// one of `sub` (granted stream id) and `error` (per-alias cap refusal)
+/// is required. A whole-request refusal is a DB error, never a grant.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubscribeGrant {
     /// Always `true` on the wire; the value's presence marks a grant slot.
     pub subscription_grant: bool,
@@ -78,10 +77,8 @@ pub struct SubscribeGrant {
     pub sources_count: u64,
     /// Assigned subscription id; present exactly when the stream was
     /// activated (absent on a per-alias cap refusal).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sub: Option<u64>,
     /// Typed per-source refusal; never contains a diagnostic string.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<WireFault>,
 }
 
@@ -130,11 +127,31 @@ impl SubscribeGrant {
             (Some(_), Some(_)) => Err(SubscriptionWireError::InvalidValue(
                 "a grant cannot carry both sub and error",
             )),
+            (None, None) => Err(SubscriptionWireError::InvalidValue(
+                "a grant must carry either sub or error",
+            )),
             _ => Ok(()),
         }
     }
 }
 
+impl Serialize for SubscribeGrant {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.validate().map_err(serde::ser::Error::custom)?;
+        let mut map = serializer.serialize_map(Some(
+            2 + usize::from(self.sub.is_some()) + usize::from(self.error.is_some()),
+        ))?;
+        map.serialize_entry(&0u64, &self.subscription_grant)?;
+        map.serialize_entry(&1u64, &self.sources_count)?;
+        if let Some(sub) = self.sub {
+            map.serialize_entry(&2u64, &sub)?;
+        }
+        if let Some(error) = &self.error {
+            map.serialize_entry(&3u64, error)?;
+        }
+        map.end()
+    }
+}
 impl<'de> serde::Deserialize<'de> for SubscribeGrant {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_map(SubscribeGrantVisitor)

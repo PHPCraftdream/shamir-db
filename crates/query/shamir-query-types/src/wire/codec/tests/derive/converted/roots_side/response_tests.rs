@@ -262,7 +262,9 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             "Error",
             14,
             DbResponse::Error {
-                fault: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
+                fault: Box::new(crate::wire::WireFault::code(
+                    crate::wire::WireFaultCode::Internal,
+                )),
             },
         ),
         (

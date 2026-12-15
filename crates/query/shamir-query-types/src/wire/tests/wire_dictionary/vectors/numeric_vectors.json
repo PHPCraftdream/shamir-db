@@ -4854,10 +4854,11 @@
     "hex": "810680"
   },
   {
-    "name": "subresultvalue-grant-marker",
+    "name": "subresultvalue-reject-incomplete-grant",
     "family": "SubscriptionResultValue",
     "type": "SubscriptionResultValue",
-    "kind": "accept",
+    "kind": "reject",
+    "error": "decode",
     "hex": "81098200c30101"
   },
   {
@@ -4875,6 +4876,20 @@
     "hex": "81098300c301010381000a"
   },
   {
+    "name": "subresultvalue-grant-active-max-count",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "accept",
+    "hex": "81098300c30101cfffffffffffffffff0207"
+  },
+  {
+    "name": "subresultvalue-grant-cap-refusal-max-count",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "accept",
+    "hex": "81098300c30101cfffffffffffffffff0381000a"
+  },
+  {
     "name": "subresultvalue-unsubscribe-seven",
     "family": "SubscriptionResultValue",
     "type": "SubscriptionResultValue",
@@ -4889,11 +4904,26 @@
     "hex": "810a8200c301cfffffffffffffffff"
   },
   {
-    "name": "subscribe-grant-marker",
+    "name": "subscribe-grant-reject-incomplete",
+    "family": "SubscribeGrant",
+    "type": "SubscribeGrant",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8200c30101"
+  },
+  {
+    "name": "subscribe-grant-active-max-count",
     "family": "SubscribeGrant",
     "type": "SubscribeGrant",
     "kind": "accept",
-    "hex": "8200c30101"
+    "hex": "8300c30101cfffffffffffffffff0207"
+  },
+  {
+    "name": "subscribe-grant-refusal-max-count",
+    "family": "SubscribeGrant",
+    "type": "SubscribeGrant",
+    "kind": "accept",
+    "hex": "8300c30101cfffffffffffffffff0381000a"
   },
   {
     "name": "subscribe-grant-active",

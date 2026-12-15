@@ -1,5 +1,5 @@
 //! Numeric-only fault contract for row 15.
-use serde::de::{self, MapAccess, Visitor};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeSet;
@@ -66,6 +66,112 @@ impl<'de> Deserialize<'de> for WireFaultCode {
 
 /// Maximum leaf faults in WireFault member 10.
 const MAX_LEAF_FAULTS: usize = 32;
+
+struct LeafFault(WireFault);
+
+impl<'de> Deserialize<'de> for LeafFault {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct LeafVisitor;
+        impl<'de> Visitor<'de> for LeafVisitor {
+            type Value = LeafFault;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a numeric leaf WireFault map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
+                let (
+                    mut code,
+                    mut repo,
+                    mut path,
+                    mut op_trace,
+                    mut row_index,
+                    mut column,
+                    mut iteration_index,
+                    mut grammar_member,
+                    mut numeric_limit,
+                ) = (None, None, None, None, None, None, None, None, None);
+                let mut seen = BTreeSet::new();
+                while let Some(k) = m.next_key::<u64>()? {
+                    if !seen.insert(k) {
+                        return Err(de::Error::custom("duplicate WireFault member"));
+                    }
+                    match k {
+                        0 => code = Some(m.next_value()?),
+                        1 => return Err(de::Error::custom("WireFault member 1 is forbidden")),
+                        2 => repo = Some(m.next_value()?),
+                        3 => path = Some(m.next_value()?),
+                        4 => op_trace = Some(m.next_value()?),
+                        5 => row_index = Some(m.next_value()?),
+                        6 => column = Some(m.next_value()?),
+                        7 => iteration_index = Some(m.next_value()?),
+                        8 => grammar_member = Some(m.next_value()?),
+                        9 => numeric_limit = Some(m.next_value()?),
+                        10 => {
+                            return Err(de::Error::custom(
+                                "nested WireFault member 10 is forbidden",
+                            ))
+                        }
+                        _ => return Err(de::Error::custom("unknown WireFault member")),
+                    }
+                }
+                let fault = WireFault {
+                    code: code.ok_or_else(|| de::Error::missing_field("code"))?,
+                    repo,
+                    path,
+                    op_trace,
+                    row_index,
+                    column,
+                    iteration_index,
+                    grammar_member,
+                    numeric_limit,
+                    faults: None,
+                };
+                fault.validate().map_err(de::Error::custom)?;
+                Ok(LeafFault(fault))
+            }
+        }
+        d.deserialize_map(LeafVisitor)
+    }
+}
+
+struct RefuseExtraLeaf;
+
+impl<'de> DeserializeSeed<'de> for RefuseExtraLeaf {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, _d: D) -> Result<Self::Value, D::Error> {
+        Err(de::Error::custom("too many leaf WireFaults"))
+    }
+}
+
+struct LeafFaults(Vec<WireFault>);
+
+impl<'de> Deserialize<'de> for LeafFaults {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct LeavesVisitor;
+        impl<'de> Visitor<'de> for LeavesVisitor {
+            type Value = LeafFaults;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a non-empty sequence of at most 32 leaf WireFault maps")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut leaves = Vec::with_capacity(MAX_LEAF_FAULTS);
+                while leaves.len() < MAX_LEAF_FAULTS {
+                    match seq.next_element::<LeafFault>()? {
+                        Some(leaf) => leaves.push(leaf.0),
+                        None => break,
+                    }
+                }
+                if seq.next_element_seed(RefuseExtraLeaf)?.is_some() {
+                    return Err(de::Error::custom("too many leaf WireFaults"));
+                }
+                if leaves.is_empty() {
+                    return Err(de::Error::custom("leaf WireFault list must not be empty"));
+                }
+                Ok(LeafFaults(leaves))
+            }
+        }
+        d.deserialize_seq(LeavesVisitor)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireFault {
@@ -209,7 +315,7 @@ impl<'de> Deserialize<'de> for WireFault {
                         7 => iteration_index = Some(m.next_value()?),
                         8 => grammar_member = Some(m.next_value()?),
                         9 => numeric_limit = Some(m.next_value()?),
-                        10 => faults = Some(m.next_value()?),
+                        10 => faults = Some(m.next_value::<LeafFaults>()?.0),
                         _ => return Err(de::Error::custom("unknown WireFault member")),
                     }
                 }

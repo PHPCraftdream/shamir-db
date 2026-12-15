@@ -20,6 +20,19 @@ fn from_qv<T: serde::de::DeserializeOwned>(qv: QueryValue) -> T {
 }
 
 #[test]
+fn error_response_wire_bytes_are_unchanged_when_fault_is_boxed() {
+    let response = DbResponse::Error {
+        fault: Box::new(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal,
+        )),
+    };
+    assert_eq!(
+        crate::wire::codec::wire_encode(&response).unwrap(),
+        hex("810e810081000a"),
+    );
+}
+
+#[test]
 fn api_token_request_wire_roundtrips_and_missing_options_are_none() {
     let req = DbRequest::CreateApiToken {
         label: "automation".into(),

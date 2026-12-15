@@ -338,7 +338,9 @@ fn cancel_outcomes_have_exact_tagged_response_shape() {
 #[test]
 fn error_json_has_string_member_keys_for_numeric_wire_fault() {
     let response = DbResponse::Error {
-        fault: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
+        fault: Box::new(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal,
+        )),
     };
     assert_eq!(
         serde_json::to_value(response).expect("encode error"),

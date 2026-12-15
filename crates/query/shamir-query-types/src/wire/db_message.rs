@@ -508,7 +508,7 @@ pub enum DbResponse {
     /// Not a protocol error; the wire frame is a normal `ResponseEnvelope`.
     Error {
         /// Stable numeric fault code and optional scoped context.
-        fault: crate::wire::WireFault,
+        fault: Box<crate::wire::WireFault>,
     },
 
     // --- Phase B: interactive (multi-call) transactions ---
