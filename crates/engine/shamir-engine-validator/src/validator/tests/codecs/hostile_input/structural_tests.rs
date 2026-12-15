@@ -283,7 +283,7 @@ fn seed() -> Validation {
 }
 
 fn canonical() -> Vec<u8> {
-    validation_to_query_value(&seed(), &spell_hostile)
+    validation_to_query_value(&seed(), HOSTILE_REPO, &spell_hostile)
         .expect("encode")
         .to_bytes()
         .expect("encode")

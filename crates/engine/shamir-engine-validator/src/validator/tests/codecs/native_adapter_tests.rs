@@ -52,7 +52,8 @@ async fn accept_path_skips_round_trip_and_returns_null() {
     let (_interner, _ids) = interner_with(&[]);
     let spell: Arc<dyn Fn(FieldId) -> Option<String> + Send + Sync> =
         Arc::new(|_id| Some(String::from("unused")));
-    let adapter = NativeValidatorAdapter::new(|_record, _old, _ctx| Validation::accept(), spell);
+    let adapter =
+        NativeValidatorAdapter::new(|_record, _old, _ctx| Validation::accept(), REPO, spell);
     let ctx = FnCtx::new();
     let batch = FnBatch::new();
 
@@ -77,12 +78,14 @@ async fn accept_path_skips_round_trip_and_returns_null() {
 async fn reject_path_still_encodes_full_map() {
     let (interner, ids) = interner_with(&["name"]);
     let interner = std::sync::Arc::new(interner);
+    let id0 = ids[0];
     let adapter = NativeValidatorAdapter::new(
         move |_record, _old, _ctx| {
             let mut v = Validation::accept();
-            v.field_error(0, &path(&[ids[0]]), WireFaultCode::Validation);
+            v.field_error(REPO, &path(&[id0]), WireFaultCode::Validation);
             v
         },
+        REPO,
         speller(&interner),
     );
     let ctx = FnCtx::new();
@@ -99,11 +102,11 @@ async fn reject_path_still_encodes_full_map() {
     // Decode with the same dictionary: the guest's "name" spelling resolves
     // back to the typed id.
     let resolve = resolver_of(interner.as_ref());
-    let outcome = decode_validation_result(&result, 0, &resolve).expect("map decodes cleanly");
+    let outcome = decode_validation_result(&result, REPO, &resolve).expect("map decodes cleanly");
     assert_eq!(outcome.errors.len(), 1);
     let fault = &outcome.errors[0].0;
-    assert_eq!(fault.repo, Some(0));
-    assert_eq!(fault.path, Some(IdPath::new(vec![ids[0]]).unwrap()));
+    assert_eq!(fault.repo, Some(REPO));
+    assert_eq!(fault.path, Some(IdPath::new(vec![id0]).unwrap()));
     assert!(!outcome.stop);
 }
 
@@ -121,6 +124,7 @@ async fn accept_with_stop_is_not_shortcut_to_null() {
             v.stop();
             v
         },
+        REPO,
         spell,
     );
     let ctx = FnCtx::new();
@@ -145,14 +149,19 @@ async fn accept_with_stop_is_not_shortcut_to_null() {
 /// invocation rather than emitting an unresolvable guest name.
 #[tokio::test]
 async fn unspellable_segment_fails_the_call() {
-    let spell: Arc<dyn Fn(FieldId) -> Option<String> + Send + Sync> = Arc::new(|_id| None);
+    // A genuinely published FieldId from the fixture interner — the speller
+    // below still refuses to spell it, so the encode failure path is tested
+    // without inventing an id the dictionary never carried.
+    let (_interner, ids) = interner_with(&["ghost"]);
+    let published = ids[0];
+    let spell: Arc<dyn Fn(FieldId) -> Option<String> + Send + Sync> = Arc::new(|_id: FieldId| None);
     let adapter = NativeValidatorAdapter::new(
         move |_record, _old, _ctx| {
             let mut v = Validation::accept();
-            let id = FieldId::new(4242).unwrap();
-            v.field_error(0, &path(&[id]), WireFaultCode::Validation);
+            v.field_error(REPO, &path(&[published]), WireFaultCode::Validation);
             v
         },
+        REPO,
         spell,
     );
     let ctx = FnCtx::new();

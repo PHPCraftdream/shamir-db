@@ -4,7 +4,7 @@ use shamir_query_types::wire::WireFault;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
-use super::support::{interner_with, resolver_of};
+use crate::validator::tests::support::{interner_with, resolver_of};
 
 /// Helper: build a `QueryValue::Map` from key-value pairs.
 fn qmap(pairs: Vec<(&str, QueryValue)>) -> QueryValue {
@@ -18,7 +18,7 @@ fn qmap(pairs: Vec<(&str, QueryValue)>) -> QueryValue {
 /// Repo scope slot used by all decode fixtures.
 const REPO: u64 = 3;
 
-/// Record-level refusal: fixed Validation code, no path.
+/// Record-level refusal: fixed Validation code, no path, no repo scope.
 fn record_fault() -> ValidationError {
     ValidationError(WireFault::code(crate::validator::encode::RULE_FAULT))
 }
@@ -73,7 +73,9 @@ fn list_of_map_errors() {
     assert_eq!(e0.path.as_ref().unwrap().segments(), &[ids[0], ids[1]]);
     assert_eq!(e0.code, crate::validator::encode::RULE_FAULT);
     let e1 = &out.errors[1].0;
-    assert_eq!(e1.repo, Some(REPO));
+    // A record-level (pathless) map error carries no repo scope, exactly
+    // like the encoder's record_fault.
+    assert_eq!(e1.repo, None);
     assert_eq!(e1.path, None);
     assert_eq!(*out.errors[1], record_fault().0);
 }
@@ -99,7 +101,7 @@ fn list_with_bare_string_error() {
     let out = decode_validation_result(&items, REPO, &resolve).unwrap();
     assert_eq!(out.errors.len(), 2);
     // A bare guest string is a record-level refusal (no path).
-    assert_eq!(*&out.errors[0], record_fault());
+    assert_eq!(out.errors[0], record_fault());
     let e1 = &out.errors[1].0;
     assert_eq!(e1.repo, Some(REPO));
     assert_eq!(e1.path.as_ref().unwrap().segments(), &[ids[0]]);

@@ -61,12 +61,12 @@ impl ForeignKeyRef {
     /// and `on_update = NoAction`.
     pub fn with_on_delete(
         ref_table: impl Into<String>,
-        ref_field: impl Into<String>,
+        ref_field: FieldId,
         on_delete: FkAction,
     ) -> Self {
         Self {
             ref_table: ref_table.into(),
-            ref_field: ref_field.into(),
+            ref_field,
             on_delete,
             on_update: FkAction::NoAction,
         }

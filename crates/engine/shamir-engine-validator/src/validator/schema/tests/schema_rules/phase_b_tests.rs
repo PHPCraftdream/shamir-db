@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use shamir_funclib::registry::FnEntry;
 use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
-use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::WireFaultCode;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;

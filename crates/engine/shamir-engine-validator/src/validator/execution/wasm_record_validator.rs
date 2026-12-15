@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use shamir_query_types::wire::WireFaultCode;
 use shamir_types::types::value::QueryValue;
 use shamir_wasm_host::{FnBatch, FnCtx, Params, ShamirFunction};
 
@@ -59,11 +60,12 @@ impl RecordValidator for WasmRecordValidator {
         //    only WASM pays this cost).
         let qv_new = match new.map(|f| f.to_query_value()).transpose() {
             Ok(qv) => qv.unwrap_or(QueryValue::Null),
-            Err(e) => return wasm_invocation_error(e.to_string()),
+            // Materialisation failure — typed numeric code only (§15).
+            Err(_) => return wasm_invocation_error(WireFaultCode::Validation),
         };
         let qv_old = match old.map(|f| f.to_query_value()).transpose() {
             Ok(qv) => qv.unwrap_or(QueryValue::Null),
-            Err(e) => return wasm_invocation_error(e.to_string()),
+            Err(_) => return wasm_invocation_error(WireFaultCode::Validation),
         };
 
         // 3. Build Params — mirrors table_manager_validators.rs:245-255.
@@ -76,15 +78,17 @@ impl RecordValidator for WasmRecordValidator {
             Ok(v) => v,
             Err(e) => {
                 // Invocation failure — surface as a stop-rejection with a
-                // sentinel code so `run_validators_loop` can detect it.
-                return wasm_invocation_error(e.to_string());
+                // numeric code so `run_validators_loop` can detect it.
+                log::warn!("validator guest invocation failed: {e}");
+                return wasm_invocation_error(WireFaultCode::Validation);
             }
         };
 
         // 5. Decode the guest's return value. Guest field names resolve
-        // through the repo interner (ctx.resolve_field); guest code strings
-        // carry no numeric mapping, so decoded refusals use the fixed
-        // Validation code (§13/§15 — no stringified or hashed guest codes).
+        // through the repo interner (ctx.resolve_field); known guest code
+        // spellings ("unique_violation" / "fk_violation") map back to their
+        // typed codes, everything else folds to the fixed Validation code
+        // (§13/§15 — no stringified or hashed guest codes).
         match decode_validation_result(&result, ctx.repo, &|name| ctx.resolve_field(name)) {
             Ok(outcome) => Validation {
                 errors: outcome.errors,

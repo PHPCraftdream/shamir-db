@@ -492,7 +492,7 @@ impl FieldRule {
         if let Some(name) = &self.constraints.scalar {
             let resolver = ctx.and_then(|c| c.scalars());
             match resolver {
-                Some(r) => self.check_scalar_bridge(fields, path, name, r, v),
+                Some(r) => self.check_scalar_bridge(fields, path, repo, name, r, v),
                 None => {
                     // No resolver wired — scalar-bridge rule is silently
                     // skipped.  This is the documented behaviour for paths

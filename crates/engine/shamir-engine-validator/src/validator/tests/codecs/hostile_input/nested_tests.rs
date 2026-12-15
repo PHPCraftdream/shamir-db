@@ -120,12 +120,15 @@ fn field_path_with_10_000_segments_is_accepted() {
                     Some(f) => f,
                     None => return Err("field must be set".to_string()),
                 };
-                if field.len() != 10_000 {
-                    return Err(format!("expected 10000 segments, got {}", field.len()));
+                if field.segments().len() != 10_000 {
+                    return Err(format!(
+                        "expected 10000 segments, got {}",
+                        field.segments().len()
+                    ));
                 }
                 let seg0 = resolve_hostile("seg_0").expect("seg_0 resolves");
                 let seg9999 = resolve_hostile("seg_9999").expect("seg_9999 resolves");
-                if field[0] != seg0 || field[9_999] != seg9999 {
+                if field.segments()[0] != seg0 || field.segments()[9_999] != seg9999 {
                     return Err("segment contents mismatch".to_string());
                 }
                 // Guest code strings carry no numeric mapping: the fault is
@@ -162,7 +165,7 @@ fn wide_field_path_is_accepted() {
                     None => return Err("field must be set".to_string()),
                 };
                 let seg999 = resolve_hostile("seg_999").expect("seg_999 resolves");
-                if field.len() != 1000 || field[999] != seg999 {
+                if field.segments().len() != 1000 || field.segments()[999] != seg999 {
                     return Err("wide path contents mismatch".to_string());
                 }
                 Ok(())

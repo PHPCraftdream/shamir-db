@@ -102,18 +102,34 @@ impl Validation {
 /// spelled through `spell` (the repo interner adapter); a segment that cannot
 /// be spelled makes the whole encoding fail — the caller surfaces that as an
 /// invocation error rather than emitting an unresolvable guest name.
+/// `caller_repo` is the invocation's repo scope slot. The guest map shape has
+/// no repo field, so source repo context is never serialized into the guest
+/// form: the encoder instead verifies that every field-bound fault carries
+/// `repo == Some(caller_repo)` (a mismatch fails the encode), and the decoder
+/// re-stamps its caller-repo argument onto decoded paths. Record-level faults
+/// (no path, no repo) are always encodable.
 pub fn validation_to_query_value(
     v: &Validation,
+    caller_repo: u64,
     spell: &dyn Fn(FieldId) -> Option<String>,
 ) -> Result<QueryValue, String> {
     let mut error_list = Vec::with_capacity(v.errors.len());
     for e in &v.errors {
+        // Repo provenance is not part of the guest map shape; it is verified
+        // here and re-stamped by the decoder from its caller-repo argument.
+        if e.0.path.is_some() {
+            match e.0.repo {
+                Some(r) if r == caller_repo => {}
+                _ => {
+                    return Err(format!(
+                        "fault repo scope {:?} does not match caller repo {}",
+                        e.0.repo, caller_repo
+                    ))
+                }
+            }
+        }
         let mut entries = new_map();
-        let code = match e.0.code {
-            WireFaultCode::UniqueViolation => "unique_violation",
-            WireFaultCode::FkViolation => "fk_violation",
-            _ => "validation",
-        };
+        let code = guest_code_spelling(e.0.code);
         if let Some(path) = &e.0.path {
             let mut segments = Vec::with_capacity(path.segments().len());
             for id in path.segments() {
@@ -132,4 +148,17 @@ pub fn validation_to_query_value(
     root.insert("errors".to_string(), QueryValue::List(error_list));
     root.insert("stop".to_string(), QueryValue::Bool(v.stop));
     Ok(QueryValue::Map(root))
+}
+
+/// The guest-side string spelling of a typed fault code. Lane 1 exposes only
+/// `UniqueViolation` / `FkViolation` categories with fixed spellings; every
+/// other declarative-rule refusal encodes as `"validation"`. The decoder
+/// (`codecs/decode.rs`) maps these spellings back to their typed codes, so
+/// known codes round-trip losslessly.
+pub(crate) fn guest_code_spelling(code: WireFaultCode) -> &'static str {
+    match code {
+        WireFaultCode::UniqueViolation => "unique_violation",
+        WireFaultCode::FkViolation => "fk_violation",
+        _ => "validation",
+    }
 }

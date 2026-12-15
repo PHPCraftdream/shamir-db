@@ -133,6 +133,15 @@ fn view_fields_present_classifies_correctly() {
     assert_eq!(vf.present(&[f(&interner, "name")]), Some(Kind::Scalar));
     assert_eq!(vf.present(&[f(&interner, "nested")]), Some(Kind::Container));
     assert_eq!(vf.present(&[f(&interner, "list")]), Some(Kind::Container));
+    // A REGISTERED id absent from THIS record must classify as absent —
+    // never as a present kind.
+    ik(&interner, "ghost"); // register a name the record does not carry
+    assert_eq!(vf.present(&[f(&interner, "ghost")]), None);
+    // A registered id absent under its existing parent is absent too.
+    assert_eq!(
+        vf.present(&[f(&interner, "nested"), f(&interner, "ghost")]),
+        None
+    );
 }
 
 #[test]
@@ -163,16 +172,13 @@ fn view_fields_absent_returns_none() {
     let vf = ViewFields::new(&view, &interner);
 
     // A registered id absent from THIS record.
-    let absent = f(&interner, "list");
+    ik(&interner, "ghost"); // register a name the record does not carry
+    let absent = f(&interner, "ghost");
     assert_eq!(vf.scalar(&[f(&interner, "age")]), Some(ScalarRef::Int(30)));
-    assert_eq!(vf.str(&[absent]), None); // present, but not a string leaf
-    assert_eq!(
-        vf.materialize(&[absent]),
-        Some(InnerValue::List(vec![
-            InnerValue::Int(1),
-            InnerValue::Int(2)
-        ]))
-    );
+    assert_eq!(vf.scalar(&[absent]), None);
+    assert_eq!(vf.str(&[absent]), None);
+    assert_eq!(vf.present(&[absent]), None);
+    assert_eq!(vf.materialize(&[absent]), None);
     // A registered nested id absent under its parent.
     assert_eq!(
         vf.scalar(&[f(&interner, "nested"), f(&interner, "age")]),
@@ -332,6 +338,13 @@ fn owned_fields_present_classifies() {
     assert_eq!(of.present(&[f(&interner, "name")]), Some(Kind::Scalar));
     assert_eq!(of.present(&[f(&interner, "nested")]), Some(Kind::Container));
     assert_eq!(of.present(&[f(&interner, "list")]), Some(Kind::Container));
+    // A REGISTERED id absent from THIS record classifies as absent.
+    ik(&interner, "ghost");
+    assert_eq!(of.present(&[f(&interner, "ghost")]), None);
+    assert_eq!(
+        of.present(&[f(&interner, "nested"), f(&interner, "ghost")]),
+        None
+    );
 }
 
 #[test]

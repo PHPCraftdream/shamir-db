@@ -45,7 +45,7 @@ fn variants() -> Vec<(&'static str, Validation)> {
 #[test]
 fn producer_seed_round_trip_controls_all_variants() {
     for (name, v) in variants() {
-        let bytes = validation_to_query_value(&v, &spell_hostile)
+        let bytes = validation_to_query_value(&v, HOSTILE_REPO, &spell_hostile)
             .expect("encode")
             .to_bytes()
             .expect("encode")
@@ -72,7 +72,7 @@ fn producer_seed_round_trip_controls_all_variants() {
                     errors: out.errors.clone(),
                     stop: out.stop,
                 };
-                let bytes2 = validation_to_query_value(&rebuilt, &spell_hostile)
+                let bytes2 = validation_to_query_value(&rebuilt, HOSTILE_REPO, &spell_hostile)
                     .map_err(|e| format!("re-encode failed: {e}"))?
                     .to_bytes()
                     .map_err(|e| format!("re-encode failed: {e}"))?
@@ -90,7 +90,7 @@ fn producer_seed_round_trip_controls_all_variants() {
 #[test]
 fn accepted_control_matches_seed() {
     let v = seed();
-    let qv = validation_to_query_value(&v, &spell_hostile).expect("encode");
+    let qv = validation_to_query_value(&v, HOSTILE_REPO, &spell_hostile).expect("encode");
     let out =
         decode_validation_result(&qv, HOSTILE_REPO, &resolve_hostile).expect("seed must decode");
     assert_eq!(out.errors, v.errors, "errors mismatch");
@@ -102,12 +102,12 @@ fn accepted_control_matches_seed() {
 #[test]
 fn canonical_msgpack_bytes_are_deterministic() {
     let v = seed();
-    let b1 = validation_to_query_value(&v, &spell_hostile)
+    let b1 = validation_to_query_value(&v, HOSTILE_REPO, &spell_hostile)
         .expect("encode")
         .to_bytes()
         .expect("encode")
         .to_vec();
-    let b2 = validation_to_query_value(&v, &spell_hostile)
+    let b2 = validation_to_query_value(&v, HOSTILE_REPO, &spell_hostile)
         .expect("encode")
         .to_bytes()
         .expect("encode")
@@ -125,7 +125,7 @@ fn canonical_msgpack_bytes_are_deterministic() {
 #[test]
 fn accepted_decode_encode_decode_stability() {
     let v = seed();
-    let bytes = validation_to_query_value(&v, &spell_hostile)
+    let bytes = validation_to_query_value(&v, HOSTILE_REPO, &spell_hostile)
         .expect("encode")
         .to_bytes()
         .expect("encode")
@@ -137,7 +137,7 @@ fn accepted_decode_encode_decode_stability() {
         errors: out.errors.clone(),
         stop: out.stop,
     };
-    let bytes2 = validation_to_query_value(&rebuilt, &spell_hostile)
+    let bytes2 = validation_to_query_value(&rebuilt, HOSTILE_REPO, &spell_hostile)
         .expect("re-encode")
         .to_bytes()
         .expect("re-encode")

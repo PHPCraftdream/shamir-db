@@ -5,8 +5,11 @@
 //! "str" }], "stop": bool }`. Names are ephemeral guest spellings — every
 //! segment is resolved to a lane-1 [`FieldId`] through the supplied
 //! dictionary resolver before it becomes a typed fault, and guest code
-//! strings are never stringified or hashed into the numeric fault: a guest
-//! refusal always carries the fixed [`WireFaultCode::Validation`] code.
+//! strings are resolved against the fixed guest spellings: a guest refusal
+//! carrying `"unique_violation"` / `"fk_violation"` decodes to the typed
+//! [`WireFaultCode::UniqueViolation`] / [`WireFaultCode::FkViolation`] code;
+//! every other spelling (an unbounded guest string) folds to the fixed
+//! [`WireFaultCode::Validation`] code.
 
 use shamir_query_types::read::{FieldId, IdPath};
 use shamir_query_types::wire::{WireFault, WireFaultCode};
@@ -14,6 +17,18 @@ use shamir_types::types::value::QueryValue;
 
 use crate::validator::encode::RULE_FAULT;
 use crate::validator::ValidationOutcome;
+
+/// Map a guest code string to its typed fault code. Only the fixed known
+/// spellings produced by `validation_to_query_value` round-trip to their
+/// typed codes; any other string — an unbounded guest value — maps to the
+/// fixed [`WireFaultCode::Validation`] code (no invented codes).
+fn typed_code(guest: &str) -> WireFaultCode {
+    match guest {
+        "unique_violation" => WireFaultCode::UniqueViolation,
+        "fk_violation" => WireFaultCode::FkViolation,
+        _ => RULE_FAULT,
+    }
+}
 
 /// Errors when decoding a validator's `QueryValue` return into
 /// `ValidationOutcome`.
@@ -112,10 +127,13 @@ fn decode_error_list(
 /// Decode one error item: either a bare string (record-level error) or
 /// a map `{ "field": [..] | null, "code": "str" }`.
 ///
-/// Guest code strings carry no stable numeric mapping in lane 1, so every
-/// decoded refusal uses the fixed [`WireFaultCode::Validation`] code; field
-/// paths are resolved segment-by-segment and refused (not echoed) when any
-/// segment is unknown to the repo dictionary.
+/// Guest code strings resolve to typed codes through [`typed_code`]:
+/// `"unique_violation"` / `"fk_violation"` keep their typed codes, every
+/// other spelling folds to the fixed [`WireFaultCode::Validation`] code.
+/// Field paths are resolved segment-by-segment and refused (not echoed)
+/// when any segment is unknown to the repo dictionary. Field-bound paths
+/// are stamped with the caller's `repo` — the guest shape carries no repo
+/// field, so the caller's invocation scope is the source-of-truth scope.
 fn decode_single_error(
     item: &QueryValue,
     repo: u64,
@@ -128,18 +146,19 @@ fn decode_single_error(
         )),
 
         QueryValue::Map(map) => {
-            // "code" is required and must be a string (its content is not
-            // part of the numeric contract — see module docs).
-            match map.get("code") {
-                Some(QueryValue::Str(_)) => {}
+            // "code" is required and must be a string; known guest spellings
+            // map back to their typed codes (see [`typed_code`]).
+            let guest_code = match map.get("code") {
+                Some(QueryValue::Str(s)) => s,
                 Some(_) => return Err(ValidatorDecodeError::NonStringCode),
                 None => return Err(ValidatorDecodeError::MissingCode),
-            }
+            };
+            let code = typed_code(guest_code);
 
             // "field" is optional: null/absent => no path; list of strings =>
             // resolve each segment to a FieldId.
             let fault = match map.get("field") {
-                None | Some(QueryValue::Null) => WireFault::code(RULE_FAULT),
+                None | Some(QueryValue::Null) => WireFault::code(code),
                 Some(QueryValue::List(parts)) => {
                     let mut ids = Vec::with_capacity(parts.len());
                     for part in parts {
@@ -154,7 +173,7 @@ fn decode_single_error(
                     WireFault {
                         repo: Some(repo),
                         path: Some(path),
-                        ..WireFault::code(RULE_FAULT)
+                        ..WireFault::code(code)
                     }
                 }
                 _ => return Err(ValidatorDecodeError::BadFieldType),

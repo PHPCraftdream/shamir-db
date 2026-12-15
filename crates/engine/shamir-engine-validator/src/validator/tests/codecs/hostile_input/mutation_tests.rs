@@ -38,7 +38,7 @@ use ExpectedErr as E;
 fn seeds() -> Vec<(&'static str, Validation)> {
     let pass = Validation::accept();
     let mut one_error = Validation::accept();
-    one_error.error("bad_code");
+    one_error.error(WireFaultCode::Validation);
     let mut nested_path = Validation::accept();
     nested_path.field_error(HOSTILE_REPO, &hpath(&["a", "b"]), RULE_FAULT);
     let mut multi_stop = Validation::accept();
@@ -54,7 +54,7 @@ fn seeds() -> Vec<(&'static str, Validation)> {
 }
 
 fn encoded(seed: &Validation) -> Vec<u8> {
-    validation_to_query_value(seed, &spell_hostile)
+    validation_to_query_value(seed, HOSTILE_REPO, &spell_hostile)
         .expect("encode")
         .to_bytes()
         .expect("encode")
@@ -480,7 +480,8 @@ fn wrong_kind_matrix_producer_control() {
     let mut seed = Validation::accept();
     seed.field_error(HOSTILE_REPO, &hpath(&["a", "b"]), RULE_FAULT);
     seed.stop();
-    let tree = validation_to_query_value(&seed, &spell_hostile).expect("producer encode of seed");
+    let tree = validation_to_query_value(&seed, HOSTILE_REPO, &spell_hostile)
+        .expect("producer encode of seed");
     let ctx = CaseCtx::new("matrix_producer_control", &tree_bytes(&tree));
     guard_case(ctx, move || {
         let out = decode_validation_result(&tree, HOSTILE_REPO, &resolve_hostile)

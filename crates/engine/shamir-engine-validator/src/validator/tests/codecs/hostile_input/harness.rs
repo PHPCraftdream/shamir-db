@@ -55,7 +55,6 @@ use std::thread;
 use std::time::Duration;
 
 use shamir_query_types::read::{FieldId, IdPath};
-use shamir_query_types::wire::WireFaultCode;
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::types::value::QueryValue;
 
@@ -499,7 +498,7 @@ pub fn check_tree_stable(tree: &QueryValue) -> Result<(), String> {
         errors: outcome.errors.clone(),
         stop: outcome.stop,
     };
-    let bytes2 = validation_to_query_value(&rebuilt, &spell_hostile)
+    let bytes2 = validation_to_query_value(&rebuilt, HOSTILE_REPO, &spell_hostile)
         .map_err(|e| format!("re-encode failed: {e}"))?
         .to_bytes()
         .map_err(|e| format!("re-encode failed: {e}"))?;
