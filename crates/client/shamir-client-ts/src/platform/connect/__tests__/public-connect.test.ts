@@ -13,6 +13,7 @@ import type { TokenWsClient, PublicTokenClient } from '../../../entry/ws/token-c
 import type { TokenCursor as NodeTokenCursor } from '../../../index.js';
 import type { TokenCursor as BrowserTokenCursor, SubscriptionEvent as BrowserSubscriptionEvent } from '../../../browser.js';
 import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../../core/protocol/token/ws.js';
+import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
 import * as NodePlatformModule from '../../../platform/node.js';
 import * as BrowserPlatformModule from '../../../platform/browser.js';
 import { NodeSessionPlatform } from '../../../platform/session/native-platform.js';
@@ -31,7 +32,7 @@ class FakeSocket implements TokenSocket {
     this.sent.push(bytes);
     const envelope = decodeTokenFrame(bytes);
     const request = decodeTokenPayload(envelope.req as Uint8Array) as { op?: string; batch?: { queries?: Record<string, Record<string, unknown>> } };
-    if (request.op === 'ping') { this.deliver({ rid: envelope.rid, res: encodeTokenPayload({ kind: 'pong' }) }); return; }
+    if (request.op === 'ping') { this.deliver({ rid: envelope.rid, res: encodeDbResponse({ kind: 'pong' }) }); return; }
     if (request.op !== 'execute') return;
     const queries = request.batch?.queries ?? {};
     const results = Object.fromEntries(Object.entries(queries).map(([alias, query]) => {
@@ -39,7 +40,7 @@ class FakeSocket implements TokenSocket {
       if ('unsubscribe' in query) return [alias, { records: [] }];
       return [alias, { records: [{ name: 'ok' }] }];
     }));
-    this.deliver({ rid: envelope.rid, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results, execution_plan: [], execution_time_us: 1 } }) });
+    this.deliver({ rid: envelope.rid, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results, execution_plan: [], execution_time_us: 1 } }) });
   }
   onMessage(handler: (bytes: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
@@ -54,7 +55,7 @@ function fakePlatform(runtime: 'node' | 'browser', socket: FakeSocket): TokenPla
       requests.push(url);
       const request = init.body ? decodeTokenPayload(init.body) as { batch?: { queries?: Record<string, unknown> } } : undefined;
       const results = Object.fromEntries(Object.keys(request?.batch?.queries ?? {}).map((alias) => [alias, { records: [{ name: 'ok' }] }]));
-      const body = init.method === 'GET' ? encodeTokenPayload({ kind: 'pong' }) : encodeTokenPayload({ kind: 'batch', response: { id: 1, results, execution_plan: [], execution_time_us: 1 } });
+      const body = init.method === 'GET' ? encodeDbResponse({ kind: 'pong' }) : encodeDbResponse({ kind: 'batch', response: { id: 1, results, execution_plan: [], execution_time_us: 1 } });
       return { status: 200, headers: { get: (name: string) => name.toLowerCase() === 'content-type' ? 'application/msgpack' : null }, body };
     },
     async openTokenSocket() { socket.deliver({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 99n }); return socket; },

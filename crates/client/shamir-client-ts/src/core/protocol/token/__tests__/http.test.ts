@@ -1,25 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { TokenHttpTransport } from '../http.js';
-import { encode } from '../../framing.js';
 import { ApiToken } from '../../../../entry/api-token.js';
 import type { TokenPlatform } from '../../../../platform/token/types.js';
 import { normalizeTokenHttpOptions, DEFAULT_TOKEN_CONNECT_TIMEOUT_MS, DEFAULT_TOKEN_REQUEST_TIMEOUT_MS } from '../options.js';
 import { TokenTransportError } from '../errors.js';
 import { ShamirDbError } from '../../../support/errors.js';
 import { VisibilityError } from '../../../visibility/errors.js';
+import { encodeDbResponse } from '../../../support/wire-dict/root/response.js';
+import { encode, decode } from '../../framing.js';
 import { Batch } from '../../../builders/write/batch.js';
 import { Query } from '../../../builders/read/query.js';
 
 const token = ApiToken.from(`shk1.${'A'.repeat(22)}.${'A'.repeat(43)}`);
 function platform(status: number, value: unknown, contentType = 'application/msgpack'): TokenPlatform {
-  return { runtime: 'node', requestHttp: async () => ({ status, headers: { get: name => name === 'content-type' ? contentType : null }, body: encode(value) }), openTokenSocket: async () => { throw new Error('unexpected socket open'); }, close: async () => {} };
+  return { runtime: 'node', requestHttp: async () => ({ status, headers: { get: name => name === 'content-type' ? contentType : null }, body: encodeDbResponse(value as { kind: string }) }), openTokenSocket: async () => { throw new Error('unexpected socket open'); }, close: async () => {} };
 }
 const base = new URL('https://example.test/');
 
 describe('token HTTP protocol', () => {
   it('rejects WebSocket-only cursor and transaction operations before making a request', async () => {
     let calls = 0;
-    const p: TokenPlatform = { runtime: 'node', requestHttp: async () => { calls++; return { status: 200, headers: { get: () => 'application/msgpack' }, body: encode({ kind: 'pong' }) }; }, openTokenSocket: async () => { throw new Error('unexpected socket open'); }, close: async () => {} };
+    const p: TokenPlatform = { runtime: 'node', requestHttp: async () => { calls++; return { status: 200, headers: { get: () => 'application/msgpack' }, body: encodeDbResponse({ kind: 'pong' }) }; }, openTokenSocket: async () => { throw new Error('unexpected socket open'); }, close: async () => {} };
     const transport = new TokenHttpTransport(base, token, p);
     for (const request of [
       { op: 'tx_begin', db: 'd', repo: 'main', query_version: 4 },

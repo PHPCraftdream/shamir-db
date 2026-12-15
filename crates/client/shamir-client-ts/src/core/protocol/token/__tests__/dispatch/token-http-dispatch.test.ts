@@ -14,6 +14,7 @@ import { TokenTransportError } from '../../errors.js';
 import { ShamirDbError } from '../../../../../core/support/errors.js';
 import { VisibilityError } from '../../../../../core/visibility/errors.js';
 import type { TokenPlatform } from '../../../../../platform/token/types.js';
+import { encodeDbResponse } from '../../../../../core/support/wire-dict/root/response.js';
 import { encode, decode } from '../../../../../core/protocol/framing.js';
 import {
   assertCountCorpus,
@@ -44,19 +45,16 @@ function peerWith(body: Uint8Array, status = 200, contentType = 'application/msg
 
 /** Producer seed: the response body shape for a ping. */
 function pongSeed(): Uint8Array {
-  return encode({ kind: 'pong' });
+  return encodeDbResponse({ kind: 'pong' });
 }
 
 function batchSeed(): Uint8Array {
-  return encode({
-    kind: 'batch',
-    response: {
+  return encodeDbResponse({ kind: 'batch', response: {
       results: {},
       execution_plan: [],
       execution_time_us: 1,
       id: 1,
-    },
-  });
+    } });
 }
 
 function assertHttpTyped(label: string, bytes: Uint8Array, error: unknown, offset?: number, byte?: number): void {
@@ -242,9 +240,9 @@ describe('token HTTP response dispatch under hostile peer bodies', () => {
       ['200-html', 200, 'text/html'],
     ];
     for (const [name, status, contentType] of cases) {
-      const o = await requestOutcome(encode({ kind: 'error', code: 'x' }), name, status, contentType);
+      const o = await requestOutcome(encodeDbResponse({ kind: 'error', code: 'x' }), name, status, contentType);
       expect(o.kind).toBe('rejected');
-      assertHttpTyped(name, encode({ kind: 'error', code: 'x' }), (o as { error: unknown }).error, 0);
+      assertHttpTyped(name, encodeDbResponse({ kind: 'error', code: 'x' }), (o as { error: unknown }).error, 0);
     }
     expect(cases.length).toBe(7);
   });

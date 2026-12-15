@@ -8,11 +8,10 @@
 
 import { describe, expect, it } from 'vitest';
 import type { TokenSocket } from '../../../../../platform/token/types.js';
-import {
-  TokenWsLifecycle,
-} from '../../../../../entry/ws/token-lifecycle.js';
+import { TokenWsLifecycle } from '../../../../../entry/ws/token-lifecycle.js';
 import { ApiToken } from '../../../../../entry/api-token.js';
 import { TokenTransportError } from '../../../../../core/protocol/token/errors.js';
+import { encodeDbResponse } from '../../../../../core/support/wire-dict/root/response.js';
 import { encode, decode } from '../../../../../core/protocol/framing.js';
 import { decodeTokenPush, type TokenPush } from '../../../../../core/protocol/token/ws.js';
 import {
@@ -259,7 +258,7 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
   });
 
   it('hostile response frames settle the pending request typed or terminate the lifecycle typed', async () => {
-    const seed = encode({ rid: 1, res: encode({ kind: 'pong' }) });
+    const seed = encode({ rid: 1, res: encodeDbResponse({ kind: 'pong' }) });
     // Control: the REAL reply reaches the fake peer's request path and the
     // caller resolves with the decoded nested res.
     {
@@ -346,7 +345,7 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
   });
 
   it('msgpack header count rewrites of a response frame settle the request typed', async () => {
-    const seed = encode({ rid: 1, res: encode({ kind: 'pong' }) });
+    const seed = encode({ rid: 1, res: encodeDbResponse({ kind: 'pong' }) });
     const seedRes = assertCallerRecord(
       'seed',
       seed,
@@ -406,7 +405,7 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
     const seedDecoded = decode(seed) as Record<string, unknown>;
     // Producer frames for the three outcome controls (never hand-typed bytes).
     const pushSub1 = encode({ push: 'ready', sub: 1, seq: 0 });
-    const ignoredFrame = encode({ rid: 9999, res: encode({ kind: 'pong' }) });
+    const ignoredFrame = encode({ rid: 9999, res: encodeDbResponse({ kind: 'pong' }) });
     const malformedPush = encode({ push: 'bogus', sub: 0, seq: 0 });
     const mutants = byteMutants(seed);
     let handlerCalled = 0;

@@ -13,6 +13,7 @@ import type { Socket, Platform } from '../../../../core/support/platform.js';
 import { encode, decode } from '../../../../core/protocol/framing.js';
 import { ShamirClient } from '../../../../core/client/client.js';
 import { ShamirDbError, ShamirTimeoutError } from '../../../../core/support/errors.js';
+import { encodeDbResponse } from '../../../../core/support/wire-dict/root/response.js';
 import type { ResumeOptions } from '../../../../core/types/connection.js';
 import {
   assertTyped,
@@ -129,7 +130,7 @@ async function clientWithValidPeer(
 
 /** Producer seed: the response envelope shape the client dispatches on. */
 function responseSeed(): Uint8Array {
-  return encode({ rid: 1, res: encode({ kind: 'pong' }) });
+  return encode({ rid: 1, res: encodeDbResponse({ kind: 'pong' }) });
 }
 
 /**
@@ -139,7 +140,7 @@ function responseSeed(): Uint8Array {
  * bytes — so a routed seed and an unrouted fallback are never confusable.
  */
 function fallbackReply(): Uint8Array {
-  return encode({ rid: 1, res: encode({ kind: 'pong', via: 'fallback' }) });
+  return encode({ rid: 1, res: encodeDbResponse({ kind: 'error', code: 'fallback', message: 'fallback' }) });
 }
 
 /** Deep value equality without throwing (for oracle control flow). */
