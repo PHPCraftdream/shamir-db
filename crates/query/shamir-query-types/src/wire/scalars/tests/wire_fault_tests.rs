@@ -14,7 +14,7 @@ fn member_ten_leaf_faults_are_exact_bounded_and_non_recursive() {
         x
     };
     assert!(wire_encode(&too_many).is_err());
-    let mut many_bytes = vec![0x82, 0x00, 0x0a, 0x0a, 0xd9, 0x01, 0x21];
+    let mut many_bytes = vec![0x82, 0x00, 0x0a, 0x0a, 0xdc, 0x00, 0x21];
     for _ in 0..33 {
         many_bytes.extend_from_slice(&[0x81, 0x00, 0x06]);
     }

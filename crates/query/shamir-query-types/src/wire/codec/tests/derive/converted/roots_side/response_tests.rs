@@ -167,7 +167,9 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             "AsOfVisibilityTimeout",
             2,
             DbResponse::AsOfVisibilityTimeout {
-                fault: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
+                fault: Box::new(crate::wire::WireFault::code(
+                    crate::wire::WireFaultCode::Internal,
+                )),
                 requested: 42,
                 visible_through: 41,
                 blocking_version: 42,

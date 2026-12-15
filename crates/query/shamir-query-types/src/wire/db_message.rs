@@ -15,9 +15,9 @@ use crate::batch::{
 use crate::durability::DurabilityOverride;
 use crate::read::QueryRecord;
 use crate::read::{QueryResult, ReadQuery};
+use crate::wire::repl::{ReplRequest, ReplResponse};
 use crate::wire::scalars::change_password_secrets::ChangePasswordSecrets;
 use crate::wire::scalars::cursor_id::CursorId;
-use crate::wire::repl::{ReplRequest, ReplResponse};
 use crate::wire::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView};
 use shamir_types::types::record_id::RecordId;
 
@@ -433,7 +433,7 @@ pub enum DbResponse {
     },
     /// Structured read-wait failure; no older snapshot was substituted.
     AsOfVisibilityTimeout {
-        fault: crate::wire::WireFault,
+        fault: Box<crate::wire::WireFault>,
         requested: u64,
         visible_through: u64,
         blocking_version: u64,

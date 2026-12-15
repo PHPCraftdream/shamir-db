@@ -756,7 +756,9 @@ fn visibility_request_response_roundtrip_and_tags() {
         ));
     }
     let error = DbResponse::AsOfVisibilityTimeout {
-        fault: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
+        fault: Box::new(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal,
+        )),
         requested: 43,
         visible_through: 40,
         blocking_version: 41,

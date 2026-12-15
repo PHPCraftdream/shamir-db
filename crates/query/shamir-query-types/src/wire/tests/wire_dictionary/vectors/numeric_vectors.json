@@ -2624,7 +2624,7 @@
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "accept",
-    "hex": "8400020007c30800",
+    "hex": "8400020007c30800"
   },
   {
     "name": "transaction-info-committed-pending",
@@ -2766,7 +2766,7 @@
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "reject",
-    "hex": "82000101"
+    "hex": "82000101",
     "error": "decode"
   },
   {
@@ -2774,7 +2774,7 @@
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "reject",
-    "hex": "82000102"
+    "hex": "82000102",
     "error": "decode"
   },
   {
@@ -4972,6 +4972,28 @@
     "type": "SubscriptionData",
     "kind": "accept",
     "hex": "81018500a57573657273010002a16b030000"
+  },
+  {
+    "name": "subdata-live-records-source-ordinal-two",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "81008600a57573657273010002a16b032a040702"
+  },
+  {
+    "name": "subdata-record-source-ordinal-required",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "reject",
+    "hex": "81008500a57573657273010002a16b032a0407",
+    "error": "decode"
+  },
+  {
+    "name": "subdata-keys-delete-source-ordinal-two",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "81018500a57573657273010102a16b030902"
   },
   {
     "name": "subdata-reactive-success-minimal",

@@ -151,6 +151,8 @@ fn canonical_encoding_reproduces_the_corpus() {
         ),
     ))
     .expect("encode refused");
+    let refusal_prefix = hex(GRANT_CAP_PREFIX_HEX);
+    assert!(refused.starts_with(&refusal_prefix));
     assert_eq!(refused, hex(GRANT_CAP_FAULT_HEX));
     let max = encode_grant(&SubscriptionResultValue::Unsubscribe(
         UnsubscribeGrant::new(u64::MAX),
