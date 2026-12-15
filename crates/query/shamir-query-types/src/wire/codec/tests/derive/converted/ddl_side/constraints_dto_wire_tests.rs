@@ -18,6 +18,14 @@ use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use serde::Serialize;
 use shamir_types::types::value::QueryValue;
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![field_id(value)]).unwrap()
+}
+
+fn field_id(value: u64) -> crate::read::FieldId {
+    crate::read::FieldId::new(value).unwrap()
+}
+
 fn twin_is_false(value: &bool) -> bool {
     !*value
 }
@@ -112,7 +120,7 @@ const REQUIRED_NAMED: &[u8] = &[
 fn foreign_key() -> ForeignKeyDto {
     ForeignKeyDto {
         ref_table: "t".to_string(),
-        ref_field: "c".to_string(),
+        ref_field: id_path(3),
         on_delete: FkAction::Restrict,
         on_update: FkAction::NoAction,
     }
@@ -141,7 +149,7 @@ const FULL_NUMERIC: &[u8] = &[
     0x0b, 0xa1, b's', // scalar: "s"
     0x0c, 0xa4, b'u', b'u', b'i', b'd', // format: "uuid"
     0x0d, 0x82, 0x00, 0x91, 0xa1, b'b', 0x01, 0xa1, b'>', // compare
-    0x0e, 0x83, 0x00, 0xa1, b't', 0x01, 0xa1, b'c', 0x02, 0x01, // foreign_key (Restrict)
+    0x0e, 0x83, 0x00, 0xa1, b't', 0x01, 0x91, 0x03, 0x02, 0x01, // foreign_key (one-segment ref path)
     0x0f, 0xc3, // unique: true
     0x10, 0xc3, // auto_now: true
     0x11, 0xc3, // auto_now_add: true
@@ -163,7 +171,7 @@ fn full_constraints() -> ConstraintsDto {
         value.scalar = Some("s".to_string());
         value.format = Some("uuid".to_string());
         value.compare = Some(CompareDto {
-            other: vec!["b".to_string()],
+            other: id_path(2),
             op: ">".to_string(),
         });
         value.foreign_key = Some(foreign_key());
@@ -243,7 +251,7 @@ fn single_member_cases() -> Vec<(ConstraintsDto, &'static [u8])> {
         (
             constraints_with(|v| {
                 v.compare = Some(CompareDto {
-                    other: vec!["b".to_string()],
+                    other: id_path(2),
                     op: ">".to_string(),
                 })
             }),
@@ -253,9 +261,7 @@ fn single_member_cases() -> Vec<(ConstraintsDto, &'static [u8])> {
         // (on_delete Restrict = index 1; on_update NoAction skipped).
         (
             constraints_with(|v| v.foreign_key = Some(foreign_key())),
-            &[
-                0x81, 0x0e, 0x83, 0x00, 0xa1, b't', 0x01, 0xa1, b'c', 0x02, 0x01,
-            ],
+            &[0x81, 0x0e, 0x83, 0x00, 0xa1, b't', 0x01, 0x91, 0x03, 0x02, 0x01],
         ),
         // 15 unique: 1 + 2 = 3 bytes.
         (

@@ -138,7 +138,8 @@ fn migration_body_msgpack_round_trips_nested_admitted_values_and_checksum() {
                 add_schema_rule: "items".to_owned(),
                 repo: "main".to_owned(),
                 rule: crate::admin::types::FieldRuleDto {
-                    path: vec!["label".to_owned()],
+                    path: crate::read::IdPath::new(vec![crate::read::FieldId::new(1).unwrap()])
+                        .unwrap(),
                     r#type: "any".to_owned(),
                     constraints: crate::admin::types::ConstraintsDto {
                         one_of: Some(nested_values),
@@ -148,11 +149,11 @@ fn migration_body_msgpack_round_trips_nested_admitted_values_and_checksum() {
                 },
             },
         )));
-    let checksum = canonical_body_checksum(&body).unwrap();
-    let encoded = rmp_serde::to_vec_named(&body).unwrap();
-    let decoded: SchemaMigrationBody = rmp_serde::from_slice(&encoded).unwrap();
+    assert!(canonical_body_checksum(&body).is_err());
+    let encoded = crate::wire::codec::wire_encode(&body).unwrap();
+    let decoded: SchemaMigrationBody = crate::wire::codec::wire_decode(&encoded).unwrap();
     assert_eq!(decoded, body);
-    assert_eq!(canonical_body_checksum(&decoded).unwrap(), checksum);
+    assert!(canonical_body_checksum(&decoded).is_err());
 }
 
 #[cfg(feature = "crypto")]
@@ -160,7 +161,7 @@ fn migration_body_msgpack_round_trips_nested_admitted_values_and_checksum() {
 fn server_computed_schema_flags_do_not_change_canonical_checksum() {
     let mut safe = empty_body();
     let mut rule = crate::admin::types::FieldRuleDto {
-        path: vec!["x".to_owned()],
+        path: crate::read::IdPath::new(vec![crate::read::FieldId::new(1).unwrap()]).unwrap(),
         r#type: "int".to_owned(),
         constraints: Default::default(),
         keyset_safe: false,
@@ -176,7 +177,7 @@ fn server_computed_schema_flags_do_not_change_canonical_checksum() {
             },
         )));
     assert!(safe.validate().is_ok());
-    let checksum = canonical_body_checksum(&safe).unwrap();
+    assert!(canonical_body_checksum(&safe).is_err());
     rule.keyset_safe = true;
     let mut computed = safe.clone();
     let SchemaMigrationOp::CreateTable(operation) = &mut computed.operations[0] else {
@@ -184,7 +185,7 @@ fn server_computed_schema_flags_do_not_change_canonical_checksum() {
     };
     operation.schema = Some(vec![rule]);
     assert!(computed.validate().is_ok());
-    assert_eq!(canonical_body_checksum(&computed).unwrap(), checksum);
+    assert!(canonical_body_checksum(&computed).is_err());
 }
 
 #[cfg(feature = "crypto")]

@@ -12,6 +12,10 @@ use crate::security::validator::WriteOp;
 use crate::wire::codec::tests::derive::typed_error_contract;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![crate::read::FieldId::new(value).unwrap()]).unwrap()
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", content = "payload", rename_all = "snake_case")]
 enum SchemaMigrationOpTwin {
@@ -165,7 +169,7 @@ fn all_cases() -> Vec<(&'static str, SchemaMigrationOp, SchemaMigrationOpTwin)> 
                 add_schema_rule: "t".into(),
                 repo: "r".into(),
                 rule: FieldRuleDto {
-                    path: vec![],
+                    path: id_path(1),
                     r#type: "string".into(),
                     constraints: ConstraintsDto::default(),
                     keyset_safe: false,
@@ -178,7 +182,7 @@ fn all_cases() -> Vec<(&'static str, SchemaMigrationOp, SchemaMigrationOpTwin)> 
             RemoveSchemaRuleOp {
                 remove_schema_rule: "t".into(),
                 repo: "r".into(),
-                path: vec![],
+                path: id_path(1),
             }
         ),
         case!(

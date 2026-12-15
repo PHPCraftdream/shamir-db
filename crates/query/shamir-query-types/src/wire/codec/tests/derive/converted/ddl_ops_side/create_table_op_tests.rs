@@ -2,6 +2,14 @@ use crate::admin::{ConstraintsDto, CreateTableOp, FieldRuleDto, Retention};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![field_id(value)]).unwrap()
+}
+
+fn field_id(value: u64) -> crate::read::FieldId {
+    crate::read::FieldId::new(value).unwrap()
+}
+
 fn minimal() -> CreateTableOp {
     CreateTableOp {
         create_table: "t".into(),
@@ -23,7 +31,7 @@ fn full() -> CreateTableOp {
             min_count: None,
         }),
         schema: Some(vec![FieldRuleDto {
-            path: vec!["name".into()],
+            path: id_path(1),
             r#type: "string".into(),
             constraints: ConstraintsDto {
                 required: Some(true),
@@ -66,15 +74,12 @@ const FULL_NUMERIC: &[u8] = &[
 fn create_table_op_minimal_has_exact_numeric_and_named_bytes() {
     let value = minimal();
     assert_eq!(wire_encode(&value).unwrap(), MINIMAL_NUMERIC);
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), MINIMAL_NAMED);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
     assert_eq!(
         wire_decode::<CreateTableOp>(MINIMAL_NUMERIC).unwrap(),
         value
     );
-    assert_eq!(
-        rmp_serde::from_slice::<CreateTableOp>(MINIMAL_NAMED).unwrap(),
-        value
-    );
+    assert!(rmp_serde::from_slice::<CreateTableOp>(MINIMAL_NAMED).is_err());
     assert!(!is_wire_mode());
 }
 
@@ -82,12 +87,9 @@ fn create_table_op_minimal_has_exact_numeric_and_named_bytes() {
 fn create_table_op_fully_populated_has_exact_numeric_and_named_bytes() {
     let value = full();
     assert_eq!(wire_encode(&value).unwrap(), FULL_NUMERIC);
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), FULL_NAMED);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
     assert_eq!(wire_decode::<CreateTableOp>(FULL_NUMERIC).unwrap(), value);
-    assert_eq!(
-        rmp_serde::from_slice::<CreateTableOp>(FULL_NAMED).unwrap(),
-        value
-    );
+    assert!(rmp_serde::from_slice::<CreateTableOp>(FULL_NAMED).is_err());
     let retention = value.retention.as_ref().unwrap();
     assert_eq!(wire_encode(retention).unwrap(), RETENTION_NUMERIC);
     assert_eq!(rmp_serde::to_vec_named(retention).unwrap(), RETENTION_NAMED);

@@ -21,51 +21,12 @@ fn finish(encoder: Encoder) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
     Ok(encoder.bytes)
 }
 
-fn strings(encoder: &mut Encoder, values: &[String]) -> Result<(), SchemaMigrationCanonicalError> {
-    encoder.strings(values)
-}
-
-fn paths(
-    encoder: &mut Encoder,
-    values: &[Vec<String>],
-) -> Result<(), SchemaMigrationCanonicalError> {
-    encoder.count(values.len())?;
-    for path in values {
-        strings(encoder, path)?;
-    }
-    Ok(())
-}
-
 pub(super) fn encode_create_table(
-    value: &CreateTableOp,
+    _value: &CreateTableOp,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    let CreateTableOp {
-        create_table,
-        repo,
-        if_not_exists,
-        retention,
-        schema,
-    } = value;
-    let mut encoder = start(1);
-    encoder.str(create_table)?;
-    encoder.str(repo)?;
-    encoder.bool(*if_not_exists);
-    encoder.optional(retention.as_ref(), |e, value| {
-        e.optional(value.max_age_secs.as_ref(), |e, value| {
-            e.u64(*value);
-            Ok(())
-        })?;
-        e.optional(value.max_count.as_ref(), |e, value| {
-            e.u64(*value);
-            Ok(())
-        })?;
-        e.optional(value.min_count.as_ref(), |e, value| {
-            e.u64(*value);
-            Ok(())
-        })
-    })?;
-    encoder.optional(schema.as_ref(), |e, schema| encode_rules(e, schema))?;
-    finish(encoder)
+    Err(SchemaMigrationCanonicalError::InvalidModel(
+        "canonical DDL field paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
+    ))
 }
 
 pub(super) fn encode_rename_table(
@@ -84,53 +45,11 @@ pub(super) fn encode_rename_table(
 }
 
 pub(super) fn encode_create_index(
-    value: &CreateIndexOp,
+    _value: &CreateIndexOp,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    let CreateIndexOp {
-        create_index,
-        table,
-        fields,
-        unique,
-        sorted,
-        repo,
-        index_type,
-        fts_tokenizer,
-        fts_language,
-        functional_op,
-        functional_args,
-        vector_dim,
-        vector_metric,
-        vector_quantization,
-        include,
-        if_not_exists,
-    } = value;
-    let mut encoder = start(4);
-    encoder.str(create_index)?;
-    encoder.str(table)?;
-    paths(&mut encoder, fields)?;
-    encoder.bool(*unique);
-    encoder.bool(*sorted);
-    encoder.str(repo)?;
-    encode_optional_str(&mut encoder, index_type.as_ref())?;
-    encode_optional_str(&mut encoder, fts_tokenizer.as_ref())?;
-    encode_optional_str(&mut encoder, fts_language.as_ref())?;
-    encode_optional_str(&mut encoder, functional_op.as_ref())?;
-    encoder.optional(functional_args.as_ref(), |e, args| {
-        e.count(args.len())?;
-        for value in args {
-            encode_value(e, value, 0)?;
-        }
-        Ok(())
-    })?;
-    encoder.optional(vector_dim.as_ref(), |e, value| {
-        e.u32(*value);
-        Ok(())
-    })?;
-    encode_optional_str(&mut encoder, vector_metric.as_ref())?;
-    encode_optional_str(&mut encoder, vector_quantization.as_ref())?;
-    paths(&mut encoder, include)?;
-    encoder.bool(*if_not_exists);
-    finish(encoder)
+    Err(SchemaMigrationCanonicalError::InvalidModel(
+        "canonical DDL paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
+    ))
 }
 
 pub(super) fn encode_rename_index(
@@ -154,53 +73,27 @@ pub(super) fn encode_rename_index(
 }
 
 pub(super) fn encode_set_schema(
-    value: &SetTableSchemaOp,
+    _value: &SetTableSchemaOp,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    let SetTableSchemaOp {
-        set_table_schema,
-        repo,
-        schema,
-        expected_version,
-    } = value;
-    let mut encoder = start(7);
-    encoder.str(set_table_schema)?;
-    encoder.str(repo)?;
-    encode_rules(&mut encoder, schema)?;
-    encoder.optional(expected_version.as_ref(), |e, value| {
-        e.u64(*value);
-        Ok(())
-    })?;
-    finish(encoder)
+    Err(SchemaMigrationCanonicalError::InvalidModel(
+        "canonical DDL field paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
+    ))
 }
 
 pub(super) fn encode_add_schema_rule(
-    value: &AddSchemaRuleOp,
+    _value: &AddSchemaRuleOp,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    let AddSchemaRuleOp {
-        add_schema_rule,
-        repo,
-        rule,
-    } = value;
-    let mut encoder = start(8);
-    encoder.str(add_schema_rule)?;
-    encoder.str(repo)?;
-    encode_rule(&mut encoder, rule)?;
-    finish(encoder)
+    Err(SchemaMigrationCanonicalError::InvalidModel(
+        "canonical DDL field paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
+    ))
 }
 
 pub(super) fn encode_remove_schema_rule(
-    value: &RemoveSchemaRuleOp,
+    _value: &RemoveSchemaRuleOp,
 ) -> Result<Vec<u8>, SchemaMigrationCanonicalError> {
-    let RemoveSchemaRuleOp {
-        remove_schema_rule,
-        repo,
-        path,
-    } = value;
-    let mut encoder = start(9);
-    encoder.str(remove_schema_rule)?;
-    encoder.str(repo)?;
-    strings(&mut encoder, path)?;
-    finish(encoder)
+    Err(SchemaMigrationCanonicalError::InvalidModel(
+        "canonical DDL paths require a pinned repository dictionary; numeric FieldIds cannot substitute for historical semantic names".to_owned(),
+    ))
 }
 
 pub(super) fn encode_rename_function(
@@ -324,86 +217,6 @@ fn encode_optional_str(
     value: Option<&String>,
 ) -> Result<(), SchemaMigrationCanonicalError> {
     encoder.optional(value, |e, value| e.str(value))
-}
-
-fn encode_rules(
-    encoder: &mut Encoder,
-    rules: &[FieldRuleDto],
-) -> Result<(), SchemaMigrationCanonicalError> {
-    encoder.count(rules.len())?;
-    for rule in rules {
-        encode_rule(encoder, rule)?;
-    }
-    Ok(())
-}
-
-fn encode_rule(
-    encoder: &mut Encoder,
-    rule: &FieldRuleDto,
-) -> Result<(), SchemaMigrationCanonicalError> {
-    let FieldRuleDto {
-        path,
-        r#type,
-        constraints,
-        keyset_safe: _,
-    } = rule;
-    strings(encoder, path)?;
-    encoder.str(r#type)?;
-    let crate::admin::types::schema_ops::ConstraintsDto {
-        required,
-        nullable,
-        unsigned,
-        min,
-        max,
-        len,
-        max_len,
-        min_len,
-        one_of,
-        default,
-        array_of,
-        scalar: _,
-        format,
-        compare: _,
-        foreign_key,
-        unique,
-        auto_now,
-        auto_now_add,
-    } = constraints;
-    encode_optional_bool(encoder, required.as_ref());
-    encode_optional_bool(encoder, nullable.as_ref());
-    encode_optional_bool(encoder, unsigned.as_ref());
-    encode_num(encoder, min.as_ref())?;
-    encode_num(encoder, max.as_ref())?;
-    encode_optional_u64(encoder, len.as_ref());
-    encode_optional_u64(encoder, max_len.as_ref());
-    encode_optional_u64(encoder, min_len.as_ref());
-    encoder.optional(one_of.as_ref(), |e, values| {
-        e.count(values.len())?;
-        for value in values {
-            encode_value(e, value, 0)?;
-        }
-        Ok(())
-    })?;
-    encoder.optional(default.as_ref(), |e, value| {
-        encode_filter_value(e, value, 0)
-    })?;
-    encode_optional_str(encoder, array_of.as_ref())?;
-    if let Some(format) = format {
-        encoder.optional(Some(format), |e, value| e.str(value))?;
-    } else {
-        encoder.optional(None::<&String>, |e, value| e.str(value))?;
-    }
-    encoder.optional(foreign_key.as_ref(), |e, key| {
-        e.str(&key.ref_table)?;
-        e.str(&key.ref_field)?;
-        encode_fk_action(e, key.on_delete);
-        encode_fk_action(e, key.on_update);
-        Ok(())
-    })?;
-    encode_optional_bool(encoder, unique.as_ref());
-    encoder.bool(*auto_now);
-    encoder.bool(*auto_now_add);
-    Ok(())
 }
 
 fn encode_optional_bool(encoder: &mut Encoder, value: Option<&bool>) {

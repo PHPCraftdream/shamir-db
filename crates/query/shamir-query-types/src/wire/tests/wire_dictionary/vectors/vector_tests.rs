@@ -128,7 +128,6 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("ForeignKeyDto", roundtrip::<ForeignKeyDto>),
     ("IsolationLevel", roundtrip::<IsolationLevel>),
     ("OrderDirection", roundtrip::<OrderDirection>),
-    ("RemoveSchemaRuleOp", roundtrip::<RemoveSchemaRuleOp>),
     ("RenameFunctionOp", roundtrip::<RenameFunctionOp>),
     ("RenameTableOp", roundtrip::<RenameTableOp>),
     ("RenameValidatorOp", roundtrip::<RenameValidatorOp>),
@@ -375,6 +374,7 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     //   FTS tokenizer validator accepts plain names, bare `ngram`, a positive
     //   ngram width and a stemmed language).
     ("CreateIndexOp", roundtrip::<CreateIndexOp>),
+    ("RemoveSchemaRuleOp", roundtrip::<RemoveSchemaRuleOp>),
     // Round C4k (task #2030, prompt 277): the flat 21-field `FieldRuleDto`
     // mode-aware serde pair (`converted/ddl_side/field_rule_tests.rs`
     // `MINIMAL_NUMERIC` lines 117-121, `SIMPLE_NUMERIC` lines 94-100,
@@ -643,6 +643,8 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     // `InvalidIdentifier`; the scalar-at-struct-site cases follow the same
     // handwritten typed-error contract).
     ("FieldRuleDto", observe_reject::<crate::admin::FieldRuleDto>),
+    ("CompareDto", observe_reject::<CompareDto>),
+    ("RemoveSchemaRuleOp", observe_reject::<RemoveSchemaRuleOp>),
     // Round C4k remainder: `QueryRecord` refuses the three non-finite
     // top-level f64 frames as Decode (`query_record.rs` visit_f64
     // 117-120; the JSON carries the exact NaN / +Inf / -Inf literals).

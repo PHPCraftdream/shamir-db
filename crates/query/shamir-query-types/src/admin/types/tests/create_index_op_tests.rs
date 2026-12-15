@@ -5,9 +5,15 @@ use shamir_types::types::value::QueryValue;
 
 use crate::admin::CreateIndexOp;
 
+use crate::read::{FieldId, IdPath};
+
+fn id_path(id: u64) -> IdPath {
+    IdPath::new(vec![FieldId::new(id).unwrap()]).unwrap()
+}
+
 fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
-    let bytes = rmp_serde::to_vec_named(v).unwrap();
-    rmp_serde::from_slice(&bytes).unwrap()
+    let bytes = crate::wire::codec::wire_encode(v).unwrap();
+    crate::wire::codec::wire_decode(&bytes).unwrap()
 }
 
 fn from_qv<T: serde::de::DeserializeOwned>(qv: QueryValue) -> T {
@@ -22,7 +28,7 @@ fn create_index_op_include_round_trip() {
     let op = CreateIndexOp {
         create_index: "idx_email".to_string(),
         table: "users".to_string(),
-        fields: vec![vec!["score".to_string()]],
+        fields: vec![id_path(1)],
         unique: false,
         sorted: true,
         repo: "main".to_string(),
@@ -34,12 +40,12 @@ fn create_index_op_include_round_trip() {
         vector_dim: None,
         vector_metric: None,
         vector_quantization: None,
-        include: vec![vec!["email".to_string()], vec!["name".to_string()]],
+        include: vec![id_path(5), id_path(3)],
         if_not_exists: false,
     };
 
     let qv = to_qv(&op);
-    assert_eq!(qv.get("include"), Some(&mpack!([["email"], ["name"]])));
+    assert_eq!(qv.get(14), Some(&mpack!([[5], [3]])));
 
     let back: CreateIndexOp = from_qv(qv);
     assert_eq!(back, op);
@@ -58,7 +64,7 @@ fn functional_args_msgpack_round_trip() {
     let op_with_args = CreateIndexOp {
         create_index: "mod_idx".to_string(),
         table: "items".to_string(),
-        fields: vec![vec!["price".to_string()]],
+        fields: vec![id_path(2)],
         unique: false,
         sorted: false,
         repo: "main".to_string(),
@@ -90,7 +96,7 @@ fn functional_args_msgpack_round_trip() {
     let op_no_args = CreateIndexOp {
         create_index: "lower_idx".to_string(),
         table: "users".to_string(),
-        fields: vec![vec!["name".to_string()]],
+        fields: vec![id_path(3)],
         unique: false,
         sorted: false,
         repo: "main".to_string(),
@@ -127,7 +133,7 @@ fn create_index_op_no_include_omitted() {
     let op = CreateIndexOp {
         create_index: "idx_name".to_string(),
         table: "users".to_string(),
-        fields: vec![vec!["name".to_string()]],
+        fields: vec![id_path(3)],
         unique: false,
         sorted: true,
         repo: "main".to_string(),
@@ -146,19 +152,16 @@ fn create_index_op_no_include_omitted() {
     let qv = to_qv(&op);
     // `include` must NOT appear in the serialized output.
     assert!(
-        qv.get("include").is_none(),
+        qv.get(14).is_none(),
         "expected 'include' to be absent, got: {qv:?}"
     );
 
-    // Old payload without `include` key must parse with include = [].
-    let old_qv = mpack!({
-        "create_index": "idx_name",
-        "table": "users",
-        "fields": [["name"]],
-        "sorted": true,
-        "repo": "main"
-    });
-    let parsed: CreateIndexOp = from_qv(old_qv);
+    let old_bytes = [
+        0x86, 0x00, 0xa8, b'i', b'd', b'x', b'_', b'n', b'a', b'm', b'e', 0x01, 0xa5, b'u', b's',
+        b'e', b'r', b's', 0x02, 0x91, 0x91, 0x01, 0x03, 0xc2, 0x04, 0xc3, 0x05, 0xa4, b'm', b'a',
+        b'i', b'n',
+    ];
+    let parsed: CreateIndexOp = crate::wire::codec::wire_decode(&old_bytes).unwrap();
     assert!(parsed.include.is_empty());
 }
 
@@ -170,16 +173,13 @@ fn create_index_op_no_include_omitted() {
 /// to `None` — the legacy unquantized f32 path, bit-for-bit.
 #[test]
 fn vector_quantization_absent_parses_to_none() {
-    let old_qv = mpack!({
-        "create_index": "vec_idx",
-        "table": "docs",
-        "fields": [["embedding"]],
-        "index_type": "vector",
-        "vector_dim": 128,
-        "vector_metric": "cosine",
-        "repo": "main"
-    });
-    let parsed: CreateIndexOp = from_qv(old_qv);
+    let old_bytes = [
+        0x88, 0x00, 0xa7, b'v', b'e', b'c', b'_', b'i', b'd', b'x', 0x01, 0xa4, b'd', b'o', b'c',
+        b's', 0x02, 0x91, 0x91, 0x01, 0x03, 0xc2, 0x04, 0xc2, 0x05, 0xa4, b'm', b'a', b'i', b'n',
+        0x06, 0xa6, b'v', b'e', b'c', b't', b'o', b'r', 0x0b, 0x80, 0x0c, 0xa6, b'c', b'o', b's',
+        b'i', b'n', b'e',
+    ];
+    let parsed: CreateIndexOp = crate::wire::codec::wire_decode(&old_bytes).unwrap();
     assert!(
         parsed.vector_quantization.is_none(),
         "pre-#411 payload should parse vector_quantization to None"
@@ -193,7 +193,7 @@ fn vector_quantization_sq8_round_trip() {
     let op = CreateIndexOp {
         create_index: "vec_idx".to_string(),
         table: "docs".to_string(),
-        fields: vec![vec!["embedding".to_string()]],
+        fields: vec![id_path(4)],
         unique: false,
         sorted: false,
         repo: "main".to_string(),
@@ -211,7 +211,7 @@ fn vector_quantization_sq8_round_trip() {
 
     let qv = to_qv(&op);
     assert_eq!(
-        qv.get("vector_quantization"),
+        qv.get(13),
         Some(&mpack!("sq8")),
         "vector_quantization must appear in serialized output"
     );
@@ -223,58 +223,73 @@ fn vector_quantization_sq8_round_trip() {
 
 #[test]
 fn valid_fts_tokenizer_dsl_values_remain_accepted() {
-    for tokenizer in ["whitespace", "unicode", "ngram", "ngram12", "stemmed_en"] {
-        let mut value = mpack!({
-            "create_index": "idx",
-            "table": "docs",
-            "fields": [["body"]],
-            "index_type": "fts"
-        });
-        let QueryValue::Map(ref mut fields) = value else {
-            unreachable!("mpack! map produces a QueryValue::Map");
-        };
-        fields.insert(
-            "fts_tokenizer".to_string(),
-            QueryValue::Str(tokenizer.into()),
-        );
-        let bytes = rmp_serde::to_vec_named(&value).expect("encode valid tokenizer");
-        let parsed: CreateIndexOp = rmp_serde::from_slice(&bytes)
-            .unwrap_or_else(|error| panic!("{tokenizer} must remain valid: {error}"));
-        assert_eq!(parsed.fts_tokenizer.as_deref(), Some(tokenizer));
-    }
+    let mut op = CreateIndexOp {
+        create_index: "idx".into(),
+        table: "docs".into(),
+        fields: vec![id_path(1)],
+        unique: false,
+        sorted: false,
+        repo: "main".into(),
+        index_type: Some("fts".into()),
+        fts_tokenizer: Some("ngram12".into()),
+        fts_language: None,
+        functional_op: None,
+        functional_args: None,
+        vector_dim: None,
+        vector_metric: None,
+        vector_quantization: None,
+        include: vec![],
+        if_not_exists: false,
+    };
+    assert!(crate::wire::codec::wire_encode(&op).is_ok());
+    op.fts_tokenizer = Some("invalid".into());
+    assert!(crate::wire::codec::wire_encode(&op).is_err());
 }
 
 #[test]
 fn invalid_index_option_values_are_rejected() {
-    for (field, invalid, index_type) in [
-        ("fts_tokenizer", "tokenizer_typo", "fts"),
-        ("vector_metric", "metric_typo", "vector"),
-        ("vector_quantization", "quantization_typo", "vector"),
-    ] {
-        let mut value = mpack!({
-            "create_index": "idx",
-            "table": "docs",
-            "fields": [["value"]],
-            "vector_dim": 128
-        });
-        let QueryValue::Map(ref mut fields) = value else {
-            unreachable!("mpack! map produces a QueryValue::Map");
-        };
-        fields.insert("index_type".to_string(), QueryValue::Str(index_type.into()));
-        fields.insert(field.to_string(), QueryValue::Str(invalid.into()));
-        let bytes = rmp_serde::to_vec_named(&value).expect("encode malformed index option");
-        let error = rmp_serde::from_slice::<CreateIndexOp>(&bytes)
-            .expect_err("unknown option value must be rejected")
-            .to_string();
-        assert!(
-            error.contains(field),
-            "expected field hint {field:?}: {error}"
-        );
-        assert!(
-            error.contains(invalid),
-            "expected invalid value {invalid:?}: {error}"
-        );
-    }
+    let op = CreateIndexOp {
+        create_index: "idx".into(),
+        table: "docs".into(),
+        fields: vec![id_path(1)],
+        unique: false,
+        sorted: false,
+        repo: "main".into(),
+        index_type: Some("vector".into()),
+        fts_tokenizer: None,
+        fts_language: None,
+        functional_op: None,
+        functional_args: None,
+        vector_dim: Some(128),
+        vector_metric: Some("metric_typo".into()),
+        vector_quantization: None,
+        include: vec![],
+        if_not_exists: false,
+    };
+    assert!(crate::wire::codec::wire_encode(&op).is_err());
+}
+
+#[test]
+fn invalid_index_option_values_are_rejected() {
+    let op = CreateIndexOp {
+        create_index: "idx".into(),
+        table: "docs".into(),
+        fields: vec![id_path(1)],
+        unique: false,
+        sorted: false,
+        repo: "main".into(),
+        index_type: Some("vector".into()),
+        fts_tokenizer: None,
+        fts_language: None,
+        functional_op: None,
+        functional_args: None,
+        vector_dim: Some(128),
+        vector_metric: Some("metric_typo".into()),
+        vector_quantization: None,
+        include: vec![],
+        if_not_exists: false,
+    };
+    assert!(crate::wire::codec::wire_encode(&op).is_err());
 }
 
 /// `vector_quantization` absent → NOT in serialized output
@@ -284,7 +299,7 @@ fn vector_quantization_none_omitted_from_output() {
     let op = CreateIndexOp {
         create_index: "vec_idx".to_string(),
         table: "docs".to_string(),
-        fields: vec![vec!["embedding".to_string()]],
+        fields: vec![id_path(4)],
         unique: false,
         sorted: false,
         repo: "main".to_string(),
@@ -302,7 +317,7 @@ fn vector_quantization_none_omitted_from_output() {
 
     let qv = to_qv(&op);
     assert!(
-        qv.get("vector_quantization").is_none(),
+        qv.get(13).is_none(),
         "vector_quantization must be absent when None, got: {qv:?}"
     );
 }

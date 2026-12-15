@@ -16,6 +16,14 @@ use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use serde::Serialize;
 use shamir_types::types::value::QueryValue;
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![field_id(value)]).unwrap()
+}
+
+fn field_id(value: u64) -> crate::read::FieldId {
+    crate::read::FieldId::new(value).unwrap()
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -118,7 +126,7 @@ fn minimal_op() -> CreateIndexOp {
     CreateIndexOp {
         create_index: "ix".to_string(),
         table: "t".to_string(),
-        fields: vec![vec!["a".to_string()]],
+        fields: vec![id_path(1)],
         unique: false,
         sorted: false,
         repo: "main".to_string(),
@@ -173,7 +181,7 @@ fn full_op() -> CreateIndexOp {
         vector_dim: Some(8),
         vector_metric: Some("l2".to_string()),
         vector_quantization: Some("sq8".to_string()),
-        include: vec![vec!["b".to_string()]],
+        include: vec![id_path(2)],
         if_not_exists: true,
         ..minimal_op()
     }
@@ -186,16 +194,15 @@ fn create_index_op_has_exact_numeric_and_named_bytes() {
     assert_eq!(wire_decode::<CreateIndexOp>(MINIMAL_NUMERIC).unwrap(), op);
     let named = rmp_serde::to_vec_named(&op).unwrap();
     assert_eq!(named, MINIMAL_NAMED);
-    assert_eq!(rmp_serde::from_slice::<CreateIndexOp>(&named).unwrap(), op);
+    assert!(rmp_serde::from_slice::<CreateIndexOp>(&named).is_err());
 
     let full = full_op();
     // sorted=true keeps all 16 members on the wire so the map16 header is
     // exercised (unique+sorted is rejected by the engine, not by the codec).
     assert_eq!(wire_encode(&full).unwrap(), FULL_NUMERIC);
     assert_eq!(wire_decode::<CreateIndexOp>(FULL_NUMERIC).unwrap(), full);
-    assert_eq!(
-        rmp_serde::from_slice::<CreateIndexOp>(&rmp_serde::to_vec_named(&full).unwrap()).unwrap(),
-        full
+    assert!(
+        rmp_serde::from_slice::<CreateIndexOp>(&rmp_serde::to_vec_named(&full).unwrap()).is_err()
     );
     assert_named_matches_twin(&op);
     assert_named_matches_twin(&full);

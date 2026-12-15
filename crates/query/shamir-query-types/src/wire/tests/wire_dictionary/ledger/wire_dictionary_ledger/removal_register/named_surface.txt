@@ -31,13 +31,15 @@
 #
 # [counters] class<TAB>live rows; must equal the live rows of [identities].
 [counters]
-acceptor	9
+acceptor	11
 emitter	15
 fixture	6
 selector	12
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
 [identities]
 acceptor	client-mux	DbResponse	s2c	-	classify_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	classify_frame	live
+acceptor	ddl-create-index-fields	CreateIndexOp.fields	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	CreateIndexOp requires numeric wire decoding	live
+acceptor	ddl-field-rule-path	FieldRuleWire.0	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	FieldRuleDto requires numeric wire decoding	live
 acceptor	db-body	DbRequest	c2s	-	decode_db_request_named	-	server-db-handler	crates/query/shamir-query-types/src/wire/preflight/request_decode.rs	BodyCodec::Named	live
 acceptor	db-rest	DbRequest	c2s	-	named_body_is_one_value	-	http-rest-executor	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	named_body_is_one_value	live
 acceptor	filter-field-path	Filter.field	-	-	de_field_path	-	filter-named-reader	crates/query/shamir-query-types/src/read/filter/filter_enum/filter_deserialize.rs	#[serde(deserialize_with = "de_field_path")]	retired

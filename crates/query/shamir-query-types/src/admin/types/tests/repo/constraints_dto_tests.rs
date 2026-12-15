@@ -36,9 +36,9 @@ fn field_rule_rejects_unknown_constraint() {
 }
 
 #[test]
-fn field_rule_keeps_flat_serialization_bytes() {
+fn field_rule_requires_numeric_serialization() {
     let rule = FieldRuleDto {
-        path: vec!["name".to_string()],
+        path: crate::read::IdPath::new(vec![crate::read::FieldId::new(1).unwrap()]).unwrap(),
         r#type: "string".to_string(),
         constraints: ConstraintsDto {
             required: Some(true),
@@ -47,13 +47,16 @@ fn field_rule_keeps_flat_serialization_bytes() {
         },
         keyset_safe: false,
     };
-    let expected: &[u8] =
-        b"\x84\xa4path\x91\xa4name\xa4type\xa6string\xa8required\xc3\xa7min_len\x02";
-    let bytes = rmp_serde::to_vec_named(&rule).unwrap();
+    assert!(rmp_serde::to_vec_named(&rule).is_err());
+    assert!(rmp_serde::from_slice::<FieldRuleDto>(
+        b"\x84\xa4path\x91\x01\xa4type\xa6string\xa8required\xc3\xa7min_len\x02"
+    )
+    .is_err());
+    let expected: &[u8] = b"\x84\x00\x91\x01\x01\xa6string\x03\xc3\x0a\x02";
+    let bytes = crate::wire::codec::wire_encode(&rule).unwrap();
     assert_eq!(bytes, expected);
-    let decoded: FieldRuleDto = rmp_serde::from_slice(expected).unwrap();
+    let decoded: FieldRuleDto = crate::wire::codec::wire_decode(expected).unwrap();
     assert_eq!(decoded, rule);
-    assert_eq!(rmp_serde::to_vec_named(&decoded).unwrap(), expected);
 }
 
 /// Serialize → decode to `QueryValue` (the wire-level view).

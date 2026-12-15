@@ -1459,13 +1459,6 @@
     "hex": "8400a364623001a364623002a364623003a3646230"
   },
   {
-    "name": "compare-dto-canonical",
-    "family": "CompareDto",
-    "type": "CompareDto",
-    "kind": "accept",
-    "hex": "820091a364623001a3646230"
-  },
-  {
     "name": "create-function-op-canonical",
     "family": "CreateFunctionOp",
     "type": "CreateFunctionOp",
@@ -1506,20 +1499,6 @@
     "type": "DropValidatorOp",
     "kind": "accept",
     "hex": "8300a364623001c302a3646230"
-  },
-  {
-    "name": "foreign-key-dto-canonical",
-    "family": "ForeignKeyDto",
-    "type": "ForeignKeyDto",
-    "kind": "accept",
-    "hex": "8400a364623001a364623002020302"
-  },
-  {
-    "name": "remove-schema-rule-op-canonical",
-    "family": "RemoveSchemaRuleOp",
-    "type": "RemoveSchemaRuleOp",
-    "kind": "accept",
-    "hex": "8300a364623001a36462300291a3646230"
   },
   {
     "name": "rename-function-op-canonical",
@@ -3812,182 +3791,1299 @@
     "hex": "c0",
     "error": "decode"
   },
-  
-  {"name": "pagination-none", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "03"},
-  {"name": "pagination-limit-offset-minimal", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "8100810100"},
-  {"name": "pagination-limit-offset-max-offset", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "810082000001cfffffffffffffffff"},
-  {"name": "pagination-limit-offset-max-limit", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "81008200cfffffffffffffffff0100"},
-  {"name": "pagination-page-zero-max", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "810182000001cfffffffffffffffff"},
-  {"name": "pagination-page-max-zero", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "81018200cfffffffffffffffff0100"},
-  {"name": "pagination-after-empty-key", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "8102810090"},
-  {"name": "pagination-after-key-int-str-null", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "810281009307a178c0"},
-  {"name": "pagination-after-limit", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "810282009307a178c00105"},
-  {"name": "pagination-after-id", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "810282009307a178c002b031313131313131313131313131313131"},
-  {"name": "pagination-after-min-id", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "8102820091c002b031313131313131313131313131313131"},
-  {"name": "pagination-after-queryvalue-variety", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "8102810094cb4000000000000000c402010291c081a16101"},
-  {"name": "reject-pagination-unknown-after-member", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "810282009003c0", "error": "decode"},
-  {"name": "reject-pagination-page-unknown-member", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "8101830000010002c0", "error": "decode"},
-  {"name": "reject-pagination-unknown-variant", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "8163c0", "error": "invalid-identifier"},
-  {"name": "reject-pagination-empty-map", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "80", "error": "invalid-shape"},
-  {"name": "reject-pagination-multiple-entries", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "820081010001c0", "error": "multiple-entries"},
-  {"name": "reject-pagination-string-identifier", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "81a178c0", "error": "invalid-identifier"},
-  {"name": "reject-pagination-signed-identifier", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "d000", "error": "invalid-identifier"},
-  {"name": "reject-pagination-trailing-bytes", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "03ff", "error": "decode"},
-  {"name": "select-item-all", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "00"},
-  {"name": "select-item-field", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8101810092a7636174616c6f67a66f7264657273"},
-  {"name": "select-item-field-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8101820092a7636174616c6f67a66f726465727301ab6f726465725f6c6162656c"},
-  {"name": "select-item-expression-literal-int5", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8106810081058100810205"},
-  {"name": "select-item-expression-field-x", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810681008104810091a178"},
-  {"name": "select-item-expression-field-x-alias-lbl", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810682008104810091a17801a36c626c"},
-  {"name": "select-item-count-all", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810380"},
-  {"name": "select-item-count-all-alias", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81038100aa746f74616c5f726f7773"},
-  {"name": "select-item-aggregate-minimal", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8102830000010104c2"},
-  {"name": "select-item-aggregate-input-int7", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810284000001010281020704c2"},
-  {"name": "select-item-aggregate-field-x", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "810283000101810091a17804c2"},
-  {"name": "select-item-aggregatefn-minimal", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048400a1660101039005c2"},
-  {"name": "select-item-aggregatefn-input-null", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048500a16601010200039005c2"},
-  {"name": "select-item-function-minimal", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81058200a1660190"},
-  {"name": "select-item-function-args", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81058200a16601938102078107810091a17881088100a171"},
-  {"name": "select-item-aggregate-alias-t", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "8102840000010103a17404c2"},
-  {"name": "select-item-aggregatefn-args-ref", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048400a166010103928102078107810091a17805c2"},
-  {"name": "select-item-aggregatefn-alias-t", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81048500a1660101039004a17405c2"},
-  {"name": "select-item-function-alias-t", "family": "SelectItem", "type": "SelectItem", "kind": "accept", "hex": "81058300a166019002a174"},
-  {"name": "reject-select-item-field-unknown-member", "family": "SelectItem", "type": "SelectItem", "kind": "reject", "hex": "810182009002c0", "error": "decode"},
-  {"name": "reject-select-item-aggregate-unknown-member", "family": "SelectItem", "type": "SelectItem", "kind": "reject", "hex": "8102830000010105c0", "error": "decode"},
-  {"name": "reject-select-item-aggregatefn-unknown-member", "family": "SelectItem", "type": "SelectItem", "kind": "reject", "hex": "81048400a1660101039006c0", "error": "decode"},
-  {"name": "reject-select-item-function-unknown-member", "family": "SelectItem", "type": "SelectItem", "kind": "reject", "hex": "81058300a166019003c0", "error": "decode"},
-  {"name": "reject-select-item-input-bare-nil", "family": "SelectItem", "type": "SelectItem", "kind": "reject", "hex": "8102840000010102c004c2", "error": "invalid-shape"},
-  {"name": "constraints-dto-default", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "80"},
-  {"name": "constraints-dto-required", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "8100c3"},
-  {"name": "constraints-dto-nullable", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "8101c2"},
-  {"name": "constraints-dto-unsigned", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "8102c3"},
-  {"name": "constraints-dto-min-int5", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "8103810005"},
-  {"name": "constraints-dto-max-int9", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "8104810009"},
-  {"name": "constraints-dto-len", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810503"},
-  {"name": "constraints-dto-max-len", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810607"},
-  {"name": "constraints-dto-min-len", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810701"},
-  {"name": "constraints-dto-one-of-null", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810891c0"},
-  {"name": "constraints-dto-default-int42", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810981022a"},
-  {"name": "constraints-dto-array-of", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810aa3696e74"},
-  {"name": "constraints-dto-scalar", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810ba173"},
-  {"name": "constraints-dto-format", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810ca475756964"},
-  {"name": "constraints-dto-compare", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810d820091a16201a13e"},
-  {"name": "constraints-dto-foreign-key", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810e8300a17401a1630201"},
-  {"name": "constraints-dto-unique", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810fc3"},
-  {"name": "constraints-dto-auto-now", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "8110c3"},
-  {"name": "constraints-dto-auto-now-add", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "8111c3"},
-  {"name": "constraints-dto-full", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "de001200c301c202c30381000504810009050306070701089201a1780981022a0aa3696e740ba1730ca4757569640d820091a16201a13e0e8300a17401a16302010fc310c311c3"},
-  {"name": "create-index-op-minimal", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8600a2697801a174029191a16103c204c205a46d61696e"},
-  {"name": "create-index-op-full", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "de001000a2697801a174029191a16103c304c305a46d61696e06a366747307aa7768697465737061636508a2656e09a56c6f7765720a91030b080ca26c320da37371380e9191a1620fc3"},
-  {"name": "create-index-op-fts-whitespace", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07aa77686974657370616365"},
-  {"name": "create-index-op-fts-unicode", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07a7756e69636f6465"},
-  {"name": "create-index-op-fts-ngram", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07a56e6772616d"},
-  {"name": "create-index-op-fts-ngram3", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07a66e6772616d33"},
-  {"name": "create-index-op-fts-stemmed-en", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07aa7374656d6d65645f656e"},
-  {"name": "reject-create-index-op-unknown-member", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "reject", "hex": "8500a2697801a174029191a16105a46d61696e10c0", "error": "decode"},
-  {"name": "reject-create-index-op-unknown-tokenizer", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "reject", "hex": "8500a2697801a174029191a16105a46d61696e07a5626f677573", "error": "decode"},
-  {"name": "reject-pagination-page-wrong-type-string", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "8101a178", "error": "decode"},
-  {"name": "field-rule-minimal", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "820091a16101a3696e74"},
-  {"name": "field-rule-simple", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "840091a46e616d6501a6737472696e6703c30a02"},
-  {"name": "field-rule-keyset-min", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "840091a46e616d6501a6737472696e6702c306810005"},
-  {"name": "field-rule-full", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "de00150091a16101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa47575696410820091a16201a13e118300a17401a163020112c313c314c3"},
-  {"name": "reject-field-rule-nil", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "reject", "hex": "c0", "error": "decode"},
-  {"name": "reject-field-rule-bare-int", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "reject", "hex": "00", "error": "decode"},
-  {"name": "readquery-smallest", "family": "read", "type": "ReadQuery", "kind": "accept", "hex": "8200a57573657273018200910001c2"},
-  {"name": "readquery-nested-cond", "family": "read", "type": "ReadQuery", "kind": "accept", "hex": "8300a57573657273018200910001c2028100820091a673746174757301810b810083008109810091a6616374697665018105a572656164790200"},
-  {"name": "readquery-full", "family": "read", "type": "ReadQuery", "kind": "accept", "hex": "8a0092a3686f74a57573657273018200938101820091a2696401a16b810283000101810091a6616d6f756e7404c381058200ad737472696e67732f757070657201918107810091a46e616d6501c3028100820091a6737461747573018102010382009191a6726567696f6e018100820091a6726567696f6e018105a2657504810091830091a2747301010201058101820002013206c3078101810081000908c309c3"},
-  {"name": "temporal-as-of", "family": "read", "type": "Temporal", "kind": "accept", "hex": "81018100810009"},
-  {"name": "queryresult-empty", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "810190"},
-  {"name": "queryresult-rows", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "81019207a178"},
-  {"name": "queryresult-full", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "8b0086000901a9636f6d6d69747465640504060507c30800019207a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007"},
-  {"name": "add-schema-rule-full", "family": "admin", "type": "AddSchemaRuleOp", "kind": "accept", "hex": "8300a5757365727301a46d61696e02840091a46e616d6501a6737472696e6703c30a02"},
-  {"name": "create-table-minimal", "family": "admin", "type": "CreateTableOp", "kind": "accept", "hex": "8200a17401a46d61696e"},
-  {"name": "create-table-full", "family": "admin", "type": "CreateTableOp", "kind": "accept", "hex": "8500a5757365727301a3686f7402c3038200cd0e1001000491840091a46e616d6501a6737472696e6703c30a02"},
-  {"name": "set-table-schema-minimal", "family": "admin", "type": "SetTableSchemaOp", "kind": "accept", "hex": "8300a5757365727301a46d61696e0290"},
-  {"name": "set-table-schema-full", "family": "admin", "type": "SetTableSchemaOp", "kind": "accept", "hex": "8400a5757365727301a46d61696e0291840091a46e616d6501a6737472696e6703c30a020303"},
-  {"name": "create-cursor-root", "family": "root", "type": "DbRequest", "kind": "accept", "hex": "811184000401a3646230028200a57573657273018200910001c20332", "variant": "create_cursor"},
-  {"name": "cursor-page-root", "family": "root", "type": "DbResponse", "kind": "accept", "hex": "811683002a0181019002c2", "variant": "cursor_page"},
-  {"name": "record-root", "family": "root", "type": "DbResponse", "kind": "accept", "hex": "811b810007", "variant": "record"},
-  {"name": "reject-add-schema-rule-unknown-member-id", "family": "admin", "type": "AddSchemaRuleOp", "kind": "reject", "error": "decode", "hex": "8400a17401a46d61696e02840091a46e616d6501a6737472696e6703c30a0203c0"},
-  {"name": "reject-create-table-unknown-member-id", "family": "admin", "type": "CreateTableOp", "kind": "reject", "error": "decode", "hex": "8200a17405c0"},
-  {"name": "reject-set-table-schema-unknown-member-id", "family": "admin", "type": "SetTableSchemaOp", "kind": "reject", "error": "decode", "hex": "8400a17401a46d61696e029004c0"},
-  {"name": "reject-create-cursor-two-entry-root", "family": "root", "type": "DbRequest", "kind": "reject", "error": "multiple-entries", "hex": "821184000401a3646230028200a57573657273018200910001c2033200c0"},
-  {"name": "reject-record-nil-payload", "family": "root", "type": "DbResponse", "kind": "reject", "error": "decode", "hex": "811bc0"},
-  {"name": "select-all", "family": "Select", "type": "Select", "kind": "accept", "hex": "8200910001c2"},
-  {"name": "select-field-alias-distinct", "family": "Select", "type": "Select", "kind": "accept", "hex": "8200918101820091a16901a16b01c3"},
-  {"name": "temporal-latest", "family": "Temporal", "type": "Temporal", "kind": "accept", "hex": "00"},
-  {"name": "at-timestamp-zero", "family": "At", "type": "At", "kind": "accept", "hex": "810100"},
-  {"name": "at-version-zero", "family": "At", "type": "At", "kind": "accept", "hex": "810000"},
-  {"name": "queryrecord-direct-int-seven", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "07"},
-  {"name": "queryrecord-direct-null", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "c0"},
-  {"name": "queryrecord-direct-str-x", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "a178"},
-  {"name": "queryrecord-direct-f64-two", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "cb4000000000000000"},
-  {"name": "queryrecord-direct-list-null", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "91c0"},
-  {"name": "queryrecord-direct-map-a-one", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "81a16101"},
-  {"name": "queryrecord-inserted-map-b-seven", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "81a16207"},
-  {"name": "queryrecord-bin-idbytes", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "c4020102"},
-  {"name": "queryrecord-reject-nan", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "cb7ff8000000000000"},
-  {"name": "queryrecord-reject-infinity", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "cb7ff0000000000000"},
-  {"name": "queryrecord-reject-negative-infinity", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "cbfff0000000000000"},
-  {"name": "queryrecord-inserted-id-map-b-seven", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "82a35f6964b031313131313131313131313131313131a16207"},
-  {"name": "insertop-onconflict-select", "family": "InsertOp", "type": "InsertOp", "kind": "accept", "hex": "8300a57573657273019181a37174790104820091a46e616d650100"},
-  {"name": "insertop-reject-onconflict-unknown-action", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a37174790104820091a46e616d650101"},
-  {"name": "insertop-reject-onconflict-wrong-slot", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a37174790104820091a46e616d6501c0"},
-  {"name": "insertop-reject-onconflict-truncated", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a3717479010482"},
-  {"name": "queryrecord-typed-apply-result","family": "QueryRecord","type": "QueryRecord","kind": "accept","hex": "810587000101a16d020303dc0020000000000000000000000000000000000000000000000000000000000000000004a76170706c69656405050609"},
-  {"name": "queryrecord-typed-plan-result","family": "QueryRecord","type": "QueryRecord","kind": "accept","hex": "8106860001018400a0010002a0030102dc002000000000000000000000000000000000000000000000000000000000000000000382010002dc002000000000000000000000000000000000000000000000000000000000000000000490069101"},
-  {"name": "queryrecord-typed-status-result","family": "QueryRecord","type": "QueryRecord","kind": "accept","hex": "8107850001018100b031313131313131313131313131313131030005040800"},
-  {"name": "queryrecord-reject-reserved-id-3","family": "QueryRecord","type": "QueryRecord","kind": "reject","error": "invalid-identifier","hex": "8103c0"},
-  {"name": "queryrecord-reject-unknown-id-8","family": "QueryRecord","type": "QueryRecord","kind": "reject","error": "decode","hex": "8108c0"},
-  {"name": "queryrecord-reject-typed-plan-empty-map","family": "QueryRecord","type": "QueryRecord","kind": "reject","error": "decode","hex": "810680"},
-  {"name": "subresultvalue-grant-marker","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "accept","hex": "81098200c30101"},
-  {"name": "subresultvalue-grant-active","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "accept","hex": "81098300c301010207"},
-  {"name": "subresultvalue-grant-cap-refusal","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "accept","hex": "81098300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29"},
-  {"name": "subresultvalue-unsubscribe-seven","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "accept","hex": "810a8200c30107"},
-  {"name": "subresultvalue-unsubscribe-max","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "accept","hex": "810a8200c301cfffffffffffffffff"},
-  {"name": "subscribe-grant-marker","family": "SubscribeGrant","type": "SubscribeGrant","kind": "accept","hex": "8200c30101"},
-  {"name": "subscribe-grant-active","family": "SubscribeGrant","type": "SubscribeGrant","kind": "accept","hex": "8300c301010207"},
-  {"name": "subscribe-grant-cap-refusal","family": "SubscribeGrant","type": "SubscribeGrant","kind": "accept","hex": "8300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29"},
-  {"name": "unsubscribe-grant-seven","family": "UnsubscribeGrant","type": "UnsubscribeGrant","kind": "accept","hex": "8200c30107"},
-  {"name": "unsubscribe-grant-max","family": "UnsubscribeGrant","type": "UnsubscribeGrant","kind": "accept","hex": "8200c301cfffffffffffffffff"},
-  {"name": "subdata-live-records","family": "SubscriptionData","type": "SubscriptionData","kind": "accept","hex": "81008500a57573657273010002a16b032a0407"},
-  {"name": "subdata-live-records-absent-value","family": "SubscriptionData","type": "SubscriptionData","kind": "accept","hex": "81008400a57573657273010002a16b0403"},
-  {"name": "subdata-live-records-present-nil","family": "SubscriptionData","type": "SubscriptionData","kind": "accept","hex": "81008500a57573657273010002a16b03c00407"},
-  {"name": "subdata-keys-delete","family": "SubscriptionData","type": "SubscriptionData","kind": "accept","hex": "81018400a57573657273010102a16b0309"},
-  {"name": "subdata-snapshot-records","family": "SubscriptionData","type": "SubscriptionData","kind": "accept","hex": "81008500a57573657273010002a16b0381a35f6964a16b0400"},
-  {"name": "subdata-snapshot-keys","family": "SubscriptionData","type": "SubscriptionData","kind": "accept","hex": "81018400a57573657273010002a16b0300"},
-  {"name": "subdata-reactive-success-minimal","family": "SubscriptionData","type": "SubscriptionData","kind": "accept","hex": "8102840007018002900405"},
-  {"name": "subdata-reactive-error","family": "SubscriptionData","type": "SubscriptionData","kind": "accept","hex": "81038100a178"},
-  {"name": "subscriptionrecord-live-put","family": "SubscriptionRecord","type": "SubscriptionRecord","kind": "accept","hex": "8500a57573657273010002a16b032a0407"},
-  {"name": "subscriptionkeyrecord-delete","family": "SubscriptionKeyRecord","type": "SubscriptionKeyRecord","kind": "accept","hex": "8400a57573657273010102a16b0309"},
-  {"name": "reactiveerror-x","family": "ReactiveError","type": "ReactiveError","kind": "accept","hex": "8100a178"},
-  {"name": "subpush-event","family": "SubscriptionPush","type": "SubscriptionPush","kind": "accept","hex": "8400000101020203c403010203"},
-  {"name": "subpush-gap-at","family": "SubscriptionPush","type": "SubscriptionPush","kind": "accept","hex": "840001010102640432"},
-  {"name": "subpush-gap-unknown-at","family": "SubscriptionPush","type": "SubscriptionPush","kind": "accept","hex": "83000101010264"},
-  {"name": "subpush-slow-consumer","family": "SubscriptionPush","type": "SubscriptionPush","kind": "accept","hex": "83000201010202"},
-  {"name": "subpush-ready","family": "SubscriptionPush","type": "SubscriptionPush","kind": "accept","hex": "83000301010202"},
-  {"name": "subpush-closed","family": "SubscriptionPush","type": "SubscriptionPush","kind": "accept","hex": "83000401010202"},
-  {"name": "subpush-reject-unknown-kind","family": "SubscriptionPush","type": "SubscriptionPush","kind": "reject","error": "decode","hex": "83000501010202"},
-  {"name": "subpush-reject-duplicate-sub-missing-seq","family": "SubscriptionPush","type": "SubscriptionPush","kind": "reject","error": "decode","hex": "83000301010102"},
-  {"name": "subpush-reject-trailing-byte","family": "SubscriptionPush","type": "SubscriptionPush","kind": "reject","error": "decode","hex": "8300030101020200"},
-  {"name": "subpush-reject-data-on-closed","family": "SubscriptionPush","type": "SubscriptionPush","kind": "reject","error": "decode","hex": "8300040101020203c403010203"},
-  {"name": "subpush-reject-gap-field-on-event","family": "SubscriptionPush","type": "SubscriptionPush","kind": "reject","error": "decode","hex": "8500000101020203c4030102030432"},
-  {"name": "subpush-reject-event-data-array","family": "SubscriptionPush","type": "SubscriptionPush","kind": "reject","error": "decode","hex": "8400000101020293010203"},
-  {"name": "subpush-reject-absent-event-data","family": "SubscriptionPush","type": "SubscriptionPush","kind": "reject","error": "decode","hex": "83000001010202"},
-  {"name": "subpush-reject-nil-gap-at","family": "SubscriptionPush","type": "SubscriptionPush","kind": "reject","error": "decode","hex": "8400010101026404c0"},
-  {"name": "subpush-reject-nil-data-bin","family": "SubscriptionPush","type": "SubscriptionPush","kind": "reject","error": "decode","hex": "8400000101020203c0"},
-  {"name": "subdata-reject-grant-tag","family": "SubscriptionData","type": "SubscriptionData","kind": "reject","error": "decode","hex": "81098200c30101"},
-  {"name": "subdata-reject-keys-with-value","family": "SubscriptionData","type": "SubscriptionData","kind": "reject","error": "decode","hex": "81018500a57573657273010102a16b032a0409"},
-  {"name": "subdata-reject-bad-op-tag","family": "SubscriptionData","type": "SubscriptionData","kind": "reject","error": "decode","hex": "81008500a57573657273010202a16b032a0407"},
-  {"name": "subdata-reject-db-root-reactive","family": "SubscriptionData","type": "SubscriptionData","kind": "reject","error": "decode","hex": "810281038100840007018002900405"},
-  {"name": "subresultvalue-reject-record-id-tag","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "81088200c30101"},
-  {"name": "subresultvalue-reject-reserved-id-3","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "81038200c30101"},
-  {"name": "subresultvalue-reject-second-entry","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "82098200c301010a8200c30107"},
-  {"name": "subresultvalue-reject-false-marker","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "81098200c20101"},
-  {"name": "subresultvalue-reject-sub-and-error","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "81098400c30101020703a178"},
-  {"name": "subresultvalue-reject-missing-sub-id","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "810a8100c3"},
-  {"name": "subresultvalue-reject-duplicate-field","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "81098300c3010000c3"},
-  {"name": "subresultvalue-reject-signed-sub-id","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "810a8200c301d007"},
-  {"name": "subresultvalue-reject-named-substitute","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "82b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401"},
-  {"name": "subresultvalue-reject-scalar-payload","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "81090285"}
+  {
+    "name": "pagination-none",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "03"
+  },
+  {
+    "name": "pagination-limit-offset-minimal",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "8100810100"
+  },
+  {
+    "name": "pagination-limit-offset-max-offset",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "810082000001cfffffffffffffffff"
+  },
+  {
+    "name": "pagination-limit-offset-max-limit",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "81008200cfffffffffffffffff0100"
+  },
+  {
+    "name": "pagination-page-zero-max",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "810182000001cfffffffffffffffff"
+  },
+  {
+    "name": "pagination-page-max-zero",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "81018200cfffffffffffffffff0100"
+  },
+  {
+    "name": "pagination-after-empty-key",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "8102810090"
+  },
+  {
+    "name": "pagination-after-key-int-str-null",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "810281009307a178c0"
+  },
+  {
+    "name": "pagination-after-limit",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "810282009307a178c00105"
+  },
+  {
+    "name": "pagination-after-id",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "810282009307a178c002b031313131313131313131313131313131"
+  },
+  {
+    "name": "pagination-after-min-id",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "8102820091c002b031313131313131313131313131313131"
+  },
+  {
+    "name": "pagination-after-queryvalue-variety",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "accept",
+    "hex": "8102810094cb4000000000000000c402010291c081a16101"
+  },
+  {
+    "name": "reject-pagination-unknown-after-member",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "reject",
+    "hex": "810282009003c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-pagination-page-unknown-member",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "reject",
+    "hex": "8101830000010002c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-pagination-unknown-variant",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "reject",
+    "hex": "8163c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-pagination-empty-map",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "reject",
+    "hex": "80",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "reject-pagination-multiple-entries",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "reject",
+    "hex": "820081010001c0",
+    "error": "multiple-entries"
+  },
+  {
+    "name": "reject-pagination-string-identifier",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "reject",
+    "hex": "81a178c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-pagination-signed-identifier",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "reject",
+    "hex": "d000",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-pagination-trailing-bytes",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "reject",
+    "hex": "03ff",
+    "error": "decode"
+  },
+  {
+    "name": "select-item-all",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "select-item-field",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "8101810092a7636174616c6f67a66f7264657273"
+  },
+  {
+    "name": "select-item-field-alias",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "8101820092a7636174616c6f67a66f726465727301ab6f726465725f6c6162656c"
+  },
+  {
+    "name": "select-item-expression-literal-int5",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "8106810081058100810205"
+  },
+  {
+    "name": "select-item-expression-field-x",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "810681008104810091a178"
+  },
+  {
+    "name": "select-item-expression-field-x-alias-lbl",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "810682008104810091a17801a36c626c"
+  },
+  {
+    "name": "select-item-count-all",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "810380"
+  },
+  {
+    "name": "select-item-count-all-alias",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "81038100aa746f74616c5f726f7773"
+  },
+  {
+    "name": "select-item-aggregate-minimal",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "8102830000010104c2"
+  },
+  {
+    "name": "select-item-aggregate-input-int7",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "810284000001010281020704c2"
+  },
+  {
+    "name": "select-item-aggregate-field-x",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "810283000101810091a17804c2"
+  },
+  {
+    "name": "select-item-aggregatefn-minimal",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "81048400a1660101039005c2"
+  },
+  {
+    "name": "select-item-aggregatefn-input-null",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "81048500a16601010200039005c2"
+  },
+  {
+    "name": "select-item-function-minimal",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "81058200a1660190"
+  },
+  {
+    "name": "select-item-function-args",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "81058200a16601938102078107810091a17881088100a171"
+  },
+  {
+    "name": "select-item-aggregate-alias-t",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "8102840000010103a17404c2"
+  },
+  {
+    "name": "select-item-aggregatefn-args-ref",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "81048400a166010103928102078107810091a17805c2"
+  },
+  {
+    "name": "select-item-aggregatefn-alias-t",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "81048500a1660101039004a17405c2"
+  },
+  {
+    "name": "select-item-function-alias-t",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "accept",
+    "hex": "81058300a166019002a174"
+  },
+  {
+    "name": "reject-select-item-field-unknown-member",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "reject",
+    "hex": "810182009002c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-select-item-aggregate-unknown-member",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "reject",
+    "hex": "8102830000010105c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-select-item-aggregatefn-unknown-member",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "reject",
+    "hex": "81048400a1660101039006c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-select-item-function-unknown-member",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "reject",
+    "hex": "81058300a166019003c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-select-item-input-bare-nil",
+    "family": "SelectItem",
+    "type": "SelectItem",
+    "kind": "reject",
+    "hex": "8102840000010102c004c2",
+    "error": "invalid-shape"
+  },
+  {
+    "name": "constraints-dto-default",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "80"
+  },
+  {
+    "name": "constraints-dto-required",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "8100c3"
+  },
+  {
+    "name": "constraints-dto-nullable",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "8101c2"
+  },
+  {
+    "name": "constraints-dto-unsigned",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "8102c3"
+  },
+  {
+    "name": "constraints-dto-min-int5",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "8103810005"
+  },
+  {
+    "name": "constraints-dto-max-int9",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "8104810009"
+  },
+  {
+    "name": "constraints-dto-len",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810503"
+  },
+  {
+    "name": "constraints-dto-max-len",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810607"
+  },
+  {
+    "name": "constraints-dto-min-len",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810701"
+  },
+  {
+    "name": "constraints-dto-one-of-null",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810891c0"
+  },
+  {
+    "name": "constraints-dto-default-int42",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810981022a"
+  },
+  {
+    "name": "constraints-dto-array-of",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810aa3696e74"
+  },
+  {
+    "name": "constraints-dto-scalar",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810ba173"
+  },
+  {
+    "name": "constraints-dto-format",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810ca475756964"
+  },
+  {
+    "name": "constraints-dto-compare",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810d820091a16201a13e"
+  },
+  {
+    "name": "constraints-dto-foreign-key",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810e8300a17401a1630201"
+  },
+  {
+    "name": "constraints-dto-unique",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810fc3"
+  },
+  {
+    "name": "constraints-dto-auto-now",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "8110c3"
+  },
+  {
+    "name": "constraints-dto-auto-now-add",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "8111c3"
+  },
+  {
+    "name": "constraints-dto-full",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "de001200c301c202c30381000504810009050306070701089201a1780981022a0aa3696e740ba1730ca4757569640d820091a16201a13e0e8300a17401a16302010fc310c311c3"
+  },
+  {
+    "name": "create-index-op-named-fields-refused",
+    "family": "CreateIndexOp",
+    "type": "CreateIndexOp",
+    "kind": "reject",
+    "hex": "8600a2697801a174029191a16103c204c205a46d61696e",
+    "error": "decode"
+  },
+  {
+    "name": "reject-create-index-op-unknown-member",
+    "family": "CreateIndexOp",
+    "type": "CreateIndexOp",
+    "kind": "reject",
+    "hex": "8500a2697801a174029191a16105a46d61696e10c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-create-index-op-unknown-tokenizer",
+    "family": "CreateIndexOp",
+    "type": "CreateIndexOp",
+    "kind": "reject",
+    "hex": "8500a2697801a174029191a16105a46d61696e07a5626f677573",
+    "error": "decode"
+  },
+  {
+    "name": "reject-pagination-page-wrong-type-string",
+    "family": "Pagination",
+    "type": "Pagination",
+    "kind": "reject",
+    "hex": "8101a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-field-rule-nil",
+    "family": "FieldRuleDto",
+    "type": "FieldRuleDto",
+    "kind": "reject",
+    "hex": "c0",
+    "error": "decode"
+  },
+  {
+    "name": "reject-field-rule-bare-int",
+    "family": "FieldRuleDto",
+    "type": "FieldRuleDto",
+    "kind": "reject",
+    "hex": "00",
+    "error": "decode"
+  },
+  {
+    "name": "readquery-smallest",
+    "family": "read",
+    "type": "ReadQuery",
+    "kind": "accept",
+    "hex": "8200a57573657273018200910001c2"
+  },
+  {
+    "name": "readquery-nested-cond",
+    "family": "read",
+    "type": "ReadQuery",
+    "kind": "accept",
+    "hex": "8300a57573657273018200910001c2028100820091a673746174757301810b810083008109810091a6616374697665018105a572656164790200"
+  },
+  {
+    "name": "readquery-full",
+    "family": "read",
+    "type": "ReadQuery",
+    "kind": "accept",
+    "hex": "8a0092a3686f74a57573657273018200938101820091a2696401a16b810283000101810091a6616d6f756e7404c381058200ad737472696e67732f757070657201918107810091a46e616d6501c3028100820091a6737461747573018102010382009191a6726567696f6e018100820091a6726567696f6e018105a2657504810091830091a2747301010201058101820002013206c3078101810081000908c309c3"
+  },
+  {
+    "name": "temporal-as-of",
+    "family": "read",
+    "type": "Temporal",
+    "kind": "accept",
+    "hex": "81018100810009"
+  },
+  {
+    "name": "queryresult-empty",
+    "family": "read",
+    "type": "QueryResult",
+    "kind": "accept",
+    "hex": "810190"
+  },
+  {
+    "name": "queryresult-rows",
+    "family": "read",
+    "type": "QueryResult",
+    "kind": "accept",
+    "hex": "81019207a178"
+  },
+  {
+    "name": "queryresult-full",
+    "family": "read",
+    "type": "QueryResult",
+    "kind": "accept",
+    "hex": "8b0086000901a9636f6d6d69747465640504060507c30800019207a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007"
+  },
+  {
+    "name": "add-schema-rule-full",
+    "family": "admin",
+    "type": "AddSchemaRuleOp",
+    "kind": "accept",
+    "hex": "8300a5757365727301a46d61696e028400910101a6737472696e6703c30a02"
+  },
+  {
+    "name": "create-table-minimal",
+    "family": "admin",
+    "type": "CreateTableOp",
+    "kind": "accept",
+    "hex": "8200a17401a46d61696e"
+  },
+  {
+    "name": "create-table-full",
+    "family": "admin",
+    "type": "CreateTableOp",
+    "kind": "accept",
+    "hex": "8500a5757365727301a3686f7402c3038200cd0e10010004918400910101a6737472696e6703c30a02"
+  },
+  {
+    "name": "set-table-schema-minimal",
+    "family": "admin",
+    "type": "SetTableSchemaOp",
+    "kind": "accept",
+    "hex": "8300a5757365727301a46d61696e0290"
+  },
+  {
+    "name": "set-table-schema-full",
+    "family": "admin",
+    "type": "SetTableSchemaOp",
+    "kind": "accept",
+    "hex": "8400a5757365727301a46d61696e02918400910101a6737472696e6703c30a020303"
+  },
+  {
+    "name": "create-cursor-root",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "accept",
+    "hex": "811184000401a3646230028200a57573657273018200910001c20332",
+    "variant": "create_cursor"
+  },
+  {
+    "name": "cursor-page-root",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "811683002a0181019002c2",
+    "variant": "cursor_page"
+  },
+  {
+    "name": "record-root",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "accept",
+    "hex": "811b810007",
+    "variant": "record"
+  },
+  {
+    "name": "reject-add-schema-rule-unknown-member-id",
+    "family": "admin",
+    "type": "AddSchemaRuleOp",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8400a17401a46d61696e028400910101a6737472696e6703c30a0203c0"
+  },
+  {
+    "name": "reject-create-table-unknown-member-id",
+    "family": "admin",
+    "type": "CreateTableOp",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8200a17405c0"
+  },
+  {
+    "name": "reject-set-table-schema-unknown-member-id",
+    "family": "admin",
+    "type": "SetTableSchemaOp",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8400a17401a46d61696e029004c0"
+  },
+  {
+    "name": "reject-create-cursor-two-entry-root",
+    "family": "root",
+    "type": "DbRequest",
+    "kind": "reject",
+    "error": "multiple-entries",
+    "hex": "821184000401a3646230028200a57573657273018200910001c2033200c0"
+  },
+  {
+    "name": "reject-record-nil-payload",
+    "family": "root",
+    "type": "DbResponse",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "811bc0"
+  },
+  {
+    "name": "select-all",
+    "family": "Select",
+    "type": "Select",
+    "kind": "accept",
+    "hex": "8200910001c2"
+  },
+  {
+    "name": "select-field-alias-distinct",
+    "family": "Select",
+    "type": "Select",
+    "kind": "accept",
+    "hex": "8200918101820091a16901a16b01c3"
+  },
+  {
+    "name": "temporal-latest",
+    "family": "Temporal",
+    "type": "Temporal",
+    "kind": "accept",
+    "hex": "00"
+  },
+  {
+    "name": "at-timestamp-zero",
+    "family": "At",
+    "type": "At",
+    "kind": "accept",
+    "hex": "810100"
+  },
+  {
+    "name": "at-version-zero",
+    "family": "At",
+    "type": "At",
+    "kind": "accept",
+    "hex": "810000"
+  },
+  {
+    "name": "queryrecord-direct-int-seven",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "07"
+  },
+  {
+    "name": "queryrecord-direct-null",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "c0"
+  },
+  {
+    "name": "queryrecord-direct-str-x",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "a178"
+  },
+  {
+    "name": "queryrecord-direct-f64-two",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "cb4000000000000000"
+  },
+  {
+    "name": "queryrecord-direct-list-null",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "91c0"
+  },
+  {
+    "name": "queryrecord-direct-map-a-one",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "81a16101"
+  },
+  {
+    "name": "queryrecord-inserted-map-b-seven",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "81a16207"
+  },
+  {
+    "name": "queryrecord-bin-idbytes",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "c4020102"
+  },
+  {
+    "name": "queryrecord-reject-nan",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "cb7ff8000000000000"
+  },
+  {
+    "name": "queryrecord-reject-infinity",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "cb7ff0000000000000"
+  },
+  {
+    "name": "queryrecord-reject-negative-infinity",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "cbfff0000000000000"
+  },
+  {
+    "name": "queryrecord-inserted-id-map-b-seven",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "82a35f6964b031313131313131313131313131313131a16207"
+  },
+  {
+    "name": "insertop-onconflict-select",
+    "family": "InsertOp",
+    "type": "InsertOp",
+    "kind": "accept",
+    "hex": "8300a57573657273019181a37174790104820091a46e616d650100"
+  },
+  {
+    "name": "insertop-reject-onconflict-unknown-action",
+    "family": "InsertOp",
+    "type": "InsertOp",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8300a57573657273019181a37174790104820091a46e616d650101"
+  },
+  {
+    "name": "insertop-reject-onconflict-wrong-slot",
+    "family": "InsertOp",
+    "type": "InsertOp",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8300a57573657273019181a37174790104820091a46e616d6501c0"
+  },
+  {
+    "name": "insertop-reject-onconflict-truncated",
+    "family": "InsertOp",
+    "type": "InsertOp",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8300a57573657273019181a3717479010482"
+  },
+  {
+    "name": "queryrecord-typed-apply-result",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "810587000101a16d020303dc0020000000000000000000000000000000000000000000000000000000000000000004a76170706c69656405050609"
+  },
+  {
+    "name": "queryrecord-typed-plan-result",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "8106860001018400a0010002a0030102dc002000000000000000000000000000000000000000000000000000000000000000000382010002dc002000000000000000000000000000000000000000000000000000000000000000000490069101"
+  },
+  {
+    "name": "queryrecord-typed-status-result",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "accept",
+    "hex": "8107850001018100b031313131313131313131313131313131030005040800"
+  },
+  {
+    "name": "queryrecord-reject-reserved-id-3",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "reject",
+    "error": "invalid-identifier",
+    "hex": "8103c0"
+  },
+  {
+    "name": "queryrecord-reject-unknown-id-8",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8108c0"
+  },
+  {
+    "name": "queryrecord-reject-typed-plan-empty-map",
+    "family": "QueryRecord",
+    "type": "QueryRecord",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "810680"
+  },
+  {
+    "name": "subresultvalue-grant-marker",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "accept",
+    "hex": "81098200c30101"
+  },
+  {
+    "name": "subresultvalue-grant-active",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "accept",
+    "hex": "81098300c301010207"
+  },
+  {
+    "name": "subresultvalue-grant-cap-refusal",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "accept",
+    "hex": "81098300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29"
+  },
+  {
+    "name": "subresultvalue-unsubscribe-seven",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "accept",
+    "hex": "810a8200c30107"
+  },
+  {
+    "name": "subresultvalue-unsubscribe-max",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "accept",
+    "hex": "810a8200c301cfffffffffffffffff"
+  },
+  {
+    "name": "subscribe-grant-marker",
+    "family": "SubscribeGrant",
+    "type": "SubscribeGrant",
+    "kind": "accept",
+    "hex": "8200c30101"
+  },
+  {
+    "name": "subscribe-grant-active",
+    "family": "SubscribeGrant",
+    "type": "SubscribeGrant",
+    "kind": "accept",
+    "hex": "8300c301010207"
+  },
+  {
+    "name": "subscribe-grant-cap-refusal",
+    "family": "SubscribeGrant",
+    "type": "SubscribeGrant",
+    "kind": "accept",
+    "hex": "8300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29"
+  },
+  {
+    "name": "unsubscribe-grant-seven",
+    "family": "UnsubscribeGrant",
+    "type": "UnsubscribeGrant",
+    "kind": "accept",
+    "hex": "8200c30107"
+  },
+  {
+    "name": "unsubscribe-grant-max",
+    "family": "UnsubscribeGrant",
+    "type": "UnsubscribeGrant",
+    "kind": "accept",
+    "hex": "8200c301cfffffffffffffffff"
+  },
+  {
+    "name": "subdata-live-records",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "81008500a57573657273010002a16b032a0407"
+  },
+  {
+    "name": "subdata-live-records-absent-value",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "81008400a57573657273010002a16b0403"
+  },
+  {
+    "name": "subdata-live-records-present-nil",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "81008500a57573657273010002a16b03c00407"
+  },
+  {
+    "name": "subdata-keys-delete",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "81018400a57573657273010102a16b0309"
+  },
+  {
+    "name": "subdata-snapshot-records",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "81008500a57573657273010002a16b0381a35f6964a16b0400"
+  },
+  {
+    "name": "subdata-snapshot-keys",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "81018400a57573657273010002a16b0300"
+  },
+  {
+    "name": "subdata-reactive-success-minimal",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "8102840007018002900405"
+  },
+  {
+    "name": "subdata-reactive-error",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "accept",
+    "hex": "81038100a178"
+  },
+  {
+    "name": "subscriptionrecord-live-put",
+    "family": "SubscriptionRecord",
+    "type": "SubscriptionRecord",
+    "kind": "accept",
+    "hex": "8500a57573657273010002a16b032a0407"
+  },
+  {
+    "name": "subscriptionkeyrecord-delete",
+    "family": "SubscriptionKeyRecord",
+    "type": "SubscriptionKeyRecord",
+    "kind": "accept",
+    "hex": "8400a57573657273010102a16b0309"
+  },
+  {
+    "name": "reactiveerror-x",
+    "family": "ReactiveError",
+    "type": "ReactiveError",
+    "kind": "accept",
+    "hex": "8100a178"
+  },
+  {
+    "name": "subpush-event",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "accept",
+    "hex": "8400000101020203c403010203"
+  },
+  {
+    "name": "subpush-gap-at",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "accept",
+    "hex": "840001010102640432"
+  },
+  {
+    "name": "subpush-gap-unknown-at",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "accept",
+    "hex": "83000101010264"
+  },
+  {
+    "name": "subpush-slow-consumer",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "accept",
+    "hex": "83000201010202"
+  },
+  {
+    "name": "subpush-ready",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "accept",
+    "hex": "83000301010202"
+  },
+  {
+    "name": "subpush-closed",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "accept",
+    "hex": "83000401010202"
+  },
+  {
+    "name": "subpush-reject-unknown-kind",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "83000501010202"
+  },
+  {
+    "name": "subpush-reject-duplicate-sub-missing-seq",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "83000301010102"
+  },
+  {
+    "name": "subpush-reject-trailing-byte",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8300030101020200"
+  },
+  {
+    "name": "subpush-reject-data-on-closed",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8300040101020203c403010203"
+  },
+  {
+    "name": "subpush-reject-gap-field-on-event",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8500000101020203c4030102030432"
+  },
+  {
+    "name": "subpush-reject-event-data-array",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8400000101020293010203"
+  },
+  {
+    "name": "subpush-reject-absent-event-data",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "83000001010202"
+  },
+  {
+    "name": "subpush-reject-nil-gap-at",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8400010101026404c0"
+  },
+  {
+    "name": "subpush-reject-nil-data-bin",
+    "family": "SubscriptionPush",
+    "type": "SubscriptionPush",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8400000101020203c0"
+  },
+  {
+    "name": "subdata-reject-grant-tag",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81098200c30101"
+  },
+  {
+    "name": "subdata-reject-keys-with-value",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81018500a57573657273010102a16b032a0409"
+  },
+  {
+    "name": "subdata-reject-bad-op-tag",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81008500a57573657273010202a16b032a0407"
+  },
+  {
+    "name": "subdata-reject-db-root-reactive",
+    "family": "SubscriptionData",
+    "type": "SubscriptionData",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "810281038100840007018002900405"
+  },
+  {
+    "name": "subresultvalue-reject-record-id-tag",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81088200c30101"
+  },
+  {
+    "name": "subresultvalue-reject-reserved-id-3",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81038200c30101"
+  },
+  {
+    "name": "subresultvalue-reject-second-entry",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "82098200c301010a8200c30107"
+  },
+  {
+    "name": "subresultvalue-reject-false-marker",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81098200c20101"
+  },
+  {
+    "name": "subresultvalue-reject-sub-and-error",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81098400c30101020703a178"
+  },
+  {
+    "name": "subresultvalue-reject-missing-sub-id",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "810a8100c3"
+  },
+  {
+    "name": "subresultvalue-reject-duplicate-field",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81098300c3010000c3"
+  },
+  {
+    "name": "subresultvalue-reject-signed-sub-id",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "810a8200c301d007"
+  },
+  {
+    "name": "subresultvalue-reject-named-substitute",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "82b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401"
+  },
+  {
+    "name": "subresultvalue-reject-scalar-payload",
+    "family": "SubscriptionResultValue",
+    "type": "SubscriptionResultValue",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "81090285"
+  },
+  {
+    "name": "reject-compare-dto-named-path",
+    "family": "CompareDto",
+    "type": "CompareDto",
+    "kind": "reject",
+    "hex": "820091a17801a13e",
+    "error": "decode"
+  },
+  {
+    "name": "reject-foreign-key-dto-named-ref-field",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "reject",
+    "hex": "8200a17401a163",
+    "error": "decode"
+  },
+  {
+    "name": "reject-remove-schema-rule-named-path",
+    "family": "RemoveSchemaRuleOp",
+    "type": "RemoveSchemaRuleOp",
+    "kind": "reject",
+    "hex": "8300a17401a46d61696e0291a178",
+    "error": "decode"
+  },
+  {
+    "name": "create-index-op-fields-includes-numeric",
+    "family": "CreateIndexOp",
+    "type": "CreateIndexOp",
+    "kind": "accept",
+    "hex": "8600a2697801a1740291910103c204c205a46d61696e0e9191020fc2"
+  },
+  {
+    "name": "field-rule-full-numeric",
+    "family": "FieldRuleDto",
+    "type": "FieldRuleDto",
+    "kind": "accept",
+    "hex": "de001500910101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa475756964108200910201a13e118300a1740103020112c313c314c3"
+  },
+  {
+    "name": "compare-dto-numeric-path",
+    "family": "CompareDto",
+    "type": "CompareDto",
+    "kind": "accept",
+    "hex": "8200910101a13e"
+  },
+  {
+    "name": "foreign-key-dto-numeric-ref-field",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "accept",
+    "hex": "8300a1740191030201"
+  },
+  {
+    "name": "reject-foreign-key-dto-multi-segment-ref-field",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "reject",
+    "hex": "8200a17401920203",
+    "error": "decode"
+  },
+  {
+    "name": "remove-schema-rule-numeric-path",
+    "family": "RemoveSchemaRuleOp",
+    "type": "RemoveSchemaRuleOp",
+    "kind": "accept",
+    "hex": "8300a17401a46d61696e029101"
+  }
 ]

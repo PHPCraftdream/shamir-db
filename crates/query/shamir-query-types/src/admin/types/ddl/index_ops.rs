@@ -5,6 +5,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
 use crate::admin::types::db_ops::is_false;
+use crate::read::IdPath;
 
 fn default_repo() -> String {
     "main".to_string()
@@ -20,12 +21,11 @@ fn default_repo() -> String {
 ///   K`, and `MIN(field)`. Single-field scalar column only.
 ///
 /// `unique=true` + `sorted=true` is rejected.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CreateIndexOp {
     pub create_index: String,
     pub table: String,
-    pub fields: Vec<Vec<String>>,
+    pub fields: Vec<IdPath>,
     #[serde(default)]
     pub unique: bool,
     /// Register as sorted (value-ordered) index for range / order /
@@ -36,7 +36,6 @@ pub struct CreateIndexOp {
     pub repo: String,
 
     /// Index type: "btree" (default), "fts", "functional", "vector".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_type: Option<String>,
 
     /// FTS tokenizer: "whitespace" (default) or "unicode".
@@ -86,7 +85,7 @@ pub struct CreateIndexOp {
     /// index entry so a covered range query is served from the index alone
     /// (no data-store fetch). Only meaningful for `sorted` indexes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub include: Vec<Vec<String>>,
+    pub include: Vec<IdPath>,
 
     /// When `true`, a pre-existing index with the same name is NOT an
     /// error — the operation returns `{"created": false, "existed": true}`.
@@ -94,7 +93,126 @@ pub struct CreateIndexOp {
     pub if_not_exists: bool,
 }
 
-/// FTS tokenizer DSL values accepted by the engine's tokenizer parser.
+impl Serialize for CreateIndexOp {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !crate::wire::codec::is_wire_mode() {
+            return Err(serde::ser::Error::custom(
+                "CreateIndexOp requires numeric wire encoding",
+            ));
+        }
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            create_index: &'a String,
+            table: &'a String,
+            fields: &'a Vec<IdPath>,
+            unique: bool,
+            sorted: bool,
+            repo: &'a String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            index_type: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            fts_tokenizer: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            fts_language: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            functional_op: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            functional_args: &'a Option<Vec<QueryValue>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            vector_dim: &'a Option<u32>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            vector_metric: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            vector_quantization: &'a Option<String>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            include: &'a Vec<IdPath>,
+            #[serde(skip_serializing_if = "is_false")]
+            if_not_exists: bool,
+        }
+        Wire {
+            create_index: &self.create_index,
+            table: &self.table,
+            fields: &self.fields,
+            unique: self.unique,
+            sorted: self.sorted,
+            repo: &self.repo,
+            index_type: &self.index_type,
+            fts_tokenizer: &self.fts_tokenizer,
+            fts_language: &self.fts_language,
+            functional_op: &self.functional_op,
+            functional_args: &self.functional_args,
+            vector_dim: &self.vector_dim,
+            vector_metric: &self.vector_metric,
+            vector_quantization: &self.vector_quantization,
+            include: &self.include,
+            if_not_exists: self.if_not_exists,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CreateIndexOp {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !crate::wire::codec::is_wire_mode() {
+            return Err(serde::de::Error::custom(
+                "CreateIndexOp requires numeric wire decoding",
+            ));
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            create_index: String,
+            table: String,
+            fields: Vec<IdPath>,
+            #[serde(default)]
+            unique: bool,
+            #[serde(default)]
+            sorted: bool,
+            #[serde(default = "default_repo")]
+            repo: String,
+            #[serde(default)]
+            index_type: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_fts_tokenizer")]
+            fts_tokenizer: Option<String>,
+            #[serde(default)]
+            fts_language: Option<String>,
+            #[serde(default)]
+            functional_op: Option<String>,
+            #[serde(default)]
+            functional_args: Option<Vec<QueryValue>>,
+            #[serde(default)]
+            vector_dim: Option<u32>,
+            #[serde(default, deserialize_with = "deserialize_vector_metric")]
+            vector_metric: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_vector_quantization")]
+            vector_quantization: Option<String>,
+            #[serde(default)]
+            include: Vec<IdPath>,
+            #[serde(default)]
+            if_not_exists: bool,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            create_index: wire.create_index,
+            table: wire.table,
+            fields: wire.fields,
+            unique: wire.unique,
+            sorted: wire.sorted,
+            repo: wire.repo,
+            index_type: wire.index_type,
+            fts_tokenizer: wire.fts_tokenizer,
+            fts_language: wire.fts_language,
+            functional_op: wire.functional_op,
+            functional_args: wire.functional_args,
+            vector_dim: wire.vector_dim,
+            vector_metric: wire.vector_metric,
+            vector_quantization: wire.vector_quantization,
+            include: wire.include,
+            if_not_exists: wire.if_not_exists,
+        })
+    }
+}
+
 fn valid_fts_tokenizer(value: &str) -> bool {
     let ngram_is_valid = value
         .strip_prefix("ngram")
