@@ -33,7 +33,9 @@ fn rv_query_builder_e8d88cd7_having_only_query_ref_plans_dataflow_edge() {
     let producer = ReadQuery::new("events");
     let consumer = ReadQuery::new("orders").group_by(
         GroupBy::new([IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap()]).having(Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            ),
             value: FilterValue::query_ref_with_path(
                 OpSlot(0),
                 vec![NavStep::All, NavStep::Field(FieldId::new(1).unwrap())],

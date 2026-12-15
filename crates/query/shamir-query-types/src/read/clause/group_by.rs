@@ -27,6 +27,23 @@ impl Serialize for GroupBy {
                 "GroupBy requires numeric wire encoding",
             ));
         }
+        // Design row 6 (encode side mirrors the decode side): refuse
+        // misaligned `fields`/`output_slots` and ANY duplicate output slot.
+        // `GroupBy::new` leaves `output_slots` empty because it has
+        // no Select-list/ordinal context — inventing slots here would emit
+        // DTOs the decoder rejects, so misaligned shapes must fail to encode.
+        if self.fields.len() != self.output_slots.len() {
+            return Err(serde::ser::Error::custom(
+                "GroupBy output_slots must align one-to-one with fields",
+            ));
+        }
+        for i in 1..self.output_slots.len() {
+            if self.output_slots[..i].contains(&self.output_slots[i]) {
+                return Err(serde::ser::Error::custom(
+                    "GroupBy output slot must be unique per field",
+                ));
+            }
+        }
         #[derive(Serialize)]
         struct Repr<'a> {
             fields: &'a [IdPath],
@@ -106,10 +123,26 @@ impl<'de> Visitor<'de> for GroupByVisitor {
             }
         }
 
+        let fields = fields.ok_or_else(|| A::Error::missing_field("0"))?;
+        let output_slots = output_slots.ok_or_else(|| A::Error::missing_field("2"))?;
+        // Design row 6: `output_slots` is aligned one-to-one with `fields`,
+        // and every output slot must be unique — duplicates are refused.
+        if output_slots.len() != fields.len() {
+            return Err(A::Error::custom(
+                "GroupBy output_slots must align one-to-one with fields",
+            ));
+        }
+        for i in 1..output_slots.len() {
+            if output_slots[..i].contains(&output_slots[i]) {
+                return Err(A::Error::custom(
+                    "GroupBy output slot must be unique per field",
+                ));
+            }
+        }
         Ok(GroupBy {
-            fields: fields.ok_or_else(|| A::Error::missing_field("0"))?,
+            fields,
             having: having.unwrap_or(None),
-            output_slots: output_slots.ok_or_else(|| A::Error::missing_field("2"))?,
+            output_slots,
         })
     }
 }

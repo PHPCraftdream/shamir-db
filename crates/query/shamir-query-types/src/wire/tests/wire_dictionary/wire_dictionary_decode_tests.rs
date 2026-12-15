@@ -207,7 +207,9 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
                 from: TableRef::new("users"),
                 select: Select::all(),
                 r#where: Some(Filter::Eq {
-                    field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+                    field: crate::read::FieldTarget::Source(
+                        IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+                    ),
                     value: FilterValue::String("active".to_string()),
                 }),
                 group_by: None,
@@ -232,7 +234,9 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
             op: BatchOp::Update(UpdateOp {
                 update: TableRef::new("users"),
                 where_clause: Some(Filter::Eq {
-                    field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+                    field: crate::read::FieldTarget::Source(
+                        IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+                    ),
                     value: FilterValue::String("active".to_string()),
                 }),
                 set: DVal::Map(set),
@@ -325,7 +329,9 @@ fn write_ops_decode_integer_keyed_directly() {
     let expected = UpdateOp {
         update: TableRef::new("users"),
         where_clause: Some(Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+            ),
             value: FilterValue::String("active".to_string()),
         }),
         set: DVal::Map(set),

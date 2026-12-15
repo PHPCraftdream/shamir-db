@@ -55,7 +55,9 @@ fn frame_c_batch_value() -> BatchRequest {
             return_result: true,
             after: Vec::new(),
             when: Some(Filter::IsNull {
-                field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
+                field: crate::read::FieldTarget::Source(
+                    IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
+                ),
             }),
             abort_on_skip: false,
         },

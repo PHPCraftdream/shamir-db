@@ -11,7 +11,9 @@ fn when_entry(abort_on_skip: bool) -> QueryEntry {
         return_result: true,
         after: Vec::new(),
         when: Some(Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            ),
             value: FilterValue::Bool(true),
         }),
         abort_on_skip,

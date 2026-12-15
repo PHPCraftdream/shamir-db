@@ -548,7 +548,9 @@ fn nested_batch() -> BatchRequest {
             return_result: true,
             after: vec![crate::read::OpSlot(0)],
             when: Some(Filter::IsNull {
-                field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
+                field: crate::read::FieldTarget::Source(
+                    IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
+                ),
             }),
             abort_on_skip: false,
         },

@@ -14,6 +14,88 @@ use crate::write::insert_conflict::InsertConflict;
 use crate::write::operand::{deserialize_write_dval, serialize_write_dval};
 use crate::TableRef;
 
+/// Design row 5: DML RETURNING projections accept only one-segment source
+/// paths or supported record-identity targets — never dotted traversal or
+/// an output-alias target (`{0:slot}`).
+fn deserialize_returning_fields<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<FieldTarget>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let fields = Option::<Vec<FieldTarget>>::deserialize(deserializer)?;
+    if let Some(fields) = &fields {
+        for target in fields {
+            match target {
+                FieldTarget::Source(path) if path.segments().len() == 1 => {}
+                FieldTarget::RecordIdentity => {}
+                FieldTarget::Source(_) => {
+                    return Err(D::Error::custom(
+                        "RETURNING projection accepts only one-segment field paths",
+                    ))
+                }
+                FieldTarget::Output(_) => {
+                    return Err(D::Error::custom(
+                        "RETURNING projection does not accept output-alias targets",
+                    ))
+                }
+            }
+        }
+    }
+    Ok(fields)
+}
+
+/// Design row 5 (encode side mirrors the decode side): refuse multi-segment
+/// Source paths and output-alias targets in DML RETURNING projections so the
+/// serializers can no longer emit frames the decoders reject.
+fn validate_returning_fields<E: serde::ser::Error>(
+    fields: &Option<Vec<FieldTarget>>,
+) -> Result<(), E> {
+    if let Some(fields) = fields {
+        for target in fields {
+            match target {
+                FieldTarget::Source(path) if path.segments().len() == 1 => {}
+                FieldTarget::RecordIdentity => {}
+                FieldTarget::Source(_) => {
+                    return Err(E::custom(
+                        "RETURNING projection accepts only one-segment field paths",
+                    ))
+                }
+                FieldTarget::Output(_) => {
+                    return Err(E::custom(
+                        "RETURNING projection does not accept output-alias targets",
+                    ))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Internal decode shape shared by the three RETURNING selectors.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReturningFieldsRepr {
+    #[serde(default, deserialize_with = "deserialize_returning_fields")]
+    fields: Option<Vec<FieldTarget>>,
+}
+
+impl From<ReturningFieldsRepr> for DeleteSelect {
+    fn from(repr: ReturningFieldsRepr) -> Self {
+        DeleteSelect {
+            fields: repr.fields,
+        }
+    }
+}
+
+impl From<ReturningFieldsRepr> for InsertSelect {
+    fn from(repr: ReturningFieldsRepr) -> Self {
+        InsertSelect {
+            fields: repr.fields,
+        }
+    }
+}
+
 // ============================================================================
 // UPDATE / DELETE / INSERT SELECT TYPES
 // ============================================================================
@@ -38,14 +120,47 @@ pub enum UpdateReturnMode {
 /// `return_mode` selects which matched rows are returned (changed/unchanged/all);
 /// `fields`, when present, restricts each returned row to the named fields
 /// (a projection).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UpdateSelect {
-    #[serde(default)]
     pub return_mode: UpdateReturnMode,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<FieldTarget>>,
+}
+
+impl Serialize for UpdateSelect {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        validate_returning_fields::<S::Error>(&self.fields)?;
+        #[derive(Serialize)]
+        struct Repr<'a> {
+            #[serde(default)]
+            return_mode: UpdateReturnMode,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            fields: &'a Option<Vec<FieldTarget>>,
+        }
+        Repr {
+            return_mode: self.return_mode,
+            fields: &self.fields,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateSelectRepr {
+    #[serde(default)]
+    return_mode: UpdateReturnMode,
+    #[serde(default, deserialize_with = "deserialize_returning_fields")]
+    fields: Option<Vec<FieldTarget>>,
+}
+
+impl From<UpdateSelectRepr> for UpdateSelect {
+    fn from(repr: UpdateSelectRepr) -> Self {
+        UpdateSelect {
+            return_mode: repr.return_mode,
+            fields: repr.fields,
+        }
+    }
 }
 
 /// Configuration for returning records from DELETE operation.
@@ -54,11 +169,24 @@ pub struct UpdateSelect {
 /// removed — so the only knob is whether to return rows at all (the mere
 /// presence of `DeleteSelect` on [`DeleteOp`] opts in) and an optional
 /// field projection.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DeleteSelect {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<FieldTarget>>,
+}
+
+impl Serialize for DeleteSelect {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        validate_returning_fields::<S::Error>(&self.fields)?;
+        #[derive(Serialize)]
+        struct Repr<'a> {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            fields: &'a Option<Vec<FieldTarget>>,
+        }
+        Repr {
+            fields: &self.fields,
+        }
+        .serialize(serializer)
+    }
 }
 
 /// Optional projection applied to records returned from INSERT.
@@ -69,11 +197,42 @@ pub struct DeleteSelect {
 /// mere presence of an `InsertSelect` on [`InsertOp`] is a no-op marker
 /// (records already come back by default via `return_result`); it only
 /// matters when `fields` is set.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct InsertSelect {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<FieldTarget>>,
+}
+
+impl Serialize for InsertSelect {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        validate_returning_fields::<S::Error>(&self.fields)?;
+        #[derive(Serialize)]
+        struct Repr<'a> {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            fields: &'a Option<Vec<FieldTarget>>,
+        }
+        Repr {
+            fields: &self.fields,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for UpdateSelect {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        UpdateSelectRepr::deserialize(deserializer).map(Self::from)
+    }
+}
+
+impl<'de> Deserialize<'de> for DeleteSelect {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        ReturningFieldsRepr::deserialize(deserializer).map(Self::from)
+    }
+}
+
+impl<'de> Deserialize<'de> for InsertSelect {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        ReturningFieldsRepr::deserialize(deserializer).map(Self::from)
+    }
 }
 
 // ============================================================================

@@ -188,7 +188,9 @@ fn subscription_source_has_exact_numeric_bytes() {
 
     let with_filter = SubscriptionSource {
         filter: Some(Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            ),
             value: crate::read::filter::FilterValue::String("y".into()),
         }),
         ..minimal.clone()
@@ -243,7 +245,9 @@ fn subscription_types_named_forms_round_trip() {
     let source = SubscriptionSource {
         table: crate::TableRef::new("users"),
         filter: Some(Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            ),
             value: crate::read::filter::FilterValue::String("y".into()),
         }),
         events: EventMask::Put,

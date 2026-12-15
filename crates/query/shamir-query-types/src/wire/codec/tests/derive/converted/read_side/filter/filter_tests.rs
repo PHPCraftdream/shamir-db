@@ -8,7 +8,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
     vec![
         (
             Filter::Eq {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::String("y".into()),
             },
             0,
@@ -16,7 +16,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Ne {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::Int(1),
             },
             1,
@@ -24,7 +24,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Gt {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::Int(2),
             },
             2,
@@ -32,7 +32,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Gte {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::Int(3),
             },
             3,
@@ -40,7 +40,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Lt {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::Int(4),
             },
             4,
@@ -48,7 +48,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Lte {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::Int(5),
             },
             5,
@@ -56,7 +56,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Like {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 pattern: "p".into(),
             },
             6,
@@ -64,7 +64,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::ILike {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 pattern: "p".into(),
             },
             7,
@@ -72,17 +72,29 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Regex {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 pattern: "p".into(),
             },
             8,
             "regex",
         ),
-        (Filter::IsNull { field: path() }, 9, "is_null"),
-        (Filter::IsNotNull { field: path() }, 10, "is_not_null"),
+        (
+            Filter::IsNull {
+                field: crate::read::FieldTarget::Source(path()),
+            },
+            9,
+            "is_null",
+        ),
+        (
+            Filter::IsNotNull {
+                field: crate::read::FieldTarget::Source(path()),
+            },
+            10,
+            "is_not_null",
+        ),
         (
             Filter::In {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 values: vec![FilterValue::Int(1)],
             },
             11,
@@ -90,7 +102,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::NotIn {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 values: vec![FilterValue::Int(1)],
             },
             12,
@@ -98,7 +110,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Contains {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::String("v".into()),
             },
             13,
@@ -106,7 +118,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::ContainsAny {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 values: vec![FilterValue::String("v".into())],
             },
             14,
@@ -114,7 +126,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::ContainsAll {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 values: vec![FilterValue::String("v".into())],
             },
             15,
@@ -122,39 +134,57 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Between {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 from: FilterValue::Int(1),
                 to: FilterValue::Int(2),
             },
             16,
             "between",
         ),
-        (Filter::Exists { field: path() }, 17, "exists"),
-        (Filter::NotExists { field: path() }, 18, "not_exists"),
+        (
+            Filter::Exists {
+                field: crate::read::FieldTarget::Source(path()),
+            },
+            17,
+            "exists",
+        ),
+        (
+            Filter::NotExists {
+                field: crate::read::FieldTarget::Source(path()),
+            },
+            18,
+            "not_exists",
+        ),
         (
             Filter::And {
-                filters: vec![Filter::IsNull { field: path() }],
+                filters: vec![Filter::IsNull {
+                    field: crate::read::FieldTarget::Source(path()),
+                }],
             },
             19,
             "and",
         ),
         (
             Filter::Or {
-                filters: vec![Filter::Exists { field: path() }],
+                filters: vec![Filter::Exists {
+                    field: crate::read::FieldTarget::Source(path()),
+                }],
             },
             20,
             "or",
         ),
         (
             Filter::Not {
-                filter: Box::new(Filter::IsNull { field: path() }),
+                filter: Box::new(Filter::IsNull {
+                    field: crate::read::FieldTarget::Source(path()),
+                }),
             },
             21,
             "not",
         ),
         (
             Filter::FieldEq {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::Bool(true),
             },
             22,
@@ -171,7 +201,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::Fts {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 query: "q".into(),
                 mode: "and".into(),
                 limit: None,
@@ -181,7 +211,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         ),
         (
             Filter::VectorSimilarity {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 query: vec![1.0],
                 k: 2,
                 ef_search: None,
@@ -193,7 +223,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
         (
             Filter::Computed {
                 expr_op: "lower".into(),
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 expr_args: None,
                 cmp: "eq".into(),
                 value: FilterValue::String("y".into()),
@@ -230,7 +260,7 @@ fn filter_variants_match_complete_hand_derived_wire_bytes() {
     let cases: [(Filter, &[u8]); 6] = [
         (
             Filter::Eq {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::String("y".into()),
             },
             &[
@@ -241,7 +271,9 @@ fn filter_variants_match_complete_hand_derived_wire_bytes() {
             Filter::And {
                 filters: vec![Filter::Or {
                     filters: vec![Filter::Not {
-                        filter: Box::new(Filter::IsNull { field: path() }),
+                        filter: Box::new(Filter::IsNull {
+                            field: crate::read::FieldTarget::Source(path()),
+                        }),
                     }],
                 }],
             },
@@ -253,7 +285,7 @@ fn filter_variants_match_complete_hand_derived_wire_bytes() {
         (
             Filter::Computed {
                 expr_op: "lower".into(),
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 expr_args: None,
                 cmp: "eq".into(),
                 value: FilterValue::String("y".into()),
@@ -265,7 +297,7 @@ fn filter_variants_match_complete_hand_derived_wire_bytes() {
         ),
         (
             Filter::Contains {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 value: FilterValue::Param {
                     slot: crate::read::BindingSlot(1),
                 },
@@ -276,7 +308,7 @@ fn filter_variants_match_complete_hand_derived_wire_bytes() {
         ),
         (
             Filter::Fts {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 query: "q".into(),
                 mode: "and".into(),
                 limit: None,
@@ -287,7 +319,7 @@ fn filter_variants_match_complete_hand_derived_wire_bytes() {
         ),
         (
             Filter::Between {
-                field: path(),
+                field: crate::read::FieldTarget::Source(path()),
                 from: FilterValue::Int(1),
                 to: FilterValue::Int(2),
             },
@@ -355,7 +387,9 @@ fn filter_has_filter_specific_typed_error_contract() {
 fn filter_named_serialization_refuses_field_paths() {
     // Numeric-only Filter must refuse even in a mixed named parent tree.
     let sample = Filter::Eq {
-        field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+        ),
         value: FilterValue::String("y".into()),
     };
     assert!(rmp_serde::to_vec_named(&sample).is_err());
@@ -407,7 +441,9 @@ fn filter_exhaustive_variant_match_is_pinned() {
 #[test]
 fn filter_validation_rejects_only_one_level_beyond_limit_after_decode() {
     let mut at_limit = Filter::IsNull {
-        field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+        field: crate::read::FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+        ),
     };
     for _ in 1..crate::read::filter::MAX_FILTER_DEPTH {
         at_limit = Filter::Not {

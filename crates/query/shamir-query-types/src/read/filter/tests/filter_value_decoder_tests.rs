@@ -54,7 +54,9 @@ fn marker_wire_shapes_and_round_trips() {
             FilterValue::Cond {
                 cond: Box::new(Cond::new(
                     Filter::Eq {
-                        field: IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(),
+                        field: crate::read::FieldTarget::Source(
+                            IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(),
+                        ),
                         value: FilterValue::Int(1),
                     },
                     FilterValue::Bool(true),
@@ -115,7 +117,7 @@ fn named_messagepack_marker_serialization_matches_wire_bytes() {
         (FilterValue::FnCall { call: FnCall::simple("NOW") }, b"\x81\xa3$fn\xa3NOW"),
         (FilterValue::FnCall { call: FnCall::complex("F", vec![FilterValue::Int(1)]) }, b"\x81\xa3$fn\x82\xa4name\xa1F\xa4args\x91\x01"),
         (FilterValue::Expr { expr: FilterExpr::add(vec![FilterValue::Int(1)]) }, b"\x81\xa5$expr\x82\xa2op\xa3add\xa4args\x91\x01"),
-        (FilterValue::Cond { cond: Box::new(Cond::new(Filter::Eq { field: IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(), value: FilterValue::Int(1) }, FilterValue::Bool(true), FilterValue::Bool(false))) }, b"\x81\xa5$cond\x83\xa2if\x83\xa2op\xa2eq\xa5field\x91\x08\xa5value\x01\xa4then\xc3\xa4else\xc2"),
+        (FilterValue::Cond { cond: Box::new(Cond::new(Filter::Eq { field: crate::read::FieldTarget::Source(IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap()), value: FilterValue::Int(1) }, FilterValue::Bool(true), FilterValue::Bool(false))) }, b"\x81\xa5$cond\x83\xa2if\x83\xa2op\xa2eq\xa5field\x91\x08\xa5value\x01\xa4then\xc3\xa4else\xc2"),
     ];
     for (value, expected_bytes) in cases {
         assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), expected_bytes);

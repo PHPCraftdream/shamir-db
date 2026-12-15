@@ -68,7 +68,9 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
             FilterValue::Cond {
                 cond: Box::new(Cond::new(
                     Filter::IsNull {
-                        field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+                        field: crate::read::FieldTarget::Source(
+                            IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+                        ),
                     },
                     FilterValue::String("yes".into()),
                     FilterValue::Null,
@@ -132,7 +134,9 @@ fn filter_value_cond_round_trips_in_numeric_mode() {
     let value = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::IsNull {
-                field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+                field: crate::read::FieldTarget::Source(
+                    IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+                ),
             },
             FilterValue::String("yes".into()),
             FilterValue::Null,

@@ -100,7 +100,9 @@ fn read_query_where() -> ReadQuery {
     ReadQuery {
         from: TableRef::new("users"),
         r#where: Some(Filter::Eq {
-            field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+            ),
             value: FilterValue::String("active".into()),
         }),
         pagination: Pagination::None,
@@ -121,7 +123,9 @@ fn read_entry(query: ReadQuery) -> QueryEntry {
 fn when_entry() -> QueryEntry {
     QueryEntry {
         when: Some(Filter::IsNull {
-            field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
+            field: crate::read::FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
+            ),
         }),
         ..read_entry(ReadQuery::new("users"))
     }

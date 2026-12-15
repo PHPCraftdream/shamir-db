@@ -24,7 +24,9 @@ fn make_batch(n: usize, chain: bool) -> BatchRequest {
         let op = if chain && i > 0 {
             let mut rq = ReadQuery::new("t");
             rq.r#where = Some(Filter::Eq {
-                field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+                field: crate::read::FieldTarget::Source(
+                    IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+                ),
                 value: FilterValue::query_ref_with_path(
                     OpSlot((i - 1) as u64),
                     vec![NavStep::Index(0), NavStep::Field(FieldId::new(1).unwrap())],

@@ -1,7 +1,8 @@
 //! The `Filter` tree (WHERE/HAVING/UPDATE/DELETE) and its depth cap.
 
 use super::value_compare_op::ValueCompareOp;
-use crate::read::filter::{FilterValue, IdPath};
+use crate::read::filter::FilterValue;
+use crate::read::FieldTarget;
 use crate::wire::codec::WireCodec;
 
 /// Maximum nesting depth for filter trees. Deeply-nested `$cond`/`not`/`and`/`or`
@@ -15,87 +16,87 @@ pub const MAX_FILTER_DEPTH: usize = 64;
 pub enum Filter {
     // Comparison operators
     Eq {
-        field: IdPath,
+        field: FieldTarget,
         value: FilterValue,
     },
     Ne {
-        field: IdPath,
+        field: FieldTarget,
         value: FilterValue,
     },
     Gt {
-        field: IdPath,
+        field: FieldTarget,
         value: FilterValue,
     },
     Gte {
-        field: IdPath,
+        field: FieldTarget,
         value: FilterValue,
     },
     Lt {
-        field: IdPath,
+        field: FieldTarget,
         value: FilterValue,
     },
     Lte {
-        field: IdPath,
+        field: FieldTarget,
         value: FilterValue,
     },
 
     // Pattern matching
     Like {
-        field: IdPath,
+        field: FieldTarget,
         pattern: String,
     },
     ILike {
-        field: IdPath,
+        field: FieldTarget,
         pattern: String,
     },
     Regex {
-        field: IdPath,
+        field: FieldTarget,
         pattern: String,
     },
 
     // Null checks
     IsNull {
-        field: IdPath,
+        field: FieldTarget,
     },
     IsNotNull {
-        field: IdPath,
+        field: FieldTarget,
     },
 
     // Array/containment operators
     In {
-        field: IdPath,
+        field: FieldTarget,
         values: Vec<FilterValue>,
     },
     NotIn {
-        field: IdPath,
+        field: FieldTarget,
         values: Vec<FilterValue>,
     },
     Contains {
-        field: IdPath,
+        field: FieldTarget,
         value: FilterValue,
     },
     ContainsAny {
-        field: IdPath,
+        field: FieldTarget,
         values: Vec<FilterValue>,
     },
     ContainsAll {
-        field: IdPath,
+        field: FieldTarget,
         values: Vec<FilterValue>,
     },
 
     // Range
     Between {
-        field: IdPath,
+        field: FieldTarget,
         from: FilterValue,
         to: FilterValue,
     },
 
     // Existence
     Exists {
-        field: IdPath,
+        field: FieldTarget,
     },
     NotExists {
-        field: IdPath,
+        field: FieldTarget,
     },
 
     // Logical operators
@@ -111,7 +112,7 @@ pub enum Filter {
 
     // Shortcut: field equals value
     FieldEq {
-        field: IdPath,
+        field: FieldTarget,
         value: FilterValue,
     },
 
@@ -120,7 +121,7 @@ pub enum Filter {
     /// literal, exactly like `FilterValue::Expr`) at MATCH time, then
     /// compared. This is the ONLY comparison shape meaningful inside a
     /// `when` guard (see `QueryEntry.when`), which has no per-row record
-    /// to resolve a `IdPath` against — unlike `Eq`/`Ne`/`Gt`/`Gte`/`Lt`/
+    /// to resolve a `FieldTarget` against — unlike `Eq`/`Ne`/`Gt`/`Gte`/`Lt`/
     /// `Lte`/`FieldEq` above, which stay strictly record-field-based and
     /// are used for real per-row WHERE-clause filtering.
     ValueCompare {
@@ -136,7 +137,7 @@ pub enum Filter {
     /// Full-text search on a text field.
     /// mode: "and" (all tokens must match) or "or" (any token matches).
     Fts {
-        field: IdPath,
+        field: FieldTarget,
         query: String,
         #[serde(default = "default_fts_mode")]
         mode: String,
@@ -156,7 +157,7 @@ pub enum Filter {
     ///   and retries with a doubled `k′` (up to `MAX_TOPK`) when fewer than
     ///   `k` survive. Default (when `None`) is 2×. Clamped to ≥1×.
     VectorSimilarity {
-        field: IdPath,
+        field: FieldTarget,
         query: Vec<f32>,
         k: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,7 +171,7 @@ pub enum Filter {
     /// cmp: "eq" | "lt" | "gt" | "lte" | "gte"
     Computed {
         expr_op: String,
-        field: IdPath,
+        field: FieldTarget,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expr_args: Option<Vec<FilterValue>>,
         cmp: String,
