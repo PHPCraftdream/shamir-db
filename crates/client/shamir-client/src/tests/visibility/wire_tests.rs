@@ -7,6 +7,7 @@ use crate::client::{await_pending_response, Lifecycle};
 use crate::{
     ClientError, DbRequest, DbResponse, VisibilityState, VisibilityWait, CURRENT_QUERY_LANG_VERSION,
 };
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 #[test]
 fn bounded_zero_and_u64_positions_roundtrip() {
@@ -18,7 +19,7 @@ fn bounded_zero_and_u64_positions_roundtrip() {
             version,
             visibility_wait: VisibilityWait::Bounded { timeout_ms: 0 },
         };
-        let bytes = rmp_serde::to_vec_named(&request).unwrap();
+        let bytes = wire_encode(&request).unwrap();
         let decoded: DbRequest = rmp_serde::from_slice(&bytes).unwrap();
         assert!(
             matches!(decoded, DbRequest::WaitForVisibility {
@@ -33,7 +34,7 @@ fn bounded_zero_and_u64_positions_roundtrip() {
             version,
             visibility: VisibilityState::Visible,
         };
-        let bytes = rmp_serde::to_vec_named(&response).unwrap();
+        let bytes = wire_encode(&response).unwrap();
         let decoded: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
         assert!(
             matches!(decoded, DbResponse::VisibilityObserved {
@@ -56,15 +57,13 @@ async fn commit_transport_timeout_has_one_request_and_no_replay() {
         tx_handle: u64::MAX,
     };
     let send = async {
-        log.lock()
-            .unwrap()
-            .push(rmp_serde::to_vec_named(&request).unwrap());
+        log.lock().unwrap().push(wire_encode(&request).unwrap());
         let state = Lifecycle::new();
         let (tx, rx) = oneshot::channel();
         let _ = state.pending.map.insert_sync(1, tx);
         let response =
             await_pending_response(rx, Some(Duration::from_millis(50)), &state, 1).await?;
-        rmp_serde::from_slice(&response).map_err(ClientError::from)
+        wire_decode(&response).map_err(|e| ClientError::Protocol(e.to_string()))
     };
     let result = crate::visibility::commit_once(&request, send).await;
     assert!(
@@ -73,7 +72,7 @@ async fn commit_transport_timeout_has_one_request_and_no_replay() {
     );
     let log = log.lock().unwrap();
     assert_eq!(log.len(), 1);
-    let decoded: DbRequest = rmp_serde::from_slice(&log[0]).unwrap();
+    let decoded: DbRequest = wire_decode(&log[0]).unwrap();
     assert!(
         matches!(
             decoded,

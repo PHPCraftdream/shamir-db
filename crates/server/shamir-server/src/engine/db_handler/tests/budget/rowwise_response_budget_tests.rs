@@ -364,8 +364,8 @@ async fn tiny_caller_result_cap_keeps_the_fixed_error_envelope_and_its_code() {
             assert_eq!(code, "unknown_table");
             assert_eq!(message, "table is unavailable");
             assert!(!message.contains("secret-alias"));
-            let wire = rmp_serde::to_vec_named(&DbResponse::Error { code, message })
-                .expect("encode bounded refusal");
+            let wire =
+                wire_encode(&DbResponse::Error { code, message }).expect("encode bounded refusal");
             assert!(
                 wire.len() <= 513,
                 "fixed allowance bound exceeded: {}",
@@ -490,7 +490,8 @@ async fn bounded_budget_charges_the_canonical_envelope_it_transmits() {
 
         let wire = take_stashed_serialized_response(shamir_query_types::wire::preflight::BodyCodec::Named)
             .expect("the accepted envelope is stashed");
-        let decoded: DbResponse = rmp_serde::from_slice(&wire).expect("decode the stashed reply");
+        let decoded: DbResponse = shamir_query_types::wire::codec::wire_decode(&wire)
+            .expect("decode the stashed reply");
         assert!(
             matches!(&decoded, DbResponse::Error { code, message } if code == "unknown_table" && message == "table is unavailable"),
             "the bytes the writer will transmit must carry the canonical refusal: {decoded:?}",

@@ -31,6 +31,9 @@ fn replicated_event_numeric_variants_round_trip_and_named_maps_are_refused() {
         sample(Actor::User(73), ReplicatedChangeOp::Put),
     ] {
         let numeric = wire_encode(&event).unwrap();
+        assert_eq!(numeric[0], 0x91);
+        assert_eq!(numeric[1], 0x87);
+        assert!(numeric.windows(2).any(|window| window == [0xC4, 0x03]));
         assert_eq!(wire_decode::<ReplicatedEvent>(&numeric).unwrap(), event);
         let named = rmp_serde::to_vec_named(&event).unwrap();
         assert!(wire_decode::<ReplicatedEvent>(&named).is_err());

@@ -349,7 +349,7 @@ async fn cancel_refusal_replies_while_durable_audit_gate_is_held() {
     .await
     .expect("cancel reply waited for the audit writer")
     .unwrap();
-    let reply: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
+    let reply: DbResponse = wire_decode(&bytes).unwrap();
     assert!(matches!(
         reply,
         DbResponse::CancelOutcome {

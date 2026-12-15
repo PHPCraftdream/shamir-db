@@ -988,6 +988,6 @@ async fn tx_execute_with_taken_context_returns_typed_tx_not_found() {
             TIMEOUT,
             handler.handle(&owner, &bytes, &ConnectionServices::without_push(0)),
         ).await.expect("TxExecute dispatch timed out").unwrap();
-        assert!(matches!(rmp_serde::from_slice::<DbResponse>(&result).unwrap(), DbResponse::Error { code, .. } if code == "tx_not_found"));
+        assert!(matches!(shamir_query_types::wire::codec::wire_decode::<DbResponse>(&result).unwrap(), DbResponse::Error { code, .. } if code == "tx_not_found"));
     }).await.expect("taken-context scenario timed out");
 }

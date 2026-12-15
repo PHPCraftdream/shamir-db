@@ -6,11 +6,14 @@ import { Query } from '../../../core/builders/read/query.js';
 import { createTokenWsClient } from '../token-ws-client.js';
 import { createTokenOperations } from '../../token-client.js';
 import { TokenTransportError } from '../../../core/protocol/token/errors.js';
-import { decodeTokenFrame, decodeTokenPayload } from '../../../core/protocol/token/ws.js';
-import { encode } from '../../../core/protocol/framing.js';
+import { decodeTokenPayload } from '../../../core/protocol/token/ws.js';
 import { WireWriter } from '../../../core/support/wire-dict/primitives/writer.js';
 import type { WireValue } from '../../../core/support/wire-dict/primitives/reader.js';
-import { encodePush } from '../../../core/support/wire-dict/adapters/impl/c4k/subscription/push.js';
+import { decodeRequestEnvelope } from '../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import {
+  mockSessionEnvelope,
+  numericPushEnvelope,
+} from '../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../../platform/token/types.js';
 
 class TestSocket implements TokenSocket {
@@ -24,9 +27,7 @@ class TestSocket implements TokenSocket {
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(handler: (event: TokenSocketCloseEvent) => void): void { this.closes.push(handler); }
   receive(value: unknown): void {
-    const data = value !== null && typeof value === 'object' && 'rid' in value && 'res' in value
-      ? encode({ rid: (value as { rid: number }).rid, res: (value as { res: Uint8Array }).res })
-      : numericBinding();
+    const data = mockSessionEnvelope(value) ?? numericBinding();
     if (this.message) this.message(data);
     else this.early.push(data);
   }
@@ -49,7 +50,7 @@ function numericBatchReply(results: Record<string, WireValue> = {}): Uint8Array 
   return numericBytes({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: Object.entries(results).map(([key, value]) => ({ key, value })) } }, { key: 2, value: [] }, { key: 4, value: 1 }] } }] } }] });
 }
 function grantedResult(sub: number): WireValue {
-  return { entries: [{ key: 1, value: [] }, { key: 4, value: { entries: [{ key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: sub }] }] } }] };
+  return { entries: [{ key: 1, value: [] }, { key: 4, value: { entries: [{ key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: sub }] } }] } }] };
 }
 
 describe('token websocket client regressions', () => {
@@ -71,15 +72,15 @@ describe('token websocket client regressions', () => {
     const live = client.db('db').runLive(batch);
     socket.onSend = (frame) => {
       if (socket.frames.length === 1) return;
-      const outer = decodeTokenFrame(frame); const request = decodeTokenPayload(outer.req as Uint8Array) as { batch?: { queries?: Record<string, unknown> } };
-      if (request.batch?.queries?._unsub !== undefined) socket.receive({ rid: outer.rid, res: numericBatchReply() });
+      const outer = decodeRequestEnvelope(frame); const request = decodeTokenPayload(outer.req) as { batch?: { queries?: Record<string, unknown> } };
+      if (request.batch?.queries?._unsub !== undefined) socket.receive({ rid: outer.requestId, res: numericBatchReply() });
     };
     const results: Record<string, WireValue> = {};
     for (const [alias, sub] of names.map((name, id) => [name, id] as const)) results[alias] = grantedResult(sub);
     socket.receive({ rid: 1, res: numericBatchReply(results) });
     const rejection = expect(live).rejects.toMatchObject({ code: 'token_limit_reached' }); await rejection;
     expect(socket.frames).toHaveLength(130);
-    const unsubscriptions = socket.frames.slice(1).map((frame) => decodeTokenPayload(decodeTokenFrame(frame).req as Uint8Array) as { batch: { queries: { _unsub: { unsubscribe: number } } } });
+    const unsubscriptions = socket.frames.slice(1).map((frame) => decodeTokenPayload(decodeRequestEnvelope(frame).req) as { batch: { queries: { _unsub: { unsubscribe: number } } } });
     const unsubscribedIds = unsubscriptions.map((request) => request.batch.queries._unsub.unsubscribe);
     expect(unsubscribedIds).toHaveLength(129); expect(unsubscribedIds).toEqual(expect.arrayContaining(Array.from({ length: 129 }, (_, id) => id)));
     socket.onSend = undefined; const usable = client.ping(); socket.receive({ rid: 131, res: numericReply(0) });
@@ -143,7 +144,7 @@ describe('token websocket client regressions', () => {
     const forbidden = Batch.create().add('bad', { admin: {} } as never).build();
     await expect(client.txExecute('db', opened.tx_handle, forbidden)).rejects.toMatchObject({ code: 'token_request_denied' });
     expect(socket.frames).toHaveLength(1);
-    socket.onSend = (frame) => { const outer = decodeTokenFrame(frame); socket.receive({ rid: outer.rid, res: numericReply(18) }); };
+    socket.onSend = (frame) => { const outer = decodeRequestEnvelope(frame); socket.receive({ rid: outer.requestId, res: numericReply(18) }); };
     await client.close();
   });
 
@@ -180,24 +181,24 @@ describe('token websocket client regressions', () => {
       return socket;
     });
     const failed = client.db('db').runLive(Batch.create().add('first', subscribe({ store: 'main', table: 'items' })).add('second', subscribe({ store: 'main', table: 'items' })));
-    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 7, seq: 0, data: Uint8Array.of(1) }));
+    socket.receiveRaw(numericPushEnvelope('event', 7, 0, { data: Uint8Array.of(1) }));
     socket.receive({ rid: 1, res: numericBatchReply({ first: grantedResult(7), second: grantedResult(8) }) });
     const result = await failed;
     const firstEvent = result.subs.first!.next();
-    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 8, seq: 0, data: Uint8Array.of(2) }));
+    socket.receiveRaw(numericPushEnvelope('event', 8, 0, { data: Uint8Array.of(2) }));
     await expect(firstEvent).resolves.toMatchObject({ kind: 'event', seq: 0, data: Uint8Array.of(1) });
     await expect(result.subs.second!.next()).resolves.toMatchObject({ kind: 'event', seq: 0, data: Uint8Array.of(2) });
-    socket.onSend = (frame) => { const outer = decodeTokenFrame(frame); socket.receive({ rid: outer.rid, res: numericBatchReply() }); };
+    socket.onSend = (frame) => { const outer = decodeRequestEnvelope(frame); socket.receive({ rid: outer.requestId, res: numericBatchReply() }); };
     const unsubscribe = result.subs.first!.unsubscribe();
     expect(result.subs.first!.unsubscribe()).toBe(unsubscribe);
-    const unsubscribeRequest = decodeTokenPayload(decodeTokenFrame(socket.frames[1]!).req as Uint8Array) as { op: string; query_version?: number; batch?: { queries: { _unsub: { unsubscribe: number } } } };
+    const unsubscribeRequest = decodeTokenPayload(decodeRequestEnvelope(socket.frames[1]!).req) as { op: string; query_version?: number; batch?: { queries: { _unsub: { unsubscribe: number } } } };
     expect(unsubscribeRequest.batch?.queries._unsub.unsubscribe).toBe(7);
-    expect(socket.frames.slice(1).map((frame) => decodeTokenPayload(decodeTokenFrame(frame).req as Uint8Array))).toHaveLength(1);
+    expect(socket.frames.slice(1).map((frame) => decodeTokenPayload(decodeRequestEnvelope(frame).req))).toHaveLength(1);
     await unsubscribe;
     await expect(result.subs.first!.next()).resolves.toBeUndefined();
-    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 7, seq: 1, data: Uint8Array.of(3) }));
+    socket.receiveRaw(numericPushEnvelope('event', 7, 1, { data: Uint8Array.of(3) }));
     const waitingSecond = result.subs.second!.next();
-    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 8, seq: 1, data: Uint8Array.of(4) }));
+    socket.receiveRaw(numericPushEnvelope('event', 8, 1, { data: Uint8Array.of(4) }));
     await expect(waitingSecond).resolves.toMatchObject({ kind: 'event', seq: 1, data: Uint8Array.of(4) });
     await client.close();
     await expect(result.subs.second!.next()).resolves.toBeUndefined();

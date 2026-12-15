@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use shamir_client::{Client, ConnectOptions};
 use shamir_db::ShamirDb;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use shamir_server::replication::{
     build_prod_factory, ReplError, ReplSource, ReplSourceFactory, ReplicatorPassword, Subscription,
     SubscriptionSupervisor,
@@ -102,8 +104,8 @@ async fn pull_client(addr: SocketAddr) -> Client {
     );
 }
 
-/// The event bytes of one full Pull from version 0, observed without
-/// interpreting or comparing the opaque event payload.
+/// The event bytes of one full Pull from version 0, decoded only with the
+/// numeric event DTO; the interior must contain at least one event.
 async fn pull_event_bytes(addr: SocketAddr) -> Vec<u8> {
     let client = pull_client(addr).await;
     let req = ReplRequest::Pull {
@@ -116,7 +118,20 @@ async fn pull_event_bytes(addr: SocketAddr) -> Vec<u8> {
     };
     for attempt in 1..=DIAL_ATTEMPTS {
         match client.repl(req.clone()).await {
-            Ok(ReplResponse::Pull { events, .. }) => return events,
+            Ok(ReplResponse::Pull { events, .. }) => {
+                let decoded: Vec<WireReplicatedEvent> =
+                    wire_decode(&events).expect("Pull event interior is numeric");
+                assert!(!decoded.is_empty(), "Pull must contain committed events");
+                assert_eq!(
+                    events,
+                    wire_encode(&decoded).expect("canonical numeric event bytes")
+                );
+                assert!(
+                    events.contains(&0xC4) || events.contains(&0xC5),
+                    "record keys/values use bin markers"
+                );
+                return events;
+            }
             Ok(other) => panic!("expected Pull reply, got {other:?}"),
             Err(error) if attempt < DIAL_ATTEMPTS => {
                 eprintln!("probe pull attempt {attempt} failed: {error}; retrying");
@@ -197,12 +212,20 @@ async fn numeric_factory_follower_converges_to_leader() {
     let upstream = format!("tcp://{addr}");
     let source = factory(Default::default())(&subscription(&upstream));
     match source_hello_with_retry(source.as_ref(), "numeric-factory-e2e").await {
-        ReplResponse::Hello { repos, .. } => assert!(
-            repos
+        ReplResponse::Hello { repos, .. } => {
+            let advertised = repos
                 .iter()
-                .any(|repo| repo.db == wire::DB && repo.repo == wire::REPO),
-            "hello must advertise app/main: {repos:?}",
-        ),
+                .find(|repo| repo.db == wire::DB && repo.repo == wire::REPO)
+                .expect("hello must advertise app/main");
+            assert!(
+                advertised
+                    .publications
+                    .iter()
+                    .any(|publication| publication.create_publication == wire::PUBLICATION),
+                "hello must advertise the publication: {:?}",
+                advertised.publications,
+            );
+        }
         other => panic!("hello returned {other:?}"),
     }
 
@@ -218,7 +241,14 @@ async fn numeric_factory_follower_converges_to_leader() {
         "numeric factory follower diverged from leader rows or bookmark",
     );
 
-    let _events = pull_event_bytes(addr).await;
+    let events = pull_event_bytes(addr).await;
+    let decoded: Vec<WireReplicatedEvent> = wire_decode(&events).expect("numeric Pull events");
+    assert!(!decoded.is_empty());
+    assert_eq!(decoded[0].repo, wire::REPO);
+    assert!(!decoded[0].changes.is_empty());
+    assert_eq!(decoded[0].changes[0].table, wire::TABLES[0]);
+    assert!(!decoded[0].changes[0].key.is_empty());
+    assert!(decoded[0].changes[0].value.is_some());
 
     follower.stop_all().await;
     drop(admin);

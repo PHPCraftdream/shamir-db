@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hyper::header::HeaderValue;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbResponse;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -45,12 +46,12 @@ impl Scripted {
     }
 
     pub fn pong() -> Self {
-        let body = rmp_serde::encode::to_vec_named(&DbResponse::Pong).unwrap();
+        let body = wire_encode(&DbResponse::Pong).unwrap();
         Self::fixed(200, &[("content-type", "application/msgpack")], &body)
     }
 
     pub fn pong_closing() -> Self {
-        let body = rmp_serde::encode::to_vec_named(&DbResponse::Pong).unwrap();
+        let body = wire_encode(&DbResponse::Pong).unwrap();
         let headers = [
             ("content-type", "application/msgpack"),
             ("connection", "close"),

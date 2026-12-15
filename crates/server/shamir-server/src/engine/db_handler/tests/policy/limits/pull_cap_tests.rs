@@ -124,7 +124,8 @@ async fn wire_pull(
         .handle(session, &bytes, &connection)
         .await
         .expect("dispatch wire Pull");
-    let response: DbResponse = rmp_serde::from_slice(&reply).expect("decode wire response");
+    let response: DbResponse =
+        shamir_query_types::wire::codec::wire_decode(&reply).expect("decode wire response");
     match response {
         DbResponse::Repl(ReplResponse::Pull {
             leader_epoch,

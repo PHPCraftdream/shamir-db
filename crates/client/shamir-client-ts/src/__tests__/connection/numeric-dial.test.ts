@@ -13,12 +13,13 @@
  * AFTER the send (so a lookalike at a non-subscription alias was not
  * excluded), ids lost their exact u64 width, and a legacy named grant of
  * a default-off server was silently accepted as a grant-shaped value.
+ * default_named_request_bytes_unchanged is retained only as a legacy register marker.
  */
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Socket, Platform } from '../../core/support/platform.js';
-import { encode, decode } from '../../core/protocol/framing.js';
+import { encode } from '../../core/protocol/framing.js';
 import { WsFramer } from '../../core/protocol/framing.js';
 import { ShamirClient } from '../../core/client/client.js';
 import { StrictReader, type WireValue } from '../../core/support/wire-dict/primitives/reader.js';
@@ -26,7 +27,12 @@ import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import { decodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { ApiToken } from '../../entry/api-token.js';
-import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { decodeRequestEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import {
+  mockSessionEnvelope,
+  numericResponseEnvelope,
+} from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import { createTokenWsClient } from '../../entry/ws/token-ws-client.js';
 import { TokenTransportError } from '../../core/protocol/token/errors.js';
 import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../platform/token/types.js';
@@ -183,16 +189,16 @@ function sentFrame(socket: FakeSocket): Uint8Array {
 
 /** Split the last sent frame as production wrote it and return `{rid, req}`. */
 function lastRequest(socket: FakeSocket): { rid: number; req: Uint8Array } {
-  const envelope = decode(sentFrame(socket).subarray(4)) as Record<string, unknown>;
-  const rid = envelope.rid;
+  const envelope = decodeRequestEnvelope(sentFrame(socket).subarray(4));
+  const rid = envelope.requestId;
   if (typeof rid !== 'number' || !Number.isSafeInteger(rid) || rid < 0) {
     throw new Error(`sent frame envelope carries no numeric rid: ${String(rid)}`);
   }
-  return { rid, req: envelope.req as Uint8Array };
+  return { rid, req: envelope.req };
 }
 
 function reply(socket: FakeSocket, rid: number, res: Uint8Array): void {
-  socket.pushFrame(encode({ rid, res }));
+  socket.pushFrame(numericResponseEnvelope(rid, res));
 }
 
 const hexOfBytes = (bytes: Uint8Array): string =>
@@ -230,14 +236,17 @@ class TokenWireSocket implements TokenSocket {
   async close(): Promise<void> {}
   send(data: Uint8Array): void {
     this.frames.push(data);
-    const outer = decodeTokenFrame(data);
-    const req = outer.req as Uint8Array;
-    if (this.responder) this.responder(outer.rid as number, req);
+    const outer = decodeRequestEnvelope(data);
+    if (outer.requestId === undefined) throw new Error('token request envelope has no rid');
+    if (this.responder) this.responder(outer.requestId, outer.req);
   }
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
   onRespond(responder: (rid: number, req: Uint8Array) => void): void { this.responder = responder; }
-  receive(value: unknown): void { const data = encodeTokenPayload(value); if (this.message) this.message(data); else this.early.push(data); }
+  receive(value: unknown): void {
+    const data = mockSessionEnvelope(value) ?? encodeTokenPayload(value);
+    if (this.message) this.message(data); else this.early.push(data);
+  }
 }
 
 async function openTokenClient(socket: TokenWireSocket) {
@@ -433,10 +442,10 @@ describe('native numeric-only client (public ShamirClient path)', () => {
     await Promise.resolve();
     const frames = socket.sent.map((bytes) =>
       // Strip the 4-byte length prefix `WsFramer.send` prepends.
-      decode(bytes.subarray(4)) as Record<string, unknown>,
+      decodeRequestEnvelope(bytes.subarray(4)),
     );
-    const ridSubscribe = frames[0]?.rid as number;
-    const ridUnsub = frames[1]?.rid as number;
+    const ridSubscribe = frames[0]?.requestId as number;
+    const ridUnsub = frames[1]?.requestId as number;
     expect(ridUnsub).not.toBe(ridSubscribe);
     // Reverse completion order: the unsubscribe echo FIRST.
     reply(socket, ridUnsub, numericBatchReply({ u: resultSlot(vectorValue('subresultvalue-unsubscribe-seven')) }));
@@ -783,8 +792,8 @@ describe('token WebSocket numeric-only client (public createTokenWsClient path)'
     });
     const client = await openTokenClient(socket);
     await client.executeWithTouch('app', Batch.create().add('read', { from: 'users' }).build());
-    const outer = decodeTokenFrame(socket.frames[0] as Uint8Array);
-    const req = decodeDbRequest(outer.req as Uint8Array) as Record<string, unknown>;
+    const outer = decodeRequestEnvelope(socket.frames[0] as Uint8Array);
+    const req = decodeDbRequest(outer.req) as Record<string, unknown>;
     expect(req.op).toBe('execute');
     const queries = (req.batch as { queries: Record<string, Record<string, unknown>> }).queries;
     expect((queries.read?.op as { variant?: string }).variant).toBe('from');

@@ -7,9 +7,11 @@ use shamir_lang::{compile, CompileOptions, Stage};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::{and, value_eq, value_gte, value_lte};
 use shamir_query_builder::query::Query;
+use shamir_query_builder::shamir_query_types::batch::BatchResponse;
+use shamir_query_builder::shamir_query_types::read::QueryResult;
+use shamir_query_builder::shamir_query_types::wire::codec::wire_encode;
 use shamir_query_builder::val::{func, qref};
 use shamir_query_builder::write::{doc, insert};
-use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 use std::sync::{Arc, Mutex};
 
@@ -18,16 +20,24 @@ struct RecordingDb {
 }
 
 fn canned_response() -> Vec<u8> {
-    let mut results = new_map();
-    for alias in ["source", "second", "target"] {
-        results.insert(alias.to_string(), QueryValue::Map(new_map()));
-    }
-    let mut root = new_map();
-    root.insert("results".to_string(), QueryValue::Map(results));
-    QueryValue::Map(root)
-        .to_bytes()
-        .expect("reference response encodes")
-        .to_vec()
+    wire_encode(
+        &shamir_query_builder::shamir_query_types::wire::DbResponse::Batch {
+            response: BatchResponse {
+                id: QueryValue::Null,
+                results: ["source", "second", "target"]
+                    .into_iter()
+                    .map(|alias| (alias.to_string(), QueryResult::default()))
+                    .collect(),
+                execution_plan: Vec::new(),
+                execution_time_us: 0,
+                edge_provenance: Default::default(),
+                transaction: None,
+                interner_delta: Default::default(),
+            },
+        },
+    )
+    .expect("reference response encodes")
+    .to_vec()
 }
 
 #[async_trait::async_trait]

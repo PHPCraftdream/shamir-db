@@ -5,11 +5,17 @@ import type { TokenHttpRequest, TokenRequestOptions } from '../../core/protocol/
 import { TokenTransportError, isTokenTransportErrorCode } from '../../core/protocol/token/errors.js';
 import { ShamirDbError } from '../../core/support/errors.js';
 import { appError } from '../../core/protocol/token/http.js';
-import { decodeTokenBinding, decodeTokenFrame, decodeTokenPush, encodeTokenRequest } from '../../core/protocol/token/ws.js';
+import { decodeTokenBinding, encodeTokenRequest } from '../../core/protocol/token/ws.js';
 import { lowerDbRequest, deriveGrantExpectations, decodeDbReply } from '../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import { encodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import type { GrantExpectation } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
-import { decodePush, looksLikeNumericRoot } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/push.js';
+import type { SubscriptionPush } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/push.js';
+import {
+  decodeSessionEnvelope,
+  ROLE_ERROR,
+  ROLE_PUSH,
+  ROLE_REQUEST,
+} from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import type { SubId } from '../../core/types/stream/subscribe.js';
 import { normalizeSubId } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/ids.js';
 type TokenWsSocketFactoryInternal = (url: URL, token: TokenWsConnectOptions['token'], signal: AbortSignal, timeoutMs: number) => Promise<TokenSocket>;
@@ -26,7 +32,7 @@ export class TokenWsLifecycle {
   private readonly cursors = new Set<CursorResource>();
   private readonly subscriptions = new Map<SubId, SubscriptionResource>();
   private readonly handlers = new Map<SubId, (push: TokenPush) => void>();
-  private readonly earlyPushes = new Map<SubId, Array<NonNullable<ReturnType<typeof decodeTokenPush>>>>();
+  private readonly earlyPushes = new Map<SubId, TokenPush[]>();
   private ignoredFrames = 0;
   private bufferedPushCount = 0;
   private readonly terminalController = new AbortController();
@@ -99,7 +105,7 @@ export class TokenWsLifecycle {
   }
   registerCursor(cursor: CursorResource): void { this.cursors.add(cursor); cursor.onTerminal?.(() => this.cursors.delete(cursor)); }
   unregisterCursor(cursor: CursorResource): void { this.cursors.delete(cursor); }
-  registerSubscription(id: SubId, sub: SubscriptionResource, handler: (push: NonNullable<ReturnType<typeof decodeTokenPush>>) => void): void {
+  registerSubscription(id: SubId, sub: SubscriptionResource, handler: (push: TokenPush) => void): void {
     if (typeof id === 'number' && (!Number.isSafeInteger(id) || id < 0)) throw new TokenTransportError('invalid_request', 'Invalid subscription id');
     const subId = normalizeSubId(id);
     if (this.subscriptions.size >= MAX_SUBSCRIPTIONS && !this.subscriptions.has(subId)) throw new TokenTransportError('token_limit_reached', 'Subscription limit reached');
@@ -119,7 +125,7 @@ export class TokenWsLifecycle {
   // purges another pending subscription's early queue.
   unregisterSubscription(id: SubId): void { const subId = normalizeSubId(id); this.subscriptions.delete(subId); this.handlers.delete(subId); const queue = this.earlyPushes.get(subId); if (queue) this.bufferedPushCount -= queue.length; this.earlyPushes.delete(subId); }
   /** Route one validated push by exact sub: live handler or bounded early queue. */
-  private routePush(push: NonNullable<ReturnType<typeof decodeTokenPush>>): void {
+  private routePush(push: TokenPush): void {
     const subId = normalizeSubId(push.sub);
     const handler = this.handlers.get(subId);
     if (handler) { handler(push); return; }
@@ -128,17 +134,15 @@ export class TokenWsLifecycle {
   private receive(bytes: Uint8Array): void {
     if (this.terminated) return;
     try {
-      // The push root and the DB response root have distinct typed grammars.
-      // Numeric pushes are classified first; every response body uses the DB bridge.
-      if (looksLikeNumericRoot(bytes)) { this.routePush(toTokenPush(decodePush(bytes))); return; }
-      const frame = decodeTokenFrame(bytes);
-      if (!Object.prototype.hasOwnProperty.call(frame, 'rid')) { this.ignoredFrames = Math.min(this.ignoredFrames + 1, Number.MAX_SAFE_INTEGER); return; }
-      const raw = frame.rid; if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > 0xffff_ffff) throw new Error();
+      const envelope = decodeSessionEnvelope(bytes);
+      if (envelope.role === ROLE_PUSH) { this.routePush(toTokenPush(envelope.push)); return; }
+      if (envelope.role === ROLE_REQUEST) throw new Error();
+      const raw = envelope.requestId;
+      if (envelope.role === ROLE_ERROR && raw === undefined) throw new Error();
+      if (raw === undefined) { this.ignoredFrames = Math.min(this.ignoredFrames + 1, Number.MAX_SAFE_INTEGER); return; }
       const pending = this.pending.get(raw); if (!pending) return;
-      if (Object.keys(frame).some((key) => !['rid','res','error'].includes(key)) || Object.prototype.hasOwnProperty.call(frame, 'res') === Object.prototype.hasOwnProperty.call(frame, 'error')) throw new Error();
-      if (frame.error !== undefined) pending.reject(applicationError(frame.error));
-      else if (frame.res instanceof Uint8Array) { const result = decodeDbReply(frame.res, pending.expectedGrants); if (!record(result)) throw new Error(); if (result.kind === 'error' || result.kind === 'as_of_visibility_timeout') { const mapped = appError(result, 200); if (mapped) pending.reject(mapped); else throw new Error(); } else pending.resolve(result); }
-      else throw new Error();
+      if (envelope.role === ROLE_ERROR) pending.reject(applicationError(envelope.error));
+      else { const result = decodeDbReply(envelope.res, pending.expectedGrants); if (!record(result)) throw new Error(); if (result.kind === 'error' || result.kind === 'as_of_visibility_timeout') { const mapped = appError(result, 200); if (mapped) pending.reject(mapped); else throw new Error(); } else pending.resolve(result); }
     } catch { this.terminate(new TokenTransportError('protocol_error', 'Invalid token response')); void this.socket.close(1002, 'protocol error').catch(() => undefined); }
   }
   private onClose(code: number): void { if (this.terminated) return; this.terminate(closeError(code)); }
@@ -163,7 +167,7 @@ function applicationError(value: unknown): Error {
 }
 function closeError(code: number): TokenTransportError { const mapped = code === 4000 ? 'authentication_failed' : code === 4010 ? 'token_sid_mismatch' : code === 4011 ? 'token_revoked' : code === 4012 ? 'token_expired' : code === 4013 ? 'token_channel_denied' : code === 4014 ? 'token_plaintext_write_denied' : code === 1013 ? 'server_busy' : code === 1000 ? 'connection_closed' : [1002,1003,1009].includes(code) ? 'protocol_error' : 'network_error'; return new TokenTransportError(mapped, 'Token WebSocket closed', { phase: 'close' }); }
 /** Map a strictly decoded numeric push root onto the named TokenPush shape. */
-function toTokenPush(push: ReturnType<typeof decodePush>): NonNullable<ReturnType<typeof decodeTokenPush>> {
+function toTokenPush(push: SubscriptionPush): TokenPush {
   return {
     push: push.kind,
     sub: push.sub,

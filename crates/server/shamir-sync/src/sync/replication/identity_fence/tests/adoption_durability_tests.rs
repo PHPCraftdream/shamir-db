@@ -24,6 +24,7 @@ use shamir_db::ShamirDb;
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
+use crate::replication::follower_loop::test_support::pull_body_events;
 use crate::replication::follower_loop::{
     run_follower_loop_with_identity_store, FollowerLoopConfig, IdentityStoreOverride,
 };
@@ -328,7 +329,7 @@ async fn adoption_retry(park: bool, reflush: bool) {
     let ReplResponse::Pull { events, .. } = pull else {
         panic!("expected pull");
     };
-    let events: Vec<ReplicatedEvent> = rmp_serde::from_slice(&events).unwrap();
+    let events: Vec<ReplicatedEvent> = pull_body_events(&events);
     assert_eq!(events.len(), 2);
     let outcome = apply_replicated_batch(repo(&follower).core(), &events, 0, ApplyPolicy::Trusted)
         .await

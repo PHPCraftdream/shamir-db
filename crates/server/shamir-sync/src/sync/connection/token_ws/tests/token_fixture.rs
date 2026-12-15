@@ -393,6 +393,7 @@ mod locator_controls {
     use shamir_connect::common::envelope::RequestEnvelope;
     use shamir_query_builder::batch::Batch;
     use shamir_query_builder::Query;
+    use shamir_query_types::wire::codec::wire_encode;
     use shamir_query_types::wire::DbRequest;
 
     /// Producer-generated control seed — NO hand-written wire bytes: a
@@ -406,12 +407,12 @@ mod locator_controls {
         let mut batch = Batch::new();
         batch.id(1);
         batch.query("read_all", Query::from(table));
-        let req = rmp_serde::to_vec_named(&DbRequest::Execute {
+        let req = wire_encode(&DbRequest::Execute {
             query_version: 1,
             db: "main".to_owned(),
             batch: batch.build(),
         })
-        .expect("encode DbRequest::Execute");
+        .expect("encode numeric DbRequest::Execute");
         assert!(
             req.len() > 255,
             "producer req body must exceed 255 bytes to force the bin16 header"

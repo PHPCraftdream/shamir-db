@@ -29,8 +29,8 @@ use shamir_client::builder::batch::Batch;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
-use shamir_client::{BatchRequest, BodyCodec, Client};
-use shamir_connect::common::push_envelope::PushKind;
+use shamir_client::{BatchRequest, BodyCodec, Client, ClientError};
+use shamir_connect::common::push_envelope::PushKind as ConnectPushKind;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::wire::preflight::{encode_reply, sniff_root};
@@ -245,11 +245,11 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
 }
 
 /// Leg 1 (numeric reader): the SAME lifecycle through the public client's
-/// numeric reader; the typed subscription grant is captured from the response,
-/// value slot, the handle sees snapshot Event BEFORE Ready, then the
-/// mutation Event, then the terminal Closed frame; a lookalike alias
-/// stays ordinary data. Byte-level proofs live in the raw leg above and
-/// in the token WS leg.
+/// numeric reader; its strict receive path validates the typed subscription
+/// grant before projecting the public value slot as a named map. The handle
+/// sees snapshot Event BEFORE Ready, then the mutation Event, then the
+/// terminal Closed frame; a lookalike alias stays ordinary data. Byte-level
+/// proofs live in the raw leg above and in the token WS leg.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
     let guard = FlakeGuard::new("numeric public client subscription leg");
@@ -273,8 +273,8 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
         .expect("seed row");
     guard.mark("db and seed row ready");
 
-    // (i) Subscribe through the numeric reader: the typed grant
-    // sits in the alias's value slot.
+    // (i) Subscribe through the numeric reader: the checked grant is
+    // exposed in the alias's value slot as its named map projection.
     let resp = tokio::time::timeout(
         AWAIT,
         client.execute("sub_public", subscribe_batch("sub", true)),
@@ -291,14 +291,14 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
         .await
         .expect("snapshot push timeout")
         .expect("snapshot push");
-    assert_eq!(snapshot.push, PushKind::Event);
+    assert_eq!(snapshot.push, ConnectPushKind::Event);
     assert_eq!(snapshot.sub, sub);
     assert_eq!(snapshot.seq, 0);
     let ready = tokio::time::timeout(AWAIT, handle.next())
         .await
         .expect("ready push timeout")
         .expect("ready push");
-    assert_eq!(ready.push, PushKind::Ready);
+    assert_eq!(ready.push, ConnectPushKind::Ready);
     assert_eq!(ready.sub, sub);
     assert_eq!(ready.seq, 1);
     guard.mark("snapshot then ready observed in order");
@@ -316,7 +316,7 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
         .await
         .expect("live push timeout")
         .expect("live push");
-    assert_eq!(event.push, PushKind::Event);
+    assert_eq!(event.push, ConnectPushKind::Event);
     assert_eq!(event.seq, 2);
     guard.mark("live event observed");
 
@@ -383,19 +383,10 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
     shutdown(matrix, &guard).await;
 }
 
-/// Read the typed numeric grant from the subscription alias value slot.
+/// Read the public named projection of a grant that was strictly checked
+/// from the numeric subscription wire slot before projection.
 fn grant_sub_from_value(resp: &shamir_client::BatchResponse, alias: &str) -> u64 {
-    let result = resp.results.get(alias).expect("subscribe alias result");
-    let Some(QueryValue::SubscriptionResultValue(value)) = &result.value else {
-        panic!(
-            "subscribe alias carries a typed grant value, got {:?}",
-            result.value
-        )
-    };
-    let SubscriptionResultValue::Subscribe(grant) = value.as_ref() else {
-        panic!("expected subscribe grant, got {value:?}")
-    };
-    grant.sub.expect("granted subscription has an id")
+    legacy_flat_grant(resp, alias)
 }
 
 /// Leg 2 (raw): a Numeric request to the default (OFF) server grants a
@@ -513,9 +504,9 @@ async fn raw_numeric_subscribe_on_default_off_server_is_legacy_named() {
     shutdown(matrix, &guard).await;
 }
 
-/// The legacy flat grant shape read from a typed numeric reply: exactly
-/// the three string keys in insertion order (NOT the one-entry typed
-/// union), returning the granted id.
+/// The named projection of a checked subscribe grant: exactly the three
+/// string keys in insertion order (NOT the one-entry typed union), returning
+/// the granted id.
 fn legacy_flat_grant(response: &shamir_client::BatchResponse, alias: &str) -> u64 {
     let result = response.results.get(alias).expect("subscribe alias");
     let Some(QueryValue::Map(map)) = &result.value else {

@@ -25,6 +25,7 @@ use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{OwnerFloors, TokenChannels, TokenId, TokenMode};
 use shamir_connect::server::token_session::TokenSocketCaps;
 use shamir_connect::server::TokenSessionStore;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{
@@ -131,10 +132,8 @@ impl NativeDbHandler for CodecCapture {
     fn cleanup_session(&self, _: &[u8; 32]) {}
 }
 
-// ---------------------------------------------------------------------------
-// Outer reply frames (codec-neutral envelopes)
-// ---------------------------------------------------------------------------
-
+/// The codec-neutral outer `ResponseEnvelope` frames remain named; only the
+/// inner DB payload follows the strict numeric body grammar.
 #[derive(Deserialize)]
 struct SuccessFrame {
     rid: Option<u32>,
@@ -337,9 +336,9 @@ async fn expect_invalid_request(
     .expect("send bounded")
     .expect("send frame");
     let bytes = recv_reply(&mut harness.response_rx).await;
-    let error: ErrorFrame = rmp_serde::from_slice(&bytes).expect("decode outer error frame");
-    assert_eq!(error.rid, Some(rid));
-    assert_eq!(error.error, "invalid_request");
+    let decoded: ErrorFrame = rmp_serde::from_slice(&bytes).expect("outer error envelope decodes");
+    assert_eq!(decoded.rid, Some(rid));
+    assert_eq!(decoded.error, "invalid_request");
     // A refused body never touches the session: the activity timestamp is
     // exactly the seeded value.
     assert_eq!(
@@ -357,32 +356,33 @@ async fn expect_invalid_request(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn named_ping_is_answered_by_named_pong() {
+async fn numeric_ping_is_answered_by_numeric_pong() {
     let mut harness = harness().await;
     let seeded = harness
         .session
         .last_activity_ns
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    let named_ping = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode named Ping");
+    let numeric_ping = wire_encode(&DbRequest::Ping).expect("encode numeric Ping");
     tokio::time::timeout(
         Duration::from_secs(5),
         harness
             .request_tx
-            .send(wire_frame(&[8; 32], 1, &named_ping)),
+            .send(wire_frame(&[8; 32], 1, &numeric_ping)),
     )
     .await
     .expect("send bounded")
     .expect("send frame");
 
     let bytes = recv_reply(&mut harness.response_rx).await;
-    let success: SuccessFrame = rmp_serde::from_slice(&bytes).expect("decode success frame");
+    let success: SuccessFrame =
+        rmp_serde::from_slice(&bytes).expect("outer success envelope decodes");
     assert_eq!(success.rid, Some(1));
-    // The handler received the SNIFFED codec and mirrored it: the inner bytes
-    // are exactly the named Pong encoding.
-    assert_eq!(harness.handler.codec_seen(), Some(BodyCodec::Named));
-    let named_pong = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode named Pong");
-    assert_eq!(success.res, named_pong);
+    assert_eq!(harness.handler.codec_seen(), Some(BodyCodec::Numeric));
+    assert_eq!(
+        success.res,
+        wire_encode(&DbResponse::Pong).expect("encode numeric Pong")
+    );
     // A successful decode touched the session (strictly past the seed).
     let touched = harness
         .session
@@ -411,14 +411,14 @@ async fn numeric_ping_body_00_is_answered_by_numeric_pong() {
     .expect("send frame");
 
     let bytes = recv_reply(&mut harness.response_rx).await;
-    let success: SuccessFrame = rmp_serde::from_slice(&bytes).expect("decode success frame");
-    assert_eq!(success.rid, Some(2));
+    let decoded: SuccessFrame =
+        rmp_serde::from_slice(&bytes).expect("outer success envelope decodes");
+    assert_eq!(decoded.rid, Some(2));
     assert_eq!(harness.handler.codec_seen(), Some(BodyCodec::Numeric));
-    // The inner bytes are exactly the numeric Pong encoding (the bare Pong
-    // id under the strict numeric encoder).
-    let numeric_pong =
-        encode_reply(&DbResponse::Pong, BodyCodec::Numeric).expect("encode numeric Pong");
-    assert_eq!(success.res, numeric_pong);
+    assert_eq!(
+        decoded.res,
+        wire_encode(&DbResponse::Pong).expect("encode numeric Pong")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

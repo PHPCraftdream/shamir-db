@@ -13,8 +13,12 @@ use shamir_lang::{compile, CompileOptions};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::{and, eq};
 use shamir_query_builder::query::Query;
+use shamir_query_builder::shamir_query_types::batch::BatchRequest;
+use shamir_query_builder::shamir_query_types::batch::BatchResponse;
+use shamir_query_builder::shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_builder::shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_builder::shamir_query_types::wire::DbResponse;
 use shamir_query_builder::write::{delete, doc, insert, update};
-use shamir_query_builder::ToWire;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 use std::sync::{Arc, Mutex};
@@ -74,22 +78,29 @@ fn text(value: &str) -> QueryValue {
 
 /// `{ "records": [ { id, name } ] }` for the aliases `u` and `b`.
 fn canned_response() -> Vec<u8> {
-    let one_row = |id: i64, name: &str| {
-        map_of(&[(
-            "records",
-            QueryValue::List(vec![map_of(&[("id", int(id)), ("name", text(name))])]),
-        )])
+    let result = |id: i64, name: &str| QueryResult {
+        records: vec![QueryRecord::Direct(map_of(&[
+            ("id", int(id)),
+            ("name", text(name)),
+        ]))],
+        ..Default::default()
     };
-    map_of(&[
-        ("id", QueryValue::Null),
-        (
-            "results",
-            map_of(&[("u", one_row(1, "Ada")), ("b", one_row(2, "Zed"))]),
-        ),
-        ("execution_plan", QueryValue::List(Vec::new())),
-        ("execution_time_us", int(0)),
-    ])
-    .to_bytes()
+    wire_encode(&DbResponse::Batch {
+        response: BatchResponse {
+            id: QueryValue::Null,
+            results: [
+                ("u".to_string(), result(1, "Ada")),
+                ("b".to_string(), result(2, "Zed")),
+            ]
+            .into_iter()
+            .collect(),
+            execution_plan: Vec::new(),
+            execution_time_us: 0,
+            edge_provenance: Default::default(),
+            transaction: None,
+            interner_delta: Default::default(),
+        },
+    })
     .expect("response encodes")
     .to_vec()
 }
@@ -149,58 +160,18 @@ fn assert_codec(error: &FunctionError, marker: &str) {
     );
 }
 
-/// Assert the guest request against the native builder at the decoded-value,
-/// query-order, typed-request, and raw-byte levels.
-fn assert_matches_native_batch(guest_bytes: &[u8], batch: &Batch) -> QueryValue {
+fn assert_matches_native_batch(guest_bytes: &[u8], batch: &Batch) -> Vec<String> {
     let native_bytes = batch.to_msgpack().expect("native batch encodes");
     let native_request = batch
-        .to_request_via_msgpack()
-        .expect("native batch decodes through msgpack");
-    let native_value = QueryValue::from_bytes(&native_bytes).expect("native request decodes");
-    let typed_request_aliases: Vec<&str> =
-        native_request.queries.keys().map(String::as_str).collect();
-    let typed_request_value = native_request
-        .to_query_value()
-        .expect("typed native request converts to QueryValue");
-    let guest_value = QueryValue::from_bytes(guest_bytes).expect("guest request decodes");
-
-    assert_eq!(
-        native_value, typed_request_value,
-        "native bytes match typed DTO"
-    );
-    assert_eq!(guest_value, native_value, "guest and native DTO values");
-    assert_eq!(
-        query_aliases(&native_value),
-        typed_request_aliases,
-        "native serialized query order matches typed BatchRequest"
-    );
-    assert_eq!(
-        query_aliases(&guest_value),
-        typed_request_aliases,
-        "guest query insertion order matches native Batch order"
-    );
-
-    // rmp-serde's QueryValue::Int calls write_sint and the guest DTO encoder
-    // chooses shortest-width MessagePack integers. Confirmed containers use
-    // write_map_len (fixmap < 16, map16 through u16::MAX, then map32); flattened
-    // QueryEntry serialization buffers its fields and writes that counted map
-    // header at end. These operations and all fixture maps are below 16, so
-    // raw byte equality is meaningful and intentionally asserted here.
-    assert_eq!(
-        guest_bytes, native_bytes,
-        "guest and native MessagePack bytes"
-    );
-    guest_value
-}
-
-fn query_aliases(value: &QueryValue) -> Vec<&str> {
-    let QueryValue::Map(fields) = value else {
-        panic!("batch request is a map");
-    };
-    let Some(QueryValue::Map(queries)) = fields.get("queries") else {
-        panic!("batch request contains a queries map");
-    };
-    queries.keys().map(String::as_str).collect()
+        .try_build()
+        .expect("native batch builds typed request");
+    let typed_request_aliases: Vec<String> = native_request.queries.keys().cloned().collect();
+    let guest_value = wire_decode::<BatchRequest>(guest_bytes)
+        .expect("guest request decodes as strict numeric BatchRequest");
+    let guest_queries: Vec<String> = guest_value.queries.keys().cloned().collect();
+    assert_eq!(guest_queries, typed_request_aliases);
+    assert_eq!(native_bytes, guest_bytes, "guest and native numeric bytes");
+    typed_request_aliases
 }
 
 const READ_ONE: &str = "@entry procedure users() -> i64 {\n\
@@ -236,7 +207,7 @@ async fn batch_read_sends_the_exact_dto_and_projects_the_rows() {
 
     let mut native = Batch::new();
     native.query("u", Query::from("users").where_eq("role", "admin"));
-    assert_matches_native_batch(bytes, &native);
+    assert_eq!(assert_matches_native_batch(bytes, &native), vec!["u"]);
 }
 
 #[tokio::test]
@@ -282,7 +253,10 @@ async fn batch_with_id_insert_and_two_filters_encodes_every_shape() {
     );
     native.query("c", Query::from("users").where_eq("id", 7));
     native.query("d", Query::from("users"));
-    assert_matches_native_batch(&requests[0], &native);
+    assert_eq!(
+        assert_matches_native_batch(&requests[0], &native),
+        vec!["a", "b", "c", "d"]
+    );
 }
 
 #[tokio::test]
@@ -387,8 +361,10 @@ async fn queries_keep_the_insertion_order_of_the_builder_calls() {
     );
     native.query("alpha", Query::from("users"));
     native.query("mid", Query::from("users"));
-    let decoded = assert_matches_native_batch(&requests[0], &native);
-    assert_eq!(query_aliases(&decoded), ["zeta", "alpha", "mid"]);
+    assert_eq!(
+        assert_matches_native_batch(&requests[0], &native),
+        vec!["zeta", "alpha", "mid"]
+    );
 }
 
 const MUTATION_PLAN: &str = r#"@entry procedure mutate(owner: i64, status: string) -> i64 {
@@ -455,8 +431,10 @@ async fn batch_update_delete_match_native_builder_bytes_and_keep_order() {
         )
         .expect("native update builds");
 
-    let decoded = assert_matches_native_batch(&requests[0], &native);
-    assert_eq!(query_aliases(&decoded), ["zeta", "alpha", "mid"]);
+    assert_eq!(
+        assert_matches_native_batch(&requests[0], &native),
+        vec!["zeta", "alpha", "mid"]
+    );
 }
 
 /// The mutation intrinsics reuse the existing single `db_execute` import;

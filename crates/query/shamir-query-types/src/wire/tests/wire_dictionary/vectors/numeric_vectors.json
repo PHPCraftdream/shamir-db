@@ -3898,7 +3898,7 @@
   {"name": "queryrecord-reject-reserved-id-3","family": "QueryRecord","type": "QueryRecord","kind": "reject","error": "invalid-identifier","hex": "8103c0"},
   {"name": "queryrecord-reject-unknown-id-8","family": "QueryRecord","type": "QueryRecord","kind": "reject","error": "decode","hex": "8108c0"},
   {"name": "queryrecord-reject-typed-plan-empty-map","family": "QueryRecord","type": "QueryRecord","kind": "reject","error": "decode","hex": "810680"},
-  {"name": "session-envelope-request", "family": "session-envelope", "type": "RequestEnvelope", "kind": "accept", "hex": "9400c42000000000000000000000000000000000000000000000000000000000000000000000000007c402aabb"},
+  {"name": "session-envelope-request", "family": "session-envelope", "type": "RequestEnvelope", "kind": "accept", "hex": "9400c420000000000000000000000000000000000000000000000000000000000000000007c402aabb"},
   {"name": "session-envelope-response", "family": "session-envelope", "type": "ResponseEnvelope", "kind": "accept", "hex": "930107c402aabb"},
   {"name": "session-envelope-error", "family": "session-envelope", "type": "ErrorEnvelope", "kind": "accept", "hex": "9302c0af696e76616c69645f72657175657374"},
   {"name": "session-envelope-push-ready", "family": "session-envelope", "type": "PushEnvelope", "kind": "accept", "hex": "920383000301010202"},

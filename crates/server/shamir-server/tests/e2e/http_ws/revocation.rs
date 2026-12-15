@@ -3,10 +3,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use shamir_client::ConnectOptions;
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
-use shamir_connect::common::{PushEnvelope, PushKind};
 use shamir_connect::server::token::{parse_token, TokenId, TokenMode};
 use shamir_query_builder::{batch::Batch, ddl};
 use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex, derive_session_hmac_key};
+use shamir_query_types::subscription_wire::{decode_push, PushKind};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
@@ -183,8 +183,8 @@ async fn expect_ready_and_event(
 }
 
 fn observe_subscription_push(bytes: &[u8], saw_ready: &mut bool, saw_event: &mut bool) {
-    let push: PushEnvelope = rmp_serde::from_slice(bytes).expect("decode typed subscription push");
-    match push.push {
+    let push = decode_push(bytes).expect("decode typed subscription push");
+    match push.kind {
         PushKind::Ready => *saw_ready = true,
         PushKind::Event => {
             assert!(push.sub > 0, "event identifies its subscription");

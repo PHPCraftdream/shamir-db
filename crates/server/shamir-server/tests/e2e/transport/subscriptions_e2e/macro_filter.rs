@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::dispatch::RequestHandler;
+use shamir_query_types::subscription_wire::PushKind;
 
 use shamir_query_builder::batch::subscribe::{SourceBuilder, Subscribe};
 use shamir_query_builder::batch::Batch;
@@ -115,7 +115,7 @@ async fn subscribe_via_macro() {
         .await
         .expect("macro-built subscription did not deliver Event");
     assert_eq!(env.sub, sub_id);
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
 }
 
 // ============================================================================
@@ -199,7 +199,7 @@ async fn value_filter_on_put_is_respected() {
     let env = next_event_for(&mut rx, sub_id, Duration::from_millis(500))
         .await
         .expect("matching Put produced no Event push");
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
     assert_eq!(env.sub, sub_id);
 
     let data_bytes = env.data.as_ref().expect("Event frame missing data");

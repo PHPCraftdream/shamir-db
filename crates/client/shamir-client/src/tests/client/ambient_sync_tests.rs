@@ -5,6 +5,7 @@
 
 use shamir_connect::common::envelope::RequestEnvelope;
 use shamir_query_builder::batch::Batch;
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::DbRequest;
 use tokio::io::AsyncReadExt;
 
@@ -47,8 +48,7 @@ async fn rv_client_1c219006_v1_execution_does_not_create_cache_keys() {
         .await
         .expect("frame body");
     let envelope = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
-    let DbRequest::Execute { batch, .. } =
-        rmp_serde::from_slice(&envelope.req).expect("execute request")
+    let DbRequest::Execute { batch, .. } = wire_decode(&envelope.req).expect("execute request")
     else {
         panic!("expected Execute");
     };
@@ -93,8 +93,7 @@ async fn rv_client_1c219006_v2_execution_advertises_cold_epoch() {
         .await
         .expect("frame body");
     let envelope = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
-    let DbRequest::Execute { batch, .. } =
-        rmp_serde::from_slice(&envelope.req).expect("execute request")
+    let DbRequest::Execute { batch, .. } = wire_decode(&envelope.req).expect("execute request")
     else {
         panic!("expected Execute");
     };

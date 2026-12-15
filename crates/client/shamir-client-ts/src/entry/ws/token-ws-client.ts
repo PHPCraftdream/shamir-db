@@ -1,7 +1,8 @@
 import { validateTokenBatchResponse } from '../token-response.js';
 import type { TokenWsClient as PublicTokenWsClient, TokenWsDb } from './token-client.js';
-import { decodeTokenFrame, decodeTokenPayload, decodeTokenPush, encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { decodeTokenPayload, encodeTokenPayload, type TokenPush } from '../../core/protocol/token/ws.js';
 import type { TokenRequestTransport } from '../../core/protocol/token/transport.js';
+import type { SessionEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import type { TokenHttpRequest, TokenRequestOptions } from '../../core/protocol/token/options.js';
 import type { NodeTokenWsConnectOptions, BrowserTokenWsConnectOptions } from '../../core/types/connection.js';
 import type { TokenSocket, TokenPlatform, TokenSocketOptions } from '../../platform/token/types.js';
@@ -225,7 +226,7 @@ export async function createTokenWsClient<T extends NodeTokenWsConnectOptions | 
     throw error;
   });
 }
-export type TokenWsEnvelope = ReturnType<typeof decodeTokenFrame>;
+export type TokenWsEnvelope = SessionEnvelope;
 export function decodeTokenWsPayload(bytes: Uint8Array): unknown { return decodeTokenPayload(bytes); }
 export function encodeTokenWsPayload(value: unknown): Uint8Array { return encodeTokenPayload(value); }
-export type TokenWsPush = ReturnType<typeof decodeTokenPush>;
+export type TokenWsPush = TokenPush;

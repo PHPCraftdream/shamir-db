@@ -122,7 +122,8 @@ async fn rv_collections_da7d2cd3_handler_preflights_nested_duplicate_map_before_
         .handle(&session(), &truncated, &ConnectionServices::without_push(0))
         .await
         .expect("invalid request returns encoded error");
-    let response: DbResponse = rmp_serde::from_slice(&response).expect("decode response");
+    let response: DbResponse =
+        shamir_query_types::wire::codec::wire_decode(&response).expect("decode response");
     assert!(matches!(response, DbResponse::Error { code, message }
         if code == "invalid_request" && message.contains("decode cap")));
 

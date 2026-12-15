@@ -68,13 +68,11 @@ fn numeric_request_bytes_equal_wire_encode() {
     assert_eq!(buf[1], 20, "GetDdlOpStatus declaration index");
 }
 
-/// The reply entry accepts the named `Pong` bytes and reports `Named`.
+/// The strict reply entry refuses the retired named `Pong` grammar.
 #[test]
-fn reply_entry_accepts_named_pong() {
+fn reply_entry_refuses_named_pong() {
     let bytes = rmp_serde::to_vec_named(&DbResponse::Pong).expect("named pong");
-    let (response, codec) = decode_db_response(&bytes).expect("named pong decodes");
-    assert!(matches!(response, DbResponse::Pong));
-    assert_eq!(codec, BodyCodec::Named);
+    assert!(decode_db_response(&bytes).is_err());
 }
 
 /// The reply entry accepts the numeric `Pong` bytes (`00`, bare id 0) and

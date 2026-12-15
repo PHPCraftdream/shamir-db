@@ -23,8 +23,8 @@ pub use db_message::{
     error_code, DbRequest, DbResponse, OperatorStatus, StatusReplication, StatusRepository,
     StatusRole, StatusStampOutcome, StatusWal, CURRENT_QUERY_LANG_VERSION,
 };
-pub use replicated::repl;
 pub use repl::{ReplRepoInfo, ReplRequest, ReplResponse};
+pub use replicated::repl;
 pub use scalars::change_password_secrets;
 pub use scalars::change_password_secrets::ChangePasswordSecrets;
 pub use scalars::cursor_id;

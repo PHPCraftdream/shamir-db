@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use metrics_exporter_prometheus::PrometheusBuilder;
 use serde::Deserialize;
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope, ROLE_ERROR};
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::audit_chain::{
     AuditAppender, AuditChain, AuditChainWriter, AuditEntry,
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::connection::token_ws::{
-    encode_prereserved, linger_after_close, run_token_halves, ErrorReply, TokenLoopContext,
+    encode_prereserved, linger_after_close, run_token_halves, TokenLoopContext,
 };
 use crate::engine::db_handler::ShamirDbHandler;
 use crate::framer::{FrameReader, FrameWriter, FramerError};
@@ -384,16 +384,10 @@ async fn linger_is_bounded_when_the_peer_stays_silent() {
 
 #[test]
 fn loop_wire_error_uses_optional_rid_and_length_prefixed_shared_buffer() {
-    let bytes = encode_prereserved(&ErrorReply {
-        rid: Some(4),
-        error: "invalid_request",
-    })
-    .expect("encode");
+    let bytes = encode_prereserved(&(ROLE_ERROR, Some(4), "invalid_request")).expect("encode");
     let size = u32::from_be_bytes(bytes[..4].try_into().expect("prefix")) as usize;
     assert_eq!(size, bytes.len() - 4);
-    let fields: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(&bytes[4..]).expect("msgpack");
-    assert_eq!(fields.len(), 2);
-    assert!(fields.contains_key("error"));
-    assert!(fields.contains_key("rid"));
+    let reply: (u8, Option<u32>, String) =
+        rmp_serde::from_slice(&bytes[4..]).expect("decode error reply tuple");
+    assert_eq!(reply, (ROLE_ERROR, Some(4), "invalid_request".into()));
 }
