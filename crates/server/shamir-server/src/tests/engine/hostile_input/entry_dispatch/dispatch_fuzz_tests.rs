@@ -28,6 +28,7 @@ use super::support::{
     deep_execute_request, deep_execute_request_spliced, dispatch, execute_request, fixture,
     hex_head, session, NESTING_DEPTH,
 };
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 /// Asserts a typed `invalid_request` refusal, naming the case. The
@@ -105,11 +106,11 @@ async fn empty_every_prefix_and_every_replacement_refuse_typed() {
             SeedEquivalent,
             Changed,
         }
-        let class = match rmp_serde::from_slice::<DbRequest>(body) {
+        let class = match wire_decode::<DbRequest>(body) {
             Err(_) => DecodeClass::Undecodable,
             Ok(decoded) => {
                 let canonical =
-                    rmp_serde::to_vec_named(&decoded).expect("canonical re-encode of decoded seed");
+                    wire_encode(&decoded).expect("canonical numeric re-encode of decoded seed");
                 if canonical == canonical_seed {
                     DecodeClass::SeedEquivalent
                 } else {

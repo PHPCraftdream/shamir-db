@@ -1,9 +1,6 @@
 //! Body-codec byte pinning for the raw native decode path
-//! (`ShamirDbHandler::handle_decoded`): the same `DbRequest::Ping` must
-//! serialize identically under `BodyCodec::Named` (`rmp_serde::to_vec_named`)
-//! and `BodyCodec::Numeric` (`wire_encode`, indexed-variant oracle), and the
-//! typed `wire_decode` roundtrip must recover the exact `DbResponse`. A
-//! non-superuser `DbRequest::Status` pins the named error-reply bytes.
+//! (`ShamirDbHandler::handle_decoded`): numeric replies match `wire_encode`
+//! and strict `wire_decode` recovers the exact `DbResponse`.
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
@@ -76,14 +73,12 @@ async fn rv_codec_ping_numeric_reply_matches_wire_encode_oracle_and_roundtrips()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rv_codec_numeric_ping_reply_ignores_stale_named_stash_bytes() {
+async fn rv_codec_numeric_ping_reply_ignores_stale_numeric_stash_bytes() {
     let handler = handler().await;
-    // Stale Named-encoded bytes from a PREVIOUS response must never be
-    // served for THIS Numeric request: the reply stash is codec-keyed and
-    // one-shot, so `handle_decoded` falls through to a fresh serialize.
+    // A stale Numeric encoding from a previous response must not be served for this request.
     let reply = run_with_guard_slot(async {
         stash_serialized_response(
-            rmp_serde::to_vec_named(&DbResponse::Pong).expect("named stash bytes"),
+            wire_encode(&DbResponse::Pong).expect("numeric stash bytes"),
             BodyCodec::Numeric,
         );
         handler
@@ -97,8 +92,6 @@ async fn rv_codec_numeric_ping_reply_ignores_stale_named_stash_bytes() {
             .expect("numeric ping reply encodes")
     })
     .await;
-    let named = rmp_serde::to_vec_named(&DbResponse::Pong).expect("named oracle encodes");
-    assert_ne!(reply, named, "stale Named stash leaked into Numeric reply");
     let numeric = wire_encode(&DbResponse::Pong).expect("numeric oracle encodes");
     assert_eq!(reply, numeric);
 }

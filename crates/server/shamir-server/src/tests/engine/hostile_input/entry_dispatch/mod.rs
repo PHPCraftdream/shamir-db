@@ -1,11 +1,8 @@
-//! Hostile-input coverage for the native DB dispatch entrance
-//! (`engine/db_handler/handler/core.rs:556` `handle_with_request_id`, the
-//! SAME execution REST and token WebSocket reach) (#2188).
+//! Hostile-input coverage for the numeric-only native DB dispatch entrance
+//! (`engine/db_handler/handler/core.rs:556`, also reached by REST/token WS).
 //!
-//! Seeds come from the crate's own named request encoder
-//! (`rmp_serde::to_vec_named` of a real `DbRequest::Execute` built with
-//! `shamir_query_builder`), the pattern of
-//! `engine/db_handler/tests/misc/invalid_request_tests.rs`. Caps cited:
+//! Seeds come from the crate's numeric request encoder (`wire_encode` of a
+//! real query-builder `DbRequest::Execute`).
 //! `shamir_query_types::validate_request_alias_caps` before decode
 //! (`core.rs:559`); the decode gate counts only accepted requests
 //! (`decoded_request_count`, `core.rs:568`).

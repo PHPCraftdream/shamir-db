@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_connect::server::conn_services::{PushRejected, PushSink};
+use shamir_query_types::subscription_wire::decode_push;
 use shamir_tunables::instance_defaults::SLOW_CONSUMER_THRESHOLD;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -20,7 +21,7 @@ struct RejectingSink {
 
 impl PushSink for RejectingSink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
-        let envelope: PushEnvelope = rmp_serde::from_slice(&frame).expect("valid push envelope");
+        let envelope = decode_push(&frame).expect("valid numeric push envelope");
         let call = self.calls.fetch_add(1, Ordering::Relaxed);
         let rejected = self.always_reject
             || call < self.reject_first
@@ -139,14 +140,40 @@ async fn ready_and_both_gap_shapes_retry_without_consuming_rejected_seq() {
         let (push, mut receiver) = sink(2, None, false);
         let seq = AtomicU64::new(4);
         let envelope = PushEnvelope {
-            push: kind,
+            push: match kind {
+                PushKind::Event => shamir_query_types::subscription_wire::PushKind::Event,
+                PushKind::Gap => shamir_query_types::subscription_wire::PushKind::Gap,
+                PushKind::SlowConsumer => {
+                    shamir_query_types::subscription_wire::PushKind::SlowConsumer
+                }
+                PushKind::Ready => shamir_query_types::subscription_wire::PushKind::Ready,
+                PushKind::Closed => shamir_query_types::subscription_wire::PushKind::Closed,
+            },
             sub: 7,
             seq: 4,
             data: None,
             gap_at,
         };
-        let frame = rmp_serde::to_vec_named(&envelope).expect("serialize control envelope");
-        assert!(push_required(&push, 7, &seq, frame).await);
+        let numeric_frame = || {
+            crate::subscriptions::push::encode_outer_frame(
+                match envelope.push {
+                    shamir_query_types::subscription_wire::PushKind::Event => PushKind::Event,
+                    shamir_query_types::subscription_wire::PushKind::Gap => PushKind::Gap,
+                    shamir_query_types::subscription_wire::PushKind::SlowConsumer => {
+                        PushKind::SlowConsumer
+                    }
+                    shamir_query_types::subscription_wire::PushKind::Ready => PushKind::Ready,
+                    shamir_query_types::subscription_wire::PushKind::Closed => PushKind::Closed,
+                },
+                envelope.sub,
+                envelope.seq,
+                envelope.data.as_deref(),
+                envelope.gap_at,
+                shamir_query_types::wire::preflight::BodyCodec::Numeric,
+            )
+            .expect("encode numeric control envelope")
+        };
+        assert!(push_required(&push, 7, &seq, numeric_frame()).await);
         let attempts = drain(&mut receiver);
         assert_eq!(attempts.len(), 3);
         assert_eq!(attempts[0], (envelope.clone(), false));
@@ -158,8 +185,7 @@ async fn ready_and_both_gap_shapes_retry_without_consuming_rejected_seq() {
 
         let (blocked_push, mut blocked_receiver) = sink(0, None, true);
         let blocked_seq = AtomicU64::new(4);
-        let frame = rmp_serde::to_vec_named(&envelope).expect("serialize control envelope");
-        assert!(!push_required(&blocked_push, 7, &blocked_seq, frame).await);
+        assert!(!push_required(&blocked_push, 7, &blocked_seq, numeric_frame()).await);
         assert_eq!(blocked_seq.load(Ordering::Relaxed), 4);
         let attempts = drain(&mut blocked_receiver);
         assert_eq!(attempts.len(), SLOW_CONSUMER_THRESHOLD as usize + 1);
