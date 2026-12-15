@@ -14,7 +14,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::DeliverMode;
-use shamir_query_types::subscription_wire::PushKind;
+use shamir_query_types::subscription_wire::{decode_subscription_data, PushKind, SubscriptionData};
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
 
@@ -28,8 +28,7 @@ use crate::subscriptions::registry::SubscriptionRegistry;
 use crate::subscriptions::BridgeProfile;
 
 use super::bridge_snapshot_cut_tests::{
-    assert_payload, database_named, make_subscribe_batch, numeric_keys_row, numeric_row, write_to,
-    Sink,
+    assert_payload, database_named, make_subscribe_batch, write_to, Sink,
 };
 
 // Codec-provenance oracle: two concurrent bridges over one journal version,
@@ -186,7 +185,11 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
     assert_eq!(event.sub, grant_id);
     match deliver {
         DeliverMode::Records => {
-            let live = numeric_row(event.data.as_deref().unwrap());
+            let SubscriptionData::Records(live) =
+                decode_subscription_data(event.data.as_deref().unwrap()).unwrap()
+            else {
+                panic!("the live event is the tagged Records payload");
+            };
             assert_eq!(live.table, "users");
             assert_eq!(
                 live.value.as_ref().and_then(|v| v.get("_id")),
@@ -195,7 +198,11 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
             assert!(live.commit_version > version);
         }
         DeliverMode::Keys => {
-            let live = numeric_keys_row(event.data.as_deref().unwrap());
+            let SubscriptionData::Keys(live) =
+                decode_subscription_data(event.data.as_deref().unwrap()).unwrap()
+            else {
+                panic!("the live event is the tagged Keys payload");
+            };
             assert_eq!(live.table, "users");
             assert_eq!(live.key, QueryValue::Str(live_key_hex));
             assert!(live.commit_version > version);
