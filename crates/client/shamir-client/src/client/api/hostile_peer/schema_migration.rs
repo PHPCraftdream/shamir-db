@@ -11,11 +11,13 @@
 //! with the documented message; a Pong reply refuses with
 //! `expected Batch response`.
 
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationStatusResult;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::{QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::DbResponse;
+use shamir_transport_tcp::framing::write_frame;
 use shamir_types::types::value::QueryValue;
 
 use crate::client::{AuthKind, LifecycleHooks};
@@ -92,7 +94,20 @@ async fn scripted_status_with_codec(
         let (alias, op) = single_admin_op(&request);
         assert_eq!(alias, ALIAS, "client must send the documented alias");
         assert!(is_status(&op), "expected the typed status op, got {op:?}");
-        respond(&mut server_writer, rid, peer_reply).await;
+        match codec {
+            BodyCodec::Numeric => respond(&mut server_writer, rid, peer_reply).await,
+            BodyCodec::Named => {
+                let payload =
+                    rmp_serde::to_vec_named(&peer_reply).expect("named peer reply encodes");
+                let envelope = ResponseEnvelope::ok(rid, payload);
+                write_frame(
+                    &mut server_writer,
+                    &envelope.to_msgpack().expect("response envelope encodes"),
+                )
+                .await
+                .expect("write named peer response");
+            }
+        }
     });
     result
 }
@@ -231,9 +246,9 @@ async fn non_map_direct_record_is_typed_refusal() {
     .await
     .expect_err("a non-map payload must refuse");
     let message = expect_protocol_at_caller("non_map", err);
-    assert!(
-        message.starts_with("application_schema_status payload decode:"),
-        "the decode refusal carries the alias prefix: {message}"
+    assert_eq!(
+        message,
+        "application_schema_status payload is not a direct record"
     );
 }
 

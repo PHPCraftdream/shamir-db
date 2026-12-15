@@ -10,12 +10,14 @@
 //! (no serde detail leaked). One valid receipt is the accepted control.
 
 use shamir_collections::new_map;
+use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_query_types::admin::{ExportPhase, ExportStatusReceipt};
 use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
 use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::read::{QueryRecord, QueryResult};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_transport_tcp::framing::write_frame;
 use shamir_types::types::value::QueryValue;
 
 use crate::error::ClientError;
@@ -128,7 +130,18 @@ async fn scripted_status_with_codec(
             "expected a typed ExportStatus op, got {:?}",
             entry.op
         );
-        respond(&mut server_writer, rid, peer_reply).await;
+        if codec == BodyCodec::Numeric {
+            respond(&mut server_writer, rid, peer_reply).await;
+        } else {
+            let payload = rmp_serde::to_vec_named(&peer_reply).expect("named peer reply encodes");
+            let envelope = ResponseEnvelope::ok(rid, payload);
+            write_frame(
+                &mut server_writer,
+                &envelope.to_msgpack().expect("response envelope encodes"),
+            )
+            .await
+            .expect("write named peer response");
+        }
     });
     result
 }

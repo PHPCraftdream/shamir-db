@@ -12,6 +12,8 @@
 //! and message of a definitive rejection are preserved verbatim.
 
 use serde_bytes::ByteBuf;
+use shamir_connect::common::envelope::ResponseEnvelope;
+use shamir_transport_tcp::framing::write_frame;
 use std::future::Future;
 
 use shamir_query_builder::ddl::migration;
@@ -30,6 +32,24 @@ use crate::tests::schema_migration::harness::{
 const ENVELOPE_DB: &str = "export-envelope-placeholder";
 
 async fn respond_named_direct<W: tokio::io::AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    rid: Option<u32>,
+    alias: &str,
+    payload: QueryValue,
+) {
+    let response = admin_batch_response(alias, payload);
+    let body =
+        rmp_serde::to_vec_named(&DbResponse::Batch { response }).expect("named DbResponse encodes");
+    let envelope = ResponseEnvelope::ok(rid, body);
+    write_frame(
+        writer,
+        &envelope.to_msgpack().expect("response envelope encodes"),
+    )
+    .await
+    .expect("write named response frame");
+}
+
+async fn respond_numeric_direct<W: tokio::io::AsyncWriteExt + Unpin>(
     writer: &mut W,
     rid: Option<u32>,
     alias: &str,
@@ -402,11 +422,12 @@ async fn non_direct_record_fails_closed() {
     bound(peer).await.expect("peer task");
 }
 
-/// An unknown field inside an OTHERWISE-VALID done receipt fails the
-/// decode (`deny_unknown_fields`): the fixture carries every mandatory
-/// field plus the artifact, so the only fault is the extra field — the
-/// oracle is not vacuous. No path, secret or future field is silently
-/// ignored, and the static failure message does not echo the peer value.
+/// A named client receiving an unknown field inside an otherwise-valid done
+/// receipt fails CLOSED during direct-map receipt decoding. The fixture
+/// carries every mandatory field plus the artifact, so the only fault is
+/// the extra field — the oracle is not vacuous. No path, secret or future
+/// field is silently ignored, and the static failure message does not echo
+/// the peer value.
 #[tokio::test]
 async fn unknown_receipt_field_fails_closed_without_echo() {
     let mut payload = valid_done_status_payload();
@@ -657,7 +678,7 @@ async fn numeric_export_refuses_a_named_direct_receipt_map() {
         assert_eq!(envelope_db, ENVELOPE_DB);
         assert_eq!(alias, "export_status");
         assert!(matches!(op, BatchOp::ExportStatus(_)));
-        respond_named_direct(&mut writer, rid, &alias, valid_done_status_payload()).await;
+        respond_numeric_direct(&mut writer, rid, &alias, valid_done_status_payload()).await;
     });
     let error = bound(client.export_status(ENVELOPE_DB))
         .await
