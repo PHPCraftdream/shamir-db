@@ -358,7 +358,8 @@ fn activity_privacy_no_literals_or_credentials() {
                 )
                 .await
                 .expect("handle write");
-            let decoded: DbResponse = rmp_serde::from_slice(&raw).expect("decode write response");
+            let decoded: DbResponse =
+                shamir_query_types::wire::codec::wire_decode(&raw).expect("decode write response");
             decoded
         });
         // One explicit poll proves the write is parked (held), not done.

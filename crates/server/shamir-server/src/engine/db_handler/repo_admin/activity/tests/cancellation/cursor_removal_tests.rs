@@ -55,12 +55,12 @@ async fn fixture() -> (Arc<ShamirDb>, ShamirDbHandler, Actor) {
 }
 
 async fn wire(handler: &ShamirDbHandler, who: &Session, request: DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&request).unwrap();
+    let bytes = shamir_query_types::wire::codec::wire_encode(&request).unwrap();
     let reply = handler
         .handle(who, &bytes, &ConnectionServices::without_push(0))
         .await
         .unwrap();
-    rmp_serde::from_slice(&reply).unwrap()
+    shamir_query_types::wire::codec::wire_decode(&reply).unwrap()
 }
 
 fn execute(batch: shamir_query_builder::BatchRequest) -> DbRequest {

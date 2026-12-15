@@ -1,4 +1,4 @@
-//! Exact snapshot/journal cut regressions; all interleavings use an explicit hook.
+//! Exact snapshot/journal cut regressions; all interleavings use explicit hooks.
 
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +23,10 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::read::{QueryRecord, QueryResult};
 use shamir_query_types::subscribe::DeliverMode;
-use shamir_query_types::subscription_wire::{decode_subscription_data, SubscriptionData};
+use shamir_query_types::subscription_wire::{
+    decode_push, decode_subscription_data, SubscriptionData,
+};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::{mpsc, Notify};
 
@@ -90,7 +93,7 @@ struct Sink(mpsc::Sender<PushEnvelope>);
 impl PushSink for Sink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
         self.0
-            .try_send(rmp_serde::from_slice(&frame).unwrap())
+            .try_send(shamir_query_types::subscription_wire::decode_push(&frame).unwrap())
             .map_err(|_| PushRejected)
     }
 }
@@ -119,7 +122,7 @@ fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
     if !matches!(parsed, QueryValue::Bin(_)) {
         return parsed.clone();
     }
-    let QueryValue::Map(fields) = rmp_serde::from_slice(bytes).unwrap() else {
+    let QueryValue::Map(fields) = wire_decode(bytes).unwrap() else {
         panic!("record payload must be a map");
     };
     fields.get("key").cloned().unwrap_or_else(|| parsed.clone())
@@ -128,7 +131,7 @@ fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
 fn row(frame: &PushEnvelope) -> Row {
     assert_eq!(frame.push, PushKind::Event);
     let bytes = frame.data.as_deref().unwrap();
-    let mut row: Row = rmp_serde::from_slice(bytes).unwrap();
+    let mut row: Row = wire_decode(bytes).unwrap();
     row.key = decode_storage_key(bytes, &row.key);
     row
 }
@@ -159,7 +162,7 @@ fn assert_payload(
     match deliver {
         DeliverMode::Records => {
             let mut row: Row = match codec {
-                BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
+                BodyCodec::Named => wire_decode(frame.data.as_deref().unwrap()).unwrap(),
                 BodyCodec::Numeric => numeric_row(frame.data.as_deref().unwrap()),
             };
             row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);
@@ -176,7 +179,7 @@ fn assert_payload(
         }
         DeliverMode::Keys => {
             let mut row: KeysRow = match codec {
-                BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
+                BodyCodec::Named => wire_decode(frame.data.as_deref().unwrap()).unwrap(),
                 BodyCodec::Numeric => numeric_keys_row(frame.data.as_deref().unwrap()),
             };
             row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);
@@ -747,7 +750,7 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
             assert!(live.commit_version > version);
         }
         DeliverMode::Keys => {
-            let live: KeysRow = rmp_serde::from_slice(event.data.as_deref().unwrap()).unwrap();
+            let live: KeysRow = wire_decode(event.data.as_deref().unwrap()).unwrap();
             assert_eq!(live.table, "users");
             assert_eq!(live.key, QueryValue::Str(live_key_hex));
             assert!(live.commit_version > version);

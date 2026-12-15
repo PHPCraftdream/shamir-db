@@ -145,13 +145,13 @@ fn list_req(scope: ActivityScope) -> DbRequest {
 }
 
 async fn call(handler: &ShamirDbHandler, session: &Session, req: &DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(req).expect("encode req");
+    let bytes = wire_encode(req).expect("encode req");
     let conn = ConnectionServices::without_push(0);
     let raw = tokio::time::timeout(CALL_TIMEOUT, handler.handle(session, &bytes, &conn))
         .await
         .expect("handle request within the per-call timeout")
         .expect("handle request");
-    rmp_serde::from_slice(&raw).expect("decode DbResponse")
+    wire_decode(&raw).expect("decode DbResponse")
 }
 
 /// `scope: Own` is open to any authenticated user on a follower: allowed,

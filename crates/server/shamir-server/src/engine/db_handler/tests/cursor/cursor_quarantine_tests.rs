@@ -404,7 +404,7 @@ async fn send_with_call_timeout(
     session: &Session,
     req: DbRequest,
 ) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let resp_bytes = tokio::time::timeout(
         CALL_TIMEOUT,

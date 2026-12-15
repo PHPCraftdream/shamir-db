@@ -77,12 +77,12 @@ async fn wire_request(
     session: &Session,
     request: DbRequest,
 ) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&request).expect("encode request");
+    let bytes = shamir_query_types::wire::codec::wire_encode(&request).expect("encode request");
     let raw = handler
         .handle(session, &bytes, &ConnectionServices::without_push(0))
         .await
         .expect("handle request");
-    rmp_serde::from_slice(&raw).expect("decode reply")
+    shamir_query_types::wire::codec::wire_decode(&raw).expect("decode reply")
 }
 
 fn execute(batch: shamir_query_builder::BatchRequest) -> DbRequest {

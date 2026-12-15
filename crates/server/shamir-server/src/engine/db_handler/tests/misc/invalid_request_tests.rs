@@ -40,9 +40,8 @@ fn mutated_batch_bytes(mutate: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         db: "prod".into(),
         batch: b.build(),
     };
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode valid request");
-    let mut v: serde_json::Value =
-        rmp_serde::from_slice(&bytes).expect("valid request round-trips to JSON value");
+    let mut v: serde_json::Value = wire_decode(&wire_encode(&req).expect("encode valid request"))
+        .expect("valid request round-trips to JSON value");
     mutate(&mut v["batch"]);
     rmp_serde::to_vec(&v).expect("re-encode mutated request")
 }
@@ -109,7 +108,7 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
         .handle(&session, &malformed, &ConnectionServices::without_push(0))
         .await
         .expect("malformed request returns DbResponse::Error");
-    let response: DbResponse = rmp_serde::from_slice(&response).expect("decode error response");
+    let response: DbResponse = wire_decode(&response).expect("decode error response");
     assert!(
         matches!(&response, DbResponse::Error { code, message } if code == "invalid_request" && message.contains("zombie_key"))
     );
@@ -131,7 +130,7 @@ async fn control_unmutated_batch_decodes_and_reaches_db_layer() {
         .handle(&session(), &bytes, &ConnectionServices::without_push(0))
         .await
         .expect("valid envelope must decode");
-    let res: DbResponse = rmp_serde::from_slice(&res).expect("decode response");
+    let res: DbResponse = wire_decode(&res).expect("decode response");
     assert!(
         matches!(&res, DbResponse::Error { code, .. } if code == "unknown_db"),
         "control batch must reach the DB layer (unknown_db), got {res:?}"

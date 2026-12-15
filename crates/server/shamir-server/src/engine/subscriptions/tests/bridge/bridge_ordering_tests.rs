@@ -21,7 +21,7 @@ use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscription_wire::{
-    decode_subscription_data, SubscriptionData, SubscriptionDataOp,
+    decode_push, decode_subscription_data, SubscriptionData, SubscriptionDataOp,
 };
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::{ChangelogEvent, JournalRead};
@@ -310,7 +310,7 @@ struct Sink {
 
 impl PushSink for Sink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
-        let envelope: PushEnvelope = rmp_serde::from_slice(&frame).unwrap();
+        let envelope = decode_push(&frame).unwrap();
         if envelope.push == PushKind::Event && envelope.seq == 1 {
             self.rejected.notify_one();
             return Err(PushRejected);
@@ -417,7 +417,7 @@ fn op_str(op: SubscriptionDataOp) -> String {
 
 fn decode_records(bytes: &[u8], codec: BodyCodec) -> RecordsEvent {
     let mut row: RecordsEvent = match codec {
-        BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
+        BodyCodec::Named => shamir_query_types::wire::codec::wire_decode(bytes).unwrap(),
         BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
             SubscriptionData::Records(record) => RecordsEvent {
                 table: record.table,
@@ -456,7 +456,7 @@ struct KeysEvent {
 fn decode_keys(frame: &PushEnvelope, codec: BodyCodec) -> KeysEvent {
     let bytes = frame.data.as_deref().unwrap();
     let mut row: KeysEvent = match codec {
-        BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
+        BodyCodec::Named => shamir_query_types::wire::codec::wire_decode(bytes).unwrap(),
         BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
             SubscriptionData::Keys(record) => KeysEvent {
                 table: record.table,
@@ -479,7 +479,7 @@ struct SnapshotSink {
 
 impl PushSink for SnapshotSink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
-        let envelope: PushEnvelope = rmp_serde::from_slice(&frame).unwrap();
+        let envelope = decode_push(&frame).unwrap();
         if !self.released.load(Ordering::Acquire) {
             self.entered.notify_one();
             return Err(PushRejected);
