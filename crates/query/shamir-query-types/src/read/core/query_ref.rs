@@ -241,8 +241,8 @@ impl<'de> Visitor<'de> for RefStepVisitor {
             match field {
                 0 if id.is_none() => id = Some(map.next_value::<StrictSlot>()?.0),
                 1 if steps.is_none() => steps = Some(map.next_value::<StrictRefSteps>()?.0),
-                0 | 1 => return Err(A::Error::custom("duplicate query-reference field")),
-                _ => return Err(A::Error::custom("unknown query-reference field")),
+                0 | 1 => return Err(E::custom("duplicate query-reference field")),
+                _ => return Err(E::custom("unknown query-reference field")),
             }
         }
         let steps = steps.ok_or_else(|| A::Error::missing_field("1"))?;
@@ -250,7 +250,7 @@ impl<'de> Visitor<'de> for RefStepVisitor {
             .iter()
             .any(|step| matches!(step, NavStep::IndexFromEnd(_)))
         {
-            return Err(A::Error::custom(
+            return Err(E::custom(
                 "query-reference navigation index must be unsigned",
             ));
         }
@@ -261,7 +261,7 @@ impl<'de> Visitor<'de> for RefStepVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
-        Err(A::Error::custom("query reference must not be positional"))
+        Err(E::custom("query reference must not be positional"))
     }
 }
 
@@ -322,7 +322,7 @@ impl<'de> Deserialize<'de> for StrictRefStep {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let tag = map
                     .next_key::<Unsigned>()?
-                    .ok_or_else(|| A::Error::custom("empty navigation tag"))?
+                    .ok_or_else(|| E::custom("empty navigation tag"))?
                     .0;
                 let step = match tag {
                     0 => NavStep::Field(map.next_value::<FieldId>()?),
@@ -330,35 +330,35 @@ impl<'de> Deserialize<'de> for StrictRefStep {
                     4 => NavStep::ProjectedColumn(OutputSlot(map.next_value::<Unsigned>()?.0)),
                     6 => NavStep::NestedResult(OpSlot(map.next_value::<Unsigned>()?.0)),
                     _ => {
-                        return Err(A::Error::custom(
+                        return Err(E::custom(
                             "unknown or unit navigation tag has map payload",
                         ));
                     }
                 };
                 if map.next_key::<Unsigned>()?.is_some() {
-                    return Err(A::Error::custom(
+                    return Err(E::custom(
                         "navigation tag must contain exactly one entry",
                     ));
                 }
                 Ok(StrictRefStep(step))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
-                Err(A::Error::custom("navigation step must not be positional"))
+                Err(E::custom("navigation step must not be positional"))
             }
             fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
-                Err(A::Error::custom("navigation tag must be unsigned"))
+                Err(E::custom("navigation tag must be unsigned"))
             }
             fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
-                Err(A::Error::custom("navigation tag must be unsigned"))
+                Err(E::custom("navigation tag must be unsigned"))
             }
             fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
-                Err(A::Error::custom("navigation tag must be unsigned"))
+                Err(E::custom("navigation tag must be unsigned"))
             }
             fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
-                Err(A::Error::custom("navigation tag must be unsigned"))
+                Err(E::custom("navigation tag must be unsigned"))
             }
             fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
-                Err(A::Error::custom("navigation tag must be unsigned"))
+                Err(E::custom("navigation tag must be unsigned"))
             }
         }
         deserializer.deserialize_any(StepVisitor)
