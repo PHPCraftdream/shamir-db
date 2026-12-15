@@ -1,9 +1,9 @@
-use num_bigint::BigInt;
+use futures::StreamExt;
 use shamir_client::builder::batch::Batch;
-use shamir_client::builder::ddl;
 use shamir_client::builder::doc;
-use shamir_client::builder::Query;
+use shamir_client::builder::val::lit_u64;
 use shamir_client::builder::write::{delete, insert, update};
+use shamir_client::builder::Query;
 use shamir_client::{BodyCodec, Client};
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
@@ -61,7 +61,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     assert_eq!(row.get_value_str("marker"), Some("seeded"));
     assert!(matches!(
         row.get_value("wide"),
-        Some(QueryValue::Big(value)) if value == &BigInt::from(u64::MAX)
+        Some(QueryValue::Big(value)) if value.to_string() == u64::MAX.to_string()
     ));
     assert!(matches!(
         row.get_value("payload"),
@@ -69,12 +69,18 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
             if bytes == &[0x00, 0x7f, 0xff]
     ));
     let big_query = Query::from("items")
-        .where_(shamir_client::builder::filter::eq("wide", lit_u64(u64::MAX)))
+        .where_(shamir_client::builder::filter::eq(
+            "wide",
+            lit_u64(u64::MAX),
+        ))
         .build();
     let mut big_read = Batch::new();
     big_read.id("a5-big-filter");
     big_read.query("exact", big_query);
-    let exact = client.execute(db, big_read.build()).await.expect("u64 max filter");
+    let exact = client
+        .execute(db, big_read.build())
+        .await
+        .expect("u64 max filter");
     assert_eq!(exact.results["exact"].records.len(), 1);
 
     let mut cursor = client.stream_cursor(db, Query::from("items").build(), 1);
@@ -142,7 +148,10 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     let mut list = Batch::new();
     list.id("a5-admin-call");
     list.list_databases("databases", shamir_client::builder::ddl::list_databases());
-    let admin_response = client.execute(db, list.build()).await.expect("admin catalogue request");
+    let admin_response = client
+        .execute(db, list.build())
+        .await
+        .expect("admin catalogue request");
     assert!(admin_response.results["databases"].records.len() >= 1);
 
     let mut receipt_batch = Batch::new();
