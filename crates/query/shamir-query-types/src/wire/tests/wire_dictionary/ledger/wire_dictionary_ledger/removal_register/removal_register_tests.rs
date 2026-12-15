@@ -78,8 +78,8 @@ fn register_data_file_passes_the_whole_ratchet() {
     let parsed = register::parse_register(REGISTER).expect("the register parses");
     assert_eq!(
         parsed.rows().len(),
-        42,
-        "the register must list every legacy identity"
+        43,
+        "the register must list every legacy identity plus the numeric event registration",
     );
     for class in Class::ALL {
         assert_eq!(
