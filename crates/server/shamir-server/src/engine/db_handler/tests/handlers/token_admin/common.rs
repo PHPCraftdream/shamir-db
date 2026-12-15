@@ -13,6 +13,7 @@ use shamir_connect::server::token::OwnerFloors;
 use shamir_connect::server::TokenSessionStore;
 use shamir_db::ShamirDb;
 use shamir_query_types::hmac;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
 use zeroize::Zeroizing;
@@ -147,12 +148,12 @@ impl Fixture {
         session: &Session,
         request: &DbRequest,
     ) -> DbResponse {
-        let bytes = rmp_serde::to_vec_named(request).expect("encode request");
+        let bytes = wire_encode(request).expect("encode request");
         let reply = handler
             .handle(session, &bytes, &ConnectionServices::without_push(0))
             .await
             .expect("handler response");
-        rmp_serde::from_slice(&reply).expect("decode response")
+        wire_decode(&reply).expect("decode response")
     }
 
     pub(crate) fn sign(session: &Session, request: &mut DbRequest) {

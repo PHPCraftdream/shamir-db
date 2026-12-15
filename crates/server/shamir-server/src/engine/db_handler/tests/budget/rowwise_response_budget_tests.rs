@@ -20,6 +20,7 @@ use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
 
@@ -183,7 +184,7 @@ async fn dispatch(handler: &ShamirDbHandler, batch: BatchRequest) -> DbResponse 
         db: "app".to_string(),
         batch,
     };
-    let req_bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let req_bytes = wire_encode(&req).expect("encode request");
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
@@ -192,7 +193,7 @@ async fn dispatch(handler: &ShamirDbHandler, batch: BatchRequest) -> DbResponse 
             .await
             .expect("handle must not error at the protocol level");
         let _ = take_stashed_guard();
-        rmp_serde::from_slice(&reply).expect("decode reply")
+        wire_decode(&reply).expect("decode reply")
     })
     .await
 }
@@ -208,7 +209,7 @@ async fn dispatch_with_guard(
         db: "app".to_string(),
         batch,
     };
-    let req_bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let req_bytes = wire_encode(&req).expect("encode request");
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
@@ -217,7 +218,7 @@ async fn dispatch_with_guard(
             .await
             .expect("handle");
         let guard = take_stashed_guard().expect("accepted reply carries writer guard");
-        let response = rmp_serde::from_slice(&reply).expect("decode reply");
+        let response = wire_decode(&reply).expect("decode reply");
         (response, reply, guard)
     })
     .await
@@ -251,7 +252,7 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
             if code == "unknown_table"
                 && message == "table is unavailable"));
         assert!(
-            matches!(rmp_serde::from_slice::<DbResponse>(wire).unwrap(), DbResponse::Error { code, message }
+            matches!(wire_decode::<DbResponse>(wire).unwrap(), DbResponse::Error { code, message }
             if code == "unknown_table"
                 && message == "table is unavailable")
         );
@@ -596,7 +597,7 @@ async fn create_user_argon2_busy_stays_server_busy_under_one_byte_result_limit()
         db: "app".into(),
         batch: batch.build(),
     };
-    let request_bytes = rmp_serde::to_vec_named(&request).expect("encode Execute");
+    let request_bytes = wire_encode(&request).expect("encode Execute");
     let (reply_bytes, guard) = run_with_guard_slot(async {
         let reply = handler
             .handle(
@@ -610,7 +611,7 @@ async fn create_user_argon2_busy_stays_server_busy_under_one_byte_result_limit()
         (reply, guard)
     })
     .await;
-    let response: DbResponse = rmp_serde::from_slice(&reply_bytes).expect("decode response");
+    let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
         matches!(&response, DbResponse::Error { code, message }
             if code == "server_busy" && message == "server_busy"),
@@ -728,7 +729,7 @@ async fn assert_nested_busy(
         db: "app".into(),
         batch,
     };
-    let request_bytes = rmp_serde::to_vec_named(&request).expect("encode Execute");
+    let request_bytes = wire_encode(&request).expect("encode Execute");
     let (reply_bytes, guard) = run_with_guard_slot(async {
         let reply = fixture
             .handler
@@ -743,7 +744,7 @@ async fn assert_nested_busy(
         (reply, guard)
     })
     .await;
-    let response: DbResponse = rmp_serde::from_slice(&reply_bytes).expect("decode response");
+    let response: DbResponse = wire_decode(&reply_bytes).expect("decode response");
     assert!(
         matches!(&response, DbResponse::Error { code, message }
             if code == "server_busy" && message == "server_busy"),

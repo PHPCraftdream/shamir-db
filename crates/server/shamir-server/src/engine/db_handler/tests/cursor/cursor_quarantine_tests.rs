@@ -27,6 +27,8 @@ use shamir_query_builder::wire::admin::get_record;
 use shamir_query_builder::write::{insert, Insert};
 use shamir_query_types::admin::{ReplDirection, ReplMode, ResourceRef};
 use shamir_query_types::read::{QueryRecord, ReadQuery};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
 use shamir_types::types::record_id::RecordId;
@@ -133,13 +135,13 @@ async fn quarantine(handler: &ShamirDbHandler, sub: &str, profile: &str, repo: &
 }
 
 async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let resp_bytes = handler
         .handle(session, &bytes, &conn)
         .await
         .expect("handle must not error at the protocol level");
-    rmp_serde::from_slice(&resp_bytes).expect("decode response")
+    wire_decode(&resp_bytes).expect("decode response")
 }
 
 fn create_cursor_req(query: ReadQuery, page_size: u32) -> DbRequest {
@@ -412,7 +414,7 @@ async fn send_with_call_timeout(
     .await
     .expect("handle must complete within the 120s bound")
     .expect("handle must not error at the protocol level");
-    rmp_serde::from_slice(&resp_bytes).expect("decode response")
+    wire_decode(&resp_bytes).expect("decode response")
 }
 
 /// Extract the WHOLE wire error (code AND message), panicking on a

@@ -15,6 +15,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
@@ -117,7 +118,7 @@ async fn wire_pull(
         wait_ms: None,
         capabilities: None,
     });
-    let bytes = rmp_serde::to_vec_named(&request).expect("encode wire Pull");
+    let bytes = wire_encode(&request).expect("encode wire Pull");
     let connection = ConnectionServices::without_push(1);
     let reply = handler
         .handle(session, &bytes, &connection)

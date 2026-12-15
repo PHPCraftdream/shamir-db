@@ -17,6 +17,7 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::subscribe::Subscribe;
 use shamir_query_builder::batch::Batch;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
 use crate::db_handler::handler::ShamirDbHandler;
@@ -85,12 +86,12 @@ async fn whole_request_denial(denied_first: bool) {
         db: "test_db".into(),
         batch: batch.build(),
     };
-    let encoded = rmp_serde::to_vec_named(&request).expect("encode request");
+    let encoded = wire_encode(&request).expect("encode request");
     let bytes = handler
         .handle(&session, &encoded, &conn)
         .await
         .expect("handle request");
-    let response: DbResponse = rmp_serde::from_slice(&bytes).expect("decode response");
+    let response: DbResponse = wire_decode(&bytes).expect("decode response");
     assert!(
         matches!(
             &response,

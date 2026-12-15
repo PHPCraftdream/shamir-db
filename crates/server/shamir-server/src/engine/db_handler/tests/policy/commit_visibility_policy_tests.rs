@@ -17,6 +17,7 @@ use shamir_query_builder::write::{doc, Insert};
 use shamir_query_types::batch::{
     BatchRequest, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use crate::config::TransactionsConfig;
@@ -62,10 +63,10 @@ async fn fixture() -> (Arc<ShamirDbHandler>, Arc<Session>) {
 }
 
 async fn send(handler: &ShamirDbHandler, session: &Session, request: DbRequest) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&request).unwrap();
+    let bytes = wire_encode(&request).unwrap();
     let conn = ConnectionServices::without_push(0);
     let response = handler.handle(session, &bytes, &conn).await.unwrap();
-    rmp_serde::from_slice(&response).unwrap()
+    wire_decode(&response).unwrap()
 }
 
 fn writes(wait: Option<VisibilityWait>, transactional: bool) -> BatchRequest {

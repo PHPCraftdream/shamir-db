@@ -26,6 +26,8 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::read::{OrderBy, ReadQuery};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
 use crate::byte_budget::{run_with_guard_slot, take_stashed_guard, ByteBudget, ByteBudgetGuard};
@@ -196,14 +198,14 @@ async fn send_with_guard(
     session: &Session,
     req: DbRequest,
 ) -> (DbResponse, Option<ByteBudgetGuard>) {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
         let resp_bytes = handler
             .handle(session, &bytes, &conn)
             .await
             .expect("handle must not error at the protocol level");
-        let resp: DbResponse = rmp_serde::from_slice(&resp_bytes).expect("decode response");
+        let resp: DbResponse = wire_decode(&resp_bytes).expect("decode response");
         (resp, take_stashed_guard())
     })
     .await
@@ -220,14 +222,14 @@ async fn send_with_guard_and_bytes(
     session: &Session,
     req: DbRequest,
 ) -> (DbResponse, Vec<u8>, Option<ByteBudgetGuard>) {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
         let resp_bytes = handler
             .handle(session, &bytes, &conn)
             .await
             .expect("handle must not error at the protocol level");
-        let resp: DbResponse = rmp_serde::from_slice(&resp_bytes).expect("decode response");
+        let resp: DbResponse = wire_decode(&resp_bytes).expect("decode response");
         (resp, resp_bytes, take_stashed_guard())
     })
     .await
@@ -725,8 +727,8 @@ async fn create_cursor_wire_bytes_are_byte_identical_to_a_fresh_reencode() {
     ));
     let _guard = guard.expect("bounded budget must stash a guard for an accepted page");
 
-    let decoded: DbResponse = rmp_serde::from_slice(&wire_bytes).expect("decode wire bytes");
-    let reencoded = rmp_serde::to_vec_named(&decoded).expect("reencode decoded response");
+    let decoded: DbResponse = wire_decode(&wire_bytes).expect("decode wire bytes");
+    let reencoded = wire_encode(&decoded).expect("reencode decoded response");
     assert_eq!(
         wire_bytes, reencoded,
         "wire bytes must be byte-identical to a fresh serialize of the same logical \
@@ -765,8 +767,8 @@ async fn fetch_next_wire_bytes_are_byte_identical_to_a_fresh_reencode() {
     assert!(matches!(resp, DbResponse::CursorPage { .. }));
     let _guard = guard.expect("bounded budget must stash a guard for an accepted page");
 
-    let decoded: DbResponse = rmp_serde::from_slice(&wire_bytes).expect("decode wire bytes");
-    let reencoded = rmp_serde::to_vec_named(&decoded).expect("reencode decoded response");
+    let decoded: DbResponse = wire_decode(&wire_bytes).expect("decode wire bytes");
+    let reencoded = wire_encode(&decoded).expect("reencode decoded response");
     assert_eq!(
         wire_bytes, reencoded,
         "FetchNext wire bytes must be byte-identical to a fresh serialize of the same \

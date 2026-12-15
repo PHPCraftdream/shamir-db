@@ -20,6 +20,7 @@ use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::Session;
 use shamir_query_builder::cursor::{cancel_cursor, fetch_next};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
 use super::super::common::{alice_session, build_handler_with_rows, create_cursor_req, send};
@@ -34,7 +35,7 @@ async fn send_in_stash_scope(
     session: &Session,
     req: DbRequest,
 ) -> (DbResponse, Option<ByteBudgetGuard>) {
-    let wire = rmp_serde::to_vec_named(&req).expect("encode request");
+    let wire = wire_encode(&req).expect("encode request");
     let (bytes, guard) = tokio::time::timeout(
         CALL_TIMEOUT,
         run_with_guard_slot(async {
@@ -48,10 +49,7 @@ async fn send_in_stash_scope(
     )
     .await
     .expect("handle within the 120s bound");
-    (
-        rmp_serde::from_slice(&bytes).expect("decode response"),
-        guard,
-    )
+    (wire_decode(&bytes).expect("decode response"), guard)
 }
 
 async fn open_final_page_cursor() -> (ShamirDbHandler, Session, shamir_query_types::wire::CursorId)
