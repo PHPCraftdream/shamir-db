@@ -293,6 +293,47 @@ fn all_cases() -> Vec<(&'static str, SchemaMigrationOp, SchemaMigrationOpTwin)> 
 }
 
 #[test]
+fn schema_migration_rejects_function_and_validator_artifacts_in_wire_mode() {
+    let function = SchemaMigrationOp::CreateFunction(Box::new(CreateFunctionOp {
+        create_function: "f".into(),
+        source: Some("module".into()),
+        wasm: None,
+        replace: false,
+        visibility: None,
+        security: None,
+        secret_grants: vec![],
+        net_grants: vec![],
+        lang: None,
+        optimize: None,
+        hmac: None,
+    }));
+    let validator = SchemaMigrationOp::CreateValidator(Box::new(CreateValidatorOp {
+        create_validator: "v".into(),
+        source: None,
+        wasm: Some("module".into()),
+        replace: false,
+        hmac: None,
+    }));
+    assert!(wire_encode(&function).is_err());
+    assert!(wire_encode(&validator).is_err());
+
+    let metadata_only = SchemaMigrationOp::CreateFunction(Box::new(CreateFunctionOp {
+        create_function: "f".into(),
+        source: None,
+        wasm: None,
+        replace: false,
+        visibility: None,
+        security: None,
+        secret_grants: vec![],
+        net_grants: vec![],
+        lang: None,
+        optimize: None,
+        hmac: None,
+    }));
+    assert!(wire_encode(&metadata_only).is_ok());
+}
+
+#[test]
 fn schema_migration_op_named_twin_and_numeric_roundtrips_cover_all_variants() {
     let cases = all_cases();
     assert_eq!(cases.len(), DECLARATION_ORDER.len());

@@ -195,17 +195,10 @@ fn create_index_op_accepts_every_fts_tokenizer_form() {
         op.fts_tokenizer = Some(tokenizer.to_string());
         assert_eq!(wire_encode(&op).unwrap(), bytes, "tokenizer {tokenizer}");
         assert_eq!(wire_decode::<CreateIndexOp>(bytes).unwrap(), op);
-        let named = rmp_serde::to_vec_named(&mpack!({
-            "create_index": "ix",
-            "table": "t",
-            "fields": [[1]],
-            "unique": false,
-            "sorted": false,
-            "repo": "main",
-            "fts_tokenizer": tokenizer
-        }))
-        .unwrap();
-        assert!(wire_decode::<CreateIndexOp>(&named).is_err());
+        assert!(
+            rmp_serde::to_vec_named(&op).is_err(),
+            "named serialization refused for tokenizer {tokenizer}"
+        );
     }
 }
 

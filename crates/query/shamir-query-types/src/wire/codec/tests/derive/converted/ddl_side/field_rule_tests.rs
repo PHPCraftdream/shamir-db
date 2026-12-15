@@ -1,11 +1,10 @@
 //! Focused codec tests for the manually-implemented `FieldRuleDto` wire pair.
 //!
 //! The DTO (`crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs`)
-//! branches on wire mode: named mode re-emits the legacy flattened encoding
-//! (`FieldRuleNamed`), wire mode emits a flat numeric dictionary whose ids
-//! follow the `FieldRuleWire` declaration order (0..20). Every golden byte
-//! sequence below is hand-derived from the declarations and serde attrs;
-//! nothing is generated from the encoder.
+//! emits and accepts only the flat numeric dictionary, whose ids follow the
+//! `FieldRuleWire` declaration order (0..20). Named flattened encodings are
+//! refused. Every golden byte sequence below is hand-derived from the
+//! declarations and serde attrs; nothing is generated from the encoder.
 //!
 //! Effective `FieldRuleWire` id order (verified from the definition):
 //! path=0, type=1, keyset_safe=2, required=3, nullable=4, unsigned=5,
@@ -201,11 +200,11 @@ const FULL_NUMERIC: &[u8] = &[
     0x14, 0xc3, // 20 auto_now_add: true
 ];
 
-// ── A. named exact bytes ────────────────────────────────────────────────────
+// ── A. named refusal ────────────────────────────────────────────────────────
 
 /// Named field names with a numeric one-segment FK path are refused.
 #[test]
-fn field_rule_named_fixture_round_trips() {
+fn field_rule_named_fixture_is_refused() {
     let rule = simple_rule();
     let mut failures: Vec<String> = Vec::new();
 
@@ -223,7 +222,7 @@ fn field_rule_named_fixture_round_trips() {
 
 /// Fully populated rule: named serialization and named payload decoding are refused.
 #[test]
-fn field_rule_named_full_literal_round_trips() {
+fn field_rule_named_full_literal_is_refused() {
     let rule = full_rule();
     assert!(rmp_serde::to_vec_named(&rule).is_err());
     assert!(rmp_serde::from_slice::<FieldRuleDto>(FULL_NAMED).is_err());
@@ -392,10 +391,10 @@ fn field_rule_numeric_full_round_trip_and_absence() {
 
 /// ── D. named forms are refused ─────────────────────────────────────────────
 
-/// Decoding the fully populated numeric bytes yields the expected DTO;
-/// the corresponding named form is refused.
+/// Numeric decoding yields the expected DTO; decoding the corresponding
+/// named form is refused.
 #[test]
-fn field_rule_numeric_and_named_decode_to_equal_dto() {
+fn field_rule_numeric_decode_succeeds_and_named_decode_is_refused() {
     let rule = full_rule();
     assert_eq!(wire_decode::<FieldRuleDto>(FULL_NUMERIC).unwrap(), rule);
     assert!(rmp_serde::from_slice::<FieldRuleDto>(FULL_NAMED).is_err());

@@ -1449,28 +1449,106 @@
     "family": "CheckFunctionOp",
     "type": "CheckFunctionOp",
     "kind": "accept",
-    "hex": "81008400a364623001a364623002a364623003a3646230"
+    "hex": "810080"
+  },
+  {
+    "name": "check-function-op-source-network-refused",
+    "family": "CheckFunctionOp",
+    "type": "CheckFunctionOp",
+    "kind": "reject",
+    "hex": "81008102a178",
+    "error": "decode"
+  },
+  {
+    "name": "check-function-op-wasm-network-refused",
+    "family": "CheckFunctionOp",
+    "type": "CheckFunctionOp",
+    "kind": "reject",
+    "hex": "81008101a178",
+    "error": "decode"
+  },
+  {
+    "name": "check-function-op-metadata-only",
+    "family": "CheckFunctionOp",
+    "type": "CheckFunctionOp",
+    "kind": "accept",
+    "hex": "810080"
   },
   {
     "name": "check-function-spec-canonical",
     "family": "CheckFunctionSpec",
     "type": "CheckFunctionSpec",
     "kind": "accept",
-    "hex": "8400a364623001a364623002a364623003a3646230"
+    "hex": "80"
+  },
+  {
+    "name": "check-function-spec-source-network-refused",
+    "family": "CheckFunctionSpec",
+    "type": "CheckFunctionSpec",
+    "kind": "reject",
+    "hex": "8102a178",
+    "error": "decode"
+  },
+  {
+    "name": "check-function-spec-wasm-network-refused",
+    "family": "CheckFunctionSpec",
+    "type": "CheckFunctionSpec",
+    "kind": "reject",
+    "hex": "8101a178",
+    "error": "decode"
+  },
+  {
+    "name": "check-function-spec-metadata-only",
+    "family": "CheckFunctionSpec",
+    "type": "CheckFunctionSpec",
+    "kind": "accept",
+    "hex": "80"
   },
   {
     "name": "create-function-op-canonical",
     "family": "CreateFunctionOp",
     "type": "CreateFunctionOp",
     "kind": "accept",
-    "hex": "8b00a364623001a364623002a364623003c304a364623005a36462300691a36462300791a364623008a364623009a36462300aa3646230"
+    "hex": "8200a16603c2"
+  },
+  {
+    "name": "create-function-source-network-refused",
+    "family": "CreateFunctionOp",
+    "type": "CreateFunctionOp",
+    "kind": "reject",
+    "hex": "8200a16601a178",
+    "error": "decode"
+  },
+  {
+    "name": "create-function-wasm-network-refused",
+    "family": "CreateFunctionOp",
+    "type": "CreateFunctionOp",
+    "kind": "reject",
+    "hex": "8200a16602a178",
+    "error": "decode"
   },
   {
     "name": "create-validator-op-canonical",
     "family": "CreateValidatorOp",
     "type": "CreateValidatorOp",
     "kind": "accept",
-    "hex": "8500a364623001a364623002a364623003c304a3646230"
+    "hex": "8200a17603c2"
+  },
+  {
+    "name": "create-validator-source-network-refused",
+    "family": "CreateValidatorOp",
+    "type": "CreateValidatorOp",
+    "kind": "reject",
+    "hex": "8200a17601a178",
+    "error": "decode"
+  },
+  {
+    "name": "create-validator-wasm-network-refused",
+    "family": "CreateValidatorOp",
+    "type": "CreateValidatorOp",
+    "kind": "reject",
+    "hex": "8200a17602a178",
+    "error": "decode"
   },
   {
     "name": "created-api-token-canonical",
@@ -1569,6 +1647,41 @@
     "type": "TypedReplyDto",
     "kind": "accept",
     "hex": "811282000137018400a17401a17202900301"
+  },
+  {
+    "name": "typed-reply-list-indexes-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "810d82000301918200a16901c3"
+  },
+  {
+    "name": "typed-reply-describe-table-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "81198600a17401a1720290030104918200a16901c30590"
+  },
+  {
+    "name": "typed-reply-schema-set-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "8112820034018400a5757365727301a46d61696e02c30303"
+  },
+  {
+    "name": "typed-reply-schema-add-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "8112820035018400a5757365727301a46d61696e02c30303"
+  },
+  {
+    "name": "typed-reply-schema-remove-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "8112820036018500a5757365727301a46d61696e02c30304c3"
   },
   {
     "name": "typed-reply-schema-named-ddl-refused",
@@ -4358,6 +4471,14 @@
     "type": "FieldRuleDto",
     "kind": "reject",
     "hex": "00",
+    "error": "decode"
+  },
+  {
+    "name": "field-rule-named-path-refused",
+    "family": "FieldRuleDto",
+    "type": "FieldRuleDto",
+    "kind": "reject",
+    "hex": "8200a17801a3696e74",
     "error": "decode"
   },
   {

@@ -319,6 +319,20 @@ fn constraints_dto_named_matches_twin_for_every_member_and_full() {
     );
 
     for (value, _) in single_member_cases() {
+        if value.compare.is_some() || value.foreign_key.is_some() {
+            assert!(
+                rmp_serde::to_vec_named(&value).is_err(),
+                "numeric-only nested constraint fields must refuse named serialization: {value:?}"
+            );
+            assert!(
+                rmp_serde::from_slice::<ConstraintsDto>(
+                    &rmp_serde::to_vec_named(&ConstraintsDtoTwin::from(&value)).unwrap()
+                )
+                .is_err(),
+                "numeric-only nested constraint fields must refuse named deserialization: {value:?}"
+            );
+            continue;
+        }
         assert_eq!(
             rmp_serde::to_vec_named(&value).unwrap(),
             rmp_serde::to_vec_named(&ConstraintsDtoTwin::from(&value)).unwrap()
@@ -331,9 +345,16 @@ fn constraints_dto_named_matches_twin_for_every_member_and_full() {
     }
 
     let full = full_constraints();
-    assert_eq!(
-        rmp_serde::to_vec_named(&full).unwrap(),
-        rmp_serde::to_vec_named(&ConstraintsDtoTwin::from(&full)).unwrap()
+    assert!(
+        rmp_serde::to_vec_named(&full).is_err(),
+        "full constraints must refuse named serialization due to numeric-only nested fields"
+    );
+    assert!(
+        rmp_serde::from_slice::<ConstraintsDto>(
+            &rmp_serde::to_vec_named(&ConstraintsDtoTwin::from(&full)).unwrap()
+        )
+        .is_err(),
+        "full constraints must refuse named deserialization due to numeric-only nested fields"
     );
 }
 

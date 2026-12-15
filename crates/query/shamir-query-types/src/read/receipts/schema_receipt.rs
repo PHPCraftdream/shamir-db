@@ -2,7 +2,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::admin::{BufferConfigDto, FieldRuleDto, Retention};
-use crate::wire::codec::{is_wire_mode, WireCodec};
+use crate::wire::codec::is_wire_mode;
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -12,27 +12,7 @@ where
     Deserialize::deserialize(deserializer).map(Some)
 }
 
-mod numeric_only {
-    use super::*;
-    pub fn serialize<T: Serialize, S: Serializer>(_: &T, _: S) -> Result<S::Ok, S::Error> {
-        Err(serde::ser::Error::custom(
-            "schema receipt requires numeric wire encoding",
-        ))
-    }
-    pub fn deserialize<'de, T, D>(_: D) -> Result<T, D::Error>
-    where
-        T: Deserialize<'de>,
-        D: serde::Deserializer<'de>,
-    {
-        Err(serde::de::Error::custom(
-            "schema receipt requires numeric wire decoding",
-        ))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", deny_unknown_fields)]
-#[wire_codec(crate = "crate")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SchemaGetReceipt {
     pub table: String,
     pub repo: String,
@@ -40,62 +20,33 @@ pub struct SchemaGetReceipt {
     pub schema_version: u64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
 /// Schema mutation payload. Double options preserve omitted versus explicit nil.
-#[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", deny_unknown_fields)]
-#[wire_codec(crate = "crate")]
 pub struct SchemaMutationReceipt {
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
     pub table: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
     pub repo: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
     pub ok: Option<Option<bool>>,
     pub schema_version: u64,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
     pub removed: Option<Option<bool>>,
 }
 
 /// Catalogue index entry; index names are strings, never field paths.
-#[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", deny_unknown_fields)]
-#[wire_codec(crate = "crate")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SchemaIndexEntry {
     pub name: String,
     pub unique: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
 }
 
 /// Validator catalogue binding.
-#[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", deny_unknown_fields)]
-#[wire_codec(crate = "crate")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ValidatorBindingDto {
     pub validator_id: String,
     pub priority: u16,
 }
 
 /// Numeric record-25 DESCRIBE TABLE body, members 0 through 10.
-#[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", deny_unknown_fields)]
-#[wire_codec(crate = "crate")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DescribeTableReceipt {
     pub table: String,
     pub repo: String,
@@ -103,35 +54,10 @@ pub struct DescribeTableReceipt {
     pub schema_version: u64,
     pub indexes: Vec<SchemaIndexEntry>,
     pub validators: Vec<ValidatorBindingDto>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
     pub retention: Option<Option<Retention>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
     pub buffer: Option<Option<BufferConfigDto>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
     pub owner: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
     pub group: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_double_option"
-    )]
     pub mode: Option<Option<u32>>,
 }
 
@@ -156,17 +82,300 @@ fn deserialize_list_indexes_target<'de, D: serde::Deserializer<'de>>(
 }
 
 /// LIST INDEXES target 3; table/repo are recovered from the request.
-#[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(remote = "Self", deny_unknown_fields)]
-#[wire_codec(crate = "crate")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ListIndexesReceipt {
-    #[serde(
-        serialize_with = "serialize_list_indexes_target",
-        deserialize_with = "deserialize_list_indexes_target"
-    )]
     pub target: u8,
     pub indexes: Vec<SchemaIndexEntry>,
 }
+
+// Private serde DTOs retain declaration-order numeric member IDs through IndexedKeys.
+// Keeping these separate prevents the public DTOs from being accidentally used in named mode.
+mod numeric {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Get {
+        pub table: String,
+        pub repo: String,
+        pub schema: Vec<FieldRuleDto>,
+        pub schema_version: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Mutation {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pub table: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pub repo: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pub ok: Option<Option<bool>>,
+        pub schema_version: u64,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pub removed: Option<Option<bool>>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Index {
+        pub name: String,
+        pub unique: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub kind: Option<String>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Validator {
+        pub validator_id: String,
+        pub priority: u16,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Describe {
+        pub table: String,
+        pub repo: String,
+        pub schema: Vec<FieldRuleDto>,
+        pub schema_version: u64,
+        pub indexes: Vec<Index>,
+        pub validators: Vec<Validator>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pub retention: Option<Option<Retention>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pub buffer: Option<Option<BufferConfigDto>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pub owner: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pub group: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pub mode: Option<Option<u32>>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct ListIndexes {
+        #[serde(
+            serialize_with = "serialize_list_indexes_target",
+            deserialize_with = "deserialize_list_indexes_target"
+        )]
+        pub target: u8,
+        pub indexes: Vec<Index>,
+    }
+}
+
+macro_rules! numeric_serde {
+    ($ty:ty, $helper:ty, $to:expr, $from:expr) => {
+        impl Serialize for $ty {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                if !is_wire_mode() {
+                    return Err(serde::ser::Error::custom(
+                        "schema receipt requires numeric wire encoding",
+                    ));
+                }
+                let helper: $helper = ($to)(self);
+                helper.serialize(serializer)
+            }
+        }
+        impl<'de> Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                if !is_wire_mode() {
+                    return Err(serde::de::Error::custom(
+                        "schema receipt requires numeric wire decoding",
+                    ));
+                }
+                let helper = <$helper>::deserialize(deserializer)?;
+                Ok(($from)(helper))
+            }
+        }
+    };
+}
+
+numeric_serde!(
+    SchemaGetReceipt,
+    numeric::Get,
+    |v: &SchemaGetReceipt| numeric::Get {
+        table: v.table.clone(),
+        repo: v.repo.clone(),
+        schema: v.schema.clone(),
+        schema_version: v.schema_version
+    },
+    |v: numeric::Get| SchemaGetReceipt {
+        table: v.table,
+        repo: v.repo,
+        schema: v.schema,
+        schema_version: v.schema_version
+    }
+);
+numeric_serde!(
+    SchemaMutationReceipt,
+    numeric::Mutation,
+    |v: &SchemaMutationReceipt| numeric::Mutation {
+        table: v.table.clone(),
+        repo: v.repo.clone(),
+        ok: v.ok,
+        schema_version: v.schema_version,
+        removed: v.removed
+    },
+    |v: numeric::Mutation| SchemaMutationReceipt {
+        table: v.table,
+        repo: v.repo,
+        ok: v.ok,
+        schema_version: v.schema_version,
+        removed: v.removed
+    }
+);
+numeric_serde!(
+    SchemaIndexEntry,
+    numeric::Index,
+    |v: &SchemaIndexEntry| numeric::Index {
+        name: v.name.clone(),
+        unique: v.unique,
+        kind: v.kind.clone()
+    },
+    |v: numeric::Index| SchemaIndexEntry {
+        name: v.name,
+        unique: v.unique,
+        kind: v.kind
+    }
+);
+numeric_serde!(
+    ValidatorBindingDto,
+    numeric::Validator,
+    |v: &ValidatorBindingDto| numeric::Validator {
+        validator_id: v.validator_id.clone(),
+        priority: v.priority
+    },
+    |v: numeric::Validator| ValidatorBindingDto {
+        validator_id: v.validator_id,
+        priority: v.priority
+    }
+);
+numeric_serde!(
+    DescribeTableReceipt,
+    numeric::Describe,
+    |v: &DescribeTableReceipt| numeric::Describe {
+        table: v.table.clone(),
+        repo: v.repo.clone(),
+        schema: v.schema.clone(),
+        schema_version: v.schema_version,
+        indexes: v
+            .indexes
+            .iter()
+            .map(|i| numeric::Index {
+                name: i.name.clone(),
+                unique: i.unique,
+                kind: i.kind.clone()
+            })
+            .collect(),
+        validators: v
+            .validators
+            .iter()
+            .map(|i| numeric::Validator {
+                validator_id: i.validator_id.clone(),
+                priority: i.priority
+            })
+            .collect(),
+        retention: v.retention.clone(),
+        buffer: v.buffer.clone(),
+        owner: v.owner.clone(),
+        group: v.group.clone(),
+        mode: v.mode,
+    },
+    |v: numeric::Describe| DescribeTableReceipt {
+        table: v.table,
+        repo: v.repo,
+        schema: v.schema,
+        schema_version: v.schema_version,
+        indexes: v
+            .indexes
+            .into_iter()
+            .map(|i| SchemaIndexEntry {
+                name: i.name,
+                unique: i.unique,
+                kind: i.kind
+            })
+            .collect(),
+        validators: v
+            .validators
+            .into_iter()
+            .map(|i| ValidatorBindingDto {
+                validator_id: i.validator_id,
+                priority: i.priority
+            })
+            .collect(),
+        retention: v.retention,
+        buffer: v.buffer,
+        owner: v.owner,
+        group: v.group,
+        mode: v.mode,
+    }
+);
+numeric_serde!(
+    ListIndexesReceipt,
+    numeric::ListIndexes,
+    |v: &ListIndexesReceipt| numeric::ListIndexes {
+        target: v.target,
+        indexes: v
+            .indexes
+            .iter()
+            .map(|i| numeric::Index {
+                name: i.name.clone(),
+                unique: i.unique,
+                kind: i.kind.clone()
+            })
+            .collect(),
+    },
+    |v: numeric::ListIndexes| ListIndexesReceipt {
+        target: v.target,
+        indexes: v
+            .indexes
+            .into_iter()
+            .map(|i| SchemaIndexEntry {
+                name: i.name,
+                unique: i.unique,
+                kind: i.kind
+            })
+            .collect(),
+    }
+);
 
 /// Tag-18 payload with the existing BatchOp tag and operation-specific payload.
 #[derive(Debug, Clone, PartialEq)]

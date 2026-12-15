@@ -434,6 +434,10 @@ const TABLE: &[(&str, RoundtripFn)] = &[
 /// same cases are asserted per root through the SAME classifier source as
 /// `typed_error_contract.rs`.
 const REJECT_TABLE: &[(&str, ObserveFn)] = &[
+    ("CheckFunctionOp", observe_reject::<CheckFunctionOp>),
+    ("CheckFunctionSpec", observe_reject::<CheckFunctionSpec>),
+    ("CreateFunctionOp", observe_reject::<CreateFunctionOp>),
+    ("CreateValidatorOp", observe_reject::<CreateValidatorOp>),
     ("FilterValue", observe_reject::<FilterValue>),
     // Task #242 continuation 2: the nested slice struct with required
     // `FkAction` members — a wrong member type (string where the unit enum

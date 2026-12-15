@@ -6,6 +6,7 @@ use crate::admin::{
     AlterFunctionOp, CheckFunctionOp, CreateFunctionOp, DescribeFunctionOp, ExportFunctionOp,
 };
 use crate::batch::BatchOp;
+use crate::wire::codec::{wire_decode, wire_encode};
 
 // Serde round-trip tests: the wire format is the subject, so JSON literals are used directly.
 
@@ -18,6 +19,82 @@ fn assert_rejected<T: DeserializeOwned>(wire: Value) {
     assert!(serde_json::from_value::<T>(wire).is_err());
 }
 
+#[test]
+fn network_wire_refuses_function_artifacts_but_allows_metadata_only_ops() {
+    let metadata = DescribeFunctionOp {
+        describe_function: "my_fn".to_owned(),
+    };
+    assert!(wire_encode(&metadata).is_ok());
+    assert!(wire_encode(&ExportFunctionOp {
+        export_function: "my_fn".to_owned(),
+    })
+    .is_ok());
+
+    let create = CreateFunctionOp {
+        create_function: "my_fn".to_owned(),
+        source: Some("pub fn shamir_call() {}".to_owned()),
+        wasm: None,
+        replace: false,
+        visibility: None,
+        security: None,
+        secret_grants: Vec::new(),
+        net_grants: Vec::new(),
+        lang: None,
+        optimize: None,
+        hmac: None,
+    };
+    let metadata_create = CreateFunctionOp {
+        source: None,
+        wasm: None,
+        ..create.clone()
+    };
+    assert!(wire_encode(&metadata_create).is_ok());
+    assert!(wire_encode(&create).is_err());
+    assert!(wire_decode::<CreateFunctionOp>(&[0x82, 0x00, 0xa1, b'f', 0x01, 0xa1, b'x']).is_err());
+
+    let check_metadata = CheckFunctionOp {
+        check_function: crate::admin::CheckFunctionSpec {
+            lang: Some("rust".to_owned()),
+            wasm: None,
+            source: None,
+            optimize: None,
+        },
+    };
+    assert!(wire_encode(&check_metadata).is_ok());
+    let check = CheckFunctionOp {
+        check_function: crate::admin::CheckFunctionSpec {
+            lang: Some("rust".to_owned()),
+            wasm: None,
+            source: Some("module".to_owned()),
+            optimize: None,
+        },
+    };
+    assert!(wire_encode(&check).is_err());
+
+    let validator = crate::admin::CreateValidatorOp {
+        create_validator: "v_age".to_owned(),
+        source: Some("pub fn validate() {}".to_owned()),
+        wasm: None,
+        replace: false,
+        hmac: None,
+    };
+    let validator_metadata = crate::admin::CreateValidatorOp {
+        source: None,
+        wasm: None,
+        ..validator.clone()
+    };
+    assert!(wire_encode(&validator_metadata).is_ok());
+    assert!(wire_encode(&validator).is_err());
+    assert!(wire_encode(&crate::admin::BindValidatorOp {
+        bind_validator: "v_age".to_owned(),
+        db: "testdb".to_owned(),
+        repo: "main".to_owned(),
+        table: "users".to_owned(),
+        ops: vec![crate::security::validator::WriteOp::Insert],
+        priority: 0,
+    })
+    .is_ok());
+}
 #[test]
 fn describe_function_round_trips() {
     assert_round_trip::<DescribeFunctionOp>(json!({
