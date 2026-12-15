@@ -38,11 +38,11 @@ fn role_tagged_envelopes_match_canonical_vectors() {
 
     let error = ErrorEnvelope::new(None, "invalid_request");
     let error_bytes = error.to_msgpack().unwrap();
-    assert_eq!(hex::encode(&error_bytes), "9302c0af696e76616c69645f72657175657374");
     assert_eq!(
-        ErrorEnvelope::from_msgpack(&error_bytes).unwrap(),
-        error
+        hex::encode(&error_bytes),
+        "9302c0af696e76616c69645f72657175657374"
     );
+    assert_eq!(ErrorEnvelope::from_msgpack(&error_bytes).unwrap(), error);
     let push_payload = rmp_serde::to_vec(&(
         3u8,
         rmpv::Value::Map(vec![
@@ -69,7 +69,6 @@ fn tagged_outer_push_bytes_are_canonical() {
     assert_eq!(hex::encode(push_payload), "920383000301010202");
 }
 
-
 #[test]
 fn named_and_malformed_session_envelopes_are_refused() {
     let named = hex::decode("83a372696407a3726573c402aabb").unwrap();
@@ -90,7 +89,10 @@ fn named_and_malformed_session_envelopes_are_refused() {
 #[test]
 fn response_envelope_payload_has_canonical_numeric_bytes() {
     let response = ResponseEnvelope::ok(Some(7), vec![0xaa, 0xbb]);
-    assert_eq!(hex::encode(response.to_msgpack().unwrap()), "930107c402aabb");
+    assert_eq!(
+        hex::encode(response.to_msgpack().unwrap()),
+        "930107c402aabb"
+    );
 }
 
 #[test]

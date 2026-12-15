@@ -381,16 +381,24 @@ async fn run_request_loop<R, W>(
                                 Err(_) => {
                                     // Serialisation failure — best-effort error.
                                     let err = ErrorEnvelope::new(rid, "internal_error");
-                                    encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
-                                        .ok()
-                                        .map(|b| WriterMsg::Reply(b, budget_guard))
+                                    encode_prereserved(&(
+                                        ROLE_ERROR,
+                                        err.request_id,
+                                        err.error.as_str(),
+                                    ))
+                                    .ok()
+                                    .map(|b| WriterMsg::Reply(b, budget_guard))
                                 }
                             }
                         }
                         Ok(DispatchOutcome::Error(err)) => {
                             let close = err.error == "session_invalidated"
                                 || err.error == "session_expired";
-                            match encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str())) {
+                            match encode_prereserved(&(
+                                ROLE_ERROR,
+                                err.request_id,
+                                err.error.as_str(),
+                            )) {
                                 Ok(b) => {
                                     if close {
                                         // Signal the reader loop to stop.

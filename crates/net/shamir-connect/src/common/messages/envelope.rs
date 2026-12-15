@@ -82,12 +82,20 @@ impl RequestEnvelope {
         }
         let session_id = match &fields[1] {
             rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => return Err(Error::Encoding("envelope decode: sid must be bin".to_owned())),
+            _ => {
+                return Err(Error::Encoding(
+                    "envelope decode: sid must be bin".to_owned(),
+                ))
+            }
         };
         let request_id = decode_rid_value(&fields[2])?;
         let req = match &fields[3] {
             rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => return Err(Error::Encoding("envelope decode: req must be bin".to_owned())),
+            _ => {
+                return Err(Error::Encoding(
+                    "envelope decode: req must be bin".to_owned(),
+                ))
+            }
         };
         Ok(Self {
             session_id,
@@ -253,12 +261,13 @@ impl ResponseEnvelope {
         let request_id = decode_rid_value(&fields[1])?;
         let res = match &fields[2] {
             rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => return Err(Error::Encoding("response decode: res must be bin".to_owned())),
+            _ => {
+                return Err(Error::Encoding(
+                    "response decode: res must be bin".to_owned(),
+                ))
+            }
         };
-        Ok(Self {
-            request_id,
-            res,
-        })
+        Ok(Self { request_id, res })
     }
 }
 
@@ -304,9 +313,6 @@ impl ErrorEnvelope {
             .as_str()
             .ok_or_else(|| Error::Encoding("error decode: error must be string".to_owned()))?
             .to_owned();
-        Ok(Self {
-            request_id,
-            error,
-        })
+        Ok(Self { request_id, error })
     }
 }

@@ -163,7 +163,7 @@ pub async fn dispatch_request<H: RequestHandler + ?Sized, F: Fn(&[u8; 16]) -> u6
 
 /// Identical to `dispatch_request`, with the request fields already decoded.
 pub async fn dispatch_request_view<H: RequestHandler + ?Sized, F: Fn(&[u8; 16]) -> u64>(
-    view: &RequestEnvelopeView<'_>,
+    view: &RequestEnvelopeView,
     store: &SessionStore,
     lookup_tickets_invalid_before_ns: F,
     handler: &H,
