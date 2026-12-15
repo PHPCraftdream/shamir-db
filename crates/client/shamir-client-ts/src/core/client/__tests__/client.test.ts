@@ -302,7 +302,7 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
       materialized: false,
       error: 'wal_durability',
       visibility: {
-        state: 'pending',
+        variant: 'pending',
         visible_through: 9007199254740992n,
         blocking_version: 9007199254740993n,
         reason: 'timeout',

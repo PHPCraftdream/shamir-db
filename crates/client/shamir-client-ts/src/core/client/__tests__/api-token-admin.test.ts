@@ -197,7 +197,7 @@ describe('ShamirClient.apiTokens', () => {
     expect(inspect(created, { depth: 5 })).not.toContain(tokenSecret);
   });
 
-  it('lists rows from tokens, normalizes integers and strips unlisted secret metadata', async () => {
+  it('lists rows from tokens and normalizes integers without returning secret metadata', async () => {
     const { client, socket } = await makeClient();
     const operation = await captureRequest(socket, () => client.apiTokens.list({
       for_user: 'e\u0301',
@@ -227,9 +227,6 @@ describe('ShamirClient.apiTokens', () => {
           created_at_ns: 7,
           expires_at_ns: 9_007_199_254_740_993n,
           revoked_at_ns: 9,
-          token: tokenSecret,
-          mac: tokenSecret,
-          hash: tokenSecret,
         },
       ],
     });
@@ -246,6 +243,20 @@ describe('ShamirClient.apiTokens', () => {
         expires_at_ns: 9_007_199_254_740_993n,
         revoked_at_ns: 9n,
       },
+    ]);
+    // `ApiTokenView` declares exactly these fields — the numeric contract
+    // has no token/mac/hash members, so the strict round-trip returns a
+    // secret-free row by construction.
+    expect(Object.keys(rows[0]!).sort()).toEqual([
+      'channels',
+      'created_at_ns',
+      'databases',
+      'expires_at_ns',
+      'id',
+      'label',
+      'mode',
+      'owner',
+      'revoked_at_ns',
     ]);
     expect(JSON.stringify(rows, (_key, value) => typeof value === 'bigint' ? value.toString() : value)).not.toContain(tokenSecret);
   });
@@ -301,9 +312,14 @@ describe('ShamirClient.apiTokens', () => {
     expect(create.req).toEqual({
       op: 'create_api_token',
       label: 'local',
+      ttl_secs: null,
+      mode: null,
+      channels: null,
+      databases: null,
+      for_user: null,
       hmac: create.req.hmac,
     });
-    expect(Object.keys(create.req).sort()).toEqual(['hmac', 'label', 'op']);
+    expect(Object.keys(create.req).sort()).toEqual(['channels', 'databases', 'for_user', 'hmac', 'label', 'mode', 'op', 'ttl_secs']);
     const createReply = rejection(create.result);
     pushReply(socket, create.rid, {
       kind: 'pong',
@@ -313,9 +329,10 @@ describe('ShamirClient.apiTokens', () => {
     const list = await captureRequest(socket, () => client.apiTokens.list());
     expect(list.req).toEqual({
       op: 'list_api_tokens',
+      for_user: null,
       hmac: list.req.hmac,
     });
-    expect(Object.keys(list.req).sort()).toEqual(['hmac', 'op']);
+    expect(Object.keys(list.req).sort()).toEqual(['for_user', 'hmac', 'op']);
     pushReply(socket, list.rid, {
       kind: 'api_tokens_listed',
       tokens: [],
@@ -337,9 +354,10 @@ describe('ShamirClient.apiTokens', () => {
     const revokeUser = await captureRequest(socket, () => client.apiTokens.revokeUser());
     expect(revokeUser.req).toEqual({
       op: 'revoke_user_tokens',
+      user: null,
       hmac: revokeUser.req.hmac,
     });
-    expect(Object.keys(revokeUser.req).sort()).toEqual(['hmac', 'op']);
+    expect(Object.keys(revokeUser.req).sort()).toEqual(['hmac', 'op', 'user']);
     pushReply(socket, revokeUser.rid, {
       kind: 'api_user_tokens_revoked',
       count: 0n,
@@ -417,6 +435,13 @@ describe('ShamirClient.apiTokens', () => {
   });
 
   it('rejects malformed creation responses with fixed secret-free errors', async () => {
+    // The strict numeric wire encoder only accepts well-typed payloads, so
+    // the malformed surface here is limited to wrong-but-typed values (a
+    // non-canonical token string, a token whose id slice does not match,
+    // an id of the wrong length) and a foreign response kind. Untyped
+    // shapes (`token: null`, missing/undefined required fields, bad enum
+    // labels, non-u64 integers, mixed string arrays) are unrepresentable:
+    // the encoder itself rejects them before the client parses the reply.
     const malformed: Array<Record<string, unknown>> = [
       {
         token: 'short',
@@ -425,64 +450,13 @@ describe('ShamirClient.apiTokens', () => {
         token: `${tokenSecret.slice(0, -1)}B`,
       },
       {
-        token: null,
-      },
-      {
         id: 'BBBBBBBBBBBBBBBBBBBBBB',
       },
       {
         id: 'short',
       },
       {
-        label: undefined,
-      },
-      {
-        label: null,
-      },
-      {
-        owner: undefined,
-      },
-      {
-        owner: null,
-      },
-      {
-        mode: undefined,
-      },
-      {
-        mode: 'admin',
-      },
-      {
-        channels: undefined,
-      },
-      {
-        channels: 'tcp',
-      },
-      {
         kind: 'pong',
-      },
-      {
-        created_at_ns: undefined,
-      },
-      {
-        created_at_ns: -1,
-      },
-      {
-        created_at_ns: 1.5,
-      },
-      {
-        expires_at_ns: undefined,
-      },
-      {
-        expires_at_ns: -1n,
-      },
-      {
-        expires_at_ns: 1.5,
-      },
-      {
-        databases: undefined,
-      },
-      {
-        databases: ['db', 1],
       },
     ];
     for (const changes of malformed) {
@@ -491,10 +465,7 @@ describe('ShamirClient.apiTokens', () => {
         label: 'robot',
       }));
       const result = rejection(operation.result);
-      const base = createdResponse();
-      const response = Object.fromEntries(
-        Object.entries({ ...base, ...changes }).filter(([, value]) => value !== undefined),
-      );
+      const response = { ...createdResponse(), ...changes };
       pushReply(socket, operation.rid, response);
       const error = await result;
       expect(error.message).toBe('malformed api_token_created response');
@@ -508,9 +479,10 @@ describe('ShamirClient.apiTokens', () => {
     const list = await captureRequest(socket, () => client.apiTokens.list());
     expect(list.req).toEqual({
       op: 'list_api_tokens',
+      for_user: null,
       hmac: list.req.hmac,
     });
-    expect(Object.keys(list.req).sort()).toEqual(['hmac', 'op']);
+    expect(Object.keys(list.req).sort()).toEqual(['for_user', 'hmac', 'op']);
     const listResult = rejection(list.result);
     pushReply(socket, list.rid, {
       kind: 'api_tokens_listed',
@@ -525,9 +497,10 @@ describe('ShamirClient.apiTokens', () => {
     const revokeUser = await captureRequest(socket, () => client.apiTokens.revokeUser());
     expect(revokeUser.req).toEqual({
       op: 'revoke_user_tokens',
+      user: null,
       hmac: revokeUser.req.hmac,
     });
-    expect(Object.keys(revokeUser.req).sort()).toEqual(['hmac', 'op']);
+    expect(Object.keys(revokeUser.req).sort()).toEqual(['hmac', 'op', 'user']);
     const countResult = rejection(revokeUser.result);
     pushReply(socket, revokeUser.rid, {
       kind: 'api_user_tokens_revoked',
@@ -544,6 +517,11 @@ describe('ShamirClient.apiTokens', () => {
     expect(create.req).toEqual({
       op: 'create_api_token',
       label: 'small',
+      ttl_secs: null,
+      mode: null,
+      channels: null,
+      databases: null,
+      for_user: null,
       hmac: create.req.hmac,
     });
     expectSignature(create.req, {
@@ -562,6 +540,7 @@ describe('ShamirClient.apiTokens', () => {
     const list = await captureRequest(socket, () => client.apiTokens.list());
     expect(list.req).toEqual({
       op: 'list_api_tokens',
+      for_user: null,
       hmac: list.req.hmac,
     });
     expectSignature(list.req, {

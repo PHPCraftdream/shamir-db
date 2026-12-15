@@ -11,6 +11,15 @@ import { Query } from '../../../core/builders/read/query.js';
 import { Batch } from '../../../core/builders/write/batch.js';
 import type { NodeTokenHttpConnectOptions } from '../../../core/types/connection.js';
 
+function numericBatchBody(): Uint8Array {
+  return encodeDbResponse({ kind: 'batch', response: {
+    id: 1,
+    results: { read: { records: [] } },
+    execution_plan: [['read']],
+    execution_time_us: 42,
+  } });
+}
+
 const rawToken = 'shk1.AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const token = ApiToken.from(rawToken);
 type Reply = { status?: number; headers?: Record<string, string>; body?: Uint8Array; hang?: boolean; abort?: boolean };
@@ -68,10 +77,11 @@ describe('Node token HTTP adapter', () => {
   });
 
   it('uses auth header only and performs ping plus builder-backed msgpack execute without interner fields', async () => {
+    const resultBody = numericBatchBody();
     const fixture = startServer((_request, response, seen) => {
       if (seen.method === 'GET') { response.writeHead(200, { 'content-type': 'application/msgpack' }); response.end(encodeDbResponse({ kind: 'pong' })); return; }
       response.writeHead(200, { 'content-type': 'application/msgpack' });
-      response.end(encodeDbResponse({ kind: 'batch', response: { id: 'b', results: {}, execution_plan: [], execution_time_us: 1 } }));
+      response.end(resultBody);
     });
     const port = await fixture.ready;
     const platform = createNodeTokenPlatform(options(port));
@@ -79,7 +89,8 @@ describe('Node token HTTP adapter', () => {
     try {
       await expect(transport.request({ op: 'ping' })).resolves.toEqual({ kind: 'pong' });
       const batch = Batch.create('b').add('read', Query.from('items').select(['name'])).build();
-      await transport.request({ op: 'execute', db: 'app', batch, query_version: 4 });
+      const executeResult = await transport.request({ op: 'execute', db: 'app', batch, query_version: 4 });
+      expect(executeResult).toEqual({ kind: 'batch', response: { id: 1, results: { read: { records: [] } }, execution_plan: [['read']], execution_time_us: 42 } });
       expect(fixture.seen).toHaveLength(2);
       for (const item of fixture.seen) {
         expect(item.authorization).toBe(`Bearer ${rawToken}`);
@@ -89,7 +100,7 @@ describe('Node token HTTP adapter', () => {
       expect(fixture.seen[0]).toMatchObject({ method: 'GET', url: '/shamir/v1/ping', body: Buffer.alloc(0) });
       expect(fixture.seen[1]).toMatchObject({ method: 'POST', url: '/shamir/v1/request', contentType: 'application/msgpack' });
       const wire = decodeDbRequest(fixture.seen[1].body) as Record<string, unknown>;
-      expect(wire).toMatchObject({ kind: 'execute', db: 'app' });
+      expect(wire).toMatchObject({ op: 'execute', db: 'app' });
       expect(wire).not.toHaveProperty('interner_epochs');
       expect(wire).not.toHaveProperty('result_encoding');
       const wireBatch = wire.batch as { queries: Record<string, Record<string, unknown>> };

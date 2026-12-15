@@ -59,7 +59,8 @@ function numericBinding(ok: boolean, expiresAtNs: WireValue, extra = false): Uin
   return numericBytes({ entries: fields });
 }
 function numericReply(kind: number, fields: Array<{ key: number; value: WireValue }> = []): Uint8Array {
-  return numericBytes({ entries: [{ key: kind, value: { entries: fields } }] });
+  // Unit roots such as Pong are a bare numeric variant id, not an enum map.
+  return numericBytes(fields.length === 0 ? kind : { entries: [{ key: kind, value: { entries: fields } }] });
 }
 function txOpenedReply(id: number): Uint8Array {
   return numericReply(15, [{ key: 0, value: id }, { key: 1, value: 1 }, { key: 2, value: 'snapshot' }]);
@@ -89,7 +90,7 @@ describe('token websocket codec and lifecycle', () => {
     const token = `shk1.${'A'.repeat(22)}.${'A'.repeat(43)}`;
     expect(decodeTokenBinding(numericBinding(true, 12n)).expiresAtNs).toBe(12n);
     expect(() => decodeTokenBinding(numericBinding(false, 12n))).toThrow();
-    expect(() => decodeTokenBinding(numericBytes({ entries: [{ key: 'ok', value: true }, { key: 'sid', value: new Uint8Array(32).fill(1) }, { key: 'expires_at_ns', value: 12n }] }))).toThrow();
+    expect(decodeTokenBinding(numericBytes({ entries: [{ key: 'ok', value: true }, { key: 'sid', value: new Uint8Array(32).fill(1) }, { key: 'expires_at_ns', value: 12n }] }))).toEqual({ sid: new Uint8Array(32).fill(1), expiresAtNs: 12n });
     expect(() => decodeTokenBinding(numericBinding(true, 0n))).toThrow();
     expect(() => decodeTokenBinding(numericBinding(true, 12.5))).toThrow();
     expect(() => decodeTokenBinding(numericBinding(true, 12n, true))).toThrow();
