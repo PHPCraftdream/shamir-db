@@ -71,6 +71,18 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("BatchOp", roundtrip::<BatchOp>),
     ("QueryEntry", roundtrip::<QueryEntry>),
     ("ReplRequest", roundtrip::<ReplRequest>),
+    (
+        "ReplicatedEvent",
+        roundtrip::<crate::wire::replicated::ReplicatedEvent>,
+    ),
+    (
+        "ReplicatedRecordChange",
+        roundtrip::<crate::wire::replicated::ReplicatedRecordChange>,
+    ),
+    (
+        "ReplicatedChangeOp",
+        roundtrip::<crate::wire::replicated::ReplicatedChangeOp>,
+    ),
     ("ActivityRow", roundtrip::<ActivityRow>),
     ("ResetShapeStatsReq", roundtrip::<ResetShapeStatsReq>),
     ("ListShapeStatsReq", roundtrip::<ListShapeStatsReq>),
@@ -434,6 +446,18 @@ const TABLE: &[(&str, RoundtripFn)] = &[
 /// same cases are asserted per root through the SAME classifier source as
 /// `typed_error_contract.rs`.
 const REJECT_TABLE: &[(&str, ObserveFn)] = &[
+    (
+        "ReplicatedEvent",
+        observe_reject::<crate::wire::replicated::ReplicatedEvent>,
+    ),
+    (
+        "ReplicatedRecordChange",
+        observe_reject::<crate::wire::replicated::ReplicatedRecordChange>,
+    ),
+    (
+        "ReplicatedChangeOp",
+        observe_reject::<crate::wire::replicated::ReplicatedChangeOp>,
+    ),
     ("FilterValue", observe_reject::<FilterValue>),
     // Task #242 continuation 2: the nested slice struct with required
     // `FkAction` members — a wrong member type (string where the unit enum
