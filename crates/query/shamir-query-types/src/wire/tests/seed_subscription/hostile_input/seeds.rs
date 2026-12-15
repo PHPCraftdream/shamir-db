@@ -10,7 +10,6 @@
 //! `wire_decode`, named response frames through `rmp_serde::from_slice`.
 //! There is no cross-routing and no codec retry.
 use shamir_collections::new_map;
-use shamir_types::types::value::QueryValue;
 
 use crate::admin::DropDbOp;
 use crate::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry};

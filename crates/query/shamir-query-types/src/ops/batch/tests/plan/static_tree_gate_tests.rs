@@ -1,4 +1,4 @@
-use shamir_collections::{TMap, new_map};
+use shamir_collections::{new_map, TMap};
 
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{
@@ -6,7 +6,7 @@ use crate::batch::{
     QueryEntry, ResultEncoding, SubBatchOp,
 };
 use crate::filter::FilterValue;
-use crate::read::{FieldId, NavStep, OpSlot, ReadQuery};
+use crate::read::{NavStep, OpSlot, ReadQuery};
 
 fn singleton(slot: OpSlot, entry: QueryEntry) -> TMap<OpSlot, QueryEntry> {
     let mut queries = new_map();

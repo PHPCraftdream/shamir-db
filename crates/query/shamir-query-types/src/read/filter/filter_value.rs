@@ -88,12 +88,6 @@ mod named {
         Binary(&'a serde_bytes::Bytes),
         String(&'a String),
         Array(&'a Vec<FilterValue>),
-        QueryRef {
-            #[serde(rename = "$query")]
-            alias: &'a String,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            path: Option<&'a String>,
-        },
         FnCall {
             #[serde(rename = "$fn")]
             call: &'a FnCall,
