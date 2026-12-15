@@ -75,14 +75,6 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         "ReplicatedEvent",
         roundtrip::<crate::wire::replicated::ReplicatedEvent>,
     ),
-    (
-        "ReplicatedRecordChange",
-        roundtrip::<crate::wire::replicated::ReplicatedRecordChange>,
-    ),
-    (
-        "ReplicatedChangeOp",
-        roundtrip::<crate::wire::replicated::ReplicatedChangeOp>,
-    ),
     ("ActivityRow", roundtrip::<ActivityRow>),
     ("ResetShapeStatsReq", roundtrip::<ResetShapeStatsReq>),
     ("ListShapeStatsReq", roundtrip::<ListShapeStatsReq>),
@@ -449,14 +441,6 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     (
         "ReplicatedEvent",
         observe_reject::<crate::wire::replicated::ReplicatedEvent>,
-    ),
-    (
-        "ReplicatedRecordChange",
-        observe_reject::<crate::wire::replicated::ReplicatedRecordChange>,
-    ),
-    (
-        "ReplicatedChangeOp",
-        observe_reject::<crate::wire::replicated::ReplicatedChangeOp>,
     ),
     ("FilterValue", observe_reject::<FilterValue>),
     // Task #242 continuation 2: the nested slice struct with required
@@ -855,7 +839,12 @@ fn wire_dictionary_numeric_vectors() {
 
     // The three session envelopes are defined in shamir-connect, which pins
     // these vectors byte for byte in its own tests; they have no table entry here.
-    const CONNECT_OWNED: &[&str] = &["RequestEnvelope", "ResponseEnvelope", "ErrorEnvelope"];
+    const CONNECT_OWNED: &[&str] = &[
+        "RequestEnvelope",
+        "ResponseEnvelope",
+        "ErrorEnvelope",
+        "PushEnvelope",
+    ];
     vectors.retain(|v| !(v.family == "session-envelope" && CONNECT_OWNED.contains(&v.ty.as_str())));
 
     // Accepts: dispatch through the exhaustive table, assert exact bytes.

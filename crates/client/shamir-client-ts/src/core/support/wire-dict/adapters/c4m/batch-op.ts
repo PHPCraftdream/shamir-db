@@ -235,8 +235,9 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
       sliceCodec().write(writer, payloadType!, raw, budget);
       return;
     }
-    const members: Record<string, unknown> = { ...payload };
-    delete members[wire];
-    writePayload(writer, id, payloadType, members, budget);
+    // A struct payload carries its fields beside the discriminator; the
+    // slice writer re-checks the exact declared field set (a member named like
+    // the variant, e.g. `from`, is a real payload field and must stay).
+    writePayload(writer, id, payloadType, payload, budget);
   },
 };

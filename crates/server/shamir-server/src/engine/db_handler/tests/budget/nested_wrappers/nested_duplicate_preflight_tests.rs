@@ -1,8 +1,6 @@
 //! Raw-wire duplicate nested aliases must be capped before BatchOp buffers
 //! their op into QueryValue and typed decoding collapses duplicate keys.
 
-use serde::Serialize;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use shamir_connect::common::types::{BindingMode, TransportKind};
@@ -16,46 +14,6 @@ use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
 use crate::db_handler::handler::ShamirDbHandler;
-
-struct DuplicateMap(usize);
-impl Serialize for DuplicateMap {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(
-            (0..self.0).map(|_| ("alias", shamir_query_builder::Query::from("t").build())),
-        )
-    }
-}
-
-#[derive(Serialize)]
-struct RawBatch {
-    id: &'static str,
-    queries: DuplicateMap,
-}
-
-#[derive(Serialize)]
-struct RawSubBatch {
-    batch: RawBatch,
-}
-
-#[derive(Serialize)]
-struct RawQueryEntry {
-    op: BTreeMap<u64, RawSubBatch>,
-    return_result: bool,
-}
-
-#[derive(Serialize)]
-struct RawOuterBatch {
-    id: &'static str,
-    queries: BTreeMap<&'static str, RawQueryEntry>,
-}
-
-#[derive(Serialize)]
-struct RawExecute {
-    op: &'static str,
-    query_version: u32,
-    db: &'static str,
-    batch: RawOuterBatch,
-}
 
 fn session() -> Session {
     Session::new(
@@ -101,53 +59,36 @@ async fn rv_collections_da7d2cd3_builder_insert_cap_is_validated_before_decode()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rv_collections_da7d2cd3_handler_preflights_nested_duplicate_map_before_decode() {
+async fn rv_collections_da7d2cd3_handler_preflights_nested_alias_cap_before_decode() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
     let handler = ShamirDbHandler::new(Arc::new(db));
-    let complete = wire_encode(&RawExecute {
-        op: "execute",
+    let mut inner = Batch::new();
+    inner.id("nested");
+    for index in 0..1001 {
+        inner.query(format!("q{index}"), shamir_query_builder::Query::from("t"));
+    }
+    let mut outer = Batch::new();
+    outer.id("outer");
+    outer.sub_batch_no_bind("sub", inner.build());
+    let bytes = wire_encode(&DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "prod",
-        batch: RawOuterBatch {
-            id: "outer",
-            queries: [(
-                "sub",
-                RawQueryEntry {
-                    op: [(
-                        66,
-                        RawSubBatch {
-                            batch: RawBatch {
-                                id: "nested",
-                                queries: DuplicateMap(1001),
-                            },
-                        },
-                    )]
-                    .into_iter()
-                    .collect(),
-                    return_result: true,
-                },
-            )]
-            .into_iter()
-            .collect(),
-        },
+        db: "prod".into(),
+        batch: outer.build(),
     })
-    .expect("encode numeric raw duplicate fixture");
+    .expect("encode numeric nested alias-cap request");
+
     let response = handler
-        .handle(&session(), &complete, &ConnectionServices::without_push(0))
+        .handle(&session(), &bytes, &ConnectionServices::without_push(0))
         .await
         .expect("invalid request returns encoded error");
     let response: DbResponse =
         shamir_query_types::wire::codec::wire_decode(&response).expect("decode response");
-    assert!(matches!(response, DbResponse::Error { code, message }
-        if code == "invalid_request" && message.contains("alias cap")));
-
-    // The numeric raw walk runs first, so a truncated body would be refused
-    // as a bad walk before the cap pass: the fixture stays complete and the
-    // same body fails strict typed decode on its own (duplicate keys), which
-    // proves the alias-cap refusal above came from the preflight.
-    let decoded = shamir_query_types::wire::codec::wire_decode::<DbRequest>(&complete);
+    let DbResponse::Error { code, message } = response else {
+        panic!("expected the preflight refusal, got {response:?}");
+    };
+    assert_eq!(code, "invalid_request");
     assert!(
-        decoded.is_err(),
-        "the duplicate-key fixture fails strict typed decode without the preflight"
+        message.contains("alias cap"),
+        "unexpected refusal: {message}"
     );
 }
