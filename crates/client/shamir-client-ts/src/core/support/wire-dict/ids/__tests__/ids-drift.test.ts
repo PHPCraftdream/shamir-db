@@ -773,7 +773,7 @@ describe('nested slice tables drift', () => {
         throw new Error(`unexpected slice kind ${String(entry.kind)} on ${name}`);
       }
     }
-    expect(enums).toBe(60); // 56 (the C4l pin) + SeedInstallationState + PushKind + SubscriptionDataOp (the generated SLICE_ENUMS additions of this batch) + Actor (the newly admitted replicated-pull-DTO oracle enum)
+    expect(enums).toBe(61); // 56 (the C4l pin) + SeedInstallationState + PushKind + SubscriptionDataOp (the generated SLICE_ENUMS additions of this batch) + Actor + ReplicatedChangeOp (the replicated-pull-DTO oracle enums; Actor's numeric enum IDs and both ReplicatedChangeOp variants are pinned by the shared Rust event oracle `wire/tests/replicated/event_tests.rs`, which round-trips Actor::System/Admin(42)/User(73) with ReplicatedChangeOp::Put/Delete through exact numeric bytes — ReplicatedChangeOp is a plain all-unit derived `indexed` enum selected by the plain rule, NOT an adapter)
     expect(newtypes).toBe(3);
     expect(structs).toBeGreaterThanOrEqual(124);
     expect(SLICE.has('ByteBuf')).toBe(false);
