@@ -4,5 +4,5 @@
 mod decode_streams_tests;
 mod fence_publications_tests;
 mod prng;
-mod pull_body_tests;
+pub(crate) mod pull_body_tests;
 mod watchdog;

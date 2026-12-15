@@ -18,11 +18,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::repl::{ReplRepoInfo, ReplResponse};
 use shamir_query_types::wire::replicated::{
     ReplicatedChangeOp as WireChangeOp, ReplicatedEvent as WireReplicatedEvent,
     ReplicatedRecordChange as WireRecordChange,
 };
-use shamir_query_types::wire::repl::{ReplRepoInfo, ReplResponse};
 use tokio::sync::Mutex;
 
 #[cfg(test)]
@@ -333,32 +333,31 @@ impl ReplSource for InProcessReplSource {
             }
         }
 
-        let wire_events: Vec<WireReplicatedEvent> = jr
-            .0
-            .iter()
-            .map(|event| WireReplicatedEvent {
-                repo: event.event.repo.clone(),
-                commit_version: event.event.commit_version,
-                tx_id: event.event.tx_id,
-                actor: event.event.actor.clone(),
-                timestamp_ns: event.event.timestamp_ns,
-                changes: event
-                    .event
-                    .changes
-                    .iter()
-                    .map(|change| WireRecordChange {
-                        table: change.table.clone(),
-                        key: change.key.to_vec(),
-                        op: match change.op {
-                            shamir_db::engine::tx::ChangeOp::Put => WireChangeOp::Put,
-                            shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
-                        },
-                        value: change.value.as_ref().map(|value| value.to_vec()),
-                    })
-                    .collect(),
-                field_bindings: event.field_bindings.clone(),
-            })
-            .collect();
+        let wire_events: Vec<WireReplicatedEvent> =
+            jr.0.iter()
+                .map(|event| WireReplicatedEvent {
+                    repo: event.event.repo.clone(),
+                    commit_version: event.event.commit_version,
+                    tx_id: event.event.tx_id,
+                    actor: event.event.actor.clone(),
+                    timestamp_ns: event.event.timestamp_ns,
+                    changes: event
+                        .event
+                        .changes
+                        .iter()
+                        .map(|change| WireRecordChange {
+                            table: change.table.clone(),
+                            key: change.key.to_vec(),
+                            op: match change.op {
+                                shamir_db::engine::tx::ChangeOp::Put => WireChangeOp::Put,
+                                shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
+                            },
+                            value: change.value.as_ref().map(|value| value.to_vec()),
+                        })
+                        .collect(),
+                    field_bindings: event.field_bindings.clone(),
+                })
+                .collect();
         let events_bytes = wire_encode(&wire_events)
             .map_err(|error| ReplError::Transport(format!("encode events: {error}")))?;
 

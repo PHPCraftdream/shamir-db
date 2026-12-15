@@ -14,8 +14,8 @@ use std::time::Duration;
 use shamir_client::{Client, ConnectOptions};
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use shamir_server::replication::{
     build_prod_factory, ReplError, ReplSource, ReplSourceFactory, ReplicatorPassword, Subscription,
     SubscriptionSupervisor,
@@ -122,10 +122,16 @@ async fn pull_event_bytes(addr: SocketAddr) -> Vec<u8> {
                 let decoded: Vec<WireReplicatedEvent> =
                     wire_decode(&events).expect("Pull event interior is numeric");
                 assert!(!decoded.is_empty(), "Pull must contain committed events");
-                assert_eq!(events, wire_encode(&decoded).expect("canonical numeric event bytes"));
-                assert!(events.contains(&0xC4) || events.contains(&0xC5), "record keys/values use bin markers");
+                assert_eq!(
+                    events,
+                    wire_encode(&decoded).expect("canonical numeric event bytes")
+                );
+                assert!(
+                    events.contains(&0xC4) || events.contains(&0xC5),
+                    "record keys/values use bin markers"
+                );
                 return events;
-            },
+            }
             Ok(other) => panic!("expected Pull reply, got {other:?}"),
             Err(error) if attempt < DIAL_ATTEMPTS => {
                 eprintln!("probe pull attempt {attempt} failed: {error}; retrying");

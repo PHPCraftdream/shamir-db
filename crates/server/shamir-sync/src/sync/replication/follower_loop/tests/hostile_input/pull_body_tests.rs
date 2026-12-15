@@ -21,7 +21,8 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::wire::repl::ReplResponse;
 use tokio_util::sync::CancellationToken;
 
-use crate::replication::error::ReplError;
+use crate::replication::follower_loop::tests::hostile_input::pull_body_tests::pull_body_events;
+
 use crate::replication::follower_loop::loop_body::decode_events_strict;
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::in_process::InProcessReplSource;
@@ -87,7 +88,7 @@ async fn write_one_row(leader: &ShamirDb, id: &str) {
     panic!("leader journal did not durable-land the event in time");
 }
 
-fn wire_events(events: &[ReplicatedEvent]) -> Vec<WireEvent> {
+pub(crate) fn wire_events(events: &[ReplicatedEvent]) -> Vec<WireEvent> {
     events
         .iter()
         .map(|event| WireEvent {
@@ -141,7 +142,7 @@ async fn run_versioned_body(
     (result, bookmark, follower)
 }
 
-/// The validated producer: the real `InProcessReplSource::pull` reply body.
+/// The numeric payload's producer-side decode helper.
 async fn producer_pull_body(leader: &ShamirDb) -> Vec<u8> {
     let source = InProcessReplSource::new(leader.clone());
     match source.pull("app", "main", 1, 1000, Some(1)).await {
@@ -150,9 +151,8 @@ async fn producer_pull_body(leader: &ShamirDb) -> Vec<u8> {
     }
 }
 
-async fn pull_body_events(leader: &ShamirDb) -> Vec<ReplicatedEvent> {
-    let bytes = producer_pull_body(leader).await;
-    decode_events_strict(&bytes).expect("producer numeric events decode")
+pub(crate) fn pull_body_events(bytes: &[u8]) -> Vec<ReplicatedEvent> {
+    decode_events_strict(bytes).expect("producer numeric events decode")
 }
 
 async fn follower_bookmark(follower: &ShamirDb) -> u64 {
@@ -228,7 +228,12 @@ async fn run_case(
         .await
         .expect("reported leader head");
     let (classified, loop_result, bookmark) = within_budget(name, &mutated, async {
-        let classified = wire_decode::<Vec<WireEvent>>(&mutated).map(|events| events.iter().map(|event| event.commit_version).collect::<Vec<_>>());
+        let classified = decode_events_strict(&mutated).map(|events| {
+            events
+                .iter()
+                .map(|event| event.event.commit_version)
+                .collect::<Vec<_>>()
+        });
         let source = Arc::new(MutatingSource {
             inner: InProcessReplSource::new(leader.clone()),
             events: mutated.clone(),
@@ -271,13 +276,19 @@ async fn run_case(
             if control {
                 assert_eq!(
                     decoded_versions,
-                    seed_events.iter().map(|event| event.event.commit_version).collect::<Vec<_>>(),
+                    seed_events
+                        .iter()
+                        .map(|event| event.event.commit_version)
+                        .collect::<Vec<_>>(),
                     "case {name}: accepted control must decode to the seed value; input={hex}"
                 );
             } else {
                 assert_ne!(
                     decoded_versions,
-                    seed_events.iter().map(|event| event.event.commit_version).collect::<Vec<_>>(),
+                    seed_events
+                        .iter()
+                        .map(|event| event.event.commit_version)
+                        .collect::<Vec<_>>(),
                     "case {name}: mutated body decoded to unchanged seed events; input={hex}"
                 );
             }
@@ -353,11 +364,13 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
         .current_commit_version("app", "main")
         .await
         .expect("leader version");
-    let source_events = pull_body_events(&leader).await;
+    let source_bytes = producer_pull_body(&leader).await;
+    let source_events = pull_body_events(&source_bytes);
     assert_eq!(source_events.len(), 2, "fixture needs a two-event page");
-    let seed_events = pull_body_events(&leader).await;
     let seed_bytes = producer_pull_body(&leader).await;
-    let _: Vec<WireEvent> = wire_decode(&seed_bytes).expect("numeric producer seed decodes");
+    let seed_events = pull_body_events(&seed_bytes);
+    let seed_wire: Vec<WireEvent> = wire_decode(&seed_bytes).expect("numeric producer seed decodes");
+    assert_eq!(seed_wire.len(), seed_events.len());
     let len = seed_bytes.len();
 
     // Strict numeric producer control verifies application; mutations below each get a new store.
@@ -460,7 +473,8 @@ async fn event_version_above_the_reported_head_is_rejected_before_apply() {
         .current_commit_version("app", "main")
         .await
         .expect("leader version");
-    let source_events = pull_body_events(&leader).await;
+    let source_bytes = producer_pull_body(&leader).await;
+    let source_events = pull_body_events(&source_bytes);
     let mut events_after_good = source_events.clone();
     events_after_good[0].event.commit_version = 1;
     events_after_good[1].event.commit_version = leader_version + 100;
@@ -549,7 +563,7 @@ async fn event_version_above_the_reported_head_is_rejected_before_apply() {
     ));
     assert_eq!(bookmark, 0);
 
-    let events = pull_body_events(&leader).await;
+    let events = pull_body_events(&producer_pull_body(&leader).await);
     let (result, bookmark, follower) = run_versioned_body(&leader, events, leader_version).await;
     assert!(
         result.is_ok(),
@@ -578,7 +592,7 @@ async fn event_version_above_the_reported_head_is_rejected_before_apply() {
     assert_eq!(follower_bookmark(&empty_follower).await, 0);
 }
 
-/// deeply nested numeric array payload; the strict DTO decoder refuses it.
+/// a deeply nested numeric event; the numeric DTO decoder refuses the depth.
 #[tokio::test(start_paused = true)]
 async fn deeply_nested_pull_body_is_refused() {
     let leader = build_db("alice").await;
@@ -587,8 +601,7 @@ async fn deeply_nested_pull_body_is_refused() {
     let seed_bytes = producer_pull_body(&leader).await;
     let _: Vec<WireEvent> = wire_decode(&seed_bytes).expect("numeric producer bytes");
     assert_eq!(
-        seed_bytes[0],
-        0x91,
+        seed_bytes[0], 0x91,
         "producer body must start with one numeric event"
     );
     // fixarray(1): every level holds exactly the next level, so the input is

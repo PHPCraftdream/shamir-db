@@ -74,7 +74,10 @@ fn events_decode_strict_accepts_producer_valid_payload() {
     assert_eq!(decoded[0].event.changes.len(), 1);
     assert_eq!(decoded[0].event.changes[0].table, "t");
     assert_eq!(decoded[0].event.changes[0].key, Bytes::from(vec![1, 2, 3]));
-    assert_eq!(decoded[0].event.changes[0].value, Some(Bytes::from(vec![9])));
+    assert_eq!(
+        decoded[0].event.changes[0].value,
+        Some(Bytes::from(vec![9]))
+    );
     assert_eq!(decoded[0].field_bindings, vec![(17, "field".to_owned())]);
 }
 
@@ -94,7 +97,8 @@ fn events_decode_strict_refuses_named_events() {
             value: Some(vec![9]),
         }],
         field_bindings: vec![(17, "field".to_owned())],
-    }]).expect("encode named refusal input");
+    }])
+    .expect("encode named refusal input");
     assert!(decode_events_strict(&numeric_bytes).is_ok());
     assert!(matches!(
         decode_events_strict(&named),

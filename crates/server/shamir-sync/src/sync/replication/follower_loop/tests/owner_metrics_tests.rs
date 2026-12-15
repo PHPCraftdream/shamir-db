@@ -10,11 +10,10 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{repl_scope, replication_profile, subscription};
-use shamir_query_builder::doc;
-use shamir_query_builder::write::insert;
+use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
@@ -258,7 +257,8 @@ impl ReplSource for IdleSource {
             gap_first: None,
             gap_through: None,
             leader_epoch: 1,
-            events: wire_encode(&Vec::<WireReplicatedEvent>::new()).expect("encode empty numeric event list"),
+            events: wire_encode(&Vec::<WireReplicatedEvent>::new())
+                .expect("encode empty numeric event list"),
             gap_at: None,
             current_version: 9,
         })
@@ -306,7 +306,8 @@ impl ReplSource for RetryThenDecodeErrorSource {
                 gap_first: None,
                 gap_through: None,
                 leader_epoch: 1,
-                events: wire_encode(&Vec::<WireReplicatedEvent>::new()).expect("encode empty numeric event list"),
+                events: wire_encode(&Vec::<WireReplicatedEvent>::new())
+                    .expect("encode empty numeric event list"),
                 gap_at: None,
                 current_version: 0,
             }),

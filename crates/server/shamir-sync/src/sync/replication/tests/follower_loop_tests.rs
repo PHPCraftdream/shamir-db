@@ -28,9 +28,7 @@ use shamir_db::access::Actor;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::engine::tx::apply_replicated::ApplyRejectReason;
-use shamir_db::engine::tx::{ApplyOutcome, ApplyPolicy, ReplicatedEvent};
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
+use shamir_db::engine::tx::ReplicatedEvent;
 use shamir_db::query::filter::FilterContext;
 use shamir_db::types::common::new_map;
 use shamir_db::ShamirDb;
@@ -40,12 +38,14 @@ use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
-use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
+use crate::replication::follower_loop::tests::hostile_input::pull_body_tests::wire_events;
+
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::in_process::InProcessReplSource;
 use crate::replication::source::ReplSource;
@@ -469,8 +469,14 @@ async fn assert_gap_stops_loop(gap_at: u64) {
     let decoded: Vec<WireReplicatedEvent> =
         wire_decode(&events_bytes).expect("decode numeric fixture events");
     assert_eq!(
-        decoded.iter().map(|event| event.commit_version).collect::<Vec<_>>(),
-        events.iter().map(|event| event.event.commit_version).collect::<Vec<_>>(),
+        decoded
+            .iter()
+            .map(|event| event.commit_version)
+            .collect::<Vec<_>>(),
+        events
+            .iter()
+            .map(|event| event.event.commit_version)
+            .collect::<Vec<_>>(),
     );
     assert!(!events_bytes.is_empty(), "fixture must carry an event");
 

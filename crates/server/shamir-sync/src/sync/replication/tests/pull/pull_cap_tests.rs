@@ -9,8 +9,9 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_types::wire::repl::ReplResponse;
 use shamir_query_types::wire::codec::wire_decode;
-use shamir_query_types::wire::replicated::ReplicatedEvent as WireEvent;
+use shamir_query_types::wire::replicated::{ReplicatedChangeOp, ReplicatedEvent as WireEvent};
 
 use crate::replication::in_process::{InProcessReplSource, MAX_PULL_EVENTS};
 use crate::replication::source::ReplSource;
@@ -93,7 +94,31 @@ fn decode_pull(response: ReplResponse, current: u64) -> Vec<ChangelogEvent> {
             assert_eq!(leader_epoch, 1);
             assert_eq!(gap_at, None);
             assert_eq!(current_version, current);
-            wire_decode::<Vec<WireEvent>>(&events).expect("decode numeric Pull events")
+            let wire_events: Vec<WireEvent> =
+                wire_decode(&events).expect("decode numeric Pull events");
+            wire_events
+                .into_iter()
+                .map(|event| ChangelogEvent {
+                    repo: event.repo,
+                    commit_version: event.commit_version,
+                    tx_id: event.tx_id,
+                    actor: event.actor,
+                    timestamp_ns: event.timestamp_ns,
+                    changes: event
+                        .changes
+                        .into_iter()
+                        .map(|change| shamir_db::engine::RecordChange {
+                            table: change.table,
+                            key: change.key.into(),
+                            op: match change.op {
+                                ReplicatedChangeOp::Put => shamir_db::engine::ChangeOp::Put,
+                                ReplicatedChangeOp::Delete => shamir_db::engine::ChangeOp::Delete,
+                            },
+                            value: change.value.map(Into::into),
+                        })
+                        .collect(),
+                })
+                .collect()
         }
         other => panic!("expected Pull, got {other:?}"),
     }

@@ -16,6 +16,7 @@ use shamir_db::engine::tx::{ApplyOutcome, ApplyPolicy, ReplicatedEvent};
 use shamir_db::storage::error::{DbError, DbResult, FollowerRefusalReason};
 use shamir_db::storage::storage_in_memory::InMemoryStore;
 use shamir_db::storage::types::{RecordKey, Store};
+use shamir_query_types::wire::repl::ReplResponse;
 use shamir_query_types::wire::codec::wire_decode;
 use tokio::sync::Notify;
 
@@ -328,8 +329,7 @@ async fn adoption_retry(park: bool, reflush: bool) {
     let ReplResponse::Pull { events, .. } = pull else {
         panic!("expected pull");
     };
-    let events: Vec<ReplicatedEvent> =
-        wire_decode(&events).unwrap();
+    let events: Vec<ReplicatedEvent> = wire_decode(&events).unwrap();
     assert_eq!(events.len(), 2);
     let outcome = apply_replicated_batch(repo(&follower).core(), &events, 0, ApplyPolicy::Trusted)
         .await
