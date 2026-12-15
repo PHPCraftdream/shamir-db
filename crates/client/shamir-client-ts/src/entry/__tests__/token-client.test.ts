@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
-import { decodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
 import type { WireValue } from '../../core/support/wire-dict/primitives/reader.js';
+import { decodeDbReply, deriveGrantExpectations } from '../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { subscribe } from '../../core/builders/stream/subscribe.js';
 import { Query } from '../../core/builders/read/query.js';
@@ -19,7 +19,16 @@ function bytesOf(value: WireValue): Uint8Array {
   return writer.finish();
 }
 function numericBatchResponse(): Uint8Array {
-  return bytesOf({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: [] } }, { key: 2, value: [] }, { key: 4, value: 2 }] } }] } }] });
+  // DbResponse::Batch is root variant 3 whose single member (index 0) is the
+  // BatchResponse map: id=0, results=1, execution_plan=2, execution_time_us=4.
+  // The `_` slot is the alias TokenHttpDb.run/rows read.
+  return bytesOf({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: [{ key: '_', value: { entries: [{ key: 1, value: [{ entries: [{ key: 'name', value: 'ok' }] }] }] } }] } }, { key: 2, value: [] }, { key: 4, value: 2 }] } }] } }] });
+}
+function numericSubscribeReply(): Uint8Array {
+  // Same Batch wrapper with a granted subscribe slot for the `live` alias:
+  // QueryResult.records (index 1) empty plus the grant result variant 9
+  // ({0: granted, 1: sources_count, 2: sub id}).
+  return bytesOf({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: [{ key: 'live', value: { entries: [{ key: 1, value: [] }, { key: 4, value: { entries: [{ key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: 7 }] } }] } }] } }] } }, { key: 2, value: [] }, { key: 4, value: 2 }] } }] } }] });
 }
 function numericVisibility(version: bigint): Uint8Array {
   return bytesOf({ entries: [{ key: 1, value: { entries: [{ key: 0, value: version }, { key: 1, value: 0 }] } }] });
@@ -143,8 +152,11 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
     expect((wire.batch.queries.nested?.op as Record<string, unknown>).variant).toBe('batch');
     expect((wire.batch.queries.nested?.op as Record<string, unknown>).batch).toBeDefined();
     expect((wire.batch.queries.loop?.op as Record<string, unknown>).variant).toBe('for_each');
-    expect((wire.batch.queries.loop?.op as Record<string, unknown>).for_each).toBeDefined();
-    expect(((wire.batch.queries.loop?.op as Record<string, unknown>).for_each as Record<string, unknown>).bind_row).toBe('row');
+    // The adapter ForEachOp member is `batch` (the public builder calls it
+    // `for_each`); the captured request is the decoded numeric wire form.
+    expect((wire.batch.queries.loop?.op as Record<string, unknown>).batch).toBeDefined();
+    expect(((wire.batch.queries.loop?.op as Record<string, unknown>).batch as Record<string, unknown>).queries).toBeDefined();
+    expect((wire.batch.queries.loop?.op as Record<string, unknown>).bind_row).toBe('row');
   });
   it('rejects nested and wire-only token operations with exact errors before sending', async () => {
     const { client, requests } = harness();
@@ -179,7 +191,7 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
     const { client } = harness([
       numericDdlStatus(ddlStatus(ddlOpId, 0, { entries: [{ key: 0, value: 'idx' }, { key: 1, value: 'items' }] }, 0)),
       numericDdlStatus(ddlStatus(ddlOpId, 7, { entries: [{ key: 0, value: 'fixture' }] }, { entries: [{ key: 1, value: { entries: [{ key: 0, value: 9007199254740991n }] } }] })),
-      numericDdlStatus(ddlStatus(ddlOpId, 2, { entries: [{ key: 0, value: 'idx' }] }, { entries: [{ key: 3, value: { entries: [{ key: 0, value: 'failure' }] } }] })),
+      numericDdlStatus(ddlStatus(ddlOpId, 6, { entries: [{ key: 0, value: 'idx' }] }, { entries: [{ key: 3, value: { entries: [{ key: 0, value: 'failure' }] } }] })),
       numericDdlStatus(ddlStatus(ddlOpId, 0, { entries: [{ key: 0, value: 'idx' }] }, 0)),
       numericDdlStatus(ddlStatus(ddlOpId, 7, { entries: [{ key: 0, value: 'fixture' }] }, { entries: [{ key: 1, value: { entries: [{ key: 0, value: 9007199254740992n }] } }] })),
     ]);
@@ -197,7 +209,11 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
       {
         async request(request) {
           requests.push(request);
-          return decodeDbResponse(numericBatchResponse());
+          // The production numeric-dial reply path: decode AND project the
+          // numeric batch reply with the request's grant expectations (a raw
+          // unprojected decodeDbResponse would materialize the empty
+          // `interner_delta` map the token validator intentionally rejects).
+          return decodeDbReply(numericSubscribeReply(), deriveGrantExpectations((request as { batch?: object }).batch ?? {}));
         },
         async close() {},
       },
@@ -210,7 +226,9 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
       op: 'execute',
       db: 'db',
       query_version: 4,
-      batch: { queries: { live: { op: { variant: 'subscribe', deliver: 'records', initial: true, from_version: 7 } } } },
+      // The stub captures the named builder request BEFORE transport lowering,
+      // so the entry is the flat SubscribeOp (no adapter `op` wrapper yet).
+      batch: { queries: { live: { subscribe: [{ table: 'items' }], deliver: 'records', initial: true, from_version: 7 } } },
     });
   });
   it('retains builder updates and posts the update condition', async () => {
@@ -219,7 +237,7 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
     await client.execute('db', update);
     const wire = requests[0]?.body as { batch: { queries: Record<string, Record<string, unknown>> } };
     const query = wire.batch.queries.change;
-    expect(query).toMatchObject({ op: { variant: 'update', where: { variant: 'eq', field: ['id'], value: 1 } } });
+    expect(query).toMatchObject({ op: { variant: 'update', where: { variant: 'eq', field: ['id'], value: { variant: 'Int', value: 1 } } } });
     expect((query?.op as Record<string, unknown>).where).toBeDefined();
   });
   it('rejects malformed batch and visibility protocol responses', async () => {

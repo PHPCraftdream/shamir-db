@@ -7,6 +7,8 @@ import { createNodeTokenPlatform } from '../http-node.js';
 import { TokenHttpTransport } from '../../../core/protocol/token/http.js';
 import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
 import { decodeDbRequest } from '../../../core/support/wire-dict/root/request.js';
+import { StrictReader, type WireMap, type WireValue } from '../../../core/support/wire-dict/primitives/reader.js';
+import { DB_REQUEST_IDS, DB_REQUEST_PAYLOAD_FIELDS } from '../../../core/support/wire-dict/ids/generated/ids.gen.js';
 import { Query } from '../../../core/builders/read/query.js';
 import { Batch } from '../../../core/builders/write/batch.js';
 import type { NodeTokenHttpConnectOptions } from '../../../core/types/connection.js';
@@ -18,6 +20,32 @@ function numericBatchBody(): Uint8Array {
     execution_plan: [['read']],
     execution_time_us: 42,
   } });
+}
+
+function asWireMap(value: WireValue, what: string): WireMap {
+  const entries = value !== null && typeof value === 'object' ? (value as { entries?: unknown }).entries : undefined;
+  if (!Array.isArray(entries)) {
+    throw new Error(`${what}: expected a wire map`);
+  }
+  return value as WireMap;
+}
+
+/** Parse the raw numeric execute body and return the raw BatchRequest wire
+ * map, traversing the generated root tables: `DbRequest.execute` (id
+ * `DB_REQUEST_IDS.execute.id`) → its `batch` member (the declaration index
+ * in `DB_REQUEST_PAYLOAD_FIELDS.execute`). Bounded generic `WireMap` parse
+ * through the strict reader — no hand hex. */
+function rawExecuteBatchMap(body: Buffer): WireMap {
+  const reader = new StrictReader(new Uint8Array(body));
+  const root = asWireMap(reader.readValue(), 'raw execute request');
+  reader.finish();
+  const executeId = DB_REQUEST_IDS.execute.id;
+  const batchIndex = DB_REQUEST_PAYLOAD_FIELDS.execute.find((field) => field.wire === 'batch')?.index;
+  if (batchIndex === undefined) {
+    throw new Error('the Execute payload table has no "batch" member');
+  }
+  const payload = asWireMap((root.entries.find((entry) => entry.key === executeId)?.value) ?? null, 'raw execute request');
+  return asWireMap((payload.entries.find((entry) => entry.key === batchIndex)?.value) ?? null, 'raw execute request');
 }
 
 const rawToken = 'shk1.AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
@@ -103,9 +131,15 @@ describe('Node token HTTP adapter', () => {
       expect(wire).toMatchObject({ op: 'execute', db: 'app' });
       expect(wire).not.toHaveProperty('interner_epochs');
       expect(wire).not.toHaveProperty('result_encoding');
-      const wireBatch = wire.batch as { queries: Record<string, Record<string, unknown>> };
+      const wireBatch = wire.batch as { queries: Record<string, Record<string, unknown>>; interner_epochs: Record<string, unknown> };
       expect(Object.keys(wireBatch.queries)).toContain('read');
-      expect(wireBatch).not.toHaveProperty('interner_epochs');
+      // Rust `BatchRequest.interner_epochs` (batch_request.rs declaration
+      // index 11) carries `default + skip_serializing_if = TMap::is_empty`:
+      // the empty epoch map is OMITTED from the raw numeric wire map but the
+      // decoded value materializes the adapter default `{}`.
+      const rawBatch = rawExecuteBatchMap(fixture.seen[1].body);
+      expect(rawBatch.entries.some((entry) => entry.key === 11)).toBe(false);
+      expect(wireBatch.interner_epochs).toEqual({});
       expect(wireBatch).not.toHaveProperty('records_idmsgpack');
       expect(wireBatch).not.toHaveProperty('result_encoding', 'id');
       for (const operation of Object.values(wireBatch.queries)) {
@@ -113,8 +147,21 @@ describe('Node token HTTP adapter', () => {
         expect(operation).not.toHaveProperty('interner_epochs');
         expect(operation).not.toHaveProperty('result_encoding');
       }
-      expect(wireBatch.queries.read).toEqual(batch.queries.read);
-      expect(wireBatch.queries.read).toMatchObject({ from: 'items' });
+      // The captured request is the LOWERED numeric wire form, not the
+      // pre-lowering builder shape (`batch.queries.read`): compare against
+      // the exact adapter output shape pinned in
+      // entry/ws/__tests__/token-execute-wire.test.ts.
+      expect(wireBatch.queries.read).toEqual({
+        op: {
+          variant: 'from',
+          from: { repo: 'main', table: 'items' },
+          select: { items: [{ variant: 'field', path: ['name'], alias: null }], distinct: false },
+          where: null, group_by: null, order_by: null, pagination: 'None',
+          count_total: false, temporal: 'latest', with_version: false, explain: false,
+        },
+        return_result: true, after: [], when: null, abort_on_skip: false,
+      });
+      expect(wireBatch.queries.read).toMatchObject({ op: { from: { repo: 'main', table: 'items' } } });
     } finally { await shutdown(fixture.server, [transport]); }
   });
 
