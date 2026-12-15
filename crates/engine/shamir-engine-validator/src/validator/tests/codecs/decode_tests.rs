@@ -77,7 +77,7 @@ fn list_of_map_errors() {
     // like the encoder's record_fault.
     assert_eq!(e1.repo, None);
     assert_eq!(e1.path, None);
-    assert_eq!(*out.errors[1], record_fault().0);
+    assert_eq!(e1, &record_fault().0);
 }
 
 // ----- list with a bare-string error ----------------------------------------

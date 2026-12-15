@@ -269,8 +269,11 @@ impl RuleBuilder {
     /// rule target (`IdPath` is nonempty by construction; the builder accepts
     /// an iterator, so the refusal lands here).
     pub fn build(self) -> FieldRule {
+        let Some(path) = self.path else {
+            panic!("field rule path must not be empty");
+        };
         FieldRule {
-            path: self.path.expect("field rule path must not be empty"),
+            path,
             ty: self.ty,
             constraints: self.constraints,
             keyset_safe: false,
