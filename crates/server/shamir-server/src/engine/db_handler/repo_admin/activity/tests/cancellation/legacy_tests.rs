@@ -344,7 +344,7 @@ async fn cancel_refusal_replies_while_durable_audit_gate_is_held() {
     let conn = ConnectionServices::without_push(0);
     let bytes = tokio::time::timeout(
         TIMEOUT,
-        Box::pin(handler.handle_decoded(&control, request, &conn, BodyCodec::Named)),
+        Box::pin(handler.handle_decoded(&control, request, &conn, BodyCodec::Numeric)),
     )
     .await
     .expect("cancel reply waited for the audit writer")
