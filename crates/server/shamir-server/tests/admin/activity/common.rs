@@ -26,6 +26,7 @@ use shamir_query_types::wire::preflight::decode_db_response;
 use shamir_query_types::wire::CursorId;
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
+use shamir_server::version::CURRENT_QUERY_LANG_VERSION;
 /// The standard fixture database coordinates.
 pub(crate) const DB: &str = "app";
 pub(crate) const REPO: &str = "main";
