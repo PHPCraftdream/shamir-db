@@ -90,11 +90,6 @@ fn full_rule() -> FieldRuleDto {
     }
 }
 
-/// Hand-derived named bytes of [`simple_rule`] — the literal pinned by
-/// `constraints_dto_tests.rs:38-57`, kept verbatim as the named oracle.
-const SIMPLE_NAMED: &[u8] =
-    b"\x84\xa4path\x91\xa4name\xa4type\xa6string\xa8required\xc3\xa7min_len\x02";
-
 /// Hand-derived numeric bytes of [`simple_rule`]: fixmap4 with ids
 /// 0 (path), 1 (type), 3 (required), 10 (min_len). `keyset_safe` (id 2)
 /// and every other optional are skipped (`false` / `None`).
