@@ -11,25 +11,6 @@ fn marker_wire_shapes_and_round_trips() {
     let cases = vec![
         (
             json!({
-                "$query": "q"
-            }),
-            FilterValue::query_ref("q"),
-        ),
-        (
-            json!({
-                "$query": "q",
-                "path": "x"
-            }),
-            FilterValue::query_ref_with_path("q", "x"),
-        ),
-        (
-            json!({
-                "$param": "p"
-            }),
-            FilterValue::Param { name: "p".into() },
-        ),
-        (
-            json!({
                 "$fn": "NOW"
             }),
             FilterValue::FnCall {
@@ -113,11 +94,24 @@ fn marker_wire_shapes_and_round_trips() {
 }
 
 #[test]
+fn named_query_and_parameter_references_are_refused() {
+    for input in [
+        r#"{"$query":"q"}"#,
+        r#"{"$query":"q","path":"x"}"#,
+        r#"{"$param":"p"}"#,
+    ] {
+        assert!(serde_json::from_str::<FilterValue>(input).is_err());
+    }
+    assert!(serde_json::to_value(FilterValue::query_ref(crate::read::OpSlot(1))).is_err());
+    assert!(serde_json::to_value(FilterValue::Param {
+        slot: crate::read::BindingSlot(1),
+    })
+    .is_err());
+}
+
+#[test]
 fn named_messagepack_marker_serialization_matches_wire_bytes() {
-    let cases: [(FilterValue, &[u8]); 7] = [
-        (FilterValue::query_ref("q"), b"\x81\xa6$query\xa1q"),
-        (FilterValue::query_ref_with_path("q", "x"), b"\x82\xa6$query\xa1q\xa4path\xa1x"),
-        (FilterValue::Param { name: "p".into() }, b"\x81\xa6$param\xa1p"),
+    let cases: [(FilterValue, &[u8]); 4] = [
         (FilterValue::FnCall { call: FnCall::simple("NOW") }, b"\x81\xa3$fn\xa3NOW"),
         (FilterValue::FnCall { call: FnCall::complex("F", vec![FilterValue::Int(1)]) }, b"\x81\xa3$fn\x82\xa4name\xa1F\xa4args\x91\x01"),
         (FilterValue::Expr { expr: FilterExpr::add(vec![FilterValue::Int(1)]) }, b"\x81\xa5$expr\x82\xa2op\xa3add\xa4args\x91\x01"),
@@ -173,40 +167,18 @@ fn literals_and_binary_preserve_wire_types() {
 }
 
 #[test]
-fn query_path_order_and_null() {
+fn named_query_references_are_refused() {
     for input in [
         r#"{"path":"x","$query":"q"}"#,
         r#"{"$query":"q","path":"x"}"#,
-    ] {
-        assert_eq!(
-            serde_json::from_str::<FilterValue>(input).unwrap(),
-            FilterValue::query_ref_with_path("q", "x")
-        );
-    }
-    for input in [
         r#"{"path":null,"$query":"q"}"#,
         r#"{"$query":"q","path":null}"#,
     ] {
-        assert_eq!(
-            serde_json::from_str::<FilterValue>(input).unwrap(),
-            FilterValue::query_ref("q")
-        );
+        assert!(serde_json::from_str::<FilterValue>(input).is_err());
+        let wire: Value = serde_json::from_str(input).unwrap();
+        let bytes = rmp_serde::to_vec_named(&wire).unwrap();
+        assert!(rmp_serde::from_slice::<FilterValue>(&bytes).is_err());
     }
-    // Manually encoded MessagePack keeps the path-first ordering.
-    for bytes in [
-        &b"\x82\xa4path\xa1x\xa6$query\xa1q"[..],
-        &b"\x82\xa6$query\xa1q\xa4path\xa1x"[..],
-    ] {
-        assert_eq!(
-            rmp_serde::from_slice::<FilterValue>(bytes).unwrap(),
-            FilterValue::query_ref_with_path("q", "x")
-        );
-    }
-    let bytes = b"\x82\xa4path\xc0\xa6$query\xa1q";
-    assert_eq!(
-        rmp_serde::from_slice::<FilterValue>(bytes).unwrap(),
-        FilterValue::query_ref("q")
-    );
 }
 
 #[test]

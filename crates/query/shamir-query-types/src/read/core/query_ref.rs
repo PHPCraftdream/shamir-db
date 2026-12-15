@@ -66,6 +66,11 @@ impl<'de> Visitor<'de> for NavStepVisitor {
             _ => Err(E::custom("navigation tag requires a payload or is unknown")),
         }
     }
+    fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
+        u64::try_from(value)
+            .map_err(|_| E::custom("navigation tag must fit an unsigned 64-bit integer"))
+            .and_then(|value| self.visit_u64(value))
+    }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let tag = map
@@ -80,7 +85,7 @@ impl<'de> Visitor<'de> for NavStepVisitor {
             _ => {
                 return Err(A::Error::custom(
                     "unknown or unit navigation tag has map payload",
-                ))
+                ));
             }
         };
         if map.next_key::<Unsigned>()?.is_some() {
@@ -181,7 +186,7 @@ struct Unsigned(u64);
 impl<'de> Deserialize<'de> for Unsigned {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct UVisitor;
-        impl Visitor<'_> for UVisitor {
+        impl<'de> Visitor<'de> for UVisitor {
             type Value = Unsigned;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("an unsigned numeric identifier")
@@ -197,6 +202,11 @@ impl<'de> Deserialize<'de> for Unsigned {
             }
             fn visit_u64<E: Error>(self, v: u64) -> Result<Self::Value, E> {
                 Ok(Unsigned(v))
+            }
+            fn visit_u128<E: Error>(self, v: u128) -> Result<Self::Value, E> {
+                u64::try_from(v)
+                    .map(Unsigned)
+                    .map_err(|_| E::custom("identifier exceeds unsigned 64-bit range"))
             }
             fn visit_i8<E: Error>(self, _: i8) -> Result<Self::Value, E> {
                 Err(E::custom("identifier must be unsigned"))

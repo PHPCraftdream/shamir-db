@@ -61,9 +61,9 @@ impl<'a> BatchTreeVisitor<'a> {
         multiplier: u64,
     ) {
         self.pending
-            .extend(queries.iter().rev().map(|(alias, entry)| BatchTreeEntry {
+            .extend(queries.iter().rev().map(|(slot, entry)| BatchTreeEntry {
                 entry,
-                op: alias,
+                op: slot,
                 depth,
                 multiplier,
             }));

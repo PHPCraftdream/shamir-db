@@ -5,8 +5,8 @@
 //!
 //! # How It Works
 //!
-//! 1. **Extract Dependencies**: Scans all filters for `$query` references
-//! 2. **Validate**: Checks for unknown aliases and cycles
+//! 1. **Extract Dependencies**: Scans all filters for numeric query-slot references
+//! 2. **Validate**: Checks for unknown slots and cycles
 //! 3. **Calculate Depth**: Ensures dependency chain isn't too deep
 //! 4. **Topological Sort**: Groups queries into LOGICAL stages
 //!
@@ -27,35 +27,34 @@
 //!
 //! # $query Validation Strategy
 //!
-//! We use **strict validation**: all `$query` references must point to aliases
+//! We use **strict validation**: all query-slot references must point to slots
 //! that exist in the same batch. If a reference is invalid, we return
 //! `BatchError::UnknownAlias` at planning time.
 //!
-//! **Why strict validation?**
-//! - Catches typos immediately (e.g., `"usres"` instead of `"users"`)
+//! - Catches invalid slots immediately
 //! - Prevents silent data corruption in write operations
 //! - Fails fast with clear error instead of producing wrong results
-//! - Dependencies are auto-extracted, so there's no way to "lie" about them
+//! - Dependencies are extracted from typed query references
 //!
 //! See `batch/README.md` for detailed rationale.
 //!
 //! # Example
 //!
 //! ```text
-//! Input queries: { users: {...}, products: {...}, orders: {...}, stats: {...} }
+//! Input queries: { 1: {...}, 2: {...}, 3: {...}, 4: {...} }
 //!
 //! Dependencies:
-//!   users -> {}
-//!   products -> {}
-//!   orders -> {users, products}
-//!   stats -> {orders}
+//!   1 -> {}
+//!   2 -> {}
+//!   3 -> {1, 2}
+//!   4 -> {3}
 //!
-//! Output stages: [[users, products], [orders], [stats]]
+//! Output stages: [[1, 2], [3], [4]]
 //! ```
 //!
-//! Stage 1 runs `users` and `products` in parallel.
-//! Stage 2 runs `orders` after Stage 1 completes.
-//! Stage 3 runs `stats` after Stage 2 completes.
+//! Stage 1 runs slots 1 and 2 in parallel.
+//! Stage 2 runs slot 3 after Stage 1 completes.
+//! Stage 3 runs slot 4 after Stage 2 completes.
 
 use std::collections::VecDeque;
 
@@ -64,7 +63,7 @@ use crate::batch::{
 };
 use crate::filter::{Filter, FilterValue};
 use crate::read::{OpSlot, SelectExpr};
-use shamir_collections::{new_map, new_set, TFxSet, TMap, TSet};
+use shamir_collections::{TFxSet, TMap, TSet, new_map, new_set};
 use shamir_types::types::value::QueryValue;
 
 /// Maximum nesting depth for the planner's value/filter extraction walks.
@@ -84,8 +83,8 @@ pub(super) const MAX_EXTRACT_DEPTH: usize = 256;
 /// use shamir_db::types::common::new_map;
 ///
 /// let mut queries = new_map();
-/// queries.insert("users".to_string(), QueryEntry::from(ReadQuery::new("users")));
-/// queries.insert("orders".to_string(), QueryEntry::from(ReadQuery::new("orders")));
+/// queries.insert(OpSlot(1), QueryEntry::from(ReadQuery::new("users")));
+/// queries.insert(OpSlot(2), QueryEntry::from(ReadQuery::new("orders")));
 ///
 /// let plan = BatchPlanner::plan(&queries, &BatchLimits::default())?;
 /// println!("Stages: {:?}", plan.stages);
@@ -103,7 +102,7 @@ impl BatchPlanner {
     /// # Errors
     ///
     /// - `TooManyQueries`: More queries than `limits.max_queries`
-    /// - `UnknownAlias`: Reference to non-existent alias
+    /// - `UnknownAlias`: Reference to a non-existent operation slot
     /// - `CircularDependency`: Cycle in dependency graph
     /// - `TooDeep`: Dependency chain exceeds `limits.max_dependency_depth`
     pub fn plan(
@@ -181,12 +180,12 @@ impl BatchPlanner {
             });
         }
 
-        // Aliases are keys in the map (no duplicates possible)
+        // Operation slots are keys in the map (no duplicates possible).
         let alias_order: Vec<OpSlot> = queries.keys().copied().collect();
 
-        // Extract dependencies for each query, tagging each edge with its
-        // provenance (Explicit from `after`, DataFlow from `$query`, or
-        // Both when the same alias is named by both sources).
+        // Extract dependencies for each operation slot, tagging each edge with its
+        // provenance (Explicit from `after`, DataFlow from a typed query reference, or
+        // Both when the same slot is named by both sources).
         let mut dependencies: TMap<OpSlot, TSet<OpSlot>> = new_map();
         let mut edge_provenance: TMap<OpSlot, TMap<OpSlot, EdgeKind>> = new_map();
 
@@ -208,7 +207,7 @@ impl BatchPlanner {
                 // fold to a fixed result (see `QueryRunner::resolve_skip`).
                 if Self::contains_field_based_comparison(when_filter, 0) {
                     return Err(BatchError::InvalidWhenFilter {
-                        alias: alias.0.to_string(),
+                        alias: *alias,
                         message: "field-based comparisons are not meaningful inside `when` \
                             (no record exists) — use Filter::ValueCompare for value-vs-value \
                             comparisons instead"
@@ -223,13 +222,7 @@ impl BatchPlanner {
                 .map(|dep| (dep, EdgeKind::DataFlow))
                 .collect();
 
-            // Merge explicit ordering dependencies from `after`. A garbage
-            // path tail (e.g. "mk[0].id") is rejected: `after` is alias-only
-            // ordering and never resolves a value path the way `$query`
-            // does, so a path tail here is almost always the developer
-            // mistakenly expecting `after` to behave like `$query`. Failing
-            // fast at plan time is more useful than silently stripping to
-            // the base alias.
+            // Merge explicit ordering dependencies from `after`, keyed by slot.
             for dep in &entry.after {
                 provenance
                     .entry(*dep)
@@ -240,8 +233,8 @@ impl BatchPlanner {
             for dep in provenance.keys() {
                 if !queries.contains_key(dep) {
                     return Err(BatchError::UnknownAlias {
-                        alias: dep.0.to_string(),
-                        referenced_by: alias.0.to_string(),
+                        alias: *dep,
+                        referenced_by: *alias,
                     });
                 }
             }
@@ -274,9 +267,7 @@ impl BatchPlanner {
         })
     }
 
-    /// Extract all query references from a batch operation.
-    ///
-    /// The op slot is retained only for local diagnostic attribution.
+    /// Extract all typed query references from a batch operation.
     fn extract_dependencies(op: &BatchOp, alias: OpSlot) -> Result<TSet<OpSlot>, BatchError> {
         let mut deps: TSet<OpSlot> = new_set();
 
@@ -457,7 +448,7 @@ impl BatchPlanner {
                                     );
                             if invalid {
                                 return Err(BatchError::InvalidCondCondition {
-                                    alias: alias.0.to_string(),
+                                    alias,
                                     message: "field-based comparisons are not meaningful \
                                         inside `$cond`'s condition when used in a write value \
                                         (no record exists) — use Filter::ValueCompare for \
@@ -618,15 +609,6 @@ impl BatchPlanner {
             _ => {}
         }
         Ok(())
-    }
-
-    /// Extract base alias from a `$query` reference string like
-    /// `"@users[0].id"` → `"users"`.
-    ///
-    /// Retained for legacy local presentation parsing only; network planning
-    /// consumes `RefStep` slots directly.
-    fn extract_base_alias(s: &str) -> String {
-        crate::batch::alias::extract_base_alias(s)
     }
 
     /// Detect cycle in the dependency graph — ITERATIVE DFS (white-gray-black

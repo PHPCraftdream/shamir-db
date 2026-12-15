@@ -88,7 +88,7 @@ fn literal_and_executable_slots_decode_same_marker_through_real_dtos() {
         "unset constraint members must stay None"
     );
     match dto.default {
-        Some(FilterValue::Param { name }) => assert_eq!(name, "p1"),
+        Some(FilterValue::Param { slot }) => assert_eq!(slot, crate::read::BindingSlot(1)),
         other => panic!(
             "$param map must decode through ConstraintsDto as FilterValue::Param, got {other:?}"
         ),

@@ -106,6 +106,28 @@
     "hex": "810781009108"
   },
   {
+    "name": "filter-value-query-ref-slot-zero",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "81088200000190"
+  },
+  {
+    "name": "filter-value-query-ref-projected-column",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "8108820000019181042a"
+  },
+  {
+    "name": "reject-filter-value-query-ref-named-alias",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "81088100a171",
+    "error": "decode"
+  },
+  {
     "name": "filter-value-query-ref",
     "family": "read",
     "type": "FilterValue",
@@ -134,14 +156,14 @@
     "hex": "810b81008300810981009108018105a37965730200"
   },
   {
-    "name": "filter-value-param",
+    "name": "filter-value-param-slot-one",
     "family": "read",
     "type": "FilterValue",
     "kind": "accept",
-    "hex": "810c8100a170"
+    "hex": "810c81008101"
   },
   {
-    "name": "filter-value-param-slot",
+    "name": "filter-value-param-slot-zero",
     "family": "read",
     "type": "FilterValue",
     "kind": "accept",

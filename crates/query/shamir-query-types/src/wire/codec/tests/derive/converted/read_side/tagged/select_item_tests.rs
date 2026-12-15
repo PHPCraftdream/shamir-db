@@ -205,9 +205,15 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
     ];
 
     for (value, twin, golden) in cases {
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        assert_eq!(rmp_serde::from_slice::<SelectItem>(&named).unwrap(), value);
+        let named = rmp_serde::to_vec_named(&value);
+        if matches!(value, SelectItem::Function { args, .. } if args.iter().any(|arg| matches!(arg, FilterValue::QueryRef { .. })))
+        {
+            assert!(named.is_err());
+        } else {
+            let named = named.unwrap();
+            assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
+            assert_eq!(rmp_serde::from_slice::<SelectItem>(&named).unwrap(), value);
+        }
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<SelectItem>(&golden).unwrap(), value);
     }
@@ -412,8 +418,10 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
                         path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                     },
                     FilterValue::QueryRef {
-                        alias: "q".to_string(),
-                        path: None,
+                        reference: crate::read::RefStep {
+                            op: crate::read::OpSlot(0),
+                            steps: Vec::new(),
+                        },
                     },
                 ],
                 alias: None,
@@ -426,8 +434,10 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
                         path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
                     },
                     FilterValue::QueryRef {
-                        alias: "q".to_string(),
-                        path: None,
+                        reference: crate::read::RefStep {
+                            op: crate::read::OpSlot(0),
+                            steps: Vec::new(),
+                        },
                     },
                 ],
                 alias: None,
@@ -437,7 +447,7 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
                 0x93, // variant + name + args header
                 0x81, 0x02, 0x07, // Int(7)
                 0x81, 0x07, 0x81, 0x00, 0x91, 0x11, // $ref [17]
-                0x81, 0x08, 0x81, 0x00, 0xa1, b'q', // $query "q"
+                0x81, 0x08, 0x82, 0x00, 0x00, 0x01, 0x90, // query-ref slot 0
             ],
         ),
         // Aggregate + alias "t": ids {0,1,3,4} -> fixmap4.
@@ -545,9 +555,16 @@ fn select_item_aggregate_variants_have_exact_numeric_and_named_bytes() {
     ];
 
     for (value, twin, golden) in cases {
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, rmp_serde::to_vec_named(&twin).unwrap());
-        assert_eq!(rmp_serde::from_slice::<SelectItem>(&named).unwrap(), value);
+        let named = rmp_serde::to_vec_named(&value);
+        let twin_named = rmp_serde::to_vec_named(&twin);
+        match (named, twin_named) {
+            (Ok(named), Ok(twin_named)) => {
+                assert_eq!(named, twin_named);
+                assert_eq!(rmp_serde::from_slice::<SelectItem>(&named).unwrap(), value);
+            }
+            (Err(_), Err(_)) => {}
+            _ => panic!("named codec refusal must agree between value and twin"),
+        }
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(wire_decode::<SelectItem>(&golden).unwrap(), value);
     }

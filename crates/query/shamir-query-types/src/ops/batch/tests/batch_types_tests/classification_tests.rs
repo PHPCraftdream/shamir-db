@@ -7,7 +7,7 @@ use crate::admin::{ReplDirection, ReplMode, SubAction};
 use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding, SubBatchOp,
 };
-use crate::filter::FilterValue;
+use crate::read::OpSlot;
 
 use super::batch_types_tests::roundtrip_op;
 
@@ -23,10 +23,10 @@ use super::batch_types_tests::roundtrip_op;
 
 /// Build a minimal `BatchRequest` carrying a single `QueryEntry` whose `op`
 /// is `inner`. Used by the sub-batch recursion tests.
-fn single_query_batch(alias: &str, inner: BatchOp) -> BatchRequest {
-    let mut queries: TMap<String, QueryEntry> = TMap::default();
+fn single_query_batch(slot: OpSlot, inner: BatchOp) -> BatchRequest {
+    let mut queries: TMap<OpSlot, QueryEntry> = TMap::default();
     queries.insert(
-        alias.to_string(),
+        slot,
         QueryEntry {
             op: inner,
             return_result: true,
@@ -36,7 +36,7 @@ fn single_query_batch(alias: &str, inner: BatchOp) -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -273,9 +273,9 @@ fn is_write_subbatch_with_only_reads_is_false() {
 fn is_write_subbatch_with_read_and_insert_is_true() {
     let inner_read = roundtrip_op(mpack!({"from": "users"}));
     let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
-    let mut queries: TMap<String, QueryEntry> = TMap::default();
+    let mut queries: TMap<OpSlot, QueryEntry> = TMap::default();
     queries.insert(
-        "r".to_string(),
+        OpSlot(1),
         QueryEntry {
             op: inner_read,
             return_result: true,
@@ -285,7 +285,7 @@ fn is_write_subbatch_with_read_and_insert_is_true() {
         },
     );
     queries.insert(
-        "i".to_string(),
+        OpSlot(2),
         QueryEntry {
             op: inner_insert,
             return_result: true,
@@ -295,7 +295,7 @@ fn is_write_subbatch_with_read_and_insert_is_true() {
         },
     );
     let batch = BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -329,7 +329,7 @@ fn is_write_nested_subbatch_depth_2_is_true() {
         bind: TMap::default(),
     });
     let outer = BatchOp::Batch(SubBatchOp {
-        batch: single_query_batch("nested", inner_batch),
+        batch: single_query_batch(OpSlot(1), inner_batch),
         bind: TMap::default(),
     });
     assert!(

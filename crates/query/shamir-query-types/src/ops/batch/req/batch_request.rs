@@ -1,12 +1,12 @@
 //! [`BatchRequest`] — the wire DTO for a batch of operations.
 
+use crate::read::OpSlot;
 use serde::{Deserialize, Serialize};
 use shamir_collections::TMap;
-use crate::read::OpSlot;
 
 use crate::batch::batch_limits::BatchLimits;
 use crate::batch::options::{
-    deserialize_optional_field, IndexVisibility, IsolationLevel, RequestDurability,
+    IndexVisibility, IsolationLevel, RequestDurability, capped_map, deserialize_optional_field,
 };
 use crate::batch::query_entry::QueryEntry;
 use crate::batch::result_encoding::ResultEncoding;
@@ -25,8 +25,8 @@ use crate::batch::result_encoding::ResultEncoding;
 ///   "name": "my_batch",
 ///   "transactional": false,
 ///   "queries": {
-///     "users": { "from": "users" },
-///     "orders": {
+///     1: { "from": "users" },
+///     2: {
 ///       "query": { "from": "orders" },
 ///       "return_result": false
 ///     }
@@ -41,9 +41,9 @@ use crate::batch::result_encoding::ResultEncoding;
 ///
 /// - `name`: Optional name for logging/debugging
 /// - `transactional`: Enable MVCC transaction semantics
-/// - `queries`: Map of alias -> query entry
+/// - `queries`: Map of operation slot -> query entry
 /// - `return_all`: Return all results (default: true)
-/// - `return_only`: Specific aliases to return (overrides return_all)
+/// - `return_only`: Specific operation slots to return (overrides return_all)
 /// - `limits`: Security limits
 /// - `isolation`: `snapshot|serializable|pessimistic` (typed enum, v4)
 /// - `durability`: `buffered|synced` (typed enum, v4); the old
@@ -146,7 +146,7 @@ pub struct BatchRequest {
     #[serde(
         default,
         skip_serializing_if = "TMap::is_empty",
-        deserialize_with = "capped_string_map"
+        deserialize_with = "capped_map"
     )]
     pub interner_epochs: TMap<String, u64>,
 

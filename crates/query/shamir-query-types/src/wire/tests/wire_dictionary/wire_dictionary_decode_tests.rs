@@ -115,7 +115,7 @@ where
 ///   4: durability       (Option<RequestDurability>)
 ///   5: index_visibility (Option<IndexVisibility>)
 ///   6: visibility_wait  (Option<VisibilityWait>)
-///   7: queries          (TMap<String, QueryEntry>)
+///   7: queries          (TMap<crate::read::OpSlot, QueryEntry>)
 ///   8: return_all       (bool, default = true)
 ///   9: return_only      (Option<Vec<String>>)
 ///  10: limits           (BatchLimits, default)
@@ -129,19 +129,19 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
     let mut buf = Vec::new();
     write_map_len(&mut buf, 5).unwrap(); // keys 0, 2, 3, 7, 8 — others default
     write_uint(&mut buf, 0).unwrap(); // 0: id
-    write_str(&mut buf, "batch-1").unwrap(); // QueryValue::Str
+    write_uint(&mut buf, 1).unwrap(); // u64 request id
     write_uint(&mut buf, 2).unwrap(); // 2: transactional
     write_bool(&mut buf, true).unwrap();
     write_uint(&mut buf, 3).unwrap(); // 3: isolation
     write_uint(&mut buf, 1).unwrap(); // IsolationLevel index 1 = Serializable
     write_uint(&mut buf, 7).unwrap(); // 7: queries
-                                      // queries map uses STRING alias keys (user data, not dictionary keys).
+                                      // queries map uses numeric operation slots.
                                       // Three ops: a read, an insert, an update — a real multi-op batch.
     write_map_len(&mut buf, 3).unwrap();
-    write_str(&mut buf, "r").unwrap();
-    // QueryEntry flattens BatchOp: its wire body is the ReadQuery's named
-    // fields plus QueryEntry's own named options (Filter is internally
-    // tagged = `named` per the snapshot; BatchOp dispatch is by field name).
+    write_uint(&mut buf, 0).unwrap(); // operation slot 0
+                                      // QueryEntry flattens BatchOp: its wire body is the ReadQuery's named
+                                      // fields plus QueryEntry's own named options (Filter is internally
+                                      // tagged = `named` per the snapshot; BatchOp dispatch is by field name).
     write_map_len(&mut buf, 2).unwrap();
     write_str(&mut buf, "from").unwrap(); // ReadQuery 0
     write_str(&mut buf, "users").unwrap(); // TableRef named = bare table string
@@ -155,7 +155,7 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
     write_str(&mut buf, "status").unwrap();
     write_str(&mut buf, "value").unwrap();
     write_str(&mut buf, "active").unwrap(); // FilterValue::String
-                                            // Alias "i1": InsertOp entry, NAMED payload. NOTE: the op payload keys
+                                            // Slot 1: InsertOp entry, NAMED payload.
                                             // CANNOT be integers through `BatchOp`: its Deserialize buffers the
                                             // whole op map with STRING keys (`next_entry::<String, QueryValue>()`,
                                             // ops/batch/ops/batch_op.rs:398-424) before dispatching the payload
@@ -166,18 +166,18 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
                                             // InsertOp field indices (ops/write/types.rs:84-109):
                                             //   0 insert_into, 1 values, 2 records_idmsgpack (default, skip-if-empty),
                                             //   3 select (default, skip-if-none).
-    write_str(&mut buf, "i1").unwrap();
+    write_uint(&mut buf, 1).unwrap(); // operation slot 1
     write_map_len(&mut buf, 2).unwrap(); // op payload fields at TOP level (QueryEntry flattens BatchOp — no wrapper)
     write_str(&mut buf, "insert_into").unwrap(); // InsertOp 0
     write_str(&mut buf, "users").unwrap(); // TableRef named = bare table string
     write_str(&mut buf, "values").unwrap(); // InsertOp 1
     write_array_len(&mut buf, 1).unwrap();
     write_str(&mut buf, "alice").unwrap(); // QueryValue::Str
-                                           // Alias "u1": UpdateOp entry, NAMED payload (same BatchOp constraint as "i1").
+                                           // Slot 2: UpdateOp entry, NAMED payload.
                                            // UpdateOp field indices (ops/write/types.rs:114-143):
                                            //   0 update, 1 where (rename="where", default, skip-if-none),
                                            //   2 set, 3 select (default, skip-if-none), 4 expected_version (default, skip-if-none).
-    write_str(&mut buf, "u1").unwrap();
+    write_uint(&mut buf, 2).unwrap(); // operation slot 2
     write_map_len(&mut buf, 3).unwrap();
     write_str(&mut buf, "update").unwrap(); // UpdateOp 0
     write_str(&mut buf, "users").unwrap();
@@ -202,7 +202,7 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
 
     let mut queries = TMap::default();
     queries.insert(
-        "r".to_string(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(ReadQuery {
                 from: TableRef::new("users"),
@@ -226,7 +226,7 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
         },
     );
     queries.insert(
-        "i1".to_string(),
+        crate::read::OpSlot(1),
         QueryEntry {
             op: BatchOp::Insert(InsertOp {
                 insert_into: TableRef::new("users"),
@@ -244,7 +244,7 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
     let mut set = TMap::default();
     set.insert("name".to_string(), QueryValue::Str("bob".to_string()));
     queries.insert(
-        "u1".to_string(),
+        crate::read::OpSlot(2),
         QueryEntry {
             op: BatchOp::Update(UpdateOp {
                 update: TableRef::new("users"),
@@ -263,7 +263,7 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
         },
     );
     let expected = BatchRequest {
-        id: QueryValue::Str("batch-1".to_string()),
+        id: 1,
         name: None, // key 1 absent → default None
         transactional: true,
         isolation: Some(IsolationLevel::Serializable),
@@ -454,21 +454,21 @@ fn db_request_execute_with_create_table_and_index_roundtrips() {
                                       // BatchRequest: keys 0 (id) and 7 (queries); the rest default.
     write_map_len(&mut buf, 2).unwrap();
     write_uint(&mut buf, 0).unwrap(); // 0: id
-    write_nil(&mut buf).unwrap(); // QueryValue::Null
+    write_uint(&mut buf, 1).unwrap(); // u64 request id
     write_uint(&mut buf, 7).unwrap(); // 7: queries
-    write_map_len(&mut buf, 2).unwrap(); // two aliases (STRING alias keys)
-    write_str(&mut buf, "t").unwrap();
-    // QueryEntry "t": flattened CreateTableOp — the DTO fields sit at the
-    // TOP level of the entry map (no discriminator wrapper), NAMED form.
-    // CreateTableOp indices: 0 create_table, 1 repo (default "main"),
-    // 2 if_not_exists (default + skip_serializing_if = is_false).
+    write_map_len(&mut buf, 2).unwrap(); // two numeric operation slots
+    write_uint(&mut buf, 0).unwrap(); // operation slot 0
+                                      // QueryEntry "t": flattened CreateTableOp — the DTO fields sit at the
+                                      // TOP level of the entry map (no discriminator wrapper), NAMED form.
+                                      // CreateTableOp indices: 0 create_table, 1 repo (default "main"),
+                                      // 2 if_not_exists (default + skip_serializing_if = is_false).
     write_map_len(&mut buf, 2).unwrap();
     write_str(&mut buf, "create_table").unwrap();
     write_str(&mut buf, "events").unwrap();
     write_str(&mut buf, "if_not_exists").unwrap();
     write_bool(&mut buf, true).unwrap();
-    write_str(&mut buf, "i").unwrap();
-    // QueryEntry "i": flattened CreateIndexOp — top-level NAMED fields.
+    write_uint(&mut buf, 1).unwrap(); // operation slot 1
+                                      // QueryEntry "i": flattened CreateIndexOp — top-level NAMED fields.
     write_map_len(&mut buf, 4).unwrap();
     write_str(&mut buf, "create_index").unwrap();
     write_str(&mut buf, "idx_events_status").unwrap();
@@ -483,7 +483,7 @@ fn db_request_execute_with_create_table_and_index_roundtrips() {
 
     let mut queries = TMap::default();
     queries.insert(
-        "t".to_string(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::CreateTable(CreateTableOp {
                 create_table: "events".to_string(),
@@ -499,7 +499,7 @@ fn db_request_execute_with_create_table_and_index_roundtrips() {
         },
     );
     queries.insert(
-        "i".to_string(),
+        crate::read::OpSlot(1),
         QueryEntry {
             op: BatchOp::CreateIndex(CreateIndexOp {
                 create_index: "idx_events_status".to_string(),
@@ -529,7 +529,7 @@ fn db_request_execute_with_create_table_and_index_roundtrips() {
         query_version: 4,
         db: "app".to_string(),
         batch: BatchRequest {
-            id: QueryValue::Null,
+            id: 1,
             name: None,
             transactional: false,
             isolation: None,
@@ -707,7 +707,7 @@ fn batch_request_rejects_out_of_range_integer_key_numeric_to_numeric() {
         } else {
             write_uint(&mut buf, 0).unwrap(); // valid numeric BatchRequest field: 0 = id
         }
-        write_str(&mut buf, "batch-1").unwrap(); // QueryValue::Str
+        write_uint(&mut buf, 1).unwrap(); // u64 request id
         write_uint(&mut buf, 7).unwrap(); // BatchRequest 7: queries (same in both)
         write_map_len(&mut buf, 0).unwrap(); // empty queries map
         buf
@@ -729,7 +729,7 @@ fn batch_request_rejects_out_of_range_integer_key_numeric_to_numeric() {
     // only in this numeric key value; `queries` and its empty-map value match.
     let control = build_frame(false);
     let expected = BatchRequest {
-        id: QueryValue::Str("batch-1".to_string()),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -754,11 +754,11 @@ fn batch_request_accepts_in_range_single_string_key() {
     let mut buf = Vec::new();
     write_map_len(&mut buf, 2).unwrap(); // keys "id" and 7
     write_str(&mut buf, "id").unwrap(); // valid named BatchRequest key
-    write_str(&mut buf, "batch-ctl").unwrap(); // QueryValue::Str
+    write_uint(&mut buf, 2).unwrap(); // valid named BatchRequest key's numeric value
     write_uint(&mut buf, 7).unwrap(); // 7: queries
     write_map_len(&mut buf, 0).unwrap(); // empty queries map
     let expected = BatchRequest {
-        id: QueryValue::Str("batch-ctl".to_string()),
+        id: 2,
         name: None,                            // key 1 absent → default
         transactional: false,                  // key 2 absent → default
         isolation: None,                       // key 3 absent → default

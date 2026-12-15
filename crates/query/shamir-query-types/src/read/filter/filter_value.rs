@@ -39,10 +39,9 @@ pub enum FilterValue {
     Cond {
         cond: Box<Cond>,
     },
-    /// Parameter reference — reads a named binding from the sub-batch's
-    /// injected `bind` map.
+    /// Parameter reference to a request-local binding slot.
     Param {
-        name: String,
+        slot: BindingSlot,
     },
 }
 
@@ -107,10 +106,6 @@ mod named {
             #[serde(rename = "$cond")]
             cond: &'a Cond,
         },
-        Param {
-            #[serde(rename = "$param")]
-            name: &'a String,
-        },
     }
 
     pub(super) fn serialize<S: serde::Serializer>(
@@ -134,7 +129,11 @@ mod named {
             FilterValue::FnCall { call } => NamedFilterValue::FnCall { call },
             FilterValue::Expr { expr } => NamedFilterValue::Expr { expr },
             FilterValue::Cond { cond } => NamedFilterValue::Cond { cond },
-            FilterValue::Param { name } => NamedFilterValue::Param { name },
+            FilterValue::Param { .. } => {
+                return Err(serde::ser::Error::custom(
+                    "parameter references require numeric binding slots",
+                ));
+            }
         };
         value.serialize(serializer)
     }
@@ -145,6 +144,7 @@ mod wire {
     use serde::{Serialize, Serializer};
 
     use super::FilterValue;
+    use crate::read::BindingSlot;
 
     #[derive(Serialize)]
     struct SingleField<'a, T> {
@@ -152,7 +152,9 @@ mod wire {
     }
 
     #[derive(Serialize)]
-    struct BindingPayload { slot: BindingSlot }
+    struct BindingPayload {
+        slot: BindingSlot,
+    }
 
     fn serialize_payload<S: Serializer, T: Serialize + ?Sized>(
         serializer: S,
@@ -191,11 +193,8 @@ mod wire {
             FilterValue::Cond { cond } => {
                 serialize_payload(serializer, 11, &SingleField { value: cond })
             }
-            FilterValue::Param { name } => {
-                let slot = name.parse::<u64>().map(BindingSlot).map_err(|_| {
-                    serde::ser::Error::custom("binding references require numeric binding slots")
-                })?;
-                serialize_payload(serializer, 12, &BindingPayload { slot })
+            FilterValue::Param { slot } => {
+                serialize_payload(serializer, 12, &BindingPayload { slot: *slot })
             }
         }
     }

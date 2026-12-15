@@ -162,7 +162,7 @@ fn wait_for_visibility() -> DbRequest {
 fn nested_batch_response() -> DbResponse {
     DbResponse::Batch {
         response: BatchResponse {
-            id: QueryValue::Null,
+            id: 0,
             results: new_map(),
             execution_plan: vec![
                 vec!["users".to_owned(), "orders".to_owned()],
@@ -265,7 +265,7 @@ pub(crate) fn valid_execute(n_queries: usize) -> DbRequest {
     let mut queries = new_map();
     for i in 0..n_queries {
         queries.insert(
-            format!("k{i}"),
+            crate::read::OpSlot(i as u64),
             QueryEntry {
                 op: op.clone(),
                 return_result: true,
@@ -279,7 +279,7 @@ pub(crate) fn valid_execute(n_queries: usize) -> DbRequest {
         query_version: 0,
         db: "db0".to_owned(),
         batch: BatchRequest {
-            id: QueryValue::Null,
+            id: 0,
             name: None,
             transactional: false,
             isolation: None,

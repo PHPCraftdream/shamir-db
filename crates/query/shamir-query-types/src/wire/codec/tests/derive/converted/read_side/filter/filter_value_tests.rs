@@ -34,12 +34,14 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
         ),
         (
             FilterValue::QueryRef {
-                alias: "q".into(),
-                path: None,
+                reference: crate::read::RefStep {
+                    op: crate::read::OpSlot(0),
+                    steps: Vec::new(),
+                },
             },
             8,
-            &[0x81, 0x08, 0x81, 0x00, 0xa1, b'q'],
-            &[0x81, 0xa6, b'$', b'q', b'u', b'e', b'r', b'y', 0xa1, b'q'],
+            &[0x81, 0x08, 0x82, 0x00, 0x00, 0x01, 0x90],
+            &[],
         ),
         (
             FilterValue::FnCall {
@@ -85,10 +87,12 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
             ],
         ),
         (
-            FilterValue::Param { name: "p".into() },
+            FilterValue::Param {
+                slot: crate::read::BindingSlot(1),
+            },
             12,
-            &[0x81, 0x0c, 0x81, 0x00, 0xa1, b'p'],
-            &[0x81, 0xa6, b'$', b'p', b'a', b'r', b'a', b'm', 0xa1, b'p'],
+            &[0x81, 0x0c, 0x81, 0x00, 0x01],
+            &[],
         ),
     ]
 }
@@ -107,8 +111,11 @@ fn all_filter_value_ids_round_trip_and_preserve_named_bytes() {
         }
         assert_eq!(wire_decode::<FilterValue>(numeric_golden).unwrap(), value);
         let named = rmp_serde::to_vec_named(&value);
-        if id == 11 {
-            assert!(named.is_err(), "named Cond containing Filter must refuse");
+        if id == 11 || id == 8 || id == 12 {
+            assert!(
+                named.is_err(),
+                "wire-only FilterValue variant must refuse named codec"
+            );
         } else {
             let named = named.unwrap();
             assert_eq!(named, named_golden, "named FilterValue id {id}");

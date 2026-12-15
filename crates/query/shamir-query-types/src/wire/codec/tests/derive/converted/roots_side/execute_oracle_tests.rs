@@ -148,9 +148,9 @@ fn insert_entry() -> QueryEntry {
     }
 }
 
-fn batch(queries: TMap<String, QueryEntry>) -> BatchRequest {
+fn batch(queries: TMap<crate::read::OpSlot, QueryEntry>) -> BatchRequest {
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,
@@ -168,21 +168,21 @@ fn batch(queries: TMap<String, QueryEntry>) -> BatchRequest {
 
 fn batch_a() -> BatchRequest {
     let mut queries = TMap::default();
-    queries.insert("r".to_string(), read_entry(read_query_paginated()));
-    queries.insert("i".to_string(), insert_entry());
-    queries.insert("w".to_string(), when_entry());
+    queries.insert(crate::read::OpSlot(0), read_entry(read_query_paginated()));
+    queries.insert(crate::read::OpSlot(1), insert_entry());
+    queries.insert(crate::read::OpSlot(2), when_entry());
     batch(queries)
 }
 
 fn batch_b() -> BatchRequest {
     let mut queries = TMap::default();
-    queries.insert("r".to_string(), read_entry(read_query_where()));
+    queries.insert(crate::read::OpSlot(0), read_entry(read_query_where()));
     batch(queries)
 }
 
 fn batch_c() -> BatchRequest {
     let mut queries = TMap::default();
-    queries.insert("w".to_string(), when_entry());
+    queries.insert(crate::read::OpSlot(2), when_entry());
     batch(queries)
 }
 
@@ -504,23 +504,23 @@ fn frame_a_numeric() -> Vec<u8> {
         0x01, 0xa3, b'd', b'b', b'0', // 1 db = "db0"
         0x02, // 2 batch
         0x86, // BatchRequest: ids 0,2,7,8,10,12 written
-        0x00, 0xc0, // id = QueryValue::Null
+        0x00, 0x00, // id = request id 0
         0x02, 0xc2, // transactional = false
-        0x07, // queries (string aliases, NOT protocol ids)
-        0x83, // three aliases
-        0xa1, b'r', 0x82, 0x00, 0x81, 0x00, // QueryEntry {0: BatchOp::Read(...)}
+        0x07, // numeric operation slots
+        0x83, // three operation slots
+        0x00, 0x82, 0x00, 0x81, 0x00, // QueryEntry {0: BatchOp::Read(...)}
         0x83, // ReadQuery: keys 0 from, 1 select, 5 pagination (where hole)
         0x00, 0x92, 0xa3, b'h', b'o', b't', 0xa5, b'u', b's', b'e', b'r',
         b's', // from: ["hot","users"] (nondefault repo TableRef array)
         0x01, 0x82, 0x00, 0x91, 0x00, 0x01, 0xc2, // select: {0: [All], 1: false}
         0x05, 0x81, 0x00, 0x82, 0x00, 0x05, 0x01, 0x0a, // pagination LimitOffset 5/10
         0x01, 0xc3, // return_result = true
-        0xa1, b'i', 0x82, 0x00, 0x81, 0x01, // QueryEntry {0: BatchOp::Insert(...)}
+        0x01, 0x82, 0x00, 0x81, 0x01, // slot 1: QueryEntry {0: BatchOp::Insert(...)}
         0x82, // InsertOp: keys 0 insert_into, 1 values (2,3 skipped)
         0x00, 0xa5, b'u', b's', b'e', b'r', b's', // "users" (default repo bare string)
         0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01, // values: [{"qty": 1}]
         0x01, 0xc3, // return_result = true
-        0xa1, b'w', // third alias "w"
+        0x02, 0x82, 0x00, 0x81, 0x00, // slot 2
     ]
     .iter()
     .copied()

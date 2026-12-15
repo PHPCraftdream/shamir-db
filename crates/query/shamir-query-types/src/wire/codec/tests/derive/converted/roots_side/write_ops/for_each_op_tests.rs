@@ -42,7 +42,7 @@ const EXECUTE_FRAME_C_BATCH: &[u8] = &[
 fn frame_c_batch_value() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "w".to_string(),
+        crate::read::OpSlot(2),
         QueryEntry {
             op: BatchOp::Read(ReadQuery::new("users")),
             return_result: true,
@@ -54,7 +54,7 @@ fn frame_c_batch_value() -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,
@@ -99,10 +99,12 @@ fn for_each_op_exact_numeric_bytes_cover_the_over_hole_shapes() {
             ],
         ),
         (
-            for_each(FilterValue::Param { name: "p".into() }),
+            for_each(FilterValue::Param {
+                slot: crate::read::BindingSlot(1),
+            }),
             103,
             &[
-                0x83, 0x00, 0x81, 0x0c, 0x81, 0x00, 0xa1, b'p', 0x01, 0xa3, b'r', b'o', b'w', 0x02,
+                0x83, 0x00, 0x81, 0x0c, 0x81, 0x00, 0x01, 0x01, 0xa3, b'r', b'o', b'w', 0x02,
             ],
         ),
     ];

@@ -17,8 +17,8 @@
 //! [`assert_nested_batch_caps`] is a typed-value helper, not the network
 //! preflight guarantee.
 
-use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -26,19 +26,24 @@ use shamir_collections::TMap;
 
 use crate::batch::batch_limits::BatchLimits;
 
-/// Maximum number of entries in any client-keyed alias collection.
+/// Maximum number of entries in any client-keyed bounded collection.
 pub(crate) const MAX_ALIAS_ENTRIES: usize = BatchLimits::CEILING.max_queries;
 
-/// Deserialize a `TMap<String, V>` with at most [`MAX_ALIAS_ENTRIES`] entries.
-pub(crate) fn capped_string_map<'de, D, V>(deserializer: D) -> Result<TMap<String, V>, D::Error>
+/// Deserialize a bounded map with arbitrary slot-native keys.
+pub(crate) fn capped_map<'de, D, K, V>(deserializer: D) -> Result<TMap<K, V>, D::Error>
 where
     D: Deserializer<'de>,
+    K: Deserialize<'de> + Eq + std::hash::Hash,
     V: Deserialize<'de>,
 {
-    struct CappedMapVisitor<V>(PhantomData<V>);
+    struct CappedMapVisitor<K, V>(PhantomData<(K, V)>);
 
-    impl<'de, V: Deserialize<'de>> Visitor<'de> for CappedMapVisitor<V> {
-        type Value = TMap<String, V>;
+    impl<'de, K, V> Visitor<'de> for CappedMapVisitor<K, V>
+    where
+        K: Deserialize<'de> + Eq + std::hash::Hash,
+        V: Deserialize<'de>,
+    {
+        type Value = TMap<K, V>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "a map of at most {} entries", MAX_ALIAS_ENTRIES)
@@ -49,7 +54,7 @@ where
             // Count WIRE entries, not distinct keys: duplicate keys must
             // also grow the counter or 1001 repeated keys slip past.
             let mut visited = 0usize;
-            while let Some(key) = access.next_key::<String>()? {
+            while let Some(key) = access.next_key::<K>()? {
                 visited += 1;
                 if visited > MAX_ALIAS_ENTRIES {
                     return Err(de::Error::custom(cap_error_message("map")));

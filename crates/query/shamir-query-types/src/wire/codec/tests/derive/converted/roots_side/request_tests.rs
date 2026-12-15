@@ -60,7 +60,7 @@ fn read_query() -> ReadQuery {
 fn batch_request() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "r".to_string(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(read_query()),
             return_result: true,
@@ -70,7 +70,7 @@ fn batch_request() -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,
@@ -526,7 +526,7 @@ fn tx_execute(batch: BatchRequest) -> DbRequest {
 fn nested_batch() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "b".to_string(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Batch(SubBatchOp {
                 batch: inner_batch(),
@@ -539,7 +539,7 @@ fn nested_batch() -> BatchRequest {
         },
     );
     queries.insert(
-        "f".to_string(),
+        crate::read::OpSlot(1),
         QueryEntry {
             op: BatchOp::ForEach(ForEachOp {
                 over: FilterValue::Int(7),
@@ -547,7 +547,7 @@ fn nested_batch() -> BatchRequest {
                 batch: inner_batch(),
             }),
             return_result: true,
-            after: vec!["r".into()],
+            after: vec![crate::read::OpSlot(0)],
             when: Some(Filter::IsNull {
                 field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
             }),

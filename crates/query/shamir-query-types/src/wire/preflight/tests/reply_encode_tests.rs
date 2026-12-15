@@ -53,7 +53,7 @@ fn named_parity_table_matches_to_vec_named_exactly() {
     let pong = DbResponse::Pong;
     let batch = DbResponse::Batch {
         response: BatchResponse {
-            id: QueryValue::Null,
+            id: 0,
             results: TMap::default(),
             execution_plan: Vec::new(),
             edge_provenance: TMap::default(),

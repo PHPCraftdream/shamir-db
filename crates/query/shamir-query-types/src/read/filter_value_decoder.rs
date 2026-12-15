@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 use serde::Deserializer;
+use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 
 use super::FilterValue;
 
@@ -46,10 +46,9 @@ impl<'de> Visitor<'de> for FilterValueVisitor {
     }
 
     fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(match i64::try_from(value) {
-            Ok(value) => FilterValue::Int(value),
-            Err(_) => FilterValue::String(value.to_string()),
-        })
+        i64::try_from(value)
+            .map(FilterValue::Int)
+            .map_err(|_| E::custom("unsigned filter integer exceeds signed 64-bit range"))
     }
 
     fn visit_f64<E: Error>(self, value: f64) -> Result<Self::Value, E> {
@@ -89,11 +88,15 @@ impl<'de> Visitor<'de> for FilterValueVisitor {
         while let Some(key) = map.next_key::<String>()? {
             let name = match key.as_str() {
                 "$ref" => return Err(A::Error::custom("named field references are not supported")),
-                "$query" => "$query",
+                "$query" => return Err(A::Error::custom("named query references are local-only")),
                 "$fn" => "$fn",
                 "$expr" => "$expr",
                 "$cond" => "$cond",
-                "$param" => "$param",
+                "$param" => {
+                    return Err(A::Error::custom(
+                        "named parameter references are local-only",
+                    ));
+                }
                 _ => return Err(A::Error::custom(format!("unexpected key {key}"))),
             };
             if let Some((previous, _)) = &marker {
@@ -102,11 +105,9 @@ impl<'de> Visitor<'de> for FilterValueVisitor {
                 )));
             }
             let value = match name {
-                "$query" => return Err(A::Error::custom("named query references are local-only")),
                 "$fn" => map.next_value().map(|call| FilterValue::FnCall { call }),
                 "$expr" => map.next_value().map(|expr| FilterValue::Expr { expr }),
                 "$cond" => map.next_value().map(|cond| FilterValue::Cond { cond }),
-                "$param" => map.next_value().map(|name| FilterValue::Param { name }),
                 _ => return Err(A::Error::custom("invalid discriminator")),
             }
             .map_err(|e| A::Error::custom(format!("invalid {name}: {e}")))?;
@@ -123,12 +124,12 @@ mod wire {
     use std::fmt;
     use std::marker::PhantomData;
 
-    use serde::de::{Deserialize, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
     use serde::Deserializer;
+    use serde::de::{Deserialize, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
     use super::FilterValue;
     use crate::read::filter::{Cond, FilterExpr, FnCall};
-    use crate::read::{IdPath, RefStep};
+    use crate::read::{BindingSlot, IdPath, RefStep};
     use crate::wire::codec::external_enum::{
         EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE,
         EXTERNAL_ENUM_MULTIPLE_ENTRIES,
@@ -173,8 +174,10 @@ mod wire {
                 fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
                     Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
                 }
-                fn visit_u128<E: Error>(self, _: u128) -> Result<Self::Value, E> {
-                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
+                    u64::try_from(value)
+                        .map(Id)
+                        .map_err(|_| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
                 }
                 fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
                     Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
@@ -417,8 +420,8 @@ mod wire {
                     .next_value::<Single<Box<Cond>>>()
                     .map(|Single(cond)| FilterValue::Cond { cond }),
                 12 => map
-                    .next_value::<Single<String>>()
-                    .map(|Single(name)| FilterValue::Param { name }),
+                    .next_value::<Single<BindingSlot>>()
+                    .map(|Single(slot)| FilterValue::Param { slot }),
                 _ => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
             }?;
             if map.next_key::<IgnoredAny>()?.is_some() {

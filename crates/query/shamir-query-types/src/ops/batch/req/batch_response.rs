@@ -14,12 +14,9 @@ use crate::batch::transaction_info::TransactionInfo;
 ///
 /// ```text
 /// {
-///   "results": {
-///     "users": [...],
-///     "orders": [...]
-///   },
-///   "execution_plan": [["users", "products"], ["orders"], ["stats"]],
-///   "edge_provenance": { "orders": { "users": "data_flow", "products": "data_flow" } },
+///   "results": { 1: [...], 2: [...] },
+///   "execution_plan": [[1, 2], [3]],
+///   "edge_provenance": { 3: { 1: "data_flow", 2: "explicit" } },
 ///   "execution_time_us": 1234,
 ///   "transaction": { "id": 1, "committed": true }
 /// }
@@ -29,18 +26,18 @@ pub struct BatchResponse {
     /// Echoed request ID from BatchRequest.
     pub id: u64,
 
-    /// Results by alias.
+    /// Results by operation slot.
     #[serde(default)]
     pub results: TMap<OpSlot, QueryResult>,
 
     /// Execution plan (for debugging).
     ///
-    /// Each inner array contains queries that run in parallel.
+    /// Each inner array contains operation slots in the same stage.
     pub execution_plan: Vec<Vec<OpSlot>>,
 
-    /// Dependency-edge provenance (for debugging): alias -> dep_alias ->
+    /// Dependency-edge provenance (for debugging): operation slot -> dependency slot ->
     /// whether the edge came from an explicit `after`, an auto-extracted
-    /// `$query` reference, or both. Lets the client tell ordering-only
+    /// query reference, or both. Lets the client tell ordering-only
     /// edges apart from real data-flow edges in `execution_plan`.
     #[serde(default, skip_serializing_if = "TMap::is_empty")]
     pub edge_provenance: TMap<OpSlot, TMap<OpSlot, EdgeKind>>,

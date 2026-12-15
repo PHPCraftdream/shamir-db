@@ -46,7 +46,7 @@ use shamir_types::types::value::QueryValue;
 
 fn batch_response() -> BatchResponse {
     BatchResponse {
-        id: QueryValue::Null,
+        id: 0,
         results: TMap::default(),
         execution_plan: vec![],
         edge_provenance: TMap::default(),
@@ -527,19 +527,16 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
     );
 }
 
-// Populated BatchResponse numeric body: BATCH_RESPONSE_NUMERIC.len() = 60.
-// Recount (1): 87 header | 00 07 id | 01 81 a1"u" 81 01 90 results |
-// 02 90 plan | 03 81 a1"o" 81 a1"u" 01 edge | 04 05 time | 05 <TXI 22> |
-// 06 <DELTA 9> = 1+2+7+2+8+2+23+15 = 60. Recount (2): 1 + 2 + (1+3+3) + 2 +
-// (4+4) + 2 + (1+22) + (1+5+9) = 60 bytes for const BATCH_RESPONSE_NUMERIC.
-/// BATCH_RESPONSE_NUMERIC_LEN: the 60-byte numeric body length.
-const BATCH_RESPONSE_NUMERIC_LEN: usize = 60;
+// Populated BatchResponse numeric body: BATCH_RESPONSE_NUMERIC.len() = 57.
+// Numeric result/provenance maps are keyed by operation slot.
+/// BATCH_RESPONSE_NUMERIC_LEN: the 57-byte numeric body length.
+const BATCH_RESPONSE_NUMERIC_LEN: usize = 57;
 const BATCH_RESPONSE_NUMERIC: &[u8] = &[
-    0x87, 0x00, 0x07, 0x01, 0x81, 0xa1, b'u', 0x81, 0x01, 0x90, 0x02, 0x90, 0x03, 0x81, 0xa1, b'o',
-    0x81, 0xa1, b'u', 0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0xa9, b'c', b'o', b'm', b'm',
-    b'i', b't', b't', b'e', b'd', 0x05, 0x29, 0x06, 0x2a, 0x07, 0xc3, 0x08, 0x00, 0x06, 0x81, 0xa3,
-    b'd', b'b', b'0', 0x82, 0x00, 0x03, 0x01, 0x91, 0x92, 0x01, 0xa1, b'n',
-]; // 60 bytes
+    0x87, 0x00, 0x07, 0x01, 0x81, 0x00, 0x81, 0x01, 0x90, 0x02, 0x90, 0x03, 0x81, 0x01, 0x81, 0x00,
+    0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0xa9, b'c', b'o', b'm', b'm', b'i', b't', b't',
+    b'e', b'd', 0x05, 0x29, 0x06, 0x2a, 0x07, 0xc3, 0x08, 0x00, 0x06, 0x81, 0xa3, b'd', b'b', b'0',
+    0x82, 0x00, 0x03, 0x01, 0x91, 0x92, 0x01, 0xa1, b'n',
+]; // 57 bytes
    // TransactionInfo::committed(1, 41, 42, true): six written fields; ids
    // 2/3/4 (reason/abort_code/error) are skipped. TXI_NUMERIC.len() = 22.
    // Recount (1): 86 | 00 01 | 01 a9"committed" | 05 29 | 06 2a | 07 c3 |
@@ -562,22 +559,22 @@ const DELTA_NUMERIC: &[u8] = &[0x82, 0x00, 0x03, 0x01, 0x91, 0x92, 0x01, 0xa1, b
                                                                                       // Recount (1): 81 03 | 81 00 | BATCH_RESPONSE_NUMERIC(60) = 2+2+60 = 64.
                                                                                       // Recount (2): root map + variant id 3 + payload map + field id 0 + body
                                                                                       // = 1+1+1+1+60 = 64 bytes for const DB_RESPONSE_BATCH_NUMERIC.
-const DB_RESPONSE_BATCH_NUMERIC_LEN: usize = 64;
+const DB_RESPONSE_BATCH_NUMERIC_LEN: usize = 61;
 const DB_RESPONSE_BATCH_NUMERIC: &[u8] = &[
-    0x81, 0x03, 0x81, 0x00, 0x87, 0x00, 0x07, 0x01, 0x81, 0xa1, b'u', 0x81, 0x01, 0x90, 0x02, 0x90,
-    0x03, 0x81, 0xa1, b'o', 0x81, 0xa1, b'u', 0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0xa9,
-    b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd', 0x05, 0x29, 0x06, 0x2a, 0x07, 0xc3, 0x08,
-    0x00, 0x06, 0x81, 0xa3, b'd', b'b', b'0', 0x82, 0x00, 0x03, 0x01, 0x91, 0x92, 0x01, 0xa1, b'n',
+    0x81, 0x03, 0x81, 0x00, 0x87, 0x00, 0x07, 0x01, 0x81, 0x00, 0x81, 0x01, 0x90, 0x02, 0x90, 0x03,
+    0x81, 0x01, 0x81, 0x00, 0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0xa9, b'c', b'o', b'm',
+    b'm', b'i', b't', b't', b'e', b'd', 0x05, 0x29, 0x06, 0x2a, 0x07, 0xc3, 0x08, 0x00, 0x06, 0x81,
+    0xa3, b'd', b'b', b'0', 0x82, 0x00, 0x03, 0x01, 0x91, 0x92, 0x01, 0xa1, b'n',
 ]; // 64 bytes
    // TxBatch is declaration id 16; same 64-byte wrapper shape.
    // Recount (1): 81 10 | 81 00 | body(60) = 2+2+60 = 64. Recount (2):
    // 1+1+1+1+60 = 64 bytes for const DB_RESPONSE_TX_BATCH_NUMERIC.
-const DB_RESPONSE_TX_BATCH_NUMERIC_LEN: usize = 64;
+const DB_RESPONSE_TX_BATCH_NUMERIC_LEN: usize = 61;
 const DB_RESPONSE_TX_BATCH_NUMERIC: &[u8] = &[
-    0x81, 0x10, 0x81, 0x00, 0x87, 0x00, 0x07, 0x01, 0x81, 0xa1, b'u', 0x81, 0x01, 0x90, 0x02, 0x90,
-    0x03, 0x81, 0xa1, b'o', 0x81, 0xa1, b'u', 0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0xa9,
-    b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd', 0x05, 0x29, 0x06, 0x2a, 0x07, 0xc3, 0x08,
-    0x00, 0x06, 0x81, 0xa3, b'd', b'b', b'0', 0x82, 0x00, 0x03, 0x01, 0x91, 0x92, 0x01, 0xa1, b'n',
+    0x81, 0x10, 0x81, 0x00, 0x87, 0x00, 0x07, 0x01, 0x81, 0x00, 0x81, 0x01, 0x90, 0x02, 0x90, 0x03,
+    0x81, 0x01, 0x81, 0x00, 0x01, 0x04, 0x05, 0x05, 0x86, 0x00, 0x01, 0x01, 0xa9, b'c', b'o', b'm',
+    b'm', b'i', b't', b't', b'e', b'd', 0x05, 0x29, 0x06, 0x2a, 0x07, 0xc3, 0x08, 0x00, 0x06, 0x81,
+    0xa3, b'd', b'b', b'0', 0x82, 0x00, 0x03, 0x01, 0x91, 0x92, 0x01, 0xa1, b'n',
 ]; // 64 bytes
    // Holes-only body: fields 0 id, 1 results, 2 plan, 4 time; 3/5/6 skipped.
    // Recount (1): 84 | 00 07 | 01 80 | 02 90 | 04 05 = 1+2+2+2+2 = 9.
@@ -607,18 +604,16 @@ const BATCH_RESPONSE_BROKEN_NUMERIC: &[u8] = &[
     0x81, 0x03, 0x81, 0x00, 0x84, 0x00, 0x07, 0x01, 0x81, 0xa1, b'u', 0x80, 0x02, 0x90, 0x04, 0x05,
 ]; // 16 bytes
 
-/// The populated response value shared by the Batch and TxBatch goldens:
-/// id Int(7); results {"u": {records: []}}; empty execution_plan;
-/// edge_provenance {"o": {"u": DataFlow}}; execution_time_us 5;
+// QueryResult::default(): 10 bytes; numeric slot-key maps carry numeric 0. Named golden follows DTO serialization.
 /// transaction TransactionInfo::committed(1, 41, 42, true); interner_delta
 /// {"db0": InternerDelta {epoch: 3, entries: [(1, "n")]}.
 fn populated_batch_response() -> BatchResponse {
     let mut results = TMap::default();
-    results.insert("u".to_string(), QueryResult::default());
+    results.insert(crate::read::OpSlot(0), QueryResult::default());
     let mut edge = TMap::default();
     let mut inner = TMap::default();
-    inner.insert("u".to_string(), EdgeKind::DataFlow);
-    edge.insert("o".to_string(), inner);
+    inner.insert(crate::read::OpSlot(0), EdgeKind::DataFlow);
+    edge.insert(crate::read::OpSlot(1), inner);
     let mut delta = TMap::default();
     delta.insert(
         "db0".to_string(),
@@ -628,7 +623,7 @@ fn populated_batch_response() -> BatchResponse {
         },
     );
     BatchResponse {
-        id: QueryValue::Int(7),
+        id: 7,
         results,
         execution_plan: Vec::new(),
         edge_provenance: edge,
@@ -640,7 +635,7 @@ fn populated_batch_response() -> BatchResponse {
 
 fn minimal_batch_response() -> BatchResponse {
     BatchResponse {
-        id: QueryValue::Int(7),
+        id: 7,
         execution_time_us: 5,
         ..batch_response()
     }
@@ -690,8 +685,7 @@ fn populated_response_named() -> Vec<u8> {
     .to_vec();
     let named = [
         // BatchResponse: seven written fields.
-        0x87, 0xa2, b'i', b'd', 0x07, 0xa7, b'r', b'e', b's', b'u', b'l', b't', b's', 0x81, 0xa1,
-        b'u',
+        0x87, 0xa2, b'i', b'd', 0x07, 0xa7, b'r', b'e', b's', b'u', b'l', b't', b's', 0x81, 0x00,
     ]
     .iter()
     .copied()
@@ -699,10 +693,10 @@ fn populated_response_named() -> Vec<u8> {
     .chain([
         0xae, b'e', b'x', b'e', b'c', b'u', b't', b'i', b'o', b'n', b'_', b'p', b'l', b'a', b'n',
         0x90, 0xaf, b'e', b'd', b'g', b'e', b'_', b'p', b'r', b'o', b'v', b'e', b'n', b'a', b'n',
-        b'c', b'e', 0x81, 0xa1, b'o', 0x81, 0xa1, b'u', 0xa9, b'd', b'a', b't', b'a', b'_', b'f',
-        b'l', b'o', b'w', 0xb1, b'e', b'x', b'e', b'c', b'u', b't', b'i', b'o', b'n', b'_', b't',
-        b'i', b'm', b'e', b'_', b'u', b's', 0x05, 0xab, b't', b'r', b'a', b'n', b's', b'a', b'c',
-        b't', b'i', b'o', b'n',
+        b'c', b'e', 0x81, 0x01, 0x81, 0x00, 0xa9, b'd', b'a', b't', b'a', b'_', b'f', b'l', b'o',
+        b'w', 0xb1, b'e', b'x', b'e', b'c', b'u', b't', b'i', b'o', b'n', b'_', b't', b'i', b'm',
+        b'e', b'_', b'u', b's', 0x05, 0xab, b't', b'r', b'a', b'n', b's', b'a', b'c', b't', b'i',
+        b'o', b'n',
     ])
     .chain(txi.iter().copied())
     .chain([

@@ -48,7 +48,7 @@ fn read_query() -> ReadQuery {
 fn batch_request() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "r".to_string(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(read_query()),
             return_result: true,
@@ -58,7 +58,7 @@ fn batch_request() -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,

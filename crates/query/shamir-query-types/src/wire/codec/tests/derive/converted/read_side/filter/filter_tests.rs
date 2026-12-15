@@ -266,10 +266,12 @@ fn filter_variants_match_complete_hand_derived_wire_bytes() {
         (
             Filter::Contains {
                 field: path(),
-                value: FilterValue::Param { name: "p".into() },
+                value: FilterValue::Param {
+                    slot: crate::read::BindingSlot(1),
+                },
             },
             &[
-                0x81, 0x0d, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x0c, 0x81, 0x00, 0xa1, b'p',
+                0x81, 0x0d, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x0c, 0x81, 0x00, 0x01,
             ],
         ),
         (

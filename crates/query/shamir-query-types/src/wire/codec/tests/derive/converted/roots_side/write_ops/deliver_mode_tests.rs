@@ -50,7 +50,7 @@ const EXECUTE_FRAME_C_BATCH: &[u8] = &[
 fn frame_c_batch_value() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "w".to_string(),
+        crate::read::OpSlot(2),
         QueryEntry {
             op: BatchOp::Read(ReadQuery::new("users")),
             return_result: true,
@@ -62,7 +62,7 @@ fn frame_c_batch_value() -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,

@@ -6,27 +6,26 @@
 use serde::Serialize;
 
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, IndexVisibility, IsolationLevel, QueryEntry,
     RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
 };
-use crate::read::ReadQuery;
-use crate::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
+use crate::read::{OpSlot, ReadQuery};
+use crate::wire::{CURRENT_QUERY_LANG_VERSION, DbRequest};
 
 fn entry() -> QueryEntry {
     QueryEntry::from(ReadQuery::new("t"))
 }
 
-fn queries_map(n: usize) -> TMap<String, QueryEntry> {
-    (0..n).map(|i| (format!("a{i}"), entry())).collect()
+fn queries_map(n: usize) -> TMap<OpSlot, QueryEntry> {
+    (0..n).map(|i| (OpSlot(i as u64), entry())).collect()
 }
 
 /// Full `BatchRequest` literal with the given `queries` map.
-fn batch_with(queries: TMap<String, QueryEntry>) -> BatchRequest {
+fn batch_with(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None::<IsolationLevel>,
@@ -44,20 +43,20 @@ fn batch_with(queries: TMap<String, QueryEntry>) -> BatchRequest {
 
 #[derive(Serialize)]
 struct WireQueries<'a> {
-    id: QueryValue,
-    queries: &'a TMap<String, QueryEntry>,
+    id: u64,
+    queries: &'a TMap<OpSlot, QueryEntry>,
 }
 
 #[derive(Serialize)]
 struct WireEpochs<'a> {
-    id: QueryValue,
+    id: u64,
     interner_epochs: &'a TMap<String, u64>,
 }
 
 #[derive(Serialize)]
 struct WireReturnOnly<'a> {
-    id: QueryValue,
-    return_only: &'a [String],
+    id: u64,
+    return_only: &'a [OpSlot],
 }
 
 /// Full wire-required shape for the null-compat test: `queries` is a
@@ -65,9 +64,9 @@ struct WireReturnOnly<'a> {
 /// `return_only: null` default is under test.
 #[derive(Serialize)]
 struct WireReturnOnlyOpt<'a> {
-    id: QueryValue,
-    queries: &'a TMap<String, QueryEntry>,
-    return_only: Option<&'a [String]>,
+    id: u64,
+    queries: &'a TMap<OpSlot, QueryEntry>,
+    return_only: Option<&'a [OpSlot]>,
 }
 
 #[derive(Serialize)]
@@ -78,8 +77,8 @@ struct NestedWireEntry {
 
 #[derive(Serialize)]
 struct NestedWireBatch {
-    id: QueryValue,
-    queries: TMap<String, NestedWireEntry>,
+    id: u64,
+    queries: TMap<OpSlot, NestedWireEntry>,
 }
 
 #[derive(Serialize)]
@@ -89,8 +88,8 @@ struct NestedWireOp {
 
 #[derive(Serialize)]
 struct NestedOuterRequest {
-    id: QueryValue,
-    queries: TMap<String, NestedWireOp>,
+    id: u64,
+    queries: TMap<OpSlot, NestedWireOp>,
 }
 
 fn decode(bytes: &[u8]) -> Result<BatchRequest, String> {
@@ -104,7 +103,7 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
     // shamir-server's nested_duplicate_preflight_tests module.
     #[derive(Serialize)]
     struct Inner {
-        id: QueryValue,
+        id: u64,
         queries: DupQueries,
     }
     #[derive(Serialize)]
@@ -113,8 +112,8 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
     }
     #[derive(Serialize)]
     struct Outer {
-        id: QueryValue,
-        queries: TMap<String, NestedOp>,
+        id: u64,
+        queries: TMap<OpSlot, NestedOp>,
     }
     #[derive(Serialize)]
     struct Request {
@@ -125,10 +124,10 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
     fn wire(count: usize) -> Vec<u8> {
         let mut queries = shamir_collections::new_map();
         queries.insert(
-            "sub".to_string(),
+            OpSlot(1),
             NestedOp {
                 batch: Inner {
-                    id: QueryValue::Null,
+                    id: 0,
                     queries: DupQueries(count),
                 },
             },
@@ -136,10 +135,7 @@ fn rv_collections_da7d2cd3_stream_preflight_counts_nested_duplicate_aliases() {
         rmp_serde::to_vec_named(&Request {
             op: "execute",
             db: "x",
-            batch: Outer {
-                id: QueryValue::Null,
-                queries,
-            },
+            batch: Outer { id: 0, queries },
         })
         .unwrap()
     }
@@ -172,7 +168,7 @@ fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
         .collect();
     batch.return_only = Some(
         (0..BatchLimits::CEILING.max_queries)
-            .map(|i| format!("a{i}"))
+            .map(|i| OpSlot(i as u64))
             .collect(),
     );
     let bytes = rmp_serde::to_vec_named(&Request {
@@ -194,9 +190,9 @@ fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
 
     #[derive(Serialize)]
     struct WireNull<'a> {
-        id: QueryValue,
-        queries: &'a TMap<String, QueryEntry>,
-        return_only: Option<&'a [String]>,
+        id: u64,
+        queries: &'a TMap<OpSlot, QueryEntry>,
+        return_only: Option<&'a [OpSlot]>,
     }
     #[derive(Serialize)]
     struct NullRequest<'a> {
@@ -209,7 +205,7 @@ fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
         op: "execute",
         db: "x",
         batch: WireNull {
-            id: QueryValue::Null,
+            id: 0,
             queries: &queries,
             return_only: None,
         },
@@ -230,8 +226,8 @@ fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps()
     }
     #[derive(Serialize)]
     struct QueryWire {
-        id: QueryValue,
-        queries: TMap<String, InsertWire>,
+        id: u64,
+        queries: TMap<OpSlot, InsertWire>,
     }
     #[derive(Serialize)]
     struct RequestWire {
@@ -245,7 +241,7 @@ fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps()
         .collect();
     let mut queries = shamir_collections::new_map();
     queries.insert(
-        "q".to_string(),
+        OpSlot(1),
         InsertWire {
             insert_into: "t",
             values: vec![record],
@@ -255,10 +251,7 @@ fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps()
         op: "execute",
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "x",
-        batch: QueryWire {
-            id: QueryValue::Null,
-            queries,
-        },
+        batch: QueryWire { id: 0, queries },
     })
     .unwrap();
     assert!(crate::validate_request_alias_caps(&bytes).is_ok());
@@ -268,7 +261,7 @@ fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps()
 #[test]
 fn rv_collections_da7d2cd3_queries_at_cap_decode() {
     let wire = WireQueries {
-        id: QueryValue::Null,
+        id: 0,
         queries: &queries_map(BatchLimits::CEILING.max_queries),
     };
     let bytes = rmp_serde::to_vec_named(&wire).unwrap();
@@ -279,7 +272,7 @@ fn rv_collections_da7d2cd3_queries_at_cap_decode() {
 #[test]
 fn rv_collections_da7d2cd3_queries_over_cap_rejected() {
     let wire = WireQueries {
-        id: QueryValue::Null,
+        id: 0,
         queries: &queries_map(BatchLimits::CEILING.max_queries + 1),
     };
     let bytes = rmp_serde::to_vec_named(&wire).unwrap();
@@ -293,7 +286,7 @@ fn rv_collections_da7d2cd3_interner_epochs_over_cap_rejected() {
         .map(|i| (format!("r{i}"), i as u64))
         .collect();
     let bytes = rmp_serde::to_vec_named(&WireEpochs {
-        id: QueryValue::Null,
+        id: 0,
         interner_epochs: &over,
     })
     .unwrap();
@@ -303,11 +296,11 @@ fn rv_collections_da7d2cd3_interner_epochs_over_cap_rejected() {
 
 #[test]
 fn rv_collections_da7d2cd3_return_only_over_cap_rejected() {
-    let aliases: Vec<String> = (0..BatchLimits::CEILING.max_queries + 1)
-        .map(|i| format!("a{i}"))
+    let aliases: Vec<OpSlot> = (0..BatchLimits::CEILING.max_queries + 1)
+        .map(|i| OpSlot(i as u64))
         .collect();
     let bytes = rmp_serde::to_vec_named(&WireReturnOnly {
-        id: QueryValue::Null,
+        id: 0,
         return_only: &aliases,
     })
     .unwrap();
@@ -317,10 +310,10 @@ fn rv_collections_da7d2cd3_return_only_over_cap_rejected() {
 
 #[test]
 fn rv_collections_da7d2cd3_return_only_null_decodes_to_none() {
-    let mut one: TMap<String, QueryEntry> = shamir_collections::new_map();
-    one.insert("q1".to_string(), entry());
+    let mut one: TMap<OpSlot, QueryEntry> = shamir_collections::new_map();
+    one.insert(OpSlot(1), entry());
     let bytes = rmp_serde::to_vec_named(&WireReturnOnlyOpt {
-        id: QueryValue::Null,
+        id: 0,
         queries: &one,
         return_only: None,
     })
@@ -336,13 +329,13 @@ struct DupQueries(usize);
 
 impl Serialize for DupQueries {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map((0..self.0).map(|_| ("dup", entry())))
+        serializer.collect_map((0..self.0).map(|_| (OpSlot(1), entry())))
     }
 }
 
 #[derive(Serialize)]
 struct DupKeyRequest {
-    id: QueryValue,
+    id: u64,
     queries: DupQueries,
 }
 
@@ -351,7 +344,7 @@ fn rv_collections_da7d2cd3_duplicate_keys_over_cap_rejected() {
     // 1001 wire entries ALL sharing the alias "dup": the old distinct-len
     // visitor saw map.len() == 1 and accepted the whole payload.
     let bytes = rmp_serde::to_vec_named(&DupKeyRequest {
-        id: QueryValue::Null,
+        id: 0,
         queries: DupQueries(BatchLimits::CEILING.max_queries + 1),
     })
     .unwrap();
@@ -364,17 +357,17 @@ fn rv_collections_da7d2cd3_nested_batch_capped_before_typed_decode() {
     // Inner values cannot deserialize as QueryEntry (unresolvable op via
     // flatten), so without the pre-decode nested-cap walk the typed
     // SubBatchOp decode would fail on entry 1 with a NON-cap error.
-    let inner: TMap<String, NestedWireEntry> = (0..BatchLimits::CEILING.max_queries + 1)
-        .map(|i| (format!("a{i}"), NestedWireEntry { unknown: 1 }))
+    let inner: TMap<OpSlot, NestedWireEntry> = (0..BatchLimits::CEILING.max_queries + 1)
+        .map(|i| (OpSlot(i as u64), NestedWireEntry { unknown: 1 }))
         .collect();
     let nested = NestedWireBatch {
-        id: QueryValue::Null,
+        id: 0,
         queries: inner,
     };
     let mut outer_queries = shamir_collections::new_map();
-    outer_queries.insert("nested".to_string(), NestedWireOp { batch: nested });
+    outer_queries.insert(OpSlot(1), NestedWireOp { batch: nested });
     let bytes = rmp_serde::to_vec_named(&NestedOuterRequest {
-        id: QueryValue::Null,
+        id: 0,
         queries: outer_queries,
     })
     .unwrap();
@@ -395,10 +388,10 @@ fn rv_collections_da7d2cd3_nested_sub_batch_over_cap_rejected() {
         when: None,
         abort_on_skip: false,
     };
-    let mut outer: TMap<String, QueryEntry> = shamir_collections::new_map();
-    outer.insert("sub".to_string(), sub);
+    let mut outer: TMap<OpSlot, QueryEntry> = shamir_collections::new_map();
+    outer.insert(OpSlot(1), sub);
     let bytes = rmp_serde::to_vec_named(&WireQueries {
-        id: QueryValue::Null,
+        id: 0,
         queries: &outer,
     })
     .unwrap();
