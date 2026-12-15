@@ -180,7 +180,8 @@ async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
         } = decode_with_grants(
             &unsub_response,
             &[("uns", ExpectedGrant::Unsubscribe { sub_id: sub })],
-        ) else {
+        )
+        else {
             panic!("numeric unsubscribe did not produce a batch")
         };
         let result = unsub_batch.results.get("uns").expect("unsubscribe alias");

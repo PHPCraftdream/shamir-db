@@ -10,7 +10,10 @@ use shamir_query_types::wire::db_message::DbResponse;
 
 /// Decode a numeric reply, splicing the checked grants named by `expected`
 /// (alias, expected grant) into their public named projection first.
-pub(in crate::numeric) fn decode_with_grants(bytes: &[u8], expected: &[(&str, ExpectedGrant)]) -> DbResponse {
+pub(in crate::numeric) fn decode_with_grants(
+    bytes: &[u8],
+    expected: &[(&str, ExpectedGrant)],
+) -> DbResponse {
     let expected: Vec<(String, ExpectedGrant)> = expected
         .iter()
         .map(|(alias, grant)| ((*alias).to_owned(), grant.clone()))
@@ -43,8 +46,7 @@ fn splice_checked_grants(bytes: &[u8], expected: &[(String, ExpectedGrant)]) -> 
         };
         let start = value.as_ptr() as usize - bytes.as_ptr() as usize;
         let len = skip_value(value, 1).expect("checked grant value span");
-        let projection =
-            wire_encode(&projection).expect("encode named grant projection");
+        let projection = wire_encode(&projection).expect("encode named grant projection");
         replacements.push((start, len, projection));
     }
     replacements.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));

@@ -850,15 +850,24 @@ fn inflate_bin_declared_len_req_control_matches_real_header() {
         let frame = envelope_seed(fixture.sid);
         let (field_start, body_start) = locate_bin_field(&frame, "req")
             .unwrap_or_else(|| panic!("req bin header not found in producer envelope"));
+        // The numeric request body is small: the header is bin8 (2 bytes) or
+        // bin16 (3 bytes) depending on the producer's payload size.
+        let (header_len, payload_len) = match frame[field_start] {
+            0xC4 => (2, usize::from(frame[field_start + 1])),
+            0xC5 => (
+                3,
+                usize::from(u16::from_be_bytes([
+                    frame[field_start + 1],
+                    frame[field_start + 2],
+                ])),
+            ),
+            other => panic!("locator span is not a bin8/bin16 header for req: {other:#04x}"),
+        };
         assert_eq!(
-            frame[field_start], 0xC5,
-            "locator span is not a bin16 header for req"
+            body_start - field_start,
+            header_len,
+            "req header length matches its marker"
         );
-        assert_eq!(body_start - field_start, 3, "bin16 header is 3 bytes");
-        let payload_len = usize::from(u16::from_be_bytes([
-            frame[field_start + 1],
-            frame[field_start + 2],
-        ]));
         assert!(
             body_start + payload_len <= frame.len(),
             "req declared payload exceeds the frame"

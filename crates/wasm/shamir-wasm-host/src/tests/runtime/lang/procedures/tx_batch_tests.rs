@@ -120,6 +120,26 @@ fn response_with_transaction(transaction: Option<QueryValue>) -> Vec<u8> {
     .expect("canned response encodes")
 }
 
+/// A canned reply whose `transaction` member is an ARBITRARY value: the typed
+/// `TransactionInfo` cannot express malformed shapes, so the malformed-shape
+/// cases build the named reply map by hand (every other member is valid).
+fn raw_response_with_transaction(transaction: Option<QueryValue>) -> Vec<u8> {
+    let mut root = new_map();
+    root.insert("id".to_string(), QueryValue::Null);
+    root.insert("results".to_string(), QueryValue::Map(new_map()));
+    root.insert("execution_plan".to_string(), QueryValue::List(Vec::new()));
+    root.insert("execution_time_us".to_string(), QueryValue::Int(0));
+    root.insert("edge_provenance".to_string(), QueryValue::Map(new_map()));
+    root.insert("interner_delta".to_string(), QueryValue::Map(new_map()));
+    if let Some(transaction) = transaction {
+        root.insert("transaction".to_string(), transaction);
+    }
+    QueryValue::Map(root)
+        .to_bytes()
+        .expect("canned response encodes")
+        .to_vec()
+}
+
 fn transaction(status: &str, reason: Option<QueryValue>, error: Option<&str>) -> QueryValue {
     let mut fields = new_map();
     fields.insert("status".to_string(), QueryValue::Str(status.to_string()));
@@ -377,18 +397,18 @@ async fn transaction_response_table_maps_commits_and_aborts_without_reason_leaka
 async fn malformed_transaction_and_invalid_reason_shapes_are_kind_three() {
     let function = compiled(TX_REFERENCE_PLAN).await;
     let malformed = [
-        ("missing transaction", response_with_transaction(None)),
+        ("missing transaction", raw_response_with_transaction(None)),
         (
             "non-map transaction",
-            response_with_transaction(Some(QueryValue::Int(7))),
+            raw_response_with_transaction(Some(QueryValue::Int(7))),
         ),
         (
             "missing status",
-            response_with_transaction(Some(QueryValue::Map(new_map()))),
+            raw_response_with_transaction(Some(QueryValue::Map(new_map()))),
         ),
         (
             "non-string status",
-            response_with_transaction(Some({
+            raw_response_with_transaction(Some({
                 let mut fields = new_map();
                 fields.insert("status".to_string(), QueryValue::Bool(true));
                 QueryValue::Map(fields)
@@ -396,19 +416,19 @@ async fn malformed_transaction_and_invalid_reason_shapes_are_kind_three() {
         ),
         (
             "unknown status",
-            response_with_transaction(Some(transaction("pending", None, None))),
+            raw_response_with_transaction(Some(transaction("pending", None, None))),
         ),
         (
             "aborted reason missing",
-            response_with_transaction(Some(transaction("aborted", None, None))),
+            raw_response_with_transaction(Some(transaction("aborted", None, None))),
         ),
         (
             "aborted reason non-string",
-            response_with_transaction(Some(transaction("aborted", Some(QueryValue::Int(9)), None))),
+            raw_response_with_transaction(Some(transaction("aborted", Some(QueryValue::Int(9)), None))),
         ),
         (
             "committed present non-string reason",
-            response_with_transaction(Some(transaction(
+            raw_response_with_transaction(Some(transaction(
                 "committed",
                 Some(QueryValue::Int(9)),
                 None,
@@ -416,7 +436,7 @@ async fn malformed_transaction_and_invalid_reason_shapes_are_kind_three() {
         ),
         (
             "indeterminate present non-string reason",
-            response_with_transaction(Some(transaction(
+            raw_response_with_transaction(Some(transaction(
                 "indeterminate",
                 Some(QueryValue::Int(9)),
                 Some("wal_outcome_unknown"),

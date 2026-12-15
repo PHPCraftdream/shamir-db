@@ -91,7 +91,10 @@ async fn rv_collections_da7d2cd3_builder_insert_cap_is_validated_before_decode()
     })
     .expect("serialize numeric execute request");
 
-    assert!(shamir_query_types::validate_request_alias_caps(&bytes).is_ok());
+    assert!(
+        shamir_query_types::wire::preflight::numeric_caps::validate_numeric_request_caps(&bytes)
+            .is_ok()
+    );
     let decoded = shamir_query_types::wire::codec::wire_decode::<DbRequest>(&bytes)
         .expect("strict typed decode");
     assert!(matches!(decoded, DbRequest::Execute { .. }));
@@ -139,7 +142,7 @@ async fn rv_collections_da7d2cd3_handler_preflights_nested_duplicate_map_before_
     let response: DbResponse =
         shamir_query_types::wire::codec::wire_decode(&response).expect("decode response");
     assert!(matches!(response, DbResponse::Error { code, message }
-        if code == "invalid_request" && message.contains("decode cap")));
+        if code == "invalid_request" && message.contains("alias cap")));
 
     let decoded = shamir_query_types::wire::codec::wire_decode::<DbRequest>(&truncated);
     assert!(

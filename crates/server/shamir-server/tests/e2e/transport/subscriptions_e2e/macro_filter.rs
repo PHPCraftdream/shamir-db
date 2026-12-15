@@ -201,8 +201,8 @@ async fn value_filter_on_put_is_respected() {
     assert_eq!(env.sub, sub_id);
 
     let data_bytes = env.data.as_ref().expect("Event frame missing data");
-    let SubscriptionData::Records(record) = decode_subscription_data(data_bytes)
-        .expect("Event data is not numeric SubscriptionData")
+    let SubscriptionData::Records(record) =
+        decode_subscription_data(data_bytes).expect("Event data is not numeric SubscriptionData")
     else {
         panic!("Event data is not a Records payload");
     };

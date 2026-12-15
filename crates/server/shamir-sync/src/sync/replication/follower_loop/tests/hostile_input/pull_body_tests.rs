@@ -558,8 +558,8 @@ async fn deeply_nested_pull_body_is_refused() {
     let seed_bytes = producer_pull_body(&leader).await;
     let _: Vec<WireEvent> = wire_decode(&seed_bytes).expect("numeric producer bytes");
     assert_eq!(
-        seed_bytes[0], 0x91,
-        "producer body must start with one numeric event"
+        seed_bytes[0], 0x92,
+        "producer body must start with two numeric events (one per committed row)"
     );
     // fixarray(1): every level holds exactly the next level, so the input is
     // structurally valid down to the leaf and only the depth bound can refuse it.

@@ -45,7 +45,7 @@ fn refused_envelopes_have_asserted_verdicts() {
             "same-count rewrite must be byte-identical"
         );
         let map32_max = usize::try_from(u32::MAX).expect("u32::MAX fits usize");
-        for &c in [0usize, 1, 4, 15, 65_535, map32_max].iter() {
+        for &c in [0usize, 1, 3, 15, 65_535, map32_max].iter() {
             let frame = rewrite_map_count(&seed, c).unwrap_or_else(|| panic!("rewrite {c}"));
             assert_ne!(frame, seed, "map count={c} rewrite changed no byte");
             corpus.push((format!("map count={c}"), frame));

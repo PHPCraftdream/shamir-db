@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use metrics_exporter_prometheus::PrometheusBuilder;
-use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelope, ResponseEnvelope, ROLE_ERROR};
+use shamir_connect::common::envelope::{
+    ErrorEnvelope, RequestEnvelope, ResponseEnvelope, ROLE_ERROR,
+};
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::audit_chain::{
     AuditAppender, AuditChain, AuditChainWriter, AuditEntry,

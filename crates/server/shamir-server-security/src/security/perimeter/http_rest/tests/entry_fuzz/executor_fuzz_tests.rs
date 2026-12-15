@@ -514,7 +514,7 @@ fn raw_numeric_cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
     let probe = numeric_spliced_nested_execute_request(PROBE_LEVELS);
     let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
         .expect("numeric producer probe fixture must scan")
-        - 2 * PROBE_LEVELS;
+        - PROBE_LEVELS;
     let cap = 256usize;
     let numeric_at_cap = numeric_spliced_nested_execute_request(256usize - overhead);
     assert_eq!(
@@ -532,10 +532,10 @@ fn raw_numeric_cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
 }
 
 fn numeric_spliced_nested_execute_request(depth: usize) -> Vec<u8> {
-    let mut filter = shamir_query_types::filter::FilterValue::Null;
-    for _ in 0..depth {
-        filter = shamir_query_types::filter::FilterValue::Array(vec![filter]);
-    }
+    // The shallow producer request holds exactly one `{6: [Null]}` filter value;
+    // the requested depth is spliced in below, never built recursively.
+    let filter =
+        shamir_query_types::filter::FilterValue::Array(vec![shamir_query_types::filter::FilterValue::Null]);
     let mut batch = shamir_query_builder::batch::Batch::new();
     batch.id("v");
     batch.query(

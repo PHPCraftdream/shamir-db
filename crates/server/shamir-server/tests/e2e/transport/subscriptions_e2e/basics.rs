@@ -76,8 +76,8 @@ async fn basic_subscribe_yields_event_on_insert() {
     // back to raw interned-key msgpack, the msgpack decode below will lose
     // `value` and this assertion will catch it.
     let data_bytes = env.data.as_ref().expect("Event frame missing data");
-    let SubscriptionData::Records(record) = decode_subscription_data(data_bytes)
-        .expect("Event data is not numeric SubscriptionData")
+    let SubscriptionData::Records(record) =
+        decode_subscription_data(data_bytes).expect("Event data is not numeric SubscriptionData")
     else {
         panic!("Event data is not a Records payload");
     };

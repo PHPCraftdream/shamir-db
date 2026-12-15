@@ -163,9 +163,10 @@ fn mutated_batch_bytes(mutate: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         db: "prod".into(),
         batch: b.build(),
     };
-    let mut v = rmp_serde::from_slice::<JsonTree>(&wire_encode(&req).expect("encode valid request"))
-        .expect("valid numeric request round-trips to JSON value")
-        .0;
+    let mut v =
+        rmp_serde::from_slice::<JsonTree>(&wire_encode(&req).expect("encode valid request"))
+            .expect("valid numeric request round-trips to JSON value")
+            .0;
     mutate(&mut v["2"]["2"]);
     let mut out = Vec::new();
     encode_numeric_value(&v, &mut out);
