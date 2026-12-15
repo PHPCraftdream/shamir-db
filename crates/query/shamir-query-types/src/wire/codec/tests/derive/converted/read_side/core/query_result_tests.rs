@@ -138,18 +138,14 @@ fn query_result_value_resolution_is_request_directed() {
     ));
     let original = unresolved.clone();
     assert!(wire_encode(&unresolved).is_err());
-    assert!(
-        unresolved
-            .resolve_value(QueryResultValueKind::Grant)
-            .is_err()
-    );
+    assert!(unresolved
+        .resolve_value(QueryResultValueKind::Grant)
+        .is_err());
     assert_eq!(unresolved, original);
 
     let mut typed_call =
         QueryResult::with_value(QueryResultValue::Call(DVal::String("answer".into())));
-    assert!(
-        typed_call
-            .resolve_value(QueryResultValueKind::Grant)
-            .is_err()
-    );
+    assert!(typed_call
+        .resolve_value(QueryResultValueKind::Grant)
+        .is_err());
 }
