@@ -404,7 +404,7 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     // branch `wire-dict-4-oracle-c4k2b` (f1ec38025) pins ReadQuery, QueryResult,
     // all three DDL ops, Temporal's mixed forms, Select and QueryRecord.
     ("ReadQuery", roundtrip::<crate::read::ReadQuery>),
-    ("QueryResult", roundtrip::<crate::read::QueryResult>),
+    ("QueryResult", subscription_vectors::call_result_roundtrip),
     (
         "AddSchemaRuleOp",
         roundtrip::<crate::admin::AddSchemaRuleOp>,
@@ -446,6 +446,12 @@ const TABLE: &[(&str, RoundtripFn)] = &[
 /// same cases are asserted per root through the SAME classifier source as
 /// `typed_error_contract.rs`.
 const REJECT_TABLE: &[(&str, ObserveFn)] = &[
+    // QueryResult refusals are observed through the CALL-resolving sibling of
+    // the accept helper (see `subscription_vectors.rs`).
+    (
+        "QueryResult",
+        subscription_vectors::observe_call_result_reject,
+    ),
     (
         "ReplicatedEvent",
         observe_reject::<crate::wire::replicated::ReplicatedEvent>,

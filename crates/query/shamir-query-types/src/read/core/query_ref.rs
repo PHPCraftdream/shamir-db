@@ -240,7 +240,7 @@ impl<'de> Visitor<'de> for RefStepVisitor {
         while let Some(Unsigned(field)) = map.next_key()? {
             match field {
                 0 if id.is_none() => id = Some(map.next_value::<StrictSlot>()?.0),
-                1 if steps.is_none() => steps = Some(map.next_value::<Vec<NavStep>>()?),
+                1 if steps.is_none() => steps = Some(map.next_value::<StrictRefSteps>()?.0),
                 0 | 1 => return Err(A::Error::custom("duplicate query-reference field")),
                 _ => return Err(A::Error::custom("unknown query-reference field")),
             }
@@ -262,6 +262,106 @@ impl<'de> Visitor<'de> for RefStepVisitor {
 
     fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
         Err(A::Error::custom("query reference must not be positional"))
+    }
+}
+
+/// Strict step-sequence decode target for query references: unlike the shared
+/// `NavStep` decode (which admits signed `{1: i64}` markers for row-10 value
+/// navigation), every reference index must carry an unsigned marker
+/// (design §7 `Step = {1: U}`).
+#[derive(Debug)]
+struct StrictRefSteps(Vec<NavStep>);
+
+impl<'de> Deserialize<'de> for StrictRefSteps {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StepsVisitor;
+        impl<'de> Visitor<'de> for StepsVisitor {
+            type Value = StrictRefSteps;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a sequence of query-reference navigation steps")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut steps = Vec::new();
+                while let Some(StrictRefStep(step)) = seq.next_element::<StrictRefStep>()? {
+                    steps.push(step);
+                }
+                Ok(StrictRefSteps(steps))
+            }
+        }
+        deserializer.deserialize_seq(StepsVisitor)
+    }
+}
+
+struct StrictRefStep(NavStep);
+
+impl<'de> Deserialize<'de> for StrictRefStep {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StepVisitor;
+        impl<'de> Visitor<'de> for StepVisitor {
+            type Value = StrictRefStep;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a numeric navigation tag or a one-entry unsigned tagged map")
+            }
+            fn visit_u8<E: Error>(self, value: u8) -> Result<Self::Value, E> {
+                self.visit_u64(u64::from(value))
+            }
+            fn visit_u16<E: Error>(self, value: u16) -> Result<Self::Value, E> {
+                self.visit_u64(u64::from(value))
+            }
+            fn visit_u32<E: Error>(self, value: u32) -> Result<Self::Value, E> {
+                self.visit_u64(u64::from(value))
+            }
+            fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+                match value {
+                    2 => Ok(StrictRefStep(NavStep::All)),
+                    3 => Ok(StrictRefStep(NavStep::Count)),
+                    5 => Ok(StrictRefStep(NavStep::Identity)),
+                    _ => Err(E::custom("navigation tag requires a payload or is unknown")),
+                }
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let tag = map
+                    .next_key::<Unsigned>()?
+                    .ok_or_else(|| A::Error::custom("empty navigation tag"))?
+                    .0;
+                let step = match tag {
+                    0 => NavStep::Field(map.next_value::<FieldId>()?),
+                    1 => NavStep::Index(map.next_value::<Unsigned>()?.0),
+                    4 => NavStep::ProjectedColumn(OutputSlot(map.next_value::<Unsigned>()?.0)),
+                    6 => NavStep::NestedResult(OpSlot(map.next_value::<Unsigned>()?.0)),
+                    _ => {
+                        return Err(A::Error::custom(
+                            "unknown or unit navigation tag has map payload",
+                        ));
+                    }
+                };
+                if map.next_key::<Unsigned>()?.is_some() {
+                    return Err(A::Error::custom(
+                        "navigation tag must contain exactly one entry",
+                    ));
+                }
+                Ok(StrictRefStep(step))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+                Err(A::Error::custom("navigation step must not be positional"))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(A::Error::custom("navigation tag must be unsigned"))
+            }
+            fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(A::Error::custom("navigation tag must be unsigned"))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(A::Error::custom("navigation tag must be unsigned"))
+            }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(A::Error::custom("navigation tag must be unsigned"))
+            }
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(A::Error::custom("navigation tag must be unsigned"))
+            }
+        }
+        deserializer.deserialize_any(StepVisitor)
     }
 }
 

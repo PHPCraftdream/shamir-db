@@ -83,3 +83,30 @@ fn projected_and_nested_steps_use_unsigned_slots() {
     );
     assert!(wire_decode::<NavStep>(&[0x81, 0x06, 0xd0, 0x02]).is_err());
 }
+
+#[test]
+fn reference_steps_reject_signed_positive_index_markers() {
+    // Design §7: `{1: U}` — a signed positive marker (`d0 05` = i8 5) must be
+    // refused for the query-reference index even though row-10 value
+    // navigation admits signed `{1: i64}` steps.
+    assert!(
+        wire_decode::<RefStep>(&[0x82, 0x00, 0x00, 0x01, 0x91, 0x81, 0x01, 0xd0, 0x05]).is_err()
+    );
+    // The unsigned form of the same step still decodes.
+    let unsigned = [0x82, 0x00, 0x00, 0x01, 0x91, 0x81, 0x01, 0x05];
+    let decoded = wire_decode::<RefStep>(&unsigned).unwrap();
+    assert_eq!(
+        decoded,
+        RefStep {
+            op: OpSlot(0),
+            steps: vec![NavStep::Index(5)],
+        }
+    );
+    // Signed markers stay refused on projected-column and nested-result slots.
+    assert!(
+        wire_decode::<RefStep>(&[0x82, 0x00, 0x00, 0x01, 0x91, 0x81, 0x04, 0xd0, 0x02]).is_err()
+    );
+    assert!(
+        wire_decode::<RefStep>(&[0x82, 0x00, 0x00, 0x01, 0x91, 0x81, 0x06, 0xd0, 0x02]).is_err()
+    );
+}
