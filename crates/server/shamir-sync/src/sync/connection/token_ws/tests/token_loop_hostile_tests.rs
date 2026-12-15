@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
-use shamir_connect::common::envelope::{RequestEnvelope, RequestEnvelopeView};
+use shamir_connect::common::envelope::{RequestEnvelope, RequestEnvelopeView, ROLE_ERROR};
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::session::Session;
@@ -57,7 +57,7 @@ use super::token_fixture::{
     hex_head, inflate_bin_declared_len, locate_bin_field, replacement_triples, with_watchdog,
     RecordingAppender, CASE_BUDGET,
 };
-use crate::connection::token_ws::{run_token_halves, ErrorReply};
+use crate::connection::token_ws::run_token_halves;
 use crate::framer::{FrameReader, FrameWriter, FramerError};
 use crate::http_rest::NativeDbHandler;
 use crate::http_ws::{TokenLoopContext, TokenWsCancelRegistry};
@@ -743,11 +743,8 @@ fn invalid_envelope_payload_is_the_producer_error_reply() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let expected = rmp_serde::to_vec_named(&ErrorReply {
-            rid: None,
-            error: "invalid_envelope",
-        })
-        .expect("encode ErrorReply");
+        let expected = rmp_serde::to_vec(&(ROLE_ERROR, None::<u32>, "invalid_envelope"))
+            .expect("encode ErrorReply");
         // `ErrorReply` is Serialize-only, so its producer bytes are
         // decoded through the same `ErrorMirror` the reply watcher uses.
         let producer: ErrorMirror = rmp_serde::from_slice(&expected)
@@ -771,11 +768,8 @@ fn invalid_envelope_payload_is_the_producer_error_reply() {
         }
         harness.shutdown(case).await;
         // Producer re-encoding is byte-stable.
-        let re_encoded = rmp_serde::to_vec_named(&ErrorReply {
-            rid: producer.rid,
-            error: producer.error.as_str(),
-        })
-        .expect("re-encode ErrorReply");
+        let re_encoded = rmp_serde::to_vec(&(ROLE_ERROR, producer.rid, producer.error.as_str()))
+            .expect("re-encode ErrorReply");
         assert_eq!(re_encoded, expected, "ErrorReply re-encoding is not stable");
     });
 }

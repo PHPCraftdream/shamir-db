@@ -38,7 +38,7 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
 
 use shamir_connect::common::envelope::{
-    ErrorEnvelope, RequestEnvelopeView, ROLE_ERROR, ROLE_PUSH, ROLE_RESPONSE,
+    ErrorEnvelope, RequestEnvelopeView, ROLE_ERROR, ROLE_RESPONSE,
 };
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::{dispatch_request_view, DispatchOutcome};
@@ -69,9 +69,8 @@ fn encode_prereserved<T: Serialize>(val: &T) -> Result<Vec<u8>, rmp_serde::encod
     let mut buf = Vec::with_capacity(256);
     buf.extend_from_slice(&[0u8; 4]);
     rmp_serde::encode::write(&mut buf, val)?;
-    let payload_len = u32::try_from(buf.len() - 4).map_err(|_| {
-        rmp_serde::encode::Error::InvalidValueWrite(std::io::Error::other("frame too large"))
-    })?;
+    let payload_len = u32::try_from(buf.len() - 4)
+        .map_err(|_| rmp_serde::encode::Error::Syntax("frame too large".to_owned()))?;
     buf[0..4].copy_from_slice(&payload_len.to_be_bytes());
     Ok(buf)
 }
@@ -422,7 +421,7 @@ async fn run_request_loop<R, W>(
                 }
                 Err(_) => {
                     // Malformed envelope.
-                    encode_prereserved(&(ROLE_ERROR, None, "invalid_envelope"))
+                    encode_prereserved(&(ROLE_ERROR, None::<u32>, "invalid_envelope"))
                         .ok()
                         .map(|b| WriterMsg::Reply(b, None))
                 }
