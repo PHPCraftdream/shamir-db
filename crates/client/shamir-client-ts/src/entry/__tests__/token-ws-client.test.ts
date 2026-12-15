@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { decode, encode } from '../../core/protocol/framing.js';
+import { encode } from '../../core/protocol/framing.js';
+import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
+import type { WireValue } from '../../core/support/wire-dict/primitives/reader.js';
 import { encodePush } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/push.js';
 import { decodeTokenBinding, encodeBrowserTokenFrame } from '../../core/protocol/token/ws.js';
 import { TokenTransportError } from '../../core/protocol/token/errors.js';
@@ -28,7 +30,9 @@ class MemorySocket implements TokenSocket {
   onClose(handler: (event: TokenSocketCloseEvent) => void): void { this.closes.push(handler); }
 
   receive(value: unknown): void {
-    const frame = encode(value);
+    const frame = value !== null && typeof value === 'object' && 'res' in value
+      ? encode({ rid: (value as { rid: number }).rid, res: (value as { res: Uint8Array }).res })
+      : numericBinding(true, 9n);
     if (this.message) this.message(frame);
     else this.early.push(frame);
   }
@@ -41,6 +45,30 @@ class MemorySocket implements TokenSocket {
 }
 
 const sid = new Uint8Array(32).fill(7);
+function numericBytes(value: WireValue): Uint8Array {
+  const writer = new WireWriter();
+  writer.writeValue(value);
+  return writer.finish();
+}
+function numericBinding(ok: boolean, expiresAtNs: WireValue, extra = false): Uint8Array {
+  const fields: Array<{ key: string; value: WireValue }> = [{ key: 'ok', value: ok }, { key: 'sid', value: sid }, { key: 'expires_at_ns', value: expiresAtNs }];
+  if (extra) fields.push({ key: 'extra', value: true });
+  return numericBytes({ entries: fields });
+}
+function numericReply(kind: number, fields: Array<{ key: number; value: WireValue }> = []): Uint8Array {
+  return numericBytes({ entries: [{ key: kind, value: { entries: fields } }] });
+}
+function txOpenedReply(id: number): Uint8Array {
+  return numericReply(15, [{ key: 0, value: id }, { key: 1, value: 1 }, { key: 2, value: 'snapshot' }]);
+}
+function grantedBatchReply(results: Record<string, number>): Uint8Array {
+  const slots: Record<string, WireValue> = {};
+  for (const [alias, sub] of Object.entries(results)) {
+    slots[alias] = { entries: [{ key: 1, value: [] }, { key: 4, value: { entries: [{ key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: sub }] } }] } }] };
+  }
+  const batch = { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: Object.entries(slots).map(([key, value]) => ({ key, value })) } }, { key: 2, value: [] }, { key: 4, value: 1 }] };
+  return numericBytes({ entries: [{ key: 3, value: { entries: [{ key: 0, value: batch }] } }] });
+}
 const connect = (socket: MemorySocket) => TokenWsLifecycle.connect(
   new URL('wss://localhost/'),
   {} as never,
@@ -56,12 +84,12 @@ const connect = (socket: MemorySocket) => TokenWsLifecycle.connect(
 describe('token websocket codec and lifecycle', () => {
   it('validates bindings and canonical browser token framing', () => {
     const token = `shk1.${'A'.repeat(22)}.${'A'.repeat(43)}`;
-    expect(decodeTokenBinding(encode({ ok: true, sid, expires_at_ns: 12n })).expiresAtNs).toBe(12n);
-    expect(() => decodeTokenBinding(encode({ ok: false, sid, expires_at_ns: 12n }))).toThrow();
-    expect(() => decodeTokenBinding(encode({ ok: true, sid: new Uint8Array(32), expires_at_ns: 12n }))).toThrow();
-    expect(() => decodeTokenBinding(encode({ ok: true, sid, expires_at_ns: 0n }))).toThrow();
-    expect(() => decodeTokenBinding(encode({ ok: true, sid, expires_at_ns: 12.5 }))).toThrow();
-    expect(() => decodeTokenBinding(encode({ ok: true, sid, expires_at_ns: 12n, extra: true }))).toThrow();
+    expect(decodeTokenBinding(numericBinding(true, 12n)).expiresAtNs).toBe(12n);
+    expect(() => decodeTokenBinding(numericBinding(false, 12n))).toThrow();
+    expect(() => decodeTokenBinding(numericBytes({ entries: [{ key: 'ok', value: true }, { key: 'sid', value: new Uint8Array(32).fill(1) }, { key: 'expires_at_ns', value: 12n }] }))).toThrow();
+    expect(() => decodeTokenBinding(numericBinding(true, 0n))).toThrow();
+    expect(() => decodeTokenBinding(numericBinding(true, 12.5))).toThrow();
+    expect(() => decodeTokenBinding(numericBinding(true, 12n, true))).toThrow();
     expect(encodeBrowserTokenFrame(token).byteLength).toBeLessThanOrEqual(256);
     expect(() => encodeBrowserTokenFrame('tkn_' + 'a'.repeat(67))).toThrow();
   });
@@ -73,15 +101,21 @@ describe('token websocket codec and lifecycle', () => {
     copy.fill(0);
     expect(lifecycle.sid).toEqual(sid);
 
-    const first = lifecycle.request({ op: 'ping' });
-    const second = lifecycle.request({ op: 'ping' });
-    socket.receive({ rid: 99, res: encode({ kind: 'pong' }) });
+    const first = lifecycle.request({ op: 'tx_begin', db: 'db', repo: 'main' });
+    const second = lifecycle.request({ op: 'tx_begin', db: 'db', repo: 'main' });
+    const responseFields: Array<{ key: number; value: WireValue }> = [
+      { key: 0, value: 1 },
+      { key: 1, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: 1 }, { key: 2, value: 'snapshot' }] } },
+      { key: 2, value: 'snapshot' },
+    ];
+    const secondFields = responseFields.map((field) => field.key === 0 ? { key: 0, value: 2 } : field);
+    socket.receive({ rid: 99, res: numericReply(15, responseFields.map((field) => field.key === 0 ? { key: 0, value: 99 } : field)) });
     socket.receive({ error: 'rate_limited' });
-    socket.receive({ rid: 2, res: encode({ kind: 'pong', n: 2 }) });
-    socket.receive({ rid: 1, res: encode({ kind: 'pong', n: 1 }) });
+    socket.receive({ rid: 2, res: numericReply(15, secondFields) });
+    socket.receive({ rid: 1, res: numericReply(15, responseFields) });
 
-    await expect(second).resolves.toMatchObject({ n: 2 });
-    await expect(first).resolves.toMatchObject({ n: 1 });
+    await expect(second).resolves.toMatchObject({ tx_handle: 2 });
+    await expect(first).resolves.toMatchObject({ tx_handle: 1 });
     await lifecycle.close();
   });
 
@@ -90,7 +124,7 @@ describe('token websocket codec and lifecycle', () => {
     const lifecycle = await connect(socket);
     const ping = lifecycle.request({ op: 'ping' });
     socket.receive({ error: 'rate_limited' });
-    socket.receive({ rid: 1, res: encode({ kind: 'pong' }) });
+    socket.receive({ rid: 1, res: numericReply(0) });
     await expect(ping).resolves.toMatchObject({ kind: 'pong' });
     expect(lifecycle.sid).toEqual(sid);
     await lifecycle.close();
@@ -117,19 +151,19 @@ describe('token websocket codec and lifecycle', () => {
     }, true);
     await expect(rejected).rejects.toMatchObject({ code: 'authentication_failed' });
   });
-  it('registers push handlers, routes pushes and clears them on close', async () => {
+  it('routes pushes and clears the handler after close', async () => {
     const socket = new MemorySocket();
     const lifecycle = await connect(socket);
     const subscription = { terminate: vi.fn() };
     const handler = vi.fn();
     lifecycle.registerSubscription(4, subscription, handler);
-    socket.receive({ push: 'ready', sub: 4, seq: 0 });
+    socket.receiveRaw(encodePush({ kind: 'ready', kindId: 3, sub: 4, seq: 0 }));
     expect(handler).toHaveBeenCalledWith({ push: 'ready', sub: 4, seq: 0 });
 
     await lifecycle.close();
     expect(subscription.terminate).toHaveBeenCalledTimes(1);
     lifecycle.unregisterSubscription(4);
-    expect(() => socket.receive({ push: 'ready', sub: 4, seq: 1 })).not.toThrow();
+    expect(() => socket.receiveRaw(encodePush({ kind: 'ready', kindId: 3, sub: 4, seq: 1 }))).not.toThrow();
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
@@ -137,17 +171,17 @@ describe('token websocket codec and lifecycle', () => {
     const socket = new MemorySocket();
     const lifecycle = await connect(socket);
     const transportFailure = lifecycle.request({ op: 'ping' });
-    socket.receive({ rid: 1, res: encode({ kind: 'error', code: 'rate_limited', message: 'hidden detail' }) });
+    socket.receive({ rid: 1, res: numericReply(14, [{ key: 0, value: 'rate_limited' }, { key: 1, value: 'hidden detail' }]) });
     await expect(transportFailure).rejects.toMatchObject({ code: 'rate_limited' });
 
     const applicationFailure = lifecycle.request({ op: 'ping' });
-    socket.receive({ rid: 2, res: encode({ kind: 'error', code: 'tx_conflict', message: 'hidden detail' }) });
+    socket.receive({ rid: 2, res: numericReply(14, [{ key: 0, value: 'tx_conflict' }, { key: 1, value: 'hidden detail' }]) });
     await expect(applicationFailure).rejects.toBeInstanceOf(ShamirDbError);
     await expect(applicationFailure).rejects.toMatchObject({ code: 'tx_conflict', detail: 'Remote application error' });
     expect(lifecycle.sid).toEqual(sid);
 
     const visibilityFailure = lifecycle.request({ op: 'ping' });
-    socket.receive({ rid: 3, res: encode({ kind: 'as_of_visibility_timeout', code: 'as_of_visibility_timeout', message: 'hidden detail', requested: 12n, visible_through: 9n, blocking_version: 10n }) });
+    socket.receive({ rid: 3, res: numericReply(2, [{ key: 0, value: 'as_of_visibility_timeout' }, { key: 1, value: 'hidden detail' }, { key: 2, value: 12 }, { key: 3, value: 9 }, { key: 4, value: 10 }]) });
     await expect(visibilityFailure).rejects.toBeInstanceOf(VisibilityError);
     await expect(visibilityFailure).rejects.toMatchObject({ code: 'as_of_visibility_timeout', requested: 12n, visible_through: 9n, blocking_version: 10n, detail: 'Visibility wait timed out' });
     expect(lifecycle.sid).toEqual(sid);
@@ -163,7 +197,7 @@ describe('token websocket codec and lifecycle', () => {
     expect(lifecycle.sid).toEqual(sid);
 
     const bad = lifecycle.request({ op: 'ping' });
-    socket.receive({ rid: 2, res: encode([]) });
+    socket.receive({ rid: 2, res: numericBytes([]) });
     await expect(bad).rejects.toBeInstanceOf(TokenTransportError);
     expect(lifecycle.sid).toHaveLength(0);
   });
@@ -175,7 +209,7 @@ describe('token websocket codec and lifecycle', () => {
     abort.abort();
     await expect(pending).rejects.toMatchObject({ code: 'client_aborted' });
     const noTimeout = lifecycle.request({ op: 'ping' }, { timeoutMs: 0 });
-    socket.receive({ rid: 2, res: encode({ kind: 'pong' }) });
+    socket.receive({ rid: 2, res: numericReply(0) });
     await noTimeout;
     await lifecycle.close();
   });
@@ -213,7 +247,7 @@ describe('token websocket numeric push demux (report 451 §3, lane 3)', () => {
     socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 3, seq: 2, data: hexToBytes('010203') }));
     socket.receiveRaw(hexToBytes('840001010302640432'));
     const pending = lifecycle.request({ op: 'ping' });
-    socket.receive({ rid: 1, res: encode({ kind: 'pong' }) });
+    socket.receive({ rid: 1, res: numericReply(0) });
     await pending; // ack AFTER the early pushes — nothing lost
     const seen: number[] = [];
     lifecycle.registerSubscription(3, { terminate: () => undefined }, (push) => seen.push(push.seq as number));

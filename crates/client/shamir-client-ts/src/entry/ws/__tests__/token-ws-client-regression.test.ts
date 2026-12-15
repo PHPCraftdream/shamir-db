@@ -6,8 +6,11 @@ import { Query } from '../../../core/builders/read/query.js';
 import { createTokenWsClient } from '../token-ws-client.js';
 import { createTokenOperations } from '../../token-client.js';
 import { TokenTransportError } from '../../../core/protocol/token/errors.js';
-import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../../core/protocol/token/ws.js';
+import { decodeTokenFrame, decodeTokenPayload } from '../../../core/protocol/token/ws.js';
 import { encode } from '../../../core/protocol/framing.js';
+import { WireWriter } from '../../../core/support/wire-dict/primitives/writer.js';
+import type { WireValue } from '../../../core/support/wire-dict/primitives/reader.js';
+import { encodePush } from '../../../core/support/wire-dict/adapters/impl/c4k/subscription/push.js';
 import type { TokenSocket, TokenSocketCloseEvent, TokenPlatform } from '../../../platform/token/types.js';
 
 class TestSocket implements TokenSocket {
@@ -20,10 +23,34 @@ class TestSocket implements TokenSocket {
   send(data: Uint8Array): void { this.frames.push(data); this.onSend?.(data); }
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(handler: (event: TokenSocketCloseEvent) => void): void { this.closes.push(handler); }
-  receive(value: unknown): void { const data = encode(value); if (this.message) this.message(data); else this.early.push(data); }
+  receive(value: unknown): void {
+    const data = value !== null && typeof value === 'object' && 'rid' in value && 'res' in value
+      ? encode({ rid: (value as { rid: number }).rid, res: (value as { res: Uint8Array }).res })
+      : numericBinding();
+    if (this.message) this.message(data);
+    else this.early.push(data);
+  }
+  receiveRaw(data: Uint8Array): void { if (this.message) this.message(data); else this.early.push(data); }
 }
 
 const token = ApiToken.from(`shk1.${'A'.repeat(21)}A.${'A'.repeat(42)}A`);
+function numericBytes(value: WireValue): Uint8Array {
+  const writer = new WireWriter();
+  writer.writeValue(value);
+  return writer.finish();
+}
+function numericBinding(): Uint8Array {
+  return numericBytes({ entries: [{ key: 'ok', value: true }, { key: 'sid', value: new Uint8Array(32).fill(1) }, { key: 'expires_at_ns', value: 1n }] });
+}
+function numericReply(kind: number, fields: Array<{ key: number; value: WireValue }> = []): Uint8Array {
+  return numericBytes({ entries: [{ key: kind, value: { entries: fields } }] });
+}
+function numericBatchReply(results: Record<string, WireValue> = {}): Uint8Array {
+  return numericBytes({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: Object.entries(results).map(([key, value]) => ({ key, value })) } }, { key: 2, value: [] }, { key: 4, value: 1 }] } }] } }] });
+}
+function grantedResult(sub: number): WireValue {
+  return { entries: [{ key: 1, value: [] }, { key: 4, value: { entries: [{ key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: sub }] }] } }] };
+}
 
 describe('token websocket client regressions', () => {
   it('rejects pessimistic transactions before invoking the callback or sending', async () => {
@@ -45,16 +72,17 @@ describe('token websocket client regressions', () => {
     socket.onSend = (frame) => {
       if (socket.frames.length === 1) return;
       const outer = decodeTokenFrame(frame); const request = decodeTokenPayload(outer.req as Uint8Array) as { batch?: { queries?: Record<string, unknown> } };
-      if (request.batch?.queries?._unsub !== undefined) socket.receive({ rid: outer.rid, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: {}, execution_plan: [], execution_time_us: 1 } }) });
+      if (request.batch?.queries?._unsub !== undefined) socket.receive({ rid: outer.rid, res: numericBatchReply() });
     };
-    const results = Object.fromEntries(names.map((alias, id) => [alias, { value: { subscription_grant: true, sources_count: 1, sub: id }, records: [] }]));
-    socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results, execution_plan: [], execution_time_us: 1 } }) });
+    const results: Record<string, WireValue> = {};
+    for (const [alias, sub] of names.map((name, id) => [name, id] as const)) results[alias] = grantedResult(sub);
+    socket.receive({ rid: 1, res: numericBatchReply(results) });
     const rejection = expect(live).rejects.toMatchObject({ code: 'token_limit_reached' }); await rejection;
     expect(socket.frames).toHaveLength(130);
     const unsubscriptions = socket.frames.slice(1).map((frame) => decodeTokenPayload(decodeTokenFrame(frame).req as Uint8Array) as { batch: { queries: { _unsub: { unsubscribe: number } } } });
     const unsubscribedIds = unsubscriptions.map((request) => request.batch.queries._unsub.unsubscribe);
     expect(unsubscribedIds).toHaveLength(129); expect(unsubscribedIds).toEqual(expect.arrayContaining(Array.from({ length: 129 }, (_, id) => id)));
-    socket.onSend = undefined; const usable = client.ping(); socket.receive({ rid: 131, res: encodeTokenPayload({ kind: 'pong' }) });
+    socket.onSend = undefined; const usable = client.ping(); socket.receive({ rid: 131, res: numericReply(0) });
     await expect(usable).resolves.toMatchObject({ kind: 'pong' }); await client.close();
   });
 
@@ -97,23 +125,25 @@ describe('token websocket client regressions', () => {
   it('ends pending and future subscription reads with done after terminal close', async () => {
     const socket = new TestSocket();
     const client = await createTokenWsClient({ auth: 'token', channel: 'ws', token, url: 'wss://example.test' } as never, () => ({ runtime: 'node', requestHttp: async () => { throw new Error('unused'); }, openTokenSocket: async () => socket, close: async () => {} }), async () => { socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n }); return socket; });
-    const live = client.db('db').runLive(Batch.create().add('live', subscribe({ store: 'main', table: 'items' })));
-    socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { live: { value: { subscription_grant: true, sources_count: 1, sub: 7 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
-    const result = await live; const pending = result.subs.live!.next(); await client.close();
-    await expect(pending).resolves.toBeUndefined(); await expect(result.subs.live!.next()).resolves.toBeUndefined();
+    const pending = client.db('db').runLive(Batch.create().add('live', subscribe({ store: 'main', table: 'items' })));
+    socket.receive({ rid: 1, res: numericBatchReply({ live: grantedResult(7) }) });
+    const result = await pending;
+    const pendingRead = result.subs.live!.next();
+    await client.close();
+    await expect(pendingRead).resolves.toBeUndefined(); await expect(result.subs.live!.next()).resolves.toBeUndefined();
   });
 
   it('rejects admin transaction batches before sending', async () => {
     const socket = new TestSocket();
     const client = await createTokenWsClient({ auth: 'token', channel: 'ws', token, url: 'wss://example.test' } as never, () => ({ runtime: 'node', requestHttp: async () => { throw new Error('unused'); }, openTokenSocket: async () => socket, close: async () => {} }), async () => { socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n }); return socket; });
     const opening = client.txBegin('db', 'main');
-    socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'tx_opened', tx_handle: 3, snapshot_version: 1n, isolation: 'snapshot' }) });
+    socket.receive({ rid: 1, res: numericReply(15, [{ key: 0, value: 3 }, { key: 1, value: 1 }, { key: 2, value: 'snapshot' }]) });
     const opened = await opening;
     // Direct wire assembly exercises the denied administrative operation.
     const forbidden = Batch.create().add('bad', { admin: {} } as never).build();
     await expect(client.txExecute('db', opened.tx_handle, forbidden)).rejects.toMatchObject({ code: 'token_request_denied' });
     expect(socket.frames).toHaveLength(1);
-    socket.onSend = (frame) => { const outer = decodeTokenFrame(frame); socket.receive({ rid: outer.rid, res: encodeTokenPayload({ kind: 'tx_rolled_back' }) }); };
+    socket.onSend = (frame) => { const outer = decodeTokenFrame(frame); socket.receive({ rid: outer.rid, res: numericReply(18) }); };
     await client.close();
   });
 
@@ -124,11 +154,11 @@ describe('token websocket client regressions', () => {
       return socket;
     });
     const opening = client.txBegin('db', 'main');
-    socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'tx_opened', tx_handle: 4, snapshot_version: 1n, isolation: 'snapshot' }) });
+    socket.receive({ rid: 1, res: numericReply(15, [{ key: 0, value: 4 }, { key: 1, value: 1 }, { key: 2, value: 'snapshot' }]) });
     const opened = await opening;
-    const live = client.db('db').runLive(Batch.create().add('live', subscribe({ store: 'main', table: 'items' })));
-    socket.receive({ rid: 2, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { live: { value: { subscription_grant: true, sources_count: 1, sub: 9 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
-    const subscription = (await live).subs.live!;
+    const pendingLive = client.db('db').runLive(Batch.create().add('live', subscribe({ store: 'main', table: 'items' })));
+    socket.receive({ rid: 2, res: numericBatchReply({ live: grantedResult(9) }) });
+    const subscription = (await pendingLive).subs.live!;
     const waitingRead = subscription.next();
     const cursor = client.db('db').cursor(Query.from('items'), 10);
     const frameCount = socket.frames.length;
@@ -149,15 +179,15 @@ describe('token websocket client regressions', () => {
       socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n });
       return socket;
     });
-    const live = client.db('db').runLive(Batch.create().add('first', subscribe({ store: 'main', table: 'items' })).add('second', subscribe({ store: 'main', table: 'items' })));
-    socket.receive({ push: 'event', sub: 7, seq: 0, data: Uint8Array.of(1) });
-    socket.receive({ rid: 1, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: { first: { value: { subscription_grant: true, sources_count: 1, sub: 7 }, records: [] }, second: { value: { subscription_grant: true, sources_count: 1, sub: 8 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
-    const result = await live;
+    const failed = client.db('db').runLive(Batch.create().add('first', subscribe({ store: 'main', table: 'items' })).add('second', subscribe({ store: 'main', table: 'items' })));
+    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 7, seq: 0, data: Uint8Array.of(1) }));
+    socket.receive({ rid: 1, res: numericBatchReply({ first: grantedResult(7), second: grantedResult(8) }) });
+    const result = await failed;
     const firstEvent = result.subs.first!.next();
-    socket.receive({ push: 'event', sub: 8, seq: 0, data: Uint8Array.of(2) });
+    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 8, seq: 0, data: Uint8Array.of(2) }));
     await expect(firstEvent).resolves.toMatchObject({ kind: 'event', seq: 0, data: Uint8Array.of(1) });
     await expect(result.subs.second!.next()).resolves.toMatchObject({ kind: 'event', seq: 0, data: Uint8Array.of(2) });
-    socket.onSend = (frame) => { const outer = decodeTokenFrame(frame); socket.receive({ rid: outer.rid, res: encodeTokenPayload({ kind: 'batch', response: { id: 1, results: {}, execution_plan: [], execution_time_us: 1 } }) }); };
+    socket.onSend = (frame) => { const outer = decodeTokenFrame(frame); socket.receive({ rid: outer.rid, res: numericBatchReply() }); };
     const unsubscribe = result.subs.first!.unsubscribe();
     expect(result.subs.first!.unsubscribe()).toBe(unsubscribe);
     const unsubscribeRequest = decodeTokenPayload(decodeTokenFrame(socket.frames[1]!).req as Uint8Array) as { op: string; query_version?: number; batch?: { queries: { _unsub: { unsubscribe: number } } } };
@@ -165,9 +195,9 @@ describe('token websocket client regressions', () => {
     expect(socket.frames.slice(1).map((frame) => decodeTokenPayload(decodeTokenFrame(frame).req as Uint8Array))).toHaveLength(1);
     await unsubscribe;
     await expect(result.subs.first!.next()).resolves.toBeUndefined();
-    socket.receive({ push: 'event', sub: 7, seq: 1, data: Uint8Array.of(3) });
+    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 7, seq: 1, data: Uint8Array.of(3) }));
     const waitingSecond = result.subs.second!.next();
-    socket.receive({ push: 'event', sub: 8, seq: 1, data: Uint8Array.of(4) });
+    socket.receiveRaw(encodePush({ kind: 'event', kindId: 0, sub: 8, seq: 1, data: Uint8Array.of(4) }));
     await expect(waitingSecond).resolves.toMatchObject({ kind: 'event', seq: 1, data: Uint8Array.of(4) });
     await client.close();
     await expect(result.subs.second!.next()).resolves.toBeUndefined();
@@ -178,7 +208,7 @@ describe('token websocket client regressions', () => {
     const client = await createTokenWsClient({ auth: 'token', channel: 'ws', token, url: 'wss://example.test' } as never, () => platform, async () => { socket.receive({ ok: true, sid: new Uint8Array(32).fill(1), expires_at_ns: 1n }); return socket; });
     const live = client.db('db').runLive(Batch.create().add('live', subscribe({ store: 'main', table: 'items', deliver: 'records' }, { initial: true, fromVersion: 1 })));
     expect(socket.frames).toHaveLength(1);
-    socket.receive({ rid: 1, res: encode({ kind: 'batch', response: { id: 1, results: { live: { value: { subscription_grant: true, sources_count: 1, sub: 7 }, records: [] } }, execution_plan: [], execution_time_us: 1 } }) });
+    socket.receive({ rid: 1, res: numericBatchReply({ live: grantedResult(7) }) });
     const result = await live; const iterator = result.subs.live![Symbol.asyncIterator]();
     expect(iterator).toBe(result.subs.live![Symbol.asyncIterator]()); expect(iterator[Symbol.asyncIterator]()).toBe(iterator); await client.close();
   });
