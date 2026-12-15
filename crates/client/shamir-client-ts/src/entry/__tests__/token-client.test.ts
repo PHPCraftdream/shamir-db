@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { decode, encode } from '../../core/protocol/framing.js';
+import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
+import { encodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { subscribe } from '../../core/builders/stream/subscribe.js';
 import { Query } from '../../core/builders/read/query.js';
@@ -10,6 +11,29 @@ import type { BatchOpInput } from '../../core/types/write/batch.js';
 import { VisibilityError } from '../../core/visibility/errors.js';
 
 const token = ApiToken.from(`shk1.${'A'.repeat(21)}A.${'A'.repeat(42)}A`);
+function queryValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(queryValue);
+  if (value === null || typeof value !== 'object' || value instanceof Uint8Array) return value;
+  return { entries: Object.entries(value as Record<string, unknown>).map(([key, item]) => ({ key, value: queryValue(item) })) };
+}
+function numericResponse(value: unknown): { kind: string } & Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('test DB response must be a record');
+  const response = value as Record<string, unknown>;
+  if (response['kind'] !== 'batch' && response['kind'] !== 'tx_batch') return response as { kind: string } & Record<string, unknown>;
+  const batch = response['response'] as Record<string, unknown>;
+  const results = batch['results'] as Record<string, Record<string, unknown>>;
+  const numericResults: Record<string, unknown> = {};
+  for (const [alias, result] of Object.entries(results)) {
+    numericResults[alias] = {
+      ...result,
+      ...('value' in result ? { value: queryValue(result['value']) } : {}),
+    };
+  }
+  return {
+    ...response,
+    response: { ...batch, id: queryValue(batch['id']), results: numericResults },
+  } as { kind: string } & Record<string, unknown>;
+}
 const batchResponse = (id: unknown = 1) => ({ kind: 'batch', response: { id, results: { _: { records: [] }, read: { records: [] } }, execution_plan: [], execution_time_us: 2 } });
 const clients: Array<{ close(): Promise<void> }> = [];
 afterEach(async () => { await Promise.all(clients.splice(0).map((client) => client.close())); });
@@ -18,9 +42,10 @@ function harness(responses: unknown[] = []) {
   const platform: TokenPlatform = {
     runtime: 'node',
     requestHttp: async (url, _token, init) => {
-      requests.push({ url, method: init.method, ...(init.body ? { body: decode(init.body) } : {}), headers: init.headers });
-      const value = responses.shift() ?? (init.method === 'GET' ? { kind: 'pong' } : batchResponse());
-      const response: TokenHttpResponse = { status: 200, headers: { get: (name) => name.toLowerCase() === 'content-type' ? 'application/msgpack' : null }, body: encode(value) };
+      const wireRequest = init.body === undefined ? undefined : decodeDbRequest(init.body) as Record<string, unknown>;
+      requests.push({ url, method: init.method, ...(wireRequest === undefined ? {} : { body: wireRequest }), headers: init.headers });
+      const value = numericResponse(responses.shift() ?? (init.method === 'GET' ? { kind: 'pong' } : batchResponse()));
+      const response: TokenHttpResponse = { status: 200, headers: { get: (name) => name.toLowerCase() === 'content-type' ? 'application/msgpack' : null }, body: encodeDbResponse(value) };
       return response;
     }, async openTokenSocket() { throw new Error('unexpected socket open'); }, async close() {},
   };

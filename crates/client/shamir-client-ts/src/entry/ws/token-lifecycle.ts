@@ -6,7 +6,7 @@ import { TokenTransportError, isTokenTransportErrorCode } from '../../core/proto
 import { ShamirDbError } from '../../core/support/errors.js';
 import { appError } from '../../core/protocol/token/http.js';
 import { decodeTokenBinding, decodeTokenFrame, decodeTokenPush, encodeTokenRequest } from '../../core/protocol/token/ws.js';
-import { deriveGrantExpectations, lowerDbRequest, decodeDbReply } from '../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
+import { lowerDbRequest, deriveGrantExpectations, decodeDbReply } from '../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import { encodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import type { GrantExpectation } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/grant-slot.js';
 import { decodePush, looksLikeNumericRoot } from '../../core/support/wire-dict/adapters/impl/c4k/subscription/push.js';
