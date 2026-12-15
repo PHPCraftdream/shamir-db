@@ -24,7 +24,7 @@ use crate::client::{AuthKind, LifecycleHooks};
 use crate::error::ClientError;
 use crate::schema_migration::ApplicationMigrationSet;
 use crate::tests::schema_migration::harness::{
-    admin_batch_response, bound, client_on, head_value, in_flight_value, is_status, migration_set,
+    admin_batch_response, bound, head_value, in_flight_value, is_status, migration_set,
     read_request, respond, single_admin_op, target, with_in_flight, DB,
 };
 
