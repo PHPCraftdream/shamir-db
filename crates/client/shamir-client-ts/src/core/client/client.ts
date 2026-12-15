@@ -30,7 +30,7 @@ import type {
 import { ShamirTimeoutError, ShamirDbError } from '../support/errors.js';
 import { CursorIterator } from './cursor-iterator.js';
 import type { QueryBuildable } from './cursor-iterator.js';
-import { WsFramer, encode } from '../protocol/framing.js';
+import { WsFramer, encode, decode } from '../protocol/framing.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../protocol/scram.js';
 import { signCanonical } from '../protocol/hmac.js';
 import { decodePush, looksLikeNumericRoot, type SubscriptionPush } from '../support/wire-dict/adapters/impl/c4k/subscription/push.js';

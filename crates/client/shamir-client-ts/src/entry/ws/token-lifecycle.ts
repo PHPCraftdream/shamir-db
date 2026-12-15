@@ -21,6 +21,7 @@ const MAX_SUBSCRIPTIONS = 128;
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Uint8Array); }
 
 export class TokenWsLifecycle {
+  readonly expiresAtNs: bigint;
   private readonly pending = new Map<number, Pending>();
   private readonly cursors = new Set<CursorResource>();
   private readonly subscriptions = new Map<SubId, SubscriptionResource>();

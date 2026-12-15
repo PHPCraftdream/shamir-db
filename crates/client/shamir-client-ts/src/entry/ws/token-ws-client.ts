@@ -16,6 +16,7 @@ import type { ReadQuery } from '../../core/types/read/query.js';
 import { TokenCursor } from './token-cursor.js';
 import { SubscriptionRouter } from '../../core/client/subscription-router.js';
 import type { SubscriptionEvent } from '../../core/client/subscription-router.js';
+import type { SubId } from '../../core/types/stream/subscribe.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { unsubscribeOp } from '../../core/builders/stream/subscribe.js';
 import { lowerDbRequest, deriveGrantExpectations, takeCheckedGrants } from '../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
