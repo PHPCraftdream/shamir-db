@@ -63,7 +63,7 @@ async fn commit_transport_timeout_has_one_request_and_no_replay() {
         let _ = state.pending.map.insert_sync(1, tx);
         let response =
             await_pending_response(rx, Some(Duration::from_millis(50)), &state, 1).await?;
-        wire_decode(&response).map_err(ClientError::from)
+        wire_decode(&response).map_err(|e| ClientError::Protocol(e.to_string()))
     };
     let result = crate::visibility::commit_once(&request, send).await;
     assert!(

@@ -95,7 +95,7 @@ fn logging_send(
                         shamir_query_types::wire::preflight::BodyCodec::Named,
                     )
                 })
-                .map_err(ClientError::from),
+                .map_err(|e| ClientError::Protocol(e.to_string())),
         )
     }
 }
@@ -128,7 +128,9 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
                 response: response.clone(),
             })
             .unwrap();
-            std::future::ready(wire_decode(&bytes).map_err(ClientError::from))
+            std::future::ready(
+                wire_decode(&bytes).map_err(|e| ClientError::Protocol(e.to_string())),
+            )
         },
         Some(&registry),
         "db",

@@ -16,6 +16,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_types::batch::{BatchOp, BatchResponse};
 use shamir_query_types::read::{QueryRecord, QueryResult};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_types::mpack;
 use shamir_types::types::value::Value;

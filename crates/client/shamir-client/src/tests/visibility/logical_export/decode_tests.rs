@@ -15,9 +15,8 @@ use serde_bytes::ByteBuf;
 use std::future::Future;
 
 use shamir_query_builder::ddl::migration;
-use shamir_query_types::admin::{ExportPhase, ExportStatusReceipt};
+use shamir_query_types::admin::ExportPhase;
 use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
-use shamir_query_types::read::TypedReplyDto;
 use shamir_query_types::read::{QueryRecord, QueryResult};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
@@ -65,17 +64,14 @@ fn receipt_map(fields: &[(&str, QueryValue)]) -> QueryValue {
 /// a FULLY valid `ExportStatusReceipt` map, so any failure a negative
 /// fixture induces is attributable ONLY to the fault under test.
 fn valid_done_status_payload() -> QueryValue {
-    QueryValue::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(
-        ExportStatusReceipt {
-            export_id: "exp-1".into(),
-            phase: ExportPhase::Done,
-            sections: 12,
-            items: 340,
-            bytes: 8192,
-            artifact_name: Some("dump-2026.opaque".into()),
-            failure: None,
-        },
-    )))
+    receipt_map(&[
+        ("export_id", str_value("exp-1")),
+        ("phase", str_value("done")),
+        ("sections", QueryValue::Int(12)),
+        ("items", QueryValue::Int(340)),
+        ("bytes", QueryValue::Int(8192)),
+        ("artifact_name", str_value("dump-2026.opaque")),
+    ])
 }
 
 /// Bound any await in THIS file (client call or harness read) by the
