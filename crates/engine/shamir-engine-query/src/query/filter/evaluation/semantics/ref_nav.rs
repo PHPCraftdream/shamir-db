@@ -1,9 +1,11 @@
 //! Typed navigation over batch query references (`RefStep`/`NavStep`) and
 //! numeric reply rows. Split from `resolve.rs` (lane FK-CONSUMER, part b).
 
-use shamir_query_types::read::{DVal, NavStep, OpSlot, OutputSlot, QueryResult, QueryResultValue};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{NavStep, OpSlot, OutputSlot, QueryRecord, QueryResult};
+use shamir_query_types::write::DVal;
 use shamir_types::core::interner::Interner;
-use shamir_types::types::common::{new_map_wc, TMap};
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
 use super::resolve::field_spelling;
@@ -17,8 +19,15 @@ use super::resolve::field_spelling;
 ///   directly when present.
 /// - Read results navigate the `records` array: `{1:U}` indexes a row, bare
 ///   `2` (All) fans out over all rows, `{0:F}` reads a document key,
-///   `{4:Cₒ}` reads a projected column of a slot-keyed projection row,
-///   bare `3` (Count) yields the row count, bare `5` (Identity) is a no-op.
+///   `{4:Cₒ}` reads a projected column of a slot-keyed projection row
+///   (plain `{0:F}` on a projection row is REFUSED — field and output-slot
+///   namespaces are distinct, §A rows 4–10),
+///   bare `3` (Count) yields the row count, bare `5` (Identity) resolves
+///   the row's canonical base58 record id (refused on id-less rows; never
+///   a transparent no-op on ordinary data). Whole projection rows and
+///   whole slot-keyed sub-batches resolve absent in the string-keyed
+///   `QueryValue` presentation (typed key namespaces are not losslessly
+///   representable there).
 pub(in crate::query::filter) fn resolve_query_ref_value(
     qr: &QueryResult,
     steps: &[NavStep],
@@ -42,9 +51,13 @@ pub(in crate::query::filter) fn resolve_query_ref_value(
 
 /// Extract a column of values from all records in a QueryResult (the typed
 /// form of the old `@alias[].field` column reference): `steps` begin with
-/// [`NavStep::All`] and the remainder applies per record. Records whose
-/// remaining navigation fails are skipped (absent), matching the old
-/// `filter_map` semantics.
+/// [`NavStep::All`] and the remainder applies per record. A request-directed
+/// `QueryResultValue::Call` carrying an array fans out over its elements too
+/// (§A row 7: `All` is list-fanout over whatever list the referenced result
+/// exposes — records array or Call array alike); the rest of `value` shapes
+/// have no `All` fanout and yield an empty column rather than being silently
+/// discarded into a records-only read. Records whose remaining navigation
+/// fails are skipped (absent), matching the old `filter_map` semantics.
 pub fn resolve_query_ref_column(
     qr: &QueryResult,
     steps: &[NavStep],
@@ -53,6 +66,12 @@ pub fn resolve_query_ref_column(
     let Some((NavStep::All, rest)) = steps.split_first() else {
         return Vec::new();
     };
+    if let Some(QueryResultValue::Call(DVal::Array(items))) = &qr.value {
+        return items
+            .iter()
+            .filter_map(|item| navigate_dval(item, rest, interner))
+            .collect();
+    }
     qr.records
         .iter()
         .filter_map(|record| navigate_record(record, rest, interner))
@@ -61,11 +80,11 @@ pub fn resolve_query_ref_column(
 
 /// Navigate a request-directed `QueryResultValue`.
 fn navigate_result_value(
-    value: &shamir_query_types::read::QueryResultValue,
+    value: &QueryResultValue,
     steps: &[NavStep],
     interner: &Interner,
 ) -> Option<QueryValue> {
-    use shamir_query_types::read::QueryResultValue as V;
+    use shamir_query_types::read::query_result::QueryResultValue as V;
     match value {
         V::Call(dval) => navigate_dval(dval, steps, interner),
         V::SubBatch(children) => navigate_sub_batch(children.iter(), steps, interner),
@@ -100,13 +119,14 @@ fn navigate_sub_batch<'a>(
             navigate_shamir_result(child, &steps[1..], interner)
         }
         None => {
-            // Entire sub-batch value: slot-keyed map of child results.
-            let mut out = shamir_types::types::common::new_map_wc(children.len());
-            for (slot, child) in &children {
-                let value = navigate_shamir_result(child, &[], interner)?;
-                out.insert(slot.to_string(), value);
-            }
-            Some(QueryValue::Map(out))
+            // Entire sub-batch value. `QueryValue` maps are STRING-keyed only,
+            // so the slot-keyed child namespace (`OpSlot` numeric keys) has
+            // no lossless representation; stringifying slots here would cast
+            // a typed key into presentation text and let distinct namespaces
+            // collide. Fail closed (typed absence) at this local boundary.
+            // Exact need: `QueryValue::SlotMap` (u64-keyed) or an equivalent
+            // typed slot-key carrier in the shared value type.
+            None
         }
         // Any other step has no sub-batch meaning.
         _ => None,
@@ -135,7 +155,7 @@ fn navigate_shamir_result(
 
 /// Apply steps across a records array.
 fn navigate_records(
-    records: &[shamir_query_types::read::QueryRecord],
+    records: &[QueryRecord],
     steps: &[NavStep],
     interner: &Interner,
 ) -> Option<QueryValue> {
@@ -157,18 +177,53 @@ fn navigate_records(
 
 /// Apply the remaining steps within one record.
 fn navigate_record(
-    record: &shamir_query_types::read::QueryRecord,
+    record: &QueryRecord,
     steps: &[NavStep],
     interner: &Interner,
 ) -> Option<QueryValue> {
     use shamir_query_types::read::QueryRecord as R;
-    match record {
-        R::Direct(value) => navigate_query_value(value, steps, interner),
-        R::Projection(values, _) => navigate_projection(values, steps, interner),
-        R::Full(dval, _) | R::Result(dval, _) => navigate_dval(dval, steps, interner),
+    match (record, steps.first()) {
+        // `5` (record identity) resolves ONLY the row's record-id metadata;
+        // any remaining steps then apply to the id value itself (a plain
+        // `Str`). A row without id metadata (generic decoded rows, write
+        // rows) has no identity surface and refuses — identity is never a
+        // transparent no-op on ordinary data.
+        (_, Some(NavStep::Identity)) => {
+            let id = record_identity(record)?;
+            if steps.len() == 1 {
+                Some(id)
+            } else {
+                navigate_query_value(&id, &steps[1..], interner)
+            }
+        }
+        (R::Direct(value), _) => navigate_query_value(value, steps, interner),
+        (R::Projection(values, _), _) => navigate_projection(values, steps, interner),
+        (R::Full(dval, _) | R::Result(dval, _), _) => navigate_dval(dval, steps, interner),
+        // Read rows carry `InsertedRecord { id, fields }`. Identity is the
+        // record's own `id` (consumed at the `Identity` arm above); a plain
+        // `Field` step navigates the record's field data (string-keyed
+        // `QueryValue` document, resolved by registered spelling); any other
+        // step has no write-row meaning.
+        (R::Inserted(record), Some(NavStep::Field(_))) => {
+            navigate_query_value(&record.fields, steps, interner)
+        }
+        (R::Inserted(_), _) => None,
         // Legacy/id-keyed rows have no numeric navigation surface.
-        R::Inserted(_) | R::IdBytes(_) | R::TypedReply(_) => None,
+        (R::IdBytes(_) | R::TypedReply(_), _) => None,
     }
+}
+
+/// Canonical base58 record identity of a row, when the row carries it.
+fn record_identity(record: &QueryRecord) -> Option<QueryValue> {
+    use shamir_query_types::read::QueryRecord as R;
+    let id: Option<RecordId> = match record {
+        R::Full(_, id) | R::Projection(_, id) | R::Result(_, id) => *id,
+        // Write rows: the canonical identity is `InsertedRecord.id`, read
+        // directly from the typed record (never fabricated from fields).
+        R::Inserted(record) => record.id,
+        _ => None,
+    };
+    id.map(|id| QueryValue::Str(id.to_string()))
 }
 
 fn navigate_projection(
@@ -181,20 +236,14 @@ fn navigate_projection(
             let dval = values.get(slot)?;
             navigate_dval(dval, &steps[1..], interner)
         }
-        Some(NavStep::Field(id)) => {
-            // Field access on a slot-keyed projection row: match the slot
-            // whose value is a document carrying that key.
-            for value in values.values() {
-                if let DVal::Map(map) = value {
-                    if let Some(leaf) = map.get(id) {
-                        return navigate_dval(leaf, &steps[1..], interner);
-                    }
-                }
-            }
-            None
-        }
         Some(NavStep::Count) => Some(QueryValue::Int(values.len() as i64)),
-        Some(NavStep::Identity) => navigate_projection(values, &steps[1..], interner),
+        // Identity is record metadata and was consumed at the record
+        // boundary; it is never a transparent no-op inside a projection.
+        // Plain `Field` is REFUSED on a slot-keyed projection row: scanning
+        // every slot document for the key would cross the field/output-slot
+        // namespace boundary (§A rows 4–10). Projected columns are reachable
+        // only through `ProjectedColumn(slot)`.
+        Some(NavStep::Field(_)) | Some(NavStep::Identity) => None,
         _ => None,
     }
 }
@@ -208,7 +257,9 @@ pub(crate) fn navigate_query_value<'a>(
     let mut rest = steps;
     while let Some(step) = rest.first() {
         match step {
-            NavStep::Identity => {}
+            // Identity is record-identity metadata only; inside an ordinary
+            // `QueryValue` it is refused (never a transparent no-op).
+            NavStep::Identity => return None,
             NavStep::Count => return Some(QueryValue::Int(value_len(cur) as i64)),
             NavStep::Field(id) => {
                 let spelling = field_spelling(interner, *id)?;
@@ -240,7 +291,7 @@ pub(crate) fn navigate_query_value<'a>(
                 };
                 return Some(QueryValue::List(
                     list.iter()
-                        .map(|item| navigate_query_value_owned(item.clone(), &rest[1..], interner))
+                        .map(|item| navigate_query_value(item, &rest[1..], interner))
                         .collect::<Option<Vec<_>>>()?,
                 ));
             }
@@ -268,7 +319,9 @@ fn navigate_dval(mut cur: &DVal, steps: &[NavStep], interner: &Interner) -> Opti
     let mut rest = steps;
     while let Some(step) = rest.first() {
         match step {
-            NavStep::Identity => {}
+            // Identity is record-identity metadata only; inside a `DVal`
+            // operand it is refused (never a transparent no-op).
+            NavStep::Identity => return None,
             NavStep::Count => return Some(QueryValue::Int(dval_len(cur) as i64)),
             NavStep::Field(id) => {
                 cur = match cur {
@@ -299,7 +352,7 @@ fn navigate_dval(mut cur: &DVal, steps: &[NavStep], interner: &Interner) -> Opti
                 };
                 return Some(QueryValue::List(
                     list.iter()
-                        .map(|item| dval_to_query_value(item, interner))
+                        .map(|item| navigate_dval(item, &rest[1..], interner))
                         .collect::<Option<Vec<_>>>()?,
                 ));
             }
@@ -345,27 +398,30 @@ pub(crate) fn dval_to_query_value(value: &DVal, interner: &Interner) -> Option<Q
             }
             Some(QueryValue::Map(out))
         }
-        DVal::ReflectiveKey { field, .. } => field_spelling(interner, *field).map(QueryValue::Str),
+        // Reflective keys are a distinct typed key (repo scope + field id):
+        // row 10 prohibits implicit casts to string/integer on the evaluation
+        // side, so a reflective key resolves ABSENT here; the SDK renders
+        // key values (EXT +2) at its presentation boundary.
+        DVal::ReflectiveKey { .. } => None,
         DVal::Executable(_) => None,
     }
 }
 
 /// Convert one numeric reply row to its presentation `QueryValue`.
-fn record_to_query_value(
-    record: &shamir_query_types::read::QueryRecord,
-    interner: &Interner,
-) -> Option<QueryValue> {
+fn record_to_query_value(record: &QueryRecord, interner: &Interner) -> Option<QueryValue> {
     use shamir_query_types::read::QueryRecord as R;
     match record {
         R::Direct(value) => Some(value.clone()),
         R::Full(dval, _) | R::Result(dval, _) => dval_to_query_value(dval, interner),
-        R::Projection(values, _) => {
-            let mut out = shamir_types::types::common::new_map_wc(values.len());
-            for (slot, dval) in values.iter() {
-                out.insert(slot.0.to_string(), dval_to_query_value(dval, interner)?);
-            }
-            Some(QueryValue::Map(out))
-        }
+        // A slot-keyed projection row has no lossless `QueryValue`
+        // representation: `QueryValue::Map` is string-keyed only, and
+        // stringifying `OutputSlot`s would cast a typed key into presentation
+        // text (two distinct slots would also become distinct labels only by
+        // accident). Fail closed (typed absence) at this local boundary.
+        // Exact need: a slot-keyed carrier in `QueryValue` (e.g.
+        // `QueryValue::SlotMap(TMap<u64, QueryValue>)`) owned by the shared
+        // crate.
+        R::Projection(_, _) => None,
         _ => None,
     }
 }

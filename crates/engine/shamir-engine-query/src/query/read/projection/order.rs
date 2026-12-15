@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 
 use crate::query::filter::numeric_cmp::cmp_i64_f64;
 use crate::query::read::{NullsOrder, OrderBy, OrderByItem, OrderDirection};
-use shamir_query_types::read::{FieldTarget, IdPath, OutputSlot};
+use shamir_query_types::read::{FieldTarget, IdPath};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
@@ -87,6 +87,26 @@ fn qv_sort_permutation(
 ) -> Option<Vec<usize>> {
     if order_by.items.is_empty() || records.len() <= 1 {
         return None;
+    }
+
+    // Fail closed on ambiguous label projections: `Output(slot)` targets
+    // resolve through derived labels because the `QueryValue` row carrier is
+    // string-keyed. If two declared slots share one label, the row cannot
+    // say which slot a label means — sorting would order both slots by one
+    // value. The producer (`SelectProjection::project_value`) refuses to
+    // build such rows; here we additionally refuse to sort rather than
+    // pretend. (Slot-native ordering needs a slot-keyed row carrier in the
+    // shared `QueryValue` type — reported as an exact API need.)
+    if order_by
+        .items
+        .iter()
+        .any(|item| matches!(item.field, FieldTarget::Output(_)))
+    {
+        let labels: std::collections::BTreeSet<&str> =
+            slot_keys.values().map(|s| s.as_str()).collect();
+        if labels.len() != slot_keys.len() {
+            return None;
+        }
     }
 
     // Phase 1: pre-resolve canonical sort keys per record.

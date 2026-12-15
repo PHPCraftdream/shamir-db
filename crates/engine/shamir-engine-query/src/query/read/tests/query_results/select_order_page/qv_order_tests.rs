@@ -13,7 +13,7 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::QueryValue;
 
-use super::helpers::{empty_slot_keys, order_asc, order_desc, order_field};
+use super::helpers::{empty_slot_keys, order_asc, order_desc};
 use crate::query::read::exec::{apply_distinct_qv, apply_pagination};
 use crate::query::read::order::apply_order_by_qv;
 use crate::query::read::{NullsOrder, OrderBy, OrderByItem, OrderDirection, Pagination};
@@ -435,7 +435,12 @@ fn combined_distinct_order_paginate_qv() {
 
     let mut q_sorted = q_distinct;
     let interner = Interner::default();
-    apply_order_by_qv(&mut q_sorted, &order_asc(&interner, "v"));
+    apply_order_by_qv(
+        &mut q_sorted,
+        &order_asc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
     // sorted: [1, 2, 3, 4]
 
     let (q_paged, q_info) = apply_pagination(
@@ -472,7 +477,12 @@ fn combined_with_dec_divergence_case() {
 
     let mut q_sorted = q_distinct;
     let interner = Interner::default();
-    apply_order_by_qv(&mut q_sorted, &order_asc(&interner, "v"));
+    apply_order_by_qv(
+        &mut q_sorted,
+        &order_asc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
 
     // Numeric order: 1.0 < 2.0 < 3.0
     let str_of = |qv: &QueryValue| match qv {

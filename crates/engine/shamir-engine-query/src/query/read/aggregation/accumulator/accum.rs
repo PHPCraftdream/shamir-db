@@ -10,9 +10,7 @@ use crate::query::filter::numeric_cmp::cmp_i64_f64;
 use crate::query::read::{AggFunc, AggregateField};
 use shamir_query_types::read::IdPath;
 use shamir_storage::error::{DbError, DbResult};
-use shamir_types::codecs::interned::{
-    inner_value_to_query_value, inner_value_to_query_value_with, query_value_to_inner,
-};
+use shamir_types::codecs::interned::{inner_value_to_query_value, query_value_to_inner};
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::{RecordRef, ScalarRef};
 use shamir_types::types::common::new_map_wc;
@@ -623,7 +621,7 @@ pub(in crate::query::read::aggregation) fn step_aggregate_input(
     // accumulator's own path is set to the same key — no interning involved.
     const AGG_INPUT_SYNTHETIC_KEY: u64 = u64::MAX;
     let key = InternerKey::new(AGG_INPUT_SYNTHETIC_KEY);
-    acc.field_path = Some(vec![key]);
+    acc.field_path = Some(vec![InternerKey::new(AGG_INPUT_SYNTHETIC_KEY)]);
     acc.all_field = false;
     let mut record = new_map_wc(1);
     record.insert(key, leaf);

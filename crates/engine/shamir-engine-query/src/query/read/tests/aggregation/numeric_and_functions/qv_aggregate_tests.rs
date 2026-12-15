@@ -3,14 +3,13 @@
 
 use rust_decimal::Decimal;
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_types::core::interner::Interner;
-use shamir_types::types::common::new_map_wc;
-use shamir_types::types::value::QueryValue;
 
 use crate::query::filter::eval_context::FilterContext;
 
 use crate::query::read::order::{apply_order_by_qv, apply_order_by_topk};
-use crate::query::read::tests::query_results::select_order_page::helpers::to_bytes_records;
+use crate::query::read::tests::query_results::select_order_page::helpers::{
+    empty_slot_keys, field_path, to_bytes_records,
+};
 use crate::query::read::tests::query_results::select_order_page::qv_order_tests::qv_map;
 use crate::query::read::tests::query_results::select_order_page::qv_select_tests::{
     intern, make_test_records,
@@ -20,10 +19,10 @@ use crate::query::read::{
     OrderBy, OrderByItem, OrderDirection, Select,
 };
 use shamir_query_types::filter::{Filter, FilterValue, ValueCompareOp};
-use shamir_query_types::read::{AggFunc, FieldTarget, OutputSlot};
+use shamir_query_types::read::{FieldTarget, OutputSlot};
 use shamir_types::core::interner::{Interner, InternerKey};
-use shamir_types::types::common::new_map;
-use shamir_types::types::value::InnerValue;
+use shamir_types::types::common::{new_map, new_map_wc};
+use shamir_types::types::value::{InnerValue, QueryValue};
 
 // ── Stage E: aggregate pipeline QueryValue assertions ───────────────────────
 
@@ -376,8 +375,8 @@ fn make_dec_test_records(interner: &Interner) -> Vec<InnerValue> {
 fn aggregate_sum_over_dec_column() {
     let interner = Interner::default();
     let records = make_dec_test_records(&interner);
-    let field = AggregateField::Field(vec!["price".into()]);
-    let mut acc = AggAccum::new(AggFunc::Sum, &field, &interner);
+    let field = AggregateField::Field(field_path(&interner, &["price"]));
+    let mut acc = AggAccum::new(AggFunc::Sum, &field);
     for rec in &records {
         acc.step(rec);
     }
@@ -391,8 +390,8 @@ fn aggregate_sum_over_dec_column() {
 fn aggregate_avg_over_dec_column() {
     let interner = Interner::default();
     let records = make_dec_test_records(&interner);
-    let field = AggregateField::Field(vec!["price".into()]);
-    let mut acc = AggAccum::new(AggFunc::Avg, &field, &interner);
+    let field = AggregateField::Field(field_path(&interner, &["price"]));
+    let mut acc = AggAccum::new(AggFunc::Avg, &field);
     for rec in &records {
         acc.step(rec);
     }
@@ -407,8 +406,8 @@ fn aggregate_avg_over_dec_column() {
 fn aggregate_min_over_dec_column() {
     let interner = Interner::default();
     let records = make_dec_test_records(&interner);
-    let field = AggregateField::Field(vec!["price".into()]);
-    let mut acc = AggAccum::new(AggFunc::Min, &field, &interner);
+    let field = AggregateField::Field(field_path(&interner, &["price"]));
+    let mut acc = AggAccum::new(AggFunc::Min, &field);
     for rec in &records {
         acc.step(rec);
     }
@@ -423,8 +422,8 @@ fn aggregate_min_over_dec_column() {
 fn aggregate_max_over_dec_column() {
     let interner = Interner::default();
     let records = make_dec_test_records(&interner);
-    let field = AggregateField::Field(vec!["price".into()]);
-    let mut acc = AggAccum::new(AggFunc::Max, &field, &interner);
+    let field = AggregateField::Field(field_path(&interner, &["price"]));
+    let mut acc = AggAccum::new(AggFunc::Max, &field);
     for rec in &records {
         acc.step(rec);
     }
@@ -445,7 +444,12 @@ fn order_by_dec_numeric_not_lexicographic() {
     ];
 
     let interner = Interner::default();
-    apply_order_by_qv(&mut qvs, &order_asc(&interner, "v"));
+    apply_order_by_qv(
+        &mut qvs,
+        &order_asc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
 
     // Numeric ascending: 2.0, 9.5, 10.5.
     assert_eq!(qvs[0]["v"], QueryValue::Dec("2.0".parse().unwrap()));
@@ -463,7 +467,12 @@ fn order_by_dec_desc() {
     ];
 
     let interner = Interner::default();
-    apply_order_by_qv(&mut qvs, &order_desc(&interner, "v"));
+    apply_order_by_qv(
+        &mut qvs,
+        &order_desc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
 
     assert_eq!(qvs[0]["v"], QueryValue::Dec("10.5".parse().unwrap()));
     assert_eq!(qvs[1]["v"], QueryValue::Dec("9.5".parse().unwrap()));
@@ -483,7 +492,12 @@ fn order_by_cross_type_dec_int_f64() {
     ];
 
     let interner = Interner::default();
-    apply_order_by_qv(&mut qvs, &order_asc(&interner, "v"));
+    apply_order_by_qv(
+        &mut qvs,
+        &order_asc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
 
     // Numeric ascending: Int(2), Dec(5.0), Dec(9.5), F64(10.5).
     assert_eq!(qvs[0]["v"], QueryValue::Int(2));
@@ -561,7 +575,12 @@ fn order_by_mixed_int_and_big_sorts_numerically() {
     ];
 
     let interner = Interner::default();
-    apply_order_by_qv(&mut qvs, &order_asc(&interner, "v"));
+    apply_order_by_qv(
+        &mut qvs,
+        &order_asc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
 
     // Numeric ascending: Int(50) < Int(100) < Big(i64::MAX+1) < Big(u64::MAX).
     assert_eq!(qvs[0]["v"], QueryValue::Int(50));
@@ -590,7 +609,12 @@ fn order_by_big_vs_big_desc_exact() {
     ];
 
     let interner = Interner::default();
-    apply_order_by_qv(&mut qvs, &order_desc(&interner, "v"));
+    apply_order_by_qv(
+        &mut qvs,
+        &order_desc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
 
     assert_eq!(qvs[0]["v"], QueryValue::Big(bigger));
     assert_eq!(qvs[1]["v"], QueryValue::Big(huge));

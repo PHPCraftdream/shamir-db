@@ -44,10 +44,34 @@ pub(in crate::query::read) fn build_aggregate_object(
     let mut obj: indexmap::IndexMap<String, QueryValue, shamir_collections::THasher> =
         new_map_wc(select.items.len());
 
+    // Fail closed on duplicate derived labels: this row carrier is a
+    // STRING-keyed `QueryValue::Map` (no typed slot carrier is available in
+    // the shared value type), so two select items deriving the same default
+    // label (e.g. two unaliased `expr` items) cannot both be represented —
+    // silently overwriting would let HAVING read the wrong value and would
+    // silently drop an output. Exact limit: grouped rows need a slot-keyed
+    // carrier (e.g. `QueryValue::SlotMap(TMap<u64, QueryValue>)`) in the
+    // shared crate before slot-native group output can exist.
+    fn checked_insert(
+        obj: &mut indexmap::IndexMap<String, QueryValue, shamir_collections::THasher>,
+        key: String,
+        value: QueryValue,
+    ) -> DbResult<()> {
+        if obj.contains_key(&key) {
+            return Err(DbError::Validation(format!(
+                "grouped SELECT derives the output label {:?} more than once; the \
+                 string-keyed grouped row cannot represent both — use distinct aliases",
+                key
+            )));
+        }
+        obj.insert(key, value);
+        Ok(())
+    }
+
     // Add group key values if provided
     if let Some(keys) = group_key_values {
         for (key, val) in keys {
-            obj.insert(key.clone(), val.clone());
+            checked_insert(&mut obj, key.clone(), val.clone())?;
         }
     }
 
@@ -70,10 +94,11 @@ pub(in crate::query::read) fn build_aggregate_object(
             SelectItem::CountAll { .. } => {
                 // Default label: `count` (slot = item ordinal; labels are
                 // presentation-only and never the slot number).
-                obj.insert(
+                checked_insert(
+                    &mut obj,
                     "count".to_string(),
                     QueryValue::Int(group_records.len() as i64),
-                );
+                )?;
             }
             SelectItem::Aggregate {
                 func,
@@ -98,9 +123,10 @@ pub(in crate::query::read) fn build_aggregate_object(
                     continue;
                 };
                 let key = last_segment_spelling(interner, id_path)?;
-                if !obj.contains_key(&key) {
-                    field_slots.push((key, path));
-                }
+                // No containment pre-filter: a colliding label must FAIL at
+                // insert time (see `checked_insert`), never silently drop
+                // this field projection.
+                field_slots.push((key, path));
             }
             SelectItem::AggregateFn {
                 name,
@@ -254,7 +280,7 @@ pub(in crate::query::read) fn build_aggregate_object(
         } else {
             acc.finish(interner)
         };
-        obj.insert(key, value);
+        checked_insert(&mut obj, key, value)?;
     }
 
     for (key, _, _, agg, _) in fn_slots {
@@ -265,7 +291,7 @@ pub(in crate::query::read) fn build_aggregate_object(
             },
             None => QueryValue::Null,
         };
-        obj.insert(key, qv);
+        checked_insert(&mut obj, key, qv)?;
     }
 
     // Resolve field-projection fallbacks from the first record (rare path).
@@ -299,7 +325,7 @@ pub(in crate::query::read) fn build_aggregate_object(
                 }
             })
             .unwrap_or(QueryValue::Null);
-        obj.insert(key, val);
+        checked_insert(&mut obj, key, val)?;
     }
 
     // Scalar functions in a group SELECT: evaluate against the group's first
@@ -335,7 +361,7 @@ pub(in crate::query::read) fn build_aggregate_object(
                     view.with_ref(|r| resolve_filter_query(&fv, r, &fn_ctx))
                 })
                 .unwrap_or(QueryValue::Null);
-            obj.insert(key, val);
+            checked_insert(&mut obj, key, val)?;
         }
     }
 
@@ -473,7 +499,7 @@ pub(in crate::query::read) fn select_output_keys(
             SelectItem::All => continue,
         };
         if let Some(slot) = item_alias_slot(item) {
-            keys.insert(slot, label);
+            keys.insert(slot.0, label);
         }
     }
     Ok(keys)

@@ -16,7 +16,9 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
-use shamir_query_types::read::{FieldTarget, IdPath, OutputSlot, SelectExpr, SelectExprValue};
+use shamir_query_types::read::{
+    FieldId, FieldTarget, IdPath, OutputSlot, SelectExpr, SelectExprValue,
+};
 
 use crate::query::filter::{Cond, Filter, FilterValue};
 use crate::query::read::select_projection::SelectProjection;
@@ -24,6 +26,21 @@ use crate::query::read::{Select, SelectItem};
 
 /// Build an InnerValue::Map with the given string keys, interning them into
 /// `interner`, and associate the provided values.
+fn fid(interner: &Interner, name: &str) -> FieldId {
+    FieldId::new(interner.touch_ind(name).unwrap().into_key().id())
+        .expect("test interner ids are nonzero")
+}
+
+fn id_path(interner: &Interner, names: &[&str]) -> IdPath {
+    IdPath::new(names.iter().map(|n| fid(interner, n)).collect()).expect("test paths are nonempty")
+}
+
+fn fv_field_ref(interner: &Interner, names: &[&str]) -> FilterValue {
+    FilterValue::FieldRef {
+        path: FieldTarget::Source(id_path(interner, names)),
+    }
+}
+
 fn make_record(interner: &Interner, fields: Vec<(&str, InnerValue)>) -> InnerValue {
     let mut m = new_map_wc(fields.len());
     for (k, v) in fields {
@@ -561,11 +578,46 @@ fn select_star_alone_still_works() {
 // silently last-write-wins.
 // ============================================================================
 
-/// Before the fix: two unaliased `SelectItem::Expression` items both
-/// defaulted to the literal key `"expr"`, so the second silently overwrote
-/// the first in the output map. Must now be a validation error.
+/// Two unaliased `SelectItem::Expression` items both default to the literal
+/// key `"expr"`, but they occupy DISTINCT numeric output slots and must both
+/// project: slot-keyed projection keeps each value, and a duplicated slot
+/// (not a duplicated label) is the plan error.
 #[test]
-fn two_unaliased_expressions_collide_and_are_rejected() {
+fn two_expressions_with_distinct_slots_both_project() {
+    let interner = Arc::new(Interner::new());
+    let record = make_record(&interner, vec![("x", InnerValue::Int(1))]);
+    let one = || SelectExpr::Literal {
+        value: SelectExprValue::Int(1),
+    };
+    let two = SelectExpr::Literal {
+        value: SelectExprValue::Int(2),
+    };
+    let select = Select {
+        items: vec![
+            SelectItem::Expression {
+                expr: one(),
+                alias: OutputSlot(5),
+            },
+            SelectItem::Expression {
+                expr: two,
+                alias: OutputSlot(6),
+            },
+        ],
+        distinct: false,
+    };
+    let proj = SelectProjection::new(&select, &interner, ScalarResolver::builtins_only())
+        .expect("distinct slots with a shared derived label must project");
+    let slots = proj
+        .project_slots(&record, &interner)
+        .expect("slot-keyed projection");
+    assert_eq!(slots.get(&5), Some(&QueryValue::Int(1)));
+    assert_eq!(slots.get(&6), Some(&QueryValue::Int(2)));
+}
+
+/// Two items declaring the SAME output slot is a plan error: the slot, not
+/// the derived label, is the output identity.
+#[test]
+fn duplicate_output_slot_is_rejected() {
     let interner = Arc::new(Interner::new());
     let one = || SelectExpr::Literal {
         value: SelectExprValue::Int(1),
@@ -578,7 +630,7 @@ fn two_unaliased_expressions_collide_and_are_rejected() {
             },
             SelectItem::Expression {
                 expr: one(),
-                alias: OutputSlot(6),
+                alias: OutputSlot(5),
             },
         ],
         distinct: false,
@@ -587,8 +639,8 @@ fn two_unaliased_expressions_collide_and_are_rejected() {
     match result {
         Err(shamir_storage::error::DbError::Validation(_)) => {}
         other => panic!(
-            "two unaliased expressions colliding on the default 'expr' key must be \
-             rejected with a Validation error, not silently last-write-wins; got {}",
+            "two items sharing one output slot must be rejected with a Validation \
+             error; got {}",
             match other {
                 Ok(_) => "Ok(..)".to_string(),
                 Err(e) => format!("Err({e})"),
@@ -597,12 +649,20 @@ fn two_unaliased_expressions_collide_and_are_rejected() {
     }
 }
 
-/// A field and a function colliding on the SAME derived label must be
-/// rejected — the collision check covers all item kinds and is now
-/// label-based (slots are numeric and cannot collide as labels).
+/// A field and a function may share a derived label while occupying
+/// distinct slots — both project, each under its own slot. The shared label
+/// here is genuinely identical: the field's last path segment and the
+/// function name are both `strings/upper`.
 #[test]
-fn field_and_function_colliding_on_derived_label_is_rejected() {
+fn field_and_function_with_shared_label_project_in_distinct_slots() {
     let interner = Arc::new(Interner::new());
+    let record = make_record(
+        &interner,
+        vec![
+            ("strings/upper", InnerValue::Str("Ann".into())),
+            ("name", InnerValue::Str("Ann".into())),
+        ],
+    );
     let select = Select {
         items: vec![
             SelectItem::Field {
@@ -617,10 +677,19 @@ fn field_and_function_colliding_on_derived_label_is_rejected() {
         ],
         distinct: false,
     };
-    let result = SelectProjection::new(&select, &interner, ScalarResolver::builtins_only());
+    let proj = SelectProjection::new(&select, &interner, ScalarResolver::builtins_only())
+        .expect("distinct slots with a shared derived label must project");
+    let slots = proj
+        .project_slots(&record, &interner)
+        .expect("slot-keyed projection");
+    assert_eq!(slots.get(&0), Some(&QueryValue::Str("Ann".into())));
+    assert_eq!(slots.get(&1), Some(&QueryValue::Str("ANN".into())));
+    // The label-keyed `project_value` output REFUSES to collapse the two
+    // shared-label slots into one string key: it fails closed instead of
+    // silently dropping one slot's value.
     assert!(
-        result.is_err(),
-        "a field and a function colliding on the same derived label must be rejected"
+        proj.project_value(&record, &interner).is_err(),
+        "shared derived labels must refuse the string-keyed projection"
     );
 }
 
@@ -657,6 +726,42 @@ fn field_and_expression_with_distinct_labels_both_survive() {
         }
         _ => panic!("expected QueryValue::Map"),
     }
+}
+
+/// Two distinct slots sharing the derived default label `expr` refuse the
+/// label-keyed `project_value` output (typed refusal) while `project_slots`
+/// still carries both values — the string map must not silently collapse.
+#[test]
+fn project_value_refuses_shared_label_across_distinct_slots() {
+    let interner = Arc::new(Interner::new());
+    let record = make_record(&interner, vec![("x", InnerValue::Int(1))]);
+    let select = Select {
+        items: vec![
+            SelectItem::Expression {
+                expr: SelectExpr::Literal {
+                    value: SelectExprValue::Int(1),
+                },
+                alias: OutputSlot(5),
+            },
+            SelectItem::Expression {
+                expr: SelectExpr::Literal {
+                    value: SelectExprValue::Int(2),
+                },
+                alias: OutputSlot(6),
+            },
+        ],
+        distinct: false,
+    };
+    let proj = SelectProjection::new(&select, &interner, ScalarResolver::builtins_only())
+        .expect("distinct slots project");
+    let slots = proj.project_slots(&record, &interner).unwrap();
+    assert_eq!(slots.get(&5), Some(&QueryValue::Int(1)));
+    assert_eq!(slots.get(&6), Some(&QueryValue::Int(2)));
+    let err = proj.project_value(&record, &interner);
+    assert!(
+        err.is_err(),
+        "two slots sharing the label `expr` must refuse the label-keyed output"
+    );
 }
 
 // ============================================================================
@@ -721,8 +826,12 @@ fn unknown_scalar_function_in_select_produces_documented_null() {
     let proj = SelectProjection::new(&select, &interner, ScalarResolver::builtins_only()).unwrap();
     let qval = proj.project_value(&record, &interner).unwrap();
     match &qval {
+        // A Function item's derived label is the FUNCTION NAME (not "expr").
         QueryValue::Map(m) => {
-            assert_eq!(m.get("expr"), Some(&QueryValue::Null));
+            assert_eq!(
+                m.get("this_function_does_not_exist"),
+                Some(&QueryValue::Null)
+            );
         }
         _ => panic!("expected QueryValue::Map"),
     }

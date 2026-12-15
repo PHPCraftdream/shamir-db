@@ -38,7 +38,9 @@ use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::query_ref_cache::{
     prescan_query_ref_cache, query_ref_key, QueryRefCache,
 };
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{FieldId, NavStep, OpSlot};
+use shamir_query_types::write::DVal;
 
 use crate::query::filter::{Cond, Filter, FilterValue, FnCall};
 use crate::query::read::select_projection::SelectProjection;
@@ -46,8 +48,8 @@ use crate::query::read::{QueryRecord, QueryResult};
 
 /// A minimal `QueryResult` carrying a Call-result `value` (the value-first
 /// path — `resolve_query_ref_value` applies `path` to `value`, not `records`).
-fn call_result(value: QueryValue) -> QueryResult {
-    QueryResult::with_value(value)
+fn call_result(value: DVal) -> QueryResult {
+    QueryResult::with_value(QueryResultValue::Call(value))
 }
 
 /// A minimal `QueryResult` carrying one `Direct` record (the Read-records
@@ -223,7 +225,7 @@ fn once_lock_populated_lazily_on_first_call() {
     );
 
     // Run one resolve against a populated resolved_refs.
-    let refs = refs_of(0, call_result(QueryValue::Int(42)));
+    let refs = refs_of(0, call_result(DVal::Int(42)));
     let ctx = FilterContext::new(&interner, &refs).with_query_ref_cache(&cache);
     let rec = null_record();
     let out = resolve_filter_query(&fv, &rec, &ctx);
@@ -265,7 +267,7 @@ fn cached_and_uncached_query_ref_identical_across_two_scans() {
     let fv = FilterValue::query_ref(OpSlot(0));
 
     // ── Scan A: resolved_refs["q"] = Call result value Int(42) ─────────
-    let refs_a = refs_of(0, call_result(QueryValue::Int(42)));
+    let refs_a = refs_of(0, call_result(DVal::Int(42)));
     let mut cache_a: QueryRefCache = new_map();
     prescan_query_ref_cache(&fv, &mut cache_a);
     let ctx_cached_a = FilterContext::new(&interner, &refs_a).with_query_ref_cache(&cache_a);
@@ -282,7 +284,7 @@ fn cached_and_uncached_query_ref_identical_across_two_scans() {
     // A FRESH cache (built + prescanned for THIS scan, mirroring
     // SelectProjection's per-query rebuild). If the cache were naively
     // reused from scan A, scan B would wrongly return Int(42).
-    let refs_b = refs_of(0, call_result(QueryValue::Str("hello".to_string())));
+    let refs_b = refs_of(0, call_result(DVal::String("hello".to_string())));
     let mut cache_b: QueryRefCache = new_map();
     prescan_query_ref_cache(&fv, &mut cache_b);
     let ctx_cached_b = FilterContext::new(&interner, &refs_b).with_query_ref_cache(&cache_b);
@@ -322,9 +324,7 @@ fn cached_uncached_identical_for_records_path() {
         OpSlot(0),
         vec![
             NavStep::Index(0),
-            NavStep::Field(shamir_types::core::interner::InternerKey::new(
-                score_id.get(),
-            )),
+            NavStep::Field(FieldId::new(score_id.get()).expect("nonzero")),
         ],
     );
 
@@ -420,7 +420,7 @@ fn select_projection_wires_query_ref_cache_and_evaluates_per_record() {
         }],
         distinct: false,
     };
-    let refs = refs_of(0, call_result(QueryValue::Str("hello".into())));
+    let refs = refs_of(0, call_result(DVal::String("hello".into())));
     let ctx = FilterContext::new(&interner, &refs);
 
     // Built ONCE — this populates `funcs_query_ref_cache` internally via
@@ -458,7 +458,7 @@ fn select_projection_wires_query_ref_cache_and_evaluates_per_record() {
 
     // Rebind after the old cell was populated. Reusing its HELLO snapshot
     // would incorrectly make this execution sticky.
-    let refs_next = refs_of(0, call_result(QueryValue::Str("next".into())));
+    let refs_next = refs_of(0, call_result(DVal::String("next".into())));
     let ctx_next = FilterContext::new(&interner, &refs_next);
     let proj_next = proj.with_context(&ctx_next);
     let QueryValue::Map(next) = proj_next.project_value(&rec_a, &interner).unwrap() else {

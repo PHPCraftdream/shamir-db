@@ -7,9 +7,9 @@
 //! refused on the wire.
 
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::write::DVal;
 use shamir_types::types::common::{new_map, new_map_wc};
 
 use crate::query::write::{
@@ -213,7 +213,7 @@ fn test_update_returning_uses_record_identity_or_one_segment_paths() {
         where_clause: None,
         set: record(&[(2, DVal::Int(5))]),
         select: Some(UpdateSelect {
-            return_mode: UpdateReturnMode::After,
+            return_mode: UpdateReturnMode::Changed,
             fields: Some(vec![
                 FieldTarget::Source(path(2)),
                 FieldTarget::RecordIdentity,
@@ -222,7 +222,7 @@ fn test_update_returning_uses_record_identity_or_one_segment_paths() {
         expected_version: None,
     };
     let select = op.select.expect("returning present");
-    assert_eq!(select.return_mode, UpdateReturnMode::After);
+    assert_eq!(select.return_mode, UpdateReturnMode::Changed);
     let fields = select.fields.expect("fields present");
     assert!(matches!(fields[1], FieldTarget::RecordIdentity));
 }
@@ -246,6 +246,8 @@ fn test_delete_requires_predicate_and_roundtrips() {
     let bytes = wire_encode(&op).expect("encode DeleteOp");
     let back: DeleteOp = wire_decode(&bytes).expect("decode DeleteOp");
     assert_eq!(back.delete_from, op.delete_from);
+    assert_eq!(back.where_clause, op.where_clause);
+    assert_eq!(back.select, op.select);
 }
 
 // ============================================================================
@@ -271,17 +273,34 @@ fn test_set_key_and_value_are_numeric_dvals() {
 // ============================================================================
 
 #[test]
-fn test_named_record_shape_is_refused_on_wire() {
-    // A record whose keys are strings (the retired named grammar) must not
-    // decode as a numeric `DVal` document: document keys are `FieldId`s and
-    // a key "42" is one dictionary lookup, never field id 42.
-    let named_bytes =
+fn test_empty_map_is_valid_empty_dval_map() {
+    // An empty map carries no string keys, so it is a VALID `DVal::Map`
+    // (zero entries): emptiness is not the retired named grammar. Only a
+    // map with a name-bearing key is refused (see the hostile-key test).
+    let bytes =
         rmp_serde::to_vec_named(&shamir_types::types::value::QueryValue::Map(new_map_wc(0)))
-            .expect("encode legacy named shape");
-    let decoded: Result<DVal, _> = wire_decode(&named_bytes);
+            .expect("encode empty map");
+    let decoded: DVal = wire_decode(&bytes).expect("empty map is a valid DVal::Map");
+    assert_eq!(decoded, DVal::Map(new_map_wc(0)));
+}
+
+/// A genuine hostile string-key document (a field-spelling key riding on the
+/// retired named grammar, not an empty map) must be refused: document keys on
+/// the numeric wire are `FieldId`s only, and a name-bearing key is one
+/// dictionary lookup, never admissible as text.
+#[test]
+fn test_hostile_string_key_document_is_refused_on_wire() {
+    let mut hostile = new_map_wc(1);
+    hostile.insert(
+        "secret_field".to_owned(),
+        shamir_types::types::value::QueryValue::Str("y".into()),
+    );
+    let bytes = rmp_serde::to_vec_named(&shamir_types::types::value::QueryValue::Map(hostile))
+        .expect("encode hostile named document");
+    let decoded: Result<DVal, _> = wire_decode(&bytes);
     assert!(
         decoded.is_err(),
-        "named/untagged document must be refused by the numeric wire decoder"
+        "string-keyed document must be refused by the numeric wire decoder"
     );
 }
 

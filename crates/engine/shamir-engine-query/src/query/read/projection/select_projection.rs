@@ -30,11 +30,12 @@ pub struct SelectProjection {
     /// as `InternerKey` (not raw `u64`) so `project_value` can pass the path
     /// straight to `RecordRef::materialize_at` without re-wrapping each
     /// segment per record.
-    pub(in crate::query::read) fields: Vec<(Option<Vec<InternerKey>>, String)>,
-    /// Scalar-function projections: (output key, FnCall-shaped FilterValue).
+    pub(in crate::query::read) fields: Vec<(Option<Vec<InternerKey>>, OutputSlot, String)>,
+    /// Scalar-function projections: (output slot, output key, FnCall-shaped
+    /// FilterValue).
     /// Evaluated per record via `resolve_filter_value`, reusing the filter
     /// value model (`$ref` / literals / nested `$fn`).
-    pub(in crate::query::read) funcs: Vec<(String, FilterValue)>,
+    pub(in crate::query::read) funcs: Vec<(OutputSlot, String, FilterValue)>,
     /// Execution-local resolved references and parameter bindings, keyed by
     /// the typed operation/binding slots.
     pub(in crate::query::read) resolved_refs: TMap<u64, QueryResult>,
@@ -164,7 +165,7 @@ impl SelectProjection {
                             _ => None,
                         };
                         let key = field_source_label(interner, path)?;
-                        fields.push((interned, key));
+                        fields.push((interned, alias_slot, key.clone()));
                         // `alias` is a required `OutputSlot` (item ordinal on
                         // the wire); the derived label is presentation-only.
                         output_keys.insert(alias_slot.0, key.clone());
@@ -179,7 +180,7 @@ impl SelectProjection {
                             call: FnCall::complex(name.clone(), args.clone()),
                         };
                         output_keys.insert(alias_slot.0, key.clone());
-                        funcs.push((key, fv));
+                        funcs.push((alias_slot, key, fv));
                     }
                     SelectItem::Expression {
                         expr,
@@ -199,34 +200,25 @@ impl SelectProjection {
                         // (`SelectItem::Expression`, `read/select.rs`).
                         let key = "expr".to_string();
                         output_keys.insert(alias_slot.0, key.clone());
-                        funcs.push((key, expr.to_filter_value()));
+                        funcs.push((alias_slot, key, expr.to_filter_value()));
                     }
                     _ => {}
                 }
             }
 
-            // #1069 Defect 2: every unaliased `SelectItem::Expression`
-            // defaulted to the SAME literal key `"expr"` (and any two items
-            // — aliased or not, field/function/expression — could collide on
-            // an explicit or defaulted key), so `obj.insert` in
-            // `project_value` silently last-write-wins over the earlier
-            // column. Validate output-key uniqueness across `fields` + `funcs`
-            // combined, up front, once per query compile — not per record.
-            let mut seen_keys: shamir_types::types::common::TSet<&str> =
+            // Output identity is the numeric slot, not the derived label:
+            // two items (e.g. two unaliased expressions) may share the default
+            // label text while occupying distinct slots, and both must
+            // project. Only a genuinely duplicated slot is a plan error.
+            let mut seen_slots =
                 shamir_types::types::common::new_set_wc(fields.len() + funcs.len());
-            for (_, key) in &fields {
-                if !seen_keys.insert(key.as_str()) {
+            let field_slots = fields.iter().map(|(_, slot, _)| slot);
+            let func_slots = funcs.iter().map(|(slot, _, _)| slot);
+            for slot in field_slots.chain(func_slots) {
+                if !seen_slots.insert(slot.0) {
                     return Err(shamir_storage::error::DbError::Validation(format!(
-                        "SELECT projection has a duplicate output column name '{key}' — \
-                         the derived labels collide; distinct output slots alone do not disambiguate."
-                    )));
-                }
-            }
-            for (key, _) in &funcs {
-                if !seen_keys.insert(key.as_str()) {
-                    return Err(shamir_storage::error::DbError::Validation(format!(
-                        "SELECT projection has a duplicate output column name '{key}' — \
-                         the derived labels collide; distinct output slots alone do not disambiguate."
+                        "SELECT projection declares output slot {} more than once",
+                        slot.0
                     )));
                 }
             }
@@ -290,7 +282,11 @@ impl SelectProjection {
         self.resolved_refs = ctx.resolved_refs.clone();
         self.params = ctx.params.clone();
         self.scalars = ctx.scalars.clone();
-        self.output_keys = ctx.output_keys.clone();
+        // Output-slot labels are PROJECTION-OWNED (derived once in `new` from
+        // this projection's declared items). Rebinding to an execution
+        // context must not replace them with the context's (possibly empty)
+        // label map — a default SELECT context carries no labels and would
+        // silently produce an empty-label projection.
         self.interner_overlay = ctx.interner_overlay.clone();
         self.interner_overlay_ids = ctx.interner_overlay_ids.clone();
         for cell in self.funcs_query_ref_cache.values_mut() {
@@ -355,8 +351,51 @@ impl SelectProjection {
         if self.fields.is_empty() && self.funcs.is_empty() {
             return Ok(QueryValue::Map(shamir_types::types::common::new_map_wc(0)));
         }
-        let mut obj = shamir_types::types::common::new_map_wc(self.fields.len() + self.funcs.len());
-        for (interned_path, key) in &self.fields {
+        let slots = self.project_slots(record, interner)?;
+        // The string map is derived from the slot-keyed projection: if two
+        // output slots share a derived label (e.g. two unaliased `expr`
+        // items), the label-keyed `QueryValue::Map` cannot represent both —
+        // silently collapsing them would lose an output value and let ORDER
+        // BY / HAVING sort both by one. Refuse with a typed error instead;
+        // slot-native consumers use `project_slots`.
+        for (slot, key) in &self.output_keys {
+            if let Some((other_slot, _)) =
+                self.output_keys.iter().find(|(other_slot, other_key)| {
+                    *other_slot != slot && other_key == key && other_slot < slot
+                })
+            {
+                return Err(CodecError::Encode(format!(
+                    "SELECT projection output slots {} and {} share the derived label {:?}; \
+                     the string-keyed output cannot represent both — use distinct aliases",
+                    other_slot.0, slot.0, key
+                )));
+            }
+        }
+        let mut obj = shamir_types::types::common::new_map_wc(slots.len());
+        for (slot, key) in &self.output_keys {
+            if let Some(val) = slots.get(slot) {
+                obj.insert(key.clone(), val.clone());
+            }
+        }
+        Ok(QueryValue::Map(obj))
+    }
+
+    /// Slot-native projection: evaluate every declared output slot for one
+    /// record, keyed by its numeric `OutputSlot` (never by label text).
+    ///
+    /// This is the slot-preserving representation the label-keyed
+    /// `project_value` row is derived from: two slots that share a derived
+    /// default label (e.g. two unaliased expressions) both keep their own
+    /// value here, and ORDER BY / HAVING slot resolution consumes slot keys
+    /// directly rather than searching row labels.
+    pub(in crate::query::read) fn project_slots(
+        &self,
+        record: &(impl RecordRef + ?Sized),
+        interner: &Interner,
+    ) -> Result<TMap<u64, QueryValue>, CodecError> {
+        let mut slots: TMap<u64, QueryValue> =
+            shamir_types::types::common::new_map_wc(self.fields.len() + self.funcs.len());
+        for (interned_path, slot, _) in &self.fields {
             // F10: `interned_path` is already `&Vec<InternerKey>` — pass
             // directly to `materialize_at` (no per-row `SmallVec` rebuild).
             let val = match interned_path
@@ -375,7 +414,7 @@ impl SelectProjection {
                 }
                 None => QueryValue::Null,
             };
-            obj.insert(key.clone(), val);
+            slots.insert(slot.0, val);
         }
         if !self.funcs.is_empty() {
             let ctx = FilterContext::new(interner, &self.resolved_refs)
@@ -387,7 +426,7 @@ impl SelectProjection {
                 .with_cond_cache(&self.funcs_cond_cache)
                 .with_field_path_cache(&self.funcs_field_path_cache)
                 .with_query_ref_cache(&self.funcs_query_ref_cache);
-            for (key, fv) in &self.funcs {
+            for (slot, _, fv) in &self.funcs {
                 // #1069 Defect 3 — DOCUMENTED, DELIBERATE alpha-scope
                 // decision (not an accidental fallthrough): `resolve_filter_query`
                 // returns `Option<QueryValue>` by design, and folds EVERY
@@ -414,10 +453,10 @@ impl SelectProjection {
                 // indistinguishable `Null` in the output today, by design,
                 // not by accident.
                 let val = resolve_filter_query(fv, record, &ctx).unwrap_or(QueryValue::Null);
-                obj.insert(key.clone(), val);
+                slots.insert(slot.0, val);
             }
         }
-        Ok(QueryValue::Map(obj))
+        Ok(slots)
     }
 }
 

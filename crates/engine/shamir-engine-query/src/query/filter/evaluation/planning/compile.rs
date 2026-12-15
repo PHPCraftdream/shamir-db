@@ -184,6 +184,13 @@ fn compile_non_pattern(filter: &Filter) -> FilterNode {
                 "lte" => CompareOp::Lte,
                 _ => return FilterNode::False,
             };
+            // Fail closed: `expr_args` are extra scalar-call arguments the
+            // compiled `IndexExpr` cannot carry (it wraps only the field).
+            // Silently discarding them would change the comparison's
+            // meaning; a nonempty argument list refuses to compile.
+            if expr_args.is_some() {
+                return FilterNode::False;
+            }
             match build_index_expr(expr_op, field) {
                 Some(expr) => FilterNode::ComputedCompare {
                     expr: Box::new(expr),

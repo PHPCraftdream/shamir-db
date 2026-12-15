@@ -22,7 +22,9 @@ use crate::query::filter::{Filter, FilterExpr, FilterExprOp, FilterValue, FnCall
 use shamir_types::core::interner::Interner;
 use shamir_types::types::value::QueryValue;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, make_alice_record};
+use crate::query::filter::tests::eval_tests::shared::helpers::{
+    empty_refs, id_path, make_alice_record,
+};
 use std::cmp::Ordering;
 
 // ============================================================================
@@ -324,7 +326,12 @@ fn order_by_mixed_int_and_big_close_values_exact_total_order() {
     ];
 
     let interner = Interner::default();
-    apply_order_by_qv(&mut qvs, &order_asc(&interner, "v"));
+    apply_order_by_qv(
+        &mut qvs,
+        &order_asc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
 
     assert_eq!(qvs[0]["v"], QueryValue::Int(i64::MAX - 1));
     assert_eq!(qvs[1]["v"], QueryValue::Int(i64::MAX));
@@ -537,7 +544,12 @@ fn order_by_mixed_int_and_f64_negative_fractional_exact_total_order() {
     ];
 
     let interner = Interner::default();
-    apply_order_by_qv(&mut qvs, &order_asc(&interner, "v"));
+    apply_order_by_qv(
+        &mut qvs,
+        &order_asc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
 
     assert_eq!(qvs[0]["v"], QueryValue::Int(-6));
     assert_eq!(qvs[1]["v"], QueryValue::Int(-5));
@@ -597,7 +609,12 @@ fn order_by_mixed_int_and_f64_close_values_exact_total_order() {
     ];
 
     let interner = Interner::default();
-    apply_order_by_qv(&mut qvs, &order_asc(&interner, "v"));
+    apply_order_by_qv(
+        &mut qvs,
+        &order_asc(&interner, "v"),
+        &interner,
+        &empty_slot_keys(),
+    );
 
     assert_eq!(qvs[0]["v"], QueryValue::F64(c as f64));
     assert_eq!(qvs[1]["v"], QueryValue::Int(b));

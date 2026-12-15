@@ -277,7 +277,12 @@ pub fn prescan_cond_cache(fv: &FilterValue, interner: &Interner, cache: &mut Con
         | FilterValue::Binary(_)
         | FilterValue::FieldRef { .. }
         | FilterValue::QueryRef { .. }
-        | FilterValue::Param { .. } => {}
+        | FilterValue::Param { .. }
+        | FilterValue::LiteralKey { .. }
+        | FilterValue::Navigation { .. } => {}
+        // A literal document argument can carry an executable node in its
+        // type (refused at decode), which may embed a `$cond` — walk it too.
+        FilterValue::LiteralDocument { value } => prescan_dval(value, interner, cache),
         FilterValue::Array(items) => {
             for item in items {
                 prescan_cond_cache(item, interner, cache);
@@ -304,6 +309,29 @@ pub fn prescan_cond_cache(fv: &FilterValue, interner: &Interner, cache: &mut Con
             prescan_cond_cache(&cond.then, interner, cache);
             prescan_cond_cache(&cond.or_else, interner, cache);
         }
+    }
+}
+
+/// Walk a literal document argument's `DVal` tree for executable nodes that
+/// may embed further `$cond`s (mirrors the `FilterValue` dispatch above).
+fn prescan_dval(
+    value: &shamir_query_types::write::DVal,
+    interner: &Interner,
+    cache: &mut CondCache,
+) {
+    match value {
+        shamir_query_types::write::DVal::Executable(fv) => prescan_cond_cache(fv, interner, cache),
+        shamir_query_types::write::DVal::Array(items) => {
+            for item in items {
+                prescan_dval(item, interner, cache);
+            }
+        }
+        shamir_query_types::write::DVal::Map(entries) => {
+            for entry in entries.values() {
+                prescan_dval(entry, interner, cache);
+            }
+        }
+        _ => {}
     }
 }
 
