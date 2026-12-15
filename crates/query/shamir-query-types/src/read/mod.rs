@@ -13,6 +13,9 @@ pub use clause::group_by;
 pub use clause::limit;
 pub use clause::order_by;
 pub use clause::temporal;
+pub use core::field_path::{
+    BindingSlot, FieldId, FieldTarget, IdPath, LabelSlot, OpSlot, OutputSlot, ScopeTable,
+};
 pub use core::query_record;
 pub use core::query_result;
 pub use core::read_query;
