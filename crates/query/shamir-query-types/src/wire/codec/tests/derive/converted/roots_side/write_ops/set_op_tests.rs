@@ -1,3 +1,4 @@
+use crate::wire::codec::tests::derive::typed_error_contract::{matches, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::write::{DVal, SetOp};
 use crate::TableRef;
@@ -59,13 +60,10 @@ fn set_op_exact_numeric_bytes_and_strict_dval_contract() {
     assert_eq!(SET_MAP_PLAIN[14], 0x02);
 }
 
-fn assert_rejected(
-    bytes: &[u8],
-    expected: crate::wire::codec::tests::derive::typed_error_contract::Expected,
-) {
+fn assert_rejected(bytes: &[u8], expected: Expected) {
     let error = wire_decode::<SetOp>(bytes).expect_err("invalid frame unexpectedly decoded");
     assert!(
-        crate::wire::codec::tests::derive::typed_error_contract::matches(&error, expected),
+        matches(&error, expected),
         "{bytes:02x?} gave {error:?}, expected {expected:?}"
     );
     assert!(!is_wire_mode(), "wire mode must be restored after errors");
