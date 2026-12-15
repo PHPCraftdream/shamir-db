@@ -13,8 +13,8 @@ thread_local! {
     static FAIL_NEXT_REVERSE_SET: Cell<bool> = const { Cell::new(false) };
 }
 
-use super::quota::{InternerQuota, MAX_REPO_REGISTRATION_BYTES, MAX_REPO_REGISTRATION_NAMES};
 use super::quota::{QuotaCounters, QuotaRejection};
+use super::{InternerError, InternerKey, InternerQuota, TouchInd, UserKey};
 
 /// Complete reverse-spine dictionary view captured at one snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
