@@ -5,11 +5,12 @@
 //! "str" }], "stop": bool }`. Names are ephemeral guest spellings — every
 //! segment is resolved to a lane-1 [`FieldId`] through the supplied
 //! dictionary resolver before it becomes a typed fault, and guest code
-//! strings are resolved against the fixed guest spellings: a guest refusal
-//! carrying `"unique_violation"` / `"fk_violation"` decodes to the typed
-//! [`WireFaultCode::UniqueViolation`] / [`WireFaultCode::FkViolation`] code;
-//! every other spelling (an unbounded guest string) folds to the fixed
-//! [`WireFaultCode::Validation`] code.
+//! strings are resolved against the fixed guest spellings: every known
+//! spelling decodes to its typed [`WireFaultCode`]; any other spelling (an
+//! unbounded guest string) folds to the fixed [`WireFaultCode::Validation`]
+//! code. The one exception is `"ambiguous_output"`: that code is
+//! unrepresentable without required op/column metadata, so it is rejected
+//! with [`ValidatorDecodeError::UnrepresentableFault`] instead of decoding.
 
 use shamir_query_types::read::{FieldId, IdPath};
 use shamir_query_types::wire::{WireFault, WireFaultCode};
@@ -18,21 +19,37 @@ use shamir_types::types::value::QueryValue;
 use crate::validator::encode::RULE_FAULT;
 use crate::validator::ValidationOutcome;
 
-/// Map a guest code string to its typed fault code. Only the fixed known
-/// spellings produced by `validation_to_query_value` round-trip to their
-/// typed codes; any other string — an unbounded guest value — maps to the
+/// Map a guest code string to its typed fault code. Every fixed known
+/// spelling produced by `validation_to_query_value` round-trips to its
+/// typed code; any other string — an unbounded guest value — maps to the
 /// fixed [`WireFaultCode::Validation`] code (no invented codes).
-fn typed_code(guest: &str) -> WireFaultCode {
+/// `"ambiguous_output"` is rejected: the host encoder refuses to emit that
+/// code (its required op/column metadata cannot cross the guest map form),
+/// so a well-formed guest can never legitimately send it and decoding it
+/// without metadata would fabricate a lossy fault.
+fn typed_code(guest: &str) -> Result<WireFaultCode, ValidatorDecodeError> {
     match guest {
-        "unique_violation" => WireFaultCode::UniqueViolation,
-        "fk_violation" => WireFaultCode::FkViolation,
-        _ => RULE_FAULT,
+        "invalid_request" => Ok(WireFaultCode::InvalidRequest),
+        "unknown_field_id" => Ok(WireFaultCode::UnknownFieldId),
+        "dictionary_mismatch" => Ok(WireFaultCode::DictionaryMismatch),
+        "access_denied" => Ok(WireFaultCode::AccessDenied),
+        "interner_quota_exceeded" => Ok(WireFaultCode::InternerQuotaExceeded),
+        "bad_slot" => Ok(WireFaultCode::BadSlot),
+        "validation" => Ok(WireFaultCode::Validation),
+        "unique_violation" => Ok(WireFaultCode::UniqueViolation),
+        "fk_violation" => Ok(WireFaultCode::FkViolation),
+        "unsupported_operation" => Ok(WireFaultCode::UnsupportedOperation),
+        "internal" => Ok(WireFaultCode::Internal),
+        "conflicting_binding" => Ok(WireFaultCode::ConflictingBinding),
+        "missing_binding" => Ok(WireFaultCode::MissingBinding),
+        "ambiguous_output" => Err(ValidatorDecodeError::UnrepresentableFault),
+        _ => Ok(RULE_FAULT),
     }
 }
 
 /// Errors when decoding a validator's `QueryValue` return into
 /// `ValidationOutcome`.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidatorDecodeError {
     #[error("unexpected root type: expected null, list, or map with \"errors\" key")]
     UnexpectedRootType,
@@ -46,6 +63,8 @@ pub enum ValidatorDecodeError {
     BadFieldType,
     #[error("\"field\" segment is not a field in the repo dictionary")]
     UnresolvedField,
+    #[error("\"ambiguous_output\" code is unrepresentable without its required metadata")]
+    UnrepresentableFault,
     #[error("\"stop\" value is not a bool")]
     BadStopType,
 }
@@ -129,7 +148,8 @@ fn decode_error_list(
 ///
 /// Guest code strings resolve to typed codes through [`typed_code`]:
 /// `"unique_violation"` / `"fk_violation"` keep their typed codes, every
-/// other spelling folds to the fixed [`WireFaultCode::Validation`] code.
+/// other spelling folds to the fixed [`WireFaultCode::Validation`] code;
+/// the unrepresentable `"ambiguous_output"` spelling is refused.
 /// Field paths are resolved segment-by-segment and refused (not echoed)
 /// when any segment is unknown to the repo dictionary. Field-bound paths
 /// are stamped with the caller's `repo` — the guest shape carries no repo
@@ -153,7 +173,7 @@ fn decode_single_error(
                 Some(_) => return Err(ValidatorDecodeError::NonStringCode),
                 None => return Err(ValidatorDecodeError::MissingCode),
             };
-            let code = typed_code(guest_code);
+            let code = typed_code(guest_code)?;
 
             // "field" is optional: null/absent => no path; list of strings =>
             // resolve each segment to a FieldId.

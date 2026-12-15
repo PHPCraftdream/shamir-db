@@ -21,6 +21,32 @@ use shamir_types::types::value::QueryValue;
 /// categories; every other declarative-rule refusal maps to `Validation`).
 pub(crate) const RULE_FAULT: WireFaultCode = WireFaultCode::Validation;
 
+/// Typed failure of encoding a [`Validation`] into the guest map form.
+/// Every variant carries no field names, paths, or scope values — those stay
+/// in structured logs, never in error text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ValidationEncodeError {
+    /// A field-path segment cannot be spelled through the repo dictionary.
+    #[error("field path segment is not spellable in the repo dictionary")]
+    UnspellableSegment,
+    /// A pathful fault's repo scope does not equal the caller repo.
+    #[error("pathful fault repo scope does not match the caller repo scope")]
+    RepoMismatch,
+    /// A pathless fault carries repo metadata; the guest form cannot
+    /// represent it and the encoder refuses to drop it silently.
+    #[error("pathless fault carries repo metadata unrepresentable by the guest form")]
+    PathlessFaultWithRepo,
+    /// The fault carries contextual members (`op_trace`, `row_index`,
+    /// `column`, `iteration_index`, `grammar_member`, `numeric_limit`,
+    /// `faults`) that the guest map shape cannot encode.
+    #[error("fault carries contextual metadata unrepresentable by the guest form")]
+    UnrepresentableMetadata,
+    /// The fault code (`AmbiguousOutput`) requires required op/column
+    /// metadata that the guest map shape cannot encode.
+    #[error("fault code requires metadata unrepresentable by the guest form")]
+    UnrepresentableCode,
+}
+
 /// Record-level fault (no field path).
 pub(crate) fn record_fault(code: WireFaultCode) -> WireFault {
     WireFault::code(code)
@@ -102,31 +128,48 @@ impl Validation {
 /// spelled through `spell` (the repo interner adapter); a segment that cannot
 /// be spelled makes the whole encoding fail — the caller surfaces that as an
 /// invocation error rather than emitting an unresolvable guest name.
-/// `caller_repo` is the invocation's repo scope slot. The guest map shape has
-/// no repo field, so source repo context is never serialized into the guest
-/// form: the encoder instead verifies that every field-bound fault carries
-/// `repo == Some(caller_repo)` (a mismatch fails the encode), and the decoder
-/// re-stamps its caller-repo argument onto decoded paths. Record-level faults
-/// (no path, no repo) are always encodable.
+///
+/// Repo provenance and source metadata: the guest map shape has no repo
+/// field and no contextual members, so anything unrepresentable there is
+/// rejected with a typed [`ValidationEncodeError`] — never silently lost.
+/// A pathful fault must carry `repo == Some(caller_repo)`; a pathless fault
+/// must carry no repo. The decoder always receives the same request-scoped
+/// caller repo context as this encode (same invocation), and re-stamps that
+/// scope onto decoded paths, so the round trip is lossless for representable
+/// faults.
 pub fn validation_to_query_value(
     v: &Validation,
     caller_repo: u64,
     spell: &dyn Fn(FieldId) -> Option<String>,
-) -> Result<QueryValue, String> {
+) -> Result<QueryValue, ValidationEncodeError> {
     let mut error_list = Vec::with_capacity(v.errors.len());
     for e in &v.errors {
-        // Repo provenance is not part of the guest map shape; it is verified
-        // here and re-stamped by the decoder from its caller-repo argument.
+        // AmbiguousOutput requires op_trace + column metadata; the guest map
+        // shape cannot encode either, so the fault is rejected outright
+        // rather than degraded to a bare code.
+        if e.0.code == WireFaultCode::AmbiguousOutput {
+            return Err(ValidationEncodeError::UnrepresentableCode);
+        }
+        // Contextual members the guest form cannot represent: reject, never
+        // silently drop.
+        if e.0.op_trace.is_some()
+            || e.0.row_index.is_some()
+            || e.0.column.is_some()
+            || e.0.iteration_index.is_some()
+            || e.0.grammar_member.is_some()
+            || e.0.numeric_limit.is_some()
+            || e.0.faults.is_some()
+        {
+            return Err(ValidationEncodeError::UnrepresentableMetadata);
+        }
+        // Repo provenance: verified here, re-stamped by the decoder from its
+        // caller-repo argument (same request-scoped context).
         if e.0.path.is_some() {
-            match e.0.repo {
-                Some(r) if r == caller_repo => {}
-                _ => {
-                    return Err(format!(
-                        "fault repo scope {:?} does not match caller repo {}",
-                        e.0.repo, caller_repo
-                    ))
-                }
+            if e.0.repo != Some(caller_repo) {
+                return Err(ValidationEncodeError::RepoMismatch);
             }
+        } else if e.0.repo.is_some() {
+            return Err(ValidationEncodeError::PathlessFaultWithRepo);
         }
         let mut entries = new_map();
         let code = guest_code_spelling(e.0.code);
@@ -135,7 +178,7 @@ pub fn validation_to_query_value(
             for id in path.segments() {
                 match spell(*id) {
                     Some(s) => segments.push(QueryValue::Str(s)),
-                    None => return Err("field segment not in repo dictionary".to_string()),
+                    None => return Err(ValidationEncodeError::UnspellableSegment),
                 }
             }
             entries.insert("field".to_string(), QueryValue::List(segments));
@@ -150,15 +193,28 @@ pub fn validation_to_query_value(
     Ok(QueryValue::Map(root))
 }
 
-/// The guest-side string spelling of a typed fault code. Lane 1 exposes only
-/// `UniqueViolation` / `FkViolation` categories with fixed spellings; every
-/// other declarative-rule refusal encodes as `"validation"`. The decoder
-/// (`codecs/decode.rs`) maps these spellings back to their typed codes, so
-/// known codes round-trip losslessly.
+/// The guest-side string spelling of a typed fault code. Every existing
+/// public classification has one fixed spelling (exhaustive match, no
+/// catch-all); the decoder maps each spelling back to its typed code so the
+/// pair round-trips losslessly. The `AmbiguousOutput` spelling exists only
+/// to keep the match exhaustive — the encoder rejects any such fault as
+/// unrepresentable before spelling, and the decoder never maps the string
+/// back (see `decode.rs`).
 pub(crate) fn guest_code_spelling(code: WireFaultCode) -> &'static str {
     match code {
+        WireFaultCode::InvalidRequest => "invalid_request",
+        WireFaultCode::UnknownFieldId => "unknown_field_id",
+        WireFaultCode::DictionaryMismatch => "dictionary_mismatch",
+        WireFaultCode::AccessDenied => "access_denied",
+        WireFaultCode::InternerQuotaExceeded => "interner_quota_exceeded",
+        WireFaultCode::BadSlot => "bad_slot",
+        WireFaultCode::Validation => "validation",
         WireFaultCode::UniqueViolation => "unique_violation",
         WireFaultCode::FkViolation => "fk_violation",
-        _ => "validation",
+        WireFaultCode::UnsupportedOperation => "unsupported_operation",
+        WireFaultCode::Internal => "internal",
+        WireFaultCode::ConflictingBinding => "conflicting_binding",
+        WireFaultCode::MissingBinding => "missing_binding",
+        WireFaultCode::AmbiguousOutput => "ambiguous_output",
     }
 }

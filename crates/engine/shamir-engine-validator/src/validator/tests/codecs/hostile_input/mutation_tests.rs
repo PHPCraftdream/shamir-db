@@ -91,6 +91,7 @@ fn assert_documented_mutation_outcome(outcome: CheckOutcome) -> Result<(), Strin
             RejectClass::BadFieldType => Ok(()),
             RejectClass::BadStopType => Ok(()),
             RejectClass::UnresolvedField => Ok(()),
+            RejectClass::UnrepresentableFault => Ok(()),
         },
     }
 }
