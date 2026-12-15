@@ -128,7 +128,7 @@ async fn hold_granted_activation(
             batch: &batch,
             actor: Actor::System,
             codec: BodyCodec::Numeric,
-            selector: CohortSelector::DEFAULT,
+            selector: CohortSelector::opted_in(),
         },
         &mut response,
     )
@@ -137,7 +137,7 @@ async fn hold_granted_activation(
     let final_response = DbResponse::Batch { response };
     let (encoded, projected) =
         encode_activation_reply(&final_response, Some(&activation), BodyCodec::Numeric);
-    assert!(projected, "the numeric cohort projects the reply");
+    assert!(projected, "the Numeric acknowledgement uses typed grants");
     (final_response, activation, encoded.expect("encode reply"))
 }
 

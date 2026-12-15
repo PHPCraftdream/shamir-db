@@ -34,10 +34,10 @@ impl BridgeProfile {
     /// so bridge tests state inner vs outer separately. Production builds the
     /// numeric profile only through the (lane-4) cohort selector.
     #[cfg(test)]
-    pub const fn with_inner(_inner: BodyCodec) -> Self {
+    pub const fn with_inner(inner: BodyCodec) -> Self {
         Self {
             ack: BodyCodec::Numeric,
-            inner: BodyCodec::Numeric,
+            inner,
             outer: BodyCodec::Numeric,
         }
     }

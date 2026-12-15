@@ -514,7 +514,7 @@ fn raw_numeric_cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
     let probe = numeric_spliced_nested_execute_request(PROBE_LEVELS);
     let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
         .expect("numeric producer probe fixture must scan")
-        - PROBE_LEVELS;
+        - 2 * PROBE_LEVELS;
     let cap = 256usize;
     let numeric_at_cap = numeric_spliced_nested_execute_request(256usize - overhead);
     assert_eq!(

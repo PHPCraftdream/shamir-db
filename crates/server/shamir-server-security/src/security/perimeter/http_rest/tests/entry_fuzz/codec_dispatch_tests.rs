@@ -205,7 +205,7 @@ async fn bodyless_ping_invalid_selector_is_status_only_bad_request() {
         .execute_with_metadata(&grant, numeric_request(&DbRequest::Ping), metadata)
         .await;
     assert!(matches!(outcome.status, ExecStatus::BadRequest));
-    assert!(outcome.body.is_empty());
+    assert_eq!(outcome.body, numeric_bytes(&invalid_request_error()));
     assert!(spy.codecs().is_empty());
 }
 

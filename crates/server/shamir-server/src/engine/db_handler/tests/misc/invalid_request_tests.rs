@@ -27,10 +27,47 @@ fn session() -> Session {
     )
 }
 
-/// Encode a valid `DbRequest::Execute`, round-trip it through
-/// `serde_json::Value`, apply `mutate` to the batch object, and re-encode to
-/// msgpack. (Typed Rust enums cannot hold typo values like `"syncedd"`, so
-/// the wire-level mutation is done generically.)
+fn encode_numeric_value(value: &serde_json::Value, out: &mut Vec<u8>) {
+    match value {
+        serde_json::Value::Null => rmp::encode::write_nil(out).expect("write nil"),
+        serde_json::Value::Bool(value) => rmp::encode::write_bool(out, *value).expect("write bool"),
+        serde_json::Value::Number(value) => {
+            if let Some(value) = value.as_i64() {
+                rmp::encode::write_sint(out, value).expect("write integer");
+            } else if let Some(value) = value.as_u64() {
+                rmp::encode::write_uint(out, value).expect("write unsigned integer");
+            } else {
+                rmp::encode::write_f64(out, value.as_f64().expect("JSON number"))
+                    .expect("write float");
+            }
+        }
+        serde_json::Value::String(value) => {
+            rmp::encode::write_str(out, value).expect("write string");
+        }
+        serde_json::Value::Array(values) => {
+            rmp::encode::write_array_len(out, values.len() as u32).expect("write array length");
+            for value in values {
+                encode_numeric_value(value, out);
+            }
+        }
+        serde_json::Value::Object(values) => {
+            rmp::encode::write_map_len(out, values.len() as u32).expect("write map length");
+            for (key, value) in values {
+                if let Ok(id) = key.parse::<u64>() {
+                    rmp::encode::write_uint(out, id).expect("write numeric field id");
+                } else {
+                    rmp::encode::write_str(out, key).expect("write string map key");
+                }
+                encode_numeric_value(value, out);
+            }
+        }
+    }
+}
+
+/// Encode a valid numeric Execute request, round-trip its positional maps
+/// through `serde_json::Value`, mutate the numeric BatchRequest fields, and
+/// re-encode the numeric body. Numeric keys: DbRequest Execute=2, batch=2;
+/// BatchRequest durability=4, isolation=3, and the first unknown key=13.
 fn mutated_batch_bytes(mutate: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
     let mut b = Batch::new();
     b.id("v");
@@ -41,13 +78,15 @@ fn mutated_batch_bytes(mutate: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         batch: b.build(),
     };
     let mut v: serde_json::Value = wire_decode(&wire_encode(&req).expect("encode valid request"))
-        .expect("valid request round-trips to JSON value");
-    mutate(&mut v["batch"]);
-    rmp_serde::to_vec(&v).expect("re-encode mutated request")
+        .expect("valid numeric request round-trips to JSON value");
+    mutate(&mut v["2"]["2"]);
+    let mut out = Vec::new();
+    encode_numeric_value(&v, &mut out);
+    out
 }
 
 fn decode_err(bytes: &[u8]) -> String {
-    match rmp_serde::from_slice::<DbRequest>(bytes) {
+    match wire_decode::<DbRequest>(bytes) {
         Err(e) => e.to_string(),
         Ok(_) => panic!("payload must be rejected at decode time"),
     }
@@ -56,7 +95,7 @@ fn decode_err(bytes: &[u8]) -> String {
 #[test]
 fn unknown_batch_key_fails_decode_and_names_the_field() {
     let bytes = mutated_batch_bytes(|batch| {
-        batch["zombie_key"] = serde_json::json!(true);
+        batch["13"] = serde_json::json!(true);
     });
     let err = decode_err(&bytes);
     assert!(
@@ -64,15 +103,15 @@ fn unknown_batch_key_fails_decode_and_names_the_field() {
         "unknown key must produce a serde diagnostic, got {err:?}"
     );
     assert!(
-        err.contains("zombie_key"),
-        "serde detail must name the offending field, got {err:?}"
+        err.contains("13"),
+        "serde detail must name offending numeric field id, got {err:?}"
     );
 }
 
 #[test]
 fn typo_durability_value_fails_decode_and_names_the_value() {
     let bytes = mutated_batch_bytes(|batch| {
-        batch["durability"] = serde_json::json!("syncedd");
+        batch["4"] = serde_json::json!("syncedd");
     });
     let err = decode_err(&bytes);
     assert!(
@@ -84,7 +123,7 @@ fn typo_durability_value_fails_decode_and_names_the_value() {
 #[test]
 fn typo_isolation_value_fails_decode_and_names_the_value() {
     let bytes = mutated_batch_bytes(|batch| {
-        batch["isolation"] = serde_json::json!("snapshots");
+        batch["3"] = serde_json::json!("snapshots");
     });
     let err = decode_err(&bytes);
     assert!(
@@ -102,7 +141,7 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
     let session = session();
 
     let malformed = mutated_batch_bytes(|batch| {
-        batch["zombie_key"] = serde_json::json!(true);
+        batch["13"] = serde_json::json!(true);
     });
     let response = handler
         .handle(&session, &malformed, &ConnectionServices::without_push(0))
@@ -110,7 +149,7 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
         .expect("malformed request returns DbResponse::Error");
     let response: DbResponse = wire_decode(&response).expect("decode error response");
     assert!(
-        matches!(&response, DbResponse::Error { code, message } if code == "invalid_request" && message.contains("zombie_key"))
+        matches!(&response, DbResponse::Error { code, message } if code == "invalid_request" && message.contains("13"))
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }
@@ -122,7 +161,7 @@ async fn handler_rejects_unknown_batch_key_as_invalid_request() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_unmutated_batch_decodes_and_reaches_db_layer() {
     let bytes = mutated_batch_bytes(|_| {});
-    assert!(rmp_serde::from_slice::<DbRequest>(&bytes).is_ok());
+    assert!(wire_decode::<DbRequest>(&bytes).is_ok());
 
     let db = ShamirDb::init_memory().await.expect("init shamir");
     let handler = ShamirDbHandler::new(Arc::new(db));
@@ -240,18 +279,19 @@ async fn named_body_is_refused_by_numeric_entrance() {
     let handler = ShamirDbHandler::new(Arc::new(db));
     let session = session();
 
-    let malformed = mutated_batch_bytes(|batch| {
-        batch["zombie_key"] = serde_json::json!(true);
-    });
+    let mut b = Batch::new();
+    b.id("v");
+    b.query("all", Query::from("items"));
+    let named = rmp_serde::to_vec_named(&DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "prod".into(),
+        batch: b.build(),
+    })
+    .expect("encode named Execute");
     let response = handler
-        .handle_with_request_id(
-            &session,
-            &malformed,
-            &ConnectionServices::without_push(0),
-            None,
-        )
+        .handle_with_request_id(&session, &named, &ConnectionServices::without_push(0), None)
         .await
-        .expect("named decode failure returns an error body");
+        .expect("named request refusal returns an error body");
     let decoded: DbResponse = wire_decode(&response).expect("numeric refusal response");
     assert!(
         matches!(&decoded, DbResponse::Error { code, message } if code == "invalid_request" && message.contains("numeric request required"))

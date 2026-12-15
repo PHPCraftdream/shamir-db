@@ -16,6 +16,7 @@ use std::time::Duration;
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
+use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::{Session, SessionPermissions};
 
 use shamir_db::access::{principal64, Actor};
@@ -121,26 +122,26 @@ fn select_all_batch() -> shamir_query_builder::BatchRequest {
     b.build()
 }
 
-/// Run `handler.execute(..)` for a SELECT-all batch, scoped exactly like a
-/// real dispatch task (`run_with_guard_slot` + `take_stashed_guard`
-/// immediately after). Returns the response plus whatever guard `execute`
-/// stashed for it (`None` when the budget is unbounded).
+/// Run the raw numeric wire handler for a SELECT-all batch, scoped like a
+/// dispatch task. Returns the response plus its writer reservation.
 async fn execute_select_with_guard(
     handler: &ShamirDbHandler,
 ) -> (DbResponse, Option<ByteBudgetGuard>) {
+    let req = shamir_query_types::wire::DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "app".to_string(),
+        batch: select_all_batch(),
+    };
+    let req_bytes = shamir_query_types::wire::codec::wire_encode(&req).expect("encode request");
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
     run_with_guard_slot(async {
-        let resp = handler
-            .execute(
-                &session,
-                CURRENT_QUERY_LANG_VERSION,
-                "app",
-                select_all_batch(),
-                &conn,
-            )
-            .await;
-        (resp, take_stashed_guard())
+        let reply = handler
+            .handle(&session, &req_bytes, &conn)
+            .await
+            .expect("handle");
+        let response = shamir_query_types::wire::codec::wire_decode(&reply).expect("decode reply");
+        (response, take_stashed_guard())
     })
     .await
 }
@@ -153,16 +154,19 @@ async fn measure_one_response_size(n_rows: usize) -> usize {
     let handler = build_handler(n_rows, ByteBudget::unbounded(), QueryLimitsCap::UNLIMITED).await;
     let session = alice_session();
     let conn = ConnectionServices::without_push(0);
-    let resp = handler
-        .execute(
-            &session,
-            CURRENT_QUERY_LANG_VERSION,
-            "app",
-            select_all_batch(),
-            &conn,
-        )
-        .await;
-    match resp {
+    let request = shamir_query_types::wire::DbRequest::Execute {
+        query_version: CURRENT_QUERY_LANG_VERSION,
+        db: "app".into(),
+        batch: select_all_batch(),
+    };
+    let req_bytes = shamir_query_types::wire::codec::wire_encode(&request).expect("encode request");
+    let response_bytes = handler
+        .handle(&session, &req_bytes, &conn)
+        .await
+        .expect("handle request");
+    let response: DbResponse =
+        shamir_query_types::wire::codec::wire_decode(&response_bytes).expect("decode reply");
+    match response {
         DbResponse::Batch { response } => {
             shamir_query_types::wire::codec::wire_encode(&DbResponse::Batch { response })
                 .expect("serialize")

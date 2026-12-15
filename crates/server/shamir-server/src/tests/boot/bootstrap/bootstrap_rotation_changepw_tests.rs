@@ -34,6 +34,7 @@ use shamir_connect::server::user_record::UserRecord;
 
 use shamir_db::ShamirDb;
 
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{ChangePasswordSecrets, DbRequest, DbResponse};
 
 use zeroize::Zeroizing;
@@ -123,7 +124,7 @@ async fn dispatch(
     req: &DbRequest,
     tickets_invalid_before_ns: u64,
 ) -> DbResponse {
-    let envelope = RequestEnvelope::new(*sid, Some(1), rmp_serde::to_vec_named(req).unwrap());
+    let envelope = RequestEnvelope::new(*sid, Some(1), wire_encode(req).unwrap());
     let bytes = envelope.to_msgpack().unwrap();
     let view = RequestEnvelopeView::from_msgpack(&bytes).unwrap();
     let conn = ConnectionServices::without_push(0);
@@ -139,7 +140,7 @@ async fn dispatch(
     .expect("dispatch_request_view protocol-level ok");
 
     match outcome {
-        DispatchOutcome::Response(resp) => rmp_serde::from_slice(&resp.res).expect("decode resp"),
+        DispatchOutcome::Response(resp) => wire_decode(&resp.res).expect("decode numeric resp"),
         DispatchOutcome::Error(err) => panic!("expected Response, got dispatch error: {:?}", err),
     }
 }

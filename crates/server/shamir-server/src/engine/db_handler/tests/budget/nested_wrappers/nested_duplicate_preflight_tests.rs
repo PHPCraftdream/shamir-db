@@ -2,18 +2,61 @@
 //! their op into QueryValue and typed decoding collapses duplicate keys.
 
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::write::{self, doc};
-use shamir_query_builder::Query;
+use shamir_query_builder::doc;
+use shamir_query_builder::write;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
-use std::sync::Arc;
 
 use crate::db_handler::handler::ShamirDbHandler;
+
+struct DuplicateMap(usize);
+impl Serialize for DuplicateMap {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(
+            (0..self.0).map(|_| ("alias", shamir_query_builder::Query::from("t").build())),
+        )
+    }
+}
+
+#[derive(Serialize)]
+struct RawBatch {
+    id: &'static str,
+    queries: DuplicateMap,
+}
+
+#[derive(Serialize)]
+struct RawSubBatch {
+    batch: RawBatch,
+}
+
+#[derive(Serialize)]
+struct RawQueryEntry {
+    op: BTreeMap<u64, RawSubBatch>,
+    return_result: bool,
+}
+
+#[derive(Serialize)]
+struct RawOuterBatch {
+    id: &'static str,
+    queries: BTreeMap<&'static str, RawQueryEntry>,
+}
+
+#[derive(Serialize)]
+struct RawExecute {
+    op: &'static str,
+    query_version: u32,
+    db: &'static str,
+    batch: RawOuterBatch,
+}
 
 fn session() -> Session {
     Session::new(
@@ -27,67 +70,31 @@ fn session() -> Session {
     )
 }
 
-struct DuplicateMap(usize);
-impl Serialize for DuplicateMap {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map((0..self.0).map(|_| ("alias", Query::from("t").build())))
-    }
-}
-
-#[derive(Serialize)]
-struct NestedBatch {
-    id: &'static str,
-    queries: DuplicateMap,
-}
-#[derive(Serialize)]
-struct NestedOp {
-    batch: NestedBatch,
-}
-#[derive(Serialize)]
-struct OuterBatch {
-    id: &'static str,
-    queries: std::collections::BTreeMap<&'static str, NestedOp>,
-}
-#[derive(Serialize)]
-struct RawExecute {
-    op: &'static str,
-    query_version: u32,
-    db: &'static str,
-    batch: OuterBatch,
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rv_collections_da7d2cd3_builder_insert_cap_is_validated_before_decode() {
     let mut batch = Batch::new();
     batch.id("insert-cap");
-    let mut row = doc();
+    let mut b = doc();
     for index in 0..1001 {
-        row = row
+        b = b
             .set(format!("field_{index}"), index as i64)
             .expect("add document field");
     }
-    let insert = write::insert("t").row(row).build();
+    let insert = write::insert("t").row(b).build();
     batch.op("insert", insert);
     let batch_request = batch
         .to_request_via_msgpack()
         .expect("batch request encoding");
-    #[derive(Serialize)]
-    struct BuilderExecute<'a> {
-        op: &'static str,
-        query_version: u32,
-        db: &'static str,
-        batch: &'a shamir_query_types::batch::BatchRequest,
-    }
-    let bytes = rmp_serde::to_vec_named(&BuilderExecute {
-        op: "execute",
+    let bytes = wire_encode(&DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
-        db: "prod",
-        batch: &batch_request,
+        db: "prod".into(),
+        batch: batch_request,
     })
-    .expect("serialize real execute request");
+    .expect("serialize numeric execute request");
 
     assert!(shamir_query_types::validate_request_alias_caps(&bytes).is_ok());
-    let decoded = rmp_serde::from_slice::<DbRequest>(&bytes).expect("typed decode");
+    let decoded = shamir_query_types::wire::codec::wire_decode::<DbRequest>(&bytes)
+        .expect("strict typed decode");
     assert!(matches!(decoded, DbRequest::Execute { .. }));
 }
 
@@ -95,26 +102,34 @@ async fn rv_collections_da7d2cd3_builder_insert_cap_is_validated_before_decode()
 async fn rv_collections_da7d2cd3_handler_preflights_nested_duplicate_map_before_decode() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
     let handler = ShamirDbHandler::new(Arc::new(db));
-    let mut nested = std::collections::BTreeMap::new();
-    nested.insert(
-        "sub",
-        NestedOp {
-            batch: NestedBatch {
-                id: "nested",
-                queries: DuplicateMap(1001),
-            },
-        },
-    );
-    let complete = rmp_serde::to_vec_named(&RawExecute {
+    let complete = wire_encode(&RawExecute {
         op: "execute",
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "prod",
-        batch: OuterBatch {
+        batch: RawOuterBatch {
             id: "outer",
-            queries: nested,
+            queries: [(
+                "sub",
+                RawQueryEntry {
+                    op: [(
+                        66,
+                        RawSubBatch {
+                            batch: RawBatch {
+                                id: "nested",
+                                queries: DuplicateMap(1001),
+                            },
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    return_result: true,
+                },
+            )]
+            .into_iter()
+            .collect(),
         },
     })
-    .expect("encode request");
+    .expect("encode numeric raw duplicate fixture");
     let mut truncated = complete;
     truncated.pop();
 
@@ -127,7 +142,9 @@ async fn rv_collections_da7d2cd3_handler_preflights_nested_duplicate_map_before_
     assert!(matches!(response, DbResponse::Error { code, message }
         if code == "invalid_request" && message.contains("decode cap")));
 
-    // Counterfactual: absent preflight, typed duplicate-key collapse leaves a
-    // valid under-cap map; truncation then reports EOF/different decode error.
-    assert!(rmp_serde::from_slice::<DbRequest>(&truncated).is_err());
+    let decoded = shamir_query_types::wire::codec::wire_decode::<DbRequest>(&truncated);
+    assert!(
+        decoded.is_err(),
+        "raw numeric fixture remains syntactically truncated after preflight"
+    );
 }

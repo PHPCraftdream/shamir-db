@@ -234,20 +234,16 @@ async fn send_with_guard_and_bytes(
     .await
 }
 
-/// Measure the actual serialized size of one CreateCursor page's `page`
-/// payload by running it against an UNBOUNDED budget / UNLIMITED size cap
-/// first — this is what a production cap would be sized relative to, and
-/// keeps the test independent of the exact msgpack encoding overhead.
+/// Measure the actual serialized size of one CreateCursor reply by running it
+/// against an UNBOUNDED budget / UNLIMITED size cap first. The budget charges
+/// the full numeric `DbResponse::CursorPage` envelope, not its inner page.
 async fn measure_one_page_size(n_rows: usize, page_size: u32) -> usize {
     let handler = build_handler(n_rows, ByteBudget::unbounded(), QueryLimitsCap::UNLIMITED).await;
     let session = alice_session();
     let (resp, _guard) = send_with_guard(&handler, &session, create_cursor_req(page_size)).await;
-    match resp {
-        DbResponse::CursorPage { page, .. } => {
-            rmp_serde::to_vec_named(&page).expect("serialize").len()
-        }
-        other => panic!("expected CursorPage, got {other:?}"),
-    }
+    wire_encode(&resp)
+        .expect("serialize complete cursor reply")
+        .len()
 }
 
 // ---------------------------------------------------------------------------
@@ -286,6 +282,7 @@ async fn cursor_page_budget_blocks_until_release() {
     let (resp_a, guard_a) = send_with_guard(&handler, &session, create_cursor_req(50)).await;
     assert!(matches!(resp_a, DbResponse::CursorPage { .. }));
     let guard_a = guard_a.expect("bounded budget must stash a guard");
+    let first_size = wire_encode(&resp_a).expect("serialize first reply").len();
 
     let (resp_b, guard_b) = send_with_guard(&handler, &session, create_cursor_req(50)).await;
     assert!(matches!(resp_b, DbResponse::CursorPage { .. }));
@@ -293,10 +290,10 @@ async fn cursor_page_budget_blocks_until_release() {
 
     let used = budget.used();
     assert!(
-        used + 16 >= one_page * 2,
-        "two in-flight large pages must reserve at least ~2x one page's bytes (used={}, one={})",
+        used + 16 >= first_size * 2,
+        "two in-flight large pages must reserve at least ~2x one full reply (used={}, one={})",
         used,
-        one_page,
+        first_size,
     );
 
     // A third concurrent large-page CreateCursor cannot fit in the
