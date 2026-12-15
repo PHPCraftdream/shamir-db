@@ -176,9 +176,11 @@ async fn crit5_acl_denied_table_delivers_nothing() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = decode(
+        &request,
         &handler
-            .handle(&alice, &encode(&execute_built("app", sb.build())), &conn)
+            .handle(&alice, &encode(&request), &conn)
             .await
             .unwrap(),
     );
@@ -262,11 +264,12 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
             "sub",
             Subscribe::table(TableRef::with_repo("main", source)).build(),
         );
+        let request = execute_built("app", batch.build());
         let response = handler
-            .handle(&alice, &encode(&execute_built("app", batch.build())), &conn)
+            .handle(&alice, &encode(&request), &conn)
             .await
             .unwrap();
-        let decoded = decode(&response);
+        let decoded = decode(&request, &response);
         match &decoded {
             DbResponse::Error { code, message } => {
                 assert_eq!(code, "unknown_table");
@@ -300,13 +303,11 @@ async fn crit5_preflight_refusal_precedes_batch_writes_and_is_indistinguishable(
             "ok",
             Subscribe::table(TableRef::with_repo("main", "messages")).build(),
         );
+        let request = execute_built("app", success.build());
         let success_response = decode(
+            &request,
             &handler
-                .handle(
-                    &alice,
-                    &encode(&execute_built("app", success.build())),
-                    &conn,
-                )
+                .handle(&alice, &encode(&request), &conn)
                 .await
                 .unwrap(),
         );
@@ -353,9 +354,11 @@ async fn crit5_acl_authorized_table_still_delivers() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
+        &request,
         &handler
-            .handle(&alice, &encode(&execute_built("app", sb.build())), &conn)
+            .handle(&alice, &encode(&request), &conn)
             .await
             .unwrap(),
     ));
@@ -402,9 +405,11 @@ async fn crit5_mixed_subscription_with_a_denied_source_is_refused_whole() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = decode(
+        &request,
         &handler
-            .handle(&alice, &encode(&execute_built("app", sb.build())), &conn)
+            .handle(&alice, &encode(&request), &conn)
             .await
             .unwrap(),
     );

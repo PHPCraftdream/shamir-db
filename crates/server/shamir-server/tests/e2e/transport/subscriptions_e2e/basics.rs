@@ -43,11 +43,10 @@ async fn basic_subscribe_yields_event_on_insert() {
     sb.id(1);
     sb.subscribe("m", sub_op);
 
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     ));
     let sub_id = sub_id_of(&resp, "m");
     assert_eq!(registry.count(), 1);
@@ -135,11 +134,10 @@ async fn filter_drops_unmatched_events() {
     let mut sb = Batch::new();
     sb.id(1);
     sb.subscribe("m", sub_op);
+    let request = execute_built("app", sb.build());
     let resp = unwrap_batch(decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     ));
     let sub_id = sub_id_of(&resp, "m");
 
@@ -210,11 +208,10 @@ async fn multi_repo_subscribe_rejected() {
     sb.id(1);
     sb.subscribe("m", op);
 
+    let request = execute_built("app", sb.build());
     let resp = decode(
-        &handler
-            .handle(&s, &encode(&execute_built("app", sb.build())), &conn)
-            .await
-            .unwrap(),
+        &request,
+        &handler.handle(&s, &encode(&request), &conn).await.unwrap(),
     );
     match resp {
         DbResponse::Error { code, .. } => {
