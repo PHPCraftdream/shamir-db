@@ -103,6 +103,40 @@ fn slot_manifest_freezes_every_root_slot_and_tombstone() {
     assert_eq!(
         parsed
             .iter()
+            .filter(|slot| slot.root == "ReplyRecord")
+            .map(|slot| slot.id)
+            .collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 18, 25],
+        "ReplyRecord pins only its assigned sparse ReplyTypeId tags"
+    );
+    assert_eq!(
+        parsed
+            .iter()
+            .filter(|slot| slot.root == "GrantResult")
+            .map(|slot| (slot.id, slot.name.as_str(), slot.state))
+            .collect::<Vec<_>>(),
+        [
+            (0, "ExportStartReceipt", SlotState::Reserved),
+            (1, "ExportStatusReceipt", SlotState::Reserved),
+            (2, "ExportCancelReceipt", SlotState::Reserved),
+            (3, "SeedRepositoryStatusReserved", SlotState::Reserved),
+            (4, "ChangesSinceResponseDeferred", SlotState::Reserved),
+            (5, "SchemaMigrationApplyResultDeferred", SlotState::Reserved),
+            (6, "SchemaMigrationPlanResultDeferred", SlotState::Reserved),
+            (
+                7,
+                "SchemaMigrationStatusResultDeferred",
+                SlotState::Reserved
+            ),
+            (8, "SeedRepositoryStatusLive", SlotState::Reserved),
+            (9, "Subscribe", SlotState::Live),
+            (10, "Unsubscribe", SlotState::Live),
+        ],
+        "GrantResult retains its 0..=8 reserved slab and live tags 9..=10"
+    );
+    assert_eq!(
+        parsed
+            .iter()
             .filter(|slot| slot.state == SlotState::Reserved)
             .count(),
         10,

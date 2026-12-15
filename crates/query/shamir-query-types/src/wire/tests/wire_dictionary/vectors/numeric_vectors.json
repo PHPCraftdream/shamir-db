@@ -4343,7 +4343,7 @@
     "family": "ConstraintsDto",
     "type": "ConstraintsDto",
     "kind": "accept",
-    "hex": "810d820091a16201a13e"
+    "hex": "810d8200910101a13e"
   },
   {
     "name": "compare-dto-numeric-path",
@@ -4365,7 +4365,7 @@
     "family": "ConstraintsDto",
     "type": "ConstraintsDto",
     "kind": "accept",
-    "hex": "810e8300a17401a1630201"
+    "hex": "810e8300a1740191030201"
   },
   {
     "name": "foreign-key-dto-numeric-ref-field",
@@ -4416,7 +4416,7 @@
     "family": "ConstraintsDto",
     "type": "ConstraintsDto",
     "kind": "accept",
-    "hex": "de001200c301c202c30381000504810009050306070701089201a1780981022a0aa3696e740ba1730ca4757569640d820091a16201a13e0e8300a17401a16302010fc310c311c3"
+    "hex": "de001200c301c202c30381000504810009050306070701089201a1780981022a0aa3696e740ba1730ca4757569640d8200910101a13e0e8300a17401910302010fc310c311c3"
   },
   {
     "name": "create-index-op-named-fields-refused",

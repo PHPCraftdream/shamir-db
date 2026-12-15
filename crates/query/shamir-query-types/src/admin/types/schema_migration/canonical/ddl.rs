@@ -1,11 +1,10 @@
 use super::body::{Encoder, SchemaMigrationCanonicalError};
-use crate::admin::types::schema_ops::NumDto;
 use crate::admin::types::{
     AddSchemaRuleOp, AlterFunctionOp, BindValidatorOp, CheckFunctionOp, CreateIndexOp,
     CreateTableOp, RemoveSchemaRuleOp, RenameFunctionOp, RenameIndexOp, RenameTableOp,
     RenameValidatorOp, SetTableSchemaOp, UnbindValidatorOp,
 };
-use crate::filter::FilterValue;
+#[cfg(test)]
 use shamir_types::types::value::QueryValue;
 
 const PREFIX: &[u8] = b"shamir-db schema migration op v1\0";
@@ -219,116 +218,7 @@ fn encode_optional_str(
     encoder.optional(value, |e, value| e.str(value))
 }
 
-fn encode_optional_bool(encoder: &mut Encoder, value: Option<&bool>) {
-    match value {
-        None => encoder.u8(0),
-        Some(value) => {
-            encoder.u8(1);
-            encoder.bool(*value);
-        }
-    }
-}
-fn encode_optional_u64(encoder: &mut Encoder, value: Option<&u64>) {
-    match value {
-        None => encoder.u8(0),
-        Some(value) => {
-            encoder.u8(1);
-            encoder.u64(*value);
-        }
-    }
-}
-fn encode_fk_action(encoder: &mut Encoder, value: crate::admin::types::fk_action::FkAction) {
-    encoder.u8(match value {
-        crate::admin::types::fk_action::FkAction::NoAction => 0,
-        crate::admin::types::fk_action::FkAction::Restrict => 1,
-        crate::admin::types::fk_action::FkAction::Cascade => 2,
-        crate::admin::types::fk_action::FkAction::SetNull => 3,
-    });
-}
-
-fn encode_num(
-    encoder: &mut Encoder,
-    value: Option<&NumDto>,
-) -> Result<(), SchemaMigrationCanonicalError> {
-    encoder.optional(value, |e, value| match value {
-        NumDto::Int(value) => {
-            e.u8(0);
-            e.i64(*value);
-            Ok(())
-        }
-        NumDto::F64(number) => {
-            if !number.is_finite() {
-                return Err(SchemaMigrationCanonicalError::InvalidModel(
-                    "non-finite number".to_owned(),
-                ));
-            }
-            e.u8(1);
-            e.bytes.extend_from_slice(&number.to_bits().to_be_bytes());
-            Ok(())
-        }
-    })
-}
-
-fn encode_filter_value(
-    encoder: &mut Encoder,
-    value: &FilterValue,
-    depth: usize,
-) -> Result<(), SchemaMigrationCanonicalError> {
-    if depth > 64 {
-        return Err(SchemaMigrationCanonicalError::InvalidModel(
-            "filter value nesting exceeds 64".to_owned(),
-        ));
-    }
-    match value {
-        FilterValue::Null => encoder.u8(0),
-        FilterValue::Bool(value) => {
-            encoder.u8(1);
-            encoder.bool(*value);
-        }
-        FilterValue::Int(value) => {
-            encoder.u8(2);
-            encoder.i64(*value);
-        }
-        FilterValue::Float(value) => {
-            if !value.is_finite() {
-                return Err(SchemaMigrationCanonicalError::InvalidModel(
-                    "non-finite filter float".to_owned(),
-                ));
-            }
-            encoder.u8(3);
-            encoder
-                .bytes
-                .extend_from_slice(&value.to_bits().to_be_bytes());
-        }
-        FilterValue::Binary(value) => {
-            encoder.u8(4);
-            encoder.bytes(value)?;
-        }
-        FilterValue::String(value) => {
-            encoder.u8(5);
-            encoder.str(value)?;
-        }
-        FilterValue::Array(values) => {
-            encoder.u8(6);
-            encoder.count(values.len())?;
-            for value in values {
-                encode_filter_value(encoder, value, depth + 1)?;
-            }
-        }
-        FilterValue::FieldRef { .. }
-        | FilterValue::QueryRef { .. }
-        | FilterValue::FnCall { .. }
-        | FilterValue::Expr { .. }
-        | FilterValue::Cond { .. }
-        | FilterValue::Param { .. } => {
-            return Err(SchemaMigrationCanonicalError::InvalidModel(
-                "dynamic filter value is excluded".to_owned(),
-            ))
-        }
-    }
-    Ok(())
-}
-
+#[cfg(test)]
 pub(super) fn encode_value(
     encoder: &mut Encoder,
     value: &QueryValue,

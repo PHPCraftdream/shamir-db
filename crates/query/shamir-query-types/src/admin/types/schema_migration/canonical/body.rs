@@ -69,6 +69,7 @@ impl Encoder {
         self.bytes.extend_from_slice(&value.to_be_bytes());
     }
 
+    #[cfg(test)]
     pub(crate) fn i64(&mut self, value: i64) {
         self.bytes.extend_from_slice(&value.to_be_bytes());
     }
@@ -96,17 +97,6 @@ impl Encoder {
                 self.u8(1);
                 encode(self, value)?;
             }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn strings(
-        &mut self,
-        values: &[String],
-    ) -> Result<(), SchemaMigrationCanonicalError> {
-        self.count(values.len())?;
-        for value in values {
-            self.str(value)?;
         }
         Ok(())
     }

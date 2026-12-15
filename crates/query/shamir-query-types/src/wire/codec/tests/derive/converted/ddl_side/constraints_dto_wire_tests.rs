@@ -1,7 +1,8 @@
 //! Standalone exact-byte oracles for `ConstraintsDto` (a plain serde struct,
 //! no `deny_unknown_fields`). Numeric goldens use `wire_encode`'s
-//! declaration-order ids; named goldens are the string-key form, checked
-//! against a same-attrs twin (`ConstraintsDtoTwin`).
+//! declaration-order ids; named metadata/literal goldens use the string-key form,
+//! checked against a same-attrs twin (`ConstraintsDtoTwin`). Nested reference
+//! fields (`compare` and `foreign_key`) remain numeric-only.
 //!
 //! Field ids / keys (declaration order, verified against `schema_ops.rs`):
 //! required=0, nullable=1, unsigned=2, min=3, max=4, len=5, max_len=6,
@@ -31,7 +32,7 @@ fn twin_is_false(value: &bool) -> bool {
 }
 
 /// Named-mode twin: same field names, declaration order and serde skip
-/// attributes as `ConstraintsDto`, so `to_vec_named` bytes must be identical.
+/// attributes as `ConstraintsDto`, for metadata/literal-only named goldens.
 #[derive(Serialize)]
 struct ConstraintsDtoTwin {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -128,11 +129,11 @@ fn foreign_key() -> ForeignKeyDto {
 
 /// Fully populated: every member `Some` / `true` (on_delete Restrict so the
 /// foreign-key member appears; on_update NoAction stays skipped).
-/// 71 bytes; recount: map16 header (3)
+/// 70 bytes; recount: map16 header (3)
 /// + [00+c3=2][01+c2=2][02+c3=2][03+81 00 05=4][04+81 00 09=4][05+03=2]
 /// + [06+07=2][07+01=2][08+92 01 a1"x"=5][09+81 02 2a=4][0a+a3"int"=5]
-/// + [0b+a1"s"=3][0c+a4"uuid"=6][0d+82 00 91 a1"b" 01 a1">"=9]
-/// + [0e+83 00 a1"t" 01 a1"c" 02 01=10][0f+c3=2][10+c3=2][11+c3=2].
+/// + [0b+a1"s"=3][0c+a4"uuid"=6][0d+82 00 91 01 01 a1">"=8]
+/// + [0e+83 00 a1"t" 01 91 03 02 01=10][0f+c3=2][10+c3=2][11+c3=2].
 const FULL_NUMERIC: &[u8] = &[
     0xde, 0x00, 0x12, //
     0x00, 0xc3, // required: true
@@ -148,7 +149,7 @@ const FULL_NUMERIC: &[u8] = &[
     0x0a, 0xa3, b'i', b'n', b't', // array_of: "int"
     0x0b, 0xa1, b's', // scalar: "s"
     0x0c, 0xa4, b'u', b'u', b'i', b'd', // format: "uuid"
-    0x0d, 0x82, 0x00, 0x91, 0xa1, b'b', 0x01, 0xa1, b'>', // compare
+    0x0d, 0x82, 0x00, 0x91, 0x01, 0x01, 0xa1, b'>', // compare (one-segment IdPath)
     0x0e, 0x83, 0x00, 0xa1, b't', 0x01, 0x91, 0x03, 0x02,
     0x01, // foreign_key (one-segment ref path)
     0x0f, 0xc3, // unique: true
@@ -248,7 +249,7 @@ fn single_member_cases() -> Vec<(ConstraintsDto, &'static [u8])> {
             constraints_with(|v| v.format = Some("uuid".to_string())),
             &[0x81, 0x0c, 0xa4, b'u', b'u', b'i', b'd'],
         ),
-        // 13 compare: 1 + [0d + 82 00 91 a1"b" 01 a1">"] = 10 bytes.
+        // 13 compare: 1 + [0d + 82 00 91 01 01 a1">"] = 9 bytes.
         (
             constraints_with(|v| {
                 v.compare = Some(CompareDto {
@@ -256,9 +257,9 @@ fn single_member_cases() -> Vec<(ConstraintsDto, &'static [u8])> {
                     op: ">".to_string(),
                 })
             }),
-            &[0x81, 0x0d, 0x82, 0x00, 0x91, 0xa1, b'b', 0x01, 0xa1, b'>'],
+            &[0x81, 0x0d, 0x82, 0x00, 0x91, 0x01, 0x01, 0xa1, b'>'],
         ),
-        // 14 foreign_key: 1 + [0e + 83 00 a1"t" 01 a1"c" 02 01] = 11 bytes
+        // 14 foreign_key: 1 + [0e + 83 00 a1"t" 01 91 03 02 01] = 11 bytes
         // (on_delete Restrict = index 1; on_update NoAction skipped).
         (
             constraints_with(|v| v.foreign_key = Some(foreign_key())),
@@ -324,12 +325,22 @@ fn constraints_dto_named_matches_twin_for_every_member_and_full() {
                 rmp_serde::to_vec_named(&value).is_err(),
                 "numeric-only nested constraint fields must refuse named serialization: {value:?}"
             );
+            let legacy_named = if value.compare.is_some() {
+                &[
+                    0x81, 0xa7, b'c', b'o', b'm', b'p', b'a', b'r', b'e', 0x82, 0xa5, b'o', b't',
+                    b'h', b'e', b'r', 0x91, 0xa1, b'b', 0xa2, b'o', b'p', 0xa1, b'>',
+                ][..]
+            } else {
+                &[
+                    0x81, 0xaa, b'f', b'o', b'r', b'e', b'i', b'g', b'n', b'_', b'k', b'e', b'y',
+                    0x83, 0xa9, b'r', b'e', b'f', b'_', b't', b'a', b'b', b'l', b'e', 0xa1, b't',
+                    0xa9, b'r', b'e', b'f', b'_', b'f', b'i', b'e', b'l', b'd', 0xa1, b'c', 0xa9,
+                    b'o', b'n', b'_', b'd', b'e', b'l', b'e', b't', b'e', 0x01,
+                ][..]
+            };
             assert!(
-                rmp_serde::from_slice::<ConstraintsDto>(
-                    &rmp_serde::to_vec_named(&ConstraintsDtoTwin::from(&value)).unwrap()
-                )
-                .is_err(),
-                "numeric-only nested constraint fields must refuse named deserialization: {value:?}"
+                rmp_serde::from_slice::<ConstraintsDto>(legacy_named).is_err(),
+                "named nested reference fields must refuse named deserialization: {value:?}"
             );
             continue;
         }
@@ -345,16 +356,10 @@ fn constraints_dto_named_matches_twin_for_every_member_and_full() {
     }
 
     let full = full_constraints();
+    assert_eq!(wire_encode(&full).unwrap(), FULL_NUMERIC);
     assert!(
         rmp_serde::to_vec_named(&full).is_err(),
         "full constraints must refuse named serialization due to numeric-only nested fields"
-    );
-    assert!(
-        rmp_serde::from_slice::<ConstraintsDto>(
-            &rmp_serde::to_vec_named(&ConstraintsDtoTwin::from(&full)).unwrap()
-        )
-        .is_err(),
-        "full constraints must refuse named deserialization due to numeric-only nested fields"
     );
 }
 

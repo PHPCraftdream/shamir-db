@@ -389,7 +389,7 @@ fn field_rule_numeric_full_round_trip_and_absence() {
     );
 }
 
-/// ── D. named forms are refused ─────────────────────────────────────────────
+// ── D. named forms are refused ─────────────────────────────────────────────
 
 /// Numeric decoding yields the expected DTO; decoding the corresponding
 /// named form is refused.

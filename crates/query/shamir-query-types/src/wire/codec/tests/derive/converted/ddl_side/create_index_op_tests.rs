@@ -11,7 +11,6 @@
 //! `de 00 10`, even when most members are skipped.
 
 use crate::admin::CreateIndexOp;
-use crate::read::IdPath;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use shamir_types::mpack;
@@ -24,8 +23,6 @@ fn id_path(value: u64) -> crate::read::IdPath {
 fn field_id(value: u64) -> crate::read::FieldId {
     crate::read::FieldId::new(value).unwrap()
 }
-
-/// Named keys are rejected by both the encoder and decoder.
 
 /// Minimal numeric op: fields contains the IdPath `[[1]]`.
 const MINIMAL_NUMERIC: &[u8] = &[
