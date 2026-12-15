@@ -220,7 +220,6 @@ fn all_filter_ids_have_numeric_prefix_and_strict_named_refusal() {
             rmp_serde::to_vec_named(&sample).is_err(),
             "Filter must refuse named serialization for {id} ({name})"
         );
-
     }
     assert!(!crate::wire::codec::is_wire_mode());
 }
@@ -328,7 +327,10 @@ fn filter_has_filter_specific_typed_error_contract() {
     assert_filter_error(&[0x81, 0xa1, b'x', 0xc0], Expected::InvalidIdentifier);
     assert_filter_error(&[0xa1, b'x'], Expected::InvalidShape);
     assert_filter_error(&[0x81, 0x00, 0x81, 0x01, 0xc0], Expected::Decode);
-    assert_filter_error(&[0x81, 0x00, 0x81, 0x00, 0x81, 0x00, 0x91, 0x01], Expected::Decode);
+    assert_filter_error(
+        &[0x81, 0x00, 0x81, 0x00, 0x81, 0x00, 0x91, 0x01],
+        Expected::Decode,
+    );
     assert_filter_error(
         &[
             0x81, 0xd0, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'y',

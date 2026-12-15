@@ -40,7 +40,7 @@ selector	12
 acceptor	client-mux	DbResponse	s2c	-	classify_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	classify_frame	live
 acceptor	db-body	DbRequest	c2s	-	decode_db_request_named	-	server-db-handler	crates/query/shamir-query-types/src/wire/preflight/request_decode.rs	BodyCodec::Named	live
 acceptor	db-rest	DbRequest	c2s	-	named_body_is_one_value	-	http-rest-executor	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	named_body_is_one_value	live
-acceptor	filter-field-path	Filter.field	-	-	de_field_path	-	filter-named-reader	crates/query/shamir-query-types/src/read/filter/filter_enum.rs	#[serde(deserialize_with = "de_field_path")]	retired
+acceptor	filter-field-path	Filter.field	-	-	de_field_path	-	filter-named-reader	crates/query/shamir-query-types/src/read/filter/filter_enum/filter_deserialize.rs	#[serde(deserialize_with = "de_field_path")]	retired
 acceptor	filtervalue-fieldref	FilterValue.FieldRef	-	-	deserialize_named	-	filter-value-named-reader	crates/query/shamir-query-types/src/read/filter_value_decoder.rs	"$ref" => map.next_value().map(|path| FilterValue::FieldRef { path })	retired
 acceptor	native-db	DbRequest	c2s	-	native_handler_named_decode	-	server-db-handler	crates/server/shamir-server/src/engine/db_handler/repo_admin/native_handler.rs	BodyCodec::Named	live
 acceptor	reply-decode	DbResponse	s2c	-	decode_db_response_named_fallback	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/decode.rs	BodyCodec::Named	live
@@ -52,7 +52,7 @@ emitter	client-dial	DbRequest	c2s	encode_named_into	-	-	server-db-handler	crates
 emitter	db-body	DbResponse	s2c	encode_reply_named	-	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	to_vec_named	live
 emitter	db-rest	DbResponse	s2c	http_rest_encode_reply	-	-	rest-client	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	BodyCodec::Named	live
 emitter	db-rest-ping	DbResponse.Pong	s2c	launcher_named_ping	-	-	python-reference-datadir	crates/server/shamir-server/src/engine/server/server_launcher/http/launcher.rs	to_vec_named	live
-emitter	filter-field-path	Filter.field	-	-	Filter::Serialize	-	filter-named-writer	crates/query/shamir-query-types/src/read/filter/filter_enum.rs	field: FieldPath	retired
+emitter	filter-field-path	Filter.field	-	-	Filter::Serialize	-	filter-named-writer	crates/query/shamir-query-types/src/read/filter/filter_enum/filter_serialize.rs	field: FieldPath	retired
 emitter	filtervalue-fieldref	FilterValue.FieldRef	-	-	named::serialize	-	filter-value-named-writer	crates/query/shamir-query-types/src/read/filter/filter_value.rs	NamedFilterValue::FieldRef { path }	retired
 emitter	native-db	DbResponse	s2c	handler_core_encode_reply	-	-	rust-client	crates/server/shamir-server/src/engine/db_handler/handler/core.rs	encode_reply	live
 emitter	replication-event-interior	Pull.events.bin	s2c	repl_handler_events_named	-	-	follower-loop	crates/server/shamir-server/src/engine/db_handler/handlers/repl_handler.rs	to_vec_named	live
