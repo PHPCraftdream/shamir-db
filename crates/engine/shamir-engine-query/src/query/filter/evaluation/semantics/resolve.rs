@@ -333,7 +333,7 @@ pub fn resolve_filter_query(
                 .and_then(|iv| ctx.resolve_query_value(&iv).ok())
         }
         FilterValue::QueryRef {
-            reference: reference @ RefStep { op, steps },
+            reference: RefStep { op, steps },
         } => {
             // F2: check the lazy per-scan cache first (slot RESERVED once by
             // `prescan_query_ref_cache`, e.g. `SelectProjection::new`; VALUE

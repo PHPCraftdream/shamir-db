@@ -238,7 +238,7 @@ impl SelectProjection {
         let mut funcs_cond_cache = CondCache::new();
         let funcs_field_path_cache: FieldPathCache = if interner_overlay.is_none() {
             let mut cache = shamir_types::types::common::new_map();
-            for (_, fv) in &funcs {
+            for (_, _, fv) in &funcs {
                 prescan_field_path_cache(fv, interner, &mut cache);
             }
             cache
@@ -246,7 +246,7 @@ impl SelectProjection {
             shamir_types::types::common::new_map()
         };
         let mut funcs_query_ref_cache: QueryRefCache = shamir_types::types::common::new_map();
-        for (_, fv) in &funcs {
+        for (_, _, fv) in &funcs {
             prescan_cond_cache(fv, interner, &mut funcs_cond_cache);
             prescan_query_ref_cache(fv, &mut funcs_query_ref_cache);
         }
@@ -359,16 +359,14 @@ impl SelectProjection {
         // BY / HAVING sort both by one. Refuse with a typed error instead;
         // slot-native consumers use `project_slots`.
         for (slot, key) in &self.output_keys {
-            if let Some((other_slot, _)) =
-                self.output_keys.iter().find(|(other_slot, other_key)| {
-                    *other_slot != slot && other_key == key && other_slot < slot
-                })
-            {
-                return Err(CodecError::Encode(format!(
-                    "SELECT projection output slots {} and {} share the derived label {:?}; \
-                     the string-keyed output cannot represent both — use distinct aliases",
-                    other_slot.0, slot.0, key
-                )));
+            for (other_slot, other_key) in &self.output_keys {
+                if other_slot < slot && other_key == key {
+                    return Err(CodecError::Encode(format!(
+                        "SELECT projection output slots {} and {} share the derived label {:?}; \
+                         the string-keyed output cannot represent both — use distinct aliases",
+                        other_slot, slot, key
+                    )));
+                }
             }
         }
         let mut obj = shamir_types::types::common::new_map_wc(slots.len());

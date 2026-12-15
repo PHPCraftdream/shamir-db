@@ -188,7 +188,7 @@ fn compile_non_pattern(filter: &Filter) -> FilterNode {
             // compiled `IndexExpr` cannot carry (it wraps only the field).
             // Silently discarding them would change the comparison's
             // meaning; a nonempty argument list refuses to compile.
-            if expr_args.is_some() {
+            if expr_args.as_ref().is_some_and(|args| !args.is_empty()) {
                 return FilterNode::False;
             }
             match build_index_expr(expr_op, field) {

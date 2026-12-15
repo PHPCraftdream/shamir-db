@@ -5,10 +5,10 @@
 use bytes::Bytes;
 use indexmap::map::Entry;
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_storage::error::DbResult;
+use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::record_view::{HavingView, RecordRef, RecordView, ScalarRef};
-use shamir_types::types::common::{new_map_wc, TMap};
+use shamir_types::types::common::{new_map_wc, new_set_wc, TMap};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -157,10 +157,55 @@ pub fn try_apply_group_by(
         // FieldTarget::Output is slot-native; there is no label lookup by
         // re-interning anywhere on this path.
         let mut item_slot_keys = select_output_keys(select, interner)?;
+        // §6: `GroupBy.output_slots` is aligned one-to-one with the grouping
+        // fields; each slot either REUSES a declared select-item slot for the
+        // same unaliased field or takes a fresh slot. Validate alignment,
+        // duplicate slots and label mismatch on reuse instead of silently
+        // overwriting a declared slot's label (a `count` reuse included).
+        if !group_by.output_slots.is_empty() && group_by.output_slots.len() != group_by.fields.len()
+        {
+            return Err(DbError::Validation(format!(
+                "GROUP BY output_slots has {} entries but {} grouping fields;                  they must be aligned one-to-one",
+                group_by.output_slots.len(),
+                group_by.fields.len()
+            )));
+        }
+        let mut seen_group_slots = new_set_wc(group_by.output_slots.len());
         for (index, slot) in group_by.output_slots.iter().enumerate() {
+            if !seen_group_slots.insert(slot.0) {
+                return Err(DbError::Validation(format!(
+                    "GROUP BY declares output slot {} more than once",
+                    slot.0
+                )));
+            }
             if let Some(field) = group_by.fields.get(index) {
                 let label = last_segment_spelling(interner, field)?;
-                item_slot_keys.insert(slot.0, label);
+                if let Some(existing) = item_slot_keys.get(&slot.0) {
+                    if *existing != label {
+                        return Err(DbError::Validation(format!(
+                            "GROUP BY reuses output slot {} for field {:?} but the                              declared item label is {:?}",
+                            slot.0, label, existing
+                        )));
+                    }
+                } else {
+                    item_slot_keys.insert(slot.0, label);
+                }
+            }
+        }
+        // Fail closed on ambiguity: if two output slots share one derived
+        // label, the string-keyed grouped row cannot say which slot a HAVING
+        // `FieldTarget::Output` reads — refuse at this string-row boundary
+        // instead of resolving one slot into another slot's value. Slot-native
+        // HAVING needs a slot-keyed row carrier (e.g. `QueryValue::SlotMap`)
+        // in the shared crate.
+        {
+            let labels: std::collections::BTreeSet<&str> =
+                item_slot_keys.values().map(|s| s.as_str()).collect();
+            if labels.len() != item_slot_keys.len() {
+                return Err(DbError::Validation(
+                    "grouped SELECT output slots share a derived label; HAVING cannot                      disambiguate them in the string-keyed grouped row — use distinct aliases"
+                        .to_string(),
+                ));
             }
         }
         result.retain(|qv| {

@@ -28,7 +28,7 @@ use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 
 use crate::query::filter::{Filter, FilterValue};
-use shamir_query_types::write::operand::DVal;
+use shamir_query_types::write::DVal;
 
 /// Content-keyed cache mapping a `QueryRef` node (by its full `Debug`
 /// representation, i.e. its typed `RefStep` (op slot + navigation steps),
