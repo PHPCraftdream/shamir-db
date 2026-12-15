@@ -46,8 +46,8 @@ use crate::wire::{
     StatusWal,
 };
 use crate::write::{
-    DeleteOp, InsertConflict, InsertOp, InsertedRecord, SetOp, UpdateOp, UpdateReturnMode,
-    UpdateSelect, DVal,
+    DVal, DeleteOp, InsertConflict, InsertOp, InsertedRecord, SetOp, UpdateOp, UpdateReturnMode,
+    UpdateSelect,
 };
 // Round SW6a: the subscription families ride the sibling dispatch tables.
 use super::subscription_vectors;

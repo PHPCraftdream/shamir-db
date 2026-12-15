@@ -424,22 +424,6 @@ fn decode_value(value: rmpv::Value) -> Result<QueryValue, String> {
     }
 }
 
-pub(super) fn serialize_value<S: serde::Serializer>(
-    value: &QueryValue,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    OperandValue(value).serialize(serializer)
-}
-
-pub(super) fn deserialize_value<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<QueryValue, D::Error> {
-    if !is_wire_mode() {
-        return QueryValue::deserialize(deserializer);
-    }
-    DecodedValue::deserialize(deserializer).map(|value| value.0)
-}
-
 pub(super) fn serialize_values<S: serde::Serializer>(
     values: &[QueryValue],
     serializer: S,

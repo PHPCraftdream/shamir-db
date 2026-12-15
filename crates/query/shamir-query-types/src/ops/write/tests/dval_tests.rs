@@ -1,8 +1,8 @@
 use shamir_types::types::common::TMap;
 
+use crate::filter::{FieldId, IdPath};
 use crate::filter::{FilterValue, FnCall};
 use crate::ops::write::DVal;
-use crate::read::core::field_path::{FieldId, IdPath};
 use crate::wire::codec::{wire_decode, wire_encode};
 
 #[test]
