@@ -11,6 +11,7 @@ use shamir_client::builder::Query;
 use shamir_client::{BatchRequest, BodyCodec, Client};
 use shamir_connect::common::push_envelope::PushKind as ConnectPushKind;
 use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::subscription_wire::ExpectedGrant;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::wire::preflight::sniff_root;
@@ -20,6 +21,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::common::{boot, create_db_and_items, options, NAMED_PING, NUM_PING, NUM_PONG};
 use crate::numeric::native_wire::RawNative;
+use crate::numeric::wire_matrix::grant_splice::decode_with_grants;
 
 use super::subscription_frames::{
     assert_control_frame, assert_event_frame, assert_numeric_reply, count_occurrences,
@@ -128,9 +130,10 @@ async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
         raw.send_request(1, &numeric_body("sub_native", &sub_request))
             .expect("send numeric subscribe");
         let res = next_reply(&mut raw, &mut stash, 1).expect("numeric subscribe ack");
-        let DbResponse::Batch { response } =
-            wire_decode::<DbResponse>(&res).expect("numeric batch reply")
-        else {
+        let DbResponse::Batch { response } = decode_with_grants(
+            &res,
+            &[("sub", ExpectedGrant::Subscribe { sources_count: 1 })],
+        ) else {
             panic!("numeric subscribe did not produce a batch")
         };
         let sub = numeric_grant_sub(&response, "sub");
@@ -174,8 +177,10 @@ async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
             next_reply(&mut raw, &mut stash, 3).expect("numeric unsubscribe reply");
         let DbResponse::Batch {
             response: unsub_batch,
-        } = wire_decode::<DbResponse>(&unsub_response).expect("numeric unsubscribe body")
-        else {
+        } = decode_with_grants(
+            &unsub_response,
+            &[("uns", ExpectedGrant::Unsubscribe { sub_id: sub })],
+        ) else {
             panic!("numeric unsubscribe did not produce a batch")
         };
         let result = unsub_batch.results.get("uns").expect("unsubscribe alias");
@@ -377,7 +382,10 @@ fn numeric_grant_sub(response: &BatchResponse, alias: &str) -> u64 {
 }
 
 fn numeric_grant_sub_from_body(body: &[u8], alias: &str) -> u64 {
-    let response = wire_decode::<DbResponse>(body).expect("decode numeric batch");
+    let response = decode_with_grants(
+        body,
+        &[(alias, ExpectedGrant::Subscribe { sources_count: 1 })],
+    );
     let DbResponse::Batch { response } = response else {
         panic!("expected numeric batch response")
     };

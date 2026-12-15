@@ -28,7 +28,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use shamir_client::{ApiToken, BodyCodec, Client, TokenEndpoint, TokenWsOptions};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelope, ResponseEnvelope};
 use shamir_connect::server::token::TokenMode;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -319,15 +319,13 @@ async fn token_ws_numeric_ping_named_control_invalid_and_unclassifiable() {
     ));
     guard.mark("strict-invalid refusal done");
 
-    // (iv) unclassifiable body follows role-1 too, with the named error body.
+    // (iv) a body the server cannot decode at all is refused with the
+    // positional role-2 error envelope `[2, rid, "invalid_request"]`.
     raw.send_request(4, UNCLASSIFIABLE).await;
     let payload = raw.recv_envelope().await;
-    let envelope = ResponseEnvelope::from_msgpack(&payload).expect("response envelope");
+    let envelope = ErrorEnvelope::from_msgpack(&payload).expect("role-2 error envelope");
     assert_eq!(envelope.request_id, Some(4));
-    assert!(matches!(
-        wire_decode::<DbResponse>(&envelope.res).expect("named error body"),
-        DbResponse::Error { ref code, .. } if code == "invalid_request"
-    ));
+    assert_eq!(envelope.error, "invalid_request");
     guard.mark("unclassifiable refusal done");
 
     // The session is still usable: a following numeric Ping is answered.

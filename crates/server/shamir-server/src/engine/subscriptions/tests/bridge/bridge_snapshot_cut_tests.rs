@@ -122,7 +122,7 @@ fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
 pub(super) fn row(frame: &SubscriptionPush) -> Row {
     assert_eq!(frame.kind, PushKind::Event);
     let bytes = frame.data.as_deref().unwrap();
-    let mut row: Row = wire_decode(bytes).unwrap();
+    let mut row: Row = rmp_serde::from_slice(bytes).unwrap();
     row.key = decode_storage_key(bytes, &row.key);
     row
 }
@@ -153,7 +153,7 @@ pub(super) fn assert_payload(
     match deliver {
         DeliverMode::Records => {
             let mut row: Row = match codec {
-                BodyCodec::Named => wire_decode(frame.data.as_deref().unwrap()).unwrap(),
+                BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
                 BodyCodec::Numeric => numeric_row(frame.data.as_deref().unwrap()),
             };
             row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);
@@ -170,7 +170,7 @@ pub(super) fn assert_payload(
         }
         DeliverMode::Keys => {
             let mut row: KeysRow = match codec {
-                BodyCodec::Named => wire_decode(frame.data.as_deref().unwrap()).unwrap(),
+                BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
                 BodyCodec::Numeric => numeric_keys_row(frame.data.as_deref().unwrap()),
             };
             row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);

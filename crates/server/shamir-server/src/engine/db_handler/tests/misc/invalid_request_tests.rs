@@ -1,8 +1,9 @@
 //! `invalid_request` decode responses expose the typed DB error code and
 //! preserve the serde diagnostic (including the malformed field/value).
 
+use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
@@ -69,6 +70,82 @@ impl Serialize for NumericJson<'_> {
     }
 }
 
+/// Decodes numeric MessagePack (integer map keys included) into a JSON tree;
+/// integer keys become decimal strings, the inverse of [`NumericJson`].
+struct JsonTree(serde_json::Value);
+
+struct JsonKey(String);
+
+impl<'de> Deserialize<'de> for JsonKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl Visitor<'_> for KeyVisitor {
+            type Value = JsonKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an integer or string map key")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<JsonKey, E> {
+                Ok(JsonKey(v.to_string()))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<JsonKey, E> {
+                Ok(JsonKey(v.to_string()))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<JsonKey, E> {
+                Ok(JsonKey(v.to_owned()))
+            }
+        }
+        deserializer.deserialize_any(KeyVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for JsonTree {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TreeVisitor;
+        impl<'de> Visitor<'de> for TreeVisitor {
+            type Value = JsonTree;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a MessagePack value")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<JsonTree, E> {
+                Ok(JsonTree(serde_json::Value::Null))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<JsonTree, E> {
+                Ok(JsonTree(serde_json::Value::Null))
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<JsonTree, E> {
+                Ok(JsonTree(serde_json::Value::Bool(v)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<JsonTree, E> {
+                Ok(JsonTree(serde_json::Value::from(v)))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<JsonTree, E> {
+                Ok(JsonTree(serde_json::Value::from(v)))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<JsonTree, E> {
+                Ok(JsonTree(serde_json::Value::from(v)))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<JsonTree, E> {
+                Ok(JsonTree(serde_json::Value::String(v.to_owned())))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<JsonTree, A::Error> {
+                let mut items = Vec::new();
+                while let Some(JsonTree(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(JsonTree(serde_json::Value::Array(items)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<JsonTree, A::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some((JsonKey(key), JsonTree(value))) = map.next_entry()? {
+                    object.insert(key, value);
+                }
+                Ok(JsonTree(serde_json::Value::Object(object)))
+            }
+        }
+        deserializer.deserialize_any(TreeVisitor)
+    }
+}
+
 fn encode_numeric_value(value: &serde_json::Value, out: &mut Vec<u8>) {
     out.extend(rmp_serde::to_vec(&NumericJson(value)).expect("encode numeric value"));
 }
@@ -86,8 +163,9 @@ fn mutated_batch_bytes(mutate: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         db: "prod".into(),
         batch: b.build(),
     };
-    let mut v: serde_json::Value = wire_decode(&wire_encode(&req).expect("encode valid request"))
-        .expect("valid numeric request round-trips to JSON value");
+    let mut v = rmp_serde::from_slice::<JsonTree>(&wire_encode(&req).expect("encode valid request"))
+        .expect("valid numeric request round-trips to JSON value")
+        .0;
     mutate(&mut v["2"]["2"]);
     let mut out = Vec::new();
     encode_numeric_value(&v, &mut out);

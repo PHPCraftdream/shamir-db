@@ -236,8 +236,8 @@ async fn default_selector_numeric_request_emits_typed_grant_bytes() {
         assert!(matches!(response, DbResponse::Batch { .. }));
         assert!(
             crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
-                .is_none(),
-            "the numeric ack is stashed once"
+                .is_some(),
+            "the numeric ack hands off the measured projected bytes once"
         );
         let stashed = crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric)
             .expect("the numeric reply is stashed as measured");

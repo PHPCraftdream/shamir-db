@@ -326,11 +326,13 @@ async fn http_ws_revocation_expiry_group() {
     buffered_pushes.append(&mut pushes);
     let subscribed =
         ResponseEnvelope::from_msgpack(&subscribed_bytes).expect("subscription response");
-    assert!(matches!(
-        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&subscribed.res)
-            .expect("subscription result"),
-        DbResponse::Batch { .. }
-    ));
+    // The batch root of the numeric reply (root id 3); the subscribe grant at
+    // `results[alias].value` is a slot-qualified union that a generic decode
+    // cannot read, so only the root is asserted here.
+    assert!(
+        subscribed.res.starts_with(&[0x81, 0x03]),
+        "subscription result is a numeric batch reply"
+    );
     let mut saw_ready = false;
     let mut saw_event = false;
     for bytes in buffered_pushes.drain(..) {

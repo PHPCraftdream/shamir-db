@@ -101,9 +101,9 @@ fn assert_ping_envelope(rid: u8, body: &[u8], reply_envelope: &[u8]) {
 }
 
 /// Assert one raw native reply body: the strict-invalid numeric root
-/// gets a numeric-classified `DbResponse::Error` (`invalid_request`,
-/// `numeric request required`), the unclassifiable body gets a named-
-/// classified error with the classification diagnostic.
+/// gets a numeric `DbResponse::Error` (`invalid_request`, strict-decode
+/// diagnostic); the unclassifiable body gets the numeric `invalid_request`
+/// refusal `numeric request required`.
 fn assert_numeric_error_envelope(rid: u8, body: &[u8], bytes: &[u8]) {
     assert!(body.len() < 256, "test body stays in bin8 range");
     let mut expected = vec![0x93, 0x01, rid, 0xc4, body.len() as u8];
@@ -146,79 +146,8 @@ fn assert_refusal_body(request: &[u8], res: &[u8]) {
         }
     } else {
         assert_eq!(request, UNCLASSIFIABLE);
-        assert_named_error_classified(res);
+        assert_named_request_refusal(res);
     }
-}
-
-/// Read one msgpack string at `*i`, advancing it: fixstr (`0xa0..=0xbf`,
-/// up to 31 bytes), str8 (`0xd9`) or str16 (`0xda`); the sniff diagnostic
-/// message is longer than a fixstr holds.
-fn read_str(bytes: &[u8], i: &mut usize) -> String {
-    let marker = bytes[*i];
-    let (header, len) = match marker {
-        0xa0..=0xbf => (1, (marker & 0x1f) as usize),
-        0xd9 => (2, bytes[*i + 1] as usize),
-        0xda => (
-            3,
-            u16::from_be_bytes([bytes[*i + 1], bytes[*i + 2]]) as usize,
-        ),
-        other => panic!(
-            "expected a msgpack string at byte {}, got 0x{other:02x}",
-            *i
-        ),
-    };
-    let start = *i + header;
-    let s = core::str::from_utf8(&bytes[start..start + len])
-        .expect("string payload is UTF-8")
-        .to_owned();
-    *i = start + len;
-    s
-}
-
-/// Named-classified refusal: the body is the named `DbResponse::Error`
-/// map (`kind`/`code`/`message`) — decoded positionally here because
-/// `rmp_serde` is not a dependency of this test crate — with `kind`
-/// exactly `error`, code `invalid_request` and the
-/// sniff-classification diagnostic.
-fn assert_named_error_classified(res: &[u8]) {
-    assert_eq!(
-        res.first(),
-        Some(&0x83),
-        "unclassifiable refusal is the named three-entry error map"
-    );
-    let mut i = 1;
-    let mut code = None;
-    let mut kind = None;
-    let mut message = None;
-    for _ in 0..3 {
-        let key = read_str(res, &mut i);
-        let value = read_str(res, &mut i);
-        match key.as_str() {
-            "kind" => {
-                assert!(kind.is_none(), "duplicate `kind` key in named error map");
-                kind = Some(value);
-            }
-            "code" => code = Some(value),
-            "message" => message = Some(value),
-            other => panic!("unexpected named error field: {other}"),
-        }
-    }
-    assert_eq!(i, res.len(), "named error body fully consumed");
-    assert_eq!(
-        kind.as_deref(),
-        Some("error"),
-        "named error `kind` value is exactly `error`"
-    );
-    assert_eq!(
-        code.as_deref(),
-        Some("invalid_request"),
-        "unclassifiable refusal error code"
-    );
-    let message = message.expect("named error carries `message`");
-    assert!(
-        message.starts_with("request body could not be classified: "),
-        "unclassifiable refusal message carries the classification diagnostic: {message}"
-    );
 }
 
 // --- plain loopback TCP ------------------------------------------------------

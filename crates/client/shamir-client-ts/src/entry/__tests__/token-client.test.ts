@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
+import { decodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { WireWriter } from '../../core/support/wire-dict/primitives/writer.js';
 import type { WireValue } from '../../core/support/wire-dict/primitives/reader.js';
 import { Batch } from '../../core/builders/write/batch.js';
@@ -182,7 +183,7 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
       {
         async request(request) {
           requests.push(request);
-          return numericBatchResponse();
+          return decodeDbResponse(numericBatchResponse());
         },
         async close() {},
       },

@@ -33,7 +33,7 @@
 # [counters] class<TAB>live rows; must equal the live rows of [identities].
 [counters]
 acceptor	5
-emitter	9
+emitter	10
 fixture	4
 selector	9
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
@@ -50,7 +50,7 @@ acceptor	ts-client	QueryResult.value	s2c	-	namedGrantFromValue	-	ts-sdk	crates/c
 emitter	builder-public	BatchRequest	c2s	Batch::to_msgpack	-	-	builder-callers	crates/query/shamir-query-builder/src/batch/batch_refs.rs	to_vec_named	live
 emitter	client-dial	DbRequest	c2s	encode_named_into	-	-	server-db-handler	crates/client/shamir-client/src/client/api/codec.rs	encode_named_into	live
 emitter	db-body	DbResponse	s2c	encode_reply_named	-	-	rust-client	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	to_vec_named	live
-emitter	db-rest	DbResponse	s2c	http_rest_encode_reply	-	-	rest-client	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	BodyCodec::Named	retired
+emitter	db-rest	DbResponse	s2c	http_rest_encode_reply	-	-	rest-client	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	BodyCodec::Named	live
 emitter	db-rest-ping	DbResponse.Pong	s2c	launcher_named_ping	-	-	python-reference-datadir	crates/server/shamir-server/src/engine/server/server_launcher/http/launcher.rs	to_vec_named	retired
 emitter	native-db	DbResponse	s2c	handler_core_encode_reply	-	-	rust-client	crates/server/shamir-server/src/engine/db_handler/handler/core.rs	encode_reply	live
 emitter	replication-event-interior	Pull.events.bin	s2c	repl_handler_events_named	-	-	follower-loop	crates/server/shamir-server/src/engine/db_handler/handlers/repl_handler.rs	to_vec_named	retired

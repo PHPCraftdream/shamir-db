@@ -104,8 +104,8 @@ describe('token websocket codec and lifecycle', () => {
     copy.fill(0);
     expect(lifecycle.sid).toEqual(sid);
 
-    const first = lifecycle.request({ op: 'tx_begin', db: 'db', repo: 'main' });
-    const second = lifecycle.request({ op: 'tx_begin', db: 'db', repo: 'main' });
+    const first = lifecycle.request({ op: 'tx_begin', db: 'db', repo: 'main', query_version: 4 });
+    const second = lifecycle.request({ op: 'tx_begin', db: 'db', repo: 'main', query_version: 4 });
     const responseFields: Array<{ key: number; value: WireValue }> = [
       { key: 0, value: 1 },
       { key: 1, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: 1 }, { key: 2, value: 'snapshot' }] } },

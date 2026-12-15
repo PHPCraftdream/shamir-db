@@ -3,8 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use metrics_exporter_prometheus::PrometheusBuilder;
-use serde::Deserialize;
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope, ROLE_ERROR};
+use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelope, ResponseEnvelope, ROLE_ERROR};
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::audit_chain::{
     AuditAppender, AuditChain, AuditChainWriter, AuditEntry,
@@ -83,13 +82,6 @@ impl FrameWriter for Writer {
     }
     async fn shutdown(&mut self) {}
     async fn close_with(&mut self, _: u16, _: &str) {}
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RateReply {
-    rid: u32,
-    error: String,
 }
 
 fn wire_frame(sid: &[u8; 32], rid: u32, request: &shamir_query_types::wire::DbRequest) -> Vec<u8> {
@@ -276,13 +268,8 @@ async fn real_token_loop_handles_requests_limits_rate_and_cleans_up() {
         .await
         .expect("rate reply bounded")
         .expect("rate reply");
-    let raw: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(&bytes).expect("decode rate reply map");
-    let keys = raw.keys().map(String::as_str).collect::<Vec<_>>();
-    assert_eq!(raw.len(), 2);
-    assert_eq!(keys, ["error", "rid"]);
-    let limited: RateReply = rmp_serde::from_slice(&bytes).expect("decode rate reply");
-    assert_eq!(limited.rid, 3);
+    let limited = ErrorEnvelope::from_msgpack(&bytes).expect("decode rate reply envelope");
+    assert_eq!(limited.request_id, Some(3));
     assert_eq!(limited.error, "rate_limited");
     assert_eq!(service.counters().post_auth_rejected_total(), 1);
 

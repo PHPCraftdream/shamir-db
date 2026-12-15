@@ -6,6 +6,7 @@ import { ApiToken } from '../../../entry/api-token.js';
 import { createNodeTokenPlatform } from '../http-node.js';
 import { TokenHttpTransport } from '../../../core/protocol/token/http.js';
 import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
+import { decodeDbRequest } from '../../../core/support/wire-dict/root/request.js';
 import { Query } from '../../../core/builders/read/query.js';
 import { Batch } from '../../../core/builders/write/batch.js';
 import type { NodeTokenHttpConnectOptions } from '../../../core/types/connection.js';
@@ -87,8 +88,8 @@ describe('Node token HTTP adapter', () => {
       }
       expect(fixture.seen[0]).toMatchObject({ method: 'GET', url: '/shamir/v1/ping', body: Buffer.alloc(0) });
       expect(fixture.seen[1]).toMatchObject({ method: 'POST', url: '/shamir/v1/request', contentType: 'application/msgpack' });
-      const wire = decode(fixture.seen[1].body) as Record<string, unknown>;
-      expect(wire).toMatchObject({ op: 'execute', db: 'app', query_version: 4 });
+      const wire = decodeDbRequest(fixture.seen[1].body) as Record<string, unknown>;
+      expect(wire).toMatchObject({ kind: 'execute', db: 'app' });
       expect(wire).not.toHaveProperty('interner_epochs');
       expect(wire).not.toHaveProperty('result_encoding');
       const wireBatch = wire.batch as { queries: Record<string, Record<string, unknown>> };

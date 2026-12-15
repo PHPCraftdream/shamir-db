@@ -28,7 +28,7 @@ function toAdapterResponse(response: Record<string, unknown>): { kind: string } 
   return {
     ...response,
     response: { ...batch, id: toAdapterValue(batch['id']), results: adaptedResults },
-  } as { kind: string } & Record<string, unknown>;
+  } as unknown as { kind: string } & Record<string, unknown>;
 }
 
 

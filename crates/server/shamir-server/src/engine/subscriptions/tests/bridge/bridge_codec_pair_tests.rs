@@ -15,7 +15,6 @@ use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::DeliverMode;
 use shamir_query_types::subscription_wire::PushKind;
-use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
 
@@ -195,7 +194,7 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
             assert!(live.commit_version > version);
         }
         DeliverMode::Keys => {
-            let live: KeysRow = wire_decode(event.data.as_deref().unwrap()).unwrap();
+            let live: KeysRow = rmp_serde::from_slice(event.data.as_deref().unwrap()).unwrap();
             assert_eq!(live.table, "users");
             assert_eq!(live.key, QueryValue::Str(live_key_hex));
             assert!(live.commit_version > version);

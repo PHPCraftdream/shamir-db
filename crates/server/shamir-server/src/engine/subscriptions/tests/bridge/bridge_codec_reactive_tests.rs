@@ -44,7 +44,7 @@ struct SnapshotRow {
 
 fn decode_snapshot(bytes: &[u8], codec: BodyCodec) -> SnapshotRow {
     let mut row: SnapshotRow = match codec {
-        BodyCodec::Named => wire_decode(bytes).unwrap(),
+        BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
         BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
             SubscriptionData::Records(record) => SnapshotRow {
                 table: record.table,
@@ -64,7 +64,7 @@ fn decode_snapshot(bytes: &[u8], codec: BodyCodec) -> SnapshotRow {
 
 fn decode_payload(bytes: &[u8], codec: BodyCodec) -> QueryValue {
     match codec {
-        BodyCodec::Named => wire_decode(bytes).unwrap(),
+        BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
         BodyCodec::Numeric => wire_decode(bytes).unwrap(),
     }
 }
@@ -204,7 +204,7 @@ async fn reactive_batch_success_payloads_stay_per_codec() {
         // Decode strictly with the SUBSCRIBER's codec: cross-codec bytes fail
         // this decode, so a cache or routing mix-up breaks the test.
         let response: shamir_query_types::batch::BatchResponse = match codec {
-            BodyCodec::Named => wire_decode(event.data.as_deref().unwrap()).unwrap(),
+            BodyCodec::Named => rmp_serde::from_slice(event.data.as_deref().unwrap()).unwrap(),
             // DELIBERATE RE-PIN: the numeric inner payload was the bare
             // BatchResponse; it is now the tagged `SubscriptionData`
             // ReactiveSuccess root (variant 2).
@@ -294,7 +294,7 @@ async fn reactive_batch_failure_is_visible_and_per_codec() {
         assert_eq!(event.sub, 1);
         let bytes = event.data.as_deref().unwrap();
         let batch: Option<shamir_query_types::batch::BatchResponse> = match codec {
-            BodyCodec::Named => wire_decode(bytes).ok(),
+            BodyCodec::Named => rmp_serde::from_slice(bytes).ok(),
             BodyCodec::Numeric => wire_decode(bytes).ok(),
         };
         if let Some(response) = batch {

@@ -757,7 +757,9 @@ fn rv_client_e16a04e5_roundtrip_serialize_uses_borrowed_request_bytes() {
     // The frame prefix is patched in place — no second/third frame buffer.
     assert!(serializer.contains("framed_vec[0..4].copy_from_slice(&len)"));
     assert!(!serializer.contains("buf.clone()"));
-    assert!(!serializer.contains("to_msgpack"));
+    // The borrowed envelope writer is itself named `to_msgpack`; what must not
+    // appear is the owned envelope constructor.
+    assert!(!serializer.contains("RequestEnvelope::new"));
 }
 
 // The former source-text checks were removed because they asserted mutex
@@ -776,7 +778,7 @@ async fn rv_client_b80c0d09_real_subscription_fifo_flush_count_and_shutdown() {
             .await
             .expect("ping frame");
         let request: shamir_connect::common::envelope::RequestEnvelope =
-            rmp_serde::from_slice(&frame).expect("decode ping");
+            RequestEnvelope::from_msgpack(&frame).expect("decode ping");
         write_response(
             &mut ends.server_out,
             request.request_id.expect("rid"),
@@ -837,7 +839,7 @@ async fn rv_client_b80c0d09_real_early_budget_reuse_and_shutdown_count() {
             .await
             .expect("ping frame");
         let req: shamir_connect::common::envelope::RequestEnvelope =
-            rmp_serde::from_slice(&frame).expect("decode ping");
+            RequestEnvelope::from_msgpack(&frame).expect("decode ping");
         write_response(
             &mut ends.server_out,
             req.request_id.expect("rid"),
@@ -857,7 +859,7 @@ async fn rv_client_b80c0d09_real_early_budget_reuse_and_shutdown_count() {
             .await
             .expect("ping frame");
         let req: shamir_connect::common::envelope::RequestEnvelope =
-            rmp_serde::from_slice(&frame).expect("decode ping");
+            RequestEnvelope::from_msgpack(&frame).expect("decode ping");
         write_response(
             &mut ends.server_out,
             req.request_id.expect("rid"),

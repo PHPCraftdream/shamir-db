@@ -248,7 +248,7 @@ async fn non_map_direct_record_is_typed_refusal() {
     let message = expect_protocol_at_caller("non_map", err);
     assert_eq!(
         message,
-        "application_schema_status payload is not a direct record"
+        "application_schema_status payload decode: invalid type: integer `1`, expected struct SchemaMigrationStatusResult"
     );
 }
 

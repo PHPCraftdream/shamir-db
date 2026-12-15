@@ -2,7 +2,7 @@ use super::super::http_rest::common::Harness;
 use super::common::{raw_response, upgrade};
 use super::session_loop::{open_native, send_request};
 use futures_util::{SinkExt, StreamExt};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelope, ResponseEnvelope};
 use shamir_connect::server::token::{parse_token, TokenId, TokenMode};
 use shamir_query_builder::{batch::Batch, Query};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -620,13 +620,9 @@ async fn frame_close_cases(harness: &Harness) {
     else {
         panic!("expected invalid-envelope binary reply");
     };
-    let reply: std::collections::BTreeMap<String, String> =
-        rmp_serde::from_slice(&reply).expect("invalid-envelope reply map");
-    assert_eq!(reply.len(), 1);
-    assert_eq!(
-        reply.get("error").map(String::as_str),
-        Some("invalid_envelope")
-    );
+    let reply = ErrorEnvelope::from_msgpack(&reply).expect("invalid-envelope error envelope");
+    assert_eq!(reply.request_id, None);
+    assert_eq!(reply.error, "invalid_envelope");
     close_socket(&mut malformed_socket).await;
 
     let (mut invalid_request_socket, sid, _) = open_native(harness.addr(), &token).await;

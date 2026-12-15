@@ -66,8 +66,10 @@ fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
             Some(DemuxResult::Error { rid, error })
         }
         role if role == u64::from(ROLE_PUSH) && fields.len() == 2 => {
-            let payload = rmp_serde::to_vec(&fields[1]).ok()?;
-            let push = decode_push(&payload).ok()?;
+            // Decode the push root from the ORIGINAL bytes: re-encoding the
+            // parsed value would launder non-canonical identifier encodings.
+            let payload = buf.strip_prefix(&[0x92, ROLE_PUSH][..])?;
+            let push = decode_push(payload).ok()?;
             Some(DemuxResult::Push(push_root_to_envelope(push)))
         }
         _ => None,
