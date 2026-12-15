@@ -1,23 +1,9 @@
 import type { ApiToken } from '../../entry/api-token.js';
 
-/**
- * Request body codec for the DB Execute/TxExecute wire bodies (explicit
- * opt-in; the default `'named'` keeps every existing client byte-identical).
- * `'numeric'` sends the Execute/TxExecute request bodies through the
- * numeric wire-dict adapters, validates replies against the request-scoped
- * subscription grant expectations and registers live subscription handles
- * only from checked grants. Auth, binding and transport envelopes stay
- * named in both modes; a named reply to a numeric request is refused,
- * never negotiated (fail-closed).
- */
-export type BodyCodec = 'named' | 'numeric';
-
 /** Internal transport contracts; token is always an opaque validated handle. */
 export interface TokenHttpConnectOptions {
   auth: 'token'; channel: 'http'; url: string; token: ApiToken;
   requestTimeoutMs?: number; connectTimeoutMs?: number; signal?: AbortSignal;
-  /** Request body codec for the WebSocket transport; see {@link BodyCodec}. */
-  bodyCodec?: BodyCodec;
 }
 export type NodeTokenHttpConnectOptions = TokenHttpConnectOptions & { tls?: TokenTlsOptions; origin?: string };
 export type BrowserTokenHttpConnectOptions = TokenHttpConnectOptions & { tls?: never; origin?: never };
@@ -100,8 +86,6 @@ export interface ResumeOptions {
    * to {@link DEFAULT_CONNECT_TIMEOUT_MS}. Pass `0` to disable.
    */
   connectTimeoutMs?: number;
-  /** Request body codec for Execute/TxExecute; see {@link BodyCodec}. */
-  bodyCodec?: BodyCodec;
 }
 
 /**
@@ -164,8 +148,6 @@ export interface ConnectOptions {
    * to {@link DEFAULT_CONNECT_TIMEOUT_MS}. Pass `0` to disable.
    */
   connectTimeoutMs?: number;
-  /** Request body codec for Execute/TxExecute; see {@link BodyCodec}. */
-  bodyCodec?: BodyCodec;
 }
 export type ScramConnectOptions = ConnectOptions;
 
@@ -199,8 +181,6 @@ export interface ConnectLocalOptions {
    * {@link ConnectOptions.connectTimeoutMs}.
    */
   connectTimeoutMs?: number;
-  /** Request body codec for Execute/TxExecute; see {@link BodyCodec}. */
-  bodyCodec?: BodyCodec;
 }
 
 /**
@@ -232,8 +212,6 @@ export interface ResumeLocalOptions {
    * {@link ConnectOptions.connectTimeoutMs}.
    */
   connectTimeoutMs?: number;
-  /** Request body codec for Execute/TxExecute; see {@link BodyCodec}. */
-  bodyCodec?: BodyCodec;
 }
 
 /**
