@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { inspect } from 'node:util';
 import type { ResumeOptions } from '../../types/connection.js';
 import type { Platform, Socket } from '../../support/platform.js';
-import { encode, decode } from '../../protocol/framing.js';
+import { encode } from '../../protocol/framing.js';
 import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
+import { decodeRequestEnvelope } from '../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { numericResponseEnvelope } from '../../support/wire-dict/__tests__/numeric-envelope.js';
 import { NodePlatform } from '../../../platform/node.js';
 import { ShamirClient } from '../client.js';
 import { ApiToken } from '../../../entry/api-token.js';
@@ -63,11 +65,12 @@ function resumeOkFrame(): Uint8Array {
   ]);
 }
 function decodeRequest(frame: Uint8Array): { rid: number; req: Record<string, unknown> } {
-  const envelope = decode(frame.subarray(4)) as Record<string, unknown>;
-  return { rid: envelope.rid as number, req: decodeDbRequest(envelope.req as Uint8Array) as Record<string, unknown> };
+  const envelope = decodeRequestEnvelope(frame.subarray(4));
+  if (envelope.requestId === undefined) throw new Error('request envelope missing rid');
+  return { rid: envelope.requestId, req: decodeDbRequest(envelope.req) as Record<string, unknown> };
 }
 function pushReply(socket: FakeSocket, rid: number, response: Record<string, unknown>): void {
-  socket.pushFrame(encode({ rid, res: encodeDbResponse(response as { kind: string } & Record<string, unknown>) }));
+  socket.pushFrame(numericResponseEnvelope(rid, encodeDbResponse(response as { kind: string } & Record<string, unknown>)));
 }
 
 const clients: ShamirClient[] = [];

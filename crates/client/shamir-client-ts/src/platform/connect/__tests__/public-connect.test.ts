@@ -12,8 +12,13 @@ import type { TokenHttpClient } from '../../../entry/token-client.js';
 import type { TokenWsClient, PublicTokenClient } from '../../../entry/ws/token-client.js';
 import type { TokenCursor as NodeTokenCursor } from '../../../index.js';
 import type { TokenCursor as BrowserTokenCursor, SubscriptionEvent as BrowserSubscriptionEvent } from '../../../browser.js';
-import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../../core/protocol/token/ws.js';
+import { decodeTokenPayload, encodeTokenPayload } from '../../../core/protocol/token/ws.js';
 import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
+import { decodeRequestEnvelope } from '../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import {
+  mockSessionEnvelope,
+  numericPushEnvelope,
+} from '../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import * as NodePlatformModule from '../../../platform/node.js';
 import * as BrowserPlatformModule from '../../../platform/browser.js';
 import { NodeSessionPlatform } from '../../../platform/session/native-platform.js';
@@ -30,9 +35,9 @@ class FakeSocket implements TokenSocket {
   private nextSubId = 7;
   send(bytes: Uint8Array): void {
     this.sent.push(bytes);
-    const envelope = decodeTokenFrame(bytes);
-    const request = decodeTokenPayload(envelope.req as Uint8Array) as { op?: string; batch?: { queries?: Record<string, Record<string, unknown>> } };
-    if (request.op === 'ping') { this.deliver({ rid: envelope.rid, res: encodeDbResponse({ kind: 'pong' }) }); return; }
+    const envelope = decodeRequestEnvelope(bytes);
+    const request = decodeTokenPayload(envelope.req) as { op?: string; batch?: { queries?: Record<string, Record<string, unknown>> } };
+    if (request.op === 'ping') { this.deliver({ rid: envelope.requestId, res: encodeDbResponse({ kind: 'pong' }) }); return; }
     if (request.op !== 'execute') return;
     const queries = request.batch?.queries ?? {};
     const results = Object.fromEntries(Object.entries(queries).map(([alias, query]) => {
@@ -40,12 +45,17 @@ class FakeSocket implements TokenSocket {
       if ('unsubscribe' in query) return [alias, { records: [] }];
       return [alias, { records: [{ name: 'ok' }] }];
     }));
-    this.deliver({ rid: envelope.rid, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results, execution_plan: [], execution_time_us: 1 } }) });
+    this.deliver({ rid: envelope.requestId, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results, execution_plan: [], execution_time_us: 1 } }) });
   }
   onMessage(handler: (bytes: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
   close(): Promise<void> { return Promise.resolve(); }
-  deliver(value: unknown): void { const frame = encodeTokenPayload(value); if (this.message) this.message(frame); else this.early.push(frame); }
+  deliver(value: unknown): void {
+    const frame = value instanceof Uint8Array
+      ? value
+      : mockSessionEnvelope(value) ?? encodeTokenPayload(value);
+    if (this.message) this.message(frame); else this.early.push(frame);
+  }
 }
 function fakePlatform(runtime: 'node' | 'browser', socket: FakeSocket): TokenPlatform & { requests: URL[] } {
   const requests: URL[] = [];
@@ -187,19 +197,19 @@ describe('public connect contract', () => {
     vi.spyOn(NodePlatformModule, 'createNodeTokenPlatform').mockReturnValue(nodePlatform);
     const node = await connectNode({ auth: 'token', url: 'wss://db.example', token });
     const nodeLive = await node.db('db').runLive(Batch.create().add('sub', subscribe({ store: 'main', table: 'items' })));
-    nodeSocket.deliver({ push: 'event', sub: 7, seq: 0, data: Uint8Array.of(4, 2) });
+    nodeSocket.deliver(numericPushEnvelope('event', 7, 0, { data: Uint8Array.of(4, 2) }));
     expect(await nodeLive.subs.sub!.next()).toMatchObject({ kind: 'event', seq: 0, data: Uint8Array.of(4, 2) });
     await nodeLive.subs.sub!.unsubscribe(); expect(nodeSocket.sent).toHaveLength(2);
-    const nodeUnsub = decodeTokenPayload(decodeTokenFrame(nodeSocket.sent[1]!).req as Uint8Array) as { batch?: { queries?: Record<string, unknown> } };
+    const nodeUnsub = decodeTokenPayload(decodeRequestEnvelope(nodeSocket.sent[1]!).req) as { batch?: { queries?: Record<string, unknown> } };
     expect(nodeUnsub.batch?.queries?._unsub).toEqual({ unsubscribe: 7 }); expect(nodePlatform.requests).toHaveLength(0); await node.close();
     const browserSocket = new FakeSocket(); const browserPlatform = fakePlatform('browser', browserSocket);
     vi.spyOn(BrowserPlatformModule, 'createBrowserTokenPlatform').mockReturnValue(browserPlatform);
     const browser = await connectBrowser({ auth: 'token', url: 'wss://db.example', token });
     const browserLive = await browser.db('db').runLive(Batch.create().add('sub', subscribe({ store: 'main', table: 'items' })));
-    browserSocket.deliver({ push: 'event', sub: 7, seq: 1, data: Uint8Array.of(8, 5) });
+    browserSocket.deliver(numericPushEnvelope('event', 7, 1, { data: Uint8Array.of(8, 5) }));
     expect(await browserLive.subs.sub!.next()).toMatchObject({ kind: 'event', seq: 1, data: Uint8Array.of(8, 5) });
     await browserLive.subs.sub!.unsubscribe(); expect(browserSocket.sent).toHaveLength(2);
-    const browserUnsub = decodeTokenPayload(decodeTokenFrame(browserSocket.sent[1]!).req as Uint8Array) as { batch?: { queries?: Record<string, unknown> } };
+    const browserUnsub = decodeTokenPayload(decodeRequestEnvelope(browserSocket.sent[1]!).req) as { batch?: { queries?: Record<string, unknown> } };
     expect(browserUnsub.batch?.queries?._unsub).toEqual({ unsubscribe: 7 }); expect(browserPlatform.requests).toHaveLength(0); await browser.close();
   });
   it('routes two subscriptions and makes repeated unsubscribe idempotent', async () => {
@@ -210,7 +220,7 @@ describe('public connect contract', () => {
     await live.subs.first!.unsubscribe(); await live.subs.first!.unsubscribe(); await live.subs.second!.unsubscribe();
     expect(socket.sent).toHaveLength(3);
     expect(socket.sent.slice(1).map((frame) => {
-      const request = decodeTokenPayload(decodeTokenFrame(frame).req as Uint8Array) as { batch?: { queries?: Record<string, { unsubscribe?: number }> } };
+      const request = decodeTokenPayload(decodeRequestEnvelope(frame).req) as { batch?: { queries?: Record<string, { unsubscribe?: number }> } };
       return Object.values(request.batch?.queries ?? {})[0]?.unsubscribe;
     })).toEqual([7, 8]);
     await client.close();

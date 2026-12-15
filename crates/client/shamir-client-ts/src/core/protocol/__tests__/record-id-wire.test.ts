@@ -21,8 +21,10 @@
 
 import { describe, it, expect } from 'vitest';
 import { decode as msgpackDecode } from '@msgpack/msgpack';
-import { encode, WsFramer } from '../framing.js';
+import { WsFramer } from '../framing.js';
 import type { Socket } from '../../support/platform.js';
+import { decodeRequestEnvelope } from '../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { numericResponseEnvelope } from '../../support/wire-dict/__tests__/numeric-envelope.js';
 import { ShamirClient } from '../../client/client.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 
@@ -223,11 +225,8 @@ describe('getDdlOpStatus over a fake transport encodes op_id as a msgpack str', 
     // Let sendDbRequest's synchronous body run, then inspect the sent frame.
     await Promise.resolve();
     expect(socket.sent.length).toBe(1);
-    const envelope = msgpackDecode(socket.sent[0].subarray(4)) as {
-      rid: number;
-      req: Uint8Array;
-    };
-    expect(typeof envelope.rid).toBe('number');
+    const envelope = decodeRequestEnvelope(socket.sent[0].subarray(4));
+    expect(typeof envelope.requestId).toBe('number');
 
     // Inner DbRequest bytes: op_id must be encoded as a msgpack str (fixstr
     // marker 0xb5 = 0xa0 + 21), never bin8 (0xc4).
@@ -252,7 +251,7 @@ describe('getDdlOpStatus over a fake transport encodes op_id as a msgpack str', 
     // `poll_by_response_string_round_trip` test): decode the response as an
     // untyped `{ kind, status: { op_id: String } }` and hand it back.
     socket.pushFrame(
-      encode({ rid: envelope.rid, res: encodeDbResponse({ kind: 'ddl_op_status', status: { op_id: OP_ID, kind: { other: { description: 'x' } }, state: 'in_progress' } }) }),
+      numericResponseEnvelope(envelope.requestId, encodeDbResponse({ kind: 'ddl_op_status', status: { op_id: OP_ID, kind: { other: { description: 'x' } }, state: 'in_progress' } })),
     );
 
     const status = await pending;
@@ -267,11 +266,9 @@ describe('getDdlOpStatus over a fake transport encodes op_id as a msgpack str', 
     const pending = client.getDdlOpStatus('db', 'main', 't', OP_ID);
     await Promise.resolve();
 
-    const envelope = msgpackDecode(socket.sent[0].subarray(4)) as {
-      rid: number;
-    };
+    const envelope = decodeRequestEnvelope(socket.sent[0].subarray(4));
     socket.pushFrame(
-      encode({ rid: envelope.rid, res: encodeDbResponse({ kind: 'ddl_op_status', status: null }) }),
+      numericResponseEnvelope(envelope.requestId, encodeDbResponse({ kind: 'ddl_op_status', status: null })),
     );
 
     expect(await pending).toBeNull();

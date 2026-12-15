@@ -8,6 +8,8 @@ import type { Socket, Platform } from '../../../../../support/platform.js';
 import { encode, decode } from '../../../../../protocol/framing.js';
 import { ShamirClient } from '../../../../../client/client.js';
 import { encodeDbResponse } from '../../../../../support/wire-dict/root/response.js';
+import { decodeRequestEnvelope } from '../../../../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { numericResponseEnvelope } from '../../../../../support/wire-dict/__tests__/numeric-envelope.js';
 import type { ResumeOptions } from '../../../../../types/index.js';
 
 // Node-binding look-alike: same stable shape, DIFFERENT prototype (never
@@ -412,13 +414,15 @@ function resumeOkFrame(): Uint8Array {
   ]);
 }
 
-/** Decode the LAST sent frame's outer envelope `{ sid, rid, req }`. */
-function decodeLastEnvelope(socket: FakeSocket): Record<string, unknown> {
+/** Decode the LAST sent frame's positional request envelope. */
+function decodeLastEnvelope(socket: FakeSocket): { readonly rid: number; readonly req: Uint8Array } {
   const frame = socket.sent[socket.sent.length - 1];
-  return decode(frame.subarray(4)) as Record<string, unknown>;
+  const envelope = decodeRequestEnvelope(frame.subarray(4));
+  if (envelope.requestId === undefined) throw new Error('request envelope has no rid');
+  return { rid: envelope.requestId, req: envelope.req };
 }
 
-/** Push an actual framed reply envelope `{ rid, res }` for the given rid. */
+/** Push an actual framed reply envelope for the given rid. */
 function pushReply(socket: FakeSocket, rid: number, nested: unknown): void {
   const normalized = nested !== null && typeof nested === 'object' && 'kind' in nested
     ? toAdapterResponse(nested as Record<string, unknown>)
@@ -426,7 +430,7 @@ function pushReply(socket: FakeSocket, rid: number, nested: unknown): void {
   const res = normalized !== null && typeof normalized === 'object' && 'kind' in normalized
     ? encodeDbResponse(normalized as { kind: string })
     : encode(normalized);
-  socket.pushFrame(encode({ rid, res }));
+  socket.pushFrame(numericResponseEnvelope(rid, res));
 }
 
 /**
@@ -482,9 +486,8 @@ async function realApplyOutcome(
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   const envelope = decodeLastEnvelope(socket);
-  const rid = envelope['rid'];
-  if (typeof rid !== 'number') throw new Error('apply envelope has no rid');
-  const req = decode(envelope['req'] as Uint8Array) as Record<string, unknown>;
+  const rid = envelope.rid;
+  const req = decode(envelope.req) as Record<string, unknown>;
   // Prove the final sent frame IS the apply request before replying to it.
   // Wire shape of a ShamirClient execute request:
   //   { op: 'execute', query_version, db, batch: { id, queries } }

@@ -3,6 +3,7 @@ import { inspect } from 'node:util';
 import { ApiToken } from '../../api-token.js';
 import { encode } from '../../../core/protocol/framing.js';
 import { TokenWsLifecycle } from '../token-lifecycle.js';
+import { mockSessionEnvelope } from '../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import type { TokenSocket, TokenSocketCloseEvent } from '../../../platform/token/types.js';
 
 const secret = `shk1.${'A'.repeat(22)}.${'B'.repeat(42)}A`;
@@ -19,7 +20,10 @@ class RedactionSocket implements TokenSocket {
   send(_data: Uint8Array): void {}
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(handler: (event: TokenSocketCloseEvent) => void): void { this.closes.push(handler); }
-  receive(value: unknown): void { const frame = encode(value); if (this.message) this.message(frame); else this.early.push(frame); }
+  receive(value: unknown): void {
+    const frame = mockSessionEnvelope(value) ?? encode(value);
+    if (this.message) this.message(frame); else this.early.push(frame);
+  }
 }
 
 describe('token error redaction', () => {

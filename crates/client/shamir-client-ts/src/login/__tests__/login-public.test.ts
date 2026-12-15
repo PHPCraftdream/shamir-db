@@ -11,8 +11,10 @@ import * as NodeLoginHttp from '../node/node-http.js';
 import { decode as decodeWire, encode as encodeWire } from '@msgpack/msgpack';
 import type { LoginHttp } from '../core.js';
 import type { TokenPlatform, TokenSocket, TokenSocketCloseEvent } from '../../platform/token/types.js';
-import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
 import { encodeDbResponse } from '../../core/support/wire-dict/root/response.js';
+import { decodeRequestEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { mockSessionEnvelope } from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import { TokenTransportError } from '../../core/protocol/token/errors.js';
 import type { TokenHttpClient } from '../../entry/token-client.js';
 import type { TokenWsClient } from '../../entry/ws/token-client.js';
@@ -63,11 +65,21 @@ function loginHttp(security = 0): LoginHttp {
 }
 class Socket implements TokenSocket {
   sent: Uint8Array[] = []; private handler: ((data: Uint8Array) => void) | undefined; private early: Uint8Array[] = [];
-  send(data: Uint8Array): void { this.sent.push(data); const frame = decodeTokenFrame(data); if ('token' in frame) return; const req = decodeTokenPayload(frame.req as Uint8Array) as { op?: string }; if (req.op === 'ping') this.deliver({ rid: frame.rid, res: encodeDbResponse({ kind: 'pong' }) }); }
+  send(data: Uint8Array): void {
+    this.sent.push(data);
+    const decoded = decodeTokenPayload(data);
+    if (!Array.isArray(decoded)) return; // browser token binding frame
+    const outer = decodeRequestEnvelope(data);
+    const req = decodeTokenPayload(outer.req) as { op?: string };
+    if (req.op === 'ping') this.deliver({ rid: outer.requestId, res: encodeDbResponse({ kind: 'pong' }) });
+  }
   onMessage(handler: (data: Uint8Array) => void): void { this.handler = handler; for (const data of this.early.splice(0)) handler(data); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
   close(): Promise<void> { return Promise.resolve(); }
-  deliver(value: unknown): void { const data = encodeTokenPayload(value); if (this.handler) this.handler(data); else this.early.push(data); }
+  deliver(value: unknown): void {
+    const data = mockSessionEnvelope(value) ?? encodeTokenPayload(value);
+    if (this.handler) this.handler(data); else this.early.push(data);
+  }
 }
 function platform(runtime: 'browser' | 'node', socket = new Socket()): TokenPlatform & { requests: URL[] } {
   const requests: URL[] = [];
@@ -91,7 +103,7 @@ describe('public login token handoff', () => {
     const ws: Promise<TokenWsClient> = result.connect({ channel: 'ws' }); const wsClient = await ws;
     await expect(wsClient.ping()).resolves.toEqual({ kind: 'pong' });
     expect(browserFactory).toHaveBeenCalledWith(expect.objectContaining({ channel: 'ws', token: result.token, url: 'ws://127.0.0.1' }));
-    expect(wsPlatform.requests).toHaveLength(0); expect(wsSocket.sent).toHaveLength(2); expect(decodeTokenFrame(wsSocket.sent[0]!)).toEqual({ token: secret }); await wsClient.close();
+    expect(wsPlatform.requests).toHaveLength(0); expect(wsSocket.sent).toHaveLength(2); expect(decodeTokenPayload(wsSocket.sent[0]!)).toEqual({ token: secret }); await wsClient.close();
     const publicJson = JSON.stringify(result, (_key: string, value: unknown): unknown => (typeof value === 'bigint' ? value.toString() : value)); expect(publicJson).not.toContain(secret); expect(String(result)).not.toContain(secret); expect(inspect(result)).not.toContain(secret);
   });
 
@@ -113,7 +125,7 @@ describe('public login token handoff', () => {
     await expect(wsClient.ping()).resolves.toEqual({ kind: 'pong' });
     expect(nodeFactory).toHaveBeenCalledWith(expect.objectContaining({ token: result.token, channel: 'ws', url: 'ws://127.0.0.1' }));
     expect(wsPlatform.requests).toHaveLength(0); expect(wsSocket.sent).toHaveLength(1);
-    expect(decodeTokenFrame(wsSocket.sent[0]!)).not.toHaveProperty('token');
+    expect(decodeRequestEnvelope(wsSocket.sent[0]!)).not.toHaveProperty('token');
     await wsClient.close();
     const handle = result.token; expect(handle.toString()).toBe('[REDACTED]'); expect(JSON.stringify(handle)).not.toContain(secret); expect(inspect(handle)).not.toContain(secret);
   });

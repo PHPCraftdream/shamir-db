@@ -153,7 +153,7 @@ impl<'a> RequestEnvelopeRef<'a> {
     pub fn to_msgpack(&self) -> Result<Vec<u8>> {
         rmp_serde::to_vec(&(
             ROLE_REQUEST,
-            self.session_id,
+            serde_bytes::Bytes::new(self.session_id),
             self.request_id,
             serde_bytes::Bytes::new(self.req),
         ))

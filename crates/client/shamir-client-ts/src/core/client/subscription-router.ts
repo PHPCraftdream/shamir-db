@@ -1,8 +1,9 @@
 /**
  * SubscriptionRouter — demultiplexes push frames by exact sub id.
  *
- * Incoming push envelopes (named or numeric-root frames already
- * classified by the demux) are routed to registered handlers. Frames
+ * Incoming push envelopes (role-3 session envelopes already validated
+ * and classified by the shared envelope owner) are routed to registered
+ * handlers. Frames
  * that arrive before a handler is registered are buffered and flushed
  * FIFO once the handler appears. Sub ids, sequences and gap positions
  * are exact u64 values (`SubId`: safe number or bigint) normalized

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { encode } from '../../../core/protocol/framing.js';
 import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
+import { mockSessionEnvelope } from '../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import { TokenWsLifecycle } from '../token-lifecycle.js';
 import type { TokenSocket, TokenSocketCloseEvent } from '../../../platform/token/types.js';
 
@@ -12,7 +13,10 @@ class TimeoutSocket implements TokenSocket {
   send(data: Uint8Array): void { this.sent.push(data); }
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const data of this.early.splice(0)) handler(data); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
-  receive(value: unknown): void { const data = encode(value); if (this.message) this.message(data); else this.early.push(data); }
+  receive(value: unknown): void {
+    const data = mockSessionEnvelope(value) ?? encode(value);
+    if (this.message) this.message(data); else this.early.push(data);
+  }
 }
 
 describe('token request timeout', () => {
