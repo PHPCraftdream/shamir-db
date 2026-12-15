@@ -1,4 +1,5 @@
 use crate::filter::{FieldId, Filter, FilterValue, IdPath};
+use crate::read::FieldTarget;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::write::{DVal, UpdateOp, UpdateReturnMode, UpdateSelect};
@@ -37,14 +38,14 @@ const UPDATE_WHERE_DOCUMENT: &[u8] = &[
 ];
 
 /// `select` present with an explicit projection: `UpdateSelect
-/// {return_mode: Changed(1), fields: Some(["a"])}` =
-/// {0: 01, 1: [a"a"]} = 82 00 01 01 91 a1"a" (8).
+/// {return_mode: Changed(1), fields: Some([Source([FieldId(1)])])} =
+/// {0: 01, 1: [[1]]} = 82 00 01 01 91 91 01 (8).
 /// 19 bytes; recount 1: 1 header + 7 + 3 + 8 = 19; recount 2:
 /// [00 + a5"users" = 7] + [02 + a1"v" = 3] +
-/// [03 + 82 00 01 01 91 a1"a" = 8].
+/// [03 + 82 00 01 01 91 91 01 = 8].
 const UPDATE_SELECT: &[u8] = &[
     0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0xa1, b'v', 0x03, 0x82, 0x00, 0x01, 0x01,
-    0x91, 0xa1, b'a',
+    0x91, 0x91, 0x01,
 ];
 
 /// `select` present with `return_mode` All (index 0, NOT the default
@@ -110,7 +111,9 @@ fn update_op_exact_numeric_bytes_skip_holes_and_dollar_slot() {
             UpdateOp {
                 select: Some(UpdateSelect {
                     return_mode: UpdateReturnMode::Changed,
-                    fields: Some(vec!["a".into()]),
+                    fields: Some(vec![FieldTarget::Source(
+                        IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+                    )]),
                 }),
                 ..update_min()
             },

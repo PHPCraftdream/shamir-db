@@ -137,7 +137,12 @@ fn named_field_refs_are_refused_for_text_and_map_paths() {
         );
     }
     let path = IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap();
-    assert!(serde_json::to_value(FilterValue::field_ref(path)).is_err());
+    assert!(
+        serde_json::to_value(FilterValue::field_ref(crate::read::FieldTarget::Source(
+            path
+        )))
+        .is_err()
+    );
 }
 
 #[test]

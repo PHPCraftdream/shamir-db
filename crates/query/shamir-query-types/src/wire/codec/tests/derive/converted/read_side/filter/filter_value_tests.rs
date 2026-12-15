@@ -1,5 +1,5 @@
 use crate::read::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall};
-use crate::read::{FieldId, IdPath};
+use crate::read::{FieldId, FieldTarget, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract;
 use crate::wire::codec::{wire_decode, wire_encode};
 
@@ -112,7 +112,7 @@ fn filter_value_cond_round_trips_in_numeric_mode() {
 #[test]
 fn filter_value_field_ref_uses_numeric_tag_seven_and_refuses_named_codec() {
     let value = FilterValue::FieldRef {
-        path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+        path: FieldTarget::Source(IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap()),
     };
     const NUMERIC: &[u8] = &[0x81, 0x07, 0x81, 0x00, 0x91, 0x11];
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);

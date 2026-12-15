@@ -130,7 +130,7 @@ mod wire {
 
     use super::FilterValue;
     use crate::read::filter::{Cond, FilterExpr, FnCall};
-    use crate::read::IdPath;
+    use crate::read::FieldTarget;
     use crate::wire::codec::external_enum::{
         EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE,
         EXTERNAL_ENUM_MULTIPLE_ENTRIES,
@@ -201,27 +201,27 @@ mod wire {
         }
     }
 
-    struct SingleIdPath(IdPath);
+    struct SingleTarget(FieldTarget);
 
-    impl<'de> Deserialize<'de> for SingleIdPath {
+    impl<'de> Deserialize<'de> for SingleTarget {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct SingleIdPathVisitor;
+            struct SingleTargetVisitor;
 
-            impl<'de> Visitor<'de> for SingleIdPathVisitor {
-                type Value = SingleIdPath;
+            impl<'de> Visitor<'de> for SingleTargetVisitor {
+                type Value = SingleTarget;
 
                 fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    formatter.write_str("a one-field indexed map containing field path")
+                    formatter.write_str("a one-field indexed map containing target")
                 }
 
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                     match map.next_key::<Id>()? {
                         Some(Id(0)) => {
-                            let path = map.next_value()?;
+                            let target = map.next_value()?;
                             if map.next_key::<IgnoredAny>()?.is_some() {
                                 return Err(A::Error::custom(EXTERNAL_ENUM_MULTIPLE_ENTRIES));
                             }
-                            Ok(SingleIdPath(path))
+                            Ok(SingleTarget(target))
                         }
                         Some(_) => Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
                         None => Err(A::Error::missing_field("value")),
@@ -243,7 +243,7 @@ mod wire {
                 }
             }
 
-            deserializer.deserialize_struct("FilterValuePayload", &["value"], SingleIdPathVisitor)
+            deserializer.deserialize_struct("FilterValuePayload", &["value"], SingleTargetVisitor)
         }
     }
 
@@ -447,8 +447,8 @@ mod wire {
                 5 => map.next_value().map(FilterValue::String),
                 6 => map.next_value().map(FilterValue::Array),
                 7 => map
-                    .next_value::<SingleIdPath>()
-                    .map(|SingleIdPath(path)| FilterValue::FieldRef { path }),
+                    .next_value::<SingleTarget>()
+                    .map(|SingleTarget(path)| FilterValue::FieldRef { path }),
                 8 => map
                     .next_value::<QueryRefFields>()
                     .map(|value| FilterValue::QueryRef {

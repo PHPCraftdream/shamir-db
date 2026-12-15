@@ -2246,25 +2246,26 @@
     "hex": "01"
   },
   {
-    "name": "aggregate-field-x",
-    "family": "AggregateField",
-    "type": "AggregateField",
-    "kind": "accept",
-    "hex": "810091a178"
-  },
-  {
-    "name": "aggregate-field-empty",
-    "family": "AggregateField",
-    "type": "AggregateField",
-    "kind": "accept",
-    "hex": "810090"
-  },
-  {
     "name": "aggregate-field-all",
     "family": "AggregateField",
     "type": "AggregateField",
     "kind": "accept",
     "hex": "01"
+  },
+  {
+    "name": "aggregate-field-path-one",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "accept",
+    "hex": "81009101"
+  },
+  {
+    "name": "reject-aggregate-field-empty-path",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "810090",
+    "error": "decode"
   },
   {
     "name": "num-dto-int-5",
@@ -2328,6 +2329,38 @@
     "type": "AggregateField",
     "kind": "reject",
     "hex": "8100a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-aggregate-field-signed-identifier",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "81d001c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-aggregate-field-named-form",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "81a54669656c6491a178",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-aggregate-field-multiple-entries",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "82009101c0",
+    "error": "multiple-entries"
+  },
+  {
+    "name": "reject-aggregate-field-trailing-bytes",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "01ff",
     "error": "decode"
   },
   {
@@ -3881,7 +3914,6 @@
     "hex": "c0",
     "error": "decode"
   },
-  
   {"name": "pagination-none", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "03"},
   {"name": "pagination-limit-offset-minimal", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "8100810100"},
   {"name": "pagination-limit-offset-max-offset", "family": "Pagination", "type": "Pagination", "kind": "accept", "hex": "810082000001cfffffffffffffffff"},
@@ -3968,6 +4000,13 @@
   {"name": "temporal-as-of", "family": "read", "type": "Temporal", "kind": "accept", "hex": "81018100810009"},
   {"name": "queryresult-empty", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "810190"},
   {"name": "queryresult-rows", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "81019207a178"},
+  {
+    "name": "read-select-address-city-place-order-slot",
+    "family": "read",
+    "type": "ReadQuery",
+    "kind": "accept",
+    "hex": "81008400a174018291810182009211cd012c010202810082009109018101c302810082009182008100000101"
+  },
   {"name": "queryresult-full", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "8b0086000901a9636f6d6d69747465640504060507c30800019207a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007"},
   {"name": "add-schema-rule-full", "family": "admin", "type": "AddSchemaRuleOp", "kind": "accept", "hex": "8300a5757365727301a46d61696e02840091a46e616d6501a6737472696e6703c30a02"},
   {"name": "create-table-minimal", "family": "admin", "type": "CreateTableOp", "kind": "accept", "hex": "8200a17401a46d61696e"},

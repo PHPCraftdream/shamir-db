@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 use shamir_types::types::value::QueryValue;
 
-use super::{Cond, FilterExpr, FnCall, IdPath};
+use super::{Cond, FilterExpr, FnCall};
+use crate::read::FieldTarget;
 
 #[path = "../filter_value_decoder.rs"]
 mod decoder;
@@ -20,7 +21,7 @@ pub enum FilterValue {
     Array(Vec<FilterValue>),
     /// Reference to another field in the same document
     FieldRef {
-        path: IdPath,
+        path: FieldTarget,
     },
     /// Reference to another query's result in the same batch
     QueryRef {
@@ -237,7 +238,7 @@ impl FilterValue {
         matches!(self, FilterValue::Null)
     }
 
-    pub fn field_ref(path: IdPath) -> Self {
+    pub fn field_ref(path: FieldTarget) -> Self {
         FilterValue::FieldRef { path }
     }
 
