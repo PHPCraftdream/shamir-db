@@ -41,11 +41,26 @@ fn insert_op_numeric_wire_roundtrips_storage_record_bin() {
 
 #[test]
 fn insert_op_records_member_requires_bin_not_array_of_bytes() {
-    // Member 2 contains an array whose element resembles a record byte array.
-    let bytes = [
-        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0x92, 0x01, 0x07,
-    ];
+    // Member 2 is a nested array of BIN byte strings, not a BIN row.
+    let bytes = [0x83, 0x00, 0xa1, b't', 0x02, 0x91, 0x91, 0xc4, 0x01, 0x07];
     assert!(wire_decode::<InsertOp>(&bytes).is_err());
+}
+
+#[test]
+fn insert_op_encode_refuses_invalid_records() {
+    let invalid_records: [&[u8]; 2] = [
+        &[0x81, 0xc4, 0x01, 0x00, 0x07], // zero field id
+        &[0xc7, 0x01, 0x00, 0x00],       // EXT marker
+    ];
+    for record in invalid_records {
+        let op = InsertOp {
+            insert_into: table_ref(),
+            records_idmsgpack: vec![ByteBuf::from(record)],
+            select: None,
+            on_conflict: None,
+        };
+        assert!(wire_encode(&op).is_err());
+    }
 }
 
 #[test]

@@ -404,6 +404,14 @@ fn push_frame(
     Ok(())
 }
 
+/// Read a storage value frame, rejecting MessagePack extension markers.
+fn read_storage_frame(cursor: &mut RawCursor<'_>) -> Result<Frame, RawCursorError> {
+    if matches!(cursor.peek_marker()?, 0xc7..=0xc9 | 0xd4..=0xd8) {
+        return Err(RawCursorError::Malformed);
+    }
+    read_frame(cursor)
+}
+
 /// Walk one storage MessagePack value, requiring every map key at every
 /// nesting level to be a canonical BIN-encoded little-endian field id.
 /// Arrays recurse without changing the key rule. Scalars and arrays are
@@ -411,7 +419,7 @@ fn push_frame(
 /// depth bound are rejected.
 pub(crate) fn walk_storage_value(body: &[u8]) -> Result<(), RawCursorError> {
     let mut cursor = RawCursor::new(body);
-    let first = read_frame(&mut cursor)?;
+    let first = read_storage_frame(&mut cursor)?;
     let mut stack: Vec<(bool, usize)> = Vec::new();
     push_frame(&mut stack, first, 0)?;
     loop {
@@ -432,7 +440,7 @@ pub(crate) fn walk_storage_value(body: &[u8]) -> Result<(), RawCursorError> {
             continue;
         }
         *remaining -= 1;
-        let frame = read_frame(&mut cursor)?;
+        let frame = read_storage_frame(&mut cursor)?;
         push_frame(&mut stack, frame, 0)?;
     }
 }
@@ -472,6 +480,7 @@ fn read_storage_key(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
     }
 }
 
+/// Structurally walk a raw MessagePack body without decoding its values.
 ///
 /// - The root container counts as depth level 1; the 257th nested container
 ///   is rejected with [`RawCursorError::DepthExceeded`]. Scalars never add
