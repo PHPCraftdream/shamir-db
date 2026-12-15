@@ -133,7 +133,7 @@ fn query_record_numeric_full_bin_map_roundtrips_with_and_without_id() {
     assert_eq!(wire_decode::<QueryRecord>(&absent_golden).unwrap(), absent);
 
     let id = RecordId::try_from_bytes(&[0; 16]).unwrap();
-    let present = QueryRecord::Full(value, Some(id.clone()));
+    let present = QueryRecord::Full(value, Some(id));
     let mut present_golden = vec![
         0x81, 0x16, 0x82, 0x00, 0xc4, 0x04, 0x81, 0xc4, 0x01, 0x01, 0xb0,
     ];

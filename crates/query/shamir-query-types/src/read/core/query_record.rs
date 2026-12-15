@@ -53,9 +53,9 @@ impl Clone for QueryRecord {
             QueryRecord::Inserted(rec) => Self::Inserted(rec.clone()),
             QueryRecord::IdBytes(bytes) => Self::IdBytes(bytes.clone()),
             QueryRecord::TypedReply(reply) => Self::TypedReply(reply.clone()),
-            QueryRecord::Full(value, id) => Self::Full(value.clone(), id.clone()),
-            QueryRecord::Projection(values, id) => Self::Projection(values.clone(), id.clone()),
-            QueryRecord::Result(value, id) => Self::Result(value.clone(), id.clone()),
+            QueryRecord::Full(value, id) => Self::Full(value.clone(), *id),
+            QueryRecord::Projection(values, id) => Self::Projection(values.clone(), *id),
+            QueryRecord::Result(value, id) => Self::Result(value.clone(), *id),
         }
     }
 }
