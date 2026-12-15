@@ -6,7 +6,9 @@ use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_connect::server::token::{parse_token, TokenId, TokenMode};
 use shamir_query_builder::{batch::Batch, ddl};
 use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex, derive_session_hmac_key};
-use shamir_query_types::subscription_wire::{decode_push, PushKind};
+use shamir_query_types::subscription_wire::{
+    decode_push, decode_subscription_data, PushKind, SubscriptionData, SubscriptionDataOp,
+};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
@@ -159,17 +161,6 @@ fn assert_push(bytes: &[u8], context: &str) {
     assert!(push.sub > 0, "{context}: push identifies its subscription");
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PushedEvent {
-    table: String,
-    op: String,
-    value: Option<shamir_types::types::value::QueryValue>,
-    #[serde(rename = "key")]
-    _key: shamir_types::types::value::QueryValue,
-    commit_version: u64,
-}
-
 async fn expect_ready_and_event(
     ws: &mut WebSocketStream<TcpStream>,
     mut saw_ready: bool,
@@ -196,10 +187,13 @@ fn observe_subscription_push(bytes: &[u8], saw_ready: &mut bool, saw_event: &mut
         PushKind::Event => {
             assert!(push.sub > 0, "event identifies its subscription");
             let event_data = push.data.as_deref().expect("event payload");
-            let event: PushedEvent =
-                rmp_serde::from_slice(event_data).expect("decode event payload");
+            let SubscriptionData::Records(event) =
+                decode_subscription_data(event_data).expect("decode numeric event payload")
+            else {
+                panic!("event payload is not a Records payload");
+            };
             assert_eq!(event.table, "items");
-            assert_eq!(event.op, "put");
+            assert_eq!(event.op, SubscriptionDataOp::Put);
             if event
                 .value
                 .as_ref()

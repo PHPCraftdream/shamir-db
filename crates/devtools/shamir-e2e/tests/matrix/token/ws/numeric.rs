@@ -306,17 +306,13 @@ async fn token_ws_numeric_ping_named_control_invalid_and_unclassifiable() {
     assert_eq!(envelope.res, NUM_PONG, "inner reply is numeric Pong");
     guard.mark("numeric ping control done");
 
-    // (iii) strict-invalid numeric root returns role 1 with a numeric DB
-    // Error body. Assert the actual response envelope, not a role-2 error.
+    // (iii) a strict-invalid numeric root is refused by the token loop with
+    // the positional role-2 error envelope `[2, rid, "invalid_request"]`.
     raw.send_request(3, INVALID_NUMERIC).await;
     let payload = raw.recv_envelope().await;
-    let envelope = ResponseEnvelope::from_msgpack(&payload).expect("response envelope");
+    let envelope = ErrorEnvelope::from_msgpack(&payload).expect("role-2 error envelope");
     assert_eq!(envelope.request_id, Some(3));
-    assert!(matches!(
-        wire_decode::<DbResponse>(&envelope.res).expect("numeric error body"),
-        DbResponse::Error { ref code, ref message }
-            if code == "invalid_request" && message.starts_with("numeric body failed strict decode: ")
-    ));
+    assert_eq!(envelope.error, "invalid_request");
     guard.mark("strict-invalid refusal done");
 
     // (iv) a body the server cannot decode at all is refused with the

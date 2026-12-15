@@ -645,15 +645,10 @@ async fn frame_close_cases(harness: &Harness) {
     else {
         panic!("expected invalid-request binary reply");
     };
-    let response = ResponseEnvelope::from_msgpack(&reply_bytes)
-        .expect("invalid request response uses positional role 1");
+    let response = ErrorEnvelope::from_msgpack(&reply_bytes)
+        .expect("invalid request is refused with the positional role-2 error envelope");
     assert_eq!(response.request_id, Some(91));
-    assert!(matches!(
-        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res)
-            .expect("decode numeric invalid-request error"),
-        DbResponse::Error { ref code, ref message }
-            if code == "invalid_request" && message.starts_with("numeric body failed strict decode: ")
-    ));
+    assert_eq!(response.error, "invalid_request");
 
     close_socket(&mut invalid_request_socket).await;
 }
