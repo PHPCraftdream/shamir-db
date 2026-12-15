@@ -57,7 +57,7 @@ fn create_cursor_root_has_exact_numeric_and_named_bytes() {
 fn cursor_page_empty_and_populated_have_exact_numeric_and_named_bytes() {
     let empty = DbResponse::CursorPage {
         cursor_id: CursorId(42),
-        page: page(vec![]),
+        page: Box::new(page(vec![])),
         has_more: false,
     };
     const EMPTY_NUMERIC: &[u8] = &[
@@ -71,16 +71,16 @@ fn cursor_page_empty_and_populated_have_exact_numeric_and_named_bytes() {
     ];
     assert_eq!(wire_encode(&empty).unwrap(), EMPTY_NUMERIC);
     assert!(
-        matches!(wire_decode::<DbResponse>(EMPTY_NUMERIC).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: false } if decoded == page(vec![]))
+        matches!(wire_decode::<DbResponse>(EMPTY_NUMERIC).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: false } if *decoded == page(vec![]))
     );
     assert_eq!(rmp_serde::to_vec_named(&empty).unwrap(), EMPTY_NAMED);
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(EMPTY_NAMED).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: false } if decoded == page(vec![]))
+        matches!(rmp_serde::from_slice::<DbResponse>(EMPTY_NAMED).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: false } if *decoded == page(vec![]))
     );
 
     let populated = DbResponse::CursorPage {
         cursor_id: CursorId(42),
-        page: page(vec![QueryRecord::Direct(QueryValue::Int(7))]),
+        page: Box::new(page(vec![QueryRecord::Direct(QueryValue::Int(7))])),
         has_more: true,
     };
     const POPULATED_NUMERIC: &[u8] = &[
@@ -94,14 +94,14 @@ fn cursor_page_empty_and_populated_have_exact_numeric_and_named_bytes() {
     ];
     assert_eq!(wire_encode(&populated).unwrap(), POPULATED_NUMERIC);
     assert!(
-        matches!(wire_decode::<DbResponse>(POPULATED_NUMERIC).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: true } if decoded == page(vec![QueryRecord::Direct(QueryValue::Int(7))]))
+        matches!(wire_decode::<DbResponse>(POPULATED_NUMERIC).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: true } if *decoded == page(vec![QueryRecord::Direct(QueryValue::Int(7))]))
     );
     assert_eq!(
         rmp_serde::to_vec_named(&populated).unwrap(),
         POPULATED_NAMED
     );
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(POPULATED_NAMED).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: true } if decoded == page(vec![QueryRecord::Direct(QueryValue::Int(7))]))
+        matches!(rmp_serde::from_slice::<DbResponse>(POPULATED_NAMED).unwrap(), DbResponse::CursorPage { cursor_id: CursorId(42), page: decoded, has_more: true } if *decoded == page(vec![QueryRecord::Direct(QueryValue::Int(7))]))
     );
 }
 

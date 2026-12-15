@@ -577,7 +577,7 @@ pub enum DbResponse {
         cursor_id: CursorId,
         /// This page's records/stats — reuses the existing [`QueryResult`]
         /// shape, so a cursor page looks exactly like a regular read result.
-        page: QueryResult,
+        page: Box<QueryResult>,
         /// `true` if more pages remain (a further `FetchNext` will return
         /// at least one more record); `false` when this page was the last
         /// and the server has already released the cursor.

@@ -321,7 +321,7 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             22,
             DbResponse::CursorPage {
                 cursor_id: CursorId(5),
-                page: QueryResult::default(),
+                page: Box::new(QueryResult::default()),
                 has_more: false,
             },
         ),

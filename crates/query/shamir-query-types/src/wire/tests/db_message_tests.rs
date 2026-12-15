@@ -9,6 +9,13 @@ use crate::wire::cursor_id::CursorId;
 use crate::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use crate::wire::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken};
 
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("test hex literal"))
+        .collect()
+}
+
 fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
     let bytes = rmp_serde::to_vec_named(v).unwrap();
     rmp_serde::from_slice(&bytes).unwrap()
@@ -654,7 +661,7 @@ fn cursor_id_serializes_as_bare_integer_not_wrapped_object() {
 fn cursor_page_response_roundtrip_and_tag() {
     let resp = DbResponse::CursorPage {
         cursor_id: CursorId(5),
-        page: crate::read::QueryResult::records_only(vec![]),
+        page: Box::new(crate::read::QueryResult::records_only(vec![])),
         has_more: true,
     };
     let v = to_qv(&resp);

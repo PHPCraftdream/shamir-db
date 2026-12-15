@@ -15,14 +15,9 @@
 //! `AlterSubscriptionOp`: 0=alter_subscription, 1=action.
 //! `SubscriptionSource`: 0=table (`TableRef`, whose wire form is a plain
 //! string or a 2-element array — pinned by
-//! `converted/batch_side/table_ref_tests.rs`), 1=filter (skip `None`;
-//! nested bytes reused verbatim from the `Filter::Eq` golden in
-//! `converted/read_side/filter/filter_tests.rs`), 2=events (`default`
-//! decode hole but NO `skip_serializing_if`, so the encoder ALWAYS emits
-//! id 2). The adapter rules live in `wire/codec/indexed_keys.rs` and
-//! `wire/codec/strict_ids.rs`; `wire_encode`/`wire_decode` are
-//! `wire/codec/entry.rs` over plain serde derives and rmp-serde 1.3.1.
-//!
+//! `converted/batch_side/table_ref_tests.rs`), 2=events (defaulted when absent),
+//! 4=filter (optional and omitted when `None`); members 1 and 3 are forbidden.
+//! Its custom numeric codec is pinned below.
 //! INTEGER WIDTHS: N/A — none of these four types declares a serialized
 //! numeric integer field (all enum payloads are unit variants or strings,
 //! all struct fields are strings, `TableRef`, `Option<Filter>` or enums).
@@ -56,22 +51,20 @@ const ALTER_SUB_RESUME: &[u8] = &[0x82, 0x00, 0xa1, b's', 0x01, 0x01];
 // payload is the bare string, no array); recount 2: 1+3+5=9.
 const ALTER_SUB_SET_PROFILE: &[u8] = &[0x82, 0x00, 0xa1, b's', 0x01, 0x81, 0x02, 0xa1, b'p'];
 
-// 10 bytes; recount 1: 1 header (fixmap2 — the actual serialized entry
-// count; the filter hole id 1 is skipped so the declared 3 is patched down)
-// + 7 (id0: a5+5 "users") + 2 (id2: bare unit id 0); recount 2: 1+7+2=10.
+/// 10 bytes; recount 1: 1 header + 7 (id0) + 2 (id2); recount 2: 1+7+2=10.
 const SOURCE_MINIMAL: &[u8] = &[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x00];
 // 10 bytes; recount 1: same as SOURCE_MINIMAL with id2 = bare unit id 1;
 // recount 2: 1+7+2=10.
 const SOURCE_EVENTS_PUT: &[u8] = &[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x01];
 
-// 23 bytes; recount 1: 1 header + 7 (id0) + 13 (id1: the Filter::Eq golden,
-// 12 bytes, reused verbatim from
-// `converted/read_side/filter/filter_tests.rs`) + 2 (id2); recount 2: 1+7+13+2=23.
+// 23 bytes; recount 1: 1 header + 7 (id0) + 2 (id2) + 13 (id4: the Filter::Eq golden,
+// 12 bytes, reused verbatim from `converted/read_side/filter/filter_tests.rs`);
+// recount 2: 1+7+2+13=23.
 const SOURCE_WITH_FILTER: &[u8] = &[
     0x83, //
     0x00, 0xa5, b'u', b's', b'e', b'r', b's', //
-    0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'y', //
-    0x02, 0x00,
+    0x02, 0x00, //
+    0x04, 0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'y', //
 ];
 
 #[test]
@@ -218,11 +211,10 @@ fn subscription_source_has_exact_numeric_bytes() {
     );
 }
 
-/// Named (`rmp_serde` named-mode) behavior: `SubAction`, `EventMask` and
-/// `AlterSubscriptionOp` still round-trip stably, while a `SubscriptionSource`
-/// carrying a field-path `Filter` is refused by named serialization.
+/// Named-mode serialization of a source uses the same fixed numeric member ids,
+/// so it remains round-trippable rather than using field-name aliases.
 #[test]
-fn subscription_types_named_forms_round_trip_or_refuse_filter_path() {
+fn subscription_types_named_forms_round_trip() {
     for action in [
         SubAction::Pause,
         SubAction::Resume,
@@ -256,7 +248,9 @@ fn subscription_types_named_forms_round_trip_or_refuse_filter_path() {
         }),
         events: EventMask::Put,
     };
-    assert!(rmp_serde::to_vec_named(&source).is_err());
+    let named = rmp_serde::to_vec_named(&source).unwrap();
+    let back: SubscriptionSource = rmp_serde::from_slice(&named).unwrap();
+    assert_eq!(back, source);
 }
 
 fn assert_sub_action_rejected(bytes: &[u8], expected: Expected) {
@@ -344,19 +338,37 @@ fn subscription_source_rejects_plain_serde_decode_classes() {
             "{error:?}"
         );
     };
-    // Undeclared member id 3 (declared ids are 0..=2): a COMPLETE
-    // otherwise-valid frame — required valid table id0 ("users") and
-    // required events id2 (EventMask::All = bare index 0x00; the id1 filter
-    // hole is legitimately skipped when None) — plus the next undeclared
-    // key id3 = nil, so the rejection exercises ONLY plain derived serde
-    // `deny_unknown_fields` (→ Decode via `entry.rs:47-59`). Map header
-    // counts all 3 present entries.
+    // Undeclared member id 5 (declared members are 0, 2, and 4): an otherwise
+    // valid source with undeclared id5 = nil exercises unknown-member rejection.
     decode(&[
         0x83, //
         0x00, 0xa5, b'u', b's', b'e', b'r', b's', //
         0x02, 0x00, //
-        0x03, 0xc0, // undeclared id3 (declared ids are 0..=2)
+        0x05, 0xc0, // undeclared id5 (declared ids are 0, 2, and 4)
     ]);
+    // Forbidden former filter member 1, even with an otherwise valid map.
+    decode(&[
+        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0xc0, 0x02, 0x00,
+    ]);
+    // Forbidden reserved member 3.
+    decode(&[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x03, 0xc0]);
+    // A text key is not an alias for numeric member 4.
+    let error = wire_decode::<SubscriptionSource>(&[
+        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0xa6, b'f', b'i', b'l', b't', b'e', b'r',
+        0xc0,
+    ])
+    .unwrap_err();
+    assert!(
+        typed_error_contract::matches(&error, Expected::InvalidIdentifier),
+        "{error:?}"
+    );
+    // Duplicate numeric member 0 is refused.
+    decode(&[
+        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x00, 0xa5, b'u', b's', b'e', b'r', b's',
+        0x02, 0x00,
+    ]);
+    // Truncated numeric map is malformed.
+    decode(&[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02]);
     // Wrong member type for `events`: an explicit nil is NOT a valid
     // EventMask value (the enum field is NOT Option-wrapped, and rmp-serde
     // enum decode of nil fails inside rmp-serde's decoder) → Decode.

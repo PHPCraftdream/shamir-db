@@ -3261,7 +3261,7 @@
     "family": "SubscriptionSource",
     "type": "SubscriptionSource",
     "kind": "accept",
-    "hex": "8300a57573657273018100820091a178018105a1790200"
+    "hex": "8300a575736572730200048100820091a178018105a179"
   },
   {
     "name": "delete-op-select-present-version-skipped",
@@ -3364,6 +3364,22 @@
     "kind": "reject",
     "hex": "8200a17201a178",
     "error": "decode"
+  },
+  {
+    "name": "reject-subscription-source-filter-member-1",
+    "family": "SubscriptionSource",
+    "type": "SubscriptionSource",
+    "kind": "reject",
+    "hex": "8300a5757365727301c00200",
+    "error": "decode"
+  },
+  {
+    "name": "reject-subscription-source-filter-text-key",
+    "family": "SubscriptionSource",
+    "type": "SubscriptionSource",
+    "kind": "reject",
+    "hex": "8200a57573657273a666696c746572c0",
+    "error": "invalid-identifier"
   },
   {
     "name": "reject-subscription-source-unknown-member",
