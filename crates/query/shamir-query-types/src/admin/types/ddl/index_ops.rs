@@ -2,9 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 
 use crate::admin::types::db_ops::is_false;
+use crate::ops::write::operand::DVal;
 use crate::read::IdPath;
 
 fn default_repo() -> String {
@@ -45,8 +45,11 @@ pub struct CreateIndexOp {
     /// "length", "substring", "mod", "coalesce", "concat".
     pub functional_op: Option<String>,
 
-    /// Additional args for functional expr (e.g., mod divisor).
-    pub functional_args: Option<Vec<QueryValue>>,
+    /// Additional args for functional expr (e.g., mod divisor) as literal
+    /// DVal values; executable and reflective values are refused. The
+    /// manual `Serialize`/`Deserialize` impls below route this field through
+    /// the literal-DVal admission helpers.
+    pub functional_args: Option<Vec<DVal>>,
 
     /// Vector dimension (required for vector indexes).
     pub vector_dim: Option<u32>,
@@ -92,8 +95,11 @@ impl Serialize for CreateIndexOp {
             fts_language: &'a Option<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
             functional_op: &'a Option<String>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            functional_args: &'a Option<Vec<QueryValue>>,
+            #[serde(
+                skip_serializing_if = "Option::is_none",
+                serialize_with = "crate::ops::write::operand::serialize_literal_dvals"
+            )]
+            functional_args: &'a Option<Vec<DVal>>,
             #[serde(skip_serializing_if = "Option::is_none")]
             vector_dim: &'a Option<u32>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -154,8 +160,11 @@ impl<'de> Deserialize<'de> for CreateIndexOp {
             fts_language: Option<String>,
             #[serde(default)]
             functional_op: Option<String>,
-            #[serde(default)]
-            functional_args: Option<Vec<QueryValue>>,
+            #[serde(
+                default,
+                deserialize_with = "crate::ops::write::operand::deserialize_literal_dvals"
+            )]
+            functional_args: Option<Vec<DVal>>,
             #[serde(default)]
             vector_dim: Option<u32>,
             #[serde(default, deserialize_with = "deserialize_vector_metric")]

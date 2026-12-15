@@ -11,10 +11,10 @@
 //! `de 00 10`, even when most members are skipped.
 
 use crate::admin::CreateIndexOp;
+use crate::ops::write::DVal;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 
 fn id_path(value: u64) -> crate::read::IdPath {
     crate::read::IdPath::new(vec![field_id(value)]).unwrap()
@@ -86,13 +86,55 @@ fn full_op() -> CreateIndexOp {
         fts_tokenizer: Some("whitespace".to_string()),
         fts_language: Some("en".to_string()),
         functional_op: Some("lower".to_string()),
-        functional_args: Some(vec![QueryValue::Int(3)]),
+        functional_args: Some(vec![DVal::Int(3)]),
         vector_dim: Some(8),
         vector_metric: Some("l2".to_string()),
         vector_quantization: Some("sq8".to_string()),
         include: vec![id_path(2)],
         if_not_exists: true,
         ..minimal_op()
+    }
+}
+
+#[test]
+fn functional_args_numeric_dval_map_bytes_and_named_refusal() {
+    let field = crate::read::FieldId::new(300).unwrap();
+    let mut map = shamir_types::types::common::TMap::default();
+    map.insert(field, DVal::Int(42));
+    let op = CreateIndexOp {
+        functional_args: Some(vec![DVal::Map(map)]),
+        ..minimal_op()
+    };
+    let bytes = wire_encode(&op).unwrap();
+    assert!(bytes
+        .windows(8)
+        .any(|window| window == [0x0a, 0x91, 0x81, 0xc4, 0x02, 0x2c, 0x01, 0x2a]));
+    assert_eq!(wire_decode::<CreateIndexOp>(&bytes).unwrap(), op);
+    let named_values = rmp_serde::to_vec_named(&shamir_types::mpack!({
+        "create_index": "ix",
+        "table": "t",
+        "fields": [["a"]],
+        "functional_args": [42],
+        "repo": "main"
+    }))
+    .unwrap();
+    assert!(rmp_serde::from_slice::<CreateIndexOp>(&named_values).is_err());
+}
+
+#[test]
+fn functional_args_refuse_executable_and_reflective_dvals_on_numeric_encode() {
+    use crate::filter::FilterValue;
+    let field = crate::read::FieldId::new(300).unwrap();
+    let values = [
+        DVal::Executable(FilterValue::Int(1)),
+        DVal::ReflectiveKey { scope: 0, field },
+    ];
+    for value in values {
+        let op = CreateIndexOp {
+            functional_args: Some(vec![value]),
+            ..minimal_op()
+        };
+        assert!(wire_encode(&op).is_err());
     }
 }
 

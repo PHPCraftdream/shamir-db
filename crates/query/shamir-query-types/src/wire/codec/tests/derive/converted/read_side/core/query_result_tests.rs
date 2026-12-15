@@ -116,6 +116,27 @@ fn query_result_fully_populated_has_exact_numeric_bytes() {
 }
 
 #[test]
+fn tmp_print_hex() {
+    let f1 = crate::read::FieldId::new(1).unwrap();
+    let f7 = crate::read::FieldId::new(7).unwrap();
+    let mut map = shamir_types::types::common::TMap::default();
+    map.insert(f1, DVal::Int(7));
+    let cases: Vec<(&str, QueryResult)> = vec![
+        ("int7", QueryResult::with_value(QueryResultValue::Call(DVal::Int(7)))),
+        ("map", QueryResult::with_value(QueryResultValue::Call(DVal::Map(map)))),
+        ("reflective", QueryResult::with_value(QueryResultValue::Call(DVal::ReflectiveKey { scope: 300, field: f7 }))),
+    ];
+    for (name, value) in cases {
+        let hex = wire_encode(&value)
+            .map(|bytes| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
+            .unwrap();
+        let mut decoded = wire_decode::<QueryResult>(&wire_encode(&value).unwrap()).unwrap();
+        let resolved = decoded.resolve_value(QueryResultValueKind::Call).is_ok();
+        println!("TMP {name} {hex} resolve_ok={resolved}");
+    }
+}
+
+#[test]
 fn query_result_value_resolution_is_request_directed() {
     let absent = QueryResult::default();
     let absent_decoded = wire_decode::<QueryResult>(&wire_encode(&absent).unwrap()).unwrap();

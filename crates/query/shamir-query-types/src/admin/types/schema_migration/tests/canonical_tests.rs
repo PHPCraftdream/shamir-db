@@ -120,15 +120,16 @@ fn canonical_maps_ignore_insertion_order_while_lists_keep_effect_order() {
 fn migration_body_msgpack_round_trips_nested_admitted_values_and_checksum() {
     // Serde round-trip is the wire-format subject; query construction remains typed.
     let mut body = empty_body();
-    let mut nested_map = new_map();
-    nested_map.insert("label".to_owned(), QueryValue::Str("é".to_owned()));
-    let nested_values = vec![QueryValue::List(vec![
-        QueryValue::Null,
-        QueryValue::Bool(true),
-        QueryValue::Int(17),
-        QueryValue::F64(1.5),
-        QueryValue::Bin(vec![0, 255, 1]),
-        QueryValue::Map(nested_map),
+    let field = crate::read::FieldId::new(17).unwrap();
+    let mut nested_map = shamir_types::types::common::TMap::default();
+    nested_map.insert(field, crate::ops::write::DVal::String("é".to_owned()));
+    let nested_values = vec![crate::ops::write::DVal::Array(vec![
+        crate::ops::write::DVal::Null,
+        crate::ops::write::DVal::Bool(true),
+        crate::ops::write::DVal::Int(17),
+        crate::ops::write::DVal::Float(1.5),
+        crate::ops::write::DVal::Binary(vec![0, 255, 1]),
+        crate::ops::write::DVal::Map(nested_map),
     ])];
     // Nested admitted values survive the wire through the schema constraint `one_of`;
     // `functional_args` are refused by admission and must not carry round-trip coverage.

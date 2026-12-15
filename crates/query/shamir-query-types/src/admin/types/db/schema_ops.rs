@@ -1,9 +1,9 @@
 //! Declarative schema DDL operations: set/add/remove/get table schema.
 
 use serde::{Deserialize, Serialize};
-use shamir_types::types::value::QueryValue;
 
 use crate::filter::FilterValue;
+use crate::ops::write::operand::DVal;
 use crate::read::IdPath;
 use crate::wire::codec::WireCodec;
 
@@ -79,7 +79,13 @@ struct FieldRuleWire {
     len: Option<u64>,
     max_len: Option<u64>,
     min_len: Option<u64>,
-    one_of: Option<Vec<QueryValue>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::ops::write::operand::serialize_literal_dvals",
+        deserialize_with = "crate::ops::write::operand::deserialize_literal_dvals"
+    )]
+    one_of: Option<Vec<DVal>>,
     default: Option<FilterValue>,
     array_of: Option<String>,
     scalar: Option<String>,
@@ -116,7 +122,7 @@ struct FieldRuleWireRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     min_len: Option<&'a u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    one_of: Option<&'a Vec<QueryValue>>,
+    one_of: Option<&'a Vec<DVal>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     default: Option<&'a FilterValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -238,9 +244,14 @@ pub struct ConstraintsDto {
     pub max_len: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_len: Option<u64>,
-    /// Enum constraint: the value must be one of these.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub one_of: Option<Vec<QueryValue>>,
+    /// Enum constraint: the value must be one of these (literal DVal values).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::ops::write::operand::serialize_literal_dvals",
+        deserialize_with = "crate::ops::write::operand::deserialize_literal_dvals"
+    )]
+    pub one_of: Option<Vec<DVal>>,
     /// Default value (literal or expression) stamped on INSERT for an absent
     /// field (③.2c: extended from Phase ②.4b literal-only to expression).
     ///

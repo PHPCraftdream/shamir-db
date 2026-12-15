@@ -163,7 +163,7 @@ fn query_value_literals_are_bounded() {
 fn create_index(
     index_type: Option<&str>,
     functional_op: Option<&str>,
-    functional_args: Option<Vec<QueryValue>>,
+    functional_args: Option<Vec<crate::ops::write::DVal>>,
 ) -> SchemaMigrationOp {
     SchemaMigrationOp::CreateIndex(Box::new(crate::admin::types::CreateIndexOp {
         create_index: "items_by_label".to_owned(),
@@ -220,7 +220,9 @@ fn functional_index_requires_an_explicit_builtin_operation() {
 fn functional_args_are_refused_even_when_empty() {
     for functional_args in [
         Some(Vec::new()),
-        Some(vec![QueryValue::List(vec![QueryValue::Int(1)])]),
+        Some(vec![crate::ops::write::DVal::Array(vec![
+            crate::ops::write::DVal::Int(1),
+        ])]),
     ] {
         let operation = create_index(Some("functional"), Some("lower"), functional_args);
         assert_eq!(

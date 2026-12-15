@@ -167,7 +167,10 @@ fn push_value_children<'a>(
         | FilterValue::Binary(_)
         | FilterValue::FieldRef { .. }
         | FilterValue::QueryRef { .. }
-        | FilterValue::Param { .. } => {}
+        | FilterValue::Param { .. }
+        | FilterValue::LiteralDocument { .. }
+        | FilterValue::LiteralKey { .. }
+        | FilterValue::Navigation { .. } => {}
     }
 }
 

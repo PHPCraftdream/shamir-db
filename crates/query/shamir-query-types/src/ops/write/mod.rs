@@ -12,6 +12,7 @@ mod tests;
 pub use insert_conflict::{ConflictAction, InsertConflict};
 pub use inserted_record::InsertedRecord;
 pub use operand::DVal;
+pub(crate) use operand::WriteDValRef;
 pub use serde_bytes::ByteBuf;
 pub use types::{
     DeleteOp, DeleteSelect, InsertOp, InsertSelect, SetOp, UpdateOp, UpdateReturnMode, UpdateSelect,

@@ -210,6 +210,54 @@ fn decode_dval_at_depth(value: rmpv::Value, depth: usize) -> Result<DVal, String
     }
 }
 
+/// Literal-list serde for declared-repo slots (`ConstraintsDto.one_of`,
+/// `CreateIndexOp.functional_args`): executable and reflective DVal values
+/// are rejected on both encode and decode.
+pub(crate) fn serialize_literal_dvals<S: serde::Serializer>(
+    values: &Option<Vec<DVal>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match values {
+        None => serializer.serialize_none(),
+        Some(values) => {
+            let mut sequence = serializer.serialize_seq(Some(values.len()))?;
+            for value in values {
+                if contains_nonliteral(value) {
+                    return Err(serde::ser::Error::custom(
+                        "executable and reflective values are not valid in literal DVal slots",
+                    ));
+                }
+                sequence.serialize_element(&WriteDValRef(value))?;
+            }
+            sequence.end()
+        }
+    }
+}
+
+pub(crate) fn deserialize_literal_dvals<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<DVal>>, D::Error> {
+    let values = Option::<Vec<DVal>>::deserialize(deserializer)?;
+    if values
+        .as_ref()
+        .is_some_and(|values| values.iter().any(contains_nonliteral))
+    {
+        return Err(serde::de::Error::custom(
+            "executable and reflective values are not valid in literal DVal slots",
+        ));
+    }
+    Ok(values)
+}
+
+fn contains_nonliteral(value: &DVal) -> bool {
+    match value {
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => true,
+        DVal::Array(values) => values.iter().any(contains_nonliteral),
+        DVal::Map(values) => values.values().any(contains_nonliteral),
+        _ => false,
+    }
+}
+
 pub(crate) struct WriteDValRef<'a>(pub &'a DVal);
 
 impl Serialize for WriteDValRef<'_> {

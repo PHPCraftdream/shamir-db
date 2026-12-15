@@ -71,6 +71,29 @@ fn round_trip(c: &ConstraintsDto) -> ConstraintsDto {
     rmp_serde::from_slice(&bytes).expect("deserialize")
 }
 
+#[test]
+fn constraints_one_of_uses_literal_dval_numeric_values() {
+    let field = crate::read::FieldId::new(300).unwrap();
+    let mut document = shamir_types::types::common::TMap::default();
+    document.insert(field, crate::ops::write::DVal::Int(42));
+    let c = ConstraintsDto {
+        one_of: Some(vec![
+            crate::ops::write::DVal::Int(1),
+            crate::ops::write::DVal::Map(document),
+        ]),
+        ..ConstraintsDto::default()
+    };
+    let bytes = crate::wire::codec::wire_encode(&c).expect("numeric DVal one_of encoding");
+    assert!(bytes
+        .windows(4)
+        .any(|window| window == [0xc4, 0x02, 0x2c, 0x01]));
+    assert_eq!(
+        crate::wire::codec::wire_decode::<ConstraintsDto>(&bytes).unwrap(),
+        c
+    );
+    assert!(rmp_serde::to_vec_named(&c).is_err());
+}
+
 // ── default round-trip + wire shape (literal defaults, ②.4b regression) ─────
 
 /// `default: Some(FilterValue::Int(42))` survives a msgpack round-trip and

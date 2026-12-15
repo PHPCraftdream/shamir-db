@@ -128,6 +128,8 @@ mod wire {
     use serde::Deserializer;
 
     use super::FilterValue;
+    use crate::ops::write::operand::DVal;
+    use crate::read::filter::filter_enum::Row10NavStepsOwned;
     use crate::read::filter::{Cond, FilterExpr, FnCall};
     use crate::read::{BindingSlot, FieldTarget, RefStep};
     use crate::wire::codec::external_enum::{
@@ -332,7 +334,7 @@ mod wire {
         fn unit<E: Error>(self, id: u64) -> Result<FilterValue, E> {
             if id == 0 {
                 Ok(FilterValue::Null)
-            } else if id <= 12 {
+            } else if id <= 15 {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             } else {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
@@ -364,7 +366,7 @@ mod wire {
             self.unit(id)
         }
         fn visit_u128<E: Error>(self, id: u128) -> Result<Self::Value, E> {
-            if id <= 12 {
+            if id <= 15 {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             } else {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
@@ -420,6 +422,19 @@ mod wire {
                 12 => map
                     .next_value::<Single<BindingSlot>>()
                     .map(|Single(slot)| FilterValue::Param { slot }),
+                13 => map
+                    .next_value::<Single<crate::read::FieldId>>()
+                    .map(|Single(key)| FilterValue::LiteralKey { key }),
+                14 => map
+                    .next_value::<Single<Row10NavStepsOwned>>()
+                    .map(|Single(Row10NavStepsOwned(steps))| FilterValue::Navigation { steps }),
+                15 => map.next_value::<Single<DVal>>().and_then(|Single(value)| {
+                    super::super::validate_literal_document(&value)
+                        .map(|()| FilterValue::LiteralDocument {
+                            value: Box::new(value),
+                        })
+                        .map_err(A::Error::custom)
+                }),
                 _ => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
             }?;
             if map.next_key::<IgnoredAny>()?.is_some() {

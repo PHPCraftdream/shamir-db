@@ -63,13 +63,8 @@ fn create_index_op_include_round_trip() {
     assert_eq!(back, op);
 }
 
-/// `functional_args` with actual `QueryValue` data round-trips through
-/// msgpack — confirming that `QueryValue` is wire-compatible with the
-/// plain-scalar msgpack form.
-///
-/// This is the migration correctness gate: an integer arg stays an integer,
-/// a string arg stays a string, and the `Option<Vec<QueryValue>>` envelope
-/// (present / absent) round-trips correctly in both directions.
+/// Literal `functional_args` round-trip through the numeric wire; named
+/// msgpack is refused because literal DVal values are numeric-only.
 #[test]
 fn functional_args_msgpack_round_trip() {
     // --- present: integer + string args ---
@@ -84,7 +79,10 @@ fn functional_args_msgpack_round_trip() {
         fts_tokenizer: None,
         fts_language: None,
         functional_op: Some("mod".to_string()),
-        functional_args: Some(vec![mpack!(10), mpack!("base")]),
+        functional_args: Some(vec![
+            crate::ops::write::DVal::Int(10),
+            crate::ops::write::DVal::String("base".to_owned()),
+        ]),
         vector_dim: None,
         vector_metric: None,
         vector_quantization: None,
@@ -98,11 +96,10 @@ fn functional_args_msgpack_round_trip() {
         back, op_with_args,
         "functional_args round-trip mismatch (present)"
     );
-
-    // The integer arg must decode as Int(10), not something else.
-    let args = back.functional_args.as_deref().expect("args present");
-    assert_eq!(args[0], mpack!(10), "integer arg preserved as Int");
-    assert_eq!(args[1], mpack!("base"), "string arg preserved as Str");
+    assert!(
+        rmp_serde::to_vec_named(&op_with_args).is_err(),
+        "functional_args use numeric-only DVal encoding"
+    );
 
     // --- absent: None must survive round-trip and be omitted from bytes ---
     let op_no_args = CreateIndexOp {

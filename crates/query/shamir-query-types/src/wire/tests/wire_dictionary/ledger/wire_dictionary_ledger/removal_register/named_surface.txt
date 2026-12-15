@@ -58,6 +58,9 @@ acceptor	filter-field-path	Filter.field	-	-	de_field_path	-	filter-named-reader	
 acceptor	filtervalue-fieldref	FilterValue.FieldRef	-	-	deserialize_named	-	filter-value-named-reader	crates/query/shamir-query-types/src/read/filter_value_decoder.rs	"$ref" => map.next_value().map(|path| FilterValue::FieldRef { path })	retired
 acceptor	filtervalue-queryref	FilterValue.QueryRef	-	-	deserialize_named	-	filter-value-named-reader	crates/query/shamir-query-types/src/read/filter_value_decoder.rs	"$query" => map.next_value().map(|id| FilterValue::QueryRef { id })	retired
 acceptor	insert-op-values	InsertOp.values	-	-	-	-	query-types	crates/query/shamir-query-types/src/ops/write/types.rs	deserialize_values	retired
+acceptor	lane-c3-constraintsdto-one-of	ConstraintsDto.one_of	c2s	-	deserialize_literal_dvals	-	shamir-query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	one_of: Option<Vec<QueryValue>>	retired
+acceptor	lane-c3-createindexop-functional-args	CreateIndexOp.functional_args	c2s	-	deserialize_literal_dvals	-	shamir-query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	functional_args: Option<Vec<QueryValue>>	retired
+acceptor	lane-c3-pagination-after-key	Pagination.After.key	c2s	-	deserialize	-	shamir-query-types	crates/query/shamir-query-types/src/read/clause/limit.rs	key: Vec<QueryValue>	retired
 acceptor	native-db	DbRequest	c2s	-	native_handler_named_decode	-	server-db-handler	crates/server/shamir-server/src/engine/db_handler/repo_admin/native_handler.rs	BodyCodec::Named	retired
 acceptor	numeric-conflict-target	InsertConflict.target	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/ops/write/insert_conflict.rs	pub target: Vec<String>	retired
 acceptor	numeric-set-key	SetOp.key	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/ops/write/types.rs	deserialize_with = "deserialize_value"	retired
@@ -89,6 +92,9 @@ emitter	filter-field-path	Filter.field	-	-	Filter::Serialize	-	filter-named-writ
 emitter	filtervalue-fieldref	FilterValue.FieldRef	-	-	named::serialize	-	filter-value-named-writer	crates/query/shamir-query-types/src/read/filter/filter_value.rs	NamedFilterValue::FieldRef { path }	retired
 emitter	filtervalue-queryref	FilterValue.QueryRef	-	named::serialize	-	-	filter-value-named-writer	crates/query/shamir-query-types/src/read/filter/filter_value.rs	NamedFilterValue::QueryRef {	retired
 emitter	insert-op-values	InsertOp.values	-	-	-	-	query-types	crates/query/shamir-query-types/src/ops/write/types.rs	serialize_values	retired
+emitter	lane-c3-constraintsdto-one-of	ConstraintsDto.one_of	c2s	serialize_literal_dvals	-	-	shamir-query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	one_of: Option<Vec<QueryValue>>	retired
+emitter	lane-c3-createindexop-functional-args	CreateIndexOp.functional_args	c2s	serialize_literal_dvals	-	-	shamir-query-types	crates/query/shamir-query-types/src/admin/types/ddl/index_ops.rs	functional_args: Option<Vec<QueryValue>>	retired
+emitter	lane-c3-pagination-after-key	Pagination.After.key	c2s	serialize	-	-	shamir-query-types	crates/query/shamir-query-types/src/read/clause/limit.rs	key: Vec<QueryValue>	retired
 emitter	native-db	DbResponse	s2c	handler_core_encode_reply	-	-	rust-client	crates/server/shamir-server/src/engine/db_handler/handler/core.rs	encode_reply	live
 emitter	numeric-conflict-target	InsertConflict.target	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/ops/write/insert_conflict.rs	pub target: Vec<String>	retired
 emitter	numeric-set-key	SetOp.key	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/ops/write/types.rs	serialize_with = "serialize_value"	retired

@@ -9,10 +9,17 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::read::core::field_path::{FieldId, OpSlot, OutputSlot};
 
 /// One typed navigation step in a query reference.
+///
+/// Row-10 value navigation (`FilterValue::Navigation`) reuses this type; the
+/// `IndexFromEnd` variant carries its negative-from-end list index (wire
+/// `{1: i64}` with a negative payload). Batch `RefStep` references keep a
+/// strictly unsigned index and reject `IndexFromEnd` in both directions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavStep {
     Field(FieldId),
     Index(u64),
+    /// Negative list index counting from the end (row-10 value navigation).
+    IndexFromEnd(i64),
     All,
     Count,
     ProjectedColumn(OutputSlot),
@@ -25,6 +32,7 @@ impl Serialize for NavStep {
         match self {
             Self::Field(value) => serialize_tagged(serializer, 0, value),
             Self::Index(value) => serialize_tagged(serializer, 1, value),
+            Self::IndexFromEnd(value) => serialize_tagged(serializer, 1, value),
             Self::All => serializer.serialize_u64(2),
             Self::Count => serializer.serialize_u64(3),
             Self::ProjectedColumn(value) => serialize_tagged(serializer, 4, value),
@@ -79,7 +87,7 @@ impl<'de> Visitor<'de> for NavStepVisitor {
             .0;
         let step = match tag {
             0 => NavStep::Field(map.next_value::<FieldId>()?),
-            1 => NavStep::Index(map.next_value::<Unsigned>()?.0),
+            1 => map.next_value::<RowIndex>()?.into_step(),
             4 => NavStep::ProjectedColumn(OutputSlot(map.next_value::<Unsigned>()?.0)),
             6 => NavStep::NestedResult(OpSlot(map.next_value::<Unsigned>()?.0)),
             _ => {
@@ -119,6 +127,64 @@ impl<'de> Visitor<'de> for NavStepVisitor {
     }
 }
 
+/// Signed-or-unsigned payload of the shared index tag (`1`) that maps to
+/// `NavStep::Index` (nonnegative) or `NavStep::IndexFromEnd` (negative).
+pub(crate) enum RowIndex {
+    Unsigned(u64),
+    Negative(i64),
+}
+
+impl RowIndex {
+    fn into_step(self) -> NavStep {
+        match self {
+            Self::Unsigned(value) => NavStep::Index(value),
+            Self::Negative(value) => NavStep::IndexFromEnd(value),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RowIndex {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RowIndexVisitor;
+        impl<'de> Visitor<'de> for RowIndexVisitor {
+            type Value = RowIndex;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a signed or unsigned navigation index")
+            }
+            fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(RowIndex::Unsigned(value))
+            }
+            fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+                if value < 0 {
+                    Ok(RowIndex::Negative(value))
+                } else {
+                    Ok(RowIndex::Unsigned(u64::try_from(value).map_err(|_| {
+                        E::custom("navigation index must fit an unsigned 64-bit integer")
+                    })?))
+                }
+            }
+            fn visit_i128<E: Error>(self, value: i128) -> Result<Self::Value, E> {
+                let value = i64::try_from(value)
+                    .map_err(|_| E::custom("navigation index must fit a signed 64-bit integer"))?;
+                self.visit_i64(value)
+            }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(E::custom("navigation index must be an integer"))
+            }
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(E::custom("navigation index must be an integer"))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom("navigation index must be an integer"))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom("navigation index must be an integer"))
+            }
+        }
+        deserializer.deserialize_any(RowIndexVisitor)
+    }
+}
+
 fn serialize_tagged<S: Serializer, T: Serialize>(
     serializer: S,
     tag: u64,
@@ -138,6 +204,15 @@ pub struct RefStep {
 
 impl Serialize for RefStep {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self
+            .steps
+            .iter()
+            .any(|step| matches!(step, NavStep::IndexFromEnd(_)))
+        {
+            return Err(serde::ser::Error::custom(
+                "query-reference navigation index must be unsigned",
+            ));
+        }
         let mut map = serializer.serialize_map(Some(2))?;
         map.serialize_entry(&0u64, &self.op)?;
         map.serialize_entry(&1u64, &self.steps)?;
@@ -165,14 +240,23 @@ impl<'de> Visitor<'de> for RefStepVisitor {
         while let Some(Unsigned(field)) = map.next_key()? {
             match field {
                 0 if id.is_none() => id = Some(map.next_value::<StrictSlot>()?.0),
-                1 if steps.is_none() => steps = Some(map.next_value()?),
+                1 if steps.is_none() => steps = Some(map.next_value::<Vec<NavStep>>()?),
                 0 | 1 => return Err(A::Error::custom("duplicate query-reference field")),
                 _ => return Err(A::Error::custom("unknown query-reference field")),
             }
         }
+        let steps = steps.ok_or_else(|| A::Error::missing_field("1"))?;
+        if steps
+            .iter()
+            .any(|step| matches!(step, NavStep::IndexFromEnd(_)))
+        {
+            return Err(A::Error::custom(
+                "query-reference navigation index must be unsigned",
+            ));
+        }
         Ok(RefStep {
             op: OpSlot(id.ok_or_else(|| A::Error::missing_field("0"))?),
-            steps: steps.ok_or_else(|| A::Error::missing_field("1"))?,
+            steps,
         })
     }
 

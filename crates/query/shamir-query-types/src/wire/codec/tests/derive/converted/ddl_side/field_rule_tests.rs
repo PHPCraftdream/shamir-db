@@ -17,14 +17,14 @@
 //! `{0:5}`), `FilterValue` (hand `wire` module, `Int(42)` → `{2:42}`),
 //! `CompareDto` / `ForeignKeyDto` (plain adapter-indexed structs),
 //! `FkAction` unit enum (derived snake_case; unit ids are declaration
-//! indices; `NoAction` skipped from the wire), `QueryValue` (dynamic
+//! indices; `NoAction` skipped from the wire), DVal (numeric-only
 //! user-data, encodes identically in both modes).
 
 use crate::admin::{CompareDto, ConstraintsDto, FieldRuleDto, FkAction, ForeignKeyDto, NumDto};
 use crate::filter::FilterValue;
+use crate::ops::write::DVal;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
-use shamir_types::types::value::QueryValue;
 
 fn id_path(value: u64) -> crate::read::IdPath {
     crate::read::IdPath::new(vec![field_id(value)]).unwrap()
@@ -67,7 +67,7 @@ fn full_rule() -> FieldRuleDto {
             len: Some(3),
             max_len: Some(7),
             min_len: Some(1),
-            one_of: Some(vec![QueryValue::Int(1), QueryValue::Str("x".to_string())]),
+            one_of: Some(vec![DVal::Int(1), DVal::String("x".to_owned())]),
             default: Some(FilterValue::Int(42)),
             array_of: Some("int".to_string()),
             scalar: Some("s".to_string()),
@@ -165,7 +165,7 @@ const FULL_NAMED: &[u8] = &[
 /// Ascending ids 0..20, all 21 present (every `Option` is `Some`, every flag
 /// `true`), hence the `map16` header. Nested numeric forms:
 /// `NumDto::Int` → `{0:v}`; `FilterValue::Int(42)` → one-entry payload map
-/// `{2:2a}` (`81 02 2a`); `QueryValue` dynamic; `CompareDto` adapter-indexed
+/// `{2:2a}` (`81 02 2a`); DVal numeric-only; `CompareDto` adapter-indexed
 /// `{0:[other],1:op}`; `ForeignKeyDto` {0:ref_table,1:ref_field_id,2:on_delete}
 /// with `on_update: NoAction` (unit id 0) skipped; `FkAction::Restrict` unit
 /// id 1 → `01`.

@@ -30,8 +30,35 @@ fn navigation_steps_reject_named_unknown_duplicate_and_wrong_shapes() {
     assert!(wire_decode::<NavStep>(&[0x81, 0xa1, b'0', 0x11]).is_err());
     assert!(wire_decode::<NavStep>(&[0x81, 0x07, 0x00]).is_err());
     assert!(wire_decode::<NavStep>(&[0x82, 0x00, 0x11, 0x01, 0x00]).is_err());
-    assert!(wire_decode::<NavStep>(&[0x81, 0x01, 0xff]).is_err());
     assert!(wire_decode::<NavStep>(&[0xd0, 0x02]).is_err());
+}
+
+#[test]
+fn navigation_steps_carry_negative_from_end_indexes() {
+    // Row-10 value navigation: `{1: i64}` with a negative payload is the
+    // negative-from-end index carried by `NavStep::IndexFromEnd`.
+    let step = NavStep::IndexFromEnd(-1);
+    assert_eq!(wire_encode(&step).unwrap(), [0x81, 0x01, 0xff]);
+    assert_eq!(wire_decode::<NavStep>(&[0x81, 0x01, 0xff]).unwrap(), step);
+    assert_eq!(
+        wire_decode::<NavStep>(&[0x81, 0x01, 0x05]).unwrap(),
+        NavStep::Index(5)
+    );
+    // Non-integer index payloads stay rejected.
+    assert!(wire_decode::<NavStep>(&[0x81, 0x01, 0xc0]).is_err());
+    assert!(wire_decode::<NavStep>(&[0x81, 0x01, 0xa1, b'x']).is_err());
+}
+
+#[test]
+fn reference_steps_reject_negative_indexes_in_both_directions() {
+    // Row-7 query references keep a strictly unsigned index: decoding a
+    // negative `{1: i64}` step and encoding `IndexFromEnd` both fail.
+    assert!(wire_decode::<RefStep>(&[0x82, 0x00, 0x00, 0x01, 0x91, 0x81, 0x01, 0xff]).is_err());
+    let reference = RefStep {
+        op: OpSlot(0),
+        steps: vec![NavStep::IndexFromEnd(-1)],
+    };
+    assert!(wire_encode(&reference).is_err());
 }
 
 #[test]

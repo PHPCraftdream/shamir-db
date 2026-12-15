@@ -14,10 +14,11 @@
 //! the wire; `FkAction::Restrict` encodes as unit index 1.
 
 use crate::admin::{CompareDto, ConstraintsDto, FkAction, ForeignKeyDto, NumDto};
+use shamir_types::mpack;
 use crate::filter::FilterValue;
+use crate::ops::write::DVal;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use serde::Serialize;
-use shamir_types::types::value::QueryValue;
 
 fn id_path(value: u64) -> crate::read::IdPath {
     crate::read::IdPath::new(vec![field_id(value)]).unwrap()
@@ -51,8 +52,12 @@ struct ConstraintsDtoTwin {
     max_len: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     min_len: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    one_of: Option<Vec<QueryValue>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::ops::write::operand::serialize_literal_dvals",
+        deserialize_with = "crate::ops::write::operand::deserialize_literal_dvals"
+    )]
+    one_of: Option<Vec<DVal>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     default: Option<FilterValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -167,7 +172,7 @@ fn full_constraints() -> ConstraintsDto {
         value.len = Some(3);
         value.max_len = Some(7);
         value.min_len = Some(1);
-        value.one_of = Some(vec![QueryValue::Int(1), QueryValue::Str("x".to_string())]);
+        value.one_of = Some(vec![DVal::Int(1), DVal::String("x".to_owned())]);
         value.default = Some(FilterValue::Int(42));
         value.array_of = Some("int".to_string());
         value.scalar = Some("s".to_string());
@@ -226,7 +231,7 @@ fn single_member_cases() -> Vec<(ConstraintsDto, &'static [u8])> {
         ),
         // 8 one_of: 1 + [08 + 91 c0] = 4 bytes.
         (
-            constraints_with(|v| v.one_of = Some(vec![QueryValue::Null])),
+            constraints_with(|v| v.one_of = Some(vec![DVal::Null])),
             &[0x81, 0x08, 0x91, 0xc0],
         ),
         // 9 default: 1 + [09 + 81 02 2a] = 5 bytes.
@@ -320,7 +325,7 @@ fn constraints_dto_named_matches_twin_for_every_member_and_full() {
     );
 
     for (value, _) in single_member_cases() {
-        if value.compare.is_some() || value.foreign_key.is_some() {
+        if value.compare.is_some() || value.foreign_key.is_some() || value.one_of.is_some() {
             assert!(
                 rmp_serde::to_vec_named(&value).is_err(),
                 "numeric-only nested constraint fields must refuse named serialization: {value:?}"
@@ -361,6 +366,43 @@ fn constraints_dto_named_matches_twin_for_every_member_and_full() {
         rmp_serde::to_vec_named(&full).is_err(),
         "full constraints must refuse named serialization due to numeric-only nested fields"
     );
+}
+
+#[test]
+fn one_of_numeric_dval_map_has_exact_bin_key_and_named_mode_refuses() {
+    let field = crate::read::FieldId::new(300).unwrap();
+    let mut document = shamir_types::types::common::TMap::default();
+    document.insert(field, DVal::Int(42));
+    let value = constraints_with(|constraints| {
+        constraints.one_of = Some(vec![DVal::Int(1), DVal::Map(document.clone())]);
+    });
+    let bytes = wire_encode(&value).unwrap();
+    let golden = [0x81, 0x08, 0x92, 0x01, 0x81, 0xc4, 0x02, 0x2c, 0x01, 0x2a];
+    assert_eq!(bytes, golden);
+    assert_eq!(wire_decode::<ConstraintsDto>(&golden).unwrap(), value);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
+    assert!(rmp_serde::to_vec_named(&ConstraintsDtoTwin::from(&value)).is_err());
+    let named_values = rmp_serde::to_vec_named(&shamir_types::mpack!({"one_of": [1]})).unwrap();
+    assert!(rmp_serde::from_slice::<ConstraintsDto>(&named_values).is_err());
+}
+
+#[test]
+fn one_of_numeric_decoder_rejects_nested_executable_and_reflective_values() {
+    let field = crate::read::FieldId::new(300).unwrap();
+    for extension in [
+        rmpv::Value::Ext(1, vec![0x81, 0x00, 0xc0]),
+        rmpv::Value::Ext(2, vec![0x92, 0x00, 0xcd, 0x01, 0x2c]),
+    ] {
+        let value = rmpv::Value::Map(vec![(
+            rmpv::Value::Integer(8.into()),
+            rmpv::Value::Array(vec![extension]),
+        )]);
+        let bytes = rmp_serde::to_vec(&value).unwrap();
+        assert!(
+            wire_decode::<ConstraintsDto>(&bytes).is_err(),
+            "field {field:?}"
+        );
+    }
 }
 
 #[test]

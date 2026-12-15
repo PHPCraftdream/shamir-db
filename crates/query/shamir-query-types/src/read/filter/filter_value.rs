@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use shamir_types::types::value::QueryValue;
 
+use super::filter_enum::validate_row10_navigation_step;
 use super::{Cond, FilterExpr, FnCall};
+use crate::ops::write::operand::DVal;
+use crate::read::FieldId;
 use crate::read::{BindingSlot, FieldTarget, NavStep, OpSlot, RefStep};
 
 #[path = "../filter_value_decoder.rs"]
@@ -43,6 +46,21 @@ pub enum FilterValue {
     Param {
         slot: BindingSlot,
     },
+    /// Literal document key (row 10 reflection): `{13: {0: F}}`.
+    LiteralKey {
+        key: FieldId,
+    },
+    /// Value navigation (row 10 reflection): `{14: {0: [step, ...]}}`.
+    /// An empty step list is the identity navigation.
+    Navigation {
+        steps: Vec<NavStep>,
+    },
+    /// Admitted literal document argument (row 10): `{15: {0: DVal}}`,
+    /// never an executable map. Boxed to break the `DVal::Executable`
+    /// recursion cycle.
+    LiteralDocument {
+        value: Box<DVal>,
+    },
 }
 
 fn is_wire_mode() -> bool {
@@ -52,12 +70,26 @@ fn is_wire_mode() -> bool {
 impl Serialize for FilterValue {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if !is_wire_mode() {
-            if matches!(self, FilterValue::FieldRef { .. }) {
+            if let FilterValue::FnCall { call } = self {
+                call.validate_arguments()
+                    .map_err(serde::ser::Error::custom)?;
+            }
+            if matches!(
+                self,
+                FilterValue::FieldRef { .. }
+                    | FilterValue::LiteralKey { .. }
+                    | FilterValue::Navigation { .. }
+                    | FilterValue::LiteralDocument { .. }
+            ) {
                 return Err(serde::ser::Error::custom(
-                    "field references require numeric wire encoding",
+                    "numeric filter value requires numeric wire encoding",
                 ));
             }
             return named::serialize(self, serializer);
+        }
+        if let FilterValue::FnCall { call } = self {
+            call.validate_arguments()
+                .map_err(serde::ser::Error::custom)?;
         }
         wire::serialize(self, serializer)
     }
@@ -65,11 +97,20 @@ impl Serialize for FilterValue {
 
 impl<'de> Deserialize<'de> for FilterValue {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if is_wire_mode() {
-            decoder::deserialize_wire(deserializer)
-        } else {
-            decoder::deserialize_named(deserializer)
+        if !is_wire_mode() {
+            let value = decoder::deserialize_named(deserializer)?;
+            if let FilterValue::FnCall { call } = &value {
+                call.validate_arguments()
+                    .map_err(serde::de::Error::custom)?;
+            }
+            return Ok(value);
         }
+        let value = decoder::deserialize_wire(deserializer)?;
+        if let FilterValue::FnCall { call } = &value {
+            call.validate_arguments()
+                .map_err(serde::de::Error::custom)?;
+        }
+        Ok(value)
     }
 }
 
@@ -128,6 +169,16 @@ mod named {
                     "parameter references require numeric binding slots",
                 ));
             }
+            FilterValue::LiteralKey { .. } | FilterValue::LiteralDocument { .. } => {
+                return Err(serde::ser::Error::custom(
+                    "numeric filter value requires numeric wire encoding",
+                ));
+            }
+            FilterValue::Navigation { .. } => {
+                return Err(serde::ser::Error::custom(
+                    "navigation requires numeric wire encoding",
+                ));
+            }
         };
         value.serialize(serializer)
     }
@@ -137,6 +188,8 @@ mod wire {
     use serde::ser::SerializeMap;
     use serde::{Serialize, Serializer};
 
+    use super::super::filter_enum::Row10NavSteps;
+    use super::{validate_literal_document, validate_row10_navigation_step};
     use super::FilterValue;
     use crate::read::BindingSlot;
 
@@ -190,7 +243,42 @@ mod wire {
             FilterValue::Param { slot } => {
                 serialize_payload(serializer, 12, &BindingPayload { slot: *slot })
             }
+            FilterValue::LiteralKey { key } => {
+                serialize_payload(serializer, 13, &SingleField { value: key })
+            }
+            FilterValue::Navigation { steps } => {
+                for step in steps {
+                    validate_row10_navigation_step(step).map_err(serde::ser::Error::custom)?;
+                }
+                serialize_payload(serializer, 14, &Row10NavSteps(steps))
+            }
+            FilterValue::LiteralDocument { value } => {
+                validate_literal_document(value).map_err(serde::ser::Error::custom)?;
+                serialize_payload(serializer, 15, &SingleField { value })
+            }
         }
+    }
+}
+
+/// A literal document never contains executable or reflective values.
+pub(super) fn validate_literal_document(value: &DVal) -> Result<(), &'static str> {
+    match value {
+        DVal::Executable(_) | DVal::ReflectiveKey { .. } => {
+            Err("literal document cannot contain executable or reflective values")
+        }
+        DVal::Array(values) => {
+            for value in values {
+                validate_literal_document(value)?;
+            }
+            Ok(())
+        }
+        DVal::Map(values) => {
+            for value in values.values() {
+                validate_literal_document(value)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
