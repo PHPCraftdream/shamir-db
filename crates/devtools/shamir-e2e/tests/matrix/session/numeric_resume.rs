@@ -47,8 +47,8 @@ use shamir_test_diag::FlakeGuard;
 
 use crate::common::{
     boot, browser_resume_options, browser_session_options, create_db_and_items, expected_full_row,
-    full_row, options, roundtrip_batch, ticket_of, INVALID_NUMERIC, NAMED_PING, NAMED_PONG,
-    NUM_PING, PASSWORD, USERNAME,
+    full_row, options, roundtrip_batch, ticket_of, INVALID_NUMERIC, NUM_PING, NUM_PONG, PASSWORD,
+    USERNAME,
 };
 
 /// Bound for every typed-client await and the server shutdown in this
@@ -610,23 +610,23 @@ async fn raw_plain_resume_first_post_resume_request_is_numeric_bytes() {
         assert_envelope(1, &[0x00], &reply);
         assert_eq!(decoded.res, &[0x00], "numeric Pong body");
 
-        // Named control on the SAME resumed connection: named bytes in,
-        // to_vec_named(Pong) bytes out.
-        let envelope = RequestEnvelope::new(sid, Some(2), NAMED_PING.to_vec());
+        // Numeric control after resume: Ping and Pong are both the single
+        // numeric variant byte.
+        let envelope = RequestEnvelope::new(sid, Some(2), NUM_PING.to_vec());
         let bytes = envelope.to_msgpack().map_err(|e| e.to_string())?;
         write_frame(&mut socket, &bytes)?;
         let reply = read_frame(&mut socket)?;
-        assert_envelope(2, NAMED_PONG, &reply);
+        assert_envelope(2, NUM_PONG, &reply);
         assert_eq!(
             ResponseEnvelope::from_msgpack(&reply)
                 .map_err(|e| e.to_string())?
                 .res,
-            NAMED_PONG,
-            "named Pong body"
+            NUM_PONG,
+            "numeric Pong body"
         );
 
-        // Strict-invalid numeric body: exactly one numeric-classified
-        // error reply, then the session still answers a named Ping.
+        // Strict-invalid numeric body: exactly one numeric-coded error reply,
+        // then the session still answers a numeric Ping.
         let envelope = RequestEnvelope::new(sid, Some(3), INVALID_NUMERIC.to_vec());
         let bytes = envelope.to_msgpack().map_err(|e| e.to_string())?;
         write_frame(&mut socket, &bytes)?;
@@ -655,11 +655,11 @@ async fn raw_plain_resume_first_post_resume_request_is_numeric_bytes() {
             other => panic!("expected Error, got {other:?}"),
         }
         assert_quiet(&mut socket);
-        let envelope = RequestEnvelope::new(sid, Some(4), NAMED_PING.to_vec());
+        let envelope = RequestEnvelope::new(sid, Some(4), NUM_PING.to_vec());
         let bytes = envelope.to_msgpack().map_err(|e| e.to_string())?;
         write_frame(&mut socket, &bytes)?;
         let reply = read_frame(&mut socket)?;
-        assert_envelope(4, NAMED_PONG, &reply);
+        assert_envelope(4, NUM_PONG, &reply);
         assert_quiet(&mut socket);
 
         let _ = socket.shutdown(std::net::Shutdown::Both);
