@@ -303,7 +303,7 @@ pub struct BrowserWsOptions {
     /// Which certificate authorities the TLS connection trusts.
     pub trust: TokenTrust,
     /// Request body codec for every request of this session (wire-dict-3;
-    /// `Named` — today's wire bytes — unless the caller opts in via
+    /// Numeric is the default; callers may opt in via
     /// [`BrowserWsOptions::with_body_codec`]). Visible only to the session
     /// entry points that consume it; the struct is `#[non_exhaustive]`, so
     /// external callers build it through [`Self::new`].
@@ -316,13 +316,12 @@ impl BrowserWsOptions {
             inner,
             origin: origin.into(),
             trust,
-            body_codec: BodyCodec::Named,
+            body_codec: BodyCodec::Numeric,
         }
     }
 
-    /// Selects the request body codec for the session (`Named` keeps
-    /// today's wire bytes; additive builder — `connect_ws_browser` stays
-    /// unchanged).
+    /// Selects the request body codec for the session (Numeric is the
+    /// default; additive builder — `connect_ws_browser` stays unchanged).
     pub fn with_body_codec(mut self, body_codec: BodyCodec) -> Self {
         self.body_codec = body_codec;
         self
@@ -369,7 +368,7 @@ pub struct BrowserResumeOptions {
     /// Which certificate authorities the TLS connection trusts.
     pub trust: TokenTrust,
     /// Request body codec for every request of the resumed session
-    /// (wire-dict-3; `Named` unless opted in via
+    /// (wire-dict-3; Numeric is the default; callers may opt in via
     /// [`BrowserResumeOptions::with_body_codec`]). Visible only to the
     /// session entry points that consume it; the struct is
     /// `#[non_exhaustive]`, so external callers build it through
@@ -383,13 +382,12 @@ impl BrowserResumeOptions {
             inner,
             origin: origin.into(),
             trust,
-            body_codec: BodyCodec::Named,
+            body_codec: BodyCodec::Numeric,
         }
     }
 
-    /// Selects the request body codec for the resumed session (`Named`
-    /// keeps today's wire bytes; additive builder — `resume_ws_browser`
-    /// stays unchanged).
+    /// Selects the request body codec for the resumed session (Numeric is
+    /// the default; additive builder — `resume_ws_browser` stays unchanged).
     pub fn with_body_codec(mut self, body_codec: BodyCodec) -> Self {
         self.body_codec = body_codec;
         self

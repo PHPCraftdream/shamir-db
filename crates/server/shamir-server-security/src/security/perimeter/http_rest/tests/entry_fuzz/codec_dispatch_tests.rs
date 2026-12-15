@@ -191,22 +191,60 @@ async fn numeric_scope_refusal_matches_numeric_error_fixture() {
 }
 
 #[tokio::test]
+async fn numeric_post_selector_header_does_not_override_complete_body() {
+    let spy = CodecSpy::default();
+    let (_temp, executor, grant) = fixture(spy.clone(), TokenMode::ReadWrite, None).await;
+    let ping = numeric_request(&DbRequest::Ping);
+    let metadata = RequestMetadata {
+        body_codec_values: vec![b"numeric".to_vec()],
+        bodyless: false,
+        selector_eligible: true,
+        request_body: Some(ping.clone()),
+    };
+
+    let outcome = executor.execute_with_metadata(&grant, ping, metadata).await;
+    assert!(matches!(outcome.status, ExecStatus::Ok));
+    assert_eq!(outcome.body, numeric_bytes(&DbResponse::Pong));
+    assert_eq!(spy.codecs(), vec![BodyCodec::Numeric]);
+}
+
+#[tokio::test]
 async fn bodyless_ping_invalid_selector_is_status_only_bad_request() {
     let spy = CodecSpy::default();
     let (_temp, executor, grant) = fixture(spy.clone(), TokenMode::ReadWrite, None).await;
+
+    for body_codec_values in [
+        vec![b"other".to_vec()],
+        vec![b"named".to_vec()],
+        vec![b"numeric".to_vec(), b"numeric".to_vec()],
+    ] {
+        let metadata = RequestMetadata {
+            body_codec_values,
+            bodyless: true,
+            selector_eligible: true,
+            request_body: None,
+        };
+
+        let outcome = executor
+            .execute_with_metadata(&grant, numeric_request(&DbRequest::Ping), metadata)
+            .await;
+        assert!(matches!(outcome.status, ExecStatus::BadRequest));
+        assert!(outcome.body.is_empty());
+        assert!(spy.codecs().is_empty());
+    }
+
     let metadata = RequestMetadata {
-        body_codec_values: vec![b"other".to_vec()],
+        body_codec_values: vec![b"numeric".to_vec()],
         bodyless: true,
         selector_eligible: true,
         request_body: None,
     };
-
     let outcome = executor
         .execute_with_metadata(&grant, numeric_request(&DbRequest::Ping), metadata)
         .await;
-    assert!(matches!(outcome.status, ExecStatus::BadRequest));
-    assert!(outcome.body.is_empty());
-    assert!(spy.codecs().is_empty());
+    assert!(matches!(outcome.status, ExecStatus::Ok));
+    assert_eq!(outcome.body, numeric_bytes(&DbResponse::Pong));
+    assert_eq!(spy.codecs(), vec![BodyCodec::Numeric]);
 }
 
 #[tokio::test]
