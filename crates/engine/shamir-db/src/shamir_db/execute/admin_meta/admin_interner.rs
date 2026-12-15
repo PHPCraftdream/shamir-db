@@ -73,13 +73,25 @@ impl ShamirAdminExecutor {
         // ask `entries_after` for the delta + its gap-free high-water
         // mark; for a full dump we take `all_entries` and derive the
         // epoch as the max id present (NOT len() — see the doc comment).
+        let (_, contiguous) = interner.entries_after(0);
         let (raw, epoch) = if let Some(since) = op.since {
-            let (entries, high) = interner.entries_after(since as usize);
+            let since_index = usize::try_from(since).map_err(|_| {
+                err_code(
+                    "invalid_request",
+                    "interner cursor is out of range".to_string(),
+                )
+            })?;
+            if since_index > contiguous {
+                return Err(err_code(
+                    "invalid_request",
+                    "interner cursor is ahead of the contiguous dictionary".to_string(),
+                ));
+            }
+            let (entries, high) = interner.entries_after(since_index);
             (entries, high as u64)
         } else {
             let entries = interner.all_entries();
-            let high = entries.iter().map(|(k, _)| k.id()).max().unwrap_or(0);
-            (entries, high)
+            (entries, contiguous as u64)
         };
 
         let entries: Vec<(u64, String)> = raw
@@ -161,7 +173,7 @@ impl ShamirAdminExecutor {
                     mgr.persist().await.map_err(|pe| err(pe.to_string()))?;
                     return Err(err_code(
                         "interner_quota_exceeded",
-                        format!("interner touch '{name}': {e}"),
+                        "interner registration rejected: {e}",
                     ));
                 }
             }

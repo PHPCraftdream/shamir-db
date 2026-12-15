@@ -106,9 +106,6 @@ mod table_resolver;
 #[path = "core/function_invoker.rs"]
 mod function_invoker;
 
-#[path = "core/ambient_interner.rs"]
-mod ambient_interner;
-
 // ── repo_admin/ — repo durability, db execute, quarantine ──────────────────
 
 #[path = "repo_admin/admin_repo_durability.rs"]

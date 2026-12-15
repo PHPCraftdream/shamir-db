@@ -71,7 +71,7 @@ async fn run_one(
 }
 
 #[tokio::test]
-async fn rv_db_4d93f623_ambient_delta_requires_store_read() {
+async fn ordinary_response_never_contains_dictionary_entries() {
     let shamir = setup_catalogued_shamir().await;
     shamir
         .set_resource_meta(
@@ -103,11 +103,11 @@ async fn rv_db_4d93f623_ambient_delta_requires_store_read() {
         .execute_as(crate::access::Actor::User(99), "testdb", &request)
         .await
         .expect("denied ambient repositories are skipped");
-    assert!(!response.interner_delta.contains_key("main"));
+    assert!(response.interner_delta.is_empty());
 }
 
 #[tokio::test]
-async fn rv_db_4d93f623_ambient_delta_succeeds_with_store_read() {
+async fn ordinary_response_stays_dictionary_free_with_store_read() {
     let shamir = setup_catalogued_shamir().await;
     shamir
         .set_resource_meta(
@@ -133,7 +133,7 @@ async fn rv_db_4d93f623_ambient_delta_succeeds_with_store_read() {
         .execute_as(crate::access::Actor::User(99), "testdb", &request)
         .await
         .unwrap();
-    assert!(response.interner_delta.contains_key("main"));
+    assert!(response.interner_delta.is_empty());
 }
 
 #[tokio::test]
