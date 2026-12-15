@@ -10,7 +10,6 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
-use shamir_connect::common::envelope::ResponseEnvelope;
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_transport_tcp::framing::write_frame;
 
@@ -59,8 +58,9 @@ fn register_sub(state: &Lifecycle, sub: u64) -> SubRoute {
 }
 
 async fn write_named_response(writer: &mut (impl AsyncWriteExt + Unpin), rid: u32, payload: &[u8]) {
-    let env = ResponseEnvelope::ok(Some(rid), payload.to_vec());
-    let bytes = env.to_msgpack().expect("encode response envelope");
+    assert!(rid < 128 && payload.len() < 256, "fixture uses fixint/bin8");
+    let mut bytes = vec![0x93, 0x01, rid as u8, 0xc4, payload.len() as u8];
+    bytes.extend_from_slice(payload);
     write_frame(writer, &bytes).await.expect("write_frame");
 }
 
@@ -76,15 +76,17 @@ async fn write_raw(writer: &mut (impl AsyncWriteExt + Unpin), bytes: &[u8]) {
 /// §2 numeric outer frames used across the oracles.
 mod frames {
     pub const EVENT_SUB1_SEQ2: &[u8] = &[
-        0x84, 0x00, 0x00, 0x01, 0x01, 0x02, 0x02, 0x03, 0xc4, 0x03, 0x01, 0x02, 0x03,
+        0x92, 0x03, 0x84, 0x00, 0x00, 0x01, 0x01, 0x02, 0x02, 0x03, 0xc4, 0x03, 0x01, 0x02, 0x03,
     ];
-    pub const READY_SUB2: &[u8] = &[0x83, 0x00, 0x03, 0x01, 0x02, 0x02, 0x05];
-    pub const GAP_SUB1_SEQ7_AT9: &[u8] = &[0x84, 0x00, 0x01, 0x01, 0x01, 0x02, 0x07, 0x04, 0x09];
-    pub const CLOSED_SUB1_SEQ7: &[u8] = &[0x83, 0x00, 0x04, 0x01, 0x01, 0x02, 0x07];
-    pub const SLOW_CONSUMER_SUB3: &[u8] = &[0x83, 0x00, 0x02, 0x01, 0x03, 0x02, 0x01];
-    pub const UNKNOWN_KIND: &[u8] = &[0x83, 0x00, 0x05, 0x01, 0x01, 0x02, 0x02];
+    pub const READY_SUB2: &[u8] = &[0x92, 0x03, 0x83, 0x00, 0x03, 0x01, 0x02, 0x02, 0x05];
+    pub const GAP_SUB1_SEQ7_AT9: &[u8] = &[
+        0x92, 0x03, 0x84, 0x00, 0x01, 0x01, 0x01, 0x02, 0x07, 0x04, 0x09,
+    ];
+    pub const CLOSED_SUB1_SEQ7: &[u8] = &[0x92, 0x03, 0x83, 0x00, 0x04, 0x01, 0x01, 0x02, 0x07];
+    pub const SLOW_CONSUMER_SUB3: &[u8] = &[0x92, 0x03, 0x83, 0x00, 0x02, 0x01, 0x03, 0x02, 0x01];
+    pub const UNKNOWN_KIND: &[u8] = &[0x92, 0x03, 0x83, 0x00, 0x05, 0x01, 0x01, 0x02, 0x02];
     pub const EVENT_UNKNOWN_KIND_DATA: &[u8] = &[
-        0x84, 0x00, 0x00, 0x01, 0x01, 0x02, 0x02, 0x03, 0x93, 0x01, 0x02, 0x03,
+        0x92, 0x03, 0x84, 0x00, 0x00, 0x01, 0x01, 0x02, 0x02, 0x03, 0x93, 0x01, 0x02, 0x03,
     ];
 }
 
@@ -236,31 +238,17 @@ async fn early_cap_drop_new_preserves_fifo_prefix() {
     // Track the write progress: a mid-loop transport failure (the peer's
     // read half dropped = the reader task ended early) MUST name how far
     // the stream got and WHY the reader terminated.
-    for (written, seq) in (0..257u64).enumerate() {
-        // Event, sub 5, seq = seq, data bin [seq low byte]. The seq VALUE
-        // uses the shortest-width unsigned marker (fixint below 128,
-        // uint16 `cd` with exactly 2 bytes above).
+    for seq in 0..257u64 {
+        // `[3, {0: Event, 1: 5, 2: seq, 3: bin([seq low byte])}]`.
         let seq_bytes = if seq < 128 {
             vec![seq as u8]
         } else {
             vec![0xcd, (seq >> 8) as u8, seq as u8]
         };
-        // `84 | 00 kind | 01 sub | 02 seq | 03 data`: the sub field is `01 05`.
-        let mut frame = vec![0x84, 0x00, 0x00, 0x01, 0x05, 0x02];
+        let mut frame = vec![0x92, 0x03, 0x84, 0x00, 0x00, 0x01, 0x05, 0x02];
         frame.extend_from_slice(&seq_bytes);
         frame.extend_from_slice(&[0x03, 0xc4, 0x01, seq as u8]);
-        if let Err(e) = write_frame(&mut writer, &frame).await {
-            let cause = state
-                .cause()
-                .map(|c| format!("{c:?}"))
-                .unwrap_or_else(|| "<lifecycle still open>".to_owned());
-            let finished = task.is_finished();
-            let frame_hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
-            panic!(
-                "write_frame: {e} after {written} written frames (frame={frame_hex}); \
-                 reader task finished={finished}; reader terminal cause: {cause}"
-            );
-        }
+        write_raw(&mut writer, &frame).await;
     }
 
     // Barrier: the reader handles frames strictly in order, so an ordinary

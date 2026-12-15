@@ -17,6 +17,12 @@ fn hex_bytes(s: &str) -> Vec<u8> {
         .collect()
 }
 
+fn push_frame(payload: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0x92, 0x03];
+    frame.extend_from_slice(payload);
+    frame
+}
+
 fn expect_numeric_push(case: &str, input: &[u8], sub: u64, seq: u64, kind: PushKind) {
     let result = decode_frame(input);
     let Some(DemuxResult::Push(envelope)) = result else {
@@ -48,21 +54,21 @@ fn expect_refused(case: &str, input: &[u8]) {
 fn section2_outer_vectors_decode_exactly() {
     expect_numeric_push(
         "event-with-bin",
-        &hex_bytes("8400000101020203c403010203"),
+        &push_frame(&hex_bytes("8400000101020203c403010203")),
         1,
         2,
         PushKind::Event,
     );
     expect_numeric_push(
         "gap-at-50",
-        &hex_bytes("840001010102640432"),
+        &push_frame(&hex_bytes("840001010102640432")),
         1,
         100,
         PushKind::Gap,
     );
     expect_numeric_push(
         "slow-consumer",
-        &hex_bytes("83000201010202"),
+        &push_frame(&hex_bytes("83000201010202")),
         1,
         2,
         PushKind::SlowConsumer,
@@ -76,7 +82,7 @@ fn section2_outer_vectors_decode_exactly() {
     );
     expect_numeric_push(
         "closed",
-        &hex_bytes("83000401010202"),
+        &push_frame(&hex_bytes("83000401010202")),
         1,
         2,
         PushKind::Closed,
@@ -85,7 +91,7 @@ fn section2_outer_vectors_decode_exactly() {
         // Shared vector `subpush-gap-unknown-at` (numeric_vectors.json):
         // Gap without `at` carries {kind, sub, seq=100}.
         "gap-without-at",
-        &hex_bytes("83000101010264"),
+        &push_frame(&hex_bytes("83000101010264")),
         1,
         100,
         PushKind::Gap,
@@ -93,7 +99,7 @@ fn section2_outer_vectors_decode_exactly() {
     expect_numeric_push(
         // Shared vector shape: Closed at the SAME seq 100.
         "gap-then-closed-same-seq",
-        &hex_bytes("83000401010264"),
+        &push_frame(&hex_bytes("83000401010264")),
         1,
         100,
         PushKind::Closed,
@@ -107,7 +113,7 @@ fn section2_outer_vectors_decode_exactly() {
 fn wider_kind_marker_is_accepted() {
     expect_numeric_push(
         "wider-kind-marker",
-        &hex_bytes("83cc000301010202"),
+        &push_frame(&hex_bytes("83cc000301010202")),
         1,
         2,
         PushKind::Ready,
@@ -119,7 +125,7 @@ fn wider_kind_marker_is_accepted() {
 fn routing_width_ids_survive() {
     expect_numeric_push(
         "routing-width",
-        &hex_bytes("83000301cf002000000000000102cfffffffffffffffff"),
+        &push_frame(&hex_bytes("83000301cf002000000000000102cfffffffffffffffff")),
         0x0020_0000_0000_0001,
         u64::MAX,
         PushKind::Ready,
@@ -143,16 +149,25 @@ fn tagged_push_is_classified_by_role() {
 fn section2_push_refusals() {
     expect_refused("unknown-role", &hex_bytes("930907c402aabb"));
     expect_refused("wrong-push-role-length", &hex_bytes("9201"));
-    expect_refused("unknown-kind", &hex_bytes("83000501010202"));
-    expect_refused("duplicate-sub-missing-seq", &hex_bytes("83000301010102"));
-    expect_refused("string-zero-key", &hex_bytes("83a1300301010202"));
-    expect_refused("signed-field-id", &hex_bytes("83d0000301010202"));
-    expect_refused("positional-array", &hex_bytes("93030102"));
-    expect_refused("trailing-byte", &hex_bytes("8300030101020200"));
+    expect_refused("unknown-kind", &push_frame(&hex_bytes("83000501010202")));
+    expect_refused(
+        "duplicate-sub-missing-seq",
+        &push_frame(&hex_bytes("83000301010102")),
+    );
+    expect_refused(
+        "string-zero-key",
+        &push_frame(&hex_bytes("83a1300301010202")),
+    );
+    expect_refused(
+        "signed-field-id",
+        &push_frame(&hex_bytes("83d0000301010202")),
+    );
+    expect_refused("positional-array", &push_frame(&hex_bytes("93030102")));
+    expect_refused("trailing-byte", &push_frame(&hex_bytes("8300030101020200")));
     // Event `data` as an array of byte integers, not a bin.
     expect_refused(
         "event-data-as-array",
-        &hex_bytes("840000010102020393010203"),
+        &push_frame(&hex_bytes("840000010102020393010203")),
     );
     // Mixed named rid + push: string-keyed map with a rid — the named path
     // has no push role; refused.
@@ -161,18 +176,27 @@ fn section2_push_refusals() {
         &hex_bytes("82a372696401a470757368a56576656e74"),
     );
     // Data on a control frame.
-    expect_refused("data-on-closed", &hex_bytes("8400040101020203c40101"));
+    expect_refused(
+        "data-on-closed",
+        &push_frame(&hex_bytes("8400040101020203c40101")),
+    );
     // Gap position on an Event.
     expect_refused(
         "gap-field-on-event",
-        &hex_bytes("8500000101020203c40201010405"),
+        &push_frame(&hex_bytes("8500000101020203c40201010405")),
     );
     // Absent Event data.
-    expect_refused("absent-event-data", &hex_bytes("83000001010202"));
+    expect_refused(
+        "absent-event-data",
+        &push_frame(&hex_bytes("83000001010202")),
+    );
     // Numeric optional fields are omitted, never nil.
-    expect_refused("nil-gap-optional", &hex_bytes("8500010101026404c0"));
+    expect_refused(
+        "nil-gap-optional",
+        &push_frame(&hex_bytes("8500010101026404c0")),
+    );
+    // Outer named maps are invalid envelopes and remain unwrapped.
     expect_refused("named-map", &hex_bytes("83a372696407a3726573c402aabb"));
-    expect_refused("unknown-role", &hex_bytes("930907c402aabb"));
     expect_refused("bad-push-array-length", &hex_bytes("9201"));
 }
 
