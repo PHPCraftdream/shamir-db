@@ -85,5 +85,4 @@ export async function fixture(requestTimeoutMs = 0): Promise<{
   }, respondNumeric: (response) => {
     message(frame(encode({ rid, res: encodeDbResponse(toAdapterResponse(response)) })));
   } };
-  } };
 }
