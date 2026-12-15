@@ -59,10 +59,11 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     let row = &records[0];
     assert_eq!(row.get_value_str("sku"), Some("a5-row"));
     assert_eq!(row.get_value_str("marker"), Some("seeded"));
-    assert!(matches!(
+    assert_eq!(
         row.get_value("wide"),
-        Some(QueryValue::Big(value)) if value.to_string() == u64::MAX.to_string()
-    ));
+        Some(&QueryValue::Str(u64::MAX.to_string())),
+        "Big values use their documented decimal-string wire representation"
+    );
     assert!(matches!(
         row.get_value("payload"),
         Some(shamir_types::types::value::QueryValue::Bin(bytes))
