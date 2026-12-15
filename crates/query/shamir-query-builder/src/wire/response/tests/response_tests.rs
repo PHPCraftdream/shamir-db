@@ -8,10 +8,10 @@ use shamir_query_types::write::InsertedRecord;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
-use crate::Query;
 use crate::batch::Batch;
 use crate::batch::Handle;
 use crate::response::{BatchResponseExt, ResponseError};
+use crate::Query;
 
 // ============================================================================
 // Helpers: build test fixtures using QueryValue directly

@@ -56,14 +56,14 @@ extern crate self as shamir_query_builder;
 mod testing_alloc;
 
 pub mod batch;
-/// Legacy `dict` module path — the implementation lives in
-/// `write::field_dictionary`; the old empty `src/dict.rs` is pending
-/// deletion by the orchestrator (layout: src folder limit).
-pub use write::field_dictionary as dict;
 #[doc(hidden)]
 pub use shamir_collections;
 #[doc(hidden)]
 pub use shamir_query_types;
+/// Legacy `dict` module path — the implementation lives in
+/// `write::field_dictionary`; the old empty `src/dict.rs` is pending
+/// deletion by the orchestrator (layout: src folder limit).
+pub use write::field_dictionary as dict;
 
 pub mod ddl;
 #[macro_use]

@@ -22,7 +22,7 @@ use shamir_query_types::wire::codec::wire_encode;
 
 use crate::dict::{DictError, FieldResolver};
 
-use crate::ddl::{CreateIndex, CreateIndexBuildError, IndexSpec, create_index};
+use crate::ddl::{create_index, CreateIndex, CreateIndexBuildError, IndexSpec};
 
 /// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
 #[derive(Debug, Clone, Copy, Default)]
