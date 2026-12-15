@@ -169,11 +169,11 @@ impl ShamirAdminExecutor {
         for name in &op.names {
             match interner.touch_ind(name) {
                 Ok(touch) => mappings.push((name.clone(), touch.into_key().id())),
-                Err(e) => {
+                Err(_) => {
                     mgr.persist().await.map_err(|pe| err(pe.to_string()))?;
                     return Err(err_code(
                         "interner_quota_exceeded",
-                        "interner registration rejected: {e}",
+                        "interner registration rejected".to_string(),
                     ));
                 }
             }
