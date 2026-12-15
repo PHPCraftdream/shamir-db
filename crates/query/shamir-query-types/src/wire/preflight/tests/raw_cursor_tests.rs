@@ -5,8 +5,8 @@
 //! stopping at the first failing sample.
 
 use super::super::raw_cursor::{
-    read_frame, read_unsigned_id, skip_value, skip_value_at_depth, walk_raw_body, Frame, RawCursor,
-    RawCursorError, MAX_RAW_WIRE_DEPTH,
+    read_frame, read_unsigned_id, skip_value, skip_value_at_depth, walk_raw_body,
+    walk_storage_value, Frame, RawCursor, RawCursorError, MAX_RAW_WIRE_DEPTH,
 };
 
 /// Positive fixint `0` (a scalar occupying one byte).
@@ -681,4 +681,30 @@ fn declared_child_count_shortage_is_truncated() {
         RawCursorError::Truncated,
     );
     f.finish();
+}
+
+#[test]
+fn storage_walk_rejects_duplicate_bin_field_keys_per_map() {
+    // Root map `82 c4 01 01 01 c4 01 01 02`: field 1 twice (values 1 and 2).
+    let duplicate = [0x82, 0xc4, 0x01, 0x01, 0x01, 0xc4, 0x01, 0x01, 0x02];
+    assert_eq!(
+        walk_storage_value(&duplicate),
+        Err(RawCursorError::Malformed)
+    );
+
+    // The same duplicate record nested inside an array under a distinct key:
+    // `81 c4 02 02 01 91 <duplicate>` must still be refused.
+    let mut nested = vec![0x81, 0xc4, 0x02, 0x02, 0x01, 0x91];
+    nested.extend_from_slice(&duplicate);
+    assert_eq!(walk_storage_value(&nested), Err(RawCursorError::Malformed));
+
+    // A nested map reusing the PARENT's field id is fine: only duplicates
+    // inside the SAME map are rejected. Root `{BIN(1): {BIN(1): 2}}` =
+    // `81 c4 01 01 81 c4 01 01 02`.
+    let nested_distinct = [0x81, 0xc4, 0x01, 0x01, 0x81, 0xc4, 0x01, 0x01, 0x02];
+    assert_eq!(walk_storage_value(&nested_distinct), Ok(()));
+
+    // Distinct canonical keys keep passing.
+    let distinct = [0x82, 0xc4, 0x01, 0x01, 0xc4, 0x02, 0x02, 0x01];
+    assert_eq!(walk_storage_value(&distinct), Ok(()));
 }

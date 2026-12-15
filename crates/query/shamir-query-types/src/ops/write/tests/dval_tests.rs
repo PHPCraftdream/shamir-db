@@ -46,11 +46,16 @@ fn executable_extension_accepts_only_top_level_executable_values() {
         slot: crate::read::BindingSlot(1),
     });
     let bytes = wire_encode(&value).unwrap();
-    assert_eq!(bytes, [0xc7, 0x04, 0x01, 0x81, 0x0c, 0xa1, b'p']);
+    // EXT +1 payload is exactly one numeric executable FilterValue:
+    // Param slot 1 is `{12:{0:1}}` = `81 0c 81 00 01` (5 data bytes).
+    assert_eq!(bytes, [0xc7, 0x05, 0x01, 0x81, 0x0c, 0x81, 0x00, 0x01]);
     assert_eq!(wire_decode::<DVal>(&bytes).unwrap(), value);
     assert!(wire_encode(&DVal::Executable(FilterValue::Int(1))).is_err());
     assert!(wire_decode::<DVal>(&[0xd4, 0x01, 0x02]).is_err());
     assert!(wire_decode::<DVal>(&[0xc7, 0x03, 0x01, 0x81, 0x02, 0x01]).is_err());
+    // Binding slots are unsigned-only: a signed positive slot marker inside
+    // the operand payload is refused.
+    assert!(wire_decode::<DVal>(&[0xc7, 0x06, 0x01, 0x81, 0x0c, 0x81, 0x00, 0xd0, 0x01]).is_err());
     let payload = wire_encode(&FilterValue::Param {
         slot: crate::read::BindingSlot(1),
     })

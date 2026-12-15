@@ -1,4 +1,4 @@
-use crate::read::{FieldId, FieldTarget, IdPath, OutputSlot};
+use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath, OutputSlot};
 use crate::wire::codec::{wire_decode, wire_encode};
 
 #[test]
@@ -57,4 +57,21 @@ fn field_targets_refuse_noncanonical_shapes() {
             "accepted {bytes:02x?}"
         );
     }
+}
+
+#[test]
+fn binding_slots_reject_signed_markers_on_the_wire() {
+    // Unsigned marker forms (fixint and uint8) still decode.
+    assert_eq!(wire_decode::<BindingSlot>(&[0x01]).unwrap(), BindingSlot(1));
+    assert_eq!(
+        wire_decode::<BindingSlot>(&[0xcc, 0x05]).unwrap(),
+        BindingSlot(5)
+    );
+    // Signed positive markers (`d0` = int8) are refused: binding slots are
+    // unsigned-only per design §7 (`B` = unsigned).
+    assert!(wire_decode::<BindingSlot>(&[0xd0, 0x01]).is_err());
+    assert!(wire_decode::<BindingSlot>(&[0xd0, 0x05]).is_err());
+    assert!(wire_decode::<BindingSlot>(&[0xd1, 0x00, 0x01]).is_err());
+    // Shortest-unsigned serialization is unchanged.
+    assert_eq!(wire_encode(&BindingSlot(1)).unwrap(), [0x01]);
 }

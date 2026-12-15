@@ -69,6 +69,37 @@ fn classify<E>(error: &StrictIdsError<E>) -> Option<Expected> {
 pub(in crate::wire::tests::wire_dictionary) type RoundtripFn = fn(&[u8]) -> Result<Vec<u8>, String>;
 pub(in crate::wire::tests::wire_dictionary) type ObserveFn = fn(&[u8]) -> Option<Expected>;
 
+/// QueryResult CALL roundtrip: the generic [`roundtrip`] cannot pass through
+/// a decoded `QueryResultValue::Unresolved` (its serializer refuses
+/// unresolved values), so a present value slot resolves with the
+/// request-directed CALL role before the exact-bytes re-encode.
+pub(in crate::wire::tests::wire_dictionary) fn call_result_roundtrip(
+    bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    let mut result: crate::read::QueryResult =
+        wire_decode(bytes).map_err(|e| format!("decode failed: {e:?}"))?;
+    result
+        .resolve_value(crate::read::query_result::QueryResultValueKind::Call)
+        .map_err(|e| format!("resolve failed: {e}"))?;
+    wire_encode(&result).map_err(|e| format!("re-encode failed: {e}"))
+}
+
+/// QueryResult CALL refusal observer: some result-value refusals (e.g. the
+/// reflective +2 tuple of design §10 carrying a payload other than exactly
+/// one `[R, F]`) decode generically and are only rejected at the
+/// request-directed CALL resolution, so the classifier checks both stages.
+pub(in crate::wire::tests::wire_dictionary) fn observe_call_result_reject(
+    bytes: &[u8],
+) -> Option<Expected> {
+    match wire_decode::<crate::read::QueryResult>(bytes) {
+        Err(error) => classify(&error),
+        Ok(mut result) => result
+            .resolve_value(crate::read::query_result::QueryResultValueKind::Call)
+            .err()
+            .map(|_| Expected::Decode),
+    }
+}
+
 /// Decode-then-re-encode one frame and require the exact original bytes.
 pub(in crate::wire::tests::wire_dictionary) fn roundtrip<T>(bytes: &[u8]) -> Result<Vec<u8>, String>
 where

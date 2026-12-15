@@ -116,36 +116,61 @@ fn query_result_fully_populated_has_exact_numeric_bytes() {
 }
 
 #[test]
-fn tmp_print_hex() {
-    let f1 = crate::read::FieldId::new(1).unwrap();
+fn reflective_key_call_value_matches_ext_plus2_wire_shape() {
+    // Design §10: EXT +2 in computed result values carries exactly one
+    // `[R, F]` tuple. With R=300 and F=7 the CALL value is
+    // `c7 05 02 92 cd 01 2c 07` and the one-member QueryResult outer map
+    // (member 4 = value) is `81 04` prefixed.
     let f7 = crate::read::FieldId::new(7).unwrap();
-    let mut map = shamir_types::types::common::TMap::default();
-    map.insert(f1, DVal::Int(7));
-    let cases: Vec<(&str, QueryResult)> = vec![
-        (
-            "int7",
-            QueryResult::with_value(QueryResultValue::Call(DVal::Int(7))),
-        ),
-        (
-            "map",
-            QueryResult::with_value(QueryResultValue::Call(DVal::Map(map))),
-        ),
-        (
-            "reflective",
-            QueryResult::with_value(QueryResultValue::Call(DVal::ReflectiveKey {
-                scope: 300,
-                field: f7,
-            })),
-        ),
-    ];
-    for (name, value) in cases {
-        let hex = wire_encode(&value)
-            .map(|bytes| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
-            .unwrap();
-        let mut decoded = wire_decode::<QueryResult>(&wire_encode(&value).unwrap()).unwrap();
-        let resolved = decoded.resolve_value(QueryResultValueKind::Call).is_ok();
-        println!("TMP {name} {hex} resolve_ok={resolved}");
-    }
+    let value = QueryResult::with_value(QueryResultValue::Call(DVal::ReflectiveKey {
+        scope: 300,
+        field: f7,
+    }));
+    let bytes = wire_encode(&value).unwrap();
+    assert_eq!(
+        bytes,
+        [0x81, 0x04, 0xc7, 0x05, 0x02, 0x92, 0xcd, 0x01, 0x2c, 0x07]
+    );
+
+    // The decoded outer numeric shape is exactly the one-member map with the
+    // raw EXT at member 4, and request-directed CALL resolution succeeds.
+    let mut decoded = wire_decode::<QueryResult>(&bytes).unwrap();
+    assert_eq!(decoded.records, Vec::new());
+    assert_eq!(
+        decoded.value,
+        Some(QueryResultValue::Unresolved(rmpv::Value::Ext(
+            2,
+            vec![0x92, 0xcd, 0x01, 0x2c, 0x07]
+        )))
+    );
+    decoded
+        .resolve_value(QueryResultValueKind::Call)
+        .expect("reflective CALL value resolves");
+    assert_eq!(
+        decoded.value,
+        Some(QueryResultValue::Call(DVal::ReflectiveKey {
+            scope: 300,
+            field: f7,
+        }))
+    );
+
+    // Executable operands stay refused in result values, and non-integer
+    // inner-key scalars never gain the reflective meaning.
+    let executable = QueryResult::with_value(QueryResultValue::Call(DVal::Executable(
+        crate::read::filter::FilterValue::Param {
+            slot: crate::read::BindingSlot(1),
+        },
+    )));
+    assert!(wire_encode(&executable).is_err());
+    let plain_int = [0x81, 0x04, 0x07];
+    let mut resolved_plain = wire_decode::<QueryResult>(&plain_int).unwrap();
+    resolved_plain
+        .resolve_value(QueryResultValueKind::Call)
+        .unwrap();
+    assert_eq!(
+        resolved_plain.value,
+        Some(QueryResultValue::Call(DVal::Int(7)))
+    );
 }
 
 #[test]

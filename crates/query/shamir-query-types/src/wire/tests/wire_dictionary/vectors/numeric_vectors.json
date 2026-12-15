@@ -54,7 +54,7 @@
     "family": "read",
     "type": "Filter",
     "kind": "accept",
-    "hex": "810d8200910101810c8100a170"
+    "hex": "810d8200910101810c810001"
   },
   {
     "name": "filter-fts-and-mode",
@@ -189,6 +189,14 @@
     "error": "decode"
   },
   {
+    "name": "reject-filter-value-query-ref-signed-index",
+    "family": "reject",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "810882000001918101d005",
+    "error": "decode"
+  },
+  {
     "name": "reject-filter-value-query-ref-duplicate-field",
     "family": "reject",
     "type": "FilterValue",
@@ -275,14 +283,22 @@
     "family": "read",
     "type": "FilterValue",
     "kind": "accept",
-    "hex": "810c81008101"
+    "hex": "810c810001"
+  },
+  {
+    "name": "reject-filter-value-param-signed-slot",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "reject",
+    "hex": "810c8100d001",
+    "error": "decode"
   },
   {
     "name": "filter-value-param-slot-zero",
     "family": "read",
     "type": "FilterValue",
     "kind": "accept",
-    "hex": "810c81008100"
+    "hex": "810c810000"
   },
   {
     "name": "filter-value-literal-key-f42",
@@ -2622,16 +2638,16 @@
     "kind": "accept",
     "hex": "8200a1730100"
   },
-  {"name": "setop-executable-param-p", "family": "SetOp", "type": "SetOp", "kind": "accept", "hex": "8300a5757365727301a16b02c70401810ca170"},
+  {"name": "setop-executable-param-p", "family": "SetOp", "type": "SetOp", "kind": "accept", "hex": "8300a5757365727301a16b02c70501810c810001"},
   {"name": "setop-map-field1-int1", "family": "SetOp", "type": "SetOp", "kind": "accept", "hex": "8300a5757365727301010281c4010101"},
   {"name": "setop-map-field1-int2", "family": "SetOp", "type": "SetOp", "kind": "accept", "hex": "8300a5757365727301010281c4010102"},
   {"name": "setop-plain", "family": "SetOp", "type": "SetOp", "kind": "accept", "hex": "8300a5757365727301010281c4010101"},
-  {"name": "updateop-executable-param-p", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8200a5757365727302c70401810ca170"},
+  {"name": "updateop-executable-param-p", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8200a5757365727302c70501810c810001"},
   {"name": "updateop-map-field1-int1", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8200a575736572730281c4010101"},
   {"name": "updateop-minimal", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8300a575736572730207"},
   {"name": "updateop-select", "family": "UpdateOp", "type": "UpdateOp", "kind": "accept", "hex": "8400a575736572730207038200010191a161"},
   {"name": "dval-map-field1-int1", "family": "DVal", "type": "DVal", "kind": "accept", "hex": "81c4010101"},
-  {"name": "dval-executable-param-p", "family": "DVal", "type": "DVal", "kind": "accept", "hex": "c70401810ca170"},
+  {"name": "dval-executable-param-p", "family": "DVal", "type": "DVal", "kind": "accept", "hex": "c70501810c810001"},
   {"name": "dval-reflective-key-ext-plus2", "family": "DVal", "type": "DVal", "kind": "accept", "hex": "c70302920101"},
   {"name": "reject-dval-ext-plus2-wrong-shape", "family": "DVal", "type": "DVal", "kind": "reject", "error": "decode", "hex": "c702029101"},
   {"name": "reject-dval-ext-plus2-noncanonical-integer", "family": "DVal", "type": "DVal", "kind": "reject", "error": "decode", "hex": "c7040292cc0101"},
@@ -2640,6 +2656,7 @@
   {"name": "reject-updateop-contextual-ext-plus2", "family": "UpdateOp", "type": "UpdateOp", "kind": "reject", "error": "decode", "hex": "8200a5757365727302c70302920101"},
   {"name": "reject-setop-ext-plus1-tag-in-write-context", "family": "SetOp", "type": "SetOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273010102c70302920101"},
   {"name": "reject-dval-malformed-ext-plus1", "family": "DVal", "type": "DVal", "kind": "reject", "error": "decode", "hex": "d40102"},
+  {"name": "reject-dval-ext-plus1-signed-slot", "family": "DVal", "type": "DVal", "kind": "reject", "error": "decode", "hex": "c70601810c8100d001"},
   {"name": "reject-dval-wrong-ext-tag", "family": "DVal", "type": "DVal", "kind": "reject", "error": "decode", "hex": "c70303920101"},
   {"name": "insertconflict-select", "family": "InsertConflict", "type": "InsertConflict", "kind": "accept", "hex": "82009191010100"},
   {"name": "reject-insertconflict-empty-target", "family": "InsertConflict", "type": "InsertConflict", "kind": "reject", "error": "decode", "hex": "8200900100"},
@@ -4247,6 +4264,14 @@
     "hex": "8200a575736572730291c40581c4010107"
   },
   {
+    "name": "insertop-reject-record-duplicate-field-key",
+    "family": "InsertOp",
+    "type": "InsertOp",
+    "kind": "reject",
+    "hex": "8200a575736572730291c40982c4010101c4010102",
+    "error": "decode"
+  },
+  {
     "name": "reject-insertop-values-member-1",
     "family": "InsertOp",
     "type": "InsertOp",
@@ -4571,6 +4596,8 @@
   {"name": "temporal-as-of", "family": "read", "type": "Temporal", "kind": "accept", "hex": "81018100810009"},
   {"name": "queryresult-empty", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "810190"},
   {"name": "queryresult-rows", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "81019207a178"},
+  {"name": "queryresult-reflective-key", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "8104c7050292cd012c07"},
+  {"name": "queryresult-reject-reflective-key-wrong-tuple", "family": "read", "type": "QueryResult", "kind": "reject", "error": "decode", "hex": "8104c702029101"},
   {"name": "reject-read-select-named-text-path", "family": "Select", "type": "SelectItem", "kind": "reject", "error": "decode", "hex": "81018200a5706c6163650100"},
   {"name": "reject-select-duplicate-output-slot", "family": "Select", "type": "Select", "kind": "reject", "error": "decode", "hex": "8200928101820091110100810182009111010001c2"},
   {"name": "queryresult-full", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "8b0086000901a9636f6d6d69747465640504060507c30800019207a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007"},

@@ -413,41 +413,77 @@ fn read_storage_frame(cursor: &mut RawCursor<'_>) -> Result<Frame, RawCursorErro
 }
 
 /// Walk one storage MessagePack value, requiring every map key at every
-/// nesting level to be a canonical BIN-encoded little-endian field id.
-/// Arrays recurse without changing the key rule. Scalars and arrays are
-/// permitted at the root; trailing bytes and nesting beyond the raw wire
-/// depth bound are rejected.
+/// nesting level to be a canonical BIN-encoded little-endian field id and
+/// rejecting duplicate decoded field ids within the same map (arrays recurse
+/// without changing the key rule; nested maps each track their own key set).
+/// Scalars and arrays are permitted at the root; trailing bytes and nesting
+/// beyond the raw wire depth bound are rejected.
 pub(crate) fn walk_storage_value(body: &[u8]) -> Result<(), RawCursorError> {
     let mut cursor = RawCursor::new(body);
     let first = read_storage_frame(&mut cursor)?;
-    let mut stack: Vec<(bool, usize)> = Vec::new();
-    push_frame(&mut stack, first, 0)?;
+    let mut stack: Vec<StorageFrame> = Vec::new();
+    push_storage_frame(&mut stack, first)?;
     loop {
-        let Some((is_map, remaining)) = stack.last_mut() else {
+        let Some(frame) = stack.last_mut() else {
             return if cursor.pos == body.len() {
                 Ok(())
             } else {
                 Err(RawCursorError::Malformed)
             };
         };
-        if *remaining == 0 {
+        if frame.remaining == 0 {
             stack.pop();
             continue;
         }
-        if *is_map && *remaining % 2 == 0 {
-            read_storage_key(&mut cursor)?;
-            *remaining -= 1;
+        if let (Some(seen), true) = (frame.seen.as_mut(), frame.remaining % 2 == 0) {
+            let field_id = read_storage_key(&mut cursor)?;
+            if seen.contains(&field_id) {
+                return Err(RawCursorError::Malformed);
+            }
+            seen.push(field_id);
+            frame.remaining -= 1;
             continue;
         }
-        *remaining -= 1;
-        let frame = read_storage_frame(&mut cursor)?;
-        push_frame(&mut stack, frame, 0)?;
+        frame.remaining -= 1;
+        let next = read_storage_frame(&mut cursor)?;
+        push_storage_frame(&mut stack, next)?;
     }
 }
 
+/// One open storage container: the remaining child slots plus, for maps, the
+/// decoded field ids seen so far (the per-map duplicate rejection set).
+struct StorageFrame {
+    remaining: usize,
+    seen: Option<Vec<u64>>,
+}
+
+/// Push a storage container onto the walk stack with the same depth ledger as
+/// [`push_frame`] at base depth 0 (the root value is level 1).
+fn push_storage_frame(stack: &mut Vec<StorageFrame>, frame: Frame) -> Result<(), RawCursorError> {
+    let (seen, slots) = match frame {
+        Frame::Scalar => return Ok(()),
+        Frame::Array(count) => (None, count),
+        // Checked arithmetic: a map count that would overflow the slot count
+        // cannot fit in the frame and is rejected as truncated.
+        Frame::Map(count) => (
+            Some(Vec::new()),
+            count.checked_mul(2).ok_or(RawCursorError::Truncated)?,
+        ),
+    };
+    if stack.len() + 1 > MAX_RAW_WIRE_DEPTH {
+        return Err(RawCursorError::DepthExceeded);
+    }
+    stack.push(StorageFrame {
+        remaining: slots,
+        seen,
+    });
+    Ok(())
+}
+
 /// Consume a canonical BIN storage field key: 1/2/4/8 little-endian bytes,
-/// nonzero and encoded at its shortest supported width.
-fn read_storage_key(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
+/// nonzero and encoded at its shortest supported width. Returns the decoded
+/// field id.
+fn read_storage_key(cursor: &mut RawCursor<'_>) -> Result<u64, RawCursorError> {
     let marker = cursor.peek_marker()?;
     cursor.take(1)?;
     let len = match marker {
@@ -474,7 +510,7 @@ fn read_storage_key(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
         _ => false,
     };
     if canonical {
-        Ok(())
+        Ok(field_id)
     } else {
         Err(RawCursorError::Malformed)
     }
