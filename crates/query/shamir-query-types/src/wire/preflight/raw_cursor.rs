@@ -435,9 +435,8 @@ pub(crate) fn walk_storage_value(body: &[u8]) -> Result<(), RawCursorError> {
             stack.pop();
             continue;
         }
-        if frame.seen.is_some() && frame.remaining % 2 == 0 {
+        if let (Some(seen), true) = (frame.seen.as_mut(), frame.remaining % 2 == 0) {
             let field_id = read_storage_key(&mut cursor)?;
-            let seen = frame.seen.as_mut().expect("map frame carries a key set");
             if seen.contains(&field_id) {
                 return Err(RawCursorError::Malformed);
             }
