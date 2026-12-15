@@ -45,11 +45,10 @@ use crate::wire::{
     DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
     StatusWal,
 };
-use crate::write::{
-    DeleteOp, InsertOp, InsertedRecord, SetOp, UpdateOp, UpdateReturnMode, UpdateSelect,
-};
+use crate::write::{DeleteOp, InsertOp, InsertedRecord, UpdateReturnMode, UpdateSelect};
 // Round SW6a: the subscription families ride the sibling dispatch tables.
 use super::subscription_vectors;
+use super::write_vectors;
 // Round C4j: the QueryValue data terminal and the status request payload.
 use crate::admin::types::schema_migration::protocol::SchemaMigrationStatusRequest;
 use shamir_types::types::value::QueryValue;
@@ -228,9 +227,7 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("DeliverMode", roundtrip::<DeliverMode>),
     ("ForEachOp", roundtrip::<ForEachOp>),
     ("InsertedRecord", roundtrip::<InsertedRecord>),
-    ("SetOp", roundtrip::<SetOp>),
     ("SubscribeOp", roundtrip::<SubscribeOp>),
-    ("UpdateOp", roundtrip::<UpdateOp>),
     // Round C4c-1: the newtype-variant / plain-struct standalone types whose
     // exact numeric bytes a converted oracle pins. Fully qualified paths keep
     // this block the only edit in this file.
@@ -636,8 +633,6 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         "SchemaMigrationStatusRequest",
         observe_reject::<SchemaMigrationStatusRequest>,
     ),
-    ("SetOp", observe_reject::<SetOp>),
-    ("UpdateOp", observe_reject::<UpdateOp>),
     // Round 373 (`InsertOp.on_conflict` wire closure): the typed refusals of
     // the conflict clause — the unknown `ConflictAction` action id (id 1
     // beyond the single declared `Select`, a plain-enum unknown unsigned
@@ -724,10 +719,16 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
 /// exercised" guarantees over the full set.
 fn accept_table() -> Vec<(&'static str, RoundtripFn)> {
     subscription_vectors::accept_table(TABLE)
+        .into_iter()
+        .chain(write_vectors::ACCEPT_TABLE.iter().copied())
+        .collect()
 }
 
 fn reject_table() -> Vec<(&'static str, ObserveFn)> {
     subscription_vectors::reject_table(REJECT_TABLE)
+        .into_iter()
+        .chain(write_vectors::REJECT_TABLE.iter().copied())
+        .collect()
 }
 
 fn expected_from_name(name: &str) -> Option<Expected> {

@@ -5,7 +5,7 @@ use super::planner_tests::read_entry;
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{BatchError, BatchLimits, BatchOp, QueryEntry};
 use crate::filter::{Cond, FieldId, Filter, FilterValue, IdPath};
-use crate::write::{InsertOp, UpdateOp};
+use crate::write::{DVal, InsertOp, UpdateOp};
 
 // -------------------------------------------------------------------------
 // #663 — close the remaining gaps in the #651/#641 field-based-comparison
@@ -397,16 +397,13 @@ fn update_set_value_cond_with_field_based_condition_is_rejected_at_plan_time() {
             FilterValue::Int(0),
         )),
     };
-    let bytes = rmp_serde::to_vec_named(&field_based_cond).expect("serialize marker");
-    let marker_qv: QueryValue = rmp_serde::from_slice(&bytes).expect("deserialize marker");
-
-    let mut row = shamir_collections::new_map();
-    row.insert("user_id".to_string(), marker_qv);
+    let mut set = shamir_collections::new_map();
+    set.insert(FieldId::new(1).unwrap(), DVal::Executable(field_based_cond));
 
     let update_op = UpdateOp {
         update: crate::TableRef::new("orders"),
         where_clause: None,
-        set: QueryValue::Map(row),
+        set: DVal::Map(set),
         select: None,
         expected_version: None,
     };

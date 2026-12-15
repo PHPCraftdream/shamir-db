@@ -778,13 +778,13 @@ fn rv_query_types_8257acb4_deep_write_value_extraction_is_depth_bounded() {
     // 200k-deep nested List in a `Set` write value: dependency extraction
     // must hit the depth bound instead of recursing to stack overflow. The
     // tree is leaked (forget) because dropping it is itself recursive.
-    let mut v = QueryValue::Int(1);
+    let mut v = crate::write::DVal::Int(1);
     for _ in 0..200_000 {
-        v = QueryValue::List(vec![v]);
+        v = crate::write::DVal::Array(vec![v]);
     }
     let op = BatchOp::Set(crate::write::SetOp {
         set: crate::TableRef::new("t"),
-        key: QueryValue::Int(1),
+        key: crate::write::DVal::Int(1),
         value: v,
     });
     let mut queries: TMap<String, QueryEntry> = new_map();
@@ -909,24 +909,19 @@ fn rv_query_types_8257acb4_deep_when_comparison_walk_is_bounded() {
 }
 
 #[test]
-fn rv_query_types_8257acb4_deep_marker_value_skips_serde() {
-    // 200k-deep nested List wrapped as a `$expr` marker map in a `Set` value:
-    // the marker path calls `rmp_serde::to_vec_named(value)` — which
-    // serializes the ENTIRE tree recursively — so it must be gated by
-    // `value_height_bounded` first. Over-deep markers fall through to the
-    // depth-bounded plain recursion and are rejected with NestingTooDeep.
-    // Without ONLY the `value_height_bounded` guard, serde recurses to stack
-    // overflow. Tree leaked (forget): dropping it is itself recursive.
-    let mut v = QueryValue::Int(1);
+fn rv_query_types_8257acb4_deep_executable_value_is_depth_bounded() {
+    // 200k-deep nested FilterValue wrapped in an explicit DVal executable:
+    // planner traverses the executable tree with its normal depth bound.
+    let mut v = FilterValue::Int(1);
     for _ in 0..200_000 {
-        v = QueryValue::List(vec![v]);
+        v = FilterValue::Array(vec![v]);
     }
-    let mut marker: TMap<String, QueryValue> = new_map();
-    marker.insert("$expr".to_string(), v);
-    let value = QueryValue::Map(marker);
+    let value = crate::write::DVal::Executable(FilterValue::Expr {
+        expr: FilterExpr::new(FilterExprOp::Add, vec![v]),
+    });
     let op = BatchOp::Set(crate::write::SetOp {
         set: crate::TableRef::new("t"),
-        key: QueryValue::Int(1),
+        key: crate::write::DVal::Int(1),
         value,
     });
     let mut queries: TMap<String, QueryEntry> = new_map();
@@ -944,7 +939,7 @@ fn rv_query_types_8257acb4_deep_marker_value_skips_serde() {
     std::mem::forget(queries);
     assert!(
         matches!(res, Err(BatchError::NestingTooDeep { .. })),
-        "over-deep marker value must skip serde and hit the extraction depth bound"
+        "over-deep executable must hit the extraction depth bound"
     );
 }
 

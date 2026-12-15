@@ -65,6 +65,7 @@ use crate::batch::{
 };
 use crate::filter::{Filter, FilterValue};
 use crate::read::SelectExpr;
+use crate::write::DVal;
 use shamir_collections::{new_map, new_set, TFxSet, TMap, TSet};
 use shamir_types::types::value::QueryValue;
 
@@ -323,7 +324,7 @@ impl BatchPlanner {
     ///
     /// `alias` is the batch alias `op` belongs to — threaded through purely
     /// for error attribution: #663's `InvalidCondCondition` (raised deep
-    /// inside [`Self::extract_deps_from_value`] when a write-value `$cond`'s
+    /// inside [`Self::extract_deps_from_dval`] when an UpdateOp write-value `$cond`'s
     /// condition is field-based) needs to name the offending alias.
     fn extract_dependencies(op: &BatchOp, alias: &str) -> Result<TSet<String>, BatchError> {
         let mut deps = new_set();
@@ -382,18 +383,18 @@ impl BatchPlanner {
                 if let Some(filter) = &update.where_clause {
                     Self::extract_deps_from_filter(filter, &mut deps, 0)?;
                 }
-                Self::extract_deps_from_value(&update.set, &mut deps, alias, 0)?;
+                Self::extract_deps_from_dval(&update.set, &mut deps, alias, 0)?;
             }
             BatchOp::Set(set) => {
-                Self::extract_deps_from_value(&set.key, &mut deps, alias, 0)?;
-                Self::extract_deps_from_value(&set.value, &mut deps, alias, 0)?;
+                Self::extract_deps_from_dval(&set.key, &mut deps, alias, 0)?;
+                Self::extract_deps_from_dval(&set.value, &mut deps, alias, 0)?;
             }
             BatchOp::Delete(delete) => {
                 Self::extract_deps_from_filter(&delete.where_clause, &mut deps, 0)?;
             }
             BatchOp::Insert(insert) => {
                 for value in &insert.values {
-                    Self::extract_deps_from_value(value, &mut deps, alias, 0)?;
+                    Self::extract_deps_from_query_value(value, &mut deps, alias, 0)?;
                 }
             }
             // Stored-procedure call: scan positional params for `$query` refs
@@ -426,8 +427,7 @@ impl BatchPlanner {
         Ok(deps)
     }
 
-    /// Extract dependencies from a write-row `QueryValue`
-    /// (`InsertOp.values[i]`/`UpdateOp.set`/`SetOp.{key,value}`).
+    /// Extract dependencies from a write-row `QueryValue` (`InsertOp.values[i]`).
     ///
     /// #641 fix: `$query` detection used to be LOOSE (`map.get("$query")`
     /// anywhere, no recursion into `$fn`/`$cond`/`$expr` operands), so a
@@ -454,7 +454,7 @@ impl BatchPlanner {
     /// meaningless and would otherwise silently fold instead of erroring.
     /// `alias` is threaded through purely for error attribution on that new
     /// `BatchError::InvalidCondCondition`.
-    fn extract_deps_from_value(
+    fn extract_deps_from_query_value(
         value: &QueryValue,
         deps: &mut TSet<String>,
         alias: &str,
@@ -526,13 +526,64 @@ impl BatchPlanner {
                 // Recurse into nested objects (also covers `$param` markers
                 // and non-marker maps).
                 for v in map.values() {
-                    Self::extract_deps_from_value(v, deps, alias, depth + 1)?;
+                    Self::extract_deps_from_query_value(v, deps, alias, depth + 1)?;
                 }
             }
             QueryValue::List(arr) => {
                 for v in arr {
-                    Self::extract_deps_from_value(v, deps, alias, depth + 1)?;
+                    Self::extract_deps_from_query_value(v, deps, alias, depth + 1)?;
                 }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Extract dependencies from an UpdateOp DVal tree. Executable leaves
+    /// are already decoded FilterValues; document maps use field ids and are
+    /// traversed independently of InsertOp's QueryValue representation.
+    fn extract_deps_from_dval(
+        value: &DVal,
+        deps: &mut TSet<String>,
+        alias: &str,
+        depth: usize,
+    ) -> Result<(), BatchError> {
+        if depth > MAX_EXTRACT_DEPTH {
+            return Err(BatchError::NestingTooDeep {
+                depth,
+                max: MAX_EXTRACT_DEPTH,
+            });
+        }
+        match value {
+            DVal::Map(map) => {
+                for child in map.values() {
+                    Self::extract_deps_from_dval(child, deps, alias, depth + 1)?;
+                }
+            }
+            DVal::Array(values) => {
+                for child in values {
+                    Self::extract_deps_from_dval(child, deps, alias, depth + 1)?;
+                }
+            }
+            DVal::Executable(value) => {
+                if let FilterValue::Cond { cond } = value {
+                    let invalid = Self::contains_field_based_comparison(&cond.condition, depth + 1)
+                        || Self::filter_value_contains_field_based_comparison(
+                            &cond.then,
+                            depth + 1,
+                        )
+                        || Self::filter_value_contains_field_based_comparison(
+                            &cond.or_else,
+                            depth + 1,
+                        );
+                    if invalid {
+                        return Err(BatchError::InvalidCondCondition {
+                            alias: alias.to_string(),
+                            message: "field-based comparisons are not meaningful inside `$cond`'s condition when used in a write value (no record exists) — use Filter::ValueCompare for value-vs-value comparisons instead".to_string(),
+                        });
+                    }
+                }
+                Self::extract_deps_from_filter_value(value, deps, depth + 1)?;
             }
             _ => {}
         }

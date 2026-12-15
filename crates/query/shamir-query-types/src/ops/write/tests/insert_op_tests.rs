@@ -5,6 +5,7 @@ use serde_bytes::ByteBuf;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
+use crate::read::{FieldId, IdPath};
 use crate::write::{ConflictAction, InsertConflict, InsertOp};
 use crate::TableRef; // TableRef::new used in helper
 
@@ -82,7 +83,7 @@ fn insert_op_records_idmsgpack_roundtrip_via_msgpack() {
 
 // ── test 3: on_conflict named wire roundtrip ─────────────────────────────────
 
-/// The documented wire shape `"on_conflict": {"target": ["name"],
+/// The documented wire shape `"on_conflict": {"target": [[1]],
 /// "action": "select"}` must round-trip through named msgpack unchanged.
 #[test]
 fn insert_op_on_conflict_named_roundtrip() {
@@ -92,7 +93,7 @@ fn insert_op_on_conflict_named_roundtrip() {
         records_idmsgpack: Vec::new(),
         select: None,
         on_conflict: Some(InsertConflict {
-            target: vec!["name".to_string()],
+            target: vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()],
             action: ConflictAction::Select,
         }),
     };
@@ -101,7 +102,10 @@ fn insert_op_on_conflict_named_roundtrip() {
     let back: InsertOp = rmp_serde::from_slice(&bytes).unwrap();
     assert_eq!(op, back, "InsertOp with on_conflict must round-trip");
     let conflict = back.on_conflict.expect("on_conflict must survive");
-    assert_eq!(conflict.target, vec!["name".to_string()]);
+    assert_eq!(
+        conflict.target,
+        vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()]
+    );
     assert_eq!(conflict.action, ConflictAction::Select);
 }
 
@@ -142,16 +146,40 @@ fn insert_op_absent_on_conflict_serializes_as_old_shape() {
 #[test]
 fn insert_conflict_rejects_unknown_fields_and_non_lowercase_action() {
     let good = rmp_serde::to_vec_named(&mpack!({
-        "target": ["name"],
+        "target": [[1]],
         "action": "select"
     }))
     .unwrap();
     let conflict: InsertConflict = rmp_serde::from_slice(&good).unwrap();
-    assert_eq!(conflict.target, vec!["name".to_string()]);
+    assert_eq!(
+        conflict.target,
+        vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()]
+    );
     assert_eq!(conflict.action, ConflictAction::Select);
 
+    let empty = rmp_serde::to_vec_named(&mpack!({
+        "target": [],
+        "action": "select"
+    }))
+    .unwrap();
+    assert!(rmp_serde::from_slice::<InsertConflict>(&empty).is_err());
+
+    let nested = rmp_serde::to_vec_named(&mpack!({
+        "target": [[1, 2]],
+        "action": "select"
+    }))
+    .unwrap();
+    assert!(rmp_serde::from_slice::<InsertConflict>(&nested).is_err());
+
+    let duplicate = rmp_serde::to_vec_named(&mpack!({
+        "target": [[1], [1]],
+        "action": "select"
+    }))
+    .unwrap();
+    assert!(rmp_serde::from_slice::<InsertConflict>(&duplicate).is_err());
+
     let unknown = rmp_serde::to_vec_named(&mpack!({
-        "target": ["name"],
+        "target": [[1]],
         "action": "select",
         "extra": 1
     }))
@@ -162,7 +190,7 @@ fn insert_conflict_rejects_unknown_fields_and_non_lowercase_action() {
     );
 
     let upper = rmp_serde::to_vec_named(&mpack!({
-        "target": ["name"],
+        "target": [[1]],
         "action": "SELECT"
     }))
     .unwrap();
