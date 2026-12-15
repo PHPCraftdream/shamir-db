@@ -7,10 +7,10 @@ use shamir_lang::{compile, CompileOptions, Stage};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::{and, value_eq, value_gte, value_lte};
 use shamir_query_builder::query::Query;
+use shamir_query_builder::shamir_query_types::wire::codec::wire_encode;
 use shamir_query_builder::val::{func, qref};
 use shamir_query_builder::write::{doc, insert};
 use shamir_query_builder::ToWire;
-use shamir_query_types::wire::codec::wire_encode;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 use std::sync::{Arc, Mutex};
@@ -20,23 +20,25 @@ struct RecordingDb {
 }
 
 fn canned_response() -> Vec<u8> {
-    wire_encode(&shamir_query_types::wire::DbResponse::Batch {
-        response: shamir_query_types::wire::BatchResponse {
-            id: QueryValue::Null,
-            results: ["source", "second", "target"]
-                .into_iter()
-                .map(|alias| {
-                    (
-                        alias.to_string(),
-                        shamir_query_types::read::QueryResult::default(),
-                    )
-                })
-                .collect(),
-            execution_plan: Vec::new(),
-            execution_time_us: 0,
-            ..Default::default()
+    wire_encode(
+        &shamir_query_builder::shamir_query_types::wire::DbResponse::Batch {
+            response: shamir_query_builder::shamir_query_types::wire::BatchResponse {
+                id: QueryValue::Null,
+                results: ["source", "second", "target"]
+                    .into_iter()
+                    .map(|alias| {
+                        (
+                            alias.to_string(),
+                            shamir_query_builder::shamir_query_types::read::QueryResult::default(),
+                        )
+                    })
+                    .collect(),
+                execution_plan: Vec::new(),
+                execution_time_us: 0,
+                ..Default::default()
+            },
         },
-    })
+    )
     .expect("reference response encodes")
     .to_vec()
 }

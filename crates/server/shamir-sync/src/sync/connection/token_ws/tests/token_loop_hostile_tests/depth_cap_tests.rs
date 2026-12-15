@@ -4,12 +4,6 @@
 use super::*;
 use shamir_query_types::wire::codec::wire_encode;
 
-/// Numeric `DbRequest::Execute` nesting: encode a shallow builder request,
-/// then splice the numeric array leaf without constructing deep values.
-fn spliced_execute_request(depth: usize) -> Vec<u8> {
-    numeric_spliced_execute_request(depth)
-}
-
 fn numeric_spliced_execute_request(depth: usize) -> Vec<u8> {
     let mut batch = Batch::new();
     batch.query(
@@ -61,10 +55,6 @@ fn splice_numeric_filter_value(shallow: Vec<u8>, extra: usize) -> Vec<u8> {
     }
     out.extend_from_slice(&shallow[at + 4..]);
     out
-}
-
-fn splice_filter_value(shallow: Vec<u8>, depth: usize) -> Vec<u8> {
-    splice_numeric_filter_value(shallow, depth.saturating_sub(1))
 }
 
 fn numeric_cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {

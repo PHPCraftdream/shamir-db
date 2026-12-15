@@ -9,8 +9,8 @@ use std::time::Duration;
 use super::prng::Xorshift;
 use super::support::{
     execute, execute_bounded, execute_request, fixture, hex_head, inflate_declared_map_count,
-    locate_map_header, mint_rest_token, recording_executor, same_status, spliced_nested_execute_request,
-    verified_grant,
+    locate_map_header, mint_rest_token, recording_executor, same_status,
+    spliced_nested_execute_request, verified_grant,
 };
 use shamir_query_types::wire::DbResponse;
 use shamir_transport_http::ExecStatus;

@@ -237,7 +237,8 @@ async fn numeric_scope_refusal_mirrors_numeric_error_bytes() {
             .expect("encode numeric scope refusal")
             .as_slice()
     );
-    let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named scope error specimen");
+    let legacy_body =
+        rmp_serde::to_vec_named(&expected).expect("legacy named scope error specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(spy.codecs().is_empty());
 }
@@ -270,7 +271,8 @@ async fn numeric_unclassifiable_root_answers_numeric_invalid_request_bytes() {
         .await;
     assert!(matches!(outcome.status, ExecStatus::BadRequest));
     let expected = invalid_request_error();
-    let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named invalid-request specimen");
+    let legacy_body =
+        rmp_serde::to_vec_named(&expected).expect("legacy named invalid-request specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(matches!(
         wire_decode::<DbResponse>(&outcome.body),
@@ -306,7 +308,8 @@ async fn numeric_scope_refusal_mirrors_numeric_error_bytes() {
         code: "token_read_only".into(),
         message: "token_read_only".into(),
     };
-    let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named scope error specimen");
+    let legacy_body =
+        rmp_serde::to_vec_named(&expected).expect("legacy named scope error specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(matches!(
         wire_decode::<DbResponse>(&outcome.body),

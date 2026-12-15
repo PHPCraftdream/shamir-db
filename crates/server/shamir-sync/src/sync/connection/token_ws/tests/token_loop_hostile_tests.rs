@@ -46,8 +46,7 @@ use shamir_connect::server::token::{
     OwnerFloors, TokenChannels, TokenId, TokenMode, TokenRecord, TokenState, Verified,
 };
 use shamir_connect::server::TokenSessionStore;
-use shamir_query_builder::batch::Batch;
-use shamir_query_builder::Query;
+use shamir_query_builder::{batch::Batch, Query};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{preflight::BodyCodec, DbRequest};
 use tokio::sync::mpsc;

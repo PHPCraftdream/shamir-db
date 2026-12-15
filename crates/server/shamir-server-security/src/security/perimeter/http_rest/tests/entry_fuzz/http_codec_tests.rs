@@ -5,7 +5,9 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use bytes::Bytes;
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::preflight::{encode_reply, parse_body_codec_header, sniff_root, BodyCodec};
+use shamir_query_types::wire::preflight::{
+    encode_reply, parse_body_codec_header, sniff_root, BodyCodec,
+};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{
     serve, serve_with_ws, BodyBudget, ConnAdmission, Endpoint, EndpointSet, ExecOutcome,
@@ -205,7 +207,8 @@ async fn exchange_ws(request: &[u8]) -> HttpResponse {
             let codec = if let Some(body) = metadata.request_body.as_deref() {
                 sniff_root(body).unwrap_or(BodyCodec::Numeric)
             } else if metadata.selector_eligible {
-                match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice)) {
+                match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice))
+                {
                     Ok(Some(codec)) => codec,
                     Ok(None) | Err(_) => BodyCodec::Numeric,
                 }
@@ -287,22 +290,23 @@ async fn exchange(gate_mode: GateMode, request: &[u8], force_internal_error: boo
         forbidden_body: Arc::new(|code: &str, metadata| {
             // Mirror the production rollout policy: the selector applies only
             // to selector-eligible requests without a complete body.
-        let codec = if let Some(body) = metadata.request_body.as_deref() {
-            sniff_root(body).unwrap_or(BodyCodec::Numeric)
-        } else if metadata.selector_eligible {
-            match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice)) {
-                Ok(Some(codec)) => codec,
-                Ok(None) => BodyCodec::Numeric,
-                Err(_) => {
-                    return shamir_transport_http::GateDenialResponse {
-                        status: StatusCode::BAD_REQUEST,
-                        body: Bytes::new(),
-                    };
+            let codec = if let Some(body) = metadata.request_body.as_deref() {
+                sniff_root(body).unwrap_or(BodyCodec::Numeric)
+            } else if metadata.selector_eligible {
+                match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice))
+                {
+                    Ok(Some(codec)) => codec,
+                    Ok(None) => BodyCodec::Numeric,
+                    Err(_) => {
+                        return shamir_transport_http::GateDenialResponse {
+                            status: StatusCode::BAD_REQUEST,
+                            body: Bytes::new(),
+                        };
+                    }
                 }
-            }
-        } else {
-            BodyCodec::Numeric
-        };
+            } else {
+                BodyCodec::Numeric
+            };
             let response = DbResponse::Error {
                 code: code.to_owned(),
                 message: code.to_owned(),
@@ -610,7 +614,10 @@ async fn ws_upgrade_refusal_with_numeric_selector_is_numeric_403() {
     };
     let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named WS refusal specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
-    assert_eq!(response.body, wire_encode(&expected).expect("numeric WS refusal"));
+    assert_eq!(
+        response.body,
+        wire_encode(&expected).expect("numeric WS refusal")
+    );
 }
 
 #[test]

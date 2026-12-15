@@ -375,10 +375,14 @@ async fn numeric_ping_is_answered_by_numeric_pong() {
     .expect("send frame");
 
     let bytes = recv_reply(&mut harness.response_rx).await;
-    let success: SuccessFrame = rmp_serde::from_slice(&bytes).expect("outer success envelope decodes");
+    let success: SuccessFrame =
+        rmp_serde::from_slice(&bytes).expect("outer success envelope decodes");
     assert_eq!(success.rid, Some(1));
     assert_eq!(harness.handler.codec_seen(), Some(BodyCodec::Numeric));
-    assert_eq!(success.res, wire_encode(&DbResponse::Pong).expect("encode numeric Pong"));
+    assert_eq!(
+        success.res,
+        wire_encode(&DbResponse::Pong).expect("encode numeric Pong")
+    );
     // A successful decode touched the session (strictly past the seed).
     let touched = harness
         .session
@@ -407,10 +411,14 @@ async fn numeric_ping_body_00_is_answered_by_numeric_pong() {
     .expect("send frame");
 
     let bytes = recv_reply(&mut harness.response_rx).await;
-    let decoded: SuccessFrame = rmp_serde::from_slice(&bytes).expect("outer success envelope decodes");
+    let decoded: SuccessFrame =
+        rmp_serde::from_slice(&bytes).expect("outer success envelope decodes");
     assert_eq!(decoded.rid, Some(2));
     assert_eq!(harness.handler.codec_seen(), Some(BodyCodec::Numeric));
-    assert_eq!(decoded.res, wire_encode(&DbResponse::Pong).expect("encode numeric Pong"));
+    assert_eq!(
+        decoded.res,
+        wire_encode(&DbResponse::Pong).expect("encode numeric Pong")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
