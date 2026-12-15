@@ -14,12 +14,13 @@ use crate::repl_binding::pending::PENDING_STATE;
 use crate::repl_binding::{row_is_quarantined, SubscriptionBinding, SUBSCRIPTION_BINDING_VERSION};
 use crate::types::value::QueryValue;
 use shamir_query_types::admin::{ReplDirection, SeedSubscriptionLiveStatus};
-use shamir_query_types::read::TypedReplyDto;
+use shamir_query_types::read::{ReplyTypeId, TypedReplyDto};
 use shamir_query_types::ReplicationServe;
 use shamir_types::mpack;
 
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::{admin_result, db_error_to_batch, repl_guard_error_to_batch, to_qv};
+use super::reply_carrier::{reply_carrier, AdminReplyCarrier};
 
 /// The reply-side admin codec selection, carried TO the producer by the
 /// network entry points (no ambient flag across an await, no shape
@@ -934,10 +935,16 @@ impl StatusCodecAdminExecutor {
 #[async_trait::async_trait]
 impl AdminExecutor for StatusCodecAdminExecutor {
     async fn execute_admin(&self, op: &BatchOp) -> Result<QueryResult, BatchError> {
-        match (op, self.codec) {
-            (BatchOp::ReplicationStatus(_), AdminReplyCodec::Numeric) => {
-                self.inner.handle_replication_status_numeric().await
-            }
+        // Routing follows the PRODUCING OP's classification, never the shape
+        // of the value it returns: the families whose typed record this
+        // wrapper builds are listed in `reply_carrier`, everything else
+        // (including a family that emits the identical `subscriptions` key)
+        // delegates to the unchanged executor.
+        match (self.codec, reply_carrier(op)) {
+            (
+                AdminReplyCodec::Numeric,
+                AdminReplyCarrier::TypedRecord(ReplyTypeId::SeedRepositoryStatusLive),
+            ) => self.inner.handle_replication_status_numeric().await,
             _ => self.inner.execute_admin(op).await,
         }
     }

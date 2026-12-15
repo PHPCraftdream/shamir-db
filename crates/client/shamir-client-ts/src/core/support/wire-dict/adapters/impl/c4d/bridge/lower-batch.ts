@@ -1,0 +1,398 @@
+/**
+ * The batch-graph lowering of the numeric dial bridge (lane A2).
+ *
+ * Owns the shapes the public batch builder produces
+ * (`builders/write/batch.ts`, `builders/stream/subscribe.ts`,
+ * `types/write/batch.ts`):
+ * - `QueryEntry` — the op fields FLATTENED beside the four entry metadata
+ *   members (`return_result`, `after`, `when`, `abort_on_skip`), which the
+ *   adapter wants at the entry level with the op under `op`;
+ * - `BatchOp` — the flat serde form with ONE discriminator key
+ *   (`{insert_into:"users",values:[…]}`), mapped to the adapter's
+ *   `{variant:"insert_into", insert_into:{repo:"main",table:"users"}, …}`;
+ * - `SubBatchOp` (`{batch, bind}`), `ForEachOp` (the builder's
+ *   `{over, bind_row, for_each}` versus the adapter's `{over, bind_row,
+ *   batch}` — the wire key differs because `SubBatchOp` already owns
+ *   `batch`), `SubscribeOp`/`DeliverMode` and `TableRef`.
+ *
+ * The 93 discriminator keys come from the adapter's own closed variant
+ * table (`adapters/c4m/batch-op.ts` `BATCH_OP_VARIANTS`), which the
+ * existing drift test pins against the Rust `op_kind!` macro, so a new
+ * public constructor without a lowering path cannot slip through: an
+ * unknown key leaves the entry untagged and the adapter refuses it, and a
+ * known key whose payload type has no rule refuses here.
+ *
+ * `application_schema` (declaration id 80) stays a TYPED refusal: its
+ * payload type (`SchemaMigrationAdminOp`) has no wire-dictionary entry and
+ * no numeric vectors, so both its bytes and its server-owned carrier are
+ * lanes A1/A3 work. The refusal names the lanes instead of guessing.
+ */
+
+import { WireStrictError } from '../../../../primitives/errors.js';
+import { BATCH_OP_ENUM_PAYLOADS, BATCH_OP_VARIANTS } from '../../../c4m/batch-op.js';
+import {
+  BridgeUnsupportedError,
+  type BridgeContext,
+  type LowerFn,
+  type TypeLowerer,
+  checkTerminal,
+  isPlainRecord,
+  lowerField,
+  structTable,
+} from './lower-schema.js';
+
+/** The closed BatchOp discriminator keys (the adapter's own variant table). */
+export const BATCH_OP_DISCRIMINATOR_KEYS: ReadonlySet<string> = new Set(
+  BATCH_OP_VARIANTS.map(([wire]) => wire),
+);
+
+/**
+ * Payloads the adapter encodes as a BARE u64 (`cancel_tx`, and the
+ * transparent `RequestExecId`/`CursorId` wrappers of `cancel_request` /
+ * `cancel_cursor_admin`; `adapters/c4m/batch-op.ts` `BARE_U64_PAYLOADS`).
+ */
+const BARE_U64_PAYLOADS: ReadonlySet<string> = new Set(['u64', 'RequestExecId', 'CursorId']);
+
+/** The QueryValue write-operand slots, keyed by BatchOp discriminator. */
+const OPERAND_SLOTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  insert_into: ['values'],
+  update: ['set'],
+  set: ['key', 'value'],
+});
+
+const BATCH_METADATA_KEYS: ReadonlySet<string> = new Set([
+  'return_result', 'after', 'when', 'abort_on_skip',
+]);
+
+/** The declared `BatchRequest` members (the adapter's own list). */
+const BATCH_REQUEST_FIELDS: ReadonlySet<string> = new Set([
+  'id', 'name', 'transactional', 'isolation', 'durability', 'index_visibility',
+  'visibility_wait', 'queries', 'return_all', 'return_only', 'limits',
+  'interner_epochs', 'result_encoding',
+]);
+
+/** The `BatchRequest` members that carry a generated unit enum. */
+const BATCH_UNIT_ENUM_FIELDS: Readonly<Record<string, string>> = Object.freeze({
+  isolation: 'IsolationLevel',
+  durability: 'RequestDurability',
+  index_visibility: 'IndexVisibility',
+  result_encoding: 'ResultEncoding',
+});
+
+function shapeError(message: string): never {
+  throw new WireStrictError('invalid-shape', message);
+}
+
+/**
+ * The BatchOp ENUM SITE's own error class: the adapter refuses an untagged
+ * or undeclared-variant entry with a `TypeError` (a caller mistake, not a
+ * wire decode), and the bridge preserves that class so the numeric dial's
+ * failure contract does not change with the lowering.
+ */
+function variantTypeError(message: string): never {
+  throw new TypeError(message);
+}
+
+/** The numeric-adapter `TableRef` named form (`{repo, table}`). */
+export function lowerTableRef(value: unknown, label: string): { repo: string; table: string } {
+  if (typeof value === 'string') return { repo: 'main', table: value };
+  if (Array.isArray(value) && value.length === 2
+    && typeof value[0] === 'string' && typeof value[1] === 'string') {
+    return { repo: value[0], table: value[1] };
+  }
+  if (isPlainRecord(value) && typeof value['repo'] === 'string' && typeof value['table'] === 'string'
+    && Object.keys(value).length === 2) {
+    return { repo: value['repo'], table: value['table'] };
+  }
+  return shapeError(`${label}: a table reference must be a table string, a [repo, table] pair, or {repo, table}`);
+}
+
+/**
+ * The ONE discriminator rule of `BatchOp::deserialize` (Rust `op_kind!`): a
+ * flat map names exactly one variant; `update` together with `set` is
+ * `Update` (`set` is then its payload); none or two competing keys stay
+ * untagged so the adapter refuses the entry — never a guess.
+ */
+function resolveBatchVariant(op: Record<string, unknown>): string | undefined {
+  if (typeof op['variant'] === 'string') return op['variant'];
+  let variant: string | undefined;
+  for (const key of Object.keys(op)) {
+    if (!BATCH_OP_DISCRIMINATOR_KEYS.has(key)) continue;
+    if (variant === undefined) {
+      variant = key;
+      continue;
+    }
+    if ((variant === 'update' && key === 'set') || (variant === 'set' && key === 'update')) {
+      variant = 'update';
+      continue;
+    }
+    return undefined;
+  }
+  return variant;
+}
+
+/** The payload type of one wire variant, or a typed refusal for id 80. */
+function payloadTypeOf(wire: string): string {
+  const row = BATCH_OP_VARIANTS.find(([candidate]) => candidate === wire);
+  if (row === undefined) variantTypeError(`BatchOp named-form value names the undeclared variant "${wire}"`);
+  const payload = row[1];
+  if (payload === undefined) {
+    throw new BridgeUnsupportedError(
+      `BatchOp variant "${wire}" (declaration id ${BATCH_OP_VARIANTS.indexOf(row)}) has no wire-dictionary payload type: its numeric bytes and its server-owned carrier are lanes A1/A3 (see the module header)`,
+    );
+  }
+  return payload;
+}
+
+/** Lower one flat BatchOp into the adapter's discriminated object. */
+export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  if (!isPlainRecord(value)) shapeError('BatchOp requires a "variant"-discriminated object');
+  const wire = resolveBatchVariant(value);
+  if (wire === undefined) {
+    // None or two competing discriminator keys: left UNTAGGED by the Rust
+    // `BatchOp::deserialize` rule, so the adapter's own typed refusal (a
+    // `TypeError`) is the numeric dial's failure class — never a guess.
+    variantTypeError('BatchOp entry carries no single discriminator key (the BatchOp adapter refuses it)');
+  }
+  const payloadType = payloadTypeOf(wire);
+  if (BARE_U64_PAYLOADS.has(payloadType)) {
+    const raw = value[wire];
+    if (typeof raw !== 'number' && typeof raw !== 'bigint') {
+      shapeError(`BatchOp variant "${wire}" requires the bare handle beside the discriminator ("${wire}")`);
+    }
+    return { variant: wire, [wire]: raw };
+  }
+  const members: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (key === 'variant') continue;
+    // The discriminator key IS a payload member for most variants
+    // (`from`/`insert_into`/`update`/`delete_from`/`set`/`call`/`batch`/
+    // `subscribe`/`for_each`), so it is kept and validated by the payload
+    // lowering below.
+    members[key] = raw;
+  }
+  const operandSlot = OPERAND_SLOTS[wire] !== undefined;
+  const lowered = lower(payloadType, members, operandSlot ? { operandSlot: true } : ctx);
+  if (BATCH_OP_ENUM_PAYLOADS.has(payloadType)) {
+    // An ENUM payload keeps its own `{variant, …}` object under the
+    // discriminator key (`adapters/c4m/batch-op.ts`); merging it would
+    // replace the BatchOp discriminator with the inner enum's.
+    return { variant: wire, [wire]: lowered };
+  }
+  return { variant: wire, ...(lowered as Record<string, unknown>) };
+}
+
+/** Normalize a builder `DeliverMode` into the adapter's newtype form. */
+function lowerDeliverMode(value: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
+  if (value === 'records' || value === 'keys') return value;
+  if (!isPlainRecord(value)) shapeError('SubscribeOp deliver must be "records"/"keys" or a {batch}/{call} object');
+  const hasBatch = Object.hasOwn(value, 'batch');
+  const hasCall = Object.hasOwn(value, 'call');
+  if (hasBatch === hasCall) shapeError('SubscribeOp deliver must carry exactly one of "batch" or "call"');
+  if (hasBatch) {
+    const inner = value['batch'];
+    if (!isPlainRecord(inner) || !('batch' in inner)) {
+      shapeError('SubscribeOp deliver batch must be the {batch, bind} sub-batch object');
+    }
+    return { variant: 'batch', 0: lower('SubBatchOp', inner, ctx) };
+  }
+  return { variant: 'call', 0: lower('CallOp', value['call'], ctx) };
+}
+
+/** `SubscribeOp`: sources, the op-level deliver mode, initial, from_version. */
+function lowerSubscribeOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  if (!isPlainRecord(value)) shapeError('SubscribeOp requires an object');
+  const out: Record<string, unknown> = { subscribe: [] };
+  for (const [key, raw] of Object.entries(value)) {
+    if (key === 'subscribe') {
+      if (!Array.isArray(raw)) shapeError('SubscribeOp subscribe must be an array of sources');
+      out['subscribe'] = raw.map((source) => lower('SubscriptionSource', source, ctx));
+      continue;
+    }
+    if (key === 'deliver') {
+      if (raw !== undefined) out['deliver'] = lowerDeliverMode(raw, ctx, lower);
+      continue;
+    }
+    if (key === 'initial') {
+      if (raw !== undefined) out[key] = checkTerminal('bool', raw, 'SubscribeOp.initial');
+      continue;
+    }
+    if (key === 'from_version') {
+      if (raw !== undefined && raw !== null) {
+        out[key] = checkTerminal('u64', raw, 'SubscribeOp.from_version');
+      }
+      continue;
+    }
+    shapeError(`SubscribeOp has undeclared member "${key}"`);
+  }
+  return out;
+}
+
+/** `SubBatchOp`: the nested batch plus its `FilterValue` bind map. */
+function lowerSubBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  if (!isPlainRecord(value)) shapeError('SubBatchOp requires an object');
+  if (!('batch' in value)) shapeError('SubBatchOp requires the nested "batch"');
+  const out: Record<string, unknown> = { batch: lower('BatchRequest', value['batch'], ctx) };
+  const bind = value['bind'];
+  if (bind !== undefined && bind !== null) {
+    if (!isPlainRecord(bind)) shapeError('SubBatchOp bind must be an object of FilterValue');
+    const lowered: Record<string, unknown> = {};
+    for (const [name, raw] of Object.entries(bind)) lowered[name] = lower('FilterValue', raw, ctx);
+    out['bind'] = lowered;
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'batch' && key !== 'bind') shapeError(`SubBatchOp has undeclared member "${key}"`);
+  }
+  return out;
+}
+
+/** `ForEachOp`: the builder's `for_each` becomes the adapter's `batch`. */
+function lowerForEachOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  if (!isPlainRecord(value)) shapeError('ForEachOp requires an object');
+  if ('batch' in value) {
+    shapeError('ForEachOp takes the builder shape {over, bind_row, for_each}: the adapter key "batch" is not a public field');
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'over' && key !== 'bind_row' && key !== 'for_each') {
+      shapeError(`ForEachOp has undeclared member "${key}"`);
+    }
+  }
+  if (!('over' in value) || !('bind_row' in value) || !('for_each' in value)) {
+    shapeError('ForEachOp requires "over", "bind_row" and "for_each"');
+  }
+  if (typeof value['bind_row'] !== 'string') shapeError('ForEachOp bind_row must be a string');
+  return {
+    over: lower('FilterValue', value['over'], ctx),
+    bind_row: value['bind_row'],
+    batch: lower('BatchRequest', value['for_each'], ctx),
+  };
+}
+
+/** `BatchRequest`: every declared member by its adapter type. */
+function lowerBatchRequest(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  if (!isPlainRecord(value)) shapeError('BatchRequest requires an object');
+  for (const key of Object.keys(value)) {
+    if (!BATCH_REQUEST_FIELDS.has(key)) shapeError(`BatchRequest has undeclared member "${key}"`);
+  }
+  if (value['id'] === undefined) shapeError('BatchRequest requires "id"');
+  if (!isPlainRecord(value['queries'])) shapeError('BatchRequest requires a "queries" map');
+  const out: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (raw === undefined) continue;
+    if (key === 'queries') {
+      const queries: Record<string, unknown> = {};
+      for (const [alias, entry] of Object.entries(raw as Record<string, unknown>)) {
+        queries[alias] = lower('QueryEntry', entry, ctx);
+      }
+      out['queries'] = queries;
+      continue;
+    }
+    if (key === 'id') {
+      out['id'] = lower('QueryValue', raw, {});
+      continue;
+    }
+    if (key === 'visibility_wait') {
+      out['visibility_wait'] = raw === null ? null : lower('VisibilityWait', raw, ctx);
+      continue;
+    }
+    if (key === 'limits') {
+      out['limits'] = raw === null ? null : lower('BatchLimits', raw, ctx);
+      continue;
+    }
+    const unitEnum = BATCH_UNIT_ENUM_FIELDS[key];
+    if (unitEnum !== undefined) {
+      out[key] = raw === null ? null : lower(unitEnum, raw, ctx);
+      continue;
+    }
+    if (key === 'interner_epochs') {
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        shapeError('BatchRequest interner_epochs must be an object of u64 epochs');
+      }
+      const epochs: Record<string, unknown> = {};
+      for (const [repo, epoch] of Object.entries(raw as Record<string, unknown>)) {
+        epochs[repo] = checkTerminal('u64', epoch, `BatchRequest.interner_epochs.${repo}`);
+      }
+      out['interner_epochs'] = epochs;
+      continue;
+    }
+    if (key === 'return_only') {
+      out['return_only'] = raw === null ? null : checkTerminal('string-array', raw, 'BatchRequest.return_only');
+      continue;
+    }
+    if (key === 'name') {
+      out['name'] = raw === null ? null : checkTerminal('string', raw, 'BatchRequest.name');
+      continue;
+    }
+    if (key === 'transactional' || key === 'return_all') {
+      out[key] = checkTerminal('bool', raw, `BatchRequest.${key}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * `QueryEntry`: the entry metadata stays at the entry level and the op moves
+ * under `op` in the adapter's discriminated form. An entry that already
+ * carries the `{op, …}` shape is lowered idempotently.
+ */
+function lowerQueryEntry(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  if (!isPlainRecord(value)) shapeError('QueryEntry requires an object');
+  const alreadyWrapped = isPlainRecord(value['op'])
+    && !Object.keys(value).some((key) => BATCH_OP_DISCRIMINATOR_KEYS.has(key));
+  if (alreadyWrapped) {
+    // The only form the public builder never emits: an entry already in the
+    // adapter's `{op, …}` shape. Returning it unchanged makes the whole
+    // lowering idempotent, so a re-send of a lowered request is a no-op
+    // instead of a second, possibly different, interpretation.
+    return { ...value };
+  }
+  const out: Record<string, unknown> = {};
+  const opMembers: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (BATCH_METADATA_KEYS.has(key)) {
+      if (raw === undefined) continue;
+      out[key] = key === 'when'
+        ? (raw === null ? null : lower('Filter', raw, ctx))
+        : raw;
+      continue;
+    }
+    opMembers[key] = raw;
+  }
+  return { ...out, op: lower('BatchOp', opMembers, ctx) };
+}
+
+/** `SubscriptionSource`: the table ref, the optional filter, the event mask. */
+function lowerSubscriptionSource(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
+  const table = structTable('SubscriptionSource');
+  if (table === undefined) shapeError('SubscriptionSource has no generated struct table');
+  if (!isPlainRecord(value)) shapeError('SubscriptionSource requires an object');
+  const out: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (raw === undefined) continue;
+    if (key === 'table') {
+      out['table'] = lowerTableRef(raw, 'SubscriptionSource.table');
+      continue;
+    }
+    const field = table.fields.find((candidate) => candidate.wire === key);
+    if (field === undefined) shapeError(`SubscriptionSource has undeclared member "${key}"`);
+    if (raw === null && field.option) {
+      out[key] = null;
+      continue;
+    }
+    out[key] = lowerField(field, raw, ctx, lower, 'SubscriptionSource');
+  }
+  return out;
+}
+
+/** The numeric dial's handler map for the batch graph. */
+export const BATCH_HANDLERS: Readonly<Record<string, TypeLowerer>> = Object.freeze({
+  BatchRequest: (value, ctx, lower) => lowerBatchRequest(value, ctx, lower),
+  QueryEntry: (value, ctx, lower) => lowerQueryEntry(value, ctx, lower),
+  BatchOp: (value, ctx, lower) => lowerBatchOp(value, ctx, lower),
+  SubBatchOp: (value, ctx, lower) => lowerSubBatchOp(value, ctx, lower),
+  ForEachOp: (value, ctx, lower) => lowerForEachOp(value, ctx, lower),
+  SubscribeOp: (value, ctx, lower) => lowerSubscribeOp(value, ctx, lower),
+  DeliverMode: (value, ctx, lower) => lowerDeliverMode(value, ctx, lower),
+  SubscriptionSource: (value, ctx, lower) => lowerSubscriptionSource(value, ctx, lower),
+  TableRef: (value) => lowerTableRef(value, 'TableRef'),
+});

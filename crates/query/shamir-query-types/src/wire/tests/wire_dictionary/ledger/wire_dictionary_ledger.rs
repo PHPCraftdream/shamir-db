@@ -1,5 +1,7 @@
 mod core;
 
+pub(in crate::wire::tests::wire_dictionary) mod removal_register;
+
 mod round11_fixture_tests;
 mod round12_fixture_tests;
 mod round13_fixture_tests;
