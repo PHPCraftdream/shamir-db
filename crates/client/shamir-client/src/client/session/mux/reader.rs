@@ -3,10 +3,10 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
+use rmpv::Value;
 use serde::Deserialize;
 
-use tokio::sync::oneshot;
-
+use shamir_connect::common::envelope::{ROLE_ERROR, ROLE_PUSH, ROLE_RESPONSE};
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 
 use shamir_query_types::subscription_wire::{decode_push, PushKind as WirePushKind};
@@ -40,105 +40,46 @@ enum DemuxResult {
     Push(PushEnvelope),
 }
 
-fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
-#[derive(Deserialize)]
-struct IncomingEnvelope {
-    #[serde(default)]
-    rid: Option<u32>,
-    #[serde(default, deserialize_with = "deserialize_present")]
-    res: Option<serde_bytes::ByteBuf>,
-    #[serde(default, deserialize_with = "deserialize_present")]
-    error: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_present")]
-    push: Option<PushKind>,
-    #[serde(default)]
-    sub: Option<u64>,
-    #[serde(default)]
-    seq: Option<u64>,
-    #[serde(default)]
-    data: Option<serde_bytes::ByteBuf>,
-    #[serde(default)]
-    gap_at: Option<u64>,
-}
-
-/// The raw-root family of a post-auth frame, decided by the FIRST key's
-/// marker class alone, before any named deserialization: a nonempty map
-/// whose first key is an unsigned integer is a numeric push root; a
-/// string-keyed map is a checked named push OR an ordinary named
-/// response/error. Classified exactly once — never "try numeric, then
-/// named" and never a generic map normalization first.
-#[derive(PartialEq, Eq)]
-enum FrameClass {
-    NumericPush,
-    Named,
-}
-
-fn classify_frame(buf: &[u8]) -> FrameClass {
-    match crate::client::subscription::classify_root(buf) {
-        crate::client::subscription::RootClass::NumericMap => FrameClass::NumericPush,
-        crate::client::subscription::RootClass::NotNumericMap => FrameClass::Named,
-    }
-}
-
-/// Map a strictly validated numeric push root onto the connect envelope.
-/// Exhaustive kind match; the `data` bin is kept byte-identical.
-fn push_root_to_envelope(
-    push: shamir_query_types::subscription_wire::SubscriptionPush,
-) -> PushEnvelope {
-    let kind = match push.kind {
-        WirePushKind::Event => PushKind::Event,
-        WirePushKind::Gap => PushKind::Gap,
-        WirePushKind::SlowConsumer => PushKind::SlowConsumer,
-        WirePushKind::Ready => PushKind::Ready,
-        WirePushKind::Closed => PushKind::Closed,
-    };
-    PushEnvelope {
-        push: kind,
-        sub: push.sub,
-        seq: push.seq,
-        data: push.data,
-        gap_at: push.gap_at,
-    }
-}
-
+/// The role ID, and not payload shape or request history, determines routing.
 fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
-    if classify_frame(buf) == FrameClass::NumericPush {
-        // A numeric root that is not a strict push is refused outright:
-        // an accidental outer flip must terminate the mux, not decode as
-        // a garbled named envelope.
-        return decode_push(buf)
-            .map(push_root_to_envelope)
-            .map(DemuxResult::Push)
-            .ok();
-    }
     let mut decoder = rmp_serde::Deserializer::new(Cursor::new(buf));
-    let env = IncomingEnvelope::deserialize(&mut decoder).ok()?;
+    let value = Value::deserialize(&mut decoder).ok()?;
     if decoder.get_ref().position() != buf.len() as u64 {
         return None;
     }
-    match (env.res, env.error, env.push) {
-        (Some(payload), None, None) => Some(DemuxResult::Response {
-            rid: env.rid,
-            payload: payload.into_vec(),
-        }),
-        (None, Some(error), None) => Some(DemuxResult::Error {
-            rid: env.rid,
-            error,
-        }),
-        (None, None, Some(push)) => Some(DemuxResult::Push(PushEnvelope {
-            push,
-            sub: env.sub?,
-            seq: env.seq?,
-            data: env.data.map(serde_bytes::ByteBuf::into_vec),
-            gap_at: env.gap_at,
-        })),
+    let fields = value.as_array()?;
+    let role = fields.first()?.as_u64()?;
+    match role {
+        ROLE_RESPONSE as u64 if fields.len() == 3 => {
+            let rid = decode_optional_rid(&fields[1])?;
+            let Value::Binary(payload) = &fields[2] else {
+                return None;
+            };
+            Some(DemuxResult::Response {
+                rid,
+                payload: payload.clone(),
+            })
+        }
+        ROLE_ERROR as u64 if fields.len() == 3 => {
+            let rid = decode_optional_rid(&fields[1])?;
+            let error = fields[2].as_str()?.to_owned();
+            Some(DemuxResult::Error { rid, error })
+        }
+        ROLE_PUSH as u64 if fields.len() == 2 => {
+            let payload = rmp_serde::to_vec(&fields[1]).ok()?;
+            decode_push(&payload)
+                .map(push_root_to_envelope)
+                .map(DemuxResult::Push)
+                .ok()
+        }
+        _ => None,
+    }
+}
+
+fn decode_optional_rid(value: &rmpv::Value) -> Option<Option<u32>> {
+    match value {
+        rmpv::Value::Nil => Some(None),
+        rmpv::Value::Integer(number) => number.as_u32().map(Some),
         _ => None,
     }
 }

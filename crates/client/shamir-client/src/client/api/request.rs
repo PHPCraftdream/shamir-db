@@ -18,7 +18,7 @@ use shamir_query_types::batch::{BatchRequest, BatchResponse};
 use shamir_query_types::wire::repl::{ReplRequest, ReplResponse};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 
-use crate::client::api::{decode_db_response_checked, encode_request_into};
+use crate::client::api::decode_db_response_checked;
 use crate::client::subscription::{SubscriptionHandle, CLIENT_SUB_CHANNEL_CAP};
 use crate::client::transport::{await_pending_response, Lifecycle, WsPeerClose};
 use crate::client::AuthKind;
@@ -565,8 +565,8 @@ impl Client {
                 request_id: Some(rid),
                 req: &body_vec[..],
             };
-            let envelope_encoded = encode_named_into(framed_vec, &envelope);
-            envelope_encoded?;
+            let envelope_bytes = envelope.to_msgpack().map_err(ClientError::Encode)?;
+            framed_vec.extend_from_slice(&envelope_bytes);
             let len = ((framed_vec.len() - 4) as u32).to_be_bytes();
             framed_vec[0..4].copy_from_slice(&len);
             Ok(())
