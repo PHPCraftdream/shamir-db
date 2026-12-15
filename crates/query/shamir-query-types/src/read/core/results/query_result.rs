@@ -1,15 +1,212 @@
 //! QueryResult and QueryStats — query execution results.
 
+use crate::ops::subscription_wire::SubscriptionResultValue;
+use crate::ops::write::operand::DVal;
+use crate::read::core::field_path::OpSlot;
 use crate::read::ddl::DdlOpState;
-use serde::de::{Deserializer, Error as DeError};
+use crate::wire::codec::is_wire_mode;
+use serde::de::{Deserializer, Error as DeError, MapAccess, Visitor};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use super::query_record::QueryRecord;
 use crate::read::PaginationInfo;
+
+/// Request-directed interpretation of the `QueryResult.value` wire slot.
+///
+/// These values intentionally have no common serialized discriminator: the
+/// request determines which shape is valid, so decoding requires this kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryResultValueKind {
+    /// CALL result encoded as a DVal (literal/reflection, never executable).
+    Call,
+    /// Nested sub-batch map keyed by unsigned operation slots.
+    SubBatch,
+    /// Ordered loop iterations, each a sub-batch map.
+    Loop,
+    /// Subscription grant union (tags 9 / 10).
+    Grant,
+}
+
+/// Typed value carried in the row-14 `QueryResult.value` slot.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueryResultValue {
+    /// Raw MessagePack value awaiting request-directed interpretation.
+    Unresolved(rmpv::Value),
+    /// CALL result: dynamic values and reflective keys, never executable operands.
+    Call(DVal),
+    /// Child operation results, keyed by request-local operation slots.
+    SubBatch(BTreeMap<OpSlot, QueryResult>),
+    /// Ordered iteration results.
+    Loop(Vec<BTreeMap<OpSlot, QueryResult>>),
+    /// Reused subscription result grant value (tags 9 / 10).
+    Grant(SubscriptionResultValue),
+}
+
+impl QueryResultValue {
+    /// Resolve a generic value with the result role supplied by its request.
+    pub fn resolve(self, expected: QueryResultValueKind) -> Result<Self, String> {
+        let raw = match self {
+            Self::Unresolved(value) => value,
+            other => {
+                let matches = matches!(
+                    (&other, expected),
+                    (Self::Call(_), QueryResultValueKind::Call)
+                        | (Self::SubBatch(_), QueryResultValueKind::SubBatch)
+                        | (Self::Loop(_), QueryResultValueKind::Loop)
+                        | (Self::Grant(_), QueryResultValueKind::Grant)
+                );
+                return if matches {
+                    Ok(other)
+                } else {
+                    Err(format!(
+                        "query result value does not match expected kind {expected:?}"
+                    ))
+                };
+            }
+        };
+        let mut bytes = Vec::new();
+        rmpv::encode::write_value(&mut bytes, &raw).map_err(|error| error.to_string())?;
+        Self::decode(&bytes, expected)
+    }
+
+    /// Decode a value payload only with the result role supplied by its request.
+    pub fn decode(bytes: &[u8], expected: QueryResultValueKind) -> Result<Self, String> {
+        match expected {
+            QueryResultValueKind::Call => {
+                let value: DVal =
+                    crate::wire::codec::wire_decode(bytes).map_err(|error| error.to_string())?;
+                if contains_executable(&value) {
+                    return Err("executable DVal is not valid in a row result value".to_owned());
+                }
+                Ok(Self::Call(value))
+            }
+            QueryResultValueKind::SubBatch => decode_slot_map(bytes).map(Self::SubBatch),
+            QueryResultValueKind::Loop => {
+                let values: Vec<SlotMap> =
+                    crate::wire::codec::wire_decode(bytes).map_err(|error| error.to_string())?;
+                Ok(Self::Loop(
+                    values.into_iter().map(|value| value.0).collect(),
+                ))
+            }
+            QueryResultValueKind::Grant => crate::wire::codec::wire_decode(bytes)
+                .map(Self::Grant)
+                .map_err(|error| error.to_string()),
+        }
+    }
+}
+
+fn contains_executable(value: &DVal) -> bool {
+    match value {
+        DVal::Executable(_) => true,
+        DVal::Array(values) => values.iter().any(contains_executable),
+        DVal::Map(values) => values.values().any(contains_executable),
+        DVal::Null
+        | DVal::Bool(_)
+        | DVal::Int(_)
+        | DVal::Float(_)
+        | DVal::Binary(_)
+        | DVal::String(_)
+        | DVal::ReflectiveKey { .. } => false,
+    }
+}
+
+fn decode_slot_map(bytes: &[u8]) -> Result<BTreeMap<OpSlot, QueryResult>, String> {
+    crate::wire::codec::wire_decode::<SlotMap>(bytes)
+        .map(|value| value.0)
+        .map_err(|error| error.to_string())
+}
+
+struct SlotMap(BTreeMap<OpSlot, QueryResult>);
+
+impl<'de> Deserialize<'de> for SlotMap {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SlotMapVisitor;
+        impl<'de> Visitor<'de> for SlotMapVisitor {
+            type Value = SlotMap;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map with unique unsigned operation slots")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut values = BTreeMap::new();
+                while let Some((key, value)) = map.next_entry::<UnsignedSlot, QueryResult>()? {
+                    if values.insert(key.0, value).is_some() {
+                        return Err(A::Error::custom("duplicate operation slot"));
+                    }
+                }
+                Ok(SlotMap(values))
+            }
+        }
+        deserializer.deserialize_map(SlotMapVisitor)
+    }
+}
+
+struct UnsignedSlot(OpSlot);
+
+impl<'de> Deserialize<'de> for UnsignedSlot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct UnsignedSlotVisitor;
+        impl Visitor<'_> for UnsignedSlotVisitor {
+            type Value = UnsignedSlot;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an unsigned integer operation slot")
+            }
+
+            fn visit_u8<E: DeError>(self, value: u8) -> Result<Self::Value, E> {
+                Ok(UnsignedSlot(OpSlot(u64::from(value))))
+            }
+            fn visit_u16<E: DeError>(self, value: u16) -> Result<Self::Value, E> {
+                Ok(UnsignedSlot(OpSlot(u64::from(value))))
+            }
+            fn visit_u32<E: DeError>(self, value: u32) -> Result<Self::Value, E> {
+                Ok(UnsignedSlot(OpSlot(u64::from(value))))
+            }
+            fn visit_u64<E: DeError>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(UnsignedSlot(OpSlot(value)))
+            }
+        }
+        deserializer.deserialize_u64(UnsignedSlotVisitor)
+    }
+}
+
+impl Serialize for QueryResultValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !is_wire_mode() {
+            return Err(serde::ser::Error::custom(
+                "query result values can only be serialized in wire mode",
+            ));
+        }
+
+        match self {
+            Self::Unresolved(_) => Err(serde::ser::Error::custom(
+                "unresolved query result values must be resolved before serialization",
+            )),
+            Self::Call(value) => {
+                if contains_executable(value) {
+                    return Err(serde::ser::Error::custom(
+                        "executable DVal is not valid in a row result value",
+                    ));
+                }
+                value.serialize(serializer)
+            }
+            Self::SubBatch(value) => value.serialize(serializer),
+            Self::Loop(value) => value.serialize(serializer),
+            Self::Grant(value) => value.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for QueryResultValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        rmpv::Value::deserialize(deserializer).map(Self::Unresolved)
+    }
+}
 
 /// Plan type chosen by the read planner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,6 +313,10 @@ mod id_as_base58_string {
 /// construction sites scattered across the workspace — every field already
 /// has a natural `Default` (`Vec::new()`, `None`, `false`), so this derive is
 /// purely mechanical, not a behavioural change.
+///
+/// `value` requires request-directed interpretation. Consequently the derived
+/// deserializer cannot decode a result-bearing `QueryResult`; callers must
+/// decode the value payload separately with `QueryResultValue::decode`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct QueryResult {
     /// Known implicit commit outcome, retained even when row data is suppressed.
@@ -130,13 +331,11 @@ pub struct QueryResult {
     /// Pagination metadata (present when pagination was used)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pagination: Option<PaginationInfo>,
-    /// Non-tabular value returned by a stored procedure / callable function.
-    ///
-    /// When a `CallOp` returns a scalar, object, or array the answer lives
-    /// here; `records` is empty. `None` for regular DML/DDL results.
-    /// Skipped from serialization when absent (backward-compatible).
+    /// Typed result value. Generic deserialization preserves raw MessagePack
+    /// until the caller supplies the request-directed value kind.
+    /// `None` and `Some(Unresolved(Nil))` remain distinct.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<QueryValue>,
+    pub value: Option<QueryResultValue>,
     /// EXPLAIN plan preview (present only when `ReadQuery::explain == true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explain: Option<ExplainPlan>,
@@ -210,11 +409,22 @@ pub struct QueryResult {
 }
 
 impl QueryResult {
+    /// Resolve the value using the result role supplied by its request.
+    ///
+    /// If resolution fails, the original value is retained unchanged.
+    pub fn resolve_value(&mut self, expected: QueryResultValueKind) -> Result<(), String> {
+        if let Some(value) = &self.value {
+            let resolved = value.clone().resolve(expected)?;
+            self.value = Some(resolved);
+        }
+        Ok(())
+    }
+
     /// Create a `QueryResult` with only a `value` field set (function/procedure return values).
     ///
     /// All other fields are set to their defaults: empty records, no stats, no pagination,
     /// no explain, not skipped, no versions, no corrupt records.
-    pub fn with_value(value: QueryValue) -> Self {
+    pub fn with_value(value: QueryResultValue) -> Self {
         Self {
             receipt: None,
             records: Vec::new(),

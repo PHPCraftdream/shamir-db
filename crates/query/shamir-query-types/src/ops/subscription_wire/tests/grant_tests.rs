@@ -6,13 +6,11 @@
 //! refused-cap / unsubscribe / max-id literals are the report's
 //! "byte corpus to freeze" table, rows 1.
 
-use shamir_types::types::value::Value;
-
 use crate::ops::subscription_wire::{
     decode_grant, encode_grant, SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
     UNSUBSCRIBE_GRANT_TAG,
 };
-use crate::read::query_result::QueryResult;
+use crate::read::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::wire::codec::wire_decode;
 use crate::wire::db_message::DbResponse;
 
@@ -158,50 +156,36 @@ fn canonical_encoding_reproduces_the_corpus() {
     assert_eq!(max, hex(UNSUBSCRIBE_MAX_HEX));
 }
 
-/// §2 row "minimal complete Batch": the whole DB root decodes and the
-/// legacy numeric value slot of alias `s` (the first inserted result,
-/// `OpSlot(0)`) holds the named `g` bytes.
+/// §2 row "minimal complete Batch": the whole DB root with a legacy
+/// named grant-shaped value slot is refused by the wire decoder.
 #[test]
-fn minimal_batch_root_decodes_with_named_grant_slot() {
+fn minimal_batch_root_with_legacy_named_grant_slot_is_refused() {
     let mut bytes = hex(MINIMAL_BATCH_HEX_PREFIX);
     bytes.extend_from_slice(&hex(NAMED_GRANT_HEX));
     bytes.extend_from_slice(&hex(MINIMAL_BATCH_HEX_SUFFIX));
-    let (response, _codec) = decode_batch_root(&bytes);
-    let DbResponse::Batch { response } = response else {
-        panic!("expected DB root kind 3 (Batch)");
-    };
-    assert_eq!(response.id, 7);
-    let slot = response
-        .results
-        .get(&crate::read::OpSlot(0))
-        .expect("alias s");
-    let Value::Map(map) = slot.value.as_ref().expect("grant value slot") else {
-        panic!("expected the named pair map in the value slot");
-    };
-    assert_eq!(map.get("subscription_grant"), Some(&Value::Bool(true)));
-    assert_eq!(map.get("sources_count"), Some(&Value::Int(1)));
-    assert_eq!(response.execution_time_us, 5);
-    assert!(response.results.get(&crate::read::OpSlot(1)).is_none());
+    assert!(wire_decode::<DbResponse>(&bytes).is_err());
 }
 
-/// §1 legacy numeric result row `82 01 90 04 <grant>`: the QueryResult
-/// carrier itself keeps ids 1 (records) and 4 (value) with the named
-/// value bytes — the value-slot DTO never replaces this carrier.
+/// §1 legacy named grant-shaped value bytes are refused by the
+/// request-directed numeric grant decoder; row 14 never sniffs this shape.
 #[test]
-fn legacy_numeric_query_result_carrier_keeps_named_slot() {
-    let mut bytes = hex("82019004");
-    bytes.extend_from_slice(&hex(NAMED_GRANT_HEX));
-    let result: QueryResult = wire_decode(&bytes).expect("legacy numeric QueryResult");
-    assert!(result.records.is_empty());
-    let Value::Map(map) = result.value.as_ref().expect("value slot") else {
-        panic!("expected the named pair map");
-    };
-    assert_eq!(map.get("subscription_grant"), Some(&Value::Bool(true)));
+fn legacy_named_grant_value_is_refused() {
+    assert!(QueryResultValue::decode(&hex(NAMED_GRANT_HEX), QueryResultValueKind::Grant,).is_err());
 }
 
-fn decode_batch_root(bytes: &[u8]) -> (DbResponse, &'static str) {
-    let response: DbResponse = wire_decode(bytes).expect("DB root decode");
-    let first = bytes.first().copied().expect("nonempty");
-    let codec = if first == 0x81 { "numeric" } else { "named" };
-    (response, codec)
+/// Tags 9 and 10 remain grant values when the request directs decoding.
+#[test]
+fn request_directed_grant_decode_keeps_tags_9_and_10() {
+    assert!(matches!(
+        QueryResultValue::decode(&hex(GRANT_MARKER_HEX), QueryResultValueKind::Grant),
+        Ok(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(
+            _
+        )))
+    ));
+    assert!(matches!(
+        QueryResultValue::decode(&hex(UNSUBSCRIBE_GRANT_HEX), QueryResultValueKind::Grant),
+        Ok(QueryResultValue::Grant(
+            SubscriptionResultValue::Unsubscribe(_)
+        ))
+    ));
 }
