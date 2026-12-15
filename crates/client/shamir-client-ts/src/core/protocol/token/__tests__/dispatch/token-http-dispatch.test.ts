@@ -45,7 +45,7 @@ function peerWith(body: Uint8Array, status = 200, contentType = 'application/msg
 
 /** Producer seed: the response body shape for a ping. */
 function pongSeed(): Uint8Array {
-  return encode([0]);
+  return Uint8Array.of(0);
 }
 
 function batchSeed(): Uint8Array {

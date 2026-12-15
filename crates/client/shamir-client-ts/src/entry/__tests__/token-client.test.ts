@@ -19,13 +19,16 @@ function bytesOf(value: WireValue): Uint8Array {
   return writer.finish();
 }
 function numericBatchResponse(): Uint8Array {
-  return bytesOf({ entries: [{ key: 3, value: { entries: [{ key: '_', value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: [] } }, { key: 2, value: [] }, { key: 4, value: 2 }] } }] } }] });
+  return bytesOf({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: [] } }, { key: 2, value: [] }, { key: 4, value: 2 }] } }] } }] });
 }
 function numericVisibility(version: bigint): Uint8Array {
   return bytesOf({ entries: [{ key: 1, value: { entries: [{ key: 0, value: version }, { key: 1, value: 0 }] } }] });
 }
 function numericVisibilityTimeout(): Uint8Array {
   return bytesOf({ entries: [{ key: 2, value: { entries: [{ key: 0, value: 'as_of_visibility_timeout' }, { key: 1, value: 'peer secret' }, { key: 2, value: 12n }, { key: 3, value: 9n }, { key: 4, value: 10n }] } }] });
+}
+function numericVisibilityUnknownState(): Uint8Array {
+  return bytesOf({ entries: [{ key: 1, value: { entries: [{ key: 0, value: 3n }, { key: 1, value: 5 }] } }] });
 }
 function numericDdlStatus(status: WireValue): Uint8Array {
   return bytesOf({ entries: [{ key: 24, value: { entries: [{ key: 0, value: status }] } }] });
@@ -36,6 +39,7 @@ function emptyStatus(): WireValue {
 function ddlStatus(id: string, kind: number, kindFields: WireValue, state: WireValue): WireValue {
   return { entries: [{ key: 0, value: id }, { key: 1, value: { entries: [{ key: kind, value: kindFields }] } }, { key: 2, value: state }] };
 }
+const ddlOpId = '1111111111111111';
 const clients: Array<{ close(): Promise<void> }> = [];
 afterEach(async () => { await Promise.all(clients.splice(0).map((client) => client.close())); });
 function harness(responses: Uint8Array[] = []) {
@@ -165,19 +169,19 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
   it('reads DDL status and normalizes tagged state', async () => {
     const { client, requests } = harness([
       numericDdlStatus(null),
-      numericDdlStatus(ddlStatus('op', 0, { entries: [{ key: 0, value: 'idx' }, { key: 1, value: 'items' }] }, 0)),
+      numericDdlStatus(ddlStatus(ddlOpId, 0, { entries: [{ key: 0, value: 'idx' }, { key: 1, value: 'items' }] }, 0)),
     ]);
     await expect(client.getDdlOpStatus('db', 'r', 't', 'op')).resolves.toBeNull();
-    await expect(client.getDdlOpStatus('db', 'r', 't', 'op')).resolves.toMatchObject({ op_id: 'op', state: { kind: 'in_progress' } });
+    await expect(client.getDdlOpStatus('db', 'r', 't', 'op')).resolves.toMatchObject({ op_id: ddlOpId, state: { kind: 'in_progress' } });
     expect(requests.every((request) => (request.body as { op: string }).op === 'get_ddl_op_status')).toBe(true);
   });
   it('normalizes DDL state timestamps and rejects malformed required fields', async () => {
     const { client } = harness([
-      numericDdlStatus(ddlStatus('one', 0, { entries: [{ key: 0, value: 'idx' }, { key: 1, value: 'items' }] }, 0)),
-      numericDdlStatus(ddlStatus('two', 7, { entries: [{ key: 0, value: 'fixture' }] }, { entries: [{ key: 1, value: { entries: [{ key: 0, value: 9007199254740991n }] } }] })),
-      numericDdlStatus(ddlStatus('three', 2, { entries: [{ key: 0, value: 'idx' }] }, { entries: [{ key: 3, value: { entries: [{ key: 0, value: 'failure' }] } }] })),
-      numericDdlStatus(ddlStatus('bad', 0, { entries: [{ key: 0, value: 'idx' }] }, 0)),
-      numericDdlStatus(ddlStatus('bad', 7, { entries: [{ key: 0, value: 'fixture' }] }, { entries: [{ key: 1, value: { entries: [{ key: 0, value: 9007199254740992n }] } }] })),
+      numericDdlStatus(ddlStatus(ddlOpId, 0, { entries: [{ key: 0, value: 'idx' }, { key: 1, value: 'items' }] }, 0)),
+      numericDdlStatus(ddlStatus(ddlOpId, 7, { entries: [{ key: 0, value: 'fixture' }] }, { entries: [{ key: 1, value: { entries: [{ key: 0, value: 9007199254740991n }] } }] })),
+      numericDdlStatus(ddlStatus(ddlOpId, 2, { entries: [{ key: 0, value: 'idx' }] }, { entries: [{ key: 3, value: { entries: [{ key: 0, value: 'failure' }] } }] })),
+      numericDdlStatus(ddlStatus(ddlOpId, 0, { entries: [{ key: 0, value: 'idx' }] }, 0)),
+      numericDdlStatus(ddlStatus(ddlOpId, 7, { entries: [{ key: 0, value: 'fixture' }] }, { entries: [{ key: 1, value: { entries: [{ key: 0, value: 9007199254740992n }] } }] })),
     ]);
     await expect(client.getDdlOpStatus('db', 'r', 't', 'one')).resolves.toMatchObject({ kind: { kind: 'create_hash_index', index_name: 'idx', table_name: 'items' }, state: { kind: 'in_progress' } });
     await expect(client.getDdlOpStatus('db', 'r', 't', 'two')).resolves.toMatchObject({ state: { kind: 'succeeded', completed_at: 9007199254740991 } });
@@ -219,7 +223,7 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
     expect((query?.op as Record<string, unknown>).where).toBeDefined();
   });
   it('rejects malformed batch and visibility protocol responses', async () => {
-    const { client } = harness([bytesOf(0), numericVisibility(3n)]);
+    const { client } = harness([bytesOf(1), numericVisibilityUnknownState()]);
     await expect(client.execute('db', request())).rejects.toMatchObject({ code: 'protocol_error' });
     await expect(client.waitForVisibility('db', 'r', 4n, { mode: 'bounded', timeout_ms: 1 })).rejects.toMatchObject({ code: 'protocol_error' });
   });
