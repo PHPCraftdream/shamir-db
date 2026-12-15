@@ -154,6 +154,7 @@ describe('shared positional session-envelope codec', () => {
 
   it('refuses invalid values during strict encoding', () => {
     expect(() => encodeRequestEnvelope({ sessionId: SID, requestId: -1, req: BODY })).toThrow();
+    expect(() => encodeRequestEnvelope({ sessionId: SID, requestId: 0x1_0000_0000, req: BODY })).toThrow();
     expect(() => encodeRequestEnvelope({ sessionId: 'sid' as unknown as Uint8Array, req: BODY })).toThrow();
     expect(() => encodePushEnvelope({ kind: 'event', sub: 1, seq: 2 } as never)).toThrow();
     expect(() => encodePushEnvelope({ kind: 'ready', sub: 1, seq: 2, data: BODY } as never)).toThrow();
@@ -162,6 +163,7 @@ describe('shared positional session-envelope codec', () => {
   it('refuses truncated generic and response envelopes', () => {
     const response = bytesOf(vectorHex(netVectors, 'session-envelope-response', 'numeric_session_envelopes.json'));
     const truncated = response.subarray(0, response.length - 1);
+    expect(() => decodeSessionEnvelope(new Uint8Array())).toThrow();
     expect(() => decodeSessionEnvelope(truncated)).toThrow();
     expect(() => decodeResponseEnvelope(truncated)).toThrow();
   });

@@ -268,8 +268,8 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
   });
 
   it('hostile response frames settle the pending request typed or terminate the lifecycle typed', async () => {
-    const seed = numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' }));
-    // Control: the REAL reply reaches the fake peer's request path and the
+    const seed = numericResponseEnvelope(1, new Uint8Array([9]));
+    // Control: the REAL api_token_revoked reply reaches the fake peer's request path and the
     // caller resolves with the decoded nested res.
     {
       const { socket, pending } = freshPeer();
@@ -281,6 +281,12 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
       await lifecycle.close().catch(() => undefined);
     }
     const mutants = byteMutants(seed);
+    const pongMutation = mutants.find((m) => m.offset === seed.length - 1 && m.byte === 0);
+    expect(pongMutation).toBeDefined();
+    if (!pongMutation) throw new Error('missing final-byte zero mutation');
+    expect(pongMutation.name).toBe(`byte@${seed.length - 1}=0x0`);
+    const pongBody = decodeDbReply(decodeResponseEnvelope(pongMutation.bytes).res);
+    expect(pongBody).toEqual(decodeDbReply(Uint8Array.of(0)));
     const seedRes = assertCallerRecord(
       'seed',
       seed,
@@ -288,6 +294,7 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
     );
     let cases = 0;
     let accepted = 0;
+    let pongMutationAccepted = false;
     let unrouted = 0;
     let refused = 0;
     for (const m of mutants) {
@@ -323,6 +330,10 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
           try {
             expect(value).toEqual(mutRes);
             expect(value).not.toEqual(seedRes);
+            if (m === pongMutation) {
+              expect(value).toEqual(pongBody);
+              pongMutationAccepted = true;
+            }
             accepted++;
           } catch {
             // Not the mutant's own value: must be the clean fallback reply.
@@ -349,6 +360,8 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
       await lifecycle.close().catch(() => undefined);
       cases++;
     }
+    expect(accepted).toBeGreaterThan(0);
+    expect(pongMutationAccepted).toBe(true);
     expect(accepted + unrouted + refused).toBe(mutants.length);
     expect(cases).toBe(mutants.length);
   });
@@ -358,10 +371,11 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
     socket.deliver(bindingSeed());
     const lifecycle = await pending;
     const request = lifecycle.request({ op: 'ping' }, { timeoutMs: 1500 });
-    // Numeric reply mutations refuse or route elsewhere, so test unknown-rid behavior with valid producer frames.
-    socket.deliver(numericResponseEnvelope(9999, encodeDbResponse({ kind: 'pong' })));
-    socket.deliver(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' })));
-    await expect(request).resolves.toEqual(decodeDbReply(encodeDbResponse({ kind: 'pong' })));
+    // Unknown rid gets a valid api_token_revoked body, distinct from the
+    // matching rid's valid Pong. If it consumes the waiter, this resolves revoked.
+    socket.deliver(numericResponseEnvelope(9999, new Uint8Array([9])));
+    socket.deliver(numericResponseEnvelope(1, new Uint8Array([0])));
+    await expect(request).resolves.toEqual(decodeDbReply(new Uint8Array([0])));
     await lifecycle.close().catch(() => undefined);
   });
 

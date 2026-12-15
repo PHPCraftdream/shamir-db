@@ -134,19 +134,18 @@ async function clientWithValidPeer(
   return { client, socket };
 }
 
-/** Producer seed: the response envelope shape the client dispatches on. */
+/** Producer seed: `api_token_revoked` is numeric DbResponse root 9. */
 function responseSeed(): Uint8Array {
-  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' }));
+  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'api_token_revoked' }));
 }
 
 /**
  * Producer fallback reply for the SAME pending `rid: 1`, deliberately
- * distinguishable from the seed's nested res via its distinct `api_token_revoked`
- * kind. Both replies come from the framing producer — no hand-typed wire
- * bytes — so a routed seed and an unrouted fallback are never confusable.
+ * distinguishable from the seed's nested `res` via the valid unit root
+ * `change_password_ok` (numeric DbResponse root 21).
  */
 function fallbackReply(): Uint8Array {
-  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'api_token_revoked' }));
+  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'change_password_ok' }));
 }
 
 /** Deep value equality without throwing (for oracle control flow). */
@@ -179,8 +178,8 @@ function assertCallerRecord(
 
 /**
  * The caller-level oracle with TWO DISTINCT producer-made replies: the clean
- * seed (`rid=1,res=pong`) and a distinguishable valid fallback
- * (`rid=1,res=api_token_revoked`). During byte mutations the
+ * seed (`rid=1,res=api_token_revoked`) and a distinguishable valid fallback
+ * (`rid=1,res=change_password_ok`). During byte mutations the
  * mutated frame is delivered and then the fallback: a returned value equal
  * to the mutant's own nested `res` (and differing from BOTH the fallback and
  * the seed) means the mutant frame was ROUTED; the fallback value means the
@@ -253,7 +252,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     socket.pushFrame(seed);
     // Caller-level oracle: the caller sees the DECODED NESTED `res`, never
     // the whole `{rid, res}` envelope — and it is the SEED that routed: the
-    // exact pong value, with no extra property, and the fallback frame
+    // exact api_token_revoked value, with no extra property, and the fallback frame
     // was never even delivered.
     await expect(pending).resolves.toEqual(seedRes);
     const routed = (await pending) as Record<string, unknown>;
@@ -268,8 +267,18 @@ describe('client readLoop dispatch under hostile peer frames', () => {
     const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decodeDbReply(nestedRes(fallbackBytes)));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = byteMutants(seedBytes);
-    // Every byte mutant is exercised: successful numeric decodeDbReply
-    // results are public records with string `kind`; malformed bodies refuse.
+    // Source trace: DB_RESPONSE_IDS maps api_token_revoked to unit root 9;
+    // its nested `res` is the final byte 09. Stamping that byte 00 produces
+    // the valid, distinct Pong root 0, so at least this mutation must route.
+    const seedResBytes = nestedRes(seedBytes);
+    expect(seedResBytes[seedResBytes.length - 1]).toBe(0x09);
+    const pongMutation = mutants.find((m) => m.offset === seedBytes.length - 1 && m.byte === 0x00);
+    expect(pongMutation).toBeDefined();
+    expect(nestedRes(pongMutation!.bytes)).toEqual(Uint8Array.of(0x00));
+    expect(decodeDbReply(nestedRes(pongMutation!.bytes))).toEqual({ kind: 'pong' });
+    // The valid fallback root 21 was confirmed against DB_RESPONSE_IDS and
+    // the bridge's bare-unit reply projection (`change_password_ok`).
+    expect(fallbackRes).toEqual({ kind: 'change_password_ok' });
     let cases = 0;
     let categorized = 0;
     let routed = 0;
@@ -294,6 +303,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
         mutValue = undefined;
       }
       const c = classifyOutcome(m.name, m.bytes, o, seedRes, fallbackRes, mutValue, m.offset, m.byte);
+      if (m.offset === seedBytes.length - 1 && m.byte === 0x00) expect(c.kind).toBe('accepted');
       withDiagnostics(m.name, m.bytes, m.offset, m.byte, () => {
         if (c.kind === 'refused') {
           refused++;
@@ -303,7 +313,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
           // codec round-trip.
           routed++;
         } else {
-          // Unrouted mutant: the caller got the distinct api_token_revoked
+          // Unrouted mutant: the caller got the distinct change_password_ok
           // fallback reply, not a partial mutant, not the seed, and not a timeout.
           unrouted++;
         }
@@ -436,8 +446,10 @@ describe('client readLoop dispatch under hostile peer frames', () => {
   it('control: unknown numeric response rid leaves the ping pending for rid 1', async () => {
     const { client, socket } = await clientWithValidPeer();
     const pending = client.ping();
-    socket.pushFrame(numericResponseEnvelope(99, encodeDbResponse({ kind: 'pong' })));
+    socket.pushFrame(numericResponseEnvelope(99, encodeDbResponse({ kind: 'api_token_revoked' })));
     socket.pushFrame(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' })));
+    // Unknown rid carries a different valid body; only the matching-rid Pong
+    // is the public result, proving the unknown response was ignored.
     await expect(pending).resolves.toEqual({ kind: 'pong' });
     await client.close();
   });
