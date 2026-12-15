@@ -3,7 +3,7 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use shamir_connect::common::messages::RequestEnvelopeView;
+use shamir_connect::common::envelope::RequestEnvelopeView;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::db_message::DbRequest;
 use shamir_query_types::wire::preflight::BodyCodec;

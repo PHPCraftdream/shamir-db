@@ -1,11 +1,12 @@
-use futures::StreamExt;
+use num_bigint::BigInt;
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::ddl;
 use shamir_client::builder::doc;
-use shamir_client::builder::write::{delete, update, upsert};
 use shamir_client::builder::Query;
+use shamir_client::builder::write::{delete, insert, update};
 use shamir_client::{BodyCodec, Client};
 use shamir_test_diag::FlakeGuard;
+use shamir_types::types::value::QueryValue;
 
 use crate::common::{boot, create_db_and_items, options};
 
@@ -26,14 +27,16 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     create_db_and_items(&client, db).await;
     let mut insert_row = Batch::new();
     insert_row.id("a5-insert");
-    insert_row.upsert(
+    insert_row.insert(
         "put",
-        upsert("items").key(doc! { "sku" => "a5-row" }).value(doc! {
-            "sku" => "a5-row",
-            "marker" => "seeded",
-            "wide" => u64::MAX,
-            "payload" => shamir_types::types::value::QueryValue::Bin(vec![0x00, 0x7f, 0xff]),
-        }),
+        insert("items").row(
+            doc! {
+                "sku" => "a5-row",
+                "marker" => "seeded",
+                "payload" => QueryValue::Bin(vec![0x00, 0x7f, 0xff]),
+            }
+            .set_value("wide", QueryValue::Big(u64::MAX.into())),
+        ),
     );
     client
         .execute(db, insert_row.build())
@@ -56,13 +59,23 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     let row = &records[0];
     assert_eq!(row.get_value_str("sku"), Some("a5-row"));
     assert_eq!(row.get_value_str("marker"), Some("seeded"));
-    assert_eq!(row.get_value_u64("wide"), Some(u64::MAX));
+    assert!(matches!(
+        row.get_value("wide"),
+        Some(QueryValue::Big(value)) if value == &BigInt::from(u64::MAX)
+    ));
     assert!(matches!(
         row.get_value("payload"),
         Some(shamir_types::types::value::QueryValue::Bin(bytes))
             if bytes == &[0x00, 0x7f, 0xff]
     ));
-    guard.mark("typed selected row matched");
+    let big_query = Query::from("items")
+        .where_(shamir_client::builder::filter::eq("wide", lit_u64(u64::MAX)))
+        .build();
+    let mut big_read = Batch::new();
+    big_read.id("a5-big-filter");
+    big_read.query("exact", big_query);
+    let exact = client.execute(db, big_read.build()).await.expect("u64 max filter");
+    assert_eq!(exact.results["exact"].records.len(), 1);
 
     let mut cursor = client.stream_cursor(db, Query::from("items").build(), 1);
     let cursor_row = cursor
@@ -79,7 +92,9 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         "change",
         update("items")
             .where_(shamir_client::builder::filter::eq("sku", "a5-row"))
-            .set(doc! { "marker" => "updated" }),
+            .set(doc! { "marker" => "updated" })
+            .build()
+            .expect("update builder"),
     );
     client
         .execute(db, update_row.build())
@@ -106,7 +121,10 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     delete_row.id("a5-delete");
     delete_row.delete(
         "remove",
-        delete("items").where_(shamir_client::builder::filter::eq("sku", "a5-row")),
+        delete("items")
+            .where_(shamir_client::builder::filter::eq("sku", "a5-row"))
+            .build()
+            .expect("delete builder"),
     );
     client
         .execute(db, delete_row.build())
@@ -123,20 +141,15 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
 
     let mut list = Batch::new();
     list.id("a5-admin-call");
-    list.list_databases("databases", ddl::list_databases());
-    let admin_response = client
-        .execute(db, list.build())
-        .await
-        .expect("admin catalogue request");
+    list.list_databases("databases", shamir_client::builder::ddl::list_databases());
+    let admin_response = client.execute(db, list.build()).await.expect("admin catalogue request");
     assert!(admin_response.results["databases"].records.len() >= 1);
 
     let mut receipt_batch = Batch::new();
     receipt_batch.id("a5-receipt-write");
-    receipt_batch.upsert(
+    receipt_batch.insert(
         "receipt-put",
-        upsert("items")
-            .key(doc! { "sku" => "a5-receipt-row" })
-            .value(doc! { "sku" => "a5-receipt-row", "marker" => "receipt" }),
+        insert("items").row(doc! { "sku" => "a5-receipt-row", "marker" => "receipt" }),
     );
     let (_, receipts) = client
         .execute_with_receipts(db, receipt_batch.build(), None)
@@ -155,11 +168,9 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
 
     let mut transactional = Batch::new();
     transactional.id("a5-transactional-insert");
-    transactional.upsert(
+    transactional.insert(
         "tx-put",
-        upsert("items")
-            .key(doc! { "sku" => "a5-tx-row" })
-            .value(doc! { "sku" => "a5-tx-row", "marker" => "transactional" }),
+        insert("items").row(doc! { "sku" => "a5-tx-row", "marker" => "transactional" }),
     );
     let (_, receipt) = client
         .execute_transactional(db, transactional.build(), None)
@@ -187,11 +198,9 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     let mut batch = Batch::new();
     batch.id("a5-rollback-insert");
     batch.transactional();
-    batch.upsert(
+    batch.insert(
         "rolled-back",
-        upsert("items")
-            .key(doc! { "sku" => "a5-rollback-row" })
-            .value(doc! { "sku" => "a5-rollback-row", "marker" => "rollback" }),
+        insert("items").row(doc! { "sku" => "a5-rollback-row", "marker" => "rollback" }),
     );
     let response = client
         .execute(db, batch.build())
