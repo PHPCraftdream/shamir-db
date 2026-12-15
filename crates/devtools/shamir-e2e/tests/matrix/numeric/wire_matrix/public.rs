@@ -1,7 +1,7 @@
-use num_bigint::BigInt;
+use futures::StreamExt;
 use shamir_client::builder::batch::Batch;
-use shamir_client::builder::ddl;
 use shamir_client::builder::doc;
+use shamir_client::builder::val::lit_u64;
 use shamir_client::builder::write::{delete, insert, update};
 use shamir_client::builder::Query;
 use shamir_client::{BodyCodec, Client};
@@ -61,7 +61,7 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
     assert_eq!(row.get_value_str("marker"), Some("seeded"));
     assert!(matches!(
         row.get_value("wide"),
-        Some(QueryValue::Big(value)) if value == &BigInt::from(u64::MAX)
+        Some(QueryValue::Big(value)) if value.to_string() == u64::MAX.to_string()
     ));
     assert!(matches!(
         row.get_value("payload"),
