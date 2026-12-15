@@ -3,6 +3,8 @@ import { inspect } from 'node:util';
 import type { ResumeOptions } from '../../types/connection.js';
 import type { Platform, Socket } from '../../support/platform.js';
 import { encode, decode } from '../../protocol/framing.js';
+import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
+import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 import { NodePlatform } from '../../../platform/node.js';
 import { ShamirClient } from '../client.js';
 import { ApiToken } from '../../../entry/api-token.js';
@@ -62,10 +64,10 @@ function resumeOkFrame(): Uint8Array {
 }
 function decodeRequest(frame: Uint8Array): { rid: number; req: Record<string, unknown> } {
   const envelope = decode(frame.subarray(4)) as Record<string, unknown>;
-  return { rid: envelope.rid as number, req: decode(envelope.req as Uint8Array) as Record<string, unknown> };
+  return { rid: envelope.rid as number, req: decodeDbRequest(envelope.req as Uint8Array) as Record<string, unknown> };
 }
 function pushReply(socket: FakeSocket, rid: number, response: Record<string, unknown>): void {
-  socket.pushFrame(encode({ rid, res: encode(response) }));
+  socket.pushFrame(encode({ rid, res: encodeDbResponse(response as { kind: string } & Record<string, unknown>) }));
 }
 
 const clients: ShamirClient[] = [];
@@ -301,7 +303,7 @@ describe('ShamirClient.apiTokens', () => {
     expect(Object.keys(create.req).sort()).toEqual(['hmac', 'label', 'op']);
     const createReply = rejection(create.result);
     pushReply(socket, create.rid, {
-      kind: 'wrong',
+      kind: 'pong',
     });
     expect((await createReply).message).toBe('malformed api_token_created response');
 
@@ -383,30 +385,30 @@ describe('ShamirClient.apiTokens', () => {
     const list = await captureRequest(socket, () => client.apiTokens.list());
     const listResult = rejection(list.result);
     pushReply(socket, list.rid, {
-      kind: 'wrong',
+      kind: 'pong',
     });
     const listError = await listResult;
-    expect(listError.message).toBe('unexpected DbResponse kind for list_api_tokens: wrong');
+    expect(listError.message).toBe('unexpected DbResponse kind for list_api_tokens: pong');
     expect(listError.message).not.toContain(tokenSecret);
     expect(listError.cause).toBeUndefined();
 
     const revoke = await captureRequest(socket, () => client.apiTokens.revoke(tokenId));
     const revokeResult = rejection(revoke.result);
     pushReply(socket, revoke.rid, {
-      kind: 'wrong',
+      kind: 'pong',
     });
     const revokeError = await revokeResult;
-    expect(revokeError.message).toBe('unexpected DbResponse kind for revoke_api_token: wrong');
+    expect(revokeError.message).toBe('unexpected DbResponse kind for revoke_api_token: pong');
     expect(revokeError.message).not.toContain(tokenSecret);
     expect(revokeError.cause).toBeUndefined();
 
     const revokeUser = await captureRequest(socket, () => client.apiTokens.revokeUser());
     const userResult = rejection(revokeUser.result);
     pushReply(socket, revokeUser.rid, {
-      kind: 'wrong',
+      kind: 'pong',
     });
     const userError = await userResult;
-    expect(userError.message).toBe('unexpected DbResponse kind for revoke_user_tokens: wrong');
+    expect(userError.message).toBe('unexpected DbResponse kind for revoke_user_tokens: pong');
     expect(userError.message).not.toContain(tokenSecret);
     expect(userError.cause).toBeUndefined();
   });
@@ -453,7 +455,7 @@ describe('ShamirClient.apiTokens', () => {
         channels: 'tcp',
       },
       {
-        kind: 'wrong',
+        kind: 'pong',
       },
       {
         created_at_ns: undefined,
@@ -638,8 +640,8 @@ describe('ShamirClient.apiTokens', () => {
     const wrongKind = await captureRequest(socket, () => client.getDdlOpStatus('db', 'main', 't', 'op'));
     const wrongKindResult = rejection(wrongKind.result);
     pushReply(socket, wrongKind.rid, {
-      kind: 'wrong',
+      kind: 'pong',
     });
-    expect((await wrongKindResult).message).toBe('unexpected DbResponse kind for getDdlOpStatus: wrong');
+    expect((await wrongKindResult).message).toBe('unexpected DbResponse kind for getDdlOpStatus: pong');
   });
 });
