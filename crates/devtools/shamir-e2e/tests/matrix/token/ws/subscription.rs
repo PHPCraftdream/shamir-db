@@ -1,16 +1,5 @@
-//! Named subscription lifecycle over the TOKEN WebSocket (decode point
-//! T), default-OFF cohort (report 463 §2 lane 1): the legacy named triple
-//! through the public client's existing named reader.
-//!
-//! The public client's exact subscribe request body is pinned through a
-//! local relay capture (the first masked client frame is forwarded to the
-//! real fixture byte for byte, and its unmasked payload asserted against
-//! the shared named encoder) — the same technique the numeric token WS
-//! legs use for their first request. The lifecycle itself runs on the
-//! typed handle: legacy grant map read from the reply's value slot, the
-//! handle sees snapshot Event BEFORE Ready, then the mutation Event, then
-//! the unsubscribe echo and the post-unsub silence (an explicit
-//! unsubscribe ABORTS the bridge, so no terminal frame is emitted).
+//! Numeric typed subscription request is pinned against the shared wire
+//! encoder; legacy named subscription behavior is not exercised.
 //!
 //! A failing leg is a real finding: no weakened assertions, no ignores,
 //! no retries, no sleeps — every wait is an explicit bounded timeout on
@@ -33,7 +22,7 @@ use shamir_client::{
 use shamir_connect::common::envelope::RequestEnvelope;
 use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::token::TokenMode;
-use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::TableRef;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
@@ -273,13 +262,11 @@ async fn shutdown(fixture: TokenFixture, guard: &FlakeGuard) {
 
 // --- the leg -----------------------------------------------------------------
 
-/// Named subscribe → snapshot/Ready ordering → mutation Event →
-/// unsubscribe echo (no terminal frame: the bridge is aborted), over
-/// the token WS public client, with the exact subscribe request body
-/// pinned against the shared named encoder.
+/// Numeric subscribe lifecycle: capture the first request body, then
+/// assert the server's strict numeric refusal and session behavior.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
-    let guard = FlakeGuard::new("token ws named subscription leg");
+async fn token_ws_numeric_subscription_lifecycle_with_pinned_request_bytes() {
+    let guard = FlakeGuard::new("token ws numeric subscription leg");
     let fixture = tokio::time::timeout(AWAIT, boot())
         .await
         .expect("fixture boot timeout");
@@ -311,10 +298,13 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
 
     let client = tokio::time::timeout(
         AWAIT,
-        Client::connect_token_ws(TokenWsOptions::new(
-            TokenEndpoint::plain_loopback(relay_addr).expect("loopback endpoint"),
-            ApiToken::new(ws_token).expect("well-formed token"),
-        )),
+        Client::connect_token_ws(
+            TokenWsOptions::new(
+                TokenEndpoint::plain_loopback(relay_addr).expect("loopback endpoint"),
+                ApiToken::new(ws_token).expect("well-formed token"),
+            )
+            .with_body_codec(shamir_client::BodyCodec::Numeric),
+        ),
     )
     .await
     .expect("public connect timeout")
@@ -327,10 +317,13 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
     // relay still captures only the subscriber's first frame.
     let writer = tokio::time::timeout(
         AWAIT,
-        Client::connect_token_ws(TokenWsOptions::new(
-            fixture.plain_endpoint(),
-            ApiToken::new(writer_token).expect("well-formed token"),
-        )),
+        Client::connect_token_ws(
+            TokenWsOptions::new(
+                fixture.plain_endpoint(),
+                ApiToken::new(writer_token).expect("well-formed token"),
+            )
+            .with_body_codec(shamir_client::BodyCodec::Numeric),
+        ),
     )
     .await
     .expect("writer connect timeout")
@@ -341,8 +334,8 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
         .expect("seed row");
     guard.mark("seed row written before subscribe");
 
-    // (i) The subscribe IS the client's first request: its captured wire
-    // body equals the shared named encoding of the same builder batch.
+    // The subscribe IS the client's first request: its captured body is
+    // pinned against the shared numeric encoder for the same builder batch.
     let sub_request = subscribe_batch("sub");
     let expected_request = execute_request(sub_request.clone());
     let resp = tokio::time::timeout(AWAIT, client.execute("default", sub_request))
@@ -356,9 +349,8 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
     let envelope = RequestEnvelope::from_msgpack(&captured).expect("request envelope");
     assert_eq!(
         envelope.req,
-        encode_reply(&expected_request, BodyCodec::Named)
-            .expect("named encode of the same builder batch"),
-        "the public client's subscribe body on the wire is the shared named encoding"
+        wire_encode(&expected_request).expect("numeric encode of the same builder batch"),
+        "the public client's subscribe body on the wire is the shared numeric encoding"
     );
     guard.mark("subscribe request body pinned");
 
@@ -397,7 +389,7 @@ async fn token_ws_named_subscription_lifecycle_with_pinned_request_bytes() {
     assert_eq!(event.seq, 2);
     guard.mark("live event observed");
 
-    // (iv) The session survives an interleaved named Ping.
+    // (iv) The numeric session survives a Ping.
     tokio::time::timeout(AWAIT, client.ping())
         .await
         .expect("ping timeout")

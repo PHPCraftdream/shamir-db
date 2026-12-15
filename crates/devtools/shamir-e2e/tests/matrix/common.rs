@@ -15,8 +15,8 @@ use shamir_client::builder::doc;
 use shamir_client::builder::write::upsert;
 use shamir_client::builder::Query;
 use shamir_client::{
-    BatchRequest, BatchResponse, BrowserResumeOptions, BrowserWsOptions, Client, ConnectOptions,
-    ResumeOptions, TokenTrust,
+    BatchRequest, BatchResponse, BodyCodec, BrowserResumeOptions, BrowserWsOptions, Client,
+    ConnectOptions, ResumeOptions, TokenTrust,
 };
 
 use shamir_server::config::{
@@ -227,6 +227,7 @@ pub fn options(addr: SocketAddr) -> ConnectOptions {
         handshake_timeout: Some(Duration::from_secs(60)),
         request_timeout: Some(Duration::from_secs(30)),
     }
+    .with_body_codec(BodyCodec::Numeric)
 }
 
 pub fn ticket_of(client: &Client) -> Vec<u8> {
@@ -243,6 +244,7 @@ pub fn resume_options(addr: SocketAddr, client: &Client) -> ResumeOptions {
         ticket: ticket_of(client),
         pinned_hash: client.server_pub_key_pin(),
     }
+    .with_body_codec(BodyCodec::Numeric)
 }
 
 pub fn browser_session_options(matrix: &Matrix) -> BrowserWsOptions {

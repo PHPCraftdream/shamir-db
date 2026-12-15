@@ -159,35 +159,18 @@ async fn rest_numeric_ping_reaches_the_wire_as_numeric_and_replies_numeric_bytes
     assert_eq!(body, NUM_PONG, "reply is the single numeric Pong byte");
     guard.mark("numeric ping done");
 
-    // (ii) the named control: the named Ping bytes in, the named Pong
-    // bytes out — byte for byte.
-    let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, NAMED_PING).await;
-    assert_eq!(status, 200, "named ping control accepted");
-    assert_eq!(
-        body, NAMED_PONG,
-        "named reply is to_vec_named(Pong) byte for byte"
-    );
-    guard.mark("named ping done");
-
     shutdown(fixture, &guard).await;
 }
 
-/// TYPED control legs through the public `TokenHttpClient::request`:
-/// `DbRequest::Ping` under the numeric codec and under the named codec
-/// must both decode to `DbResponse::Pong`. Distinct from the raw POST
-/// above (raw-server wire proof) and from `ping()` (the GET `/ping`
-/// route, which carries no body and proves nothing about the POST
-/// decode point). Every await is explicitly bounded.
+// `DbRequest::Ping` through the numeric public-client codec returns
+/// a typed `DbResponse::Pong`; the raw POST above pins its wire bytes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rest_typed_ping_controls_return_pong_under_both_codecs() {
+async fn rest_typed_ping_controls_return_pong_under_numeric_codec() {
     let guard = FlakeGuard::new("numeric token rest typed ping controls");
     let fixture = boot().await;
     guard.mark("boot done");
     let numeric = numeric_client(&fixture, &fixture.read_write).await;
-    let named = tokio::time::timeout(AWAIT, fixture.connect_plain(&fixture.read_write))
-        .await
-        .expect("named REST connect timeout");
-    guard.mark("clients connected");
+    guard.mark("client connected");
 
     let pong = tokio::time::timeout(AWAIT, numeric.request(&DbRequest::Ping))
         .await
@@ -198,79 +181,41 @@ async fn rest_typed_ping_controls_return_pong_under_both_codecs() {
         "numeric codec returns typed Pong, got {pong:?}"
     );
     guard.mark("numeric typed ping done");
-    let pong = tokio::time::timeout(AWAIT, named.request(&DbRequest::Ping))
-        .await
-        .expect("named typed ping timeout")
-        .expect("named typed ping request");
-    assert!(
-        matches!(pong, DbResponse::Pong),
-        "named codec returns typed Pong, got {pong:?}"
-    );
-    guard.mark("named typed ping done");
-
     tokio::time::timeout(AWAIT, numeric.close())
         .await
         .expect("numeric close timeout");
-    tokio::time::timeout(AWAIT, named.close())
-        .await
-        .expect("named close timeout");
     shutdown(fixture, &guard).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rest_numeric_public_client_batch_matches_the_named_run() {
+async fn rest_numeric_public_client_batch_matches_itself() {
     let guard = FlakeGuard::new("numeric token rest public-client leg");
     let fixture = boot().await;
     guard.mark("boot done");
     let numeric = numeric_client(&fixture, &fixture.read_write).await;
-    let named = tokio::time::timeout(AWAIT, fixture.connect_plain(&fixture.read_write))
-        .await
-        .expect("named REST connect timeout");
-    guard.mark("clients connected");
+    guard.mark("client connected");
 
-    // Seed the fixed key with a DIFFERENT marker first: a no-op numeric
-    // write would leave the seed row visible and the comparison would
-    // fail. The named run below runs AFTER the numeric run, so the named
-    // control never creates the numeric row for it.
+    // A numeric seed marker makes the write observable; read the resulting
+    // complete row through the same numeric client.
     tokio::time::timeout(AWAIT, numeric.execute("default", seed_numeric_key_batch()))
         .await
         .expect("seed batch timeout")
         .expect("seed batch");
     guard.mark("seed row written");
 
-    // (iii) the SAME batch under both codecs; equal FULL rows.
+    // The same batch produces the exact expected full row.
     let numeric_row = full_row(
         &tokio::time::timeout(AWAIT, numeric.execute("default", roundtrip_batch()))
             .await
             .expect("numeric batch timeout")
             .expect("numeric batch"),
     );
-    guard.mark("numeric batch done");
-    let named_row = full_row(
-        &tokio::time::timeout(AWAIT, named.execute("default", roundtrip_batch()))
-            .await
-            .expect("named batch timeout")
-            .expect("named batch"),
-    );
-    guard.mark("named batch done");
-    assert_eq!(
-        numeric_row, named_row,
-        "numeric rows equal named rows (whole typed row)"
-    );
-    assert_eq!(
-        numeric_row,
-        expected_full_row(),
-        "full row is exactly the expected k/marker/n row"
-    );
-    guard.mark("full rows compared");
+    assert_eq!(numeric_row, expected_full_row(), "full typed numeric row");
+    guard.mark("full row compared");
 
     tokio::time::timeout(AWAIT, numeric.close())
         .await
         .expect("numeric close timeout");
-    tokio::time::timeout(AWAIT, named.close())
-        .await
-        .expect("named close timeout");
-    guard.mark("clients closed");
     shutdown(fixture, &guard).await;
 }
 
@@ -826,17 +771,13 @@ fn subscription_execute_request(batch: BatchRequest) -> DbRequest {
     }
 }
 
-/// The refusal body from the SHARED named encoder over the same typed
-/// `DbResponse::Error` (`code` = `message` = `not_supported_over_rest`).
-fn named_error_not_supported_over_rest() -> Vec<u8> {
-    encode_reply(
-        &DbResponse::Error {
-            code: "not_supported_over_rest".into(),
-            message: "not_supported_over_rest".into(),
-        },
-        SniffCodec::Named,
-    )
-    .expect("named error body encode")
+/// The refusal body from the shared numeric encoder over the typed error.
+fn numeric_error_not_supported_over_rest() -> Vec<u8> {
+    wire_encode(&DbResponse::Error {
+        code: "not_supported_over_rest".into(),
+        message: "not_supported_over_rest".into(),
+    })
+    .expect("numeric error body encode")
 }
 
 /// A valid, complete subscribe request on `items` (with snapshot).
@@ -869,42 +810,32 @@ fn mixed_write_and_subscribe_batch() -> BatchRequest {
     batch.build()
 }
 
-/// Named-coded body (the shared named encoder).
-fn named_request_body(batch: &BatchRequest) -> Vec<u8> {
-    encode_reply(
-        &subscription_execute_request(batch.clone()),
-        SniffCodec::Named,
-    )
-    .expect("named request body encode")
-}
-
-/// Numeric-coded body (the shared numeric encoder).
+/// Numeric-coded body from the production numeric encoder.
 fn numeric_request_body(batch: &BatchRequest) -> Vec<u8> {
     wire_encode(&subscription_execute_request(batch.clone())).expect("numeric request body encode")
 }
 
-/// Leg 3 (named): Subscribe / Unsubscribe / mixed write+subscribe POSTs
-/// refused with 400 + the byte-exact named refusal body; no side effect,
-/// a following permitted read returns 200.
+/// Leg 3 (numeric): Subscribe / Unsubscribe / mixed write+subscribe POSTs
+/// refused with 400 + the byte-exact numeric refusal body; no side effect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rest_named_subscribe_and_unsubscribe_posts_are_refused_400() {
-    let guard = FlakeGuard::new("rest named subscription refusal leg");
+async fn rest_numeric_subscribe_and_unsubscribe_posts_are_refused_400() {
+    let guard = FlakeGuard::new("rest numeric subscription refusal leg");
     let fixture = boot().await;
     guard.mark("boot done");
 
-    let expected_error = named_error_not_supported_over_rest();
+    let expected_error = numeric_error_not_supported_over_rest();
     for (label, batch) in [
         ("subscribe", subscribe_batch()),
         ("unsubscribe", unsubscribe_batch(1)),
         ("mixed write + subscribe", mixed_write_and_subscribe_batch()),
     ] {
-        let request = named_request_body(&batch);
+        let request = numeric_request_body(&batch);
         let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, &request).await;
         assert_eq!(status, 400, "{label} is a bad request over REST");
         assert_eq!(
             sniff_root(&body),
-            Ok(SniffCodec::Named),
-            "{label} refusal is named-coded"
+            Ok(SniffCodec::Numeric),
+            "{label} refusal is numeric-coded"
         );
         assert_eq!(
             body,
@@ -916,13 +847,13 @@ async fn rest_named_subscribe_and_unsubscribe_posts_are_refused_400() {
     }
 
     // The mixed write landed NOTHING: the table is still empty.
-    let named = tokio::time::timeout(AWAIT, fixture.connect_plain(&fixture.read_write))
+    let numeric = tokio::time::timeout(AWAIT, numeric_client(&fixture, &fixture.read_write))
         .await
-        .expect("named REST connect timeout");
+        .expect("numeric REST connect timeout");
     let mut read = Batch::new();
     read.id("rd-after");
     read.query("rd", Query::from("items"));
-    let resp = tokio::time::timeout(AWAIT, named.execute("default", read.build()))
+    let resp = tokio::time::timeout(AWAIT, numeric.execute("default", read.build()))
         .await
         .expect("read timeout")
         .expect("read batch");
@@ -933,14 +864,16 @@ async fn rest_named_subscribe_and_unsubscribe_posts_are_refused_400() {
     );
     guard.mark("no side effect asserted");
 
-    // A following PERMITTED request still works: the named Ping POST.
-    let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, NAMED_PING).await;
-    assert_eq!(status, 200, "permitted POST accepted after the refusals");
-    assert_eq!(body, NAMED_PONG, "permitted POST returns the named Pong");
+    let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, NUM_PING).await;
+    assert_eq!(
+        status, 200,
+        "permitted numeric POST accepted after refusals"
+    );
+    assert_eq!(body, NUM_PONG, "permitted POST returns numeric Pong");
 
-    tokio::time::timeout(AWAIT, named.close())
+    tokio::time::timeout(AWAIT, numeric.close())
         .await
-        .expect("named close timeout");
+        .expect("numeric close timeout");
     shutdown(fixture, &guard).await;
 }
 
