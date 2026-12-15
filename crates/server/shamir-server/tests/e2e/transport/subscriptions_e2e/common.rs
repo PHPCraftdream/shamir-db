@@ -187,8 +187,7 @@ fn splice_checked_grants(bytes: &[u8], expected: &[(String, ExpectedGrant)]) -> 
         let Some(query_result) = map_member(results, MemberKey::Str(alias)) else {
             continue;
         };
-        let Some(value) = map_member(query_result, MemberKey::Id(QUERY_VALUE_ID))
-        else {
+        let Some(value) = map_member(query_result, MemberKey::Id(QUERY_VALUE_ID)) else {
             continue;
         };
         let grant = GrantSlot::new(alias, value, expected.clone())
@@ -222,10 +221,8 @@ fn batch_results_span(body: &[u8]) -> Option<&[u8]> {
         let Some(payload) = map_member(body, MemberKey::Id(root_id)) else {
             continue;
         };
-        let batch_response = map_member(payload, MemberKey::Id(0))
-            .unwrap_or(payload);
-        if let Some(results) = map_member(batch_response, MemberKey::Id(BATCH_RESULTS_ID))
-        {
+        let batch_response = map_member(payload, MemberKey::Id(0)).unwrap_or(payload);
+        if let Some(results) = map_member(batch_response, MemberKey::Id(BATCH_RESULTS_ID)) {
             return Some(results);
         }
     }
