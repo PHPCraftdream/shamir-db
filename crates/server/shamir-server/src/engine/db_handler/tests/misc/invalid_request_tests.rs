@@ -143,9 +143,9 @@ async fn control_unmutated_batch_decodes_and_reaches_db_layer() {
 // under exactly one codec. These tests call `handle_with_request_id` (the raw
 // bytes entry) directly and pin the codec-preserving reply bytes.
 
-/// (a) A NAMED `Ping` body answers exactly the named `Pong` bytes.
+/// A named `Ping` body is refused by the numeric-only native entrance.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn named_ping_replies_exact_named_pong_bytes() {
+async fn named_ping_is_refused_by_numeric_entrance() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
     let handler = ShamirDbHandler::new(Arc::new(db));
     let session = session();
@@ -154,13 +154,12 @@ async fn named_ping_replies_exact_named_pong_bytes() {
     let response = handler
         .handle_with_request_id(&session, &body, &ConnectionServices::without_push(0), None)
         .await
-        .expect("named ping succeeds");
-    let expected = rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode named pong");
-    assert_eq!(
-        response, expected,
-        "named ping must reply byte-identical named pong"
+        .expect("named ping refusal returns numeric error");
+    let decoded: DbResponse = wire_decode(&response).expect("refusal uses numeric wire");
+    assert!(
+        matches!(&decoded, DbResponse::Error { code, message } if code == "invalid_request" && message.contains("numeric request required"))
     );
-    assert_eq!(handler.decoded_request_count(), 1);
+    assert_eq!(handler.decoded_request_count(), 0);
 }
 
 /// (b) A NUMERIC `Ping` body (the single byte `00`, a bare unsigned root)
@@ -214,10 +213,9 @@ async fn numeric_unknown_identifier_replies_numeric_invalid_request() {
     assert_eq!(handler.decoded_request_count(), 0);
 }
 
-/// (d) A body the sniff cannot classify (the empty map `80`) answers a NAMED
-/// `invalid_request` error.
+/// A body the sniff cannot classify answers a numeric invalid_request error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unclassifiable_body_replies_named_invalid_request() {
+async fn unclassifiable_body_replies_numeric_invalid_request() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
     let handler = ShamirDbHandler::new(Arc::new(db));
     let session = session();
@@ -228,21 +226,17 @@ async fn unclassifiable_body_replies_named_invalid_request() {
         .handle_with_request_id(&session, body, &ConnectionServices::without_push(0), None)
         .await
         .expect("sniff failure still returns an error body");
-    // Named encoding: decode it with the plain named decoder.
-    let decoded: DbResponse =
-        rmp_serde::from_slice(&response).expect("the failure reply is named-encoded");
+    let decoded: DbResponse = wire_decode(&response).expect("the failure reply is numeric-encoded");
     assert!(
         matches!(&decoded, DbResponse::Error { code, .. } if code == "invalid_request"),
-        "unclassifiable body must be named invalid_request, got {decoded:?}"
+        "unclassifiable body must be numeric invalid_request, got {decoded:?}"
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }
 
-/// (e) A named body that fails the named decode still returns today's named
-/// error bytes: the same `invalid_request` code and the raw decoder text,
-/// encoded `to_vec_named`.
+/// A named body is refused before named decoding and returns numeric error bytes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn named_decode_failure_replies_today_named_error_bytes() {
+async fn named_body_is_refused_by_numeric_entrance() {
     let db = ShamirDb::init_memory().await.expect("init shamir");
     let handler = ShamirDbHandler::new(Arc::new(db));
     let session = session();
@@ -259,14 +253,9 @@ async fn named_decode_failure_replies_today_named_error_bytes() {
         )
         .await
         .expect("named decode failure returns an error body");
-    let expected = rmp_serde::to_vec_named(&DbResponse::Error {
-        code: "invalid_request".into(),
-        message: decode_err(&malformed),
-    })
-    .expect("encode expected named error");
-    assert_eq!(
-        response, expected,
-        "named decode failure must keep today's exact named error bytes"
+    let decoded: DbResponse = wire_decode(&response).expect("numeric refusal response");
+    assert!(
+        matches!(&decoded, DbResponse::Error { code, message } if code == "invalid_request" && message.contains("numeric request required"))
     );
     assert_eq!(handler.decoded_request_count(), 0);
 }

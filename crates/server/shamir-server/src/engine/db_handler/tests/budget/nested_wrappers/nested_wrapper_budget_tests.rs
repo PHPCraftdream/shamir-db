@@ -14,6 +14,7 @@ use shamir_query_builder::ddl::create_user;
 use shamir_query_types::batch::{BatchLimits, BatchRequest};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
 
@@ -121,7 +122,7 @@ fn wrapped_busy_batch(session: &Session) -> BatchRequest {
 }
 
 fn wire_request(batch: BatchRequest) -> Vec<u8> {
-    rmp_serde::to_vec_named(&DbRequest::Execute {
+    wire_encode(&DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".into(),
         batch,
@@ -149,7 +150,7 @@ async fn execute(fixture: &BusyFixture<'_>, batch: BatchRequest) -> DbResponse {
     )
     .await
     .expect("nested Execute must finish within 120 seconds");
-    rmp_serde::from_slice(&response).expect("decode response")
+    wire_decode(&response).expect("decode response")
 }
 
 /// Typed busy survives ForEach -> SubBatch with the engine result meter ON.

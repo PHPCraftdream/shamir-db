@@ -35,42 +35,24 @@ async fn handler() -> ShamirDbHandler {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rv_codec_ping_named_reply_matches_to_vec_named_oracle() {
-    let handler = handler().await;
-    let bytes = handler
-        .handle_decoded(
-            &session(false),
-            DbRequest::Ping,
-            &ConnectionServices::without_push(0),
-            BodyCodec::Named,
-        )
-        .await
-        .expect("ping reply encodes");
-    let expected = rmp_serde::to_vec_named(&DbResponse::Pong).expect("named oracle encodes");
-    assert_eq!(bytes, expected);
-    let decoded: DbResponse = rmp_serde::from_slice(&bytes).expect("decode named reply");
-    assert!(matches!(decoded, DbResponse::Pong));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rv_codec_status_non_superuser_named_error_bytes_are_exact() {
+async fn rv_codec_status_non_superuser_numeric_error_bytes_are_exact() {
     let handler = handler().await;
     let bytes = handler
         .handle_decoded(
             &session(false),
             DbRequest::Status,
             &ConnectionServices::without_push(0),
-            BodyCodec::Named,
+            BodyCodec::Numeric,
         )
         .await
         .expect("status refusal encodes");
-    let expected = rmp_serde::to_vec_named(&DbResponse::Error {
+    let expected = wire_encode(&DbResponse::Error {
         code: "permission_denied".to_string(),
         message: "status requires superuser".to_string(),
     })
-    .expect("named error oracle encodes");
+    .expect("numeric error oracle encodes");
     assert_eq!(bytes, expected);
-    let decoded: DbResponse = rmp_serde::from_slice(&bytes).expect("decode error reply");
+    let decoded: DbResponse = wire_decode(&bytes).expect("decode error reply");
     assert!(matches!(decoded, DbResponse::Error { ref code, .. } if code == "permission_denied"));
 }
 
@@ -102,7 +84,7 @@ async fn rv_codec_numeric_ping_reply_ignores_stale_named_stash_bytes() {
     let reply = run_with_guard_slot(async {
         stash_serialized_response(
             rmp_serde::to_vec_named(&DbResponse::Pong).expect("named stash bytes"),
-            BodyCodec::Named,
+            BodyCodec::Numeric,
         );
         handler
             .handle_decoded(

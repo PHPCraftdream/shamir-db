@@ -21,6 +21,7 @@ use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::ResourceRef;
 use shamir_query_types::read::ReadQuery;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 
 use crate::cursor_registry::PaginationMode;
@@ -110,13 +111,13 @@ pub(super) async fn send(
     session: &Session,
     req: DbRequest,
 ) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
     let conn = ConnectionServices::without_push(0);
     let resp_bytes = handler
         .handle(session, &bytes, &conn)
         .await
         .expect("handle must not error at the protocol level");
-    rmp_serde::from_slice(&resp_bytes).expect("decode response")
+    wire_decode(&resp_bytes).expect("decode response")
 }
 
 pub(super) fn create_cursor_req(query: ReadQuery, page_size: u32) -> DbRequest {

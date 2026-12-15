@@ -15,6 +15,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::wire::admin::cancel_tx;
 use shamir_query_types::admin::activity::CancelOutcome;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_sync::durability::tx_cancel::TxParkedState;
 use shamir_test_diag::FlakeGuard;
@@ -94,7 +95,7 @@ async fn wire_cancel(handler: &ShamirDbHandler, caller: &Session, id: u64) -> Db
         db: "app".into(),
         batch: batch.build(),
     };
-    let bytes = rmp_serde::to_vec_named(&request).unwrap();
+    let bytes = wire_encode(&request).unwrap();
     let result = tokio::time::timeout(
         TIMEOUT,
         handler.handle(caller, &bytes, &ConnectionServices::without_push(0)),
@@ -102,7 +103,7 @@ async fn wire_cancel(handler: &ShamirDbHandler, caller: &Session, id: u64) -> Db
     .await
     .expect("cancel dispatch timed out")
     .unwrap();
-    rmp_serde::from_slice(&result).unwrap()
+    wire_decode(&result).unwrap()
 }
 
 /// The busy reread compares identities, unlike the separately exercised idle removal path.

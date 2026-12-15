@@ -19,6 +19,7 @@ use shamir_query_builder::{
 use shamir_query_types::admin::activity::{CancelOutcome, RequestExecId};
 use shamir_query_types::batch::{BatchOp, IsolationLevel};
 use shamir_query_types::read::ReadQuery;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 use shamir_test_diag::FlakeGuard;
@@ -415,12 +416,12 @@ async fn wire_request(
     session: &Session,
     request: DbRequest,
 ) -> DbResponse {
-    let bytes = rmp_serde::to_vec_named(&request).expect("encode request");
+    let bytes = wire_encode(&request).expect("encode request");
     let raw = handler
         .handle(session, &bytes, &ConnectionServices::without_push(0))
         .await
         .expect("handle request");
-    rmp_serde::from_slice(&raw).expect("decode reply")
+    wire_decode(&raw).expect("decode reply")
 }
 
 /// Execute one built batch through the REAL wire path.
