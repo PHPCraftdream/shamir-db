@@ -239,7 +239,7 @@ export const BATCH_RESPONSE_ADAPTER: WireDictAdapter = {
     if (typeof interner === 'object' && interner !== null && Object.keys(interner).length > 0) emitted += 1;
     writer.writeMapHeader(emitted);
     writer.writeUnsigned(0);
-    QUERY_VALUE_ADAPTER.write(writer, toQueryValue(id), budget);
+    QUERY_VALUE_ADAPTER.write(writer, id, budget);
     writer.writeUnsigned(1);
     writeResultsMember(writer, record['results'] ?? {}, budget);
     writer.writeUnsigned(2);
