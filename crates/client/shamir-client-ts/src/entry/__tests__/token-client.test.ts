@@ -81,7 +81,7 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
     expect(executeWire.batch.visibility_wait).toEqual({ variant: 'bounded', timeout_ms: 10 });
     expect(originalBatch).not.toHaveProperty('visibility_wait');
     await expect(client.waitForVisibility('db', 'repo', 9007199254740991n, { mode: 'bounded', timeout_ms: 10 })).resolves.toEqual({ state: 'visible' });
-    expect((requests[1]?.body as Record<string, unknown>).version).toBe(9007199254740991n);
+    expect((requests[1]?.body as Record<string, unknown>).version).toBe(9007199254740991);
     expect((requests[1]?.body as Record<string, unknown>).visibility_wait).toEqual({ variant: 'bounded', timeout_ms: 10 });
   });
   it('preserves structured visibility errors through execute and visibility waits', async () => {

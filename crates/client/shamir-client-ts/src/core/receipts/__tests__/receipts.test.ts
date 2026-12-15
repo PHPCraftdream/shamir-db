@@ -286,7 +286,9 @@ describe('implicit batch receipts (VIS-5b)', () => {
           // resolves would deadlock: the response IS what resolves it.)
           return f.nextRequest().then((request) => {
             expect(request).toMatchObject({
-              op: 'wait_for_visibility', query_version: 4, db: 'db', repo, version,
+              // the numeric decoder yields a number for a safe integer and a bigint above it
+              op: 'wait_for_visibility', query_version: 4, db: 'db', repo,
+              version: version <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(version) : version,
               visibility_wait: { variant: 'bounded', timeout_ms: 0 },
             });
             observed.push({ repo, version });
