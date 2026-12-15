@@ -5,10 +5,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::{Session, SessionPermissions};
+use shamir_query_types::subscription_wire::PushKind;
 
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
@@ -379,7 +379,7 @@ async fn crit5_acl_authorized_table_still_delivers() {
         .await
         .expect("authorized subscriber must still receive events from `messages`");
     assert_eq!(env.sub, sub_id);
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
 }
 
 /// One mixed-source subscription with a closed/unreadable source refuses the whole batch; no

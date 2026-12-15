@@ -4,13 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use futures_util::FutureExt;
-use shamir_collections::THasher;
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
-use shamir_connect::server::conn_services::{ConnectionServices, PushRejected, PushSink};
+use shamir_connect::server::conn_services::{PushRejected, PushSink};
 use shamir_db::access::{Actor, ResourceMeta, ResourcePath};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
-use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::subscribe::SourceBuilder;
@@ -18,16 +15,20 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::insert;
-use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest};
+use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::DeliverMode;
+use shamir_query_types::subscription_wire::{
+    decode_push, decode_subscription_data, PushKind, SubscriptionData, SubscriptionPush,
+};
+use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::{mpsc, Notify};
 
-use crate::db_handler::subscribe_handler::{
-    activate_subscriptions, ActivationRequest, CohortSelector,
-};
 use crate::subscriptions::bridge::bridge_task;
+use crate::subscriptions::payload::hex_encode;
+use crate::subscriptions::registry::SubscriptionRegistry;
+use crate::subscriptions::tests::payload::payload_numeric_tests::op_str;
 use crate::subscriptions::BridgeProfile;
 
 /// (table, hex of the record's 16-byte RecordId) for every row a helper
@@ -78,7 +79,7 @@ pub(crate) async fn pause(stage: u8, cut: u64) {
     }
 }
 
-pub(super) struct Sink(pub(super) mpsc::Sender<PushEnvelope>);
+pub(super) struct Sink(pub(super) mpsc::Sender<SubscriptionPush>);
 
 impl PushSink for Sink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
@@ -118,8 +119,8 @@ fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
     fields.get("key").cloned().unwrap_or_else(|| parsed.clone())
 }
 
-pub(super) fn row(frame: &PushEnvelope) -> Row {
-    assert_eq!(frame.push, PushKind::Event);
+pub(super) fn row(frame: &SubscriptionPush) -> Row {
+    assert_eq!(frame.kind, PushKind::Event);
     let bytes = frame.data.as_deref().unwrap();
     let mut row: Row = wire_decode(bytes).unwrap();
     row.key = decode_storage_key(bytes, &row.key);
@@ -143,7 +144,7 @@ fn numeric_keys_row(bytes: &[u8]) -> KeysRow {
 }
 
 pub(super) fn assert_payload(
-    frame: &PushEnvelope,
+    frame: &SubscriptionPush,
     codec: BodyCodec,
     deliver: &DeliverMode,
     version: u64,
@@ -386,7 +387,7 @@ async fn interleaving(stage: u8, resume: bool) {
             frame = observed.recv() => frame.unwrap(),
             () = &mut bridge => panic!("bridge exited before Ready"),
         };
-        let ready = frame.push == PushKind::Ready;
+        let ready = frame.kind == PushKind::Ready;
         all.push(frame);
         if ready {
             break;
@@ -414,7 +415,7 @@ async fn interleaving(stage: u8, resume: bool) {
     });
     let versions: Vec<_> = all
         .iter()
-        .filter(|f| f.push == PushKind::Event)
+        .filter(|f| f.kind == PushKind::Event)
         .map(|f| row(f).commit_version)
         .collect();
     let mut expected = if resume { vec![old, old] } else { Vec::new() };
@@ -427,12 +428,12 @@ async fn interleaving(stage: u8, resume: bool) {
     expected.push(fence);
     assert_eq!(versions, expected);
     assert_eq!(
-        all.iter().position(|f| f.push == PushKind::Ready),
+        all.iter().position(|f| f.kind == PushKind::Ready),
         Some(if resume || stage == 0 { 4 } else { 2 }),
     );
     let tables: Vec<_> = all
         .iter()
-        .filter(|f| f.push == PushKind::Event)
+        .filter(|f| f.kind == PushKind::Event)
         .map(|f| row(f).table)
         .collect();
     assert_eq!(
@@ -443,7 +444,7 @@ async fn interleaving(stage: u8, resume: bool) {
     // stand in for the concurrent row, and neither target can read past S.
     let mut identities: Vec<_> = all
         .iter()
-        .filter(|frame| frame.push == PushKind::Event)
+        .filter(|frame| frame.kind == PushKind::Event)
         .map(|frame| {
             let payload = row(frame);
             assert_eq!(payload.op, "put");
@@ -562,7 +563,7 @@ async fn snapshot_failure_closes_without_ready_and_releases_pin() {
             assert!(terminal.is_none(), "no frame for a failed activation");
         } else {
             let terminal = terminal.expect("a snapshot failure closes the stream");
-            assert_eq!(terminal.push, PushKind::Closed);
+            assert_eq!(terminal.kind, PushKind::Closed);
         }
         // The Closed enqueue happens in the bridge's final synchronous poll.
         drop(bridge);
@@ -633,7 +634,7 @@ async fn snapshot_preserves_actor_filters_and_authorization() {
         frame = observed.recv() => frame.unwrap(),
         () = &mut bridge => panic!("authorized snapshot terminated"),
     };
-    assert_eq!(ready.push, PushKind::Ready);
+    assert_eq!(ready.kind, PushKind::Ready);
     assert_eq!(ready.seq, 1);
     drop(bridge);
     assert_eq!(registry.count(), 0);
@@ -731,7 +732,7 @@ async fn snapshot_reauthorizes_reads_as_subscriber() {
         frame = observed.recv() => frame.unwrap(),
         () = &mut bridge => observed.try_recv().unwrap(),
     };
-    assert_eq!(terminal.push, PushKind::Closed);
+    assert_eq!(terminal.kind, PushKind::Closed);
     drop(bridge);
     assert!(gate.active_snapshots_empty());
     assert_eq!(registry.count(), 0);

@@ -21,8 +21,7 @@ use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::admin::activity::ListActivityReq;
-use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::preflight::decode_db_response;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::CursorId;
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
@@ -142,7 +141,7 @@ pub(crate) async fn call(
         .await
         .expect("handle request within the per-call timeout")
         .expect("handle request");
-    decode_db_response(&raw).expect("decode DbResponse").0
+    wire_decode(&raw).expect("decode DbResponse")
 }
 
 /// `count` committed rows with distinct `n` values (0..count) so result

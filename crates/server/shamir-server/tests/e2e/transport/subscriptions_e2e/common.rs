@@ -7,10 +7,10 @@ use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::time::timeout;
 
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::{ConnectionServices, PushRejected, PushSink};
 use shamir_connect::server::session::{Session, SessionPermissions};
+use shamir_query_types::subscription_wire::{decode_push, PushKind, SubscriptionPush};
 
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
@@ -18,7 +18,7 @@ use shamir_db::ShamirDb;
 
 use shamir_query_types::batch::BatchRequest;
 
-use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::subscriptions::SubscriptionRegistry;
 
@@ -144,7 +144,7 @@ pub(crate) fn encode(req: &DbRequest) -> Vec<u8> {
     wire_encode(req).expect("encode req")
 }
 pub(crate) fn decode(bytes: &[u8]) -> DbResponse {
-    decode_db_response(bytes).expect("decode response").0
+    wire_decode(bytes).expect("decode response")
 }
 pub(crate) fn execute_built(db: &str, batch: BatchRequest) -> DbRequest {
     DbRequest::Execute {
@@ -194,9 +194,9 @@ pub(crate) fn sub_id_of(resp: &shamir_query_types::batch::BatchResponse, alias: 
 pub(crate) async fn next_push(
     rx: &mut UnboundedReceiver<Vec<u8>>,
     dur: Duration,
-) -> Option<PushEnvelope> {
+) -> Option<SubscriptionPush> {
     let frame = timeout(dur, rx.recv()).await.ok().flatten()?;
-    Some(rmp_serde::from_slice(&frame).expect("decode push envelope"))
+    Some(decode_push(&frame).expect("decode push envelope"))
 }
 
 /// Wait for the first `Event` frame for `sub_id`, draining other kinds
@@ -205,7 +205,7 @@ pub(crate) async fn next_event_for(
     rx: &mut UnboundedReceiver<Vec<u8>>,
     sub_id: u64,
     dur: Duration,
-) -> Option<PushEnvelope> {
+) -> Option<SubscriptionPush> {
     let deadline = tokio::time::Instant::now() + dur;
     loop {
         let now = tokio::time::Instant::now();
@@ -214,7 +214,7 @@ pub(crate) async fn next_event_for(
         }
         let remaining = deadline - now;
         let env = next_push(rx, remaining).await?;
-        if env.sub == sub_id && env.push == PushKind::Event {
+        if env.sub == sub_id && env.kind == PushKind::Event {
             return Some(env);
         }
         // Otherwise keep draining.

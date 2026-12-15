@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_connect::server::conn_services::{PushRejected, PushSink};
 use shamir_db::access::Actor;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
@@ -21,8 +20,9 @@ use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
 use shamir_query_types::subscription_wire::{
-    decode_push, decode_subscription_data, SubscriptionData, SubscriptionDataOp,
+    decode_push, decode_subscription_data, SubscriptionData,
 };
+use shamir_query_types::subscription_wire::{PushKind, SubscriptionPush};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_tx::{ChangelogEvent, JournalRead};
 use tokio::sync::{broadcast, mpsc, Notify};
@@ -33,7 +33,7 @@ use crate::subscriptions::journal_source::JournalSource;
 use crate::subscriptions::payload::hex_encode;
 use crate::subscriptions::push::try_push_event;
 use crate::subscriptions::registry::SubscriptionRegistry;
-use crate::subscriptions::BridgeProfile;
+use crate::subscriptions::tests::payload::payload_numeric_tests::op_str;
 
 // Controllable source, not an ordering implementation: each response and expected
 // range start is supplied by the test. Engine hooks are cfg(test)/pub(crate) in
@@ -305,13 +305,13 @@ async fn journal_gap_and_read_error_are_terminal_without_suffix() {
 
 struct Sink {
     rejected: Notify,
-    frames: mpsc::Sender<PushEnvelope>,
+    frames: mpsc::Sender<SubscriptionPush>,
 }
 
 impl PushSink for Sink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
         let envelope = decode_push(&frame).unwrap();
-        if envelope.push == PushKind::Event && envelope.seq == 1 {
+        if envelope.kind == PushKind::Event && envelope.seq == 1 {
             self.rejected.notify_one();
             return Err(PushRejected);
         }
@@ -366,7 +366,7 @@ async fn rejected_second_frame_does_not_advance_event_cursor() {
         observed.try_recv().unwrap().data.as_deref(),
         Some(b"first".as_slice()),
     );
-    assert_eq!(observed.try_recv().unwrap().push, PushKind::SlowConsumer);
+    assert_eq!(observed.try_recv().unwrap().kind, PushKind::SlowConsumer);
     assert!(observed.try_recv().is_err());
 }
 
@@ -408,13 +408,6 @@ struct RecordsEvent {
     commit_version: u64,
 }
 
-fn op_str(op: SubscriptionDataOp) -> String {
-    match op {
-        SubscriptionDataOp::Put => "put".to_owned(),
-        SubscriptionDataOp::Delete => "delete".to_owned(),
-    }
-}
-
 fn decode_records(bytes: &[u8], codec: BodyCodec) -> RecordsEvent {
     let mut row: RecordsEvent = match codec {
         BodyCodec::Named => shamir_query_types::wire::codec::wire_decode(bytes).unwrap(),
@@ -453,7 +446,7 @@ struct KeysEvent {
     commit_version: u64,
 }
 
-fn decode_keys(frame: &PushEnvelope, codec: BodyCodec) -> KeysEvent {
+fn decode_keys(frame: &SubscriptionPush, codec: BodyCodec) -> KeysEvent {
     let bytes = frame.data.as_deref().unwrap();
     let mut row: KeysEvent = match codec {
         BodyCodec::Named => shamir_query_types::wire::codec::wire_decode(bytes).unwrap(),
@@ -474,7 +467,7 @@ fn decode_keys(frame: &PushEnvelope, codec: BodyCodec) -> KeysEvent {
 struct SnapshotSink {
     entered: Notify,
     released: AtomicBool,
-    frames: mpsc::Sender<PushEnvelope>,
+    frames: mpsc::Sender<SubscriptionPush>,
 }
 
 impl PushSink for SnapshotSink {
@@ -558,7 +551,7 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         frame = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let frame = numeric_events.recv().await.expect("numeric stream");
-                if frame.push == PushKind::Event {
+                if frame.kind == PushKind::Event {
                     let snapshot_keys = decode_keys(&frame, BodyCodec::Numeric);
                     assert_eq!(snapshot_keys.table, "users");
                     // Snapshot rows carry the record `_id` as the key.
@@ -570,7 +563,7 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
             }
         }) => frame.expect("numeric ready deadline"),
     };
-    assert_eq!(records_ready.push, PushKind::Ready);
+    assert_eq!(records_ready.kind, PushKind::Ready);
     tokio::select! {
         biased;
         () = &mut named => panic!("named bridge terminated before snapshot rejection"),
@@ -599,13 +592,13 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         () = &mut named => panic!("named bridge terminated before snapshot retry"),
         frame = named_events.recv() => frame.expect("named snapshot event"),
     };
-    assert_eq!(snapshot.push, PushKind::Event);
+    assert_eq!(snapshot.kind, PushKind::Event);
     let named_ready = tokio::select! {
         biased;
         () = &mut named => panic!("named bridge terminated before ready delivery"),
         frame = named_events.recv() => frame.expect("named ready frame"),
     };
-    assert_eq!(named_ready.push, PushKind::Ready);
+    assert_eq!(named_ready.kind, PushKind::Ready);
     assert_eq!(named_ready.sub, 1);
     assert_eq!(named_ready.seq, 1);
     let live = tokio::select! {
@@ -613,13 +606,13 @@ async fn snapshot_handoff_uses_pre_query_cut_and_preserves_ready_order() {
         () = &mut named => panic!("named bridge terminated before live delivery"),
         frame = named_events.recv() => frame.expect("named live frame"),
     };
-    assert_eq!(live.push, PushKind::Event);
+    assert_eq!(live.kind, PushKind::Event);
     let numeric_live = tokio::select! {
         biased;
         () = &mut records => panic!("numeric bridge terminated before live event"),
         frame = numeric_events.recv() => frame.expect("numeric live"),
     };
-    assert_eq!(numeric_live.push, PushKind::Event);
+    assert_eq!(numeric_live.kind, PushKind::Event);
     let numeric_live_keys = decode_keys(&numeric_live, BodyCodec::Numeric);
     assert_eq!(numeric_live_keys.table, "users");
     assert_eq!(numeric_live_keys.op, "put");
@@ -705,7 +698,7 @@ async fn subscribers_with_distinct_cursors_are_isolated_from_rejected_sink() {
     assert_eq!(fast_states[0].cursor, 11);
     assert!(slow_frames.try_recv().is_err(), "slow sink remains blocked");
     assert!(slow.await.is_err());
-    assert_eq!(slow_frames.try_recv().unwrap().push, PushKind::SlowConsumer);
+    assert_eq!(slow_frames.try_recv().unwrap().kind, PushKind::SlowConsumer);
 }
 
 // A's delayed broadcast is released only AFTER both journal events reached
@@ -840,7 +833,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
             registry.clone(),
             BridgeProfile::with_inner(BodyCodec::Named),
         )));
-        assert_eq!(observed.recv().await.unwrap().push, PushKind::Ready);
+        assert_eq!(observed.recv().await.unwrap().kind, PushKind::Ready);
         receivers.push(observed);
     }
     let mut versions = Vec::new();
@@ -870,7 +863,7 @@ async fn many_real_bridges_reuse_filters_and_resume_inclusively() {
         };
         for (offset, version) in expected.into_iter().enumerate() {
             let frame = receiver.recv().await.unwrap();
-            assert_eq!(frame.push, PushKind::Event);
+            assert_eq!(frame.kind, PushKind::Event);
             let payload: Version = rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap();
             assert_eq!(payload.commit_version, version);
             assert_eq!(frame.seq, u64::try_from(offset).unwrap() + 1);

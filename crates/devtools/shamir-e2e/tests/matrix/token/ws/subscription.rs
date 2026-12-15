@@ -20,8 +20,8 @@ use shamir_client::{
     CURRENT_QUERY_LANG_VERSION,
 };
 use shamir_connect::common::envelope::RequestEnvelope;
-use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::token::TokenMode;
+use shamir_query_types::subscription_wire::PushKind;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::TableRef;
 use shamir_test_diag::FlakeGuard;
@@ -363,14 +363,14 @@ async fn token_ws_numeric_subscription_lifecycle_with_pinned_request_bytes() {
         .await
         .expect("snapshot push timeout")
         .expect("snapshot push");
-    assert_eq!(snapshot.push, PushKind::Event);
+    assert_eq!(snapshot.kind, PushKind::Event);
     assert_eq!(snapshot.sub, sub);
     assert_eq!(snapshot.seq, 0);
     let ready = tokio::time::timeout(AWAIT, handle.next())
         .await
         .expect("ready push timeout")
         .expect("ready push");
-    assert_eq!(ready.push, PushKind::Ready);
+    assert_eq!(ready.kind, PushKind::Ready);
     assert_eq!(ready.sub, sub);
     assert_eq!(ready.seq, 1);
     guard.mark("snapshot then ready observed in order");
@@ -383,7 +383,7 @@ async fn token_ws_numeric_subscription_lifecycle_with_pinned_request_bytes() {
         .await
         .expect("live push timeout")
         .expect("live push");
-    assert_eq!(event.push, PushKind::Event);
+    assert_eq!(event.kind, PushKind::Event);
     assert_eq!(event.sub, sub);
     assert_eq!(event.seq, 2);
     guard.mark("live event observed");

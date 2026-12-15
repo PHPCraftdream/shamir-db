@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::dispatch::RequestHandler;
+use shamir_query_types::subscription_wire::PushKind;
 
 use shamir_query_builder::batch::subscribe::{SourceBuilder, Subscribe};
 use shamir_query_builder::batch::Batch;
@@ -69,7 +69,7 @@ async fn basic_subscribe_yields_event_on_insert() {
     let env = next_event_for(&mut rx, sub_id, Duration::from_millis(500))
         .await
         .expect("no Event push captured");
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
     assert_eq!(env.sub, sub_id);
 
     // Regression guard: the unfiltered Put path must also ship a de-interned
@@ -184,7 +184,7 @@ async fn filter_drops_unmatched_events() {
     let env = next_event_for(&mut rx, sub_id, Duration::from_millis(500))
         .await
         .expect("Delete-only subscription missed the delete Event");
-    assert_eq!(env.push, PushKind::Event);
+    assert_eq!(env.kind, PushKind::Event);
     assert_eq!(env.sub, sub_id);
 }
 

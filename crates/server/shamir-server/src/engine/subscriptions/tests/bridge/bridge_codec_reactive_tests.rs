@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_connect::server::conn_services::{PushRejected, PushSink};
 use shamir_db::access::Actor;
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
@@ -23,14 +22,15 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::batch::{BatchLimits, SubBatchOp};
 use shamir_query_types::subscribe::DeliverMode;
 use shamir_query_types::subscription_wire::{
-    decode_subscription_data, ReactiveError, SubscriptionData, SubscriptionDataOp,
+    decode_subscription_data, ReactiveError, SubscriptionData,
 };
+use shamir_query_types::subscription_wire::{PushKind, SubscriptionPush};
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::preflight::BodyCodec;
 
 use crate::subscriptions::bridge::bridge_task;
 use crate::subscriptions::registry::SubscriptionRegistry;
-use crate::subscriptions::BridgeProfile;
+use crate::subscriptions::tests::payload::payload_numeric_tests::op_str;
 
 #[derive(Debug, serde::Deserialize)]
 struct SnapshotRow {
@@ -39,13 +39,6 @@ struct SnapshotRow {
     key: QueryValue,
     value: Option<QueryValue>,
     commit_version: u64,
-}
-
-fn op_str(op: SubscriptionDataOp) -> String {
-    match op {
-        SubscriptionDataOp::Put => "put".to_owned(),
-        SubscriptionDataOp::Delete => "delete".to_owned(),
-    }
 }
 
 fn decode_snapshot(bytes: &[u8], codec: BodyCodec) -> SnapshotRow {
@@ -85,7 +78,7 @@ fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
     fields.get("key").cloned().unwrap_or_else(|| parsed.clone())
 }
 
-struct AcceptingSink(mpsc::Sender<PushEnvelope>);
+struct AcceptingSink(mpsc::Sender<SubscriptionPush>);
 
 impl PushSink for AcceptingSink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
@@ -100,13 +93,13 @@ impl PushSink for AcceptingSink {
 /// frames, so the test can observe the exact ack routing.
 struct DenyingSink {
     oversize_only: bool,
-    frames: mpsc::Sender<PushEnvelope>,
+    frames: mpsc::Sender<SubscriptionPush>,
 }
 
 impl PushSink for DenyingSink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
         let envelope = shamir_query_types::subscription_wire::decode_push(&frame).unwrap();
-        if envelope.push == PushKind::Event
+        if envelope.kind == PushKind::Event
             && (!self.oversize_only || envelope.data.as_deref().is_some_and(|d| d.len() > 4))
         {
             return Err(PushRejected);
@@ -132,11 +125,14 @@ async fn db_fixture() -> Arc<ShamirDb> {
     db
 }
 
-async fn wait_ready(observed: &mut mpsc::Receiver<PushEnvelope>, codec: BodyCodec) -> PushEnvelope {
+async fn wait_ready(
+    observed: &mut mpsc::Receiver<SubscriptionPush>,
+    codec: BodyCodec,
+) -> SubscriptionPush {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let frame = observed.recv().await.expect("subscription stream");
-            if frame.push == PushKind::Event {
+            if frame.kind == PushKind::Event {
                 // Snapshot events precede Ready on the same channel; assert
                 // the codec of every one of them instead of skipping blindly.
                 let snapshot = decode_snapshot(frame.data.as_deref().unwrap(), codec);
@@ -187,7 +183,7 @@ async fn reactive_batch_success_payloads_stay_per_codec() {
             () = &mut bridge => panic!("reactive bridge terminated before ready"),
             frame = wait_ready(&mut observed, codec) => frame,
         };
-        assert_eq!(ready.push, PushKind::Ready);
+        assert_eq!(ready.kind, PushKind::Ready);
         assert_eq!(ready.sub, 1);
         let mut live = Batch::new();
         live.insert("live", insert("users").row(doc! { "_id" => "live" }));
@@ -201,7 +197,7 @@ async fn reactive_batch_success_payloads_stay_per_codec() {
                 frame.expect("live deadline").expect("live event")
             }
         };
-        assert_eq!(event.push, PushKind::Event);
+        assert_eq!(event.kind, PushKind::Event);
         assert_eq!(event.sub, 1);
         assert_eq!(event.seq, ready.seq + 1);
         // Decode strictly with the SUBSCRIBER's codec: cross-codec bytes fail
@@ -280,7 +276,7 @@ async fn reactive_batch_failure_is_visible_and_per_codec() {
             () = &mut bridge => panic!("reactive bridge terminated before ready"),
             frame = wait_ready(&mut observed, codec) => frame,
         };
-        assert_eq!(ready.push, PushKind::Ready);
+        assert_eq!(ready.kind, PushKind::Ready);
         let mut live = Batch::new();
         live.insert("live", insert("users").row(doc! { "_id" => "live" }));
         db.execute_as(Actor::System, "test_db", &live.build())
@@ -293,7 +289,7 @@ async fn reactive_batch_failure_is_visible_and_per_codec() {
                 frame.expect("failure delivery deadline").expect("failure event")
             }
         };
-        assert_eq!(event.push, PushKind::Event);
+        assert_eq!(event.kind, PushKind::Event);
         assert_eq!(event.sub, 1);
         let bytes = event.data.as_deref().unwrap();
         let batch: Option<shamir_query_types::batch::BatchResponse> = match codec {
@@ -406,14 +402,14 @@ async fn denied_and_oversize_acks_close_and_release_per_codec() {
                         }
                     }
                 };
-                let done = frame.push == PushKind::Closed;
+                let done = frame.kind == PushKind::Closed;
                 assert_ne!(
-                    frame.push,
+                    frame.kind,
                     PushKind::Event,
                     "a denied event must never be accepted"
                 );
                 assert_eq!(frame.sub, 1);
-                seqs.push((frame.push, frame.seq));
+                seqs.push((frame.kind, frame.seq));
                 if done {
                     break;
                 }

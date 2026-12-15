@@ -48,10 +48,10 @@ async fn wire_matrix_public_client_post_auth_requests_are_numeric() {
             }
             if let Ok(view) = RequestEnvelopeView::from_msgpack(&frame) {
                 let body = view.req;
-                let codec = shamir_query_types::wire::preflight::sniff_root(body)
+                let codec = shamir_query_types::wire::preflight::sniff_root(&body)
                     .expect("DB body root is classified");
                 assert_eq!(codec, BodyCodec::Numeric, "public dial emits numeric only");
-                let _: DbRequest = wire_decode(body).expect("strict numeric DB request");
+                let _: DbRequest = wire_decode(&body).expect("strict numeric DB request");
                 request_capture
                     .lock()
                     .expect("capture lock")
@@ -101,7 +101,10 @@ async fn wire_matrix_public_client_post_auth_requests_are_numeric() {
     client.ping().await.expect("numeric ping succeeds");
     create_db_and_items(&client, "a5_byte_tap").await;
 
-    let requests = captures.lock().expect("capture lock").clone();
+    let requests = {
+        let captured = captures.lock().expect("capture lock");
+        captured.clone()
+    };
     assert!(requests.len() >= 3, "post-auth DB requests were captured");
     for body in requests.iter() {
         assert_eq!(
