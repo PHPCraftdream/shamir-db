@@ -38,7 +38,7 @@ import { QUERY_RECORD_ADAPTER } from './impl/c4k/query-record.js';
 // and the five adapter-owned structs (BatchResponse and the four
 // SchemaMigration* members; their modules live in `impl/c4l/`).
 import { BATCH_RESPONSE_ADAPTER } from './impl/c4l/batch-response.js';
-import { SCHEMA_MIGRATION_ADMIN_OP_ADAPTER } from './impl/c4n/schema-migration-admin-op.js';
+import { SCHEMA_MIGRATION_ADMIN_OP_ADAPTER } from './impl/c4d/schema-migration-admin-op.js';
 import { SCHEMA_MIGRATION_FUNCTION_DEPENDENCIES_ADAPTER } from './impl/c4l/schema-migration-function-dependencies.js';
 import { SCHEMA_MIGRATION_METADATA_ADAPTER } from './impl/c4l/schema-migration-metadata.js';
 import { SCHEMA_MIGRATION_OP_ADAPTER } from './impl/c4l/schema-migration-op.js';
