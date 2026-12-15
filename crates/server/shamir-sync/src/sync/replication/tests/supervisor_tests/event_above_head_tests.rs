@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use shamir_db::ShamirDb;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::ReplResponse;
 
 use crate::replication::error::ReplError;
@@ -83,7 +84,10 @@ async fn event_above_head_marks_resync_required_and_stays_stopped() {
     let follower = build_db().await;
     create_profile_and_subscription(&follower).await;
     let source = Arc::new(HeadBelowEventSource {
-        events: rmp_serde::to_vec_named(&single_insert_event()).unwrap(),
+        events: wire_encode(
+            &crate::replication::follower_loop::test_support::wire_events(&single_insert_event()),
+        )
+        .unwrap(),
         pulls: AtomicUsize::new(0),
     });
     let shared = source.clone();

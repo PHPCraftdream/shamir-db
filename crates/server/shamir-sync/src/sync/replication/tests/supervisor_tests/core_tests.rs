@@ -50,6 +50,7 @@ use shamir_query_builder::ddl::{
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::ReplResponse;
 use shamir_tx::{ChangeOp, ChangelogEvent, MvccStore, RecordChange};
 
@@ -692,7 +693,8 @@ async fn receipt_io_pause_retry_convergence() {
 
     let events = single_insert_event();
     let source = Arc::new(PartialSource {
-        events: rmp_serde::to_vec_named(&events).unwrap(),
+        events: wire_encode(&crate::replication::follower_loop::test_support::wire_events(&events))
+            .unwrap(),
         pulls: AtomicUsize::new(0),
     });
     let shared = source.clone();
@@ -789,7 +791,8 @@ async fn terminal_receipt_corruption_stops_supervisor_and_refuses_resume() {
 
     let events = single_insert_event();
     let source = Arc::new(PartialSource {
-        events: rmp_serde::to_vec_named(&events).unwrap(),
+        events: wire_encode(&crate::replication::follower_loop::test_support::wire_events(&events))
+            .unwrap(),
         pulls: AtomicUsize::new(0),
     });
     let shared = source.clone();

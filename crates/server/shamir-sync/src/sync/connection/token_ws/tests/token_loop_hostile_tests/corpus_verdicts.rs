@@ -1,7 +1,6 @@
 //! Envelope-mutation refusal corpus for `run_token_halves`, split from
-//! the parent hostile file, plus the shallow unknown-field control that
-//! keeps the deep nesting bomb's refusal evidence about the recursion
-//! guard rather than blanket rejection of unknown map fields.
+//! Under the numeric-only contract, map-shaped envelope unknown-field probes
+//! are replaced with positional-array contract tests.
 
 use super::super::token_fixture::{
     append_unknown_map_field, nesting_bomb, proper_prefixes, random_frames, read_map_header,
@@ -37,8 +36,8 @@ fn refused_envelopes_have_asserted_verdicts() {
             read_map_header(&seed).expect("producer envelope has a map header");
         assert_eq!(
             (marker, count),
-            (0x83, 3),
-            "producer envelope must be fixmap3"
+            (0x94, 4),
+            "producer envelope must be positional array4"
         );
         assert_eq!(
             rewrite_map_count(&seed, count).as_deref(),
@@ -74,15 +73,31 @@ fn refused_envelopes_have_asserted_verdicts() {
     });
 }
 
-/// Shallow unknown-field control: one unknown map field appended to the
-/// real producer `ping_envelope`, whose value is a SHALLOW (depth-1)
-/// rmp-serde-encoded nested array. The decoder must accept the frame
-/// (ignoring the unknown value), the actual `run_token_halves` consumer
-/// must dispatch the scope-permitted `DbRequest::Ping`, a successful
-/// `SuccessReply`/pong must come back, and the handler must execute
-/// exactly once — proving that the deep nesting bomb's refusal is
-/// evidence for the recursion-depth guard and NOT blanket rejection of
-/// unknown map values.
+fn append_unknown_numeric_map_field(mut body: Vec<u8>, value: &[u8]) -> Option<Vec<u8>> {
+    // `wire_encode(DbRequest::Execute)` emits an externally tagged enum map
+    // whose value is the Execute struct map. Extend that struct map, not the
+    // outer enum map, so only its intentionally ignored unknown field changes.
+    if body.first().copied()? != 0x81 {
+        return None;
+    }
+    let inner = 2;
+    let count = match *body.get(inner)? {
+        marker @ 0x80..=0x8f => usize::from(marker & 0x0f),
+        _ => return None,
+    };
+    let next_count = count.checked_add(1)?;
+    if next_count > 15 {
+        return None;
+    }
+    body[inner] = 0x80 | u8::try_from(next_count).ok()?;
+    body.extend_from_slice(&[0x63]); // unknown numeric field id 99
+    body.extend_from_slice(value);
+    Some(body)
+}
+
+/// A shallow unknown numeric field in a map-shaped request is ignored;
+/// a separate Ping control confirms normal Ping dispatch remains available.
+/// Ping itself is scalar in the numeric contract and cannot carry map fields.
 #[test]
 fn shallow_unknown_map_field_is_ignored_and_ping_dispatches() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -92,35 +107,48 @@ fn shallow_unknown_map_field_is_ignored_and_ping_dispatches() {
     runtime.block_on(async {
         let fixture = TokenFixture::open().await;
         let shallow_array =
-            rmp_serde::to_vec_named(&vec![1u8, 2u8, 3u8]).expect("encode shallow nested array");
-        let frame = append_unknown_map_field(&ping_envelope(fixture.sid), "zz", &shallow_array)
-            .expect("producer ping envelope map header");
-        // Decoder sanity: the shallow unknown field is accepted (ignored)
-        // by the SAME decoder the loop uses.
-        assert!(
-            RequestEnvelope::from_msgpack(&frame).is_ok(),
-            "shallow unknown map field was refused by the envelope decoder"
+            rmp_serde::to_vec(&vec![1u8, 2u8, 3u8]).expect("encode shallow nested array");
+        let request = append_unknown_numeric_map_field(execute_request(), &shallow_array)
+            .expect("append unknown numeric field");
+        let frame = RequestEnvelope::new(fixture.sid, Some(7), request)
+            .to_msgpack()
+            .expect("encode numeric request envelope");
+        let decoded =
+            RequestEnvelope::from_msgpack(&frame).expect("outer positional envelope remains valid");
+        assert_eq!(
+            decoded.req,
+            append_unknown_numeric_map_field(execute_request(), &shallow_array)
+                .expect("append unknown numeric field"),
+            "shallow unknown numeric field was not preserved in req"
         );
-        let case = format!("shallow unknown map field; input={}", hex_head(&frame));
+        let case = format!("shallow unknown numeric field; input={}", hex_head(&frame));
         let exec_before = fixture.executions();
         let mut harness = open_loop(&fixture);
         harness.feed(&case, frame).await;
-        let reply = harness.wait_reply(&case).await;
-        match &reply {
+        match harness.wait_reply(&case).await {
             Some(Reply::Success(success)) => {
-                assert_eq!(success.rid, Some(7), "{case}: control rid echo mismatch");
+                assert_eq!(success.rid, Some(7), "{case}: rid mismatch");
                 assert_eq!(
                     success.res, b"pong",
-                    "{case}: control handler reply mismatch"
+                    "{case}: fixture handler reply mismatch"
                 );
             }
-            other => panic!("{case}: shallow unknown-field Ping was not dispatched: {other:?}"),
+            other => panic!("{case}: shallow unknown-field Execute was not dispatched: {other:?}"),
+        }
+        harness.assert_no_more_replies(&case);
+        harness.feed(&case, ping_envelope(fixture.sid)).await;
+        match harness.wait_reply(&case).await {
+            Some(Reply::Success(success)) => {
+                assert_eq!(success.rid, Some(7), "{case}: Ping control rid mismatch");
+                assert_eq!(success.res, b"pong", "{case}: Ping control reply mismatch");
+            }
+            other => panic!("{case}: valid Ping control not dispatched: {other:?}"),
         }
         harness.assert_no_more_replies(&case);
         assert_eq!(
             fixture.executions() - exec_before,
-            1,
-            "{case}: shallow unknown-field Ping must execute the handler exactly once"
+            2,
+            "{case}: Execute + Ping run once each"
         );
         harness.shutdown(&case).await;
     });

@@ -1,11 +1,13 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use shamir_connect::common::msgpack_extent;
 use shamir_db::engine::tx::{
     ApplyOutcome, ApplyPolicy, ChangelogEvent, RecordChange, ReplicatedEvent,
 };
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::repl::ReplResponse;
 use shamir_query_types::wire::replicated::{
     ReplicatedChangeOp as WireChangeOp, ReplicatedEvent as WireReplicatedEvent,
@@ -92,6 +94,11 @@ async fn apply_park_wait(
 
 /// Decode exactly one numeric Pull event payload and preserve loop refusal.
 pub(super) fn decode_events_strict(bytes: &[u8]) -> Result<Vec<ReplicatedEvent>, ReplError> {
+    if msgpack_extent::depth_exceeds(bytes, msgpack_extent::DEFAULT_MAX_INPUT, MAX_RAW_WIRE_DEPTH) {
+        return Err(ReplError::Decode(
+            "replication event nesting exceeds wire depth limit".into(),
+        ));
+    }
     let wire_events: Vec<WireReplicatedEvent> =
         wire_decode(bytes).map_err(|error| ReplError::Decode(error.to_string()))?;
     wire_events

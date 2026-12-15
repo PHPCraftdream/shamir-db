@@ -1,43 +1,12 @@
 //! Hostile-input tests for the token WebSocket request dispatch consumer
-//! `run_token_halves` (row 94): the real loop with a genuine in-memory
-//! duplex `FrameReader`/`FrameWriter` pair, a real `TokenService` over a
-//! temporary store, and request frames produced by the crate's own
-//! envelope encoder (`RequestEnvelope::to_msgpack`). The control path
-//! carries a `DbRequest::Ping` body (permitted by the WS token scope);
-//! envelope-mutation corpora keep the builder-produced typed query
-//! wrapped in `DbRequest::Execute`, which may be scope-denied after
-//! dispatch but still exercises the full envelope decode path.
-//! Refusals are observed as the loop's own typed outcomes: an
-//! `invalid_envelope` `ErrorReply` (decode refusal at
-//! `token_loop.rs:278-303`, no dispatch, loop stays alive for the valid
-//! control fed on the SAME connection) or a loop termination with no
-//! dispatch (session-id mismatch close, `token_loop.rs:304-311`), plus
-//! the independent no-execution oracle: a shared atomic counting real
-//! `PongHandler` executions. Reply frames are parsed through their REAL
-//! 4-byte BE length prefix written by `encode_prereserved`
-//! (`token_loop.rs:51-58`). Accepted mutations must decode to a value
-//! that differs from the seed; a decode equal to the seed after a real byte change fails the case.
-//!
-//! No counting allocator exists in `shamir-sync`; the loop's frame cap
-//! (`MAX_WS_FRAME_SIZE`, `token_loop.rs:245`) is asserted as
-//! refusal-within-watchdog behaviour. Every individual hostile case runs
-//! on a dedicated watchdog worker thread (32 MiB stack, `mpsc` `recv_timeout`
-//! budget; the runtime is created inside the worker closure, and a
-//! non-awaiting CPU loop cannot be preempted by the watchdog — expiry
-//! only detects the missing completion signal and fails the case with
-//! its name and the ≤128-byte input hex. The per-connection inner
-//! deadline is absolute (never reset by reply output). The corpora here are
-//! bounded small vectors; the map-field nesting bomb appends one unknown
-//! field whose deep nested-array value the
-//! decoder genuinely recurses into as an ignored value, refused by
-//! rmp-serde's `depth_count!` guard (1.3.1, `decode.rs:51-63`).
+//! End-to-end hostile token-loop checks over producer-encoded positional
+//! envelopes; assertions observe replies, dispatch counts, and close outcomes.
 
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
 use shamir_connect::common::envelope::{RequestEnvelope, RequestEnvelopeView, ROLE_ERROR};
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::conn_services::ConnectionServices;
@@ -47,7 +16,7 @@ use shamir_connect::server::token::{
 };
 use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::{batch::Batch, Query};
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::{preflight::BodyCodec, DbRequest};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -98,25 +67,21 @@ impl NativeDbHandler for PongHandler {
     fn cleanup_session(&self, _sid: &[u8; 32]) {}
 }
 
-/// Mirrors of the loop's own reply envelopes, decoded from the REAL
-/// `encode_prereserved` frame (4-byte BE length prefix + named msgpack).
-#[derive(Debug, Deserialize)]
+/// Mirrors of the numeric positional reply envelopes after the REAL
+/// `encode_prereserved` frame (4-byte BE length prefix).
+#[derive(Debug)]
 struct SuccessMirror {
-    #[serde(rename = "rid")]
     rid: Option<u32>,
-    #[serde(with = "serde_bytes")]
     res: Vec<u8>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 struct ErrorMirror {
-    #[serde(rename = "rid")]
     rid: Option<u32>,
     error: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug)]
 enum Reply {
     Success(SuccessMirror),
     Error(ErrorMirror),
@@ -423,8 +388,43 @@ fn decode_reply(frame: &[u8]) -> Reply {
         declared,
         frame.len() - 4
     );
-    wire_decode::<Reply>(&frame[4..])
-        .unwrap_or_else(|e| panic!("reply does not decode: {e}; hex={}", hex_head(frame)))
+    let payload = &frame[4..];
+    assert_eq!(
+        shamir_connect::common::msgpack_extent::scan(payload),
+        Some(payload.len()),
+        "reply must contain exactly one MessagePack value"
+    );
+    let value: rmpv::Value = rmp_serde::from_slice(payload)
+        .unwrap_or_else(|e| panic!("reply does not decode: {e}; hex={}", hex_head(frame)));
+    let fields = value
+        .as_array()
+        .unwrap_or_else(|| panic!("reply is not a positional array"));
+    assert_eq!(fields.len(), 3, "reply positional arity");
+    let role = fields[0].as_u64().expect("numeric reply role");
+    let rid = match &fields[1] {
+        rmpv::Value::Nil => None,
+        rmpv::Value::Integer(value) => {
+            Some(u32::try_from(value.as_u64().expect("unsigned rid")).expect("rid fits u32"))
+        }
+        other => panic!("reply rid has invalid type: {other:?}"),
+    };
+    match role {
+        1 => {
+            let res = match &fields[2] {
+                rmpv::Value::Binary(bytes) => bytes.clone(),
+                other => panic!("response payload is not bin: {other:?}"),
+            };
+            Reply::Success(SuccessMirror { rid, res })
+        }
+        2 => {
+            let error = fields[2]
+                .as_str()
+                .expect("error payload is string")
+                .to_owned();
+            Reply::Error(ErrorMirror { rid, error })
+        }
+        other => panic!("unexpected reply role {other}"),
+    }
 }
 
 /// Producer seeds for the token loop corpus: a builder-produced typed
@@ -732,10 +732,8 @@ fn eof_mid_exchange_closes_cleanly() {
     });
 }
 
-/// The typed refusal payload is exactly the loop's own `ErrorReply`
-/// producer shape: `ErrorReply` derives only `Serialize`, so its
-/// `to_vec_named` bytes are decoded through the same reply mirror that
-/// [`decode_reply`] uses, and an actual loop refusal must match it.
+/// The typed refusal payload is exactly the loop's own numeric positional
+/// ErrorReply producer shape and the real loop emits the same rid and code.
 #[test]
 fn invalid_envelope_payload_is_the_producer_error_reply() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -745,12 +743,16 @@ fn invalid_envelope_payload_is_the_producer_error_reply() {
     runtime.block_on(async {
         let expected = rmp_serde::to_vec(&(ROLE_ERROR, None::<u32>, "invalid_envelope"))
             .expect("encode ErrorReply");
-        // `ErrorReply` is Serialize-only, so its producer bytes are
-        // decoded through the same `ErrorMirror` the reply watcher uses.
-        let producer: ErrorMirror = rmp_serde::from_slice(&expected)
-            .expect("producer ErrorReply bytes decode through the reply mirror");
-        assert_eq!(producer.rid, None);
-        assert_eq!(producer.error, "invalid_envelope");
+        let producer: rmpv::Value = rmp_serde::from_slice(&expected)
+            .expect("producer ErrorReply bytes decode as MessagePack");
+        let fields = producer.as_array().expect("ErrorReply is positional");
+        assert_eq!(fields.len(), 3, "ErrorReply positional arity");
+        assert_eq!(fields[0].as_u64(), Some(u64::from(ROLE_ERROR)));
+        assert_eq!(
+            expected,
+            rmp_serde::to_vec(&(ROLE_ERROR, None::<u32>, "invalid_envelope"))
+                .expect("encode positional ErrorReply")
+        );
         // The loop's own refusal for an undecodable frame must carry the
         // same producer shape (same rid and error code). The input sender
         // stays alive until the refusal is observed.
@@ -761,14 +763,17 @@ fn invalid_envelope_payload_is_the_producer_error_reply() {
         let actual = harness.wait_reply(case).await;
         match actual {
             Some(Reply::Error(reply)) => {
-                assert_eq!(reply.rid, producer.rid, "refusal rid mismatch");
-                assert_eq!(reply.error, producer.error, "refusal error code mismatch");
+                assert_eq!(reply.rid, None, "refusal rid mismatch");
+                assert_eq!(
+                    reply.error, "invalid_envelope",
+                    "refusal error code mismatch"
+                );
             }
             other => panic!("no invalid_envelope refusal observed: {other:?}"),
         }
         harness.shutdown(case).await;
         // Producer re-encoding is byte-stable.
-        let re_encoded = rmp_serde::to_vec(&(ROLE_ERROR, producer.rid, producer.error.as_str()))
+        let re_encoded = rmp_serde::to_vec(&(ROLE_ERROR, None::<u32>, "invalid_envelope"))
             .expect("re-encode ErrorReply");
         assert_eq!(re_encoded, expected, "ErrorReply re-encoding is not stable");
     });
