@@ -35,6 +35,7 @@ import {
   schemaMigration,
   migrationDdl,
 } from '../model/index.js';
+import { encodeDbResponse } from '../../../../support/wire-dict/root/response.js';
 
 // ── raw reply helpers (server-shaped result records ONLY) ───────────
 
@@ -670,6 +671,23 @@ describe('application-schema migration client (deterministic fixture)', () => {
  * must produce the SAME public result as the named records used above.
  */
 describe('application-schema migration client over typed numeric replies', () => {
+  async function answerNumeric(
+    f: Awaited<ReturnType<typeof fixture>>,
+    alias: string,
+    record: unknown,
+  ): Promise<void> {
+    await f.nextRequest();
+    f.respondNumeric(encodeDbResponse({
+      kind: 'batch',
+      response: {
+        id: 1,
+        results: { [alias]: { records: [record] } },
+        execution_plan: [],
+        execution_time_us: 0,
+      },
+    }));
+  }
+
   /** Typed status of a truly empty journal (adapter projected form). */
   function typedEmptyJournal(identity: string): Record<string, unknown> {
     return {
@@ -691,14 +709,14 @@ describe('application-schema migration client over typed numeric replies', () =>
 
       // status: the typed empty-journal record is coverage `empty`.
       const statusPromise = migrations.status('db');
-      await answer(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
+      await answerNumeric(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
       const view = await statusPromise;
       expect(view.coverage.kind).toBe('empty');
 
       // plan: typed status preflight, then a typed plan reply echoing M1.
       const planPromise = migrations.plan('db');
-      await answer(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
-      await answer(f, PLAN_ALIAS, {
+      await answerNumeric(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
+      await answerNumeric(f, PLAN_ALIAS, {
         typedReply: 6,
         protocol_version: 1,
         migration: {
@@ -738,7 +756,7 @@ describe('application-schema migration client over typed numeric replies', () =>
       );
       const applyRequest = await f.nextRequest();
       expectSchemaEntry(applyRequest, APPLY_ALIAS);
-      f.respond({
+      f.respondNumeric(encodeDbResponse({
         kind: 'batch',
         response: {
           id: 1,
@@ -762,7 +780,7 @@ describe('application-schema migration client over typed numeric replies', () =>
           execution_plan: [],
           execution_time_us: 0,
         },
-      });
+      }));
       const applied = await applyPromise;
       expect(applied.migration_id).toBe(M2);
       expect(applied.ordinal).toBe(2n);
@@ -779,12 +797,12 @@ describe('application-schema migration client over typed numeric replies', () =>
       const migrations = runner(f.client, makeSet());
       // A plan record (typedReply 6) answered to the status reader.
       const statusPromise = migrations.status('db');
-      await answer(f, STATUS_ALIAS, {
+      await answerNumeric(f, STATUS_ALIAS, {
         typedReply: 6,
         protocol_version: 1,
         migration: { id: M1, ordinal: 1, display_name: '', canonical_version: 1 },
         checksum: new Uint8Array(32),
-        predecessor: { ordinal: 0, checksum: new Uint8Array(32) },
+        predecessor: { migration_id: null, ordinal: 0, checksum: new Uint8Array(32) },
         operations: [],
         warnings: [],
       });

@@ -91,8 +91,8 @@ const PLANNED_OPERATION_FIELDS: readonly ReplyField[] = [
   { index: 1, wire: 'operation_kind', kind: 'string', req: true },
   { index: 2, wire: 'target', kind: 'string', req: true },
   { index: 3, wire: 'work_bound', kind: 'u64', req: false },
-  { index: 4, wire: 'dependent_functions', kind: 'strVec', req: true },
-  { index: 5, wire: 'affected_database_registrations', kind: 'strVec', req: true },
+  { index: 4, wire: 'dependent_functions', kind: 'strVec', req: true, skipEmpty: true },
+  { index: 5, wire: 'affected_database_registrations', kind: 'strVec', req: true, skipEmpty: true },
 ];
 
 const PLAN_FIELDS: readonly ReplyField[] = [
