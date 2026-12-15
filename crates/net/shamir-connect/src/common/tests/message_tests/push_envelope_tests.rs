@@ -16,9 +16,7 @@ fn role_tagged_envelopes_match_canonical_vectors() {
         request
     );
     assert_eq!(
-        RequestEnvelopeView::from_msgpack(&request_bytes)
-            .unwrap()
-            .req,
+        RequestEnvelopeView::from_msgpack(&request_bytes).unwrap().req,
         vec![0xaa, 0xbb]
     );
     let sid = [0; 32];
@@ -43,28 +41,28 @@ fn role_tagged_envelopes_match_canonical_vectors() {
         "9302c0af696e76616c69645f72657175657374"
     );
     assert_eq!(ErrorEnvelope::from_msgpack(&error_bytes).unwrap(), error);
-    let push_payload = rmp_serde::to_vec(&(
-        3u8,
+    let outer = rmpv::Value::Array(vec![
+        rmpv::Value::from(3u64),
         rmpv::Value::Map(vec![
             (rmpv::Value::from(0u64), rmpv::Value::from(3u64)),
             (rmpv::Value::from(1u64), rmpv::Value::from(1u64)),
             (rmpv::Value::from(2u64), rmpv::Value::from(2u64)),
         ]),
-    ))
-    .unwrap();
+    ]);
+    let push_payload = rmp_serde::to_vec(&outer).unwrap();
     assert_eq!(hex::encode(push_payload), "920383000301010202");
 }
 
 #[test]
 fn tagged_outer_push_bytes_are_canonical() {
-    let push_payload = rmp_serde::to_vec(&(
-        3u8,
+    let push_payload = rmp_serde::to_vec(&rmpv::Value::Array(vec![
+        rmpv::Value::from(3u64),
         rmpv::Value::Map(vec![
             (rmpv::Value::from(0u64), rmpv::Value::from(3u64)),
             (rmpv::Value::from(1u64), rmpv::Value::from(1u64)),
             (rmpv::Value::from(2u64), rmpv::Value::from(2u64)),
         ]),
-    ))
+    ]))
     .unwrap();
     assert_eq!(hex::encode(push_payload), "920383000301010202");
 }

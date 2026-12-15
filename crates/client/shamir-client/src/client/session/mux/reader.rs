@@ -3,8 +3,9 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use serde::Deserialize;
 use rmpv::Value;
+use serde::Deserialize;
+use tokio::sync::oneshot;
 
 use shamir_connect::common::envelope::{ROLE_ERROR, ROLE_PUSH, ROLE_RESPONSE};
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
@@ -40,7 +41,6 @@ enum DemuxResult {
     Push(PushEnvelope),
 }
 
-/// The role ID, and not payload shape or request history, determines routing.
 fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
     let mut decoder = rmp_serde::Deserializer::new(Cursor::new(buf));
     let value = Value::deserialize(&mut decoder).ok()?;
@@ -50,7 +50,7 @@ fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
     let fields = value.as_array()?;
     let role = fields.first()?.as_u64()?;
     match role {
-        ROLE_RESPONSE as u64 if fields.len() == 3 => {
+        role if role == u64::from(ROLE_RESPONSE) && fields.len() == 3 => {
             let rid = decode_optional_rid(&fields[1])?;
             let Value::Binary(payload) = &fields[2] else {
                 return None;
@@ -60,19 +60,36 @@ fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
                 payload: payload.clone(),
             })
         }
-        ROLE_ERROR as u64 if fields.len() == 3 => {
+        role if role == u64::from(ROLE_ERROR) && fields.len() == 3 => {
             let rid = decode_optional_rid(&fields[1])?;
             let error = fields[2].as_str()?.to_owned();
             Some(DemuxResult::Error { rid, error })
         }
-        ROLE_PUSH as u64 if fields.len() == 2 => {
+        role if role == u64::from(ROLE_PUSH) && fields.len() == 2 => {
             let payload = rmp_serde::to_vec(&fields[1]).ok()?;
-            decode_push(&payload)
-                .map(push_root_to_envelope)
-                .map(DemuxResult::Push)
-                .ok()
+            let push = decode_push(&payload).ok()?;
+            Some(DemuxResult::Push(push_root_to_envelope(push)))
         }
         _ => None,
+    }
+}
+
+fn push_root_to_envelope(
+    push: shamir_query_types::subscription_wire::SubscriptionPush,
+) -> PushEnvelope {
+    let kind = match push.kind {
+        WirePushKind::Event => PushKind::Event,
+        WirePushKind::Gap => PushKind::Gap,
+        WirePushKind::SlowConsumer => PushKind::SlowConsumer,
+        WirePushKind::Ready => PushKind::Ready,
+        WirePushKind::Closed => PushKind::Closed,
+    };
+    PushEnvelope {
+        push: kind,
+        sub: push.sub,
+        seq: push.seq,
+        data: push.data,
+        gap_at: push.gap_at,
     }
 }
 

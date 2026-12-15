@@ -40,7 +40,7 @@ pub struct RequestEnvelope {
     /// `rid` is an unsigned 32-bit integer or nil.
     #[serde(rename = "rid", default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<u32>,
-    /// Request bytes. The body is not decoded or re-encoded here.
+    /// Request body bytes; this wrapper does not decode or re-encode them.
     #[serde(with = "serde_bytes")]
     pub req: Vec<u8>,
 }
@@ -121,7 +121,7 @@ impl RequestEnvelope {
 
 /// Borrowed request envelope for positional encoding.
 ///
-/// A borrowed representation is used by the Rust client writer.
+/// `req` bytes are already encoded; this wrapper does not modify the body.
 ///
 /// ```rust,ignore
 /// let sid: [u8; 32] = /* from auth_ok */;
@@ -143,13 +143,13 @@ pub struct RequestEnvelopeRef<'a> {
     /// `rid` is an unsigned 32-bit integer or nil.
     #[serde(rename = "rid", default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<u32>,
-    /// One request body as a byte string.
+    /// Request body bytes; this wrapper does not decode or re-encode them.
     #[serde(with = "serde_bytes")]
     pub req: &'a [u8],
 }
 
 impl<'a> RequestEnvelopeRef<'a> {
-    /// Encode a request in the canonical array form.
+    /// Encode one request array without re-encoding the body bytes.
     pub fn to_msgpack(&self) -> Result<Vec<u8>> {
         rmp_serde::to_vec(&(
             ROLE_REQUEST,
@@ -161,7 +161,7 @@ impl<'a> RequestEnvelopeRef<'a> {
     }
 }
 
-/// A strict positional request view decoded into owned fields.
+/// Decoded positional request fields for dispatch.
 #[derive(Debug)]
 pub struct RequestEnvelopeView {
     /// Session id bytes (`sid`).
