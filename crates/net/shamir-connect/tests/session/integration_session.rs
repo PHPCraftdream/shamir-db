@@ -1,6 +1,8 @@
 //! Integration tests for Session + dispatch + per-request validity check (§7.5).
 
-use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::{
+    ErrorEnvelope, RequestEnvelope, RequestEnvelopeView, ResponseEnvelope,
+};
 use shamir_connect::common::time::{ns, UnixNanos};
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
@@ -471,24 +473,13 @@ fn admit_zero_cap_disables_eviction() {
 /// Optim #4: invalid session_id length is rejected.
 #[test]
 fn request_envelope_view_rejects_wrong_session_id_length() {
-    use serde::Serialize;
-    use shamir_connect::common::envelope::RequestEnvelopeView;
-
-    #[derive(Serialize)]
-    struct Bad {
-        #[serde(with = "serde_bytes", rename = "sid")]
-        session_id: Vec<u8>,
-        #[serde(rename = "rid", skip_serializing_if = "Option::is_none")]
-        request_id: Option<u32>,
-        #[serde(with = "serde_bytes")]
-        req: Vec<u8>,
-    }
-    let bad = Bad {
-        session_id: vec![0u8; 16], // too short
-        request_id: None,
-        req: vec![],
-    };
-    let bytes = rmp_serde::to_vec_named(&bad).unwrap();
+    let bytes = rmp_serde::to_vec(&(
+        0u8,
+        serde_bytes::Bytes::new(&vec![0u8; 16]),
+        None::<u32>,
+        serde_bytes::Bytes::new(&[]),
+    ))
+    .unwrap();
     let view = RequestEnvelopeView::from_msgpack(&bytes).unwrap();
     assert!(view.session_id_array().is_err());
 }

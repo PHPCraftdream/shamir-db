@@ -112,9 +112,7 @@ async fn send_request_collect_pushes(
         let tokio_tungstenite::tungstenite::Message::Binary(bytes) = message else {
             panic!("expected binary reply, got {message:?}");
         };
-        let fields: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-            rmp_serde::from_slice(&bytes).expect("binary WebSocket map");
-        if fields.contains_key("push") {
+        if decode_push(&bytes).is_ok() {
             assert_push(&bytes, "subscription push while waiting for reply");
             pushes.push(bytes.to_vec());
             continue;
@@ -144,12 +142,8 @@ async fn send_request(
 }
 
 fn assert_push(bytes: &[u8], context: &str) {
-    let push: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(bytes).expect(context);
-    assert!(
-        push.contains_key("push") && push.contains_key("sub") && push.contains_key("seq"),
-        "{context}"
-    );
+    let push = decode_push(bytes).unwrap_or_else(|error| panic!("{context}: {error}"));
+    assert!(push.sub > 0, "{context}: push identifies its subscription");
 }
 
 #[derive(Deserialize)]

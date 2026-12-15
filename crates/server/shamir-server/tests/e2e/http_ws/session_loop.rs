@@ -111,12 +111,6 @@ pub(super) async fn send_request(
         Some(rid),
         "unexpected response request id"
     );
-    let raw_map: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(&bytes).expect("raw response map");
-    assert_eq!(
-        raw_map.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["res", "rid"]
-    );
     bytes.to_vec()
 }
 

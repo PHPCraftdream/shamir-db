@@ -255,21 +255,12 @@ fn expect_key(payload: &[u8], cursor: &mut usize, key: &[u8], str_marker: u8) {
 
 // --- the legs ----------------------------------------------------------------
 
-/// The exact success-envelope bytes for one request id and one body:
-/// fixmap2(0x82) "rid"(0xa3 72 69 64) fixint "res"(0xa3 72 65 73)
-/// bin8(len) + body.
-///
-/// Recount (1): 1 + 4 + 1 + 4 + 2 + N bytes. Recount (2): map header 1,
-/// key `rid` 4 (0xa3 + 3 chars), rid 1, key `res` 4 (0xa3 + 3), bin
-/// header 2, body N → 1+4+1+4+2+N.
+/// Exact positional success-envelope bytes: `[1, rid, bin(body)]`.
 fn success_envelope_bytes(rid: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![
-        0x82, 0xa3, b'r', b'i', b'd', rid, 0xa3, b'r', b'e', b's', 0xc4,
-    ];
     assert!(body.len() < 256, "test bodies stay in bin8 range");
-    out.push(body.len() as u8);
+    let mut out = vec![0x93, 0x01, rid, 0xc4, body.len() as u8];
     out.extend_from_slice(body);
-    assert_eq!(out.len(), 1 + 4 + 1 + 4 + 2 + body.len(), "recount");
+    assert_eq!(out.len(), 5 + body.len(), "recount");
     out
 }
 
@@ -557,7 +548,17 @@ async fn token_ws_public_connect_sets_codec_on_the_session() {
             .expect("relay join timeout")
             .expect("relay task");
         let captured = captured_result.expect("captured frame");
-        assert_eq!(captured.len(), 51, "numeric envelope length");
+        // The positional request is `[0, bin32(sid), rid, bin(req)]`;
+        // the captured Ping request has a 32-byte sid and 1-byte body.
+        let mut expected = vec![0x94, 0x00, 0xc4, 0x20];
+        expected.extend_from_slice(&[0; 32]);
+        expected.push(0x01);
+        expected.extend_from_slice(&[0xc4, 0x01, 0x00]);
+        assert_eq!(
+            captured.len(),
+            expected.len(),
+            "numeric request envelope length"
+        );
         let envelope = RequestEnvelope::from_msgpack(&captured).expect("request envelope");
         assert_eq!(envelope.req, expected, "wire body for {codec:?}");
         ping_result.expect("ping succeeds");
