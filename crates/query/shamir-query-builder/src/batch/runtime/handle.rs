@@ -35,6 +35,16 @@ impl Handle {
         }
     }
 
+    /// Test-only handle for a numeric op slot, without a backing [`Batch`].
+    ///
+    /// Response-side tests need to key lookups by [`Handle`] without
+    /// registering ops; production code must always use handles returned
+    /// by `Batch` registration.
+    #[cfg(test)]
+    pub(crate) fn for_slot(alias: impl Into<String>, slot: u64) -> Self {
+        Self::new(alias, slot)
+    }
+
     /// Reference a column across all result rows.
     pub fn column(
         &self,

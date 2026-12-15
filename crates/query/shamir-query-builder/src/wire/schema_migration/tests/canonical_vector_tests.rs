@@ -25,6 +25,31 @@ fn string_field(case: &serde_json::Value, key: &str) -> String {
     case[key].as_str().unwrap().to_owned()
 }
 
+/// Hash-based deterministic field dictionary for schema-rule lowering.
+fn ddl_fid(name: &str) -> shamir_query_types::read::FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    shamir_query_types::read::FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+struct DdlDict;
+
+impl crate::dict::FieldResolver for DdlDict {
+    fn field(
+        &self,
+        name: &str,
+    ) -> Result<shamir_query_types::read::FieldId, crate::dict::DictError> {
+        Ok(ddl_fid(name))
+    }
+}
+
+fn scope() -> std::rc::Rc<dyn crate::dict::FieldResolver> {
+    std::rc::Rc::new(DdlDict)
+}
+
 /// Rebuild the typed bodies of one fixture case from the DDL builders.
 fn bodies_for_case(case: &serde_json::Value) -> Vec<SchemaMigrationBody> {
     match string_field(case, "name").as_str() {
@@ -217,7 +242,11 @@ fn all_nineteen_kinds(case: &serde_json::Value) -> SchemaMigrationBody {
             .unwrap(),
         ddl::rename_table("t", "u").build(),
         ddl::create_index("ix", "t")
-            .fts(vec!["a".to_owned()], ddl::Tokenizer::Whitespace)
+            .fts(
+                scope().as_ref(),
+                vec!["a".to_owned()],
+                ddl::Tokenizer::Whitespace,
+            )
             .unwrap(),
         ddl::drop_index("ix", "t")
             .hmac("tag")
@@ -228,9 +257,11 @@ fn all_nineteen_kinds(case: &serde_json::Value) -> SchemaMigrationBody {
         ddl::set_table_schema("t").build(),
         ddl::add_schema_rule("t")
             .rule(ddl::field(["a"]).f64_type().min_f64(1.0).max_f64(-0.0))
-            .build()
+            .build(scope().as_ref())
             .unwrap(),
-        ddl::remove_schema_rule("t", ["a"]).build(),
+        ddl::remove_schema_rule("t", ["a"])
+            .build(scope().as_ref())
+            .unwrap(),
         ddl::create_function("f")
             .source("fn f() {}")
             .build()

@@ -77,18 +77,18 @@ fn ddl_create_index_matches_op() {
             b.create_index(
                 "idx",
                 ddl::create_index("email_idx", "users")
-                    .field("email")
-                    .unique()
-                    .repo("main"),
+                    .repo("main")
+                    .unique_index(scope().as_ref(), vec![vec!["email".to_string()]])
+                    .expect("typed unique index builds"),
             );
         },
         |b| {
             b.op(
                 "idx",
                 ddl::create_index("email_idx", "users")
-                    .field("email")
-                    .unique()
-                    .repo("main"),
+                    .repo("main")
+                    .unique_index(scope().as_ref(), vec![vec!["email".to_string()]])
+                    .expect("typed unique index builds"),
             );
         },
     );
@@ -354,9 +354,9 @@ fn mixed_ddl_and_dml_batch() {
     b1.create_index(
         "mk_idx",
         ddl::create_index("email_idx", "users")
-            .field("email")
-            .unique()
-            .repo("main"),
+            .repo("main")
+            .unique_index(scope().as_ref(), vec![vec!["email".to_string()]])
+            .expect("typed unique index builds"),
     );
     b1.chmod(
         "perm",
@@ -373,9 +373,9 @@ fn mixed_ddl_and_dml_batch() {
     b2.op(
         "mk_idx",
         ddl::create_index("email_idx", "users")
-            .field("email")
-            .unique()
-            .repo("main"),
+            .repo("main")
+            .unique_index(scope().as_ref(), vec![vec!["email".to_string()]])
+            .expect("typed unique index builds"),
     );
     b2.op(
         "perm",

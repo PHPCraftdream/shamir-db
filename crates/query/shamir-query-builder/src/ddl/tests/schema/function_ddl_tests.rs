@@ -13,6 +13,35 @@ use crate::write::BuilderError;
 
 use crate::ddl::tests::helpers::roundtrip;
 
+use shamir_query_types::read::{FieldId, IdPath};
+use std::rc::Rc;
+
+/// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl crate::dict::FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, crate::dict::DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> Rc<dyn crate::dict::FieldResolver> {
+    Rc::new(TestDict)
+}
+
+fn id_path(segments: &[&str]) -> IdPath {
+    IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path")
+}
+
 // ============================================================================
 // Function DDL
 // ============================================================================
@@ -232,8 +261,8 @@ fn builder_composes_with_batch() {
     batch.op(
         "idx",
         ddl::create_index("email_idx", "users")
-            .field("email")
-            .unique(),
+            .unique_index(scope().as_ref(), vec![vec!["email".to_string()]])
+            .expect("typed unique index builds"),
     );
     let req = batch.build();
     assert_eq!(req.queries.len(), 4);

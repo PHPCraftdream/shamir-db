@@ -158,7 +158,7 @@ fn try_delete_happy_path_produces_valid_batch() {
 fn try_add_schema_rule_without_rule_returns_missing_rule() {
     let mut b = Batch::new();
     let err = b
-        .try_add_schema_rule("r", ddl::add_schema_rule("users"))
+        .try_add_schema_rule("r", ddl::add_schema_rule("users"), scope().as_ref())
         .unwrap_err();
     assert_eq!(err, BuilderError::MissingRule);
 }
@@ -167,7 +167,8 @@ fn try_add_schema_rule_without_rule_returns_missing_rule() {
 fn try_add_schema_rule_happy_path_produces_valid_batch() {
     let rule = || ddl::add_schema_rule("users").rule(ddl::field(["status"]).string());
     assert_try_path_deterministic(|b| {
-        b.try_add_schema_rule("r", rule()).unwrap();
+        b.try_add_schema_rule("r", rule(), scope().as_ref())
+            .unwrap();
     });
 }
 
@@ -216,8 +217,12 @@ fn try_op_dispatches_to_all_five_fallible_builders() {
     .unwrap();
     b.try_delete("d", write::delete("t").where_(feq("x", 0)))
         .unwrap();
-    b.try_op("r", ddl::add_schema_rule("t").rule(ddl::field(["n"]).int()))
-        .unwrap();
+    b.try_add_schema_rule(
+        "r",
+        ddl::add_schema_rule("t").rule(ddl::field(["n"]).int()),
+        scope().as_ref(),
+    )
+    .unwrap();
     b.try_op("sub", ddl::alter_subscription("s1").resume())
         .unwrap();
 

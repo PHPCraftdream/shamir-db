@@ -3,11 +3,13 @@
 //! FK1: upsert map keys (both sides) are `K(F)`-keyed `DVal` maps; a scalar
 //! upsert key remains a record key (a plain `DVal` scalar).
 
+use std::rc::Rc;
+
 use shamir_query_types::write::DVal;
 use shamir_query_types::write::SetOp;
 use shamir_query_types::TableRef;
 
-use crate::dict::FieldResolver;
+use crate::dict::{FieldResolver, LocalFieldDictionary};
 use crate::write::builder_error::BuilderError;
 use crate::write::ops::doc::Doc;
 
@@ -50,7 +52,7 @@ impl Upsert {
     /// Create an upsert targeting `table` in a specific `repo`.
     pub fn with_repo(repo: impl Into<String>, table: impl Into<String>) -> Self {
         Self {
-            table_ref: TableRef::with_repo(repo, table),
+            table_ref: TableRef::with_repo(repo, table.clone()),
             ..Self::table(table)
         }
     }

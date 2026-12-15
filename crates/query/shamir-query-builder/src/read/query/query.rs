@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use shamir_query_types::filter::Filter;
+use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{
     At, FieldTarget, GroupBy, IdPath, OrderBy, OrderByItem, OrderDirection, OutputSlot, Pagination,
     ReadQuery, Select, SelectItem, Temporal,
@@ -10,7 +10,8 @@ use shamir_types::types::record_id::RecordId;
 
 use shamir_query_types::write::DVal;
 
-use crate::dict::{self, DictError, FieldResolver, LocalFieldDictionary};
+use crate::dict::{self, DictError, FieldResolver};
+use crate::filter::{self as f};
 use crate::val::IntoFieldPath;
 
 use super::conds::{where_methods, Conds};
@@ -87,7 +88,7 @@ impl Query {
     /// Start a query targeting `table` in an explicit `repo`.
     pub fn with_repo(repo: impl Into<String>, table: impl Into<String>) -> Self {
         Self {
-            from: TableRef::with_repo(repo, table),
+            from: TableRef::with_repo(repo, table.clone()),
             ..Self::from(table)
         }
     }
@@ -121,7 +122,7 @@ impl Query {
         let mut labels = Vec::new();
         let scope = self.conds.scope.clone();
         for item in items {
-            match item.into_select_item(&scope) {
+            match item.into_select_item(scope.as_ref()) {
                 Ok((select_item, label)) => {
                     out.push(select_item);
                     labels.push(label);
@@ -220,7 +221,7 @@ impl Query {
     // ── ORDER BY ────────────────────────────────────────────────
 
     /// Append an ascending order-by item.
-    pub fn order_by_asc(mut self, field: impl IntoFieldPath) -> Self {
+    pub fn order_by_asc(self, field: impl IntoFieldPath) -> Self {
         self.push_order(
             dict::field_target(self.conds.scope.as_ref(), field),
             OrderDirection::Asc,
@@ -228,7 +229,7 @@ impl Query {
     }
 
     /// Append a descending order-by item.
-    pub fn order_by_desc(mut self, field: impl IntoFieldPath) -> Self {
+    pub fn order_by_desc(self, field: impl IntoFieldPath) -> Self {
         self.push_order(
             dict::field_target(self.conds.scope.as_ref(), field),
             OrderDirection::Desc,

@@ -109,12 +109,14 @@ pub trait BatchResponseExt {
     /// The raw records for an alias (empty slice if absent).
     fn rows(&self, handle: &Handle) -> &[QueryRecord];
 
-    /// Deserialize every record of an alias into `T`.
+    /// Deserialize every record of the op slot a [`Handle`] refers to into `T`.
     ///
-    /// Returns `Err(MissingAlias)` if the alias is absent, or
+    /// Returns `Err(MissingAlias)` if the slot is absent, or
     /// `Err(Deserialize)` if any record fails.
-    fn rows_as<T: serde::de::DeserializeOwned>(&self, alias: &str)
-        -> Result<Vec<T>, ResponseError>;
+    fn rows_as<T: serde::de::DeserializeOwned>(
+        &self,
+        handle: &Handle,
+    ) -> Result<Vec<T>, ResponseError>;
 
     /// Deserialize the `index`-th record of an alias into `T`.
     ///
@@ -175,18 +177,19 @@ impl BatchResponseExt for BatchResponse {
         handle: &Handle,
     ) -> Result<Vec<T>, ResponseError> {
         let slot = handle.slot();
+        let label = format!("op slot {slot}");
         let qr = self
             .result_slot(slot)
-            .ok_or_else(|| ResponseError::MissingAlias(format!("op slot {slot}")))?;
+            .ok_or_else(|| ResponseError::MissingAlias(label.clone()))?;
         codec_setup();
         let records: Vec<_> = qr.records.iter().map(|record| record.as_value()).collect();
         let bytes =
             rmp_serde::to_vec_named(&records).map_err(|error| ResponseError::Deserialize {
-                alias: alias.to_owned(),
+                alias: label.clone(),
                 source: WireError::Encode(error.to_string()),
             })?;
         rmp_serde::from_slice(&bytes).map_err(|error| ResponseError::Deserialize {
-            alias: alias.to_owned(),
+            alias: label,
             source: WireError::Decode(error.to_string()),
         })
     }
@@ -224,7 +227,7 @@ impl BatchResponseExt for BatchResponse {
         &self,
         handle: &Handle,
     ) -> Result<Vec<T>, ResponseError> {
-        self.rows_as(handle.alias())
+        self.rows_as(handle)
     }
 
     fn execution_plan(&self) -> &[Vec<OpSlot>] {

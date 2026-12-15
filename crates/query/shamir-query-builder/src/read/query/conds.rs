@@ -18,169 +18,165 @@ macro_rules! where_methods {
         // ── comparison ──────────────────────────────────────────
 
         /// AND-combine: `field == value`.
-        pub fn where_eq(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_dict(f::eq(self.dict_scope(), field, value))
+        pub fn where_eq(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::eq(self.dict_scope(), field, value);
+            self.push_dict(result)
         }
 
         /// AND-combine: `field != value`.
-        pub fn where_ne(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_dict(f::ne(self.dict_scope(), field, value))
+        pub fn where_ne(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::ne(self.dict_scope(), field, value);
+            self.push_dict(result)
         }
 
         /// AND-combine: `field > value`.
-        pub fn where_gt(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_dict(f::gt(self.dict_scope(), field, value))
+        pub fn where_gt(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::gt(self.dict_scope(), field, value);
+            self.push_dict(result)
         }
 
         /// AND-combine: `field >= value`.
-        pub fn where_gte(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_dict(f::gte(self.dict_scope(), field, value))
+        pub fn where_gte(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::gte(self.dict_scope(), field, value);
+            self.push_dict(result)
         }
 
         /// AND-combine: `field < value`.
-        pub fn where_lt(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_dict(f::lt(self.dict_scope(), field, value))
+        pub fn where_lt(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::lt(self.dict_scope(), field, value);
+            self.push_dict(result)
         }
 
         /// AND-combine: `field <= value`.
-        pub fn where_lte(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_dict(f::lte(self.dict_scope(), field, value))
+        pub fn where_lte(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::lte(self.dict_scope(), field, value);
+            self.push_dict(result)
         }
 
         // ── set membership ──────────────────────────────────────
 
         /// AND-combine: `field IN (values...)`.
         pub fn where_in(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             values: impl IntoIterator<Item = impl Into<FilterValue>>,
         ) -> Self {
-            self.push_dict(f::in_(self.dict_scope(), field, values))
+            let result = f::in_(self.dict_scope(), field, values);
+            self.push_dict(result)
         }
 
         /// AND-combine: `field NOT IN (values...)`.
         pub fn where_not_in(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             values: impl IntoIterator<Item = impl Into<FilterValue>>,
         ) -> Self {
-            self.push_dict(f::not_in(self.dict_scope(), field, values))
+            let result = f::not_in(self.dict_scope(), field, values);
+            self.push_dict(result)
         }
 
         // ── pattern matching ────────────────────────────────────
 
         /// AND-combine: `field LIKE pattern`.
-        pub fn like(mut self, field: impl IntoFieldPath, pattern: impl Into<String>) -> Self {
-            self.push_dict(f::like(self.dict_scope(), field, pattern))
+        pub fn like(self, field: impl IntoFieldPath, pattern: impl Into<String>) -> Self {
+            let result = f::like(self.dict_scope(), field, pattern);
+            self.push_dict(result)
         }
 
         /// AND-combine: case-insensitive `LIKE`.
-        pub fn ilike(mut self, field: impl IntoFieldPath, pattern: impl Into<String>) -> Self {
-            self.push_dict(f::ilike(self.dict_scope(), field, pattern))
+        pub fn ilike(self, field: impl IntoFieldPath, pattern: impl Into<String>) -> Self {
+            let result = f::ilike(self.dict_scope(), field, pattern);
+            self.push_dict(result)
         }
 
         /// AND-combine: `field ~ regex`.
-        pub fn regex(mut self, field: impl IntoFieldPath, pattern: impl Into<String>) -> Self {
-            self.push_dict(f::regex(self.dict_scope(), field, pattern))
+        pub fn regex(self, field: impl IntoFieldPath, pattern: impl Into<String>) -> Self {
+            let result = f::regex(self.dict_scope(), field, pattern);
+            self.push_dict(result)
         }
 
         // ── null / existence ────────────────────────────────────
 
         /// AND-combine: `field IS NULL`.
-        pub fn where_null(mut self, field: impl IntoFieldPath) -> Self {
-            self.push_dict(f::is_null(self.dict_scope(), field))
+        pub fn where_null(self, field: impl IntoFieldPath) -> Self {
+            let result = f::is_null(self.dict_scope(), field);
+            self.push_dict(result)
         }
 
         /// AND-combine: `field IS NOT NULL`.
-        pub fn where_not_null(mut self, field: impl IntoFieldPath) -> Self {
-            self.push_dict(f::is_not_null(self.dict_scope(), field))
+        pub fn where_not_null(self, field: impl IntoFieldPath) -> Self {
+            let result = f::is_not_null(self.dict_scope(), field);
+            self.push_dict(result)
         }
 
         /// AND-combine: field exists.
-        pub fn where_exists(mut self, field: impl IntoFieldPath) -> Self {
-            self.push_dict(f::exists(self.dict_scope(), field))
+        pub fn where_exists(self, field: impl IntoFieldPath) -> Self {
+            let result = f::exists(self.dict_scope(), field);
+            self.push_dict(result)
         }
 
         /// AND-combine: field does not exist.
-        pub fn where_not_exists(mut self, field: impl IntoFieldPath) -> Self {
-            self.push_dict(f::not_exists(self.dict_scope(), field))
+        pub fn where_not_exists(self, field: impl IntoFieldPath) -> Self {
+            let result = f::not_exists(self.dict_scope(), field);
+            self.push_dict(result)
         }
 
         // ── containment ─────────────────────────────────────────
 
         /// AND-combine: array field contains `value`.
         pub fn where_contains(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             value: impl Into<FilterValue>,
         ) -> Self {
-            self.push_dict(f::contains(self.dict_scope(), field, value))
+            let result = f::contains(self.dict_scope(), field, value);
+            self.push_dict(result)
         }
 
         /// AND-combine: array field contains any of `values`.
         pub fn where_contains_any(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             values: impl IntoIterator<Item = impl Into<FilterValue>>,
         ) -> Self {
-            self.push_dict(f::contains_any(self.dict_scope(), field, values))
+            let result = f::contains_any(self.dict_scope(), field, values);
+            self.push_dict(result)
         }
 
         /// AND-combine: array field contains all of `values`.
         pub fn where_contains_all(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             values: impl IntoIterator<Item = impl Into<FilterValue>>,
         ) -> Self {
-            self.push_dict(f::contains_all(self.dict_scope(), field, values))
+            let result = f::contains_all(self.dict_scope(), field, values);
+            self.push_dict(result)
         }
 
         // ── range ───────────────────────────────────────────────
 
         /// AND-combine: `from <= field <= to`.
         pub fn where_between(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             from: impl Into<FilterValue>,
             to: impl Into<FilterValue>,
         ) -> Self {
-            self.push_dict(f::between(self.dict_scope(), field, from, to))
+            let result = f::between(self.dict_scope(), field, from, to);
+            self.push_dict(result)
         }
 
         // ── full-text search ────────────────────────────────────
 
         /// AND-combine: full-text search.
         pub fn fts(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             query: impl Into<String>,
             mode: impl Into<String>,
         ) -> Self {
-            self.push_dict(f::fts(self.dict_scope(), field, query, mode))
+            let result = f::fts(self.dict_scope(), field, query, mode);
+            self.push_dict(result)
         }
 
         // ── drop-in filter ──────────────────────────────────────
@@ -193,75 +189,67 @@ macro_rules! where_methods {
         // ── OR variants ─────────────────────────────────────────
 
         /// OR-combine: `field == value`.
-        pub fn or_where_eq(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_or_dict(f::eq(self.dict_scope(), field, value))
+        pub fn or_where_eq(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::eq(self.dict_scope(), field, value);
+            self.push_or_dict(result)
         }
 
         /// OR-combine: `field != value`.
-        pub fn or_where_ne(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_or_dict(f::ne(self.dict_scope(), field, value))
+        pub fn or_where_ne(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::ne(self.dict_scope(), field, value);
+            self.push_or_dict(result)
         }
 
         /// OR-combine: `field > value`.
-        pub fn or_where_gt(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_or_dict(f::gt(self.dict_scope(), field, value))
+        pub fn or_where_gt(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::gt(self.dict_scope(), field, value);
+            self.push_or_dict(result)
         }
 
         /// OR-combine: `field >= value`.
         pub fn or_where_gte(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             value: impl Into<FilterValue>,
         ) -> Self {
-            self.push_or_dict(f::gte(self.dict_scope(), field, value))
+            let result = f::gte(self.dict_scope(), field, value);
+            self.push_or_dict(result)
         }
 
         /// OR-combine: `field < value`.
-        pub fn or_where_lt(
-            mut self,
-            field: impl IntoFieldPath,
-            value: impl Into<FilterValue>,
-        ) -> Self {
-            self.push_or_dict(f::lt(self.dict_scope(), field, value))
+        pub fn or_where_lt(self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+            let result = f::lt(self.dict_scope(), field, value);
+            self.push_or_dict(result)
         }
 
         /// OR-combine: `field <= value`.
         pub fn or_where_lte(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             value: impl Into<FilterValue>,
         ) -> Self {
-            self.push_or_dict(f::lte(self.dict_scope(), field, value))
+            let result = f::lte(self.dict_scope(), field, value);
+            self.push_or_dict(result)
         }
 
         /// OR-combine: `field IN (values...)`.
         pub fn or_where_in(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             values: impl IntoIterator<Item = impl Into<FilterValue>>,
         ) -> Self {
-            self.push_or_dict(f::in_(self.dict_scope(), field, values))
+            let result = f::in_(self.dict_scope(), field, values);
+            self.push_or_dict(result)
         }
 
         /// OR-combine: `field NOT IN (values...)`.
         pub fn or_where_not_in(
-            mut self,
+            self,
             field: impl IntoFieldPath,
             values: impl IntoIterator<Item = impl Into<FilterValue>>,
         ) -> Self {
-            self.push_or_dict(f::not_in(self.dict_scope(), field, values))
+            let result = f::not_in(self.dict_scope(), field, values);
+            self.push_or_dict(result)
         }
 
         /// OR-combine a pre-built [`Filter`].
@@ -277,27 +265,39 @@ macro_rules! where_methods {
         /// scope; its resulting filter (if any) is AND-combined with the
         /// current state, and any dictionary refusal inside the group is
         /// propagated.
-        pub fn where_group(mut self, builder: impl FnOnce(Conds) -> Conds) -> Self {
+        pub fn where_group(self, builder: impl FnOnce(Conds) -> Conds) -> Self {
             let inner = builder(self.fresh());
-            if let Some(e) = inner.error {
-                self.record(e);
+            let Conds {
+                filter: inner_filter,
+                error: inner_error,
+                ..
+            } = inner;
+            let mut this = self;
+            if let Some(e) = inner_error {
+                this.record(e);
             }
-            if let Some(f) = inner.into_filter() {
-                self = self.and_filter(f);
+            if let Some(f) = inner_filter {
+                this = this.and_filter(f);
             }
-            self
+            this
         }
 
         /// OR-combine a nested filter group built via a closure.
-        pub fn where_group_or(mut self, builder: impl FnOnce(Conds) -> Conds) -> Self {
+        pub fn where_group_or(self, builder: impl FnOnce(Conds) -> Conds) -> Self {
             let inner = builder(self.fresh());
-            if let Some(e) = inner.error {
-                self.record(e);
+            let Conds {
+                filter: inner_filter,
+                error: inner_error,
+                ..
+            } = inner;
+            let mut this = self;
+            if let Some(e) = inner_error {
+                this.record(e);
             }
-            if let Some(f) = inner.into_filter() {
-                self = self.or_filter(f);
+            if let Some(f) = inner_filter {
+                this = this.or_filter(f);
             }
-            self
+            this
         }
     };
 }
@@ -354,7 +354,7 @@ impl Conds {
     }
 
     /// A fresh accumulator sharing this scope (for nested groups).
-    fn fresh(&self) -> Conds {
+    pub(super) fn fresh(&self) -> Conds {
         Conds {
             filter: None,
             scope: Rc::clone(&self.scope),

@@ -35,7 +35,7 @@ where
         constraints: ConstraintsDto::default(),
         compare_other: None,
         compare_op: None,
-        fk_ref_field: None,
+        fk: None,
     }
 }
 
@@ -48,8 +48,9 @@ pub struct FieldBuilder {
     compare_other: Option<Vec<String>>,
     /// Comparison operator for `compare` (paired with `compare_other`).
     compare_op: Option<String>,
-    /// Textual FK parent field (lowered at build; must be one segment).
-    fk_ref_field: Option<String>,
+    /// Textual FK reference (table, parent field, actions) — lowered at
+    /// `build(scope)`; no placeholder ID is ever stored in the builder.
+    fk: Option<(String, String, FkAction, FkAction)>,
 }
 
 impl FieldBuilder {
@@ -291,7 +292,8 @@ impl FieldBuilder {
         ref_table: impl Into<String>,
         ref_field: impl Into<String>,
     ) -> Self {
-        self.set_fk(ref_table, ref_field, FkAction::Restrict, FkAction::NoAction)
+        self.set_fk(ref_table, ref_field, FkAction::Restrict, FkAction::NoAction);
+        self
     }
 
     /// Phase D — foreign-key reference with an explicit `ON DELETE` action.
@@ -301,7 +303,8 @@ impl FieldBuilder {
         ref_field: impl Into<String>,
         on_delete: FkAction,
     ) -> Self {
-        self.set_fk(ref_table, ref_field, on_delete, FkAction::NoAction)
+        self.set_fk(ref_table, ref_field, on_delete, FkAction::NoAction);
+        self
     }
 
     /// Phase ②.2a — foreign-key reference with an explicit `ON UPDATE` action.
@@ -311,7 +314,8 @@ impl FieldBuilder {
         ref_field: impl Into<String>,
         on_update: FkAction,
     ) -> Self {
-        self.set_fk(ref_table, ref_field, FkAction::Restrict, on_update)
+        self.set_fk(ref_table, ref_field, FkAction::Restrict, on_update);
+        self
     }
 
     /// Phase ②.2a — foreign-key reference with both actions set explicitly.
@@ -322,7 +326,8 @@ impl FieldBuilder {
         on_delete: FkAction,
         on_update: FkAction,
     ) -> Self {
-        self.set_fk(ref_table, ref_field, on_delete, on_update)
+        self.set_fk(ref_table, ref_field, on_delete, on_update);
+        self
     }
 
     fn set_fk(
@@ -332,14 +337,7 @@ impl FieldBuilder {
         on_delete: FkAction,
         on_update: FkAction,
     ) {
-        self.fk_ref_field = Some(ref_field.into());
-        self.constraints.foreign_key = Some(ForeignKeyDto {
-            ref_table: ref_table.into(),
-            // Placeholder; resolved in `build`.
-            ref_field: unresolved_ref_field(),
-            on_delete,
-            on_update,
-        });
+        self.fk = Some((ref_table.into(), ref_field.into(), on_delete, on_update));
     }
 
     /// Finalize into a [`FieldRuleDto`], lowering the rule path, the compare
@@ -355,8 +353,13 @@ impl FieldBuilder {
                 op,
             });
         }
-        if let (Some(fk), Some(ref_field)) = (&mut constraints.foreign_key, &self.fk_ref_field) {
-            fk.ref_field = dict::single_segment(scope, ref_field.clone())?;
+        if let Some((ref_table, ref_field, on_delete, on_update)) = &self.fk {
+            constraints.foreign_key = Some(ForeignKeyDto {
+                ref_table: ref_table.clone(),
+                ref_field: dict::single_segment(scope, ref_field.clone())?,
+                on_delete: on_delete.clone(),
+                on_update: on_update.clone(),
+            });
         }
         Ok(FieldRuleDto {
             path: dict::id_path(scope, self.path)?,
@@ -367,16 +370,4 @@ impl FieldBuilder {
             keyset_safe: false,
         })
     }
-}
-
-/// Placeholder parent-field path for FK DTOs before resolution. It is never
-/// emitted on the wire: `build(scope)` overwrites it, and a builder that
-/// never calls `build(scope)` never produces a DTO at all.
-fn unresolved_ref_field() -> shamir_query_types::read::IdPath {
-    // One segment of ID 1 — structurally valid, semantically meaningless,
-    // always overwritten or refused before any wire serialization.
-    shamir_query_types::read::IdPath::new(vec![
-        shamir_query_types::read::FieldId::new(1).expect("nonzero")
-    ])
-    .expect("one segment")
 }

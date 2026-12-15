@@ -56,8 +56,10 @@ extern crate self as shamir_query_builder;
 mod testing_alloc;
 
 pub mod batch;
-/// Client-side field dictionary scope (textual spelling -> FieldId).
-pub mod dict;
+/// Legacy `dict` module path — the implementation lives in
+/// `write::field_dictionary`; the old empty `src/dict.rs` is pending
+/// deletion by the orchestrator (layout: src folder limit).
+pub use write::field_dictionary as dict;
 #[doc(hidden)]
 pub use shamir_collections;
 #[doc(hidden)]

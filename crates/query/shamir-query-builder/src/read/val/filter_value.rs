@@ -7,8 +7,8 @@
 //! time; an unknown spelling is a typed refusal — builders never allocate
 //! or fetch an ID implicitly.
 
-use shamir_query_types::filter::{FilterValue, FnCall};
-use shamir_query_types::read::{BindingSlot, NavStep, OpSlot, RefStep};
+use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::{BindingSlot, FieldId, NavStep, OpSlot, RefStep};
 
 use crate::dict::{self, DictError, FieldResolver};
 

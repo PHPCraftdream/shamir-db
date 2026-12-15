@@ -74,7 +74,7 @@ impl Batch {
 
     /// Assigned op slots in declaration order.
     fn slot_queries(&self) -> TMap<OpSlot, QueryEntry> {
-        let mut out = TMap::new();
+        let mut out = new_map();
         for (ordinal, (alias, entry)) in self.queries.iter().enumerate() {
             let slot = OpSlot(ordinal as u64);
             let mut entry = entry.clone();

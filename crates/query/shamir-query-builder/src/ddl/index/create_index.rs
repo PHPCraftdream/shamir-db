@@ -4,14 +4,12 @@ use shamir_query_types::admin::CreateIndexOp;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::write::DVal;
 
-use crate::batch::IntoBatchOp;
-use crate::dict::{self, FieldResolver};
-
 use crate::ddl::create_index_build_error::CreateIndexBuildError;
 use crate::ddl::metric::Metric;
 use crate::ddl::quantization::Quantization;
 use crate::ddl::tokenizer::Tokenizer;
 use crate::ddl::IndexSpec;
+use crate::dict::{self, FieldResolver};
 
 /// Create an index on a table. Returns a builder for the many optional
 /// knobs (unique, sorted, FTS, vector, functional).
@@ -383,6 +381,7 @@ impl CreateIndex {
     /// ```
     pub fn fts(
         self,
+        scope: &dyn FieldResolver,
         field: impl Into<Vec<String>>,
         tokenizer: Tokenizer,
     ) -> Result<BatchOp, CreateIndexBuildError> {
@@ -900,14 +899,7 @@ impl TryFrom<&CreateIndex> for IndexSpec {
     }
 }
 
-impl From<CreateIndex> for BatchOp {
-    fn from(b: CreateIndex) -> Self {
-        b.build()
-    }
-}
-
-impl IntoBatchOp for CreateIndex {
-    fn into_batch_op(self) -> BatchOp {
-        self.build()
-    }
-}
+// Note: no `From<CreateIndex> for BatchOp` / `IntoBatchOp for CreateIndex`
+// impls — building a `BatchOp` requires a dictionary scope (`build(scope)`),
+// which these infallible conversions cannot supply. Use `build(scope)` or
+// `try_build(scope)` at the call site.

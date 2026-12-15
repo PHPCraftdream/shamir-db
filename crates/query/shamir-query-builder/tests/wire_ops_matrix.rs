@@ -127,10 +127,14 @@ fn rust_op(name: &str) -> Option<BatchOp> {
         "remove_schema_rule" => ddl::remove_schema_rule("users", ["name"]).build(),
         "add_schema_rule" => ddl::add_schema_rule("users")
             .rule(ddl::field(["email"]).string().required().max_len(255))
-            .build()
+            .build(sc())
             .unwrap(),
         "set_schema" => ddl::set_table_schema("users")
-            .rules([ddl::field(["email"]).string().required().build()])
+            .rules([ddl::field(["email"])
+                .string()
+                .required()
+                .build(sc())
+                .expect("field rule builds")])
             .expected_version(3)
             .build(),
         "create_validator" => ddl::create_validator("validate")
