@@ -45,6 +45,7 @@ use shamir_transport_tcp::tls::{
     extract_tls_exporter, make_client_config_app_authenticated, AppLayerServerAuth,
 };
 
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::migrate::{run as run_format_migrate, FormatMigrateArgs};
 use shamir_sync::format_stamp::{
@@ -466,7 +467,7 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let bytes = rmp_serde::to_vec_named(req).expect("encode req");
+    let bytes = wire_encode(req).expect("encode req");
     let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
     let envelope_bytes = envelope.to_msgpack().expect("envelope encode");
     write_frame(w, &envelope_bytes).await.expect("send request");
@@ -478,7 +479,7 @@ where
     .expect("response within 30s")
     .expect("read response");
     let resp_envelope = ResponseEnvelope::from_msgpack(&resp_bytes).expect("response envelope");
-    rmp_serde::from_slice(&resp_envelope.res).expect("decode DbResponse")
+    wire_decode(&resp_envelope.res).expect("decode DbResponse")
 }
 
 async fn execute<R, W>(

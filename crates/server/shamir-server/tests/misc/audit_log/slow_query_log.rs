@@ -15,6 +15,7 @@ use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_server::db_handler::{DbRequest, ShamirDbHandler, SlowQueryConfig};
 use tracing::Subscriber;
 use tracing_subscriber::fmt::MakeWriter;
@@ -58,7 +59,7 @@ fn make_session() -> Session {
     )
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "current_thread")]
 async fn warn_line_emitted_when_query_exceeds_threshold() {
     // 1. Wire a tracing subscriber whose writer captures into a Vec.
     let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -114,7 +115,7 @@ async fn warn_line_emitted_when_query_exceeds_threshold() {
         db: "prod".into(),
         batch: b.build(),
     };
-    let req_bytes = rmp_serde::to_vec_named(&req).expect("encode");
+    let req_bytes = wire_encode(&req).expect("encode");
     let _ = handler
         .handle(
             &make_session(),
@@ -150,7 +151,7 @@ async fn warn_line_emitted_when_query_exceeds_threshold() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "current_thread")]
 async fn no_warn_when_threshold_is_zero() {
     let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
     let writer = CaptureWriter { buf: buf.clone() };
@@ -182,7 +183,7 @@ async fn no_warn_when_threshold_is_zero() {
     let _ = handler
         .handle(
             &make_session(),
-            &rmp_serde::to_vec_named(&req).unwrap(),
+            &wire_encode(&req).unwrap(),
             &ConnectionServices::without_push(0),
         )
         .await

@@ -6,6 +6,7 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::query::batch::BatchRequest;
 use shamir_db::ShamirDb;
 use shamir_query_types::hmac as canon;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_server::db_handler::{AdminGlue, DbRequest, DbResponse, ShamirDbHandler};
 use shamir_server::user_directory::FjallUserDirectory;
 use std::sync::Arc;
@@ -45,11 +46,11 @@ pub(crate) async fn make_db_with_table(db: &str, table: &str) -> Arc<ShamirDb> {
 }
 
 pub(crate) fn encode(req: &DbRequest) -> Vec<u8> {
-    rmp_serde::to_vec_named(req).expect("encode req")
+    wire_encode(req).expect("encode req")
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> DbResponse {
-    rmp_serde::from_slice(bytes).expect("decode response")
+    wire_decode(bytes).expect("decode response")
 }
 
 pub(crate) fn execute_built(db: &str, batch: BatchRequest) -> DbRequest {
