@@ -16,7 +16,9 @@ fn role_tagged_envelopes_match_canonical_vectors() {
         request
     );
     assert_eq!(
-        RequestEnvelopeView::from_msgpack(&request_bytes).unwrap().req,
+        RequestEnvelopeView::from_msgpack(&request_bytes)
+            .unwrap()
+            .req,
         vec![0xaa, 0xbb]
     );
     let sid = [0; 32];

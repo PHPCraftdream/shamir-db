@@ -560,10 +560,10 @@ impl Client {
                 request_id: Some(rid),
                 req: &body_vec[..],
             };
-            // The envelope codec errors are from MessagePack encoding and convert directly.
+            // The positional envelope encoder reports its failures as a connect error.
             let envelope_bytes = envelope
                 .to_msgpack()
-                .map_err(ClientError::Encode)?;
+                .map_err(|e| ClientError::Protocol(format!("envelope encode: {e}")))?;
             framed_vec.extend_from_slice(&envelope_bytes);
             let len = ((framed_vec.len() - 4) as u32).to_be_bytes();
             framed_vec[0..4].copy_from_slice(&len);
