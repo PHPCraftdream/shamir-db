@@ -22,7 +22,7 @@ class NodeShamirDbError {
   ) {}
 }
 
-const IDENTITY = '2222222222222222';
+const IDENTITY = '1111111111111111';
 const M1 = 'node-err-class-mig';
 const STATUS_ALIAS = 'application_schema_status';
 const APPLY_ALIAS = 'apply_application_schema_migration';

@@ -27,7 +27,10 @@ describe('visibility wire adoption', () => {
       expect(f.requests.map((r) => r.op)).toEqual(['tx_begin', 'tx_commit']);
       const observed = f.client.waitForVisibility('db', 'main', version, { mode: 'bounded', timeout_ms: 0 });
       expect(await f.nextRequest()).toMatchObject({ op: 'wait_for_visibility', version, query_version: 4 });
-      f.respondNumeric({ kind: 'visibility_observed', version, visibility: { variant: 'visible' } });
+      // VisibilityState's `visible` arm is a UNIT variant: the numeric
+      // adapter named form is the bare wire string (only `pending` carries
+      // the `{variant, ...members}` discriminated object).
+      f.respondNumeric({ kind: 'visibility_observed', version, visibility: 'visible' });
       expect(await observed).toEqual({ state: 'visible' });
     } finally { await f.client.close(); }
   });
@@ -58,7 +61,7 @@ describe('visibility wire adoption', () => {
       f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
       await f.nextRequest();
       f.respondNumeric({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'committed',
-        commit_version: 2, snapshot_version: 1, materialized: true, visibility: { variant: 'visible' } } });
+        commit_version: 2, snapshot_version: 1, materialized: true, visibility: 'visible' } });
       expect(await result).toMatchObject({ status: 'committed', state: 'visible', value: 123,
         transaction: { commit_version: 2n, snapshot_version: 1n } });
       expect(f.requests.map((r) => r.op)).toEqual(['tx_begin', 'tx_commit']);

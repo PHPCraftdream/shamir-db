@@ -49,7 +49,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
       const request = await f.nextRequest();
       expect(request).toMatchObject({
         op: 'execute',
-        batch: { visibility_wait: { mode: 'bounded', timeout_ms: 0 } },
+        batch: { visibility_wait: { variant: 'bounded', timeout_ms: 0 } },
       });
       // Implicit path: the batch is NOT flipped transactional.
       expect((request.batch as Record<string, unknown>).transactional).toBeFalsy();
@@ -63,7 +63,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
             w1: {
               records: [],
               receipt: { tx_id: 7, status: 'committed', commit_version: 43, materialized: true,
-                visibility: { variant: 'visible' } },
+                visibility: 'visible' },
             },
             w2: {
               records: [],
@@ -186,8 +186,12 @@ describe('implicit batch receipts (VIS-5b)', () => {
               value: {
                 inner: {
                   records: [],
+                  // Nested receipts travel INSIDE `value` — the data
+                  // position — so they keep the Rust serde named form: the
+                  // `state` tag and decimal-string `Big` positions (the
+                  // strict named-form shapes `extract.ts` reads).
                   receipt: { tx_id: 3, status: 'committed', commit_version: 2, materialized: true,
-                    visibility: { variant: 'visible' } },
+                    visibility: { state: 'visible' } },
                 },
               },
             },
@@ -196,7 +200,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
               records: [],
               value: [
                 { w: { records: [], receipt: { tx_id: 4, status: 'committed', commit_version: 5,
-                  materialized: true, visibility: { variant: 'visible' } } } },
+                  materialized: true, visibility: { state: 'visible' } } } },
               ],
             },
           },
@@ -286,7 +290,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
               visibility_wait: { variant: 'bounded', timeout_ms: 0 },
             });
             observed.push({ repo, version });
-            f.respondNumeric({ kind: 'visibility_observed', version, visibility: { variant: 'visible' } });
+            f.respondNumeric({ kind: 'visibility_observed', version, visibility: 'visible' });
             return requestDone.then((state) => {
               expect(state).toEqual({ state: 'visible' });
               return state;
@@ -328,7 +332,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
                   receipt: { tx_id: 7, status: 'committed',
                     commit_version: '18446744073709551615', snapshot_version: '9007199254740993',
                     materialized: true,
-                    visibility: { variant: 'pending', visible_through: '18446744073709551614',
+                    visibility: { state: 'pending', visible_through: '18446744073709551614',
                       blocking_version: '18446744073709551615', reason: 'timeout' } },
                 },
               },
@@ -370,7 +374,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
                 phantom: {
                   records: [],
                   receipt: { tx_id: 9, status: 'committed', commit_version: 1,
-                    materialized: true, visibility: { variant: 'visible' } },
+                    materialized: true, visibility: { state: 'visible' } },
                 },
               },
             },
@@ -405,13 +409,17 @@ describe('typed changesSince (VIS-5b)', () => {
           execution_time_us: 0,
           results: {
             changes_since: {
+              // QueryValue carries Int at most i64::MAX; the server's
+              // `to_qv` serializes a u64 above it as `Big` — the decimal
+              // string (`u64_wire.rs`). Bigints beyond i64::MAX are not a
+              // producible wire form here.
               records: [{
-                changes_since: cursor,
+                changes_since: cursor.toString(),
                 gap_at: null,
-                visible_through: MAX_U64,
+                visible_through: MAX_U64.toString(),
                 events: [{
-                  repo: 'archive', commit_version: cursor, tx_id: 7, actor: { User: 42 },
-                  timestamp_ns: BIG,
+                  repo: 'archive', commit_version: cursor.toString(), tx_id: 7, actor: { User: 42 },
+                  timestamp_ns: BIG.toString(),
                   changes: [
                     // bin wire form (framing Uint8Array).
                     { table: 'items', key: new Uint8Array([1, 2]), op: 'Put', value: new Uint8Array([9]) },
