@@ -2,10 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ActivityProtocolError, listAllActivity, ShamirDbError } from '../../../../../browser.js';
 import type { ActivityPage, ListActivityRequest, ShamirClient } from '../../../../../browser.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../../../protocol/scram.js';
-import {
-  DB_RESPONSE_IDS,
-  DB_RESPONSE_PAYLOAD_FIELDS,
-} from '../../../../support/wire-dict/ids/generated/ids.gen.js';
+import { DB_RESPONSE_IDS } from '../../../../support/wire-dict/ids/generated/ids.gen.js';
+import { SLICE_STRUCTS } from '../../../../support/wire-dict/ids/generated/nested.gen.js';
 import { fixture } from '../../../../visibility/__tests__/fixture.js';
 
 const db = 'activity_db';
@@ -19,7 +17,7 @@ const request: ListActivityRequest = {
 // generated root variant id (`DbResponse::ActivityPage`) and its declaration-
 // index field keys: fixmap { variant id: payload struct map }.
 const ACTIVITY_PAGE_VARIANT_ID = DB_RESPONSE_IDS['activity_page'].id;
-const ROWS_FIELD_INDEX = DB_RESPONSE_PAYLOAD_FIELDS['activity_page']
+const ROWS_FIELD_INDEX = SLICE_STRUCTS['ActivityPage'].fields
   .find((field) => field.wire === 'rows')?.index;
 
 function malformedActivityPageBody(payload: Uint8Array): Uint8Array {

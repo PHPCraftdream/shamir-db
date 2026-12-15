@@ -22,6 +22,14 @@ export interface SnapshotType {
   readonly fields?: readonly { readonly wire: string; readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }[];
 }
 
+/** Exact owner/field-wire + member type + single `with` fact matcher (mirror of `fieldRidesOptionalBin` in `../generate-nested.ts`); an unseeded owner key fails closed. */
+function fieldRidesOptionalBin(field: { readonly type: string; readonly serde?: readonly { readonly name: string; readonly value?: string }[] }, owner?: string): boolean {
+  if (owner === undefined) return false;
+  const seed = OPTIONAL_BIN_MEMBER_SEEDS[owner];
+  const facts = (field.serde ?? []).filter((fact) => fact.name === 'with');
+  return seed !== undefined && field.type === seed.type && facts.length === 1 && facts[0]!.value === seed.fact;
+}
+
 export interface Snapshot {
   readonly types: Record<string, SnapshotType>;
 }

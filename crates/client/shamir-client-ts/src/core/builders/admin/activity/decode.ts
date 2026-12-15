@@ -1,4 +1,4 @@
-import { DB_RESPONSE_IDS } from '../../../../support/wire-dict/ids/generated/ids.gen.js';
+import { DB_RESPONSE_IDS } from '../../../support/wire-dict/ids/generated/ids.gen.js';
 import { ActivityProtocolError } from './error.js';
 import type { ActivityPage, ActivityRow } from './model.js';
 

@@ -11,7 +11,7 @@ import * as NodeLoginHttp from '../node/node-http.js';
 import { decode as decodeWire, encode as encodeWire } from '@msgpack/msgpack';
 import type { LoginHttp } from '../core.js';
 import type { TokenPlatform, TokenSocket, TokenSocketCloseEvent } from '../../platform/token/types.js';
-import { encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
 import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { decodeRequestEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';

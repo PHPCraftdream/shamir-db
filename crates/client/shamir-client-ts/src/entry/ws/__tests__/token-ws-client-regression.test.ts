@@ -80,7 +80,7 @@ describe('token websocket client regressions', () => {
     socket.receive({ rid: 1, res: numericBatchReply(results) });
     const rejection = expect(live).rejects.toMatchObject({ code: 'token_limit_reached' }); await rejection;
     expect(socket.frames).toHaveLength(130);
-    const unsubscriptions = socket.frames.slice(1).map((frame) => decodeDbRequest(decodeRequestEnvelope(frame).req) as { batch: { queries: { _unsub: { op: { unsubscribe: number } } } } });
+    const unsubscriptions = socket.frames.slice(1).map((frame) => decodeDbRequest(decodeRequestEnvelope(frame).req) as unknown as { batch: { queries: { _unsub: { op: { unsubscribe: number } } } } });
     const unsubscribedIds = unsubscriptions.map((request) => request.batch.queries._unsub.op.unsubscribe);
     expect(unsubscribedIds).toHaveLength(129); expect(unsubscribedIds).toEqual(expect.arrayContaining(Array.from({ length: 129 }, (_, id) => id)));
     socket.onSend = undefined; const usable = client.ping(); socket.receive({ rid: 131, res: numericReply(0) });
