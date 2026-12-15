@@ -2,9 +2,9 @@
 
 use crate::filter::{Cond, Filter, FilterExpr, FilterValue, FnCall};
 use crate::read::{FieldId, IdPath};
-use serde::Deserialize;
 use serde::de::{Deserializer, Visitor};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 #[test]
 fn marker_wire_shapes_and_round_trips() {

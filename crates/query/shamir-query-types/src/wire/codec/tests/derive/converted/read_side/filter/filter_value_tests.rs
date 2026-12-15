@@ -129,10 +129,10 @@ fn filter_value_field_ref_uses_numeric_tag_seven_and_refuses_named_codec() {
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<FilterValue>(NUMERIC).unwrap(), value);
     assert!(rmp_serde::to_vec_named(&value).is_err());
-    assert!(
-        rmp_serde::from_slice::<FilterValue>(&[0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0x11])
-            .is_err()
-    );
+    assert!(rmp_serde::from_slice::<FilterValue>(&[
+        0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0x11
+    ])
+    .is_err());
     assert!(!crate::wire::codec::is_wire_mode());
 }
 
