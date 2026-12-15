@@ -161,7 +161,6 @@ async fn numeric_ping_dispatches_numeric_and_mirrors_numeric_pong() {
     assert_eq!(spy.codecs(), vec![BodyCodec::Numeric]);
 }
 
-
 #[tokio::test]
 async fn numeric_scope_refusal_matches_numeric_error_fixture() {
     let spy = CodecSpy::default();
@@ -185,7 +184,8 @@ async fn numeric_scope_refusal_matches_numeric_error_fixture() {
         message: "token_read_only".into(),
     };
     assert_eq!(outcome.body, numeric_bytes(&expected));
-    let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named scope error specimen");
+    let legacy_body =
+        rmp_serde::to_vec_named(&expected).expect("legacy named scope error specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(spy.codecs().is_empty());
 }
@@ -208,8 +208,6 @@ async fn bodyless_ping_invalid_selector_is_status_only_bad_request() {
     assert!(outcome.body.is_empty());
     assert!(spy.codecs().is_empty());
 }
-
-
 
 #[tokio::test]
 async fn numeric_malformed_bytes_are_bad_request_with_numeric_invalid_request() {
@@ -248,4 +246,3 @@ async fn numeric_unclassifiable_root_answers_numeric_invalid_request_bytes() {
     ));
     assert!(spy.codecs().is_empty());
 }
-

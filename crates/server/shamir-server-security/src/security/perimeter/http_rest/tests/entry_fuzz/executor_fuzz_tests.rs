@@ -12,6 +12,7 @@ use super::support::{
     locate_map_header, mint_rest_token, recording_executor, same_status, shutdown_gate,
     spliced_nested_execute_request, verified_grant,
 };
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbResponse;
 use shamir_transport_http::ExecStatus;
 
@@ -384,9 +385,7 @@ struct DeepWorkerReport {
     control_canonical: Vec<u8>,
 }
 
-/// Worker body: builds the depth-10,000 body, then the real fixture, token,
-/// grant and recording executor INSIDE a current-thread Tokio runtime on
-/// this thread, and runs the actual `RestHandler::execute` under a 20 s
+/// Worker body: splices depth-10,000 numeric bytes iteratively, then builds the fixture and runs the entrance under a watchdog.
 /// `tokio::time::timeout` built inside `block_on` (never outside). The
 /// shallow seed control uses the SAME fixture and executor. The result is
 /// reported over a sync channel; on any panic the channel drops and the

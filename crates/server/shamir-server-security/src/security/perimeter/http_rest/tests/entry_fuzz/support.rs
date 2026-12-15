@@ -14,6 +14,7 @@ use shamir_connect::server::token::{OwnerFloors, TokenChannels, TokenMode, Verif
 use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
+use shamir_query_types::filter::FilterValue;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
@@ -344,7 +345,7 @@ pub(crate) fn hex_head(input: &[u8]) -> String {
     out
 }
 
-/// Declaration-index locator; the strict numeric reader validates producer controls before mutation.
+/// Numeric producer control gate for the map-header locators.
 fn assert_producer_bytes(bytes: &[u8]) -> bool {
     wire_decode::<DbRequest>(bytes).is_ok()
 }
@@ -495,10 +496,9 @@ fn map_header_after(bytes: &[u8], key_end: usize) -> Option<(usize, usize, usize
 }
 
 /// Numeric root entries and request struct fields use unsigned ids. The
-/// known path [2, 2, 7] follows `DbRequest.Execute` variant id 2 (dictionary
-/// `DbRequest.variants.Execute`), `Execute.batch` field id 2, then
-/// `BatchRequest.queries` field id 7; the two field ids are their declaration
-/// indexes in those schema entries.
+/// path [2, 2, 7] uses `DbRequest.Execute` variant id 2, `Execute.batch`
+/// field id 2, and `BatchRequest.queries` field id 7 as listed in
+/// `wire-dictionary.json` and the declaration-index semantics document.
 pub(crate) fn locate_map_header(bytes: &[u8], path: &[u64]) -> Option<(usize, usize, usize)> {
     assert!(
         assert_producer_bytes(bytes),

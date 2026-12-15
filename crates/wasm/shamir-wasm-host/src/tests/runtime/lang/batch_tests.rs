@@ -14,10 +14,11 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::{and, eq};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::shamir_query_types::batch::BatchRequest;
+use shamir_query_builder::shamir_query_types::batch::BatchResponse;
 use shamir_query_builder::shamir_query_types::read::{QueryRecord, QueryResult};
-use shamir_query_builder::shamir_query_types::wire::BatchResponse;
 use shamir_query_builder::shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_builder::shamir_query_types::wire::DbResponse;
+use shamir_query_builder::write::{delete, doc, insert, update};
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 use std::sync::{Arc, Mutex};
@@ -87,9 +88,12 @@ fn canned_response() -> Vec<u8> {
     wire_encode(&DbResponse::Batch {
         response: BatchResponse {
             id: QueryValue::Null,
-            results: [("u".to_string(), result(1, "Ada")), ("b".to_string(), result(2, "Zed"))]
-                .into_iter()
-                .collect(),
+            results: [
+                ("u".to_string(), result(1, "Ada")),
+                ("b".to_string(), result(2, "Zed")),
+            ]
+            .into_iter()
+            .collect(),
             execution_plan: Vec::new(),
             execution_time_us: 0,
             edge_provenance: Default::default(),
