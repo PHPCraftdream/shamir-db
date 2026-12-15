@@ -84,6 +84,7 @@ import {
   ROOT_ENUM_PAYLOAD_SEEDS,
   ROOT_ADAPTER_PAYLOAD_SEEDS,
   TUPLE_PAIR_STRUCT_SEEDS,
+  OPTIONAL_BIN_MEMBER_SEEDS,
   VEC_FIELD_PATH_MEMBER_SEEDS,
 } from './nested-seeds.js';
 import { C4K_ADAPTER_MODULE_NAMES, C4K_ADAPTER_ORACLE_SEEDS } from '../c4k-seeds.js';
@@ -196,13 +197,15 @@ function boxEnumSeedsComplete(
   return true;
 }
 
+/** Exact owner/field-wire + member type + single `with` fact allowlist behind `OPTIONAL_BIN_MEMBER_SEEDS`; any unseeded owner key or mutated/extra fact fails closed. */
+function fieldRidesOptionalBin(field: SnapshotField, memberKey?: string): boolean { if (memberKey === undefined) return false; const seed = OPTIONAL_BIN_MEMBER_SEEDS[memberKey]; const facts = (field.serde ?? []).filter((fact) => fact.name === 'with'); return seed !== undefined && field.type === seed.type && facts.length === 1 && facts[0]!.value === seed.fact; }
+
 /**
  * Audit hardening: the exact parent + field wire + `with` fact + member type
  * allowlist behind `BASE58_MEMBER_STRUCT_SEEDS` (see
- * `BASE58_MEMBER_FIELD_SEEDS` in `./nested-seeds.ts`). A seeded parent
- * carrying ANY base58 rider other than its single pinned field — an extra
- * base58 member, a renamed field, a different member wire, a duplicate or
- * unsupported `with` fact — fails closed.
+ * `BASE58_MEMBER_FIELD_SEEDS` in `./nested-seeds.ts`): a seeded parent carrying
+ * ANY base58 rider other than its single pinned field (an extra/renamed member,
+ * a different member wire, a duplicate or unsupported `with` fact) fails closed.
  */
 function base58FieldSeedsMatch(name: string, fields: readonly SnapshotField[]): boolean {
   const seeds = BASE58_MEMBER_FIELD_SEEDS[name];
@@ -348,20 +351,15 @@ function shortName(type: string): string {
  * closed `FieldPath` alias is admitted as a plain (non-`Vec`) member, exactly
  * where `memberTag` resolves it.
  */
-function structMemberAdmissible(field: SnapshotField, slice: ReadonlySet<string>): boolean {
+function structMemberAdmissible(field: SnapshotField, slice: ReadonlySet<string>, owner?: string): boolean {
   const { vec, inner } = unwrap(field.type);
   const base = shortName(inner);
   // Round grammar: the pinned tuple-pair member is a terminal-per-element
   // `Vec` form (`u64-string`); see `memberTag`.
   if (field.type === TUPLE_PAIR_TYPE) return true;
-  // Round C4k remainder: the exact `Option<Vec<u64>>` member form of the
-  // `QueryResult.versions` member (`query_result.rs` 181-190, the
-  // `Option<Vec<u64>>` per-record versions; pinned by the FULL goldens of
-  // `query_result_tests.rs`: versions = `{7: 92 03 04}` numeric /
-  // `"versions":[3,4]` named). The parent is gated by its own
-  // `STRUCT_ORACLE_SEEDS` + `ADAPTER_MEMBER_STRUCT_SEEDS` + base58 seeds;
-  // the form itself is a plain terminal array under a pinned `Option` nil.
+  // Round C4k remainder (QueryResult.versions) + the exact owner-keyed optional_bin member.
   if (field.type === 'Option<Vec<u64>>') return true;
+  if (field.type === 'Option<Vec<u8>>') return owner !== undefined && fieldRidesOptionalBin(field, owner);
   // Round C4hi: the exact `Vec<FieldPath>` alias-element form (the seeded
   // `GroupBy` widening; memberTag parity — see the mirror in
   // `adapter-mirror.ts`); round C4j2: the exact `Vec<Vec<String>>` form too.
@@ -463,13 +461,8 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
               const writeSlotHelpers = PINNED_WRITE_SLOT_OPERAND_HELPERS[`${name}.${field.wire}`];
               if (fact.name === 'deserialize_with' && fact.value !== 'deserialize_tx_isolation' && !pinnedDoubleOption && PINNED_DESERIALIZE_WITH[fact.value ?? ''] !== field.type && !(writeSlotHelpers !== undefined && writeSlotHelpers[0] === field.type && writeSlotHelpers[2] === fact.value)) ok = false; // round C4j2: the closed decode-only validators are pinned byte rules (the fts_tokenizer fact additionally carries the decode value rule of payload.ts PINNED_VALUE_VALIDATORS)
             }
-            // Round C4f: the closed base58 `RecordId` member forms (see the
-            // seed doc) are pinned byte rules too.
-            if (fact.name === 'with' &&
-                !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>') &&
-                !fieldRidesBase58Member(field)) {
-              ok = false;
-            }
+            // Round C4f/C4gh: the closed base58 `RecordId` and exact `optional_bin` member forms are pinned byte rules too.
+            if (fact.name === 'with' && !(fact.value === 'serde_bytes' && field.type === 'Vec<u8>') && !fieldRidesBase58Member(field) && !fieldRidesOptionalBin(field, `${name}.${field.wire}`)) ok = false;
           }
           // `Vec<u8>` is terminal `bytes` ONLY under `with: serde_bytes`; an
           // unannotated `Vec<u8>` is not admissible.
@@ -480,15 +473,18 @@ export function selectSliceTypes(snapshot: Snapshot): ReadonlySet<string> {
           // Round C4c-2: an adapter-owned base type is membership-admissible
           // (it resolves through the registry, never through a table); round
           // C4gh: so is the closed `FieldPath` alias.
-          if (structMemberAdmissible(field, slice)) continue;
+          if (structMemberAdmissible(field, slice, `${name}.${field.wire}`)) continue;
           ok = false;
         }
         if (ok && structRidesDoubleOption(fields) && !DOUBLE_OPTION_STRUCT_SEEDS.has(name)) {
           continue;
         }
+        // Round grammar: the tuple-pair member closure is seeded.
         if (ok && structRidesTuplePair(fields) && !TUPLE_PAIR_STRUCT_SEEDS.has(name)) {
           continue;
         }
+        // Round replication: the exact `optional_bin` member closure is seeded; unseeded riders fail closed.
+        if (ok && fields.some((field) => fieldRidesOptionalBin(field, `${name}.${field.wire}`)) && !STRUCT_ORACLE_SEEDS.has(name)) continue;
         // Round C4f base58 gate (audit fix): a parent seeded in `BASE58_MEMBER_STRUCT_SEEDS`
         // ALWAYS invokes its exact map check, even with ZERO recognized base58 riders, so a
         // deleted or retyped seeded member fails closed instead of riding `STRUCT_ORACLE_SEEDS`.
@@ -693,7 +689,8 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>, memb
         // in `./nested-seeds.ts`) are pinned byte rules too (`scalars/record_id_string.rs`).
         // The WHOLE field must be an exact single-fact rider: a duplicated or extra `with`
         // fact fails even when a valid first fact is present.
-        !fieldRidesBase58Member(field)) {
+        !fieldRidesBase58Member(field) &&
+        !fieldRidesOptionalBin(field, memberKey)) {
       fail(`unsupported with on field "${field.wire}"`);
     }
   }
@@ -708,6 +705,9 @@ export function memberTag(field: SnapshotField, slice: ReadonlySet<string>, memb
   // and adds `double: true` (three wire states, see DOUBLE_OPTION_STRUCT_SEEDS).
   if (field.type === DOUBLE_OPTION_TYPE && (field.serde ?? []).some((fact) => fact.name === 'deserialize_with' && fact.value === 'deserialize_double_option')) {
     return { option: true, vec: false, tag: 'u64', double: true };
+  }
+  if (field.type === 'Option<Vec<u8>>' && fieldRidesOptionalBin(field, memberKey)) {
+    return { option: true, vec: false, tag: 'bytes' };
   }
   const terminal = terminalTag(type);
   if (terminal !== undefined) return { option, vec: false, tag: terminal };

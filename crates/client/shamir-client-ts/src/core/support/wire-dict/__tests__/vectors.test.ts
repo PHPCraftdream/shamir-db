@@ -172,6 +172,11 @@ describe('shared numeric vectors: fixture integrity', () => {
     // implements reply ID 8, so the `8108c0` frame is re-classified `decode`
     // in the TS harness (stale JSON annotation; see the reject contract
     // below) — the COUNT is unchanged and the shared JSON is untouched.
+    // The replication merge then appends exactly ONE reject: the named-map
+    // `ReplicatedEvent` frame (string keys where the slice struct grammar
+    // wants unsigned member ids), the exact Rust `InvalidIdentifier` class
+    // of the oracle (`vector_tests.rs`
+    // `observe_reject::<ReplicatedEvent>`) = 214.
     expect(rejects.map((vector) => vector.name).filter((name) => name.startsWith('queryrecord-reject-')).sort()).toEqual([
       'queryrecord-reject-infinity',
       'queryrecord-reject-nan',
@@ -180,7 +185,7 @@ describe('shared numeric vectors: fixture integrity', () => {
       'queryrecord-reject-typed-plan-empty-map',
       'queryrecord-reject-unknown-id-8',
     ]);
-    expect(rejects.length).toBe(213);
+    expect(rejects.length).toBe(214);
   });
 
   it('every vector name is unique', () => {
