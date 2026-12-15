@@ -19,6 +19,7 @@ use shamir_db::query::batch::BatchRequest;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
+use shamir_query_types::wire::codec::wire_decode;
 
 /// Create an in-memory DB + repo with a single `docs` table.
 async fn setup() -> ShamirDb {
@@ -39,7 +40,7 @@ async fn exec_create(shamir: &ShamirDb, builder: ddl::CreateIndex) -> Result<(),
     // Strict typed decode may reject a malformed option before the server
     // ever executes it; that rejection is the validation under test.
     let bytes = b.to_msgpack().expect("msgpack encode");
-    let req: BatchRequest = match rmp_serde::from_slice(&bytes) {
+    let req: BatchRequest = match wire_decode(&bytes) {
         Ok(req) => req,
         Err(e) => return Err(e.to_string()),
     };
