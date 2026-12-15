@@ -453,7 +453,7 @@ fn map_value_offset(bytes: &[u8], map_at: usize, key_id: u64) -> Option<usize> {
             _ => return None,
         };
         if id == key_id {
-            return Some(at.checked_add(key_len)?);
+            return at.checked_add(key_len);
         }
         at = value_end(bytes, at.checked_add(key_len)?)?;
     }
