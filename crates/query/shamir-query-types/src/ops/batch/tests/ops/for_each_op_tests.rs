@@ -49,7 +49,7 @@ fn for_each_serde_roundtrip() {
 fn for_each_dispatch_by_for_each_key() {
     let request = mpack!({
         "over": {8_i64: {0_i64: 0_i64, 1_i64: [2_i64, {0_i64: 0_i64}]}},
-        "bind_row": 0_u64,
+        "bind_row": 0_i64,
         "for_each": { "id": 1_i64, "queries": {} }
     });
     let bytes = rmp_serde::to_vec_named(&request).unwrap();

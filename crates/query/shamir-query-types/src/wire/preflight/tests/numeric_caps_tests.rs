@@ -9,8 +9,8 @@
 //! Each test aggregates all sample failures into a single assertion message.
 
 use super::super::numeric_caps::{
-    AliasCollection, IDS, NumericPreflightError, alias_walk_with_cursor_position,
-    validate_numeric_request_caps,
+    alias_walk_with_cursor_position, validate_numeric_request_caps, AliasCollection,
+    NumericPreflightError, IDS,
 };
 
 /// Encode one protocol id from the [`IDS`] table as a positive-fixint byte.

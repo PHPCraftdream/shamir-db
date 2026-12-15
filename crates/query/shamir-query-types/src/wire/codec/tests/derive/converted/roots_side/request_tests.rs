@@ -21,7 +21,6 @@
 //! All per-sample failures are collected into one final diagnostic; each
 //! failure names the variant and the failing oracle.
 
-use crate::TableRef;
 use crate::auth::SecretString;
 use crate::batch::{
     BatchOp, BatchRequest, ForEachOp, IsolationLevel, QueryEntry, SubBatchOp, VisibilityWait,
@@ -29,8 +28,9 @@ use crate::batch::{
 use crate::read::filter::{Filter, FilterValue};
 use crate::read::{BindingSlot, FieldId, IdPath, ReadQuery, Select};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{StrictIdsError, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
+use crate::TableRef;
 use shamir_collections::TMap;
 use shamir_types::types::record_id::RecordId;
 
@@ -745,7 +745,7 @@ const TX_EXECUTE_NESTED_NUMERIC: &[u8] = &[
     0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09,
     0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
 ]; // 215 bytes (recount: root 13 + outer batch 202; Recount (1)/(2) for
-// const TX_EXECUTE_NESTED_NUMERIC are in the test above).
+   // const TX_EXECUTE_NESTED_NUMERIC are in the test above).
 
 /// The 195-byte named `BatchLimits::default()` — mirrors the verified
 /// `LIMITS_NAMED` in `execute_oracle_tests.rs` (private there, so the

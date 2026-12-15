@@ -1,6 +1,6 @@
 //! BatchOp numeric/named wire oracles, table driven from the snapshot `ops` array.
 
-use crate::wire::codec::{StrictIdsError, is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -470,9 +470,7 @@ fn batch_op_hand_derived_numeric_bytes_pin_the_simple_payloads() {
     // GetBufferConfig {"get_buffer_config":"x"}: id 19, repo defaults to "main" and serializes.
     assert_eq!(
         wire_encode(by_name("GetBufferConfig")).unwrap(),
-        &[
-            0x81, 0x13, 0x82, 0x00, 0xa1, b'x', 0x01, 0xa4, b'm', b'a', b'i', b'n'
-        ]
+        &[0x81, 0x13, 0x82, 0x00, 0xa1, b'x', 0x01, 0xa4, b'm', b'a', b'i', b'n']
     );
     // The three Cancel variants carry the bare scalar.
     assert_eq!(
@@ -497,9 +495,7 @@ fn batch_op_hand_derived_numeric_bytes_pin_the_simple_payloads() {
     );
     assert_eq!(
         rmp_serde::to_vec_named(by_name("CancelTx")).unwrap(),
-        &[
-            0x81, 0xa9, b'c', b'a', b'n', b'c', b'e', b'l', b'_', b't', b'x', 0x07
-        ]
+        &[0x81, 0xa9, b'c', b'a', b'n', b'c', b'e', b'l', b'_', b't', b'x', 0x07]
     );
     assert_eq!(
         rmp_serde::to_vec_named(by_name("CancelCursorAdmin")).unwrap(),

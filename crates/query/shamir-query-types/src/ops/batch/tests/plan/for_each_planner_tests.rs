@@ -8,7 +8,7 @@
 //! accounting for a `ForEach` body (mirrors the existing `SubBatchOp`
 //! coverage in `planner_tests.rs`).
 
-use shamir_collections::{TMap, new_map};
+use shamir_collections::{new_map, TMap};
 
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{
@@ -237,7 +237,6 @@ fn for_each_static_dos_gate_under_budget_succeeds() {
         OpSlot(2),
         for_each_entry(
             FilterValue::Array(vec![FilterValue::Int(1), FilterValue::Int(2)]),
-            "elem",
             inner_batch,
         ),
     );
@@ -272,7 +271,7 @@ fn for_each_static_dos_gate_over_budget_errors() {
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
     queries.insert(
         OpSlot(2),
-        for_each_entry(FilterValue::Array(over_items), "elem", inner_batch),
+        for_each_entry(FilterValue::Array(over_items), inner_batch),
     );
 
     let result = BatchPlanner::plan(&queries, &limits);
@@ -330,7 +329,7 @@ fn for_each_nesting_depth_within_limit_ok() {
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
     queries.insert(
         OpSlot(7),
-        for_each_entry(FilterValue::Array(vec![]), "elem", inner),
+        for_each_entry(FilterValue::Array(vec![]), inner),
     );
 
     let result = BatchPlanner::plan(&queries, &limits);
@@ -373,7 +372,7 @@ fn for_each_nesting_depth_exceeded_errors() {
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
     queries.insert(
         OpSlot(7),
-        for_each_entry(FilterValue::Array(vec![]), "elem", inner),
+        for_each_entry(FilterValue::Array(vec![]), inner),
     );
 
     let result = BatchPlanner::plan(&queries, &limits);
@@ -400,7 +399,6 @@ fn rv_query_types_959ae4be_sibling_for_each_products_accumulate() {
         }
         for_each_entry(
             FilterValue::Array((0..3).map(FilterValue::Int).collect()),
-            "elem",
             batch_request_with_queries(inner),
         )
     };
@@ -436,7 +434,6 @@ fn rv_query_types_959ae4be_plain_siblings_count_one_unit_each() {
         OpSlot(2),
         for_each_entry(
             FilterValue::Array((0..3).map(FilterValue::Int).collect()),
-            "elem",
             batch_request_with_queries(inner),
         ),
     );

@@ -9,8 +9,8 @@
 use shamir_types::types::value::Value;
 
 use crate::ops::subscription_wire::{
-    SubscribeGrant, SubscriptionResultValue, UNSUBSCRIBE_GRANT_TAG, UnsubscribeGrant, decode_grant,
-    encode_grant,
+    decode_grant, encode_grant, SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
+    UNSUBSCRIBE_GRANT_TAG,
 };
 use crate::read::query_result::QueryResult;
 use crate::wire::codec::wire_decode;

@@ -3,15 +3,15 @@
 use shamir_collections::TMap;
 use shamir_types::access::{Action, ResourcePath};
 
-use crate::TableRef;
 use crate::admin::DropTableOp;
 use crate::batch::{
-    BatchError, BatchLimits, BatchOp, BatchPlanner, BatchRequest, BatchTreeVisitor, ForEachOp,
-    QueryEntry, RequestMetadata, ResultEncoding, SubBatchOp, collect_required_access,
-    distinct_repos,
+    collect_required_access, distinct_repos, BatchError, BatchLimits, BatchOp, BatchPlanner,
+    BatchRequest, BatchTreeVisitor, ForEachOp, QueryEntry, RequestMetadata, ResultEncoding,
+    SubBatchOp,
 };
 use crate::filter::FilterValue;
 use crate::read::{BindingSlot, OpSlot, Pagination, ReadQuery, Select, Temporal};
+use crate::TableRef;
 
 // Typed DTO fixtures: the query builder depends on query-types, so using it
 // here would introduce a dependency cycle. No JSON query construction.

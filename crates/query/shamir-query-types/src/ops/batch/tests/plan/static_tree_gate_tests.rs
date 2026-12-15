@@ -1,4 +1,4 @@
-use shamir_collections::{TMap, new_map};
+use shamir_collections::{new_map, TMap};
 
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{

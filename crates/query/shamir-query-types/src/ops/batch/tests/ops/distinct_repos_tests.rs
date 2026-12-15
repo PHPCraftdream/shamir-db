@@ -4,15 +4,15 @@
 use shamir_collections::TMap;
 use shamir_types::types::value::QueryValue;
 
-use crate::TableRef;
 use crate::batch::{
-    BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding, SubBatchOp,
-    distinct_repos,
+    distinct_repos, BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding,
+    SubBatchOp,
 };
 use crate::filter::FilterValue;
 use crate::read::OpSlot;
 use crate::read::ReadQuery;
 use crate::write::InsertOp;
+use crate::TableRef;
 
 fn empty_batch() -> BatchRequest {
     BatchRequest {

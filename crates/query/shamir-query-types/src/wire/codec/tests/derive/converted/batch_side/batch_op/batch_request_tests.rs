@@ -2,7 +2,7 @@
 //! field rejection, and the nested duplicate-alias decode cap.
 
 use crate::batch::{BatchOp, BatchRequest, QueryEntry};
-use crate::wire::codec::{StrictIdsError, is_wire_mode, wire_decode, wire_encode};
+use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 use shamir_collections::TMap;
 
 fn entry(op: BatchOp) -> QueryEntry {
