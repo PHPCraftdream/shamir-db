@@ -7,9 +7,8 @@
 //! Two layers, mirroring `numeric/native.rs`:
 //!
 //! - TYPED public-client legs: each newly opted-in constructor carries
-//!   `BodyCodec::Numeric` onto the session; the numeric Ping decodes, a
-//!   typed read returns exactly the named run's full row, and the named
-//!   default control on the SAME server stays identical.
+//!   `BodyCodec::Numeric` onto the session; numeric requests succeed and
+//!   named request bodies are refused by the numeric-only server.
 //! - RAW-SERVER wire leg (plain-TCP resume): a blocking socket performs
 //!   the real unbound resume exchange by hand — the ticket frame is the
 //!   first frame on binding 0x00, exactly as the production client sends
@@ -17,11 +16,9 @@
 //!   `rmp_serde` struct = positional array) — then the FIRST
 //!   post-resume request is asserted byte-exact: numeric `Ping` body
 //!   `0x00` in, numeric `Pong` body `0x00` out inside the exact
-//!   `[1, rid, bin(res)]` positional envelope; the named control replies
-//!   with named bytes;
-//!   a strict-invalid numeric body gets exactly one error reply and the
-//!   session continues (no retry, no duplicated reply, no duplicate
-//!   effect).
+//!   positional role-1 response envelope; a strict-invalid numeric body
+//!   gets exactly one numeric DB error reply and the session continues
+//!   (no retry, no duplicated reply, no duplicate effect).
 //!
 //! Byte-capture scope note: the raw wire technique needs a raw socket of
 //! the right kind. Plain TCP is std-only, so the resume path is captured
@@ -48,8 +45,8 @@ use shamir_test_diag::FlakeGuard;
 
 use crate::common::{
     boot, browser_resume_options, browser_session_options, create_db_and_items, expected_full_row,
-    full_row, options, roundtrip_batch, ticket_of, INVALID_NUMERIC, NUM_PING, NUM_PONG, PASSWORD,
-    USERNAME,
+    full_row, options, roundtrip_batch, ticket_of, INVALID_NUMERIC, NAMED_PING, NUM_PING, NUM_PONG,
+    PASSWORD, USERNAME,
 };
 
 /// Bound for every typed-client await and the server shutdown in this
@@ -484,20 +481,17 @@ impl<'a> Mp<'a> {
     }
 }
 
-/// Assert the exact positional `[1, rid, bin(res)]` reply envelope bytes
-/// for one request id and one reply body: fixarray3 (`0x93`), response role
-/// (`0x01`), fixint `rid`, bin8 (`0xc4`), byte length, then payload.
 fn assert_envelope(rid: u8, body: &[u8], reply_envelope: &[u8]) {
-    let mut expected = vec![0x93, 0x01, rid, 0xc4];
-    expected.push(body.len() as u8);
+    assert!(body.len() < 256, "numeric reply body fits bin8");
+    let mut expected = vec![0x93, 0x01, rid, 0xc4, body.len() as u8];
     expected.extend_from_slice(body);
     assert_eq!(
         reply_envelope, expected,
-        "reply envelope bytes for rid {rid}"
+        "numeric response envelope bytes for rid {rid}"
     );
     assert_eq!(
         reply_envelope.len(),
-        1 + 1 + 1 + 1 + 1 + body.len(),
+        5 + body.len(),
         "envelope length recount"
     );
 }
@@ -554,10 +548,8 @@ fn decode_resume_ok(bytes: &[u8]) -> Result<[u8; 32], String> {
 
 /// A resumed plain-TCP connection whose FIRST post-resume request is the
 /// numeric Ping gets the numeric Pong bytes back inside the exact
-/// envelope; the named control on the SAME resumed connection is still
-/// served with named bytes; a strict-invalid numeric body receives
-/// exactly ONE error reply (numeric-classified) and the session
-/// continues — no retry, no duplicated reply, no duplicate effect.
+/// envelope. Strict-invalid numeric input receives exactly ONE numeric DB
+/// error reply and the session continues without retry or duplicate effect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn raw_plain_resume_first_post_resume_request_is_numeric_bytes() {
     let guard = FlakeGuard::new("numeric plain resume raw wire leg");
@@ -590,12 +582,22 @@ async fn raw_plain_resume_first_post_resume_request_is_numeric_bytes() {
         // FIRST post-resume request: numeric Ping — body exactly [0x00].
         let envelope = RequestEnvelope::new(sid, Some(1), NUM_PING.to_vec());
         let bytes = envelope.to_msgpack().map_err(|e| e.to_string())?;
+        let mut expected_request = vec![0x94, 0x00, 0xc4, 0x20];
+        expected_request.extend_from_slice(&sid);
+        expected_request.extend_from_slice(&[0x01, 0xc4, 0x01, 0x00]);
+        assert_eq!(
+            bytes.len(),
+            expected_request.len(),
+            "numeric request length"
+        );
+        assert_eq!(bytes, expected_request, "numeric request envelope bytes");
         write_frame(&mut socket, &bytes)?;
         let reply = read_frame(&mut socket)?;
         let decoded = ResponseEnvelope::from_msgpack(&reply)
             .map_err(|e| format!("reply envelope decode: {e}"))?;
         assert_envelope(1, &[0x00], &reply);
-        assert_eq!(decoded.res, &[0x00], "numeric Pong body");
+        assert_eq!(decoded.request_id, Some(1));
+        assert_eq!(decoded.res, NUM_PONG, "numeric Pong body");
 
         // Numeric control after resume: Ping and Pong are both the single
         // numeric variant byte.
@@ -612,9 +614,22 @@ async fn raw_plain_resume_first_post_resume_request_is_numeric_bytes() {
             "numeric Pong body"
         );
 
+        // Named control remains a numeric request refusal after resume.
+        let envelope = RequestEnvelope::new(sid, Some(3), NAMED_PING.to_vec());
+        let bytes = envelope.to_msgpack().map_err(|e| e.to_string())?;
+        write_frame(&mut socket, &bytes)?;
+        let reply = read_frame(&mut socket)?;
+        let refusal = ResponseEnvelope::from_msgpack(&reply).map_err(|e| e.to_string())?;
+        assert_eq!(refusal.request_id, Some(3));
+        assert!(matches!(
+            wire_decode::<DbResponse>(&refusal.res),
+            Ok(DbResponse::Error { ref code, ref message })
+                if code == "invalid_request" && message == "numeric request required"
+        ));
+
         // Strict-invalid numeric body: exactly one numeric-coded error reply,
         // then the session still answers a numeric Ping.
-        let envelope = RequestEnvelope::new(sid, Some(3), INVALID_NUMERIC.to_vec());
+        let envelope = RequestEnvelope::new(sid, Some(4), INVALID_NUMERIC.to_vec());
         let bytes = envelope.to_msgpack().map_err(|e| e.to_string())?;
         write_frame(&mut socket, &bytes)?;
         let reply = read_frame(&mut socket)?;
@@ -642,11 +657,11 @@ async fn raw_plain_resume_first_post_resume_request_is_numeric_bytes() {
             other => panic!("expected Error, got {other:?}"),
         }
         assert_quiet(&mut socket);
-        let envelope = RequestEnvelope::new(sid, Some(4), NUM_PING.to_vec());
+        let envelope = RequestEnvelope::new(sid, Some(5), NUM_PING.to_vec());
         let bytes = envelope.to_msgpack().map_err(|e| e.to_string())?;
         write_frame(&mut socket, &bytes)?;
         let reply = read_frame(&mut socket)?;
-        assert_envelope(4, NUM_PONG, &reply);
+        assert_envelope(5, NUM_PONG, &reply);
         assert_quiet(&mut socket);
 
         let _ = socket.shutdown(std::net::Shutdown::Both);

@@ -430,53 +430,13 @@ fn ticket_version_byte_and_tag_mutation_rejects_cleanly() {
 }
 
 fn deep_nesting_inputs(seed: &[u8]) -> Vec<Vec<u8>> {
-    // Build a *valid* root msgpack map (the seed itself) extended by one
-    // unknown key whose value is a deeply nested array. Wrapping the seed in
-    // outer arrays would make the struct decoder reject the outer array
-    // before any nested-value traversal, so this instead exercises serde's
-    // ignored-unknown-field path. The nested array bytes are extended
-    // iteratively (no recursive test serializer) so the test-side encoding
-    // cannot itself blow the stack.
-    let first = seed[0];
-    assert!(
-        (0x80u8..=0x8fu8).contains(&first),
-        "seed must be a fixmap, got {first:#04x}"
-    );
-    let fields = (first & 0x0f) as usize;
-    assert!(
-        fields < 15,
-        "fixmap field count must leave room for one more"
-    );
-    let root_header = [0x80u8 | (fields as u8 + 1)];
-    let key = serde_pack_str("zz_unknown_hostile_key");
-    let nil = [0xc0u8];
     let mut inputs = Vec::new();
     for depth in NESTING_DEPTHS {
-        // `depth` one-element array headers around one nil, built in one pass.
-        let mut value = vec![0x90u8 | 1u8; depth];
-        value.extend_from_slice(&nil);
-        let mut input = Vec::with_capacity(seed.len() + key.len() + value.len());
-        input.extend_from_slice(&root_header);
-        input.extend_from_slice(&seed[1..]);
-        input.extend_from_slice(&key);
-        input.extend_from_slice(&value);
+        let mut input = vec![0x91u8; depth];
+        input.extend_from_slice(seed);
         inputs.push(input);
     }
     inputs
-}
-
-/// Encode a str key as a canonical msgpack fixstr (marker `0xa0 | len`
-/// followed by the UTF-8 bytes). rmp-serde is not a dev-dependency of this
-/// crate's tests and the crate's own encoders (`to_msgpack`) only encode
-/// envelope types, so the fixstr is computed here; nil is the single-byte
-/// msgpack constant `0xc0`.
-fn serde_pack_str(key: &str) -> Vec<u8> {
-    let bytes = key.as_bytes();
-    assert!(bytes.len() < 32, "key must fit a fixstr");
-    let mut out = Vec::with_capacity(1 + bytes.len());
-    out.push(0xa0u8 | bytes.len() as u8);
-    out.extend_from_slice(bytes);
-    out
 }
 
 #[test]

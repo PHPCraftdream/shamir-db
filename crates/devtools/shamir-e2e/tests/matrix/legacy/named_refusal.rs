@@ -6,7 +6,7 @@ use crate::common::{NAMED_PING, NUM_PING};
 use super::fixture::captured_named_ping_body;
 
 #[test]
-fn named_and_numeric_positive_controls_use_dual_decoder() {
+fn named_and_numeric_decoder_controls_are_independent() {
     let captured = captured_named_ping_body();
     assert_eq!(captured, NAMED_PING);
 

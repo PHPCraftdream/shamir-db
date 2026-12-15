@@ -17,10 +17,9 @@
 //! Wire shape note: the token WS writer STRIPS the four-byte length
 //! prefix (`token_ws/framer.rs` `write_frame_prereserved` sends
 //! `buf[4..]`), so every WS binary message on the wire is the UNPREFIXED
-//! envelope. Keys `rid`/`res` are 3 characters → fixstr marker 0xa3;
-//! `error` is 5 → 0xa5; `invalid_request` is 15 → 0xaf. All decoding of
-//! replies goes through the existing envelope types
-//! (`ResponseEnvelope`/`ErrorEnvelope`), never a hand parser.
+//! envelope. Replies are positional role-1 envelopes containing either a
+//! numeric DB response or the codec-classified refusal body. All decoding
+//! of replies goes through the existing `ResponseEnvelope` type.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -29,7 +28,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use shamir_client::{ApiToken, BodyCodec, Client, TokenEndpoint, TokenWsOptions};
-use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_connect::server::token::TokenMode;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -255,21 +254,12 @@ fn expect_key(payload: &[u8], cursor: &mut usize, key: &[u8], str_marker: u8) {
 
 // --- the legs ----------------------------------------------------------------
 
-/// The exact success-envelope bytes for one request id and one body:
-/// fixmap2(0x82) "rid"(0xa3 72 69 64) fixint "res"(0xa3 72 65 73)
-/// bin8(len) + body.
-///
-/// Recount (1): 1 + 4 + 1 + 4 + 2 + N bytes. Recount (2): map header 1,
-/// key `rid` 4 (0xa3 + 3 chars), rid 1, key `res` 4 (0xa3 + 3), bin
-/// header 2, body N → 1+4+1+4+2+N.
+/// Exact positional success-envelope bytes: `[1, rid, bin(body)]`.
 fn success_envelope_bytes(rid: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![
-        0x82, 0xa3, b'r', b'i', b'd', rid, 0xa3, b'r', b'e', b's', 0xc4,
-    ];
     assert!(body.len() < 256, "test bodies stay in bin8 range");
-    out.push(body.len() as u8);
+    let mut out = vec![0x93, 0x01, rid, 0xc4, body.len() as u8];
     out.extend_from_slice(body);
-    assert_eq!(out.len(), 1 + 4 + 1 + 4 + 2 + body.len(), "recount");
+    assert_eq!(out.len(), 5 + body.len(), "recount");
     out
 }
 
@@ -293,8 +283,7 @@ async fn token_ws_numeric_ping_named_control_invalid_and_unclassifiable() {
     guard.mark("raw ws connected");
 
     // (i) numeric Ping: the request body is the single byte 0x00; the
-    // UNPREFIXED reply envelope carries the numeric Pong (0x00) — 13
-    // bytes total.
+    // positional role-1 response envelope carries numeric Pong (0x00).
     raw.send_request(1, NUM_PING).await;
     let payload = raw.recv_envelope().await;
     assert_eq!(
@@ -317,42 +306,28 @@ async fn token_ws_numeric_ping_named_control_invalid_and_unclassifiable() {
     assert_eq!(envelope.res, NUM_PONG, "inner reply is numeric Pong");
     guard.mark("numeric ping control done");
 
-    // (iii) strict-invalid numeric root {99: nil}: the outer
-    // codec-neutral invalid_request envelope — the UNPREFIXED 28-byte
-    // body (the WS writer strips the 4-byte length prefix). `rid` is a
-    // 3-char key (0xa3), `error` a 5-char key (0xa5),
-    // `invalid_request` is 15 bytes → fixstr marker 0xa0 | 15 = 0xaf.
+    // (iii) strict-invalid numeric root returns role 1 with a numeric DB
+    // Error body. Assert the actual response envelope, not a role-2 error.
     raw.send_request(3, INVALID_NUMERIC).await;
     let payload = raw.recv_envelope().await;
-    let expected_error = crate::common::token_ws_error_body(3, "invalid_request");
-    assert_eq!(payload.len(), 28, "unprefixed error envelope is 28 bytes");
-    assert_eq!(
-        payload, expected_error,
-        "outer invalid_request envelope byte for byte"
-    );
-    // Recount (2), structural: 1 + 4 + 1 + 6 + 1 + 15 = 28.
-    assert_eq!(
-        payload.len(),
-        1 + (1 + 3) + 1 + (1 + 5) + 1 + 15,
-        "error envelope length recount"
-    );
-    let error = ErrorEnvelope::from_msgpack(&payload).expect("error envelope decodes");
-    assert_eq!(error.request_id, Some(3));
-    assert_eq!(error.error, "invalid_request");
+    let envelope = ResponseEnvelope::from_msgpack(&payload).expect("response envelope");
+    assert_eq!(envelope.request_id, Some(3));
+    assert!(matches!(
+        wire_decode::<DbResponse>(&envelope.res).expect("numeric error body"),
+        DbResponse::Error { ref code, ref message }
+            if code == "invalid_request" && message.starts_with("numeric body failed strict decode: ")
+    ));
     guard.mark("strict-invalid refusal done");
 
-    // (iv) unclassifiable body (empty map): the same outer
-    // invalid_request envelope.
+    // (iv) unclassifiable body follows role-1 too, with the named error body.
     raw.send_request(4, UNCLASSIFIABLE).await;
     let payload = raw.recv_envelope().await;
-    assert_eq!(
-        payload,
-        crate::common::token_ws_error_body(4, "invalid_request"),
-        "outer invalid_request envelope byte for byte"
-    );
-    let error = ErrorEnvelope::from_msgpack(&payload).expect("error envelope decodes");
-    assert_eq!(error.request_id, Some(4));
-    assert_eq!(error.error, "invalid_request");
+    let envelope = ResponseEnvelope::from_msgpack(&payload).expect("response envelope");
+    assert_eq!(envelope.request_id, Some(4));
+    assert!(matches!(
+        wire_decode::<DbResponse>(&envelope.res).expect("named error body"),
+        DbResponse::Error { ref code, .. } if code == "invalid_request"
+    ));
     guard.mark("unclassifiable refusal done");
 
     // The session is still usable: a following numeric Ping is answered.
@@ -519,7 +494,7 @@ async fn token_ws_public_connect_sets_codec_on_the_session() {
         .await
         .expect("fixture boot timeout");
     guard.mark("fixture booted");
-    for (codec, expected, label) in [(BodyCodec::Numeric, NUM_PING, "public-codec-numeric")] {
+    for (codec, _expected, label) in [(BodyCodec::Numeric, NUM_PING, "public-codec-numeric")] {
         let listener = tokio::time::timeout(AWAIT, TcpListener::bind("127.0.0.1:0"))
             .await
             .expect("relay bind timeout")
@@ -557,9 +532,16 @@ async fn token_ws_public_connect_sets_codec_on_the_session() {
             .expect("relay join timeout")
             .expect("relay task");
         let captured = captured_result.expect("captured frame");
-        assert_eq!(captured.len(), 51, "numeric envelope length");
+        // The positional request is `[0, bin32(sid), rid, bin(req)]`;
+        // the captured Ping request has a 32-byte sid and 1-byte body.
         let envelope = RequestEnvelope::from_msgpack(&captured).expect("request envelope");
-        assert_eq!(envelope.req, expected, "wire body for {codec:?}");
+        assert_eq!(envelope.request_id, Some(1));
+        assert_eq!(envelope.req, NUM_PING);
+        let mut expected = vec![0x94, 0x00, 0xc4, 0x20];
+        expected.extend_from_slice(&envelope.session_id);
+        expected.extend_from_slice(&[0x01, 0xc4, 0x01, 0x00]);
+        assert_eq!(captured.len(), expected.len(), "numeric request length");
+        assert_eq!(captured, expected, "numeric request envelope bytes");
         ping_result.expect("ping succeeds");
         guard.mark(format!("{codec:?} public-connect wire body verified"));
     }

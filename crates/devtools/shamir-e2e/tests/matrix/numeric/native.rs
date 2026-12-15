@@ -3,10 +3,8 @@
 //!
 //! Two layers per transport:
 //!
-//! - TYPED public-client legs (`native.rs` public-client tests): the
-//!   public `Client` offers no byte tap, so these prove behaviour —
-//!   the numeric reply decodes, the named control stays identical,
-//!   and the numeric batch rows equal the named batch rows.
+//! - TYPED public-client legs: numeric public clients are exercised against
+//!   numeric-only endpoints; named DB operations are refused separately.
 //! - RAW-SERVER wire legs (`native_wire.rs` + the `raw_*` tests here):
 //!   a raw socket drives the real server's native decode point by hand
 //!   (SCRAM handshake via the public `shamir_connect::client::handshake`
@@ -31,7 +29,7 @@ use crate::numeric::native_wire::RawNative;
 
 use crate::common::{
     boot, create_db_and_items, expected_full_row, full_row, options, roundtrip_batch,
-    INVALID_NUMERIC, NAMED_PING, NAMED_PONG, NUM_PING, UNCLASSIFIABLE,
+    INVALID_NUMERIC, NAMED_PING, NUM_PING, NUM_PONG, UNCLASSIFIABLE,
 };
 
 /// Bound for every typed-client await (reply wait, close) in this module.
@@ -86,38 +84,48 @@ async fn shutdown(matrix: crate::common::Matrix, guard: &FlakeGuard) {
 
 // --- raw wire helpers shared by both transports -----------------------------
 
-/// Assert the exact Ping/Pong envelope bytes for one request id and one
-/// codec, given the raw reply envelope bytes (unprefixed, as read by
-/// [`native_wire`]).
-///
-/// Named reply envelope: fixmap2(0x82), "rid"(0xa3 72 69 64) fixint,
-/// "res"(0xa3 72 65 73) bin8(N) + N bytes.
-/// Recount (1): 1 + 4 + 1 + 4 + 2 + N. Recount (2): map header 1, key
-/// `rid` = 0xa3 + 3 = 4, rid 1, key `res` = 0xa3 + 3 = 4, bin header 2,
-/// body N → 1+4+1+4+2+N.
+/// Assert one raw native response envelope for request id and body.
 fn assert_ping_envelope(rid: u8, body: &[u8], reply_envelope: &[u8]) {
-    let mut expected = vec![
-        0x82, 0xa3, b'r', b'i', b'd', rid, 0xa3, b'r', b'e', b's', 0xc4,
-    ];
-    expected.push(body.len() as u8);
+    assert!(body.len() < 256, "test bodies stay in bin8 range");
+    let mut expected = vec![0x93, 0x01, rid, 0xc4, body.len() as u8];
     expected.extend_from_slice(body);
     assert_eq!(
         reply_envelope, expected,
-        "reply envelope bytes for rid {rid}"
+        "numeric response envelope for rid {rid}"
     );
-    // recount against the structural length rule
     assert_eq!(
         reply_envelope.len(),
-        1 + 4 + 1 + 4 + 2 + body.len(),
+        5 + body.len(),
         "envelope length recount"
     );
 }
 
 /// Assert one raw native reply body: the strict-invalid numeric root
-/// gets a numeric-classified `DbResponse::Error` (code `invalid_request`,
-/// message carrying the numeric strict-decode diagnostic), the
-/// unclassifiable body gets a named-classified error with the
-/// classification diagnostic.
+/// gets a numeric-classified `DbResponse::Error` (`invalid_request`,
+/// `numeric request required`), the unclassifiable body gets a named-
+/// classified error with the classification diagnostic.
+fn assert_numeric_error_envelope(rid: u8, body: &[u8], bytes: &[u8]) {
+    assert!(body.len() < 256, "test body stays in bin8 range");
+    let mut expected = vec![0x93, 0x01, rid, 0xc4, body.len() as u8];
+    expected.extend_from_slice(body);
+    assert_eq!(
+        bytes, expected,
+        "numeric refusal response envelope for rid {rid}"
+    );
+}
+
+fn assert_named_request_refusal(res: &[u8]) {
+    assert_eq!(sniff_root(res), Ok(SniffCodec::Numeric));
+    let decoded = wire_decode::<DbResponse>(res).expect("numeric refusal decodes strictly");
+    match decoded {
+        DbResponse::Error { code, message } => {
+            assert_eq!(code, "invalid_request");
+            assert_eq!(message, "numeric request required");
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
 fn assert_refusal_body(request: &[u8], res: &[u8]) {
     if request == INVALID_NUMERIC {
         assert_eq!(
@@ -329,11 +337,11 @@ async fn raw_plain_tcp_native_wire_ping_pong_and_refusals_byte_exact() {
         let ping_envelope = raw.request(1, NUM_PING).expect("numeric ping reply");
         assert_ping_envelope(1, &[0x00], &ping_envelope.res_envelope_bytes);
         assert_eq!(ping_envelope.res, &[0x00], "numeric Pong body");
-        // (ii) named control: named Ping bytes in, to_vec_named(Pong)
-        // bytes out.
-        let named_ping = raw.request(2, NAMED_PING).expect("named ping reply");
-        assert_ping_envelope(2, NAMED_PONG, &named_ping.res_envelope_bytes);
-        assert_eq!(named_ping.res, NAMED_PONG, "named Pong body");
+        // (ii) named control: a named Ping is refused in the numeric-only
+        // server with the numeric error envelope.
+        let named_ping = raw.request(2, NAMED_PING).expect("named refusal");
+        assert_numeric_error_envelope(2, &named_ping.res, &named_ping.res_envelope_bytes);
+        assert_named_request_refusal(&named_ping.res);
 
         // (iv) refusals in both directions of the codec split.
         let invalid = raw
@@ -344,9 +352,10 @@ async fn raw_plain_tcp_native_wire_ping_pong_and_refusals_byte_exact() {
             .request(4, UNCLASSIFIABLE)
             .expect("unclassifiable reply");
         assert_refusal_body(UNCLASSIFIABLE, &unclassifiable.res);
-        // The session survives: the following named Ping is answered.
-        let after = raw.request(5, NAMED_PING).expect("ping after refusals");
-        assert_eq!(after.res, NAMED_PONG);
+        let after = raw
+            .request(5, NUM_PING)
+            .expect("numeric ping after refusals");
+        assert_eq!(after.res, NUM_PONG);
         raw.close();
     });
     // Explicit bounded wait for the whole raw reply sequence.
@@ -371,9 +380,9 @@ async fn raw_native_ws_wire_ping_pong_and_refusals_byte_exact() {
         let ping_envelope = raw.request(1, NUM_PING).expect("numeric ping reply");
         assert_ping_envelope(1, &[0x00], &ping_envelope.res_envelope_bytes);
         assert_eq!(ping_envelope.res, &[0x00], "numeric Pong body");
-        let named_ping = raw.request(2, NAMED_PING).expect("named ping reply");
-        assert_ping_envelope(2, NAMED_PONG, &named_ping.res_envelope_bytes);
-        assert_eq!(named_ping.res, NAMED_PONG, "named Pong body");
+        let named_ping = raw.request(2, NAMED_PING).expect("named refusal");
+        assert_numeric_error_envelope(2, &named_ping.res, &named_ping.res_envelope_bytes);
+        assert_named_request_refusal(&named_ping.res);
         let invalid = raw
             .request(3, INVALID_NUMERIC)
             .expect("invalid numeric reply");
@@ -382,8 +391,10 @@ async fn raw_native_ws_wire_ping_pong_and_refusals_byte_exact() {
             .request(4, UNCLASSIFIABLE)
             .expect("unclassifiable reply");
         assert_refusal_body(UNCLASSIFIABLE, &unclassifiable.res);
-        let after = raw.request(5, NAMED_PING).expect("ping after refusals");
-        assert_eq!(after.res, NAMED_PONG);
+        let after = raw
+            .request(5, NUM_PING)
+            .expect("numeric ping after refusals");
+        assert_eq!(after.res, NUM_PONG);
         raw.close();
     });
     tokio::time::timeout(AWAIT, run)

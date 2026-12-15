@@ -15,12 +15,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 use zeroize::Zeroizing;
 
-#[derive(serde::Deserialize)]
-struct ErrorWire {
-    rid: u32,
-    error: String,
-}
-
 fn token_id(token: &str) -> TokenId {
     parse_token(token.as_bytes()).expect("canonical token").id
 }
@@ -204,12 +198,13 @@ async fn caps_and_sid_isolation(harness: &Harness) {
     assert!(foreign_cap_headers
         .to_ascii_lowercase()
         .contains("retry-after: 1"));
-    let body = rmp_serde::to_vec_named(&RequestEnvelope::new(
-        foreign_sid,
-        Some(9),
-        shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).unwrap(),
-    ))
-    .unwrap();
+    let body = RequestEnvelope {
+        session_id: foreign_sid.to_vec(),
+        request_id: Some(9),
+        req: shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).unwrap(),
+    }
+    .to_msgpack()
+    .expect("encode foreign sid request");
     first
         .send(Message::Binary(body.into()))
         .await
@@ -654,16 +649,16 @@ async fn frame_close_cases(harness: &Harness) {
     else {
         panic!("expected invalid-request binary reply");
     };
-    let reply: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(&reply_bytes).expect("invalid-request reply map");
-    assert_eq!(
-        reply.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["error", "rid"]
-    );
-    let reply: ErrorWire =
-        rmp_serde::from_slice(&reply_bytes).expect("invalid-request reply fields");
-    assert_eq!(reply.rid, 91);
-    assert_eq!(reply.error, "invalid_request");
+    let response = ResponseEnvelope::from_msgpack(&reply_bytes)
+        .expect("invalid request response uses positional role 1");
+    assert_eq!(response.request_id, Some(91));
+    assert!(matches!(
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res)
+            .expect("decode numeric invalid-request error"),
+        DbResponse::Error { ref code, ref message }
+            if code == "invalid_request" && message.starts_with("numeric body failed strict decode: ")
+    ));
+
     close_socket(&mut invalid_request_socket).await;
 }
 

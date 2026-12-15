@@ -112,9 +112,7 @@ async fn send_request_collect_pushes(
         let tokio_tungstenite::tungstenite::Message::Binary(bytes) = message else {
             panic!("expected binary reply, got {message:?}");
         };
-        let fields: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-            rmp_serde::from_slice(&bytes).expect("binary WebSocket map");
-        if fields.contains_key("push") {
+        if is_push_frame(&bytes) {
             assert_push(&bytes, "subscription push while waiting for reply");
             pushes.push(bytes.to_vec());
             continue;
@@ -143,13 +141,22 @@ async fn send_request(
     response
 }
 
+fn decode_push_frame(
+    bytes: &[u8],
+) -> Result<shamir_query_types::subscription_wire::SubscriptionPush, String> {
+    if bytes.get(..2) != Some(&[0x92, 3]) {
+        return Err("push role envelope missing role 3".to_owned());
+    }
+    decode_push(&bytes[2..]).map_err(|error| error.to_string())
+}
+
+fn is_push_frame(bytes: &[u8]) -> bool {
+    decode_push_frame(bytes).is_ok()
+}
+
 fn assert_push(bytes: &[u8], context: &str) {
-    let push: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(bytes).expect(context);
-    assert!(
-        push.contains_key("push") && push.contains_key("sub") && push.contains_key("seq"),
-        "{context}"
-    );
+    let push = decode_push_frame(bytes).unwrap_or_else(|error| panic!("{context}: {error}"));
+    assert!(push.sub > 0, "{context}: push identifies its subscription");
 }
 
 #[derive(Deserialize)]
@@ -183,7 +190,7 @@ async fn expect_ready_and_event(
 }
 
 fn observe_subscription_push(bytes: &[u8], saw_ready: &mut bool, saw_event: &mut bool) {
-    let push = decode_push(bytes).expect("decode typed subscription push");
+    let push = decode_push_frame(bytes).expect("decode typed subscription push");
     match push.kind {
         PushKind::Ready => *saw_ready = true,
         PushKind::Event => {
