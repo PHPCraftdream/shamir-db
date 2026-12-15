@@ -1,5 +1,34 @@
 [
   {
+    "name": "replicated-event-system-put",
+    "family": "replication",
+    "type": "ReplicatedEvent",
+    "kind": "accept",
+    "hex": "8700a46d61696e0109020c038100044d05918400a5757365727301c403010203020003c40204050693920ba56669727374920ca67365636f6e64920da57468697264"
+  },
+  {
+    "name": "replicated-event-admin-delete",
+    "family": "replication",
+    "type": "ReplicatedEvent",
+    "kind": "accept",
+    "hex": "8700a46d61696e0109020c0381012a044d05918400a5757365727301c403010203020103c40204050693920ba56669727374920ca67365636f6e64920da57468697264"
+  },
+  {
+    "name": "replicated-event-user-put",
+    "family": "replication",
+    "type": "ReplicatedEvent",
+    "kind": "accept",
+    "hex": "8700a46d61696e0109020c03810249044d05918400a5757365727301c403010203020003c40204050693920ba56669727374920ca67365636f6e64920da57468697264"
+  },
+  {
+    "name": "replicated-event-named-map-refused",
+    "family": "replication",
+    "type": "ReplicatedEvent",
+    "kind": "reject",
+    "hex": "87a47265706fa46d61696eac636f6d6d69745f76657273696f6e09a574785f69640ca56163746fceab53797374656dac74696d657374616d705f6e73004a6368616e67657391",
+    "error": "invalid-identifier"
+  },
+  {
     "name": "filter-eq-string",
     "family": "read",
     "type": "Filter",

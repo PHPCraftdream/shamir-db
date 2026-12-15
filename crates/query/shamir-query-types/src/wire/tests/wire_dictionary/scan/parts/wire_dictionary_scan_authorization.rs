@@ -12,6 +12,17 @@ use super::wire_dictionary_scan_source::collect_rs_files;
 const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ("wire::repl", "serde_bytes", "ReplRequest"),
     (
+        "wire::replicated_event",
+        "optional_bin",
+        "ReplicatedRecordChange",
+    ),
+    (
+        "wire::replicated_event",
+        "serde_bytes",
+        "ReplicatedRecordChange",
+    ),
+    ("wire::replicated_event", "actor_numeric", "ReplicatedEvent"),
+    (
         "wire::scalars::change_password_secrets",
         "serde_bytes",
         "ChangePasswordSecrets",
@@ -262,6 +273,7 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
         "crate::wire::scalars::checksum32",
         "SchemaMigrationAppliedEntry",
     ),
+    ("wire::replicated_event", "actor_numeric", "ReplicatedEvent"),
 ];
 
 pub(in crate::wire::tests::wire_dictionary) fn snapshot_file() -> Result<PathBuf, String> {
