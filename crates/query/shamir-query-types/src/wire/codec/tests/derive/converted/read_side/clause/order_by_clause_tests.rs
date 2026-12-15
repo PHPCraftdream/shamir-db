@@ -66,6 +66,10 @@ fn order_by_empty_and_two_items_have_exact_numeric_and_named_bytes() {
     };
     assert_eq!(wire_encode(&two).unwrap(), ORDER_TWO_ITEMS);
     assert_eq!(wire_decode::<OrderBy>(ORDER_TWO_ITEMS).unwrap(), two);
+    assert!(
+        wire_decode::<OrderBy>(&[0x81, 0x00, 0x91, 0x81, 0x00, 0x91, 0xa1, b'x', 0x01, 0x00,])
+            .is_err()
+    );
     let two_named = rmp_serde::to_vec_named(&two).unwrap();
     assert_eq!(two_named, rmp_serde::to_vec_named(&two_twin).unwrap());
     assert_eq!(rmp_serde::from_slice::<OrderBy>(&two_named).unwrap(), two);

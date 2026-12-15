@@ -1,4 +1,4 @@
-use crate::read::SelectExpr;
+use crate::read::{FieldId, IdPath, SelectExpr};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +22,7 @@ enum SelectExprTwin {
         right: Box<SelectExprTwin>,
     },
     Field {
-        path: Vec<String>,
+        path: Vec<u64>,
     },
     Literal {
         value: SelectExprValueTwin,
@@ -39,15 +39,15 @@ enum SelectExprValueTwin {
     String(String),
 }
 
-fn field(path: &[&str]) -> SelectExpr {
+fn field(path: &[u64]) -> SelectExpr {
     SelectExpr::Field {
-        path: path.iter().map(|part| (*part).to_string()).collect(),
+        path: IdPath::new(path.iter().map(|id| FieldId::new(*id).unwrap()).collect()).unwrap(),
     }
 }
 
-fn field_twin(path: &[&str]) -> SelectExprTwin {
+fn field_twin(path: &[u64]) -> SelectExprTwin {
     SelectExprTwin::Field {
-        path: path.iter().map(|part| (*part).to_string()).collect(),
+        path: path.to_vec(),
     }
 }
 
@@ -56,64 +56,64 @@ fn select_expr_supported_variants_have_exact_numeric_and_named_bytes() {
     let cases = [
         (
             SelectExpr::Add {
-                left: Box::new(field(&["x"])),
-                right: Box::new(field(&["y"])),
+                left: Box::new(field(&[17])),
+                right: Box::new(field(&[18])),
             },
             SelectExprTwin::Add {
-                left: Box::new(field_twin(&["x"])),
-                right: Box::new(field_twin(&["y"])),
+                left: Box::new(field_twin(&[17])),
+                right: Box::new(field_twin(&[18])),
             },
             vec![
-                0x81, 0x00, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, b'x', 0x01, 0x81, 0x04,
-                0x81, 0x00, 0x91, 0xa1, b'y',
+                0x81, 0x00, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0x11, 0x01, 0x81, 0x04, 0x81,
+                0x00, 0x91, 0x12,
             ],
         ),
         (
             SelectExpr::Sub {
-                left: Box::new(field(&["x"])),
-                right: Box::new(field(&["y"])),
+                left: Box::new(field(&[17])),
+                right: Box::new(field(&[18])),
             },
             SelectExprTwin::Sub {
-                left: Box::new(field_twin(&["x"])),
-                right: Box::new(field_twin(&["y"])),
+                left: Box::new(field_twin(&[17])),
+                right: Box::new(field_twin(&[18])),
             },
             vec![
-                0x81, 0x01, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, b'x', 0x01, 0x81, 0x04,
-                0x81, 0x00, 0x91, 0xa1, b'y',
+                0x81, 0x01, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0x11, 0x01, 0x81, 0x04, 0x81,
+                0x00, 0x91, 0x12,
             ],
         ),
         (
             SelectExpr::Mul {
-                left: Box::new(field(&["x"])),
-                right: Box::new(field(&["y"])),
+                left: Box::new(field(&[17])),
+                right: Box::new(field(&[18])),
             },
             SelectExprTwin::Mul {
-                left: Box::new(field_twin(&["x"])),
-                right: Box::new(field_twin(&["y"])),
+                left: Box::new(field_twin(&[17])),
+                right: Box::new(field_twin(&[18])),
             },
             vec![
-                0x81, 0x02, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, b'x', 0x01, 0x81, 0x04,
-                0x81, 0x00, 0x91, 0xa1, b'y',
+                0x81, 0x02, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0x11, 0x01, 0x81, 0x04, 0x81,
+                0x00, 0x91, 0x12,
             ],
         ),
         (
             SelectExpr::Div {
-                left: Box::new(field(&["x"])),
-                right: Box::new(field(&["y"])),
+                left: Box::new(field(&[17])),
+                right: Box::new(field(&[18])),
             },
             SelectExprTwin::Div {
-                left: Box::new(field_twin(&["x"])),
-                right: Box::new(field_twin(&["y"])),
+                left: Box::new(field_twin(&[17])),
+                right: Box::new(field_twin(&[18])),
             },
             vec![
-                0x81, 0x03, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, b'x', 0x01, 0x81, 0x04,
-                0x81, 0x00, 0x91, 0xa1, b'y',
+                0x81, 0x03, 0x82, 0x00, 0x81, 0x04, 0x81, 0x00, 0x91, 0x11, 0x01, 0x81, 0x04, 0x81,
+                0x00, 0x91, 0x12,
             ],
         ),
         (
-            field(&["x"]),
-            field_twin(&["x"]),
-            vec![0x81, 0x04, 0x81, 0x00, 0x91, 0xa1, b'x'],
+            field(&[17]),
+            field_twin(&[17]),
+            vec![0x81, 0x04, 0x81, 0x00, 0x91, 0x11],
         ),
     ];
 
@@ -125,12 +125,12 @@ fn select_expr_supported_variants_have_exact_numeric_and_named_bytes() {
         assert_eq!(wire_decode::<SelectExpr>(&numeric).unwrap(), value);
     }
 
-    // Literal named bytes for Field { path: ["x"] }.
+    // Literal named bytes for Field { path: [17] }.
     assert_eq!(
-        rmp_serde::to_vec_named(&field(&["x"])).unwrap(),
+        rmp_serde::to_vec_named(&field(&[17])).unwrap(),
         [
             0x82, 0xa2, b'o', b'p', 0xa5, b'f', b'i', b'e', b'l', b'd', 0xa4, b'p', b'a', b't',
-            b'h', 0x91, 0xa1, b'x'
+            b'h', 0x91, 0x11
         ]
     );
 

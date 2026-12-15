@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use shamir_types::types::value::QueryValue;
 
-use super::{Cond, FieldPath, FilterExpr, FnCall};
+use super::{Cond, FilterExpr, FnCall, IdPath};
 
 #[path = "../filter_value_decoder.rs"]
 mod decoder;
@@ -20,7 +20,7 @@ pub enum FilterValue {
     Array(Vec<FilterValue>),
     /// Reference to another field in the same document
     FieldRef {
-        path: FieldPath,
+        path: IdPath,
     },
     /// Reference to another query's result in the same batch
     QueryRef {
@@ -54,6 +54,11 @@ fn is_wire_mode() -> bool {
 impl Serialize for FilterValue {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if !is_wire_mode() {
+            if matches!(self, FilterValue::FieldRef { .. }) {
+                return Err(serde::ser::Error::custom(
+                    "field references require numeric wire encoding",
+                ));
+            }
             return named::serialize(self, serializer);
         }
         wire::serialize(self, serializer)
@@ -72,7 +77,7 @@ impl<'de> Deserialize<'de> for FilterValue {
 mod named {
     use serde::Serialize;
 
-    use super::{Cond, FieldPath, FilterExpr, FilterValue, FnCall};
+    use super::{Cond, FilterExpr, FilterValue, FnCall};
 
     #[derive(Serialize)]
     #[serde(untagged)]
@@ -84,10 +89,6 @@ mod named {
         Binary(&'a serde_bytes::Bytes),
         String(&'a String),
         Array(&'a Vec<FilterValue>),
-        FieldRef {
-            #[serde(rename = "$ref")]
-            path: &'a FieldPath,
-        },
         QueryRef {
             #[serde(rename = "$query")]
             alias: &'a String,
@@ -124,7 +125,7 @@ mod named {
             FilterValue::Binary(value) => NamedFilterValue::Binary(serde_bytes::Bytes::new(value)),
             FilterValue::String(value) => NamedFilterValue::String(value),
             FilterValue::Array(value) => NamedFilterValue::Array(value),
-            FilterValue::FieldRef { path } => NamedFilterValue::FieldRef { path },
+            FilterValue::FieldRef { .. } => unreachable!(),
             FilterValue::QueryRef { alias, path } => NamedFilterValue::QueryRef {
                 alias,
                 path: path.as_ref(),
@@ -236,11 +237,8 @@ impl FilterValue {
         matches!(self, FilterValue::Null)
     }
 
-    /// Create a field reference from a single-segment field name
-    pub fn field_ref(path: impl Into<String>) -> Self {
-        FilterValue::FieldRef {
-            path: vec![path.into()],
-        }
+    pub fn field_ref(path: IdPath) -> Self {
+        FilterValue::FieldRef { path }
     }
 
     /// Create a query reference (references another query's result in a batch)

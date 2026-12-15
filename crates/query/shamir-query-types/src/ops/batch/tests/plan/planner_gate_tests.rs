@@ -4,7 +4,7 @@ use shamir_types::types::value::QueryValue;
 use super::planner_tests::read_entry;
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{BatchError, BatchLimits, BatchOp, QueryEntry};
-use crate::filter::{Cond, Filter, FilterValue};
+use crate::filter::{Cond, FieldId, Filter, FilterValue, IdPath};
 use crate::write::{InsertOp, UpdateOp};
 
 // -------------------------------------------------------------------------
@@ -51,7 +51,7 @@ fn assert_when_rejected(when_filter: Filter, label: &str) {
 
 #[test]
 fn when_gap1_newly_covered_field_based_variants_are_rejected() {
-    let field = vec!["status".to_string()];
+    let field = IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap();
 
     let cases: Vec<(&str, Filter)> = vec![
         (
@@ -158,7 +158,7 @@ fn when_gap1_newly_covered_field_based_variants_are_rejected() {
 
 #[test]
 fn when_gap1_presence_guards_still_accepted() {
-    let field = vec!["status".to_string()];
+    let field = IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap();
 
     let cases: Vec<(&str, Filter)> = vec![
         (
@@ -212,7 +212,7 @@ fn when_gap2_nested_cond_inside_value_compare_operand_is_rejected() {
     let nested_cond = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Like {
-                field: vec!["status".to_string()],
+                field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
                 pattern: "%x%".to_string(),
             },
             FilterValue::Int(1),
@@ -236,7 +236,7 @@ fn when_gap2_nested_cond_inside_in_values_operand_is_rejected() {
     let nested_cond = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Like {
-                field: vec!["status".to_string()],
+                field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
                 pattern: "%x%".to_string(),
             },
             FilterValue::Int(1),
@@ -245,7 +245,7 @@ fn when_gap2_nested_cond_inside_in_values_operand_is_rejected() {
     };
 
     let when_filter = Filter::In {
-        field: vec!["tag".to_string()],
+        field: IdPath::new(vec![FieldId::new(3).unwrap()]).unwrap(),
         values: vec![nested_cond],
     };
 
@@ -350,7 +350,7 @@ fn insert_write_value_cond_with_field_based_condition_is_rejected_at_plan_time()
     let field_based_cond = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Like {
-                field: vec!["status".to_string()],
+                field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
                 pattern: "%x%".to_string(),
             },
             FilterValue::Int(1),
@@ -390,7 +390,7 @@ fn update_set_value_cond_with_field_based_condition_is_rejected_at_plan_time() {
     let field_based_cond = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Like {
-                field: vec!["status".to_string()],
+                field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
                 pattern: "%x%".to_string(),
             },
             FilterValue::Int(1),
@@ -471,7 +471,7 @@ fn insert_write_value_cond_with_value_compare_condition_passes_plan_time_validat
 
 #[test]
 fn when_gap1_original_651_variants_still_rejected() {
-    let field = vec!["balance".to_string()];
+    let field = IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap();
 
     let cases: Vec<(&str, Filter)> = vec![
         (

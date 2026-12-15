@@ -86,20 +86,9 @@ impl<'de> Visitor<'de> for FilterValueVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut marker: Option<(&str, FilterValue)> = None;
-        let mut path: Option<Option<String>> = None;
         while let Some(key) = map.next_key::<String>()? {
-            if key == "path" {
-                if path.is_some() {
-                    return Err(A::Error::custom("duplicate key path"));
-                }
-                path = Some(
-                    map.next_value()
-                        .map_err(|e| A::Error::custom(format!("invalid path: {e}")))?,
-                );
-                continue;
-            }
             let name = match key.as_str() {
-                "$ref" => "$ref",
+                "$ref" => return Err(A::Error::custom("named field references are not supported")),
                 "$query" => "$query",
                 "$fn" => "$fn",
                 "$expr" => "$expr",
@@ -113,7 +102,6 @@ impl<'de> Visitor<'de> for FilterValueVisitor {
                 )));
             }
             let value = match name {
-                "$ref" => map.next_value().map(|path| FilterValue::FieldRef { path }),
                 "$query" => map
                     .next_value()
                     .map(|alias| FilterValue::QueryRef { alias, path: None }),
@@ -126,17 +114,9 @@ impl<'de> Visitor<'de> for FilterValueVisitor {
             .map_err(|e| A::Error::custom(format!("invalid {name}: {e}")))?;
             marker = Some((name, value));
         }
-        match (marker, path) {
-            (Some((_, FilterValue::QueryRef { alias, .. })), path) => Ok(FilterValue::QueryRef {
-                alias,
-                path: path.flatten(),
-            }),
-            (Some((name, _)), Some(_)) => {
-                Err(A::Error::custom(format!("path not allowed with {name}")))
-            }
-            (Some((_, value)), None) => Ok(value),
-            (None, Some(_)) => Err(A::Error::custom("path requires $query")),
-            (None, None) => Err(A::Error::custom("missing filter value discriminator")),
+        match marker {
+            Some((_, value)) => Ok(value),
+            None => Err(A::Error::custom("missing filter value discriminator")),
         }
     }
 }
@@ -149,7 +129,8 @@ mod wire {
     use serde::Deserializer;
 
     use super::FilterValue;
-    use crate::read::filter::{Cond, FieldPath, FilterExpr, FnCall};
+    use crate::read::filter::{Cond, FilterExpr, FnCall};
+    use crate::read::IdPath;
     use crate::wire::codec::external_enum::{
         EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE,
         EXTERNAL_ENUM_MULTIPLE_ENTRIES,
@@ -220,6 +201,52 @@ mod wire {
         }
     }
 
+    struct SingleIdPath(IdPath);
+
+    impl<'de> Deserialize<'de> for SingleIdPath {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct SingleIdPathVisitor;
+
+            impl<'de> Visitor<'de> for SingleIdPathVisitor {
+                type Value = SingleIdPath;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.write_str("a one-field indexed map containing field path")
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    match map.next_key::<Id>()? {
+                        Some(Id(0)) => {
+                            let path = map.next_value()?;
+                            if map.next_key::<IgnoredAny>()?.is_some() {
+                                return Err(A::Error::custom(EXTERNAL_ENUM_MULTIPLE_ENTRIES));
+                            }
+                            Ok(SingleIdPath(path))
+                        }
+                        Some(_) => Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
+                        None => Err(A::Error::missing_field("value")),
+                    }
+                }
+
+                fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                }
+                fn visit_borrowed_bytes<E: Error>(self, _: &'de [u8]) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                }
+                fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                }
+
+                fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+                    Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                }
+            }
+
+            deserializer.deserialize_struct("FilterValuePayload", &["value"], SingleIdPathVisitor)
+        }
+    }
+
     struct Single<T>(T);
 
     impl<'de, T: Deserialize<'de>> Deserialize<'de> for Single<T> {
@@ -241,7 +268,7 @@ mod wire {
                             }
                             value = Some(map.next_value()?);
                         } else {
-                            let _: IgnoredAny = map.next_value()?;
+                            return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER));
                         }
                     }
                     value
@@ -293,9 +320,7 @@ mod wire {
                                 }
                                 path = Some(map.next_value::<Option<String>>()?);
                             }
-                            _ => {
-                                let _: IgnoredAny = map.next_value()?;
-                            }
+                            _ => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
                         }
                     }
                     Ok(QueryRefFields {
@@ -383,9 +408,7 @@ mod wire {
             self.unit(id)
         }
         fn visit_u128<E: Error>(self, id: u128) -> Result<Self::Value, E> {
-            if id == 0 {
-                Ok(FilterValue::Null)
-            } else if id <= 12 {
+            if id <= 12 {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             } else {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
@@ -412,11 +435,7 @@ mod wire {
                 .ok_or_else(|| A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))?
                 .0;
             if id == 0 {
-                map.next_value::<()>()?;
-                if map.next_key::<IgnoredAny>()?.is_some() {
-                    return Err(A::Error::custom(EXTERNAL_ENUM_MULTIPLE_ENTRIES));
-                }
-                return Ok(FilterValue::Null);
+                return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE));
             }
             let value = match id {
                 1 => map.next_value().map(FilterValue::Bool),
@@ -428,8 +447,8 @@ mod wire {
                 5 => map.next_value().map(FilterValue::String),
                 6 => map.next_value().map(FilterValue::Array),
                 7 => map
-                    .next_value::<Single<FieldPath>>()
-                    .map(|Single(path)| FilterValue::FieldRef { path }),
+                    .next_value::<SingleIdPath>()
+                    .map(|SingleIdPath(path)| FilterValue::FieldRef { path }),
                 8 => map
                     .next_value::<QueryRefFields>()
                     .map(|value| FilterValue::QueryRef {

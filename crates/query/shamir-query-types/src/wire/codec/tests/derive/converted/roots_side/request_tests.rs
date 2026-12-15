@@ -26,7 +26,7 @@ use crate::batch::{
     BatchOp, BatchRequest, ForEachOp, IsolationLevel, QueryEntry, SubBatchOp, VisibilityWait,
 };
 use crate::read::filter::{Filter, FilterValue};
-use crate::read::{ReadQuery, Select};
+use crate::read::{FieldId, IdPath, ReadQuery, Select};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
@@ -549,7 +549,7 @@ fn nested_batch() -> BatchRequest {
             return_result: true,
             after: vec!["r".into()],
             when: Some(Filter::IsNull {
-                field: vec!["active".into()],
+                field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
             }),
             abort_on_skip: false,
         },

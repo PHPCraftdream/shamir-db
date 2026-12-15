@@ -1,4 +1,5 @@
 use crate::read::filter::{Filter, FilterValue};
+use crate::read::{FieldId, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::write::{DeleteOp, DeleteSelect};
@@ -28,7 +29,7 @@ fn delete_op_full_frame_exact_bytes_round_trip_and_named_form() {
     let value = DeleteOp {
         delete_from: crate::TableRef::new("users"),
         where_clause: Filter::Eq {
-            field: vec!["x".into()],
+            field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
             value: FilterValue::String("y".into()),
         },
         select: Some(DeleteSelect {
@@ -51,7 +52,7 @@ fn delete_op_expected_version_boundaries_exact_frames_and_round_trips() {
     let make = |v: Option<u64>| DeleteOp {
         delete_from: crate::TableRef::new("users"),
         where_clause: Filter::Eq {
-            field: vec!["x".into()],
+            field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
             value: FilterValue::String("y".into()),
         },
         select: None,
@@ -107,7 +108,7 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     let value = DeleteOp {
         delete_from: crate::TableRef::new("users"),
         where_clause: Filter::Eq {
-            field: vec!["x".into()],
+            field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
             value: FilterValue::String("y".into()),
         },
         select: None,
@@ -172,7 +173,7 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     let fields_none = DeleteOp {
         delete_from: crate::TableRef::new("users"),
         where_clause: Filter::Eq {
-            field: vec!["x".into()],
+            field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
             value: FilterValue::String("y".into()),
         },
         select: Some(DeleteSelect { fields: None }),

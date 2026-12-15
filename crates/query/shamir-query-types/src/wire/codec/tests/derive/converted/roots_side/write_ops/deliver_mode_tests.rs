@@ -1,6 +1,6 @@
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, SubBatchOp};
 use crate::call::CallOp;
-use crate::filter::{Filter, FilterValue};
+use crate::filter::{FieldId, Filter, FilterValue, IdPath};
 use crate::read::ReadQuery;
 use crate::subscribe::DeliverMode;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
@@ -56,7 +56,7 @@ fn frame_c_batch_value() -> BatchRequest {
             return_result: true,
             after: Vec::new(),
             when: Some(Filter::IsNull {
-                field: vec!["active".into()],
+                field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
             }),
             abort_on_skip: false,
         },

@@ -61,7 +61,7 @@
 
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
 use crate::read::filter::{Filter, FilterValue};
-use crate::read::{Pagination, ReadQuery, Select, Temporal};
+use crate::read::{FieldId, IdPath, Pagination, ReadQuery, Select, Temporal};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::DbRequest;
@@ -102,7 +102,7 @@ fn read_query_where() -> ReadQuery {
     ReadQuery {
         from: TableRef::new("users"),
         r#where: Some(Filter::Eq {
-            field: vec!["status".into()],
+            field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
             value: FilterValue::String("active".into()),
         }),
         pagination: Pagination::None,
@@ -123,7 +123,7 @@ fn read_entry(query: ReadQuery) -> QueryEntry {
 fn when_entry() -> QueryEntry {
     QueryEntry {
         when: Some(Filter::IsNull {
-            field: vec!["active".into()],
+            field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
         }),
         ..read_entry(ReadQuery::new("users"))
     }
@@ -300,19 +300,14 @@ const READ_QUERY_PLAIN_NUMERIC: &[u8] = &[
     0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01, 0xc2,
 ];
 
-/// Numeric `Filter::IsNull {field: ["active"]}`: `{9: {0: ["active"]}}`.
-/// Recount: 1+1 + 1+1+ (1+1+7) = 12 bytes.
-const FILTER_IS_NULL_NUMERIC: &[u8] = &[
-    0x81, 0x09, 0x81, 0x00, 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
-];
+/// Numeric `Filter::IsNull {field: [1]}`: `{9: {0: [1]}}`.
+/// Recount: 1+1 + 1+1+ (1+1+1) = 7 bytes.
+const FILTER_IS_NULL_NUMERIC: &[u8] = &[0x81, 0x09, 0x81, 0x00, 0x91, 0x01];
 
-/// Numeric `Filter::Eq {field: ["status"], value: String("active")}`:
-/// `{0: {0: ["status"], 1: {5: "active"}}}`.
-/// Recount: 81 00(2) 82(1) [00 + 91 a6"status" = 9] [01 + 81 05 a6"active"
-///   = 10] = 22 bytes.
+/// Numeric `Filter::Eq {field: [1], value: String("active")}`:
+/// `{0: {0: [1], 1: {5: "active"}}}`. 16 bytes.
 const FILTER_EQ_NUMERIC: &[u8] = &[
-    0x81, 0x00, 0x82, 0x00, 0x91, 0xa6, b's', b't', b'a', b't', b'u', b's', 0x01, 0x81, 0x05, 0xa6,
-    b'a', b'c', b't', b'i', b'v', b'e',
+    0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
 ];
 
 /// Named `Filter::Eq {field: ["status"], value: String("active")}` — the

@@ -1,6 +1,6 @@
 //! FilterExpr — expression ($expr) for arithmetic and string operations.
 
-pub use crate::read::core::field_path::FieldPath;
+pub use crate::read::core::field_path::IdPath;
 
 use serde::{Deserialize, Serialize};
 

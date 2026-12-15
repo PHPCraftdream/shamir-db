@@ -11,7 +11,7 @@
 
 use shamir_collections::new_map;
 use shamir_query_types::batch::{BatchLimits, BatchPlanner, EdgeKind, QueryEntry};
-use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::filter::{FieldId, Filter, FilterValue, IdPath};
 use shamir_query_types::read::{GroupBy, ReadQuery};
 use shamir_query_types::ResultEncoding;
 
@@ -32,7 +32,7 @@ fn result_encoding_is_exported_at_crate_root() {
 fn rv_query_builder_e8d88cd7_having_only_query_ref_plans_dataflow_edge() {
     let producer = ReadQuery::new("events");
     let consumer = ReadQuery::new("orders").group_by(GroupBy::new(["uid"]).having(Filter::Eq {
-        field: vec!["total".to_string()],
+        field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
         value: FilterValue::QueryRef {
             alias: "producer".to_string(),
             path: Some("[].sum".to_string()),

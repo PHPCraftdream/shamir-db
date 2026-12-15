@@ -5,7 +5,7 @@ use crate::batch::planner::BatchPlanner;
 use crate::batch::{
     BatchError, BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, SubBatchOp,
 };
-use crate::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall};
+use crate::filter::{Cond, FieldId, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall, IdPath};
 use crate::read::ReadQuery;
 
 // -------------------------------------------------------------------------
@@ -277,7 +277,7 @@ fn read_entry_with_query_ref(table: &str, dep_alias: &str) -> QueryEntry {
     let q = ReadQuery {
         from: crate::TableRef::new(table),
         r#where: Some(crate::filter::Filter::Eq {
-            field: vec!["user_id".to_string()],
+            field: IdPath::new(vec![FieldId::new(4).unwrap()]).unwrap(),
             value: FilterValue::QueryRef {
                 alias: format!("@{dep_alias}[0].id"),
                 path: None,
@@ -468,11 +468,11 @@ fn where_query_ref_nested_in_cond_then_is_extracted_as_dependency() {
     let q = ReadQuery {
         from: crate::TableRef::new("orders"),
         r#where: Some(Filter::Eq {
-            field: vec!["status".to_string()],
+            field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
             value: FilterValue::Cond {
                 cond: Box::new(Cond::new(
                     Filter::Eq {
-                        field: vec!["dummy".to_string()],
+                        field: IdPath::new(vec![FieldId::new(5).unwrap()]).unwrap(),
                         value: FilterValue::Bool(true),
                     },
                     FilterValue::query_ref_with_path("check", "[0].status"),
@@ -539,7 +539,7 @@ fn where_query_ref_nested_in_expr_args_is_extracted_as_dependency() {
     let q = ReadQuery {
         from: crate::TableRef::new("derived"),
         r#where: Some(Filter::Eq {
-            field: vec!["total".to_string()],
+            field: IdPath::new(vec![FieldId::new(6).unwrap()]).unwrap(),
             value: FilterValue::Expr {
                 expr: FilterExpr::new(
                     FilterExprOp::Add,
@@ -590,7 +590,7 @@ fn where_query_ref_nested_in_fn_call_args_is_extracted_as_dependency() {
     let q = ReadQuery {
         from: crate::TableRef::new("derived2"),
         r#where: Some(Filter::Eq {
-            field: vec!["name".to_string()],
+            field: IdPath::new(vec![FieldId::new(7).unwrap()]).unwrap(),
             value: FilterValue::FnCall {
                 call: FnCall::complex(
                     "COALESCE",
@@ -870,7 +870,7 @@ fn rv_query_types_8257acb4_deep_when_comparison_walk_is_bounded() {
     // `contains_field_based_comparison`/
     // `filter_value_contains_field_based_comparison` are reverted.
     let mut f = crate::filter::Filter::Eq {
-        field: vec!["a".to_string()],
+        field: IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap(),
         value: FilterValue::Int(1),
     };
     for _ in 0..200_000 {
