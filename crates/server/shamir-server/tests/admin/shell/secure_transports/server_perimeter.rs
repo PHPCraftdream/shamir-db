@@ -192,8 +192,9 @@ fn rest_head(method: &str, path: &str, auth: &HeaderValue, body_len: usize) -> Z
 fn rest_control(fixture: &SecureFixture, token: &Zeroizing<String>) {
     let auth = validated_bearer(token);
     let ping_head = rest_head("GET", REST_PING_PATH, &auth, 0);
-    let body =
-        Zeroizing::new(rmp_serde::to_vec_named(&describe_request()).expect("encode request"));
+    let body = Zeroizing::new(
+        shamir_query_types::wire::codec::wire_encode(&describe_request()).expect("encode request"),
+    );
     let describe_head = rest_head("POST", REST_REQUEST_PATH, &auth, body.len());
     let addr = fixture.http_addr;
     let ca_path = fixture.ca_path.clone();
@@ -220,9 +221,8 @@ fn rest_control(fixture: &SecureFixture, token: &Zeroizing<String>) {
                 .unwrap_or_else(|_| panic!("request write"));
             let (status, body) = read_rest_response(&mut stream).await;
             assert_eq!(status, 403, "REST perimeter must answer 403");
-            let Ok(response) = rmp_serde::from_slice::<DbResponse>(&body) else {
-                panic!("REST refusal body must decode as DbResponse");
-            };
+            let response = shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body)
+                .expect("REST refusal body must decode as DbResponse");
             assert!(
                 matches!(&response, DbResponse::Error { code, .. } if code == DENIED),
                 "REST body must carry the typed {DENIED} refusal"
@@ -346,7 +346,8 @@ fn wss_control(fixture: &SecureFixture, token: &Zeroizing<String>) {
             assert_eq!(response.status().as_u16(), 101, "expected 101 upgrade");
             let sid = read_binding(&mut ws).await;
 
-            let ping = rmp_serde::to_vec_named(&ping_request()).expect("encode Ping");
+            let ping =
+                shamir_query_types::wire::codec::wire_encode(&ping_request()).expect("encode Ping");
             send_envelope(&mut ws, sid, 1, &ping).await;
             let reply = read_envelope(&mut ws, 1).await;
             assert!(
@@ -355,7 +356,8 @@ fn wss_control(fixture: &SecureFixture, token: &Zeroizing<String>) {
             );
 
             let payload = Zeroizing::new(
-                rmp_serde::to_vec_named(&describe_request()).expect("encode request"),
+                shamir_query_types::wire::codec::wire_encode(&describe_request())
+                    .expect("encode request"),
             );
             send_envelope(&mut ws, sid, 2, payload.as_slice()).await;
             let reply = read_envelope(&mut ws, 2).await;
@@ -407,9 +409,8 @@ async fn read_envelope(
             Some(expected_rid),
             "response request ID mismatch"
         );
-        let Ok(reply) = rmp_serde::from_slice::<DbResponse>(&envelope.res) else {
-            panic!("envelope body must decode as DbResponse");
-        };
+        let reply = shamir_query_types::wire::codec::wire_decode::<DbResponse>(&envelope.res)
+            .expect("envelope body must decode as DbResponse");
         return reply;
     }
 }
