@@ -20,6 +20,7 @@
 //! re-evaluates `node.matches(record, ctx)` per call rather than baking in
 //! a frozen answer at cache-population time.
 
+use crate::query::filter::tests::eval_tests::shared::helpers::id_path;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -31,7 +32,7 @@ use crate::query::filter::{Cond, Filter, FilterExpr, FilterValue, FnCall};
 use crate::query::read::QueryResult;
 use shamir_types::types::common::TMap;
 
-fn empty_refs() -> TMap<String, QueryResult> {
+fn empty_refs() -> TMap<u64, QueryResult> {
     new_map()
 }
 
@@ -47,7 +48,7 @@ fn make_score_record(interner: &Interner, score: i64) -> InnerValue {
 fn make_score_cond() -> Cond {
     Cond::new(
         Filter::Gt {
-            field: vec!["score".to_string()],
+            field: id_path(&interner, &["score"]),
             value: FilterValue::Int(50),
         },
         FilterValue::String("high".to_string()),
@@ -66,7 +67,7 @@ fn prescan_populates_simple_cond() {
     let interner = Interner::new();
     let cond = Cond::new(
         Filter::IsNotNull {
-            field: vec!["x".to_string()],
+            field: id_path(&interner, &["x"]),
         },
         FilterValue::Bool(true),
         FilterValue::Bool(false),
@@ -138,7 +139,7 @@ fn cond_cache_get_misses_a_genuinely_different_condition() {
 
     let different = Cond::new(
         Filter::Lt {
-            field: vec!["age".to_string()],
+            field: id_path(&interner, &["age"]),
             value: FilterValue::Int(18),
         },
         FilterValue::String("minor".to_string()),
@@ -177,7 +178,7 @@ fn cond_cache_never_collides_across_dropped_and_reallocated_trees() {
 
     let different = Cond::new(
         Filter::Lt {
-            field: vec!["age".to_string()],
+            field: id_path(&interner, &["age"]),
             value: FilterValue::Int(18),
         },
         FilterValue::String("minor".to_string()),
@@ -273,7 +274,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         };
         let outer = Cond::new(
             Filter::IsNotNull {
-                field: vec!["x".to_string()],
+                field: id_path(&interner, &["x"]),
             },
             inner_fv,
             FilterValue::String("else".to_string()),
@@ -297,7 +298,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         };
         let outer = Cond::new(
             Filter::IsNotNull {
-                field: vec!["x".to_string()],
+                field: id_path(&interner, &["x"]),
             },
             FilterValue::String("then".to_string()),
             inner_fv,
@@ -323,7 +324,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         };
         let outer = Cond::new(
             Filter::Eq {
-                field: vec!["x".to_string()],
+                field: id_path(&interner, &["x"]),
                 value: inner_fv,
             },
             FilterValue::String("then".to_string()),
@@ -353,7 +354,7 @@ fn prescan_recurses_into_all_documented_shapes() {
         };
         let outer = Cond::new(
             Filter::In {
-                field: vec!["x".to_string()],
+                field: id_path(&interner, &["x"]),
                 values: vec![inner_fv],
             },
             FilterValue::String("then".to_string()),
@@ -550,7 +551,7 @@ fn cache_populated_for_other_conditions_still_falls_back_correctly() {
     // First, independent Cond — this is the ONLY one prescanned into the cache.
     let other_cond = Cond::new(
         Filter::IsNotNull {
-            field: vec!["unrelated".to_string()],
+            field: id_path(&interner, &["unrelated"]),
         },
         FilterValue::Bool(true),
         FilterValue::Bool(false),
@@ -662,7 +663,7 @@ fn cond_cache_distinct_filters_do_not_collide() {
     // allocated — plausibly reusing tree A's freed condition address.
     let cond_b = Cond::new(
         Filter::Lt {
-            field: vec!["age".to_string()],
+            field: id_path(&interner, &["age"]),
             value: FilterValue::Int(18),
         },
         FilterValue::String("minor".to_string()),

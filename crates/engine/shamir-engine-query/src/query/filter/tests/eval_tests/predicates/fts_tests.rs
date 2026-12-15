@@ -14,7 +14,7 @@ fn test_fts_and_match() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Fts {
-        field: vec!["body".into()],
+        field: id_path(&interner, &["body"]),
         query: "hello world".into(),
         mode: "and".into(),
         limit: None,
@@ -30,7 +30,7 @@ fn test_fts_and_no_match() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Fts {
-        field: vec!["body".into()],
+        field: id_path(&interner, &["body"]),
         query: "hello world".into(),
         mode: "and".into(),
         limit: None,
@@ -46,7 +46,7 @@ fn test_fts_or_match() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Fts {
-        field: vec!["body".into()],
+        field: id_path(&interner, &["body"]),
         query: "hello baz".into(),
         mode: "or".into(),
         limit: None,
@@ -62,7 +62,7 @@ fn test_fts_case_insensitive() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Fts {
-        field: vec!["body".into()],
+        field: id_path(&interner, &["body"]),
         query: "hello WORLD".into(),
         mode: "and".into(),
         limit: None,
@@ -79,7 +79,7 @@ fn test_fts_missing_field() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Fts {
-        field: vec!["body".into()],
+        field: id_path(&interner, &["body"]),
         query: "hello".into(),
         mode: "and".into(),
         limit: None,

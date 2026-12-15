@@ -21,7 +21,7 @@ fn test_between_in_range() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Between {
-        field: vec!["age".to_string()],
+        field: id_path(&interner, &["age"]),
         from: FilterValue::Int(25),
         to: FilterValue::Int(35),
     };
@@ -37,7 +37,7 @@ fn test_between_at_lower_bound() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Between {
-        field: vec!["age".to_string()],
+        field: id_path(&interner, &["age"]),
         from: FilterValue::Int(30),
         to: FilterValue::Int(40),
     };
@@ -53,7 +53,7 @@ fn test_between_at_upper_bound() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Between {
-        field: vec!["age".to_string()],
+        field: id_path(&interner, &["age"]),
         from: FilterValue::Int(20),
         to: FilterValue::Int(30),
     };
@@ -69,7 +69,7 @@ fn test_between_out_of_range() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Between {
-        field: vec!["age".to_string()],
+        field: id_path(&interner, &["age"]),
         from: FilterValue::Int(31),
         to: FilterValue::Int(40),
     };
@@ -86,10 +86,10 @@ fn test_between_with_field_ref() {
 
     // start_date (100) between 50 and end_date (200)
     let filter = Filter::Between {
-        field: vec!["start_date".to_string()],
+        field: id_path(&interner, &["start_date"]),
         from: FilterValue::Int(50),
         to: FilterValue::FieldRef {
-            path: vec!["end_date".to_string()],
+            path: id_path(&interner, &["end_date"]),
         },
     };
     let cb = compile_filter(&filter, &interner);
@@ -104,7 +104,7 @@ fn test_between_string() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::Between {
-        field: vec!["name".to_string()],
+        field: id_path(&interner, &["name"]),
         from: FilterValue::String("A".to_string()),
         to: FilterValue::String("B".to_string()),
     };
@@ -137,7 +137,7 @@ fn inset_against_container_field_list_is_false() {
 
     // All-literal values → compiles to InSet (fast path).
     let filter_in = Filter::In {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![FilterValue::String("rust".to_string())],
     };
     let node = compile_filter(&filter_in, &interner);
@@ -163,7 +163,7 @@ fn inset_against_container_field_list_nin_is_true() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter_nin = Filter::NotIn {
-        field: vec!["tags".to_string()],
+        field: id_path(&interner, &["tags"]),
         values: vec![FilterValue::String("rust".to_string())],
     };
     let node = compile_filter(&filter_nin, &interner);
@@ -189,7 +189,7 @@ fn inset_against_container_field_set_is_false() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter_in = Filter::In {
-        field: vec!["roles".to_string()],
+        field: id_path(&interner, &["roles"]),
         values: vec![FilterValue::String("admin".to_string())],
     };
     let node = compile_filter(&filter_in, &interner);
@@ -221,7 +221,7 @@ fn inset_and_in_agree_on_container_field() {
     // InSet fast path (all literals).
     let inset_node = compile_filter(
         &Filter::In {
-            field: vec!["tags".to_string()],
+            field: id_path(&interner, &["tags"]),
             values: vec![FilterValue::String("rust".to_string())],
         },
         &interner,
@@ -232,11 +232,11 @@ fn inset_and_in_agree_on_container_field() {
     // List, so scalar_at returns None and both nodes treat it as absent.
     let in_node = compile_filter(
         &Filter::In {
-            field: vec!["tags".to_string()],
+            field: id_path(&interner, &["tags"]),
             values: vec![
                 FilterValue::String("rust".to_string()),
                 FilterValue::FieldRef {
-                    path: vec!["name".to_string()],
+                    path: id_path(&interner, &["name"]),
                 },
             ],
         },

@@ -9,7 +9,8 @@ use crate::query::filter::{
 };
 use crate::query::read::{QueryResult, Select, SelectItem};
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_storage::error::DbResult;
+use shamir_query_types::read::{FieldTarget, OutputSlot};
+use shamir_storage::error::{DbError, DbResult};
 use shamir_types::codecs::interned::inner_value_to_query_value;
 use shamir_types::codecs::CodecError;
 use shamir_types::core::interner::{Interner, InternerKey};
@@ -34,9 +35,16 @@ pub struct SelectProjection {
     /// Evaluated per record via `resolve_filter_value`, reusing the filter
     /// value model (`$ref` / literals / nested `$fn`).
     pub(in crate::query::read) funcs: Vec<(String, FilterValue)>,
-    /// Execution-local resolved references and parameter bindings.
-    pub(in crate::query::read) resolved_refs: TMap<String, QueryResult>,
-    pub(in crate::query::read) params: TMap<String, QueryValue>,
+    /// Execution-local resolved references and parameter bindings, keyed by
+    /// the typed operation/binding slots.
+    pub(in crate::query::read) resolved_refs: TMap<u64, QueryResult>,
+    pub(in crate::query::read) params: TMap<u64, QueryValue>,
+    /// Derived output-column labels keyed by output slot (item ordinals) so
+    /// ORDER BY / HAVING can resolve a visible `{0:Cₒ}` target against the
+    /// projected rows. Labels are the existing defaults (last path segment
+    /// spelling, `count`, function name, `expr`) — slot numbers are never
+    /// invented as labels.
+    pub(in crate::query::read) output_keys: TMap<u64, String>,
     /// Pre-compiled `$cond` condition cache (#643) — populated once in
     /// `new()` by pre-scanning every `FilterValue` in `funcs` for nested
     /// `Cond` nodes. `project_value` threads this into the per-record
@@ -126,38 +134,57 @@ impl SelectProjection {
 
         let interner_overlay = ctx.and_then(|ctx| ctx.interner_overlay.clone());
         let interner_overlay_ids = ctx.and_then(|ctx| ctx.interner_overlay_ids.clone());
-        let (fields, funcs) = if is_all {
-            (Vec::new(), Vec::new())
+        let (fields, funcs, output_keys) = if is_all {
+            (Vec::new(), Vec::new(), new_map_wc(0))
         } else {
             let mut fields = Vec::new();
             let mut funcs = Vec::new();
+            let mut output_keys: TMap<u64, String> = new_map_wc(select.items.len());
             for item in &select.items {
                 match item {
-                    SelectItem::Field { path, alias } => {
+                    SelectItem::Field {
+                        path,
+                        alias: alias_slot,
+                    } => {
                         // F10: convert raw `u64` IDs to `InternerKey` ONCE at
                         // projection-build time so `project_value` avoids
                         // re-wrapping every segment per record.
-                        let interned = path
-                            .iter()
-                            .map(|part| {
-                                ctx.and_then(|ctx| ctx.resolve_interner_id(part))
-                                    .or_else(|| interner.get_ind(part).map(|key| key.id()))
-                            })
-                            .collect::<Option<Vec<_>>>()
-                            .map(|ids| ids.iter().map(|&id| InternerKey::new(id)).collect());
-                        let key = alias
-                            .clone()
-                            .unwrap_or_else(|| path.last().cloned().unwrap_or_default());
+                        // ID-native: source paths map straight onto lens
+                        // keys; output labels derive from the registered
+                        // spelling of the last path segment (never the slot
+                        // number). Output-slot and record-identity targets
+                        // are not addressable as a plain field source.
+                        let interned = match path {
+                            FieldTarget::Source(path) => Some(
+                                path.segments()
+                                    .iter()
+                                    .map(|&id| InternerKey::new(id.get()))
+                                    .collect::<Vec<_>>(),
+                            ),
+                            _ => None,
+                        };
+                        let key = field_source_label(interner, path)?;
                         fields.push((interned, key));
+                        // `alias` is a required `OutputSlot` (item ordinal on
+                        // the wire); the derived label is presentation-only.
+                        output_keys.insert(alias_slot.0, key.clone());
                     }
-                    SelectItem::Function { name, args, alias } => {
-                        let key = alias.clone().unwrap_or_else(|| name.clone());
+                    SelectItem::Function {
+                        name,
+                        args,
+                        alias: alias_slot,
+                    } => {
+                        let key = name.clone();
                         let fv = FilterValue::FnCall {
                             call: FnCall::complex(name.clone(), args.clone()),
                         };
+                        output_keys.insert(alias_slot.0, key.clone());
                         funcs.push((key, fv));
                     }
-                    SelectItem::Expression { expr, alias } => {
+                    SelectItem::Expression {
+                        expr,
+                        alias: alias_slot,
+                    } => {
                         // #1024: computed SELECT expressions are translated
                         // into the equivalent `FilterValue::Expr` tree
                         // (`SelectExpr::to_filter_value`) and pushed into the
@@ -170,7 +197,8 @@ impl SelectProjection {
                         // key is the literal `"expr"` — mirrors the wire
                         // item's own `#[serde(rename = "expr")]` tag
                         // (`SelectItem::Expression`, `read/select.rs`).
-                        let key = alias.clone().unwrap_or_else(|| "expr".to_string());
+                        let key = "expr".to_string();
+                        output_keys.insert(alias_slot.0, key.clone());
                         funcs.push((key, expr.to_filter_value()));
                     }
                     _ => {}
@@ -190,7 +218,7 @@ impl SelectProjection {
                 if !seen_keys.insert(key.as_str()) {
                     return Err(shamir_storage::error::DbError::Validation(format!(
                         "SELECT projection has a duplicate output column name '{key}' — \
-                         add an explicit alias (AS <name>) to disambiguate."
+                         the derived labels collide; distinct output slots alone do not disambiguate."
                     )));
                 }
             }
@@ -198,12 +226,12 @@ impl SelectProjection {
                 if !seen_keys.insert(key.as_str()) {
                     return Err(shamir_storage::error::DbError::Validation(format!(
                         "SELECT projection has a duplicate output column name '{key}' — \
-                         add an explicit alias (AS <name>) to disambiguate."
+                         the derived labels collide; distinct output slots alone do not disambiguate."
                     )));
                 }
             }
 
-            (fields, funcs)
+            (fields, funcs, output_keys)
         };
 
         // #643 / F1 / F2: pre-scan every projected FilterValue once (at
@@ -237,6 +265,7 @@ impl SelectProjection {
             funcs,
             resolved_refs: new_map_wc(0),
             params: new_map_wc(0),
+            output_keys,
             funcs_cond_cache,
             funcs_field_path_cache,
             funcs_query_ref_cache,
@@ -261,6 +290,7 @@ impl SelectProjection {
         self.resolved_refs = ctx.resolved_refs.clone();
         self.params = ctx.params.clone();
         self.scalars = ctx.scalars.clone();
+        self.output_keys = ctx.output_keys.clone();
         self.interner_overlay = ctx.interner_overlay.clone();
         self.interner_overlay_ids = ctx.interner_overlay_ids.clone();
         for cell in self.funcs_query_ref_cache.values_mut() {
@@ -284,6 +314,16 @@ impl SelectProjection {
         interner
             .get_str(&InternerKey::new(id))
             .map(|name| name.to_string())
+    }
+
+    /// Derived output-slot labels for ORDER BY / HAVING slot resolution.
+    pub fn output_keys(&self) -> &TMap<u64, String> {
+        &self.output_keys
+    }
+
+    /// Resolve a visible output slot to its derived label (presentation).
+    pub fn output_label(&self, slot: OutputSlot) -> Option<&String> {
+        self.output_keys.get(&slot.0)
     }
 
     pub fn project_value(
@@ -340,6 +380,7 @@ impl SelectProjection {
         if !self.funcs.is_empty() {
             let ctx = FilterContext::new(interner, &self.resolved_refs)
                 .with_params(&self.params)
+                .with_output_keys(&self.output_keys)
                 .with_scalars(self.scalars.clone())
                 .with_overlay_snapshot(self.interner_overlay.clone())
                 .with_overlay_ids_snapshot(self.interner_overlay_ids.clone())
@@ -377,5 +418,23 @@ impl SelectProjection {
             }
         }
         Ok(QueryValue::Map(obj))
+    }
+}
+
+/// Derive a plain field select item's display label: the registered spelling
+/// of the last path segment. Output-slot and record-identity targets are not
+/// addressable as a plain field source and are refused here.
+fn field_source_label(interner: &Interner, target: &FieldTarget) -> DbResult<String> {
+    match target {
+        FieldTarget::Source(path) => path
+            .segments()
+            .last()
+            .and_then(|&id| {
+                interner
+                    .get_str(&InternerKey::new(id.get()))
+                    .map(|spelling| spelling.to_string())
+            })
+            .ok_or_else(|| DbError::Validation("field_not_registered".into())),
+        _ => Err(DbError::Validation("field_target_not_addressable".into())),
     }
 }

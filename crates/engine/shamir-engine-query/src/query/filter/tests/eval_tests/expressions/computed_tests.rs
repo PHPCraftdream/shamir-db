@@ -19,7 +19,7 @@ fn test_computed_lower_eq() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "lower".into(),
-        field: vec!["email".into()],
+        field: id_path(&interner, &["email"]),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice@foo.com".into()),
@@ -36,7 +36,7 @@ fn test_computed_lower_eq_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "lower".into(),
-        field: vec!["email".into()],
+        field: id_path(&interner, &["email"]),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice@foo.com".into()),
@@ -53,7 +53,7 @@ fn test_computed_upper_eq() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "upper".into(),
-        field: vec!["email".into()],
+        field: id_path(&interner, &["email"]),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("ALICE@FOO.COM".into()),
@@ -70,7 +70,7 @@ fn test_computed_trim_eq() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "trim".into(),
-        field: vec!["email".into()],
+        field: id_path(&interner, &["email"]),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice".into()),
@@ -87,7 +87,7 @@ fn test_computed_length_gt() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "length".into(),
-        field: vec!["email".into()],
+        field: id_path(&interner, &["email"]),
         expr_args: None,
         cmp: "gt".into(),
         value: FilterValue::Int(10),
@@ -105,7 +105,7 @@ fn test_computed_unknown_op_is_false() {
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Computed {
         expr_op: "nonexistent".into(),
-        field: vec!["email".into()],
+        field: id_path(&interner, &["email"]),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice".into()),
@@ -127,9 +127,9 @@ fn test_fncall_scalar_upper_matches() {
 
     // b == strings/upper(a)  →  "ALICE" == upper("alice") == "ALICE"
     let filter = Filter::Eq {
-        field: vec!["b".into()],
+        field: id_path(&interner, &["b"]),
         value: FilterValue::FnCall {
-            call: FnCall::complex("strings/upper", vec![FilterValue::field_ref("a")]),
+            call: FnCall::complex("strings/upper", vec![fv_field_ref(&interner, &["a"])]),
         },
     };
     let node = compile_filter(&filter, &interner);
@@ -145,9 +145,9 @@ fn test_fncall_scalar_upper_no_match() {
 
     // a == strings/upper(a)  →  "alice" == "ALICE"  → false
     let filter = Filter::Eq {
-        field: vec!["a".into()],
+        field: id_path(&interner, &["a"]),
         value: FilterValue::FnCall {
-            call: FnCall::complex("strings/upper", vec![FilterValue::field_ref("a")]),
+            call: FnCall::complex("strings/upper", vec![fv_field_ref(&interner, &["a"])]),
         },
     };
     let node = compile_filter(&filter, &interner);
@@ -163,9 +163,12 @@ fn test_fncall_unknown_function_no_match() {
 
     // An unregistered function resolves to None → Eq cannot match.
     let filter = Filter::Eq {
-        field: vec!["b".into()],
+        field: id_path(&interner, &["b"]),
         value: FilterValue::FnCall {
-            call: FnCall::complex("strings/does_not_exist", vec![FilterValue::field_ref("a")]),
+            call: FnCall::complex(
+                "strings/does_not_exist",
+                vec![fv_field_ref(&interner, &["a"])],
+            ),
         },
     };
     let node = compile_filter(&filter, &interner);
@@ -193,9 +196,9 @@ fn golden_fncall_upper_name_matches() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Eq {
-        field: vec!["b".into()],
+        field: id_path(&interner, &["b"]),
         value: FilterValue::FnCall {
-            call: FnCall::complex("strings/upper", vec![FilterValue::field_ref("a")]),
+            call: FnCall::complex("strings/upper", vec![fv_field_ref(&interner, &["a"])]),
         },
     };
     let node = compile_filter(&filter, &interner);
@@ -212,9 +215,9 @@ fn golden_fncall_upper_name_no_match() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Ne {
-        field: vec!["name".into()],
+        field: id_path(&interner, &["name"]),
         value: FilterValue::FnCall {
-            call: FnCall::complex("strings/upper", vec![FilterValue::field_ref("name")]),
+            call: FnCall::complex("strings/upper", vec![fv_field_ref(&interner, &["name"])]),
         },
     };
     let node = compile_filter(&filter, &interner);
@@ -233,7 +236,7 @@ fn golden_fncall_upper_nested_arg() {
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs);
     let filter = Filter::Eq {
-        field: vec!["email".into()],
+        field: id_path(&interner, &["email"]),
         value: FilterValue::FnCall {
             call: FnCall::complex(
                 "strings/upper",

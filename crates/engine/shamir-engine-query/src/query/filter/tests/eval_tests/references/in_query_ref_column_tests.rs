@@ -10,12 +10,13 @@ use crate::query::filter::eval::compile_filter;
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Filter, FilterValue};
 use crate::query::read::{QueryRecord, QueryResult};
+use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::InnerValue;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::empty_refs;
+use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, fid};
 
 // ── helper: build a record {age: <i64>} ──────────────────────────
 fn age_record(interner: &Interner, age: i64) -> InnerValue {
@@ -26,9 +27,9 @@ fn age_record(interner: &Interner, age: i64) -> InnerValue {
 }
 
 // ── helper: build a ref map with one alias → QueryResult ─────────
-fn ref_map(alias: &str, records: Vec<QueryRecord>) -> TMap<String, QueryResult> {
+fn ref_map(slot: u64, records: Vec<QueryRecord>) -> TMap<u64, QueryResult> {
     let mut refs = new_map();
-    refs.insert(alias.to_string(), QueryResult::records_only(records));
+    refs.insert(slot, QueryResult::records_only(records));
     refs
 }
 
@@ -47,7 +48,7 @@ fn test_in_ref_column_match() {
     let record = age_record(&interner, 42);
 
     let refs = ref_map(
-        "ref",
+        0u64,
         vec![
             QueryRecord::Direct(mpack!({"val": 10})),
             QueryRecord::Direct(mpack!({"val": 42})),
@@ -57,11 +58,11 @@ fn test_in_ref_column_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx));
@@ -74,7 +75,7 @@ fn test_in_ref_column_no_match() {
     let record = age_record(&interner, 77);
 
     let refs = ref_map(
-        "ref",
+        0u64,
         vec![
             QueryRecord::Direct(mpack!({"val": 10})),
             QueryRecord::Direct(mpack!({"val": 42})),
@@ -83,11 +84,11 @@ fn test_in_ref_column_no_match() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx));
@@ -101,7 +102,7 @@ fn test_in_ref_column_duplicates() {
     let record = age_record(&interner, 42);
 
     let refs = ref_map(
-        "ref",
+        0u64,
         vec![
             QueryRecord::Direct(mpack!({"val": 42})),
             QueryRecord::Direct(mpack!({"val": 42})),
@@ -111,11 +112,11 @@ fn test_in_ref_column_duplicates() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx));
@@ -132,15 +133,15 @@ fn test_in_ref_column_int_field_f64_column_coercion() {
     let record = age_record(&interner, 42);
 
     // Ref column has F64(42.0)
-    let refs = ref_map("ref", vec![QueryRecord::Direct(mpack!({"val": 42.0f64}))]);
+    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42.0f64}))]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     // Int(42) coerces to F64(42.0) → match.
@@ -157,15 +158,15 @@ fn test_in_ref_column_f64_field_int_column_coercion() {
     map.insert(k_age, InnerValue::F64(42.0));
     let record = InnerValue::Map(map);
 
-    let refs = ref_map("ref", vec![QueryRecord::Direct(mpack!({"val": 42}))]);
+    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42}))]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     // F64(42.0) coerces to Int(42) → match.
@@ -178,15 +179,15 @@ fn test_in_ref_column_int_match_same_type() {
     let interner = Interner::new();
     let record = age_record(&interner, 42);
 
-    let refs = ref_map("ref", vec![QueryRecord::Direct(mpack!({"val": 42}))]);
+    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42}))]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx));
@@ -198,15 +199,15 @@ fn test_in_ref_column_empty() {
     let interner = Interner::new();
     let record = age_record(&interner, 42);
 
-    let refs = ref_map("ref", vec![]);
+    let refs = ref_map(0u64, vec![]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx));
@@ -219,7 +220,7 @@ fn test_not_in_ref_column() {
     let record = age_record(&interner, 77);
 
     let refs = ref_map(
-        "ref",
+        0u64,
         vec![
             QueryRecord::Direct(mpack!({"val": 10})),
             QueryRecord::Direct(mpack!({"val": 42})),
@@ -228,11 +229,11 @@ fn test_not_in_ref_column() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx)); // 77 is NOT in {10,42}
@@ -244,15 +245,15 @@ fn test_not_in_ref_column_match_is_false() {
     let interner = Interner::new();
     let record = age_record(&interner, 42);
 
-    let refs = ref_map("ref", vec![QueryRecord::Direct(mpack!({"val": 42}))]);
+    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42}))]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx)); // 42 IS in {42}
@@ -265,15 +266,15 @@ fn test_not_in_ref_column_empty() {
     let interner = Interner::new();
     let record = age_record(&interner, 42);
 
-    let refs = ref_map("ref", vec![]);
+    let refs = ref_map(0u64, vec![]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx));
@@ -286,7 +287,7 @@ fn test_in_ref_column_string() {
     let record = cat_record(&interner, "beta");
 
     let refs = ref_map(
-        "ref",
+        0u64,
         vec![
             QueryRecord::Direct(mpack!({"tag": "alpha"})),
             QueryRecord::Direct(mpack!({"tag": "beta"})),
@@ -296,11 +297,11 @@ fn test_in_ref_column_string() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["cat".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "ref".to_string(),
-            path: Some("[].tag".to_string()),
-        }],
+        field: id_path(&interner, &["cat"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(0),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "tag"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(cb.matches(&record, &ctx));
@@ -316,11 +317,11 @@ fn test_in_ref_column_missing_alias() {
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["age".to_string()],
-        values: vec![FilterValue::QueryRef {
-            alias: "nonexistent".to_string(),
-            path: Some("[].val".to_string()),
-        }],
+        field: id_path(&interner, &["age"]),
+        values: vec![FilterValue::query_ref_with_path(
+            OpSlot(9),
+            vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+        )],
     };
     let cb = compile_filter(&filter, &interner);
     assert!(!cb.matches(&record, &ctx));
@@ -341,17 +342,17 @@ fn test_in_mixed_literal_and_ref_column() {
     // Record 3: age=99 → matches neither.
     let rec3 = age_record(&interner, 99);
 
-    let refs = ref_map("ref", vec![QueryRecord::Direct(mpack!({"val": 42}))]);
+    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42}))]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
-        field: vec!["age".to_string()],
+        field: id_path(&interner, &["age"]),
         values: vec![
             FilterValue::Int(5),
-            FilterValue::QueryRef {
-                alias: "ref".to_string(),
-                path: Some("[].val".to_string()),
-            },
+            FilterValue::query_ref_with_path(
+                OpSlot(0),
+                vec![NavStep::All, NavStep::Field(fid(&interner, "val"))],
+            ),
         ],
     };
     let cb = compile_filter(&filter, &interner);

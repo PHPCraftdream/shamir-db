@@ -13,15 +13,15 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::{compile_filter_with_context, FilterContext};
-use crate::query::read::exec::pre_intern_select_keys;
 use crate::query::read::{GroupBy, QueryResult, Select, SelectItem};
 
 use super::accumulator::{
-    group_key_item_complex, group_key_item_scalar, intern_field_path_keys_with_overlay,
-    GroupKeyItem,
+    aggregate_field_keys, group_key_item_complex, group_key_item_scalar, GroupKeyItem,
 };
 use super::function_inputs::make_aggregate_fn;
-use super::group_projection::{build_aggregate_object, scalar_ref_to_query, RowView};
+use super::group_projection::{
+    build_aggregate_object, last_segment_spelling, scalar_ref_to_query, select_output_keys, RowView,
+};
 use super::validation::validate_aggregate_select;
 
 // ============================================================================
@@ -56,22 +56,16 @@ pub fn try_apply_group_by(
         return Ok(Vec::new());
     }
 
-    // Pre-intern group-by field paths.
+    // Group-by field paths: numeric lens keys plus the default display
+    // label (registered spelling of the last path segment).
     let group_paths: Vec<(String, Option<Vec<InternerKey>>)> = group_by
         .fields
         .iter()
         .map(|f| {
-            let display_name = f.last().cloned().unwrap_or_default();
-            (
-                display_name,
-                intern_field_path_keys_with_overlay(
-                    f,
-                    interner,
-                    ctx.interner_overlay_ids.as_deref(),
-                ),
-            )
+            let display_name = last_segment_spelling(interner, f)?;
+            Ok((display_name, aggregate_field_keys(f)))
         })
-        .collect();
+        .collect::<DbResult<Vec<_>>>()?;
 
     // Build groups: typed `Vec<GroupKeyItem>` key drives an `IndexMap`
     // hashed via FxHasher. Each group's key values stay alongside the
@@ -156,17 +150,33 @@ pub fn try_apply_group_by(
     // `RecordRef` adapter that re-keys String → `InternerKey` once and
     // serves leaves as `ScalarRef` straight off the `QueryValue`.
     if let Some(having_filter) = &group_by.having {
-        // RU8: a HAVING on a new alias at the quota cap must surface the
-        // typed error, not silently absorb the failed intern.
-        pre_intern_select_keys(select, interner, |name| ctx.resolve_interner_id(name))?;
         let having_cb = compile_filter_with_context(having_filter, ctx);
+        // Slot-keyed HAVING: resolve each projected row's visible output
+        // slots once (slot → derived label → row value), then evaluate the
+        // compiled predicate with a per-row context carrying those values.
+        // FieldTarget::Output is slot-native; there is no label lookup by
+        // re-interning anywhere on this path.
+        let mut item_slot_keys = select_output_keys(select, interner)?;
+        for (index, slot) in group_by.output_slots.iter().enumerate() {
+            if let Some(field) = group_by.fields.get(index) {
+                let label = last_segment_spelling(interner, field)?;
+                item_slot_keys.insert(slot.0, label);
+            }
+        }
         result.retain(|qv| {
+            let mut slot_values: TMap<u64, QueryValue> = new_map_wc(item_slot_keys.len());
+            for (slot, label) in &item_slot_keys {
+                if let Some(value) = qv.get(label) {
+                    slot_values.insert(*slot, value.clone());
+                }
+            }
+            let row_ctx = ctx.row_context(&slot_values);
             let view = if ctx.interner_overlay_ids.is_some() {
                 HavingView::new_with_resolver(qv, &|name| ctx.resolve_interner_id(name))
             } else {
                 HavingView::new(qv, interner)
             };
-            having_cb.matches(&view, ctx)
+            having_cb.matches(&view, &row_ctx)
         });
     }
 
@@ -238,7 +248,7 @@ pub fn apply_aggregate_all(
     interner: &Interner,
     scalars: ScalarResolver,
 ) -> DbResult<Vec<QueryValue>> {
-    let empty_refs: TMap<String, QueryResult> = new_map_wc(0);
+    let empty_refs: TMap<u64, QueryResult> = new_map_wc(0);
     let ctx = FilterContext::new(interner, &empty_refs).with_scalars(scalars);
     apply_aggregate_all_with_context(records, select, interner, &ctx)
 }

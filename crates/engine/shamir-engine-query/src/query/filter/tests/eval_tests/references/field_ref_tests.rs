@@ -14,9 +14,9 @@ fn test_field_ref_gt() {
 
     // end_date (200) > start_date (100) => true
     let filter = Filter::Gt {
-        field: vec!["end_date".to_string()],
+        field: id_path(&interner, &["end_date"]),
         value: FilterValue::FieldRef {
-            path: vec!["start_date".to_string()],
+            path: id_path(&interner, &["start_date"]),
         },
     };
     let cb = compile_filter(&filter, &interner);
@@ -32,9 +32,9 @@ fn test_field_ref_lt() {
 
     // start_date (100) < end_date (200) => true
     let filter = Filter::Lt {
-        field: vec!["start_date".to_string()],
+        field: id_path(&interner, &["start_date"]),
         value: FilterValue::FieldRef {
-            path: vec!["end_date".to_string()],
+            path: id_path(&interner, &["end_date"]),
         },
     };
     let cb = compile_filter(&filter, &interner);
@@ -50,9 +50,9 @@ fn test_field_ref_eq_same() {
 
     // start_date == start_date => true
     let filter = Filter::Eq {
-        field: vec!["start_date".to_string()],
+        field: id_path(&interner, &["start_date"]),
         value: FilterValue::FieldRef {
-            path: vec!["start_date".to_string()],
+            path: id_path(&interner, &["start_date"]),
         },
     };
     let cb = compile_filter(&filter, &interner);

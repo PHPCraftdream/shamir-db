@@ -15,6 +15,7 @@
 //! exactly ONE compiled entry after N evaluations of the SAME condition
 //! proves `compile_filter` ran once, not N times.
 
+use crate::query::filter::tests::eval_tests::shared::helpers::id_path;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -25,7 +26,7 @@ use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Cond, Filter, FilterValue};
 use crate::query::read::QueryResult;
 
-fn empty_refs() -> TMap<String, QueryResult> {
+fn empty_refs() -> TMap<u64, QueryResult> {
     new_map()
 }
 
@@ -42,7 +43,7 @@ fn make_score_record(interner: &Interner, score: i64) -> InnerValue {
 fn make_score_cond() -> Cond {
     Cond::new(
         Filter::Gt {
-            field: vec!["score".to_string()],
+            field: id_path(&interner, &["score"]),
             value: FilterValue::Int(50),
         },
         FilterValue::String("high".to_string()),
@@ -55,7 +56,7 @@ fn make_score_cond() -> Cond {
 fn make_regex_cond() -> Cond {
     Cond::new(
         Filter::Regex {
-            field: vec!["name".to_string()],
+            field: id_path(&interner, &["name"]),
             pattern: "^a.*e$".to_string(),
         },
         FilterValue::String("matched".to_string()),
@@ -246,7 +247,7 @@ fn compile_cond_cached_returns_the_same_arc_on_repeated_calls() {
 fn make_age_cond() -> Box<Cond> {
     Box::new(Cond::new(
         Filter::Lt {
-            field: vec!["age".to_string()],
+            field: id_path(&interner, &["age"]),
             value: FilterValue::Int(18),
         },
         FilterValue::String("minor".to_string()),

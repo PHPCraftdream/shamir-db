@@ -3,6 +3,7 @@
 use crate::query::filter::eval::resolve_filter_query;
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue};
+use shamir_query_types::read::{BindingSlot, NavStep, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::value::QueryValue;
 
@@ -19,7 +20,7 @@ fn test_cond_true_branch() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: vec!["status".to_string()],
+                field: id_path(&interner, &["status"]),
                 value: FilterValue::String("active".to_string()),
             },
             FilterValue::String("yes".to_string()),
@@ -44,7 +45,7 @@ fn test_cond_false_branch() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: vec!["status".to_string()],
+                field: id_path(&interner, &["status"]),
                 value: FilterValue::String("inactive".to_string()),
             },
             FilterValue::String("yes".to_string()),
@@ -74,7 +75,7 @@ fn test_cond_nested_two_levels() {
     let inner_cond = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Gt {
-                field: vec!["age".to_string()],
+                field: id_path(&interner, &["age"]),
                 value: FilterValue::Int(18),
             },
             FilterValue::String("adult-active".to_string()),
@@ -85,7 +86,7 @@ fn test_cond_nested_two_levels() {
     let outer_fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: vec!["status".to_string()],
+                field: id_path(&interner, &["status"]),
                 value: FilterValue::String("active".to_string()),
             },
             inner_cond,
@@ -112,11 +113,11 @@ fn test_cond_condition_silent_miss_on_missing_query_ref() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Eq {
-                field: vec!["status".to_string()],
-                value: FilterValue::QueryRef {
-                    alias: "undeclared".to_string(),
-                    path: Some("[0].status".to_string()),
-                },
+                field: id_path(&interner, &["status"]),
+                value: FilterValue::query_ref_with_path(
+                    OpSlot(9),
+                    vec![NavStep::Index(0), NavStep::Field(fid(&interner, "status"))],
+                ),
             },
             FilterValue::String("yes".to_string()),
             FilterValue::String("no".to_string()),
@@ -157,7 +158,7 @@ fn test_expr_concat_field_ref() {
 
     let fv = FilterValue::Expr {
         expr: FilterExpr::concat(vec![
-            FilterValue::field_ref("name"),
+            fv_field_ref(&interner, &["name"]),
             FilterValue::String("!".to_string()),
         ]),
     };
@@ -284,11 +285,11 @@ fn test_cond_then_branch_is_expr() {
     let fv = FilterValue::Cond {
         cond: Box::new(Cond::new(
             Filter::Gt {
-                field: vec!["age".to_string()],
+                field: id_path(&interner, &["age"]),
                 value: FilterValue::Int(18),
             },
             FilterValue::Expr {
-                expr: FilterExpr::add(vec![FilterValue::field_ref("age"), FilterValue::Int(1)]),
+                expr: FilterExpr::add(vec![fv_field_ref(&interner, &["age"]), FilterValue::Int(1)]),
             },
             FilterValue::Int(0),
         )),
