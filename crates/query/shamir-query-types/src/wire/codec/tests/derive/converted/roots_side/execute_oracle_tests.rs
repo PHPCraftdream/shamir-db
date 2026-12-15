@@ -65,7 +65,7 @@ use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::DbRequest;
 use crate::TableRef;
-use shamir_collections::TMap;
+use shamir_types::types::value::QueryValue;
 
 // ---------------------------------------------------------------------------
 // Sample values
@@ -362,7 +362,7 @@ fn batch_tail_named() -> Vec<u8> {
     .collect()
 }
 
-/// Named frame A is not constructed because its InsertOp body is refused.
+// Named frame A is not constructed because its InsertOp body is refused.
 
 /// Named read entry B: flatten(from, select, where) + return_result = 84.
 /// Recount: 1 + 11 + (7 + 28) + (6 + 34) + 15 = 102 bytes.

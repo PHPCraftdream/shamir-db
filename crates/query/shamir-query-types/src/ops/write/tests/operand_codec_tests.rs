@@ -2,7 +2,7 @@ use shamir_types::mpack;
 
 use crate::batch::BatchOp;
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::write::{SetOp, UpdateOp};
+use crate::write::{InsertOp, SetOp, UpdateOp};
 use crate::TableRef;
 
 #[test]

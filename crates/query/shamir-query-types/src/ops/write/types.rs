@@ -110,6 +110,16 @@ pub struct InsertOp {
     pub on_conflict: Option<InsertConflict>,
 }
 
+/// Adapts nested insert values to numeric-key wire encoding.
+struct IndexedInsertValue<'a, T>(&'a T);
+
+impl<T: Serialize> Serialize for IndexedInsertValue<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0
+            .serialize(crate::wire::codec::IndexedKeys(serializer))
+    }
+}
+
 impl Serialize for InsertOp {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if !crate::wire::codec::is_wire_mode() {
@@ -128,15 +138,15 @@ impl Serialize for InsertOp {
             member_count += 1;
         }
         let mut map = serializer.serialize_map(Some(member_count))?;
-        map.serialize_entry(&0u64, &crate::wire::codec::IndexedKeys(&self.insert_into))?;
+        map.serialize_entry(&0u64, &IndexedInsertValue(&self.insert_into))?;
         if !self.records_idmsgpack.is_empty() {
             map.serialize_entry(&2u64, &self.records_idmsgpack)?;
         }
         if let Some(select) = &self.select {
-            map.serialize_entry(&3u64, &crate::wire::codec::IndexedKeys(select))?;
+            map.serialize_entry(&3u64, &IndexedInsertValue(select))?;
         }
         if let Some(on_conflict) = &self.on_conflict {
-            map.serialize_entry(&4u64, &crate::wire::codec::IndexedKeys(on_conflict))?;
+            map.serialize_entry(&4u64, &IndexedInsertValue(on_conflict))?;
         }
         map.end()
     }

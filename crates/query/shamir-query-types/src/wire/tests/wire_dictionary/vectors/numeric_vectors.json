@@ -3677,11 +3677,11 @@
     "hex": "cb3ff8000000000000"
   },
   {
-    "name": "insertop-values",
+    "name": "insertop-records-idmsgpack",
     "family": "InsertOp",
     "type": "InsertOp",
     "kind": "accept",
-    "hex": "8200a575736572730291c403810107"
+    "hex": "8200a575736572730291c40581c4010107"
   },
   {
     "name": "reject-insertop-values-member-1",
@@ -3938,10 +3938,10 @@
   {"name": "queryrecord-reject-infinity", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "cb7ff0000000000000"},
   {"name": "queryrecord-reject-negative-infinity", "family": "QueryRecord", "type": "QueryRecord", "kind": "reject", "error": "decode", "hex": "cbfff0000000000000"},
   {"name": "queryrecord-inserted-id-map-b-seven", "family": "QueryRecord", "type": "QueryRecord", "kind": "accept", "hex": "82a35f6964b031313131313131313131313131313131a16207"},
-  {"name": "insertop-onconflict-select", "family": "InsertOp", "type": "InsertOp", "kind": "accept", "hex": "8300a575736572730291c40681c401010704820091a46e616d650100"},
-  {"name": "insertop-reject-onconflict-unknown-action", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40681c401010704820091a46e616d650101"},
-  {"name": "insertop-reject-onconflict-wrong-slot", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40681c401010704820091a46e616d6501c0"},
-  {"name": "insertop-reject-onconflict-truncated", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40681c401010704820091a46e616d6501"},
+  {"name": "insertop-onconflict-select", "family": "InsertOp", "type": "InsertOp", "kind": "accept", "hex": "8300a575736572730291c40581c401010704820091a46e616d650100"},
+  {"name": "insertop-reject-onconflict-unknown-action", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40581c401010704820091a46e616d650101"},
+  {"name": "insertop-reject-onconflict-wrong-slot", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40581c401010704820091a46e616d6501c0"},
+  {"name": "insertop-reject-onconflict-truncated", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40581c401010704820091a46e616d6501"},
   {"name": "queryrecord-typed-apply-result","family": "QueryRecord","type": "QueryRecord","kind": "accept","hex": "810587000101a16d020303dc0020000000000000000000000000000000000000000000000000000000000000000004a76170706c69656405050609"},
   {"name": "queryrecord-typed-plan-result","family": "QueryRecord","type": "QueryRecord","kind": "accept","hex": "8106860001018400a0010002a0030102dc002000000000000000000000000000000000000000000000000000000000000000000382010002dc002000000000000000000000000000000000000000000000000000000000000000000490069101"},
   {"name": "queryrecord-typed-status-result","family": "QueryRecord","type": "QueryRecord","kind": "accept","hex": "8107850001018100b031313131313131313131313131313131030005040800"},

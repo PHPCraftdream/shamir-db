@@ -27,6 +27,7 @@
 
 use rmp::encode::{write_array_len, write_bool, write_map_len, write_nil, write_str, write_uint};
 use shamir_collections::TMap;
+use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
 use crate::admin::{CreateIndexOp, CreateTableOp};
@@ -725,7 +726,7 @@ fn batch_request_accepts_in_range_single_string_key() {
 /// old form must be rejected rather than accepted as an INSERT.
 #[test]
 fn query_entry_named_insert_payload_is_refused() {
-    let named = rmp_serde::to_vec_named(&shamir_types::mpack!({
+    let named = rmp_serde::to_vec_named(&mpack!({
         "insert_into": "users",
         "values": []
     }))

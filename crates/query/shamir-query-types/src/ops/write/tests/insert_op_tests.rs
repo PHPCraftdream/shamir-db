@@ -16,7 +16,7 @@ fn insert_op_numeric_wire_roundtrips_storage_record_bin() {
     // A single id-keyed storage map: field id 1 -> integer 7. The map key
     // is a MessagePack BIN byte string containing field id 1.
     let raw_record = vec![0x81, 0xc4, 0x01, 0x01, 0x07];
-    assert_eq!(raw_record.len(), 6);
+    assert_eq!(raw_record.len(), 5);
     let op = InsertOp {
         insert_into: table_ref(),
         records_idmsgpack: vec![ByteBuf::from(raw_record.clone())],
@@ -28,7 +28,7 @@ fn insert_op_numeric_wire_roundtrips_storage_record_bin() {
     assert_eq!(
         bytes,
         [
-            0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0xc4, 0x06, 0x81, 0xc4,
+            0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0xc4, 0x05, 0x81, 0xc4,
             0x01, 0x01, 0x07
         ]
     );
