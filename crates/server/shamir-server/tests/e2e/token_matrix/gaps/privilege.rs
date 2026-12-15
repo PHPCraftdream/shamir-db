@@ -244,12 +244,13 @@ async fn elevated_owner_tokens_cannot_call_privileged_requests_or_batches() {
     for token in [&superuser_token, &replicator_token] {
         for (admin_request, label) in &cases {
             let classification = classify_request(admin_request);
-            let body = rmp_serde::to_vec_named(admin_request).expect("encode typed request");
+            let body = shamir_query_types::wire::codec::wire_encode(admin_request)
+                .expect("encode typed request");
             let (status, _, response) = request(harness.addr(), Some(token), &body).await;
             assert_eq!(classification, "admin-denied", "{label}");
             assert_eq!(status, 403, "{label}");
             let response: shamir_query_types::wire::DbResponse =
-                rmp_serde::from_slice(&response).expect("decode denial");
+                shamir_query_types::wire::codec::wire_decode::<shamir_query_types::wire::DbResponse>(&response).expect("decode denial");
             assert!(
                 matches!(response, shamir_query_types::wire::DbResponse::Error { code, .. } if code == "token_request_denied"),
                 "{label}"
@@ -259,7 +260,7 @@ async fn elevated_owner_tokens_cannot_call_privileged_requests_or_batches() {
             let classification = classify_batch(op);
             let mut batch = Batch::new();
             batch.op("admin", op.clone());
-            let body = rmp_serde::to_vec_named(&DbRequest::Execute {
+            let body = shamir_query_types::wire::codec::wire_encode(&DbRequest::Execute {
                 query_version: shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION,
                 db: "default".into(),
                 batch: batch.build(),
@@ -269,7 +270,7 @@ async fn elevated_owner_tokens_cannot_call_privileged_requests_or_batches() {
             assert_eq!(classification, "admin-denied", "{label}");
             assert_eq!(status, 403, "{label}");
             let response: shamir_query_types::wire::DbResponse =
-                rmp_serde::from_slice(&response).expect("decode denial");
+                shamir_query_types::wire::codec::wire_decode::<shamir_query_types::wire::DbResponse>(&response).expect("decode denial");
             assert!(
                 matches!(response, shamir_query_types::wire::DbResponse::Error { code, .. } if code == "token_request_denied"),
                 "{label}"
@@ -346,7 +347,7 @@ async fn metadata_scope_rules_are_observed_over_sockets() {
     for (token, op, denial_code, label) in cases {
         let mut batch = Batch::new();
         batch.op("metadata", op);
-        let body = rmp_serde::to_vec_named(&DbRequest::Execute {
+        let body = shamir_query_types::wire::codec::wire_encode(&DbRequest::Execute {
             query_version: shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION,
             db: "default".into(),
             batch: batch.build(),
@@ -354,7 +355,10 @@ async fn metadata_scope_rules_are_observed_over_sockets() {
         .expect("encode metadata request");
         let (status, _, response) = request(harness.addr(), Some(token), &body).await;
         let response: shamir_query_types::wire::DbResponse =
-            rmp_serde::from_slice(&response).expect("decode metadata response");
+            shamir_query_types::wire::codec::wire_decode::<shamir_query_types::wire::DbResponse>(
+                &response,
+            )
+            .expect("decode metadata response");
         if let Some(code) = denial_code {
             assert_eq!(status, 403, "{label}");
             assert!(

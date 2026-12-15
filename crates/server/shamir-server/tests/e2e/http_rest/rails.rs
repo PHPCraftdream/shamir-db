@@ -96,11 +96,12 @@ async fn http_rest_remote_plaintext_opt_in_allows_executor_after_write_rail() {
             batch.build()
         },
     };
-    let write_body = rmp_serde::to_vec_named(&write_request).expect("encode write");
+    let write_body =
+        shamir_query_types::wire::codec::wire_encode(&write_request).expect("encode write");
     let (status, _, body) = request(harness.addr(), Some(&token), &write_body).await;
     assert_eq!(status, 403);
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&body).expect("decode remote write denial"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body).expect("decode remote write denial"),
         DbResponse::Error { code, .. } if code == "token_plaintext_write_denied"
     ));
 
@@ -113,7 +114,7 @@ async fn http_rest_remote_plaintext_opt_in_allows_executor_after_write_rail() {
     let (native_headers, native_body) = raw_response(harness.addr(), &native).await;
     assert_eq!(native_headers.split_whitespace().nth(1), Some("403"));
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&native_body).expect("decode remote write denial"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&native_body).expect("decode remote write denial"),
         DbResponse::Error { code, .. } if code == "token_plaintext_write_denied"
     ));
 
@@ -166,10 +167,12 @@ async fn http_rest_remote_plaintext_opt_in_allows_executor_after_write_rail() {
             batch.build()
         },
     };
-    let write_body = rmp_serde::to_vec_named(&write_request).expect("encode opted-in write");
+    let write_body = shamir_query_types::wire::codec::wire_encode(&write_request)
+        .expect("encode opted-in write");
     let (status, _, body) = request(harness.addr(), Some(&token), &write_body).await;
     assert_eq!(status, 200);
-    let response = rmp_serde::from_slice::<DbResponse>(&body).expect("decode opted-in write");
+    let response = shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body)
+        .expect("decode opted-in write");
     let DbResponse::Batch { response } = response else {
         panic!("expected successful insert batch, got {response:?}");
     };
@@ -183,10 +186,12 @@ async fn http_rest_remote_plaintext_opt_in_allows_executor_after_write_rail() {
             batch.build()
         },
     };
-    let read_body = rmp_serde::to_vec_named(&read_request).expect("encode opted-in read");
+    let read_body =
+        shamir_query_types::wire::codec::wire_encode(&read_request).expect("encode opted-in read");
     let (status, _, body) = request(harness.addr(), Some(&token), &read_body).await;
     assert_eq!(status, 200);
-    let response = rmp_serde::from_slice::<DbResponse>(&body).expect("decode opted-in read");
+    let response = shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body)
+        .expect("decode opted-in read");
     let DbResponse::Batch { response } = response else {
         panic!("expected successful read batch, got {response:?}");
     };

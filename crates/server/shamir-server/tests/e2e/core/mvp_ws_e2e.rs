@@ -302,7 +302,7 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
     let env_a = RequestEnvelope::new(
         session_id,
         Some(41),
-        rmp_serde::to_vec_named(&req_a).unwrap(),
+        shamir_query_types::wire::codec::wire_encode(&req_a).unwrap(),
     );
     ws_send(&mut ws, &env_a.to_msgpack().unwrap())
         .await
@@ -311,7 +311,8 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
         .await
         .expect("read mk");
     let resp = ResponseEnvelope::from_msgpack(&buf).expect("env mk");
-    let db_resp: DbResponse = rmp_serde::from_slice(&resp.res).expect("decode mk");
+    let db_resp: DbResponse =
+        shamir_query_types::wire::codec::wire_decode(&resp.res).expect("decode mk");
     match &db_resp {
         DbResponse::Batch { .. } => {}
         other => panic!("create_table failed: {:?}", other),
@@ -340,7 +341,7 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
     let env_b = RequestEnvelope::new(
         session_id,
         Some(42),
-        rmp_serde::to_vec_named(&req_b).unwrap(),
+        shamir_query_types::wire::codec::wire_encode(&req_b).unwrap(),
     );
     ws_send(&mut ws, &env_b.to_msgpack().unwrap())
         .await
@@ -349,7 +350,8 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
         .await
         .expect("read ins");
     let resp = ResponseEnvelope::from_msgpack(&buf).expect("env ins");
-    let db_resp: DbResponse = rmp_serde::from_slice(&resp.res).expect("decode ins");
+    let db_resp: DbResponse =
+        shamir_query_types::wire::codec::wire_decode(&resp.res).expect("decode ins");
     match &db_resp {
         DbResponse::Batch { .. } => {}
         other => panic!("insert failed: {:?}", other),
@@ -367,7 +369,7 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
     let env_c = RequestEnvelope::new(
         session_id,
         Some(43),
-        rmp_serde::to_vec_named(&req_c).unwrap(),
+        shamir_query_types::wire::codec::wire_encode(&req_c).unwrap(),
     );
     ws_send(&mut ws, &env_c.to_msgpack().unwrap())
         .await
@@ -378,7 +380,8 @@ async fn mvp_full_pipeline_ws_native_tls_scram_batch_query() {
     let resp = ResponseEnvelope::from_msgpack(&buf).expect("env rd");
     assert_eq!(resp.request_id, Some(43), "request_id echoed");
 
-    let db_resp: DbResponse = rmp_serde::from_slice(&resp.res).expect("decode rd");
+    let db_resp: DbResponse =
+        shamir_query_types::wire::codec::wire_decode(&resp.res).expect("decode rd");
     match db_resp {
         DbResponse::Batch { response } => {
             let rd = response.results.get("rd").expect("rd alias");

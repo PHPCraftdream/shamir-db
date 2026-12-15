@@ -19,7 +19,6 @@ use shamir_db::ShamirDb;
 use shamir_query_types::batch::BatchRequest;
 
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::preflight::decode_db_response;
 use shamir_server::db_handler::{DbRequest, DbResponse};
 use shamir_server::subscriptions::SubscriptionRegistry;
 

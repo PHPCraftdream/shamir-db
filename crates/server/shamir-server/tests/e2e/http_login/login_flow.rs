@@ -71,12 +71,14 @@ async fn http_login_success_and_rejections() {
     let parsed = parse_token(success.token.as_bytes()).expect("parse token");
     assert_eq!(parsed.id.0.as_slice(), success.id.as_ref());
     assert!(success.expires_at_ns - success.created_at_ns <= 86_400_000_000_000);
-    let ping_body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode ping");
+    let ping_body =
+        shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).expect("encode ping");
     let (status, _, body) =
         super::super::http_rest::common::request(addr, Some(&success.token), &ping_body).await;
     assert_eq!(status, 200);
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&body).expect("decode ping response"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body)
+            .expect("decode ping response"),
         DbResponse::Pong
     ));
     let query = DbRequest::Execute {
@@ -88,12 +90,14 @@ async fn http_login_success_and_rejections() {
             batch.build()
         },
     };
-    let request_body = rmp_serde::to_vec_named(&query).expect("encode read request");
+    let request_body =
+        shamir_query_types::wire::codec::wire_encode(&query).expect("encode read request");
     let (status, _, body) =
         super::super::http_rest::common::request(addr, Some(&success.token), &request_body).await;
     assert_eq!(status, 200);
     let DbResponse::Batch { response } =
-        rmp_serde::from_slice::<DbResponse>(&body).expect("decode read response")
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body)
+            .expect("decode read response")
     else {
         panic!("expected batch response");
     };
