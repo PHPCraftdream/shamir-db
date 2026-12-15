@@ -71,6 +71,163 @@ async fn run_one(
 }
 
 #[tokio::test]
+async fn registration_rejects_bad_names_and_limits_before_allocation() {
+    for rejected in ["", "*", "bad\0name"] {
+        let shamir = setup_shamir().await;
+        let mut batch = Batch::new();
+        batch.id(1);
+        batch.op("touch", ddl::interner_touch(["prefix", rejected]));
+        let request = batch.to_request_via_msgpack().unwrap();
+        let error = shamir.execute("testdb", &request).await.unwrap_err();
+        assert!(error.to_string().contains("interner registration rejected"));
+        let manager = shamir
+            .get_db("testdb")
+            .and_then(|db| db.get_repo("main"))
+            .unwrap()
+            .repo_interner()
+            .await
+            .unwrap();
+        let interner = manager.get().await.unwrap();
+        assert_eq!(interner.len(), 0);
+        assert_eq!(interner.generation(), 0);
+    }
+
+    let shamir = setup_shamir().await;
+    let oversized = "x".repeat(257);
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.op("touch", ddl::interner_touch(["prefix", oversized.as_str()]));
+    let request = batch.to_request_via_msgpack().unwrap();
+    let error = shamir.execute("testdb", &request).await.unwrap_err();
+    assert!(error.to_string().contains("interner registration rejected"));
+    let interner = shamir
+        .get_db("testdb")
+        .and_then(|db| db.get_repo("main"))
+        .unwrap()
+        .repo_interner()
+        .await
+        .unwrap()
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(interner.len(), 0);
+    assert_eq!(interner.generation(), 0);
+
+    let shamir = setup_shamir().await;
+    let names: Vec<String> = (0..257).map(|n| format!("field-{n}")).collect();
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.op(
+        "touch",
+        ddl::interner_touch(names.iter().map(String::as_str)),
+    );
+    let request = batch.to_request_via_msgpack().unwrap();
+    let error = shamir.execute("testdb", &request).await.unwrap_err();
+    assert!(error.to_string().contains("interner registration rejected"));
+    let interner = shamir
+        .get_db("testdb")
+        .and_then(|db| db.get_repo("main"))
+        .unwrap()
+        .repo_interner()
+        .await
+        .unwrap()
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(interner.len(), 0);
+    assert_eq!(interner.generation(), 0);
+}
+
+#[tokio::test]
+async fn registration_rejects_aggregate_bytes_before_allocation() {
+    let shamir = setup_shamir().await;
+    let names: Vec<String> = (0..241)
+        .map(|n| format!("{n:03}{}", "x".repeat(253)))
+        .collect();
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.op(
+        "touch",
+        ddl::interner_touch(names.iter().map(String::as_str)),
+    );
+    let request = batch.to_request_via_msgpack().unwrap();
+    let error = shamir.execute("testdb", &request).await.unwrap_err();
+    match error {
+        crate::query::batch::BatchError::QueryError { message, .. } => {
+            assert_eq!(message, "interner registration rejected");
+        }
+        other => panic!("expected a query error, got {other:?}"),
+    }
+
+    let interner = shamir
+        .get_db("testdb")
+        .and_then(|db| db.get_repo("main"))
+        .unwrap()
+        .repo_interner()
+        .await
+        .unwrap()
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(interner.len(), 0);
+    assert_eq!(interner.generation(), 0);
+}
+
+#[tokio::test]
+async fn repo_registration_limits_are_load_bearing() {
+    let shamir = setup_shamir_with_quota(InternerQuota {
+        max_names: u64::MAX,
+        max_bytes: u64::MAX,
+    })
+    .await;
+    let byte_names: Vec<String> = (0..256)
+        .map(|n| format!("{n:03}{}", "x".repeat(253)))
+        .collect();
+    let mut batch = Batch::new();
+    batch.id(1);
+    batch.op(
+        "touch",
+        ddl::interner_touch(byte_names.iter().map(String::as_str)),
+    );
+    let request = batch.to_request_via_msgpack().unwrap();
+    let error = shamir.execute("testdb", &request).await.unwrap_err();
+    assert!(error.to_string().contains("interner_quota_exceeded"));
+    let interner = shamir
+        .get_db("testdb")
+        .and_then(|db| db.get_repo("main"))
+        .unwrap()
+        .repo_interner()
+        .await
+        .unwrap()
+        .get()
+        .await
+        .unwrap();
+    assert_eq!(interner.quota_usage().1, 60 * 1024);
+
+    let names: Vec<String> = (0..1_025).map(|n| format!("n{n}")).collect();
+    let count_shamir = setup_shamir_with_quota(InternerQuota {
+        max_names: u64::MAX,
+        max_bytes: u64::MAX,
+    })
+    .await;
+    let interner = count_shamir
+        .get_db("testdb")
+        .and_then(|db| db.get_repo("main"))
+        .unwrap()
+        .repo_interner()
+        .await
+        .unwrap()
+        .get()
+        .await
+        .unwrap();
+    for name in names.iter().take(1_024) {
+        interner.touch_ind(name).unwrap();
+    }
+    assert!(interner.touch_ind(&names[1_024]).is_err());
+    assert_eq!(interner.len(), 1_024);
+}
+
+#[tokio::test]
 async fn ordinary_response_never_contains_dictionary_entries() {
     let shamir = setup_catalogued_shamir().await;
     shamir
