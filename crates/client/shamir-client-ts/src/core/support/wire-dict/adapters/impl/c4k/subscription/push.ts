@@ -1,7 +1,8 @@
 /**
  * The outer `SubscriptionPush` root (report 451 §2) — strict byte
- * reader, canonical writer and the raw-frame classifier the demuxes
- * use to classify post-auth bytes exactly once (task #2030, lane 3).
+ * reader and canonical writer. Push role classification belongs to the
+ * shared session-envelope codec (`c4d/session-envelope.ts`), never to
+ * a raw first-key sniff.
  *
  * Numeric wire rule: a map `{0: kind, 1: sub:u64, 2: seq:u64,
  * 3?: data:bin, 4?: gap_at:u64}`. Kinds are bare unsigned ids in
@@ -199,38 +200,4 @@ export function encodePush(push: SubscriptionPush): Uint8Array {
     writer.writeUnsigned(push.gapAt);
   }
   return writer.finish();
-}
-
-/**
- * Raw-frame classifier: does this post-auth frame BEGIN like a numeric
- * root (a map whose FIRST key is an unsigned integer)? The report 451
- * §3 rule — classify exactly once: nonempty map with an unsigned first
- * key is a numeric push root candidate; a string-keyed path stays on
- * the checked named decode. This reads ONLY the two headers and never
- * allocates.
- */
-export function looksLikeNumericRoot(bytes: Uint8Array): boolean {
-  if (bytes.length === 0) return false;
-  const header = bytes[0] as number;
-  let pos: number;
-  let count: number;
-  if (header >= 0x80 && header <= 0x8f) {
-    count = header & 0x0f;
-    pos = 1;
-  } else if (header === 0xde) {
-    if (bytes.length < 3) return false;
-    count = ((bytes[1] as number) << 8) | (bytes[2] as number);
-    pos = 3;
-  } else if (header === 0xdf) {
-    if (bytes.length < 5) return false;
-    count =
-      ((bytes[1] as number) << 24) | ((bytes[2] as number) << 16) |
-      ((bytes[3] as number) << 8) | (bytes[4] as number);
-    pos = 5;
-  } else {
-    return false;
-  }
-  if (count === 0) return false;
-  const key = bytes[pos];
-  return key !== undefined && (key <= 0x7f || key === 0xcc || key === 0xcd || key === 0xce || key === 0xcf);
 }

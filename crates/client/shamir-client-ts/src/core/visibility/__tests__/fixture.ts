@@ -1,8 +1,10 @@
 import type { Platform, Socket } from '../../support/platform.js';
 import { ShamirClient } from '../../client/client.js';
-import { decode, encode } from '../../protocol/framing.js';
+import { encode } from '../../protocol/framing.js';
 import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
+import { decodeRequestEnvelope } from '../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import { numericResponseEnvelope } from '../../support/wire-dict/__tests__/numeric-envelope.js';
 
 function toAdapterValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(toAdapterValue);
@@ -51,14 +53,19 @@ export async function fixture(requestTimeoutMs = 0): Promise<{
   };
   const socket: Socket = {
     send: (bytes) => {
-      const envelope = decode(bytes.subarray(4)) as { rid?: number; req?: Uint8Array };
-      if (envelope.req !== undefined) {
-        rid = envelope.rid ?? 0;
-        const request = decodeDbRequest(envelope.req) as Record<string, unknown>;
-        requests.push(request);
-        const waiter = waiters.shift();
-        if (waiter !== undefined) waiter(request); else queue.push(request);
+      let envelope: ReturnType<typeof decodeRequestEnvelope> | undefined;
+      try {
+        envelope = decodeRequestEnvelope(bytes.subarray(4));
+      } catch {
+        // Resume handshake frames are maps, not session request envelopes.
+        return;
       }
+      if (envelope === undefined) return;
+      rid = envelope.requestId ?? 0;
+      const request = decodeDbRequest(envelope.req) as Record<string, unknown>;
+      requests.push(request);
+      const waiter = waiters.shift();
+      if (waiter !== undefined) waiter(request); else queue.push(request);
     },
     onMessage: (handler) => {
       message = handler;
@@ -81,8 +88,8 @@ export async function fixture(requestTimeoutMs = 0): Promise<{
     return request !== undefined ? Promise.resolve(request)
       : new Promise((resolve) => { waiters.push(resolve); });
   }, respond: (response) => {
-    message(frame(encode({ rid, res: encodeDbResponse(toAdapterResponse(response)) })));
+    message(frame(numericResponseEnvelope(rid, encodeDbResponse(toAdapterResponse(response)))));
   }, respondNumeric: (response) => {
-    message(frame(encode({ rid, res: encodeDbResponse(toAdapterResponse(response)) })));
+    message(frame(numericResponseEnvelope(rid, encodeDbResponse(toAdapterResponse(response)))));
   } };
 }

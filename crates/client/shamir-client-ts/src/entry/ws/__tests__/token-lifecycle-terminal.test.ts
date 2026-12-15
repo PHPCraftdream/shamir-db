@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { TokenWsLifecycle } from '../token-lifecycle.js';
 import type { TokenSocket, TokenSocketCloseEvent } from '../../../platform/token/types.js';
 import { encode } from '../../../core/protocol/framing.js';
+import { numericErrorEnvelope } from '../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 
 class FakeSocket implements TokenSocket {
   private message: ((data: Uint8Array) => void) | undefined;
@@ -11,7 +12,7 @@ class FakeSocket implements TokenSocket {
   send(): void {}
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(handler: (event: TokenSocketCloseEvent) => void): void { this.closes.push(handler); }
-  receive(frame: unknown): void { const bytes = encode(frame); if (this.message) this.message(bytes); else this.early.push(bytes); }
+  receive(value: unknown): void { const bytes = value instanceof Uint8Array ? value : encode(value); if (this.message) this.message(bytes); else this.early.push(bytes); }
 }
 
 describe('TokenWsLifecycle terminal subscribers', () => {
@@ -24,7 +25,7 @@ describe('TokenWsLifecycle terminal subscribers', () => {
     const socket = new FakeSocket();
     const lifecycle = await connect(socket);
     const terminal = vi.fn(); lifecycle.onTerminal(terminal);
-    socket.receive({ rid: 1, error: 'rate_limited' }); await lifecycle.close();
+    socket.receive(numericErrorEnvelope(1, 'rate_limited')); await lifecycle.close();
     expect(terminal).toHaveBeenCalledTimes(1);
   });
 

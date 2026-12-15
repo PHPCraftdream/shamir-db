@@ -34,7 +34,7 @@
 [counters]
 acceptor	9
 emitter	15
-fixture	6
+fixture	5
 selector	12
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
 [identities]
@@ -67,7 +67,7 @@ fixture	e2e-legacy-capture	DbRequest.Ping	c2s	old-named-client	-	captured_named_
 fixture	python-reference-datadir	DbResponse.Pong	s2c	reference-datadir-verifier	-	-	ci-reference-datadir	scripts/runners/make_reference_datadir.py	pong	live
 fixture	server-benches	BatchRequest	c2s	bench-senders	-	db_handler_rps	server-benches	crates/server/shamir-server/benches/db_handler_rps.rs	to_vec_named	live
 fixture	shell-raw-scram	DbRequest	c2s	raw-named-client	-	-	shell-admin-tests	crates/server/shamir-server/tests/admin/shell/access_activity/raw_scram.rs	to_vec_named	live
-fixture	ts-numeric-dial	DbResponse	s2c	-	-	default_named_request_bytes_unchanged	ts-suite	crates/client/shamir-client-ts/src/__tests__/connection/numeric-dial.test.ts	bodyCodec	live
+fixture	ts-numeric-dial	DbResponse	s2c	-	-	default_named_request_bytes_unchanged	ts-suite	crates/client/shamir-client-ts/src/__tests__/connection/numeric-dial.test.ts	bodyCodec	retired
 selector	body-codec-enum	-	-	BodyCodec	-	-	every-dial	crates/query/shamir-query-types/src/wire/preflight/root_sniff.rs	pub enum BodyCodec	live
 selector	body-codec-header	-	-	parse_body_codec_header	-	-	http-rest	crates/query/shamir-query-types/src/wire/preflight/reply/encode.rs	BodyCodecHeaderError	live
 selector	bridge-profile	-	-	BridgeProfile	-	-	subscription-bridge	crates/server/shamir-server/src/engine/subscriptions/core/bridge.rs	BridgeProfile	live

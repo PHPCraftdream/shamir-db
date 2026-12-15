@@ -13,7 +13,16 @@ import { ApiToken } from '../../../../../entry/api-token.js';
 import { TokenTransportError } from '../../../../../core/protocol/token/errors.js';
 import { encodeDbResponse } from '../../../../../core/support/wire-dict/root/response.js';
 import { encode, decode } from '../../../../../core/protocol/framing.js';
-import { decodeTokenPush, type TokenPush } from '../../../../../core/protocol/token/ws.js';
+import {
+  decodePushEnvelope,
+  decodeResponseEnvelope,
+  decodeSessionEnvelope,
+  ROLE_PUSH,
+} from '../../../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import {
+  numericPushEnvelope,
+  numericResponseEnvelope,
+} from '../../../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import {
   assertCountCorpus,
   assertTyped,
@@ -258,7 +267,7 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
   });
 
   it('hostile response frames settle the pending request typed or terminate the lifecycle typed', async () => {
-    const seed = encode({ rid: 1, res: encodeDbResponse({ kind: 'pong' }) });
+    const seed = numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' }));
     // Control: the REAL reply reaches the fake peer's request path and the
     // caller resolves with the decoded nested res.
     {
@@ -267,14 +276,14 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
       const lifecycle = await pending;
       const req = lifecycle.request({ op: 'ping' }, { timeoutMs: 1500 });
       socket.deliver(seed);
-      await expect(req).resolves.toEqual(decode((decode(seed) as { res: Uint8Array }).res));
+      await expect(req).resolves.toEqual(decode(decodeResponseEnvelope(seed).res));
       await lifecycle.close().catch(() => undefined);
     }
     const mutants = byteMutants(seed);
     const seedRes = assertCallerRecord(
       'seed',
       seed,
-      decode((decode(seed) as { res: Uint8Array }).res),
+      decode(decodeResponseEnvelope(seed).res),
     );
     let cases = 0;
     let accepted = 0;
@@ -298,7 +307,7 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
       const o = await request;
       let mutRes: unknown;
       try {
-        mutRes = decode((decode(m.bytes) as { res: Uint8Array }).res);
+        mutRes = decode(decodeResponseEnvelope(m.bytes).res);
       } catch {
         mutRes = undefined;
       }
@@ -345,11 +354,11 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
   });
 
   it('msgpack header count rewrites of a response frame settle the request typed', async () => {
-    const seed = encode({ rid: 1, res: encodeDbResponse({ kind: 'pong' }) });
+    const seed = numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' }));
     const seedRes = assertCallerRecord(
       'seed',
       seed,
-      decode((decode(seed) as { res: Uint8Array }).res),
+      decode(decodeResponseEnvelope(seed).res),
     );
     const mutants = countMutants(seed);
     // Corpus is exactly the representable mutations, each a real change.
@@ -401,12 +410,19 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
    * without terminal, or typed terminal — each proven uniquely.
    */
   it('hostile push frames call the handler, buffer or ignore without terminal, or terminate typed', async () => {
-    const seed = encode({ push: 'event', sub: 0, seq: 1, data: new Uint8Array([1, 2]) });
-    const seedDecoded = decode(seed) as Record<string, unknown>;
+    const seed = numericPushEnvelope('event', 0, 1, { data: new Uint8Array([1, 2]) });
+    const seedPush = decodePushEnvelope(seed);
+    const seedDecoded = {
+      push: seedPush.kind,
+      sub: seedPush.sub,
+      seq: seedPush.seq,
+      ...(seedPush.data !== undefined ? { data: seedPush.data } : {}),
+    };
     // Producer frames for the three outcome controls (never hand-typed bytes).
-    const pushSub1 = encode({ push: 'ready', sub: 1, seq: 0 });
-    const ignoredFrame = encode({ rid: 9999, res: encodeDbResponse({ kind: 'pong' }) });
-    const malformedPush = encode({ push: 'bogus', sub: 0, seq: 0 });
+    const pushSub1 = numericPushEnvelope('ready', 1, 0);
+    const ignoredFrame = numericResponseEnvelope(9999, encodeDbResponse({ kind: 'pong' }));
+    const malformedPush = numericPushEnvelope('ready', 1, 0);
+    malformedPush[4] = 5; // unknown push kind tag inside the role-3 envelope
     const mutants = byteMutants(seed);
     let handlerCalled = 0;
     let bufferedOrIgnored = 0;
@@ -512,13 +528,11 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
           // push/rid). Distinguish via the decoded structure: a valid push
           // for another sub is replayed by a LATE registration; anything
           // else proves live by the seed push reaching the sub0 handler.
-          let push: TokenPush | undefined;
+          let push: { readonly sub: number | bigint } | undefined;
           let decErr: unknown;
           try {
-            const frame = decode(m.bytes);
-            if (frame !== null && typeof frame === 'object' && !Array.isArray(frame) && 'push' in (frame as object)) {
-              push = decodeTokenPush(frame as Record<string, unknown>);
-            }
+            const frame = decodeSessionEnvelope(m.bytes);
+            if (frame.role === ROLE_PUSH) push = { sub: frame.push.sub };
           } catch (e) {
             decErr = e;
           }

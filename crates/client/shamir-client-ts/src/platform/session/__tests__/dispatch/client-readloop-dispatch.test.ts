@@ -14,6 +14,11 @@ import { encode, decode } from '../../../../core/protocol/framing.js';
 import { ShamirClient } from '../../../../core/client/client.js';
 import { ShamirDbError, ShamirTimeoutError } from '../../../../core/support/errors.js';
 import { encodeDbResponse } from '../../../../core/support/wire-dict/root/response.js';
+import { decodeResponseEnvelope } from '../../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
+import {
+  numericErrorEnvelope,
+  numericResponseEnvelope,
+} from '../../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import type { ResumeOptions } from '../../../../core/types/connection.js';
 import {
   assertTyped,
@@ -130,7 +135,7 @@ async function clientWithValidPeer(
 
 /** Producer seed: the response envelope shape the client dispatches on. */
 function responseSeed(): Uint8Array {
-  return encode({ rid: 1, res: encodeDbResponse({ kind: 'pong' }) });
+  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' }));
 }
 
 /**
@@ -140,7 +145,7 @@ function responseSeed(): Uint8Array {
  * bytes — so a routed seed and an unrouted fallback are never confusable.
  */
 function fallbackReply(): Uint8Array {
-  return encode({ rid: 1, res: encodeDbResponse({ kind: 'error', code: 'fallback', message: 'fallback' }) });
+  return numericResponseEnvelope(1, encodeDbResponse({ kind: 'error', code: 'fallback', message: 'fallback' }));
 }
 
 /** Deep value equality without throwing (for oracle control flow). */
@@ -232,13 +237,7 @@ function classifyOutcome(
 
 /** The decoded nested `res` bytes of an envelope-shaped frame. */
 function nestedRes(bytes: Uint8Array): Uint8Array {
-  const env = decode(bytes);
-  if (env === null || typeof env !== 'object' || Array.isArray(env)) {
-    throw new Error(`expected envelope map, got ${String(env)}`);
-  }
-  const res = (env as Record<string, unknown>).res;
-  if (!(res instanceof Uint8Array)) throw new Error(`expected res bytes, got ${String(res)}`);
-  return res;
+  return decodeResponseEnvelope(bytes).res;
 }
 
 /**
@@ -464,7 +463,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
   it('fatal rid-less error frame rejects pending typed and stops the loop', async () => {
     const { client, socket } = await clientWithValidPeer();
     const pending = outcome(() => client.ping(), 'fatal-error-frame');
-    socket.pushFrame(encode({ error: 'peer went away' }));
+    socket.pushFrame(numericErrorEnvelope(undefined, 'peer went away'));
     const o = await pending;
     expect(o.kind).toBe('rejected');
     assertTyped('fatal-error-frame', responseSeed(), (o as { error: unknown }).error);
