@@ -24,6 +24,10 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::{ShamirDb, SystemStoreConfig};
 
+use crate::byte_budget::ByteBudget;
+use crate::db_handler::config::{NodeMode, QueryLimitsCap};
+use crate::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
+use crate::version::CURRENT_QUERY_LANG_VERSION;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::admin::activity::{
@@ -31,11 +35,7 @@ use shamir_query_types::admin::activity::{
     RequestExecId,
 };
 use shamir_query_types::batch::BatchLimits;
-
-use crate::byte_budget::ByteBudget;
-use crate::db_handler::config::{NodeMode, QueryLimitsCap};
-use crate::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
-use crate::version::CURRENT_QUERY_LANG_VERSION;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 /// Existing server fixture convention: deep engine futures need a roomy
 /// stack; one runner per test, no runtime-inside-runtime. The test body

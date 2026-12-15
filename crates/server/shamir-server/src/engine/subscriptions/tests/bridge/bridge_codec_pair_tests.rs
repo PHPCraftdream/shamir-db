@@ -14,7 +14,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::DeliverMode;
-use shamir_query_types::subscription_wire::{decode_push, PushKind};
+use shamir_query_types::subscription_wire::PushKind;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
@@ -29,7 +29,7 @@ use crate::subscriptions::registry::SubscriptionRegistry;
 use crate::subscriptions::BridgeProfile;
 
 use super::bridge_snapshot_cut_tests::{
-    assert_payload, database_named, make_subscribe_batch, row, write_to, KeysRow, Row, Sink,
+    assert_payload, database_named, make_subscribe_batch, write_to, KeysRow, Sink,
 };
 
 // Codec-provenance oracle: two concurrent bridges over one journal version,
@@ -80,10 +80,7 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
             .await
             .expect("history delivery deadline")
             .expect("history event");
-        assert_eq!(
-            event.push,
-            shamir_connect::common::push_envelope::PushKind::Event
-        );
+        assert_eq!(event.kind, PushKind::Event);
         assert_eq!(event.sub, id);
         assert_eq!(event.seq, 0);
         assert_payload(&event, codec, &deliver, version, &seed_hex);
@@ -185,10 +182,7 @@ async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_na
         .await
         .expect("live delivery deadline")
         .expect("live event after the grant");
-    assert_eq!(
-        event.push,
-        shamir_connect::common::push_envelope::PushKind::Event
-    );
+    assert_eq!(event.kind, PushKind::Event);
     assert_eq!(event.sub, grant_id);
     match deliver {
         DeliverMode::Records => {

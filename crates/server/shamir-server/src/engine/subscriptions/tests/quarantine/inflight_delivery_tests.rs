@@ -11,11 +11,11 @@ use shamir_db::access::Actor;
 use shamir_query_builder::batch::subscribe::SourceBuilder;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
-use shamir_query_types::subscription_wire::{decode_push, PushKind};
+use shamir_query_types::subscription_wire::{decode_push, PushKind, SubscriptionPush};
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
 
-struct RecordingSink(mpsc::Sender<shamir_connect::common::push_envelope::PushEnvelope>);
+struct RecordingSink(mpsc::Sender<SubscriptionPush>);
 
 impl PushSink for RecordingSink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
@@ -60,13 +60,13 @@ async fn event_page_read_before_flip_is_discarded_after_resume() {
         )
         .await;
     });
-    assert_eq!(observed.recv().await.unwrap().push, PushKind::Event);
-    assert_eq!(observed.recv().await.unwrap().push, PushKind::Ready);
+    assert_eq!(observed.recv().await.unwrap().kind, PushKind::Event);
+    assert_eq!(observed.recv().await.unwrap().kind, PushKind::Ready);
     write_user(&db, "paused-page").await;
     page_entered.await;
     quarantine(&db).await;
     hook.release.notify_one();
-    assert_eq!(observed.recv().await.unwrap().push, PushKind::Closed);
+    assert_eq!(observed.recv().await.unwrap().kind, PushKind::Closed);
     assert!(observed.try_recv().is_err());
     bridge.await.unwrap();
     assert_eq!(registry.count(), 0);
@@ -99,14 +99,14 @@ async fn bridge_is_revoked_while_event_retries_backpressure() {
         bridge_registry,
         BridgeProfile::with_inner(BodyCodec::Named),
     ));
-    assert_eq!(observed.recv().await.unwrap().push, PushKind::Event);
-    assert_eq!(observed.recv().await.unwrap().push, PushKind::Ready);
+    assert_eq!(observed.recv().await.unwrap().kind, PushKind::Event);
+    assert_eq!(observed.recv().await.unwrap().kind, PushKind::Ready);
     write_user(&db, "blocked-event").await;
     entered.await;
     quarantine(&db).await;
     sink.allow_after_revoke
         .store(true, std::sync::atomic::Ordering::Release);
-    assert_eq!(observed.recv().await.unwrap().push, PushKind::Closed);
+    assert_eq!(observed.recv().await.unwrap().kind, PushKind::Closed);
     assert!(observed.try_recv().is_err());
     bridge.await.unwrap();
     assert_eq!(registry.count(), 0);
@@ -150,7 +150,7 @@ async fn materialized_snapshot_read_cannot_deliver_after_flip() {
     snapshot_entered.await;
     quarantine(&db).await;
     hook.release.notify_one();
-    assert_eq!(observed.recv().await.unwrap().push, PushKind::Closed);
+    assert_eq!(observed.recv().await.unwrap().kind, PushKind::Closed);
     assert!(observed.try_recv().is_err());
     bridge.await.unwrap();
     assert_eq!(registry.count(), 0);
