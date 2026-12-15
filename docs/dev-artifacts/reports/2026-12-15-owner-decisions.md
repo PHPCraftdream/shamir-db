@@ -41,3 +41,23 @@ new question Q8, as given by the owner on 2026-12-15. Binding.
 3. A new authentication program starts before 0.1.0: design first (asymmetric key login,
    session token with nonce and rotation, browser story, API token removal plan), then
    implementation lanes.
+
+## Authentication program: owner answers (2026-12-15)
+
+Design: `auth-key-design` report (asymmetric key login and password login both issue a rotating,
+proof-of-possession session; API tokens removed before 0.1.0).
+
+1. Keys: Ed25519; browsers without Ed25519 in WebCrypto log in by password (SCRAM) over WSS,
+   no silent fallback to a weaker method. No new dependency (P-256 not chosen).
+2. REST: sessions are obtained only through the WebSocket login; REST calls use one-use nonces
+   issued over that control connection. No separate pure-HTTP login.
+3. Server restart ends all sessions; clients log in again. No resume ticket across restarts.
+
+## Finding on user field keys (INTERN-SCOPE report, 2026-12-15)
+
+The numeric codec numbers the grammar, not the user's fields. Field references in filters,
+selects, order/group, DDL, schemas, validators, errors, subscription payloads and replication
+bindings still travel as text today; only literal records (`records_idmsgpack`) and id-encoded
+results use interner ids, and the Name result encoding is still the default. Removing every
+text key is a separate large program (about nine lanes). See
+`orch/artifacts/report_intern-scope-2210.md`.
