@@ -48,6 +48,7 @@ use shamir_connect::server::token::{
 use shamir_connect::server::TokenSessionStore;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::Query;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{preflight::BodyCodec, DbRequest};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -423,7 +424,7 @@ fn decode_reply(frame: &[u8]) -> Reply {
         declared,
         frame.len() - 4
     );
-    rmp_serde::from_slice::<Reply>(&frame[4..])
+    wire_decode::<Reply>(&frame[4..])
         .unwrap_or_else(|e| panic!("reply does not decode: {e}; hex={}", hex_head(frame)))
 }
 
@@ -436,19 +437,19 @@ fn execute_request() -> Vec<u8> {
     let mut batch = Batch::new();
     batch.query("t", Query::from("t").build());
     let request = batch.try_build().expect("build typed batch");
-    rmp_serde::to_vec_named(&DbRequest::Execute {
+    wire_encode(&DbRequest::Execute {
         query_version: 0,
         db: "main".to_owned(),
         batch: request,
     })
-    .expect("encode DbRequest::Execute")
+    .expect("encode numeric DbRequest::Execute")
 }
 
 /// The actual dispatch-acceptance control body: a `DbRequest::Ping`, the
 /// one request the WS token scope permits unconditionally, encoded with
 /// the crate's own DTO encoder.
 fn ping_request() -> Vec<u8> {
-    rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode DbRequest::Ping")
+    wire_encode(&DbRequest::Ping).expect("encode numeric DbRequest::Ping")
 }
 
 fn envelope_seed(sid: [u8; 32]) -> Vec<u8> {

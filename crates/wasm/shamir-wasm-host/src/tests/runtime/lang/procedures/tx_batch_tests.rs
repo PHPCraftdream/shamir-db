@@ -9,6 +9,9 @@ use shamir_query_builder::filter::value_eq;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::val::{func, qref};
 use shamir_query_builder::write::{doc, insert};
+use shamir_query_types::batch::{BatchResponse, TransactionInfo};
+use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::DbResponse;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 use std::sync::{Arc, Mutex};
@@ -80,17 +83,41 @@ impl DbGateway for RecordingDb {
     }
 }
 
-fn response_bytes(value: QueryValue) -> Vec<u8> {
-    value.to_bytes().expect("canned response encodes").to_vec()
-}
-
 fn response_with_transaction(transaction: Option<QueryValue>) -> Vec<u8> {
-    let mut root = new_map();
-    root.insert("results".to_string(), QueryValue::Map(new_map()));
-    if let Some(transaction) = transaction {
-        root.insert("transaction".to_string(), transaction);
-    }
-    response_bytes(QueryValue::Map(root))
+    let transaction = transaction.map(|value| {
+        let QueryValue::Map(fields) = value else {
+            return TransactionInfo::aborted(0, "invalid");
+        };
+        match fields.get("status") {
+            Some(QueryValue::Str(status)) if status == "committed" => {
+                TransactionInfo::committed(0, 0, 0, true)
+            }
+            Some(QueryValue::Str(status)) if status == "indeterminate" => {
+                TransactionInfo::indeterminate(0, 0, 0)
+            }
+            _ => TransactionInfo::aborted(
+                0,
+                fields
+                    .get("reason")
+                    .and_then(|value| match value {
+                        QueryValue::Str(reason) => Some(reason.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or("invalid"),
+            ),
+        }
+    });
+    wire_encode(&DbResponse::Batch {
+        response: BatchResponse {
+            id: QueryValue::Null,
+            results: Default::default(),
+            execution_plan: Vec::new(),
+            execution_time_us: 0,
+            transaction,
+            ..Default::default()
+        },
+    })
+    .expect("canned response encodes")
 }
 
 fn transaction(status: &str, reason: Option<QueryValue>, error: Option<&str>) -> QueryValue {
