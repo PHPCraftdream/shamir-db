@@ -178,7 +178,12 @@ async function answer(
 
 // ── shared local fixtures ───────────────────────────────────────────
 
-const IDENTITY = '2222222222222222';
+// `SchemaMigrationTarget.database_identity` is a `record-id-base58` member:
+// the numeric writer enforces the CANONICAL base58 text of exactly 16 bytes
+// (root/common.ts `writeBase58RecordId`), so the fixture identity must be a
+// canonical encoding — the all-zero id's 16-'1' form, as in the pinned c4m
+// golden — never an arbitrary 16-character string.
+const IDENTITY = '1111111111111111';
 const M1 = 'ts-mig-create-items';
 const M2 = 'ts-mig-create-index';
 const M3 = 'ts-mig-create-audit';

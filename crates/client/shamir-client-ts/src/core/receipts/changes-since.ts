@@ -28,6 +28,24 @@ function asBytes(v: unknown): Uint8Array {
   throw new Error('malformed changes_since bytes field');
 }
 
+/** One u64 position as it travels the `QueryValue` wire: `u64 <= i64::MAX`
+ * arrives as an int (number/bigint); anything above arrives as the `Big`
+ * form — the DECIMAL STRING of the digits (server `to_qv`, mirrored by
+ * `u64_wire::deserialize`, `changes_since_response/u64_wire.rs`, whose
+ * `visit_str` is Rust `parse::<u64>`: an optional leading `+`, ASCII
+ * digits, no sign else, no whitespace). Lossless via bigint, range-checked
+ * to the full u64 domain; any other string is the malformed-payload
+ * failure, never a guess. */
+function positionOnWire(v: unknown): bigint {
+  if (typeof v === 'string') {
+    if (!/^\+?[0-9]+$/.test(v)) throw new Error('malformed u64 position');
+    const parsed = BigInt(v);
+    if (parsed > 18446744073709551615n) throw new Error('malformed u64 position');
+    return parsed;
+  }
+  return position(v);
+}
+
 function decodeChange(raw: unknown): ChangesSinceRecordChange {
   if (raw === null || typeof raw !== 'object') {
     throw new Error('malformed changes_since record change');
@@ -48,10 +66,10 @@ function decodeEvent(raw: unknown): ChangesSinceEvent {
   const event = raw as Record<string, unknown>;
   return {
     repo: String(event.repo),
-    commit_version: position(event.commit_version),
-    tx_id: position(event.tx_id),
+    commit_version: positionOnWire(event.commit_version),
+    tx_id: positionOnWire(event.tx_id),
     actor: event.actor,
-    timestamp_ns: position(event.timestamp_ns),
+    timestamp_ns: positionOnWire(event.timestamp_ns),
     changes: Array.isArray(event.changes) ? event.changes.map(decodeChange) : [],
   };
 }
@@ -95,10 +113,10 @@ export function decodeChangesSince(
     throw new Error('malformed changes_since payload');
   }
   return {
-    changes_since: position(p.changes_since),
+    changes_since: positionOnWire(p.changes_since),
     events: Array.isArray(p.events) ? p.events.map(decodeEvent) : [],
-    gap_at: p.gap_at == null ? null : position(p.gap_at),
-    visible_through: p.visible_through == null ? null : position(p.visible_through),
+    gap_at: p.gap_at == null ? null : positionOnWire(p.gap_at),
+    visible_through: p.visible_through == null ? null : positionOnWire(p.visible_through),
   };
 }
 

@@ -67,12 +67,20 @@ async function roundTrip(
 describe('ShamirClient.listActivity', () => {
   it('sends one standalone builder batch and decodes the top-level activity page', async () => {
     const handle = 9_007_199_254_740_993n;
+    // The decoded (named) row the client must produce.
     const row = {
       kind: 'session', session_handle: handle, user: 'operator', transport: 'ws',
       created_at_ns: handle + 2n, idle_ns: 3, open_transactions: 0, open_cursors: 1,
     };
+    // The numeric ADAPTER named form the encoder reads: ActivityRow is an
+    // externally tagged enum, so the wire row discriminates with `variant`
+    // (the projection inverts it back to the serde `kind` tag on decode).
+    const rowWire = {
+      variant: 'session', session_handle: handle, user: 'operator', transport: 'ws',
+      created_at_ns: handle + 2n, idle_ns: 3, open_transactions: 0, open_cursors: 1,
+    };
     const page = await roundTrip(
-      { kind: 'activity_page', page: { rows: [row], continuation: 'next:+/=%2F' } },
+      { kind: 'activity_page', page: { rows: [rowWire], continuation: 'next:+/=%2F' } },
       (sent, requests) => {
         expect(requests).toHaveLength(1);
         expect(sent.op).toBe('execute');
