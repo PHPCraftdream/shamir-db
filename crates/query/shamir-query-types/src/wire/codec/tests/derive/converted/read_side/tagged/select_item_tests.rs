@@ -317,3 +317,27 @@ fn select_item_aggregate_variants_reject_unknown_and_positional_payloads() {
         );
     }
 }
+
+#[test]
+fn select_item_function_query_ref_argument_round_trips_with_op_slot_bytes() {
+    let item = SelectItem::Function {
+        name: "f".into(),
+        args: vec![
+            FilterValue::Int(7),
+            FilterValue::QueryRef {
+                reference: crate::read::RefStep {
+                    op: crate::read::OpSlot(0),
+                    steps: Vec::new(),
+                },
+            },
+        ],
+        alias: crate::read::OutputSlot(0),
+    };
+    let bytes = wire_encode(&item).unwrap();
+    // query-ref member: variant 8, {0: op slot 0, 1: empty step list}.
+    let query_ref = [0x81, 0x08, 0x82, 0x00, 0x00, 0x01, 0x90];
+    assert!(bytes
+        .windows(query_ref.len())
+        .any(|window| window == query_ref));
+    assert_eq!(wire_decode::<SelectItem>(&bytes).unwrap(), item);
+}
