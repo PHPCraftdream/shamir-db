@@ -2,11 +2,10 @@
 //! regression tests: a `Client::for_test` on a framed tokio duplex whose
 //! peer reads the REAL outbound request frames (typed envelope decode, no
 //! manual request JSON), asserts on the decoded typed admin operations and
-//! answers with server-faithful fixtures (`DbResponse::Batch` whose single
-//! direct record mirrors the server's `admin_result` / `status_value`
-//! encoders — `Bin` checksums, snake_case codes, additive
-//! `in_flight.in_doubt_reason`). Every await is bounded by [`bound`]; there
-//! are no sleeps and no racy assertions.
+//! answers with server-faithful typed-reply fixtures for Numeric clients and
+//! named-body direct records only for explicit old-server compatibility
+//! probes (`Bin` checksums, snake_case codes, additive status fields). Every
+//! await is bounded by [`bound`]; there are no sleeps and no racy assertions.
 
 use std::future::Future;
 use std::time::Duration;
@@ -15,12 +14,13 @@ use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_builder::ddl;
 use shamir_query_builder::wire::schema_migration::SchemaMigration;
 use shamir_query_types::admin::types::schema_migration::{
-    SchemaMigrationAdminOp, SchemaMigrationBody, SchemaMigrationTarget,
+    SchemaMigrationAdminOp, SchemaMigrationApplyResult, SchemaMigrationBody,
+    SchemaMigrationPlanResult, SchemaMigrationStatusResult, SchemaMigrationTarget,
 };
 use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
-use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::read::{QueryRecord, QueryResult, TypedReplyDto};
 use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::preflight::decode_db_request;
+use shamir_query_types::wire::preflight::{decode_db_request, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_tcp::framing::write_frame;
 use shamir_types::types::record_id::RecordId;
@@ -149,10 +149,61 @@ pub(crate) async fn respond_db_error<W: AsyncWriteExt + Unpin>(
     .await;
 }
 
-/// A `BatchResponse` in the server's `admin_result` convention: one direct
-/// record under `alias`, nothing else (the migration client reads the
-/// direct record by alias).
-pub(crate) fn admin_batch_response(alias: &str, payload: QueryValue) -> BatchResponse {
+pub(crate) async fn respond_admin_payload<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    rid: Option<u32>,
+    alias: &str,
+    payload: QueryValue,
+) {
+    let bytes = rmp_serde::to_vec_named(&payload).expect("encode admin fixture payload");
+    let reply = match alias {
+        "application_schema_status" => TypedReplyDto::SchemaMigrationStatusResult(
+            rmp_serde::from_slice::<SchemaMigrationStatusResult>(&bytes)
+                .expect("decode status fixture DTO"),
+        ),
+        "application_schema_plan" => TypedReplyDto::SchemaMigrationPlanResult(
+            rmp_serde::from_slice::<SchemaMigrationPlanResult>(&bytes)
+                .expect("decode plan fixture DTO"),
+        ),
+        "apply_application_schema_migration" => TypedReplyDto::SchemaMigrationApplyResult(
+            rmp_serde::from_slice::<SchemaMigrationApplyResult>(&bytes)
+                .expect("decode apply fixture DTO"),
+        ),
+        _ => panic!("unknown schema-migration admin alias {alias}"),
+    };
+    let mut results = shamir_collections::new_map();
+    results.insert(
+        alias.to_string(),
+        QueryResult {
+            records: vec![QueryRecord::TypedReply(reply)],
+            ..QueryResult::default()
+        },
+    );
+    respond(
+        writer,
+        rid,
+        DbResponse::Batch {
+            response: BatchResponse {
+                id: QueryValue::Null,
+                results,
+                execution_plan: Vec::new(),
+                edge_provenance: shamir_collections::new_map(),
+                execution_time_us: 0,
+                transaction: None,
+                interner_delta: shamir_collections::new_map(),
+            },
+        },
+    )
+    .await;
+}
+
+/// Send the named-body legacy response used only by old-server fixtures.
+pub(crate) async fn respond_named_admin_payload<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    rid: Option<u32>,
+    alias: &str,
+    payload: QueryValue,
+) {
     let mut results = shamir_collections::new_map();
     results.insert(
         alias.to_string(),
@@ -161,31 +212,22 @@ pub(crate) fn admin_batch_response(alias: &str, payload: QueryValue) -> BatchRes
             ..QueryResult::default()
         },
     );
-    BatchResponse {
-        id: QueryValue::Null,
-        results,
-        execution_plan: Vec::new(),
-        edge_provenance: shamir_collections::new_map(),
-        execution_time_us: 0,
-        transaction: None,
-        interner_delta: shamir_collections::new_map(),
-    }
-}
-
-pub(crate) async fn respond_admin_payload<W: AsyncWriteExt + Unpin>(
-    writer: &mut W,
-    rid: Option<u32>,
-    alias: &str,
-    payload: QueryValue,
-) {
-    respond(
-        writer,
-        rid,
-        DbResponse::Batch {
-            response: admin_batch_response(alias, payload),
+    let response = DbResponse::Batch {
+        response: BatchResponse {
+            id: QueryValue::Null,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: shamir_collections::new_map(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: shamir_collections::new_map(),
         },
-    )
-    .await;
+    };
+    let payload = rmp_serde::to_vec_named(&response).expect("encode named DbResponse");
+    let envelope = shamir_connect::common::envelope::ResponseEnvelope::ok(rid, payload);
+    write_frame(writer, &envelope.to_msgpack().expect("encode envelope"))
+        .await
+        .expect("write response frame");
 }
 
 // ── Status fixtures: mirror the server's `status_value` encoder exactly ──
@@ -492,5 +534,19 @@ pub(crate) fn client_on(
     reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
 ) -> Client {
-    Client::for_test(reader, writer, LifecycleHooks::default())
+    client_on_codec(reader, writer, BodyCodec::Numeric)
+}
+
+pub(crate) fn client_on_codec(
+    reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+    codec: BodyCodec,
+) -> Client {
+    Client::for_test_with_auth_and_codec(
+        reader,
+        writer,
+        LifecycleHooks::default(),
+        crate::client::AuthKind::Scram,
+        codec,
+    )
 }
