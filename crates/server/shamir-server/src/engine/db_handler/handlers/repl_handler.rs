@@ -47,6 +47,11 @@ tokio::task_local! {
 
 use shamir_connect::server::session::Session;
 use shamir_db::access::{Action, ResourcePath};
+use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::replicated::{
+    ReplicatedChangeOp as WireChangeOp, ReplicatedEvent as WireReplicatedEvent,
+    ReplicatedRecordChange as WireRecordChange,
+};
 use shamir_query_types::wire::repl::{
     ReplRepoInfo, ReplRequest, ReplResponse, CURRENT_REPL_PROTO_VER, REPL_CAP_IDENTITY_FENCE,
 };
@@ -495,15 +500,39 @@ impl ShamirDbHandler {
             }
         }
 
-        // Encode the events. `to_vec_named` produces a canonical map-style
-        // msgpack so the follower can decode field-by-field.
-        let events_bytes = match rmp_serde::to_vec_named(&jr.0) {
-            Ok(b) => b,
-            Err(e) => {
+        let wire_events: Vec<WireReplicatedEvent> = jr
+            .0
+            .iter()
+            .map(|event| WireReplicatedEvent {
+                repo: event.event.repo.clone(),
+                commit_version: event.event.commit_version,
+                tx_id: event.event.tx_id,
+                actor: event.event.actor.clone(),
+                timestamp_ns: event.event.timestamp_ns,
+                changes: event
+                    .event
+                    .changes
+                    .iter()
+                    .map(|change| WireRecordChange {
+                        table: change.table.clone(),
+                        key: change.key.to_vec(),
+                        op: match change.op {
+                            shamir_db::engine::tx::ChangeOp::Put => WireChangeOp::Put,
+                            shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
+                        },
+                        value: change.value.as_ref().map(|value| value.to_vec()),
+                    })
+                    .collect(),
+                field_bindings: event.field_bindings.clone(),
+            })
+            .collect();
+        let events_bytes = match wire_encode(&wire_events) {
+            Ok(bytes) => bytes,
+            Err(error) => {
                 return ReplResponse::Error {
                     leader_epoch: self.leader_epoch,
                     code: "encode_error".into(),
-                    message: format!("failed to encode changelog events: {e}"),
+                    message: format!("failed to encode changelog events: {error}"),
                 };
             }
         };

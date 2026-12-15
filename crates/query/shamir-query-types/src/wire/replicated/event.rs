@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use shamir_types::access::Actor;
 
-/// Numeric Pull DTO. Engine `RecordChange.value` uses an array-of-byte-integers adapter; this new wire DTO uses bin for both byte fields, without changing engine/storage serde. Interner names occur only in `field_bindings`, the sanctioned id-to-name rule download.
+/// Numeric Pull DTO conversion preserves every replicated event field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicatedEvent {
     pub repo: String,

@@ -9,7 +9,8 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
-use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireEvent;
 
 use crate::replication::in_process::{InProcessReplSource, MAX_PULL_EVENTS};
 use crate::replication::source::ReplSource;
@@ -92,7 +93,7 @@ fn decode_pull(response: ReplResponse, current: u64) -> Vec<ChangelogEvent> {
             assert_eq!(leader_epoch, 1);
             assert_eq!(gap_at, None);
             assert_eq!(current_version, current);
-            rmp_serde::from_slice(&events).expect("decode Pull events")
+            wire_decode::<Vec<WireEvent>>(&events).expect("decode numeric Pull events")
         }
         other => panic!("expected Pull, got {other:?}"),
     }

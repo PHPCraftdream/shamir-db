@@ -1,16 +1,19 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use shamir_db::engine::{
-    tx::ReplicatedEvent,
-    tx::{ApplyOutcome, ApplyPolicy},
+use shamir_db::engine::tx::{
+    ApplyOutcome, ApplyPolicy, ChangeOp, ChangelogEvent, RecordChange, ReplicatedEvent,
 };
 use shamir_db::ShamirDb;
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::replicated::{
+    ReplicatedChangeOp as WireChangeOp, ReplicatedEvent as WireReplicatedEvent,
+    ReplicatedRecordChange as WireRecordChange,
+};
 use shamir_query_types::wire::repl::ReplResponse;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::connection::strict_decode::decode_strict;
 use crate::replication::error::ReplError;
 use crate::replication::source;
 use crate::replication::source::seed::terminal::{clear_stall, note_swallowed_failure};
@@ -88,9 +91,36 @@ async fn apply_park_wait(
     }
 }
 
-/// Decode one strict producer event payload and preserve the typed loop refusal.
+/// Decode exactly one numeric Pull event payload and preserve loop refusal.
 pub(super) fn decode_events_strict(bytes: &[u8]) -> Result<Vec<ReplicatedEvent>, ReplError> {
-    decode_strict(bytes).map_err(|error| ReplError::Decode(error.to_string()))
+    let wire_events: Vec<WireReplicatedEvent> =
+        wire_decode(bytes).map_err(|error| ReplError::Decode(error.to_string()))?;
+    wire_events
+        .into_iter()
+        .map(|event| ReplicatedEvent {
+            event: ChangelogEvent {
+                repo: event.repo,
+                commit_version: event.commit_version,
+                tx_id: event.tx_id,
+                actor: event.actor,
+                timestamp_ns: event.timestamp_ns,
+                changes: event
+                    .changes
+                    .into_iter()
+                    .map(|change| RecordChange {
+                        table: change.table,
+                        key: bytes::Bytes::from(change.key),
+                        op: match change.op {
+                            WireChangeOp::Put => shamir_db::engine::tx::ChangeOp::Put,
+                            WireChangeOp::Delete => shamir_db::engine::tx::ChangeOp::Delete,
+                        },
+                        value: change.value.map(bytes::Bytes::from),
+                    })
+                    .collect(),
+            },
+            field_bindings: event.field_bindings,
+        })
+        .collect()
 }
 
 /// Run the follower replication pull-loop for one `(db, repo)` against
