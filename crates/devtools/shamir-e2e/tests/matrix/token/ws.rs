@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use shamir_test_diag::{try_install_global_tracing_ring, FlakeGuard};
 
 use shamir_client::{
-    ApiToken, AuthKind, Client, ClientError, CloseCause, TokenEndpoint, TokenWsOptions,
+    ApiToken, AuthKind, BodyCodec, Client, ClientError, CloseCause, TokenEndpoint, TokenWsOptions,
 };
 use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
 
@@ -21,7 +21,10 @@ const DEADLINE: Duration = Duration::from_secs(15);
 
 async fn connect_ws(endpoint: TokenEndpoint, token: &str) -> Result<Client, ClientError> {
     let token = ApiToken::new(token).expect("well-formed token");
-    Client::connect_token_ws(TokenWsOptions::new(endpoint, token)).await
+    Client::connect_token_ws(
+        TokenWsOptions::new(endpoint, token).with_body_codec(BodyCodec::Numeric),
+    )
+    .await
 }
 
 async fn open(fixture: &TokenFixture, token: &str) -> Client {

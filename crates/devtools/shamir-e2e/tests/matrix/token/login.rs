@@ -1,8 +1,8 @@
 //! Password login over the HTTP listener, then use of the issued token.
 
 use shamir_client::{
-    login, ApiToken, Client, ClientError, LoginChannels, LoginMode, LoginOptions, LoginScope,
-    TokenEndpoint, TokenHttpClient, TokenHttpOptions, TokenWsOptions,
+    login, ApiToken, BodyCodec, Client, ClientError, LoginChannels, LoginMode, LoginOptions,
+    LoginScope, TokenEndpoint, TokenHttpClient, TokenHttpOptions, TokenWsOptions,
 };
 
 use zeroize::Zeroizing;
@@ -19,9 +19,11 @@ async fn expect_login_error(options: LoginOptions) -> ClientError {
 }
 
 async fn ping_rest(endpoint: TokenEndpoint, token: ApiToken) {
-    let client = TokenHttpClient::connect(TokenHttpOptions::new(endpoint, token))
-        .await
-        .expect("token client connect");
+    let client = TokenHttpClient::connect(
+        TokenHttpOptions::new(endpoint, token).with_body_codec(BodyCodec::Numeric),
+    )
+    .await
+    .expect("token client connect");
     client.ping().await.expect("ping over REST");
     client.close().await;
 }
@@ -69,9 +71,11 @@ async fn login_over_tls_returns_token_usable_for_rest_and_ws() {
     assert_eq!(both.scope.label, "login-both");
     let both_secret = both.token.reveal().to_string();
     assert!(!format!("{both:?}").contains(&both_secret));
-    let client = Client::connect_token_ws(TokenWsOptions::new(fixture.tls_endpoint(), both.token))
-        .await
-        .unwrap_or_else(|e| panic!("login token websocket connect failed: {e:?}"));
+    let client = Client::connect_token_ws(
+        TokenWsOptions::new(fixture.tls_endpoint(), both.token).with_body_codec(BodyCodec::Numeric),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("login token websocket connect failed: {e:?}"));
     client.ping().await.expect("ping over websocket");
     client.close().await;
 
