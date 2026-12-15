@@ -184,12 +184,10 @@ fn splice_checked_grants(bytes: &[u8], expected: &[(String, ExpectedGrant)]) -> 
     };
     let mut replacements = Vec::new();
     for (alias, expected) in expected {
-        let Some(query_result) = map_member(results, MemberKey::Str(alias)).ok().flatten() else {
+        let Some(query_result) = map_member(results, MemberKey::Str(alias)) else {
             continue;
         };
         let Some(value) = map_member(query_result, MemberKey::Id(QUERY_VALUE_ID))
-            .ok()
-            .flatten()
         else {
             continue;
         };
@@ -221,16 +219,12 @@ const QUERY_VALUE_ID: u64 = 4;
 
 fn batch_results_span(body: &[u8]) -> Option<&[u8]> {
     for root_id in [BATCH_ROOT_ID, TX_BATCH_ROOT_ID] {
-        let Some(payload) = map_member(body, MemberKey::Id(root_id)).ok().flatten() else {
+        let Some(payload) = map_member(body, MemberKey::Id(root_id)) else {
             continue;
         };
         let batch_response = map_member(payload, MemberKey::Id(0))
-            .ok()
-            .flatten()
             .unwrap_or(payload);
         if let Some(results) = map_member(batch_response, MemberKey::Id(BATCH_RESULTS_ID))
-            .ok()
-            .flatten()
         {
             return Some(results);
         }
@@ -486,7 +480,7 @@ pub(crate) async fn next_push(
     rx: &mut UnboundedReceiver<Vec<u8>>,
     dur: Duration,
 ) -> Option<SubscriptionPush> {
-    let frame = timeout(dur, rx.recv()).await.ok().flatten()?;
+    let frame = timeout(dur, rx.recv()).await?;
     Some(decode_push(&frame).expect("decode push envelope"))
 }
 

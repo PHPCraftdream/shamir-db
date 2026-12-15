@@ -149,6 +149,29 @@ pub(crate) async fn respond_db_error<W: AsyncWriteExt + Unpin>(
     .await;
 }
 
+/// A `BatchResponse` in the server's `admin_result` convention: one direct
+/// record under `alias`, nothing else (named-body old-server probes read the
+/// direct record by alias).
+pub(crate) fn admin_batch_response(alias: &str, payload: QueryValue) -> BatchResponse {
+    let mut results = shamir_collections::new_map();
+    results.insert(
+        alias.to_string(),
+        QueryResult {
+            records: vec![QueryRecord::Direct(payload)],
+            ..QueryResult::default()
+        },
+    );
+    BatchResponse {
+        id: QueryValue::Null,
+        results,
+        execution_plan: Vec::new(),
+        edge_provenance: shamir_collections::new_map(),
+        execution_time_us: 0,
+        transaction: None,
+        interner_delta: shamir_collections::new_map(),
+    }
+}
+
 pub(crate) async fn respond_admin_payload<W: AsyncWriteExt + Unpin>(
     writer: &mut W,
     rid: Option<u32>,
