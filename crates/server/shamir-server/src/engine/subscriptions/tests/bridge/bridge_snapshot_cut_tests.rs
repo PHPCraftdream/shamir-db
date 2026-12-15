@@ -128,7 +128,7 @@ pub(super) fn row(frame: &SubscriptionPush) -> Row {
 }
 
 #[rustfmt::skip]
-fn numeric_row(bytes: &[u8]) -> Row {
+pub(super) fn numeric_row(bytes: &[u8]) -> Row {
     let SubscriptionData::Records(record) = decode_subscription_data(bytes).unwrap() else {
         panic!("numeric records payload must be the tagged Records variant");
     };
@@ -136,7 +136,7 @@ fn numeric_row(bytes: &[u8]) -> Row {
 }
 
 #[rustfmt::skip]
-fn numeric_keys_row(bytes: &[u8]) -> KeysRow {
+pub(super) fn numeric_keys_row(bytes: &[u8]) -> KeysRow {
     let SubscriptionData::Keys(record) = decode_subscription_data(bytes).unwrap() else {
         panic!("numeric keys payload must be the tagged Keys variant");
     };

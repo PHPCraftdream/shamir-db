@@ -853,6 +853,11 @@ fn wire_dictionary_numeric_vectors() {
         }
     }
 
+    // The three session envelopes are defined in shamir-connect, which pins
+    // these vectors byte for byte in its own tests; they have no table entry here.
+    const CONNECT_OWNED: &[&str] = &["RequestEnvelope", "ResponseEnvelope", "ErrorEnvelope"];
+    vectors.retain(|v| !(v.family == "session-envelope" && CONNECT_OWNED.contains(&v.ty.as_str())));
+
     // Accepts: dispatch through the exhaustive table, assert exact bytes.
     // A `nilForm` vector carries the `{id: nil}` map form of a unit variant:
     // it must decode, and the canonical re-encode is the bare id of its

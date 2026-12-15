@@ -6,7 +6,6 @@ pub(in crate::wire::tests::wire_dictionary) const TERMINALS: &[&str] = &[
     "InsertedRecord",
     "SecretString",
     "ChangesSinceResponse",
-    "ReplicatedEvent",
 ];
 
 pub(in crate::wire::tests::wire_dictionary) const NAMED_ONLY_HELPERS: &[(&str, &str)] = &[

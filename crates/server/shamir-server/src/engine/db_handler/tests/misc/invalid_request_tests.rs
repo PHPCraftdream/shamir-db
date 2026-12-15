@@ -197,26 +197,34 @@ fn unknown_batch_key_fails_decode_and_names_the_field() {
 }
 
 #[test]
-fn typo_durability_value_fails_decode_and_names_the_value() {
+fn typo_durability_value_fails_decode_and_names_the_field() {
     let bytes = mutated_batch_bytes(|batch| {
         batch["4"] = serde_json::json!("syncedd");
     });
     let err = decode_err(&bytes);
     assert!(
-        err.contains("syncedd"),
-        "bad value should be reported: {err:?}"
+        err.contains("durability"),
+        "the refused field should be named: {err:?}"
+    );
+    assert!(
+        !err.contains("syncedd"),
+        "a refused identifier is never echoed: {err:?}"
     );
 }
 
 #[test]
-fn typo_isolation_value_fails_decode_and_names_the_value() {
+fn typo_isolation_value_fails_decode_and_names_the_field() {
     let bytes = mutated_batch_bytes(|batch| {
         batch["3"] = serde_json::json!("snapshots");
     });
     let err = decode_err(&bytes);
     assert!(
-        err.contains("snapshots"),
-        "bad value should be reported: {err:?}"
+        err.contains("isolation"),
+        "the refused field should be named: {err:?}"
+    );
+    assert!(
+        !err.contains("snapshots"),
+        "a refused identifier is never echoed: {err:?}"
     );
 }
 

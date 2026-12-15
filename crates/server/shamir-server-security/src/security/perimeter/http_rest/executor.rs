@@ -294,7 +294,7 @@ impl RestExecutor<Verified> for RestHandler {
         if metadata.bodyless {
             match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice)) {
                 Ok(None | Some(BodyCodec::Numeric)) => {}
-                Ok(Some(BodyCodec::Named)) | Err(_) => {
+                Ok(Some(_)) | Err(_) => {
                     return ExecOutcome {
                         status: ExecStatus::BadRequest,
                         body: Bytes::new(),

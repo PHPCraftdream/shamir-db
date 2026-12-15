@@ -801,7 +801,7 @@ async fn rv_client_b80c0d09_real_subscription_fifo_flush_count_and_shutdown() {
             .await
             .expect("second ping frame");
         let request: shamir_connect::common::envelope::RequestEnvelope =
-            rmp_serde::from_slice(&frame).expect("decode second ping");
+            RequestEnvelope::from_msgpack(&frame).expect("decode second ping");
         write_response(
             &mut ends.server_out,
             request.request_id.expect("rid"),

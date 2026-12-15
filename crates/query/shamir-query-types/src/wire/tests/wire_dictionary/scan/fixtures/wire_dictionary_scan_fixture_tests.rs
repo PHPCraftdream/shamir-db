@@ -66,6 +66,7 @@ const FIXTURE_SRC: &str = "mod m { \
     pub struct SubscriptionPush {} \
     pub enum SubscriptionData {} \
     pub enum SubscriptionResultValue {} \
+    pub struct ReplicatedEvent {} \
 }";
 
 /// The same graph with only A's Vec<B1> field removed.
@@ -89,6 +90,7 @@ const FIXTURE_SRC_NO_ROOT: &str = "mod m { \
     pub struct SubscriptionPush {} \
     pub enum SubscriptionData {} \
     pub enum SubscriptionResultValue {} \
+    pub struct ReplicatedEvent {} \
 }";
 
 pub(super) fn scan_of(src: &str) -> FixtureScan {
@@ -170,7 +172,7 @@ pub(super) fn fixture_roots() -> Vec<String> {
 /// a definition for each fixed root, and the fixture sources do not read
 /// the production files that define the subscription roots — so the
 /// sanity-passing fixture graphs carry these three seed stubs.
-pub(super) const SUBSCRIPTION_ROOT_STUBS_SRC: &str = "pub struct SubscriptionPush {} pub enum SubscriptionData {} pub enum SubscriptionResultValue {}";
+pub(super) const SUBSCRIPTION_ROOT_STUBS_SRC: &str = "pub struct SubscriptionPush {} pub enum SubscriptionData {} pub enum SubscriptionResultValue {} pub struct ReplicatedEvent {}";
 
 /// The matching snapshot entries for [`SUBSCRIPTION_ROOT_STUBS_SRC`]: the
 /// stub roots are reached by the completeness closure, so each needs its
@@ -180,6 +182,7 @@ pub(super) fn subscription_root_snap_types() -> Vec<(String, SnapshotType)> {
         ("SubscriptionPush", "struct"),
         ("SubscriptionData", "enum"),
         ("SubscriptionResultValue", "enum"),
+        ("ReplicatedEvent", "struct"),
     ]
     .into_iter()
     .map(|(name, kind)| (name.to_string(), fixture_snap_type(kind, vec![])))
@@ -444,6 +447,7 @@ fn fixture_root_without_definition_fails_sanity() {
         ("SubscriptionPush", "struct"),
         ("SubscriptionData", "enum"),
         ("SubscriptionResultValue", "enum"),
+        ("ReplicatedEvent", "struct"),
     ]
     .into_iter()
     .map(|(name, kind)| (name.to_string(), fixture_snap_type(kind, vec![])))

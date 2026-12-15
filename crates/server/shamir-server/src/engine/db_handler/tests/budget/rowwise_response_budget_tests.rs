@@ -242,12 +242,13 @@ async fn concurrent_fixed_refusals_block_on_writer_reservations() {
         batch.query("ignored", Query::from("absent_table"));
         batch.build()
     };
-    // Measure the real writer charge of one numeric refusal on an unbounded
-    // budget, then pick the cap in the window the relationships above need:
+    // Measure the real writer charge of one numeric refusal on a roomy bounded
+    // budget (an unbounded one stashes no guard), then pick the cap in the
+    // window the relationships above need:
     // `ALLOWANCE + charge <= cap < ALLOWANCE + 2 * charge`.
     let probe_handler = seeded_handler(4096)
         .await
-        .with_byte_budget(ByteBudget::new(None));
+        .with_byte_budget(ByteBudget::new(Some(1 << 20)));
     let (_, _, probe_guard) = dispatch_with_guard(&probe_handler, refusal()).await;
     let charge = probe_guard.bytes_reserved();
     drop(probe_guard);

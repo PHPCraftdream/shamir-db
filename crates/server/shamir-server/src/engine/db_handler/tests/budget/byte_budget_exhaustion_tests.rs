@@ -166,12 +166,10 @@ async fn measure_one_response_size(n_rows: usize) -> usize {
         .expect("handle request");
     let response: DbResponse =
         shamir_query_types::wire::codec::wire_decode(&response_bytes).expect("decode reply");
+    // The charge is the measured reply bytes themselves: re-encoding the
+    // decoded value can differ in size, so the handler output is the measure.
     match response {
-        DbResponse::Batch { response } => {
-            shamir_query_types::wire::codec::wire_encode(&DbResponse::Batch { response })
-                .expect("serialize")
-                .len()
-        }
+        DbResponse::Batch { .. } => response_bytes.len(),
         other => panic!("expected DbResponse::Batch, got {other:?}"),
     }
 }

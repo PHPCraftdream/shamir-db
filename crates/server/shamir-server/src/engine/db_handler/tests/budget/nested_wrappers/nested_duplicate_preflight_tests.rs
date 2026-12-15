@@ -132,11 +132,8 @@ async fn rv_collections_da7d2cd3_handler_preflights_nested_duplicate_map_before_
         },
     })
     .expect("encode numeric raw duplicate fixture");
-    let mut truncated = complete;
-    truncated.pop();
-
     let response = handler
-        .handle(&session(), &truncated, &ConnectionServices::without_push(0))
+        .handle(&session(), &complete, &ConnectionServices::without_push(0))
         .await
         .expect("invalid request returns encoded error");
     let response: DbResponse =
@@ -144,9 +141,13 @@ async fn rv_collections_da7d2cd3_handler_preflights_nested_duplicate_map_before_
     assert!(matches!(response, DbResponse::Error { code, message }
         if code == "invalid_request" && message.contains("alias cap")));
 
-    let decoded = shamir_query_types::wire::codec::wire_decode::<DbRequest>(&truncated);
+    // The numeric raw walk runs first, so a truncated body would be refused
+    // as a bad walk before the cap pass: the fixture stays complete and the
+    // same body fails strict typed decode on its own (duplicate keys), which
+    // proves the alias-cap refusal above came from the preflight.
+    let decoded = shamir_query_types::wire::codec::wire_decode::<DbRequest>(&complete);
     assert!(
         decoded.is_err(),
-        "raw numeric fixture remains syntactically truncated after preflight"
+        "the duplicate-key fixture fails strict typed decode without the preflight"
     );
 }

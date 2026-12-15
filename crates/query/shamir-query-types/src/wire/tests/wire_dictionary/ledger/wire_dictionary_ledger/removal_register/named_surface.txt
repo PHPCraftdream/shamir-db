@@ -82,8 +82,8 @@ selector	ts-body-codec-option	-	-	bodyCodec	-	-	ts-sdk	crates/client/shamir-clie
 selector	ts-client-codec-default	-	-	_bodyCodec	-	-	ts-sdk	crates/client/shamir-client-ts/src/core/client/client.ts	_bodyCodec	retired
 selector	wire-mode-global	-	-	is_wire_mode	-	-	local-conversions	crates/query/shamir-query-types/src/wire/codec/entry.rs	is_wire_mode	live
 [tokens]
-client/shamir-client	BodyCodec::Named	10
-client/shamir-client	to_vec_named	20
+client/shamir-client	BodyCodec::Named	16
+client/shamir-client	to_vec_named	23
 client/shamir-client	write_named	1
 client/shamir-client-node	to_vec_named	3
 engine/shamir-db	BodyCodec::Named	1
@@ -99,8 +99,8 @@ query/shamir-query-types	BodyCodec::Named	10
 query/shamir-query-types	named_with	1
 query/shamir-query-types	to_vec_named	6
 query/shamir-wire-derive	named_with	41
-server/shamir-server	BodyCodec::Named	5
-server/shamir-server	to_vec_named	11
+server/shamir-server	BodyCodec::Named	3
+server/shamir-server	to_vec_named	12
 server/shamir-server-security	to_vec_named	24
 server/shamir-sync	to_vec_named	8
 server/shamir-sync	write_named	1
