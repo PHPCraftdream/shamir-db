@@ -32,7 +32,7 @@
 # [counters] class<TAB>live rows; must equal the live rows of [identities].
 [counters]
 acceptor	9
-emitter	15
+emitter	14
 fixture	6
 selector	12
 # [identities] the legacy named-network identities, OBSERVED at this baseline.

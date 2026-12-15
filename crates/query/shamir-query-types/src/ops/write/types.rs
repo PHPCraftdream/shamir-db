@@ -110,7 +110,35 @@ pub struct InsertOp {
     pub on_conflict: Option<InsertConflict>,
 }
 
-/// Adapts nested insert values to numeric-key wire encoding.
+/// Strictly deserializes one MessagePack BIN containing exactly one storage
+/// value. Unlike `ByteBuf`'s general visitor, this rejects sequence and string
+/// forms before validating the untrusted raw bytes without decoding them.
+struct InsertRecord(ByteBuf);
+
+impl<'de> Deserialize<'de> for InsertRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RecordVisitor;
+        impl<'de> Visitor<'de> for RecordVisitor {
+            type Value = InsertRecord;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a BIN containing one storage MessagePack value")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> Result<Self::Value, E> {
+                Self::visit_byte_buf(self, value.to_vec())
+            }
+
+            fn visit_byte_buf<E: serde::de::Error>(self, value: Vec<u8>) -> Result<Self::Value, E> {
+                crate::wire::preflight::raw_cursor::walk_storage_value(&value)
+                    .map_err(E::custom)?;
+                Ok(InsertRecord(ByteBuf::from(value)))
+            }
+        }
+        deserializer.deserialize_byte_buf(RecordVisitor)
+    }
+}
+
 struct IndexedInsertValue<'a, T>(&'a T);
 
 impl<T: Serialize> Serialize for IndexedInsertValue<'_, T> {
@@ -205,7 +233,9 @@ impl<'de> Deserialize<'de> for InsertOp {
                         0 if insert_into.is_none() => insert_into = Some(map.next_value()?),
                         1 => return Err(A::Error::custom("InsertOp member 1 is tombstoned")),
                         2 if records_idmsgpack.is_none() => {
-                            records_idmsgpack = Some(map.next_value()?)
+                            let records: Vec<InsertRecord> = map.next_value()?;
+                            records_idmsgpack =
+                                Some(records.into_iter().map(|record| record.0).collect());
                         }
                         3 if select.is_none() => select = Some(map.next_value()?),
                         4 if on_conflict.is_none() => on_conflict = Some(map.next_value()?),

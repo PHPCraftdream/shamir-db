@@ -39,6 +39,32 @@ fn insert_op_numeric_wire_roundtrips_storage_record_bin() {
 }
 
 #[test]
+fn insert_op_records_member_requires_bin_not_array_of_bytes() {
+    // Member 2 contains an array whose element resembles a record byte array.
+    let bytes = [
+        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0x92, 0x01, 0x07,
+    ];
+    assert!(wire_decode::<InsertOp>(&bytes).is_err());
+}
+
+#[test]
+fn insert_op_records_member_requires_bin_not_string() {
+    let bytes = [
+        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0xa1, b'x',
+    ];
+    assert!(wire_decode::<InsertOp>(&bytes).is_err());
+}
+
+#[test]
+fn insert_op_record_bin_must_contain_exactly_one_value() {
+    // BIN contains two concatenated valid scalar MessagePack values.
+    let bytes = [
+        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0xc4, 0x02, 0x01, 0x07,
+    ];
+    assert!(wire_decode::<InsertOp>(&bytes).is_err());
+}
+
+#[test]
 fn insert_op_tombstone_member_one_is_refused() {
     // Member 0 is insert_into; member 1 is intentionally tombstoned.
     let bytes = wire_encode(&mpack!({
@@ -47,6 +73,43 @@ fn insert_op_tombstone_member_one_is_refused() {
     }))
     .unwrap();
     assert!(wire_decode::<InsertOp>(&bytes).is_err());
+}
+
+#[test]
+fn insert_op_record_maps_require_canonical_bin_field_keys_at_every_level() {
+    let invalid_records: [&[u8]; 3] = [
+        &[0x81, 0xc4, 0x01, 0x00, 0x07],       // zero field id
+        &[0x81, 0xc4, 0x02, 0x01, 0x00, 0x07], // noncanonical width
+        &[0x81, 0xc4, 0x01, 0x01, 0x91, 0x81, 0xa1, b'x', 0x01], // nested array/map
+    ];
+    for record in invalid_records {
+        let mut bytes = vec![0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91];
+        bytes.push(0xc4);
+        bytes.push(u8::try_from(record.len()).unwrap());
+        bytes.extend_from_slice(record);
+        assert!(wire_decode::<InsertOp>(&bytes).is_err());
+    }
+}
+
+#[test]
+fn insert_op_record_map_accepts_canonical_two_byte_field_key_through_arrays() {
+    // Array root -> map -> BIN field id 256 (little-endian 0x0100) -> scalar.
+    let record = [0x91, 0x81, 0xc4, 0x02, 0x00, 0x01, 0x07];
+    let mut bytes = vec![0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91];
+    bytes.extend_from_slice(&[0xc4, u8::try_from(record.len()).unwrap()]);
+    bytes.extend_from_slice(&record);
+    assert!(wire_decode::<InsertOp>(&bytes).is_ok());
+}
+
+#[test]
+fn insert_op_record_allows_scalar_bin_and_array_roots() {
+    // Root scalar BIN (containing one scalar), then root array of a scalar.
+    for record in [&[0xc4, 0x01, 0x07][..], &[0x91, 0x07][..]] {
+        let mut bytes = vec![0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91];
+        bytes.extend_from_slice(&[0xc4, u8::try_from(record.len()).unwrap()]);
+        bytes.extend_from_slice(record);
+        assert!(wire_decode::<InsertOp>(&bytes).is_ok());
+    }
 }
 
 #[test]

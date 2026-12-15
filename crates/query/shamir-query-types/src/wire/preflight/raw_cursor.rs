@@ -386,12 +386,12 @@ fn push_frame(
     frame: Frame,
     parent_depth: usize,
 ) -> Result<(), RawCursorError> {
-    let slots = match frame {
+    let (is_map, slots) = match frame {
         Frame::Scalar => return Ok(()),
-        Frame::Array(n) => n,
+        Frame::Array(n) => (false, n),
         // Checked arithmetic: a map count that would overflow the slot count
         // cannot fit in the frame and is rejected as truncated.
-        Frame::Map(n) => n.checked_mul(2).ok_or(RawCursorError::Truncated)?,
+        Frame::Map(n) => (true, n.checked_mul(2).ok_or(RawCursorError::Truncated)?),
     };
     let level = parent_depth
         .checked_add(stack.len())
@@ -400,12 +400,78 @@ fn push_frame(
     if level > MAX_RAW_WIRE_DEPTH {
         return Err(RawCursorError::DepthExceeded);
     }
-    stack.push((true, slots));
+    stack.push((is_map, slots));
     Ok(())
 }
 
-/// Structurally walk a raw MessagePack body from the root, visiting every map
-/// key, map value, and array element.
+/// Walk one storage MessagePack value, requiring every map key at every
+/// nesting level to be a canonical BIN-encoded little-endian field id.
+/// Arrays recurse without changing the key rule. Scalars and arrays are
+/// permitted at the root; trailing bytes and nesting beyond the raw wire
+/// depth bound are rejected.
+pub(crate) fn walk_storage_value(body: &[u8]) -> Result<(), RawCursorError> {
+    let mut cursor = RawCursor::new(body);
+    let first = read_frame(&mut cursor)?;
+    let mut stack: Vec<(bool, usize)> = Vec::new();
+    push_frame(&mut stack, first, 0)?;
+    loop {
+        let Some((is_map, remaining)) = stack.last_mut() else {
+            return if cursor.pos == body.len() {
+                Ok(())
+            } else {
+                Err(RawCursorError::Malformed)
+            };
+        };
+        if *remaining == 0 {
+            stack.pop();
+            continue;
+        }
+        if *is_map && *remaining % 2 == 0 {
+            read_storage_key(&mut cursor)?;
+            *remaining -= 1;
+            continue;
+        }
+        *remaining -= 1;
+        let frame = read_frame(&mut cursor)?;
+        push_frame(&mut stack, frame, 0)?;
+    }
+}
+
+/// Consume a canonical BIN storage field key: 1/2/4/8 little-endian bytes,
+/// nonzero and encoded at its shortest supported width.
+fn read_storage_key(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
+    let marker = cursor.peek_marker()?;
+    cursor.take(1)?;
+    let len = match marker {
+        0xc4 => usize::from(cursor.take(1)?[0]),
+        0xc5 => usize::from(u16::from_be_bytes(
+            cursor.take(2)?.try_into().expect("2-byte take"),
+        )),
+        0xc6 => declared_len32(cursor)?,
+        _ => return Err(RawCursorError::Malformed),
+    };
+    if !matches!(len, 1 | 2 | 4 | 8) {
+        return Err(RawCursorError::Malformed);
+    }
+    let bytes = cursor.take(len)?;
+    let mut field_id = 0u64;
+    for (shift, byte) in bytes.iter().enumerate() {
+        field_id |= u64::from(*byte) << (shift * 8);
+    }
+    let canonical = match len {
+        1 => field_id != 0,
+        2 => field_id > u8::MAX.into(),
+        4 => field_id > u16::MAX.into(),
+        8 => field_id > u32::MAX.into(),
+        _ => false,
+    };
+    if canonical {
+        Ok(())
+    } else {
+        Err(RawCursorError::Malformed)
+    }
+}
+
 ///
 /// - The root container counts as depth level 1; the 257th nested container
 ///   is rejected with [`RawCursorError::DepthExceeded`]. Scalars never add

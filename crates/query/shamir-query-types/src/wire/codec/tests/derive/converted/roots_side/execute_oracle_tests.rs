@@ -281,13 +281,11 @@ const ENTRY_R_NUMERIC: &[u8] = &[
 ];
 
 /// Numeric insert entry (DEFAULT-repo bare-string TableRef):
-/// `{0: {1: InsertOp{keys 0,1}}, 1: true}` — BatchOp::Insert id 1;
-/// InsertOp `{0: "users", 1: [{"qty":1}]}` (ids 2,3 skipped).
-/// Recount: 82(1) 00(1) 81 01(2) 82(1) [00 + a5"users" = 7]
-///   [01 + 91 81 a3"qty" 01 = 8] 01 c3(2) = 22 bytes.
+/// `{0: {1: InsertOp{key 0}}, 1: true}` — BatchOp::Insert id 1;
+/// InsertOp `{0: "users"}` (records omitted).
+/// Recount: 82(1) 00(1) 81 01(2) [00 + a5"users" = 7] 01 c3(2) = 13 bytes.
 const ENTRY_I_NUMERIC: &[u8] = &[
-    0x82, 0x00, 0x81, 0x01, 0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3,
-    b'q', b't', b'y', 0x01, 0x01, 0xc3,
+    0x82, 0x00, 0x81, 0x01, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0xc3,
 ];
 
 /// Numeric entry C's plain ReadQuery: `{0: "users", 1: select}` (no where,
@@ -441,11 +439,11 @@ fn frame_c_named() -> Vec<u8> {
 ///   root 81 02 (2)
 ///   Execute payload: 83(1) 00 04(2) 01 a3"db0"(5) 02(1) = 9
 ///   batch: 86(1) 00 c0(2) 02 c2(2) 07(1) queries 83(1) a1"r"(2)
-///     + ENTRY_R_NUMERIC(34) + a1"i"(2) + ENTRY_I_NUMERIC(22)
-///     + a1"w"(2) + when entry(34) = 97
+///   + ENTRY_R_NUMERIC(34) + a1"i"(2) + ENTRY_I_NUMERIC(13)
+///     + a1"w"(2) + when entry(34) = 88
 ///   08 c2(2) 0a(1) LIMITS(41) 0c 00(2) = 46
-///   batch = 1 + 2 + 2 + 1 + 97 + 2 + 1 + 41 + 2 = 149;
-///   total = 2 + 9 + 149 = 160 bytes.
+///   batch = 1 + 2 + 2 + 1 + 88 + 2 + 1 + 41 + 2 = 140;
+///   total = 2 + 9 + 140 = 151 bytes.
 ///   when entry = 83(1) 00(1) 81 00(2) READ_QUERY_PLAIN(15) 01 c3(2) 03(1)
 ///     + FILTER_IS_NULL(12) = 34.
 fn frame_a_numeric() -> Vec<u8> {
@@ -586,13 +584,13 @@ fn batch_limits_has_exact_ten_field_numeric_and_named_frames() {
 fn execute_complex_read_insert_frame_matches_numeric_bytes() {
     let value = execute(batch_a());
 
-    // Full numeric frame (160 bytes, hand-counted: batch = header 1 + id
-    // pair 2 + transactional pair 2 + queries key 1 + queries map 97
+    // Full numeric frame (151 bytes, hand-counted: batch = header 1 + id
+    // pair 2 + transactional pair 2 + queries key 1 + queries map 88
     // + return_all pair 2 + limits key+limits 42 + result_encoding pair 2
-    // = 149; total = root 2 + payload 9 + batch 149).
+    // = 140; total = root 2 + payload 9 + batch 140).
     let numeric = frame_a_numeric();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
-    assert_eq!(numeric.len(), 160);
+    assert_eq!(numeric.len(), 151);
 
     // The named InsertOp path is intentionally not used in this valid batch.
     // One exact frame covers all three grammar shapes: paginated read
@@ -605,6 +603,16 @@ fn execute_complex_read_insert_frame_matches_numeric_bytes() {
         assert_eq!(&entry[21..22], &[0x03], "when at QueryEntry key 3");
         assert_eq!(&entry[22..34], FILTER_IS_NULL_NUMERIC);
         assert_eq!(wire_encode(&insert_entry()).unwrap(), ENTRY_I_NUMERIC);
+        assert_eq!(
+            &ENTRY_I_NUMERIC[..5],
+            &[0x82, 0x00, 0x81, 0x01, 0x81],
+            "QueryEntry has {{0: Insert}}, whose InsertOp has only key 0"
+        );
+        assert_eq!(
+            &ENTRY_I_NUMERIC[12..],
+            &[0x01, 0xc3],
+            "QueryEntry key 1 is return_result"
+        );
     }
 
     // Sub-frame spot checks: the read really has ReadQuery keys {0,1,5}.

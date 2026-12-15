@@ -6526,10 +6526,13 @@
    "crate": "shamir-query-types",
    "path": "src/ops/write/types.rs",
    "kind": "struct",
-   "impl": "derived",
+   "impl": "hand_written",
    "verdict": "indexed",
-   "reason": "plain struct",
+   "reason": "hand-written strict numeric Serialize/Deserialize; numeric map keys are fixed at indices 0..4; values is a tombstone retained only for index accounting and is neither emitted nor accepted",
    "serde": [
+    {
+     "name": "strict_numeric_keys"
+    },
     {
      "name": "deny_unknown_fields"
     }
@@ -6544,15 +6547,11 @@
     {
      "name": "values",
      "wire": "values",
-     "type": "Vec<QueryValue>",
+     "type": "tombstone: Vec<QueryValue> (index retained only; not emitted or accepted)",
      "serde": [
       {
-       "name": "serialize_with",
-       "value": "serialize_values"
-      },
-      {
-       "name": "deserialize_with",
-       "value": "deserialize_values"
+       "name": "tombstone",
+       "value": "index 1 only; omitted by Serialize and rejected by Deserialize"
       }
      ]
     },

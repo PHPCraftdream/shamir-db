@@ -2,7 +2,7 @@ use shamir_types::mpack;
 
 use crate::batch::BatchOp;
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::write::{InsertOp, SetOp, UpdateOp};
+use crate::write::{SetOp, UpdateOp};
 use crate::TableRef;
 
 #[test]
@@ -34,15 +34,15 @@ fn numeric_write_slots_roundtrip_contextual_refs_and_literal_ref_maps() {
 
 #[test]
 fn standalone_ref_in_literal_slot_is_not_mistaken_for_operand() {
-    let op = BatchOp::Insert(InsertOp {
-        insert_into: TableRef::new("users"),
-        records_idmsgpack: Vec::new(),
-        select: None,
-        on_conflict: None,
+    let literal = mpack!({ "$ref": [ "email" ] });
+    let op = BatchOp::Set(SetOp {
+        set: TableRef::new("users"),
+        key: mpack!({ "id": 1 }),
+        value: literal.clone(),
     });
     let bytes = wire_encode(&op).unwrap();
     let decoded: BatchOp = wire_decode(&bytes).unwrap();
-    assert_eq!(decoded, op);
+    assert_eq!(decoded, op, "a nested literal $ref remains QueryValue data");
 }
 
 #[test]
