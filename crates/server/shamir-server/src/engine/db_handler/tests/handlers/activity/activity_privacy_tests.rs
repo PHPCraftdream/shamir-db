@@ -39,8 +39,8 @@ use shamir_query_builder::query::Query;
 use shamir_query_types::admin::activity::{
     ActivityKind, ActivityRequestState, ActivityRow, ActivityScope, CancelOutcome, ListActivityReq,
 };
-use shamir_query_types::admin::shape_stats::ListShapeStatsReq;
-use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::batch::BatchLimits;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 
 use crate::byte_budget::ByteBudget;
 use crate::db_handler::handler::{DbResponse, ShamirDbHandler};

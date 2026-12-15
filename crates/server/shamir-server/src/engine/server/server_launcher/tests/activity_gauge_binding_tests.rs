@@ -346,7 +346,9 @@ async fn run() {
             .handle(&alice_arc, &bytes, &ConnectionServices::without_push(0))
             .await
             .expect("seed insert handle");
-        decode_db_response(&raw).expect("decode seed insert response")
+        decode_db_response(&raw)
+            .expect("decode seed insert response")
+            .0
     };
     let seeded = tokio::time::timeout(CALL_TIMEOUT, seed)
         .await
@@ -403,7 +405,7 @@ async fn run() {
             .await
             .expect("bounded CreateCursor")
             .expect("CreateCursor must succeed");
-        let decoded = decode_db_response(&raw).expect("decode CursorPage");
+        let (decoded, _) = decode_db_response(&raw).expect("decode CursorPage");
         let DbResponse::CursorPage {
             cursor_id,
             has_more,
@@ -461,7 +463,9 @@ async fn run() {
                 .handle(session_ref, &bytes, &ConnectionServices::without_push(0))
                 .await
                 .expect("held write handle");
-            decode_db_response(&raw).expect("decode held write response")
+            decode_db_response(&raw)
+                .expect("decode held write response")
+                .0
         });
         poll_fn(|cx| {
             assert!(

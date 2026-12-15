@@ -28,8 +28,8 @@ use super::support::{
     deep_execute_request, deep_execute_request_spliced, dispatch, execute_request, fixture,
     hex_head, session, NESTING_DEPTH,
 };
-use shamir_query_types::wire::codec::wire_encode;
-use shamir_query_types::wire::DbResponse;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::{DbRequest, DbResponse};
 
 /// Asserts a typed `invalid_request` refusal, naming the case. The
 /// decoded-request counter is NOT asserted: it is private to
