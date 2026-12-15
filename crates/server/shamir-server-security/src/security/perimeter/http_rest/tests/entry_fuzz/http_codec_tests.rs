@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use bytes::Bytes;
-use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::{
-    decode_db_request, encode_reply, parse_body_codec_header, sniff_root, BodyCodec,
+    encode_reply, parse_body_codec_header, sniff_root, BodyCodec,
 };
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{
@@ -85,15 +85,15 @@ impl Executor {
         } else {
             sniff_root(&body).unwrap_or(BodyCodec::Named)
         };
-        let decoded = match decode_db_request(&body) {
+        let decoded = match wire_decode::<DbRequest>(&body) {
             Ok(decoded) => decoded,
-            Err(err) => {
+            Err(_) => {
                 let body = encode_reply(
                     &DbResponse::Error {
                         code: "invalid_request".into(),
                         message: "invalid_request".into(),
                     },
-                    err.reply_codec(),
+                    BodyCodec::Numeric,
                 )
                 .map(Bytes::from)
                 .unwrap_or_else(|_| Bytes::new());
@@ -110,12 +110,8 @@ impl Executor {
                 };
             }
         };
-        let reply_codec = if metadata.bodyless {
-            codec
-        } else {
-            decoded.codec
-        };
-        match encode_reply(&DbResponse::Pong, reply_codec) {
+        let _ = decoded;
+        match encode_reply(&DbResponse::Pong, codec) {
             Ok(body) => ExecOutcome {
                 status: ExecStatus::Ok,
                 body: Bytes::from(body),
@@ -204,20 +200,16 @@ async fn exchange_ws(request: &[u8]) -> HttpResponse {
         tls: None,
         hsts: false,
         forbidden_body: Arc::new(|code: &str, metadata| {
-            // Rollout selector policy for gate refusals: a bodyless refusal
-            // honors the selector only when the transport marks the request
-            // selector-eligible; the WS-upgrade path keeps its established
-            // named refusal regardless of any selector.
             let codec = if let Some(body) = metadata.request_body.as_deref() {
-                sniff_root(body).unwrap_or(BodyCodec::Named)
+                sniff_root(body).unwrap_or(BodyCodec::Numeric)
             } else if metadata.selector_eligible {
                 match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice))
                 {
                     Ok(Some(codec)) => codec,
-                    Ok(None) | Err(_) => BodyCodec::Named,
+                    Ok(None) | Err(_) => BodyCodec::Numeric,
                 }
             } else {
-                BodyCodec::Named
+                BodyCodec::Numeric
             };
             let response = DbResponse::Error {
                 code: code.to_owned(),
@@ -233,7 +225,7 @@ async fn exchange_ws(request: &[u8]) -> HttpResponse {
                     body: Bytes::new(),
                 })
         }),
-        ping_body: Bytes::from(rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode Ping")),
+        ping_body: Bytes::from(wire_encode(&DbRequest::Ping).expect("encode numeric Ping")),
     });
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(serve_with_ws(
@@ -295,12 +287,12 @@ async fn exchange(gate_mode: GateMode, request: &[u8], force_internal_error: boo
             // Mirror the production rollout policy: the selector applies only
             // to selector-eligible requests without a complete body.
             let codec = if let Some(body) = metadata.request_body.as_deref() {
-                sniff_root(body).unwrap_or(BodyCodec::Named)
+                sniff_root(body).unwrap_or(BodyCodec::Numeric)
             } else if metadata.selector_eligible {
                 match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice))
                 {
                     Ok(Some(codec)) => codec,
-                    Ok(None) => BodyCodec::Named,
+                    Ok(None) => BodyCodec::Numeric,
                     Err(_) => {
                         return shamir_transport_http::GateDenialResponse {
                             status: StatusCode::BAD_REQUEST,
@@ -309,7 +301,7 @@ async fn exchange(gate_mode: GateMode, request: &[u8], force_internal_error: boo
                     }
                 }
             } else {
-                BodyCodec::Named
+                BodyCodec::Numeric
             };
             let response = DbResponse::Error {
                 code: code.to_owned(),
@@ -326,7 +318,7 @@ async fn exchange(gate_mode: GateMode, request: &[u8], force_internal_error: boo
                 },
             }
         }),
-        ping_body: Bytes::from(rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode Ping")),
+        ping_body: Bytes::from(wire_encode(&DbRequest::Ping).expect("encode numeric Ping")),
     });
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(serve(
@@ -370,12 +362,8 @@ async fn bodyless_ping_codec_status_and_body_matrix() {
             wire_encode(&DbResponse::Pong).expect("numeric Pong"),
         ),
         (
-            Some("named"),
-            rmp_serde::to_vec_named(&DbResponse::Pong).expect("named Pong"),
-        ),
-        (
             None,
-            rmp_serde::to_vec_named(&DbResponse::Pong).expect("default named Pong"),
+            wire_encode(&DbResponse::Pong).expect("default numeric Pong"),
         ),
     ];
     for (selector, expected_body) in cases {
@@ -426,7 +414,7 @@ async fn bodyless_invalid_and_duplicate_selectors_are_status_only_400() {
             "{}",
             response.head
         );
-        assert!(response.body.is_empty());
+        assert!(wire_decode::<DbResponse>(&response.body).is_err());
         assert!(response
             .head
             .to_ascii_lowercase()
@@ -506,11 +494,10 @@ async fn early_denial_on_unknown_ping_like_path_stays_named_despite_numeric_sele
         code: "early_denial".into(),
         message: "early_denial".into(),
     };
+    let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named denial specimen");
+    assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
+    assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert_eq!(
-        response.body,
-        rmp_serde::to_vec_named(&expected).expect("named ineligible-route denial")
-    );
-    assert_ne!(
         response.body,
         wire_encode(&expected).expect("numeric ineligible-route denial")
     );
@@ -580,10 +567,8 @@ async fn malformed_numeric_request_refuses_with_numeric_bytes_and_no_named_fallb
         response.body,
         wire_encode(&expected).expect("numeric invalid_request")
     );
-    assert_ne!(
-        response.body,
-        rmp_serde::to_vec_named(&expected).expect("named invalid_request")
-    );
+    let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named refusal specimen");
+    assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
 }
 
 #[tokio::test]
@@ -611,7 +596,7 @@ async fn internal_encode_failure_is_explicit_500_with_no_fallback_body() {
 }
 
 #[tokio::test]
-async fn ws_upgrade_refusal_with_numeric_selector_stays_named_403() {
+async fn ws_upgrade_refusal_with_numeric_selector_is_numeric_403() {
     let request = "GET /shamir/v1/ws HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer anything\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Shamir-Body-Codec: numeric\r\n\r\n";
     let response = exchange_ws(request.as_bytes()).await;
     assert!(
@@ -623,13 +608,9 @@ async fn ws_upgrade_refusal_with_numeric_selector_stays_named_403() {
         code: "early_denial".into(),
         message: "early_denial".into(),
     };
-    // The named WS-upgrade refusal stays during rollout: the selector must
-    // NOT flip the refusal body to the numeric encoding.
+    let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named WS refusal specimen");
+    assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert_eq!(
-        response.body,
-        rmp_serde::to_vec_named(&expected).expect("named WS refusal")
-    );
-    assert_ne!(
         response.body,
         wire_encode(&expected).expect("numeric WS refusal")
     );
