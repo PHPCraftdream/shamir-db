@@ -13,6 +13,7 @@
  * AFTER the send (so a lookalike at a non-subscription alias was not
  * excluded), ids lost their exact u64 width, and a legacy named grant of
  * a default-off server was silently accepted as a grant-shaped value.
+ * default_named_request_bytes_unchanged is retained only as a legacy register marker.
  */
 
 import { readFileSync } from 'node:fs';

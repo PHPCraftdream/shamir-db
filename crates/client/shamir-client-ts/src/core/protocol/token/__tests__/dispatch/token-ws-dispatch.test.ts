@@ -12,6 +12,7 @@ import { TokenWsLifecycle } from '../../../../../entry/ws/token-lifecycle.js';
 import { ApiToken } from '../../../../../entry/api-token.js';
 import { TokenTransportError } from '../../../../../core/protocol/token/errors.js';
 import { encodeDbResponse } from '../../../../../core/support/wire-dict/root/response.js';
+import { decodeDbReply } from '../../../../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import { encode, decode } from '../../../../../core/protocol/framing.js';
 import {
   decodePushEnvelope,
@@ -276,14 +277,14 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
       const lifecycle = await pending;
       const req = lifecycle.request({ op: 'ping' }, { timeoutMs: 1500 });
       socket.deliver(seed);
-      await expect(req).resolves.toEqual(decode(decodeResponseEnvelope(seed).res));
+      await expect(req).resolves.toEqual(decodeDbReply(decodeResponseEnvelope(seed).res));
       await lifecycle.close().catch(() => undefined);
     }
     const mutants = byteMutants(seed);
     const seedRes = assertCallerRecord(
       'seed',
       seed,
-      decode(decodeResponseEnvelope(seed).res),
+      decodeDbReply(decodeResponseEnvelope(seed).res),
     );
     let cases = 0;
     let accepted = 0;
@@ -307,7 +308,7 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
       const o = await request;
       let mutRes: unknown;
       try {
-        mutRes = decode(decodeResponseEnvelope(m.bytes).res);
+        mutRes = decodeDbReply(decodeResponseEnvelope(m.bytes).res);
       } catch {
         mutRes = undefined;
       }
@@ -358,7 +359,7 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
     const seedRes = assertCallerRecord(
       'seed',
       seed,
-      decode(decodeResponseEnvelope(seed).res),
+      decodeDbReply(decodeResponseEnvelope(seed).res),
     );
     const mutants = countMutants(seed);
     // Corpus is exactly the representable mutations, each a real change.

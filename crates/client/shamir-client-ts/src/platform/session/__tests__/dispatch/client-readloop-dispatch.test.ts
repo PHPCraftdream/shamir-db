@@ -14,6 +14,7 @@ import { encode, decode } from '../../../../core/protocol/framing.js';
 import { ShamirClient } from '../../../../core/client/client.js';
 import { ShamirDbError, ShamirTimeoutError } from '../../../../core/support/errors.js';
 import { encodeDbResponse } from '../../../../core/support/wire-dict/root/response.js';
+import { decodeDbReply } from '../../../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import { decodeResponseEnvelope } from '../../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import {
   numericErrorEnvelope,
@@ -247,8 +248,8 @@ function nestedRes(bytes: Uint8Array): Uint8Array {
  */
 function decodedResLacksStringKind(bytes: Uint8Array): boolean {
   try {
-    const res = decode(nestedRes(bytes));
-    if (res === null || typeof res !== 'object' || Array.isArray(res) || res instanceof Uint8Array) {
+    const res = decodeDbReply(nestedRes(bytes));
+    if (res === null || typeof res !== 'object' || Array.isArray(res)) {
       return false;
     }
     return typeof (res as Record<string, unknown>).kind !== 'string';
@@ -262,8 +263,8 @@ describe('client readLoop dispatch under hostile peer frames', () => {
 
   it('control: fresh fake peer routes the seed reply, not the fallback', async () => {
     const { client, socket } = await clientWithValidPeer();
-    const seedRes = assertCallerRecord('seed', seed, decode(nestedRes(seed)));
-    const fallbackRes = assertCallerRecord('fallback', fallbackReply(), decode(nestedRes(fallbackReply())));
+    const seedRes = assertCallerRecord('seed', seed, decodeDbReply(nestedRes(seed)));
+    const fallbackRes = assertCallerRecord('fallback', fallbackReply(), decodeDbReply(nestedRes(fallbackReply())));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const pending = client.ping();
     socket.pushFrame(seed);
@@ -279,9 +280,9 @@ describe('client readLoop dispatch under hostile peer frames', () => {
 
   it('every single-byte replacement of the response frame ends typed for the caller', async () => {
     const seedBytes = responseSeed();
-    const seedRes = assertCallerRecord('seed', seedBytes, decode(nestedRes(seedBytes)));
+    const seedRes = assertCallerRecord('seed', seedBytes, decodeDbReply(nestedRes(seedBytes)));
     const fallbackBytes = fallbackReply();
-    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decode(nestedRes(fallbackBytes)));
+    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decodeDbReply(nestedRes(fallbackBytes)));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = byteMutants(seedBytes);
     // Ordinary matrix excludes EXACTLY the byte mutants whose decoded nested
@@ -310,7 +311,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
       const o = await pending;
       let mutValue: unknown;
       try {
-        mutValue = decode(nestedRes(m.bytes));
+        mutValue = decodeDbReply(nestedRes(m.bytes));
       } catch {
         mutValue = undefined;
       }
@@ -378,9 +379,9 @@ describe('client readLoop dispatch under hostile peer frames', () => {
 
   it('msgpack header count rewrites of the response envelope end typed', async () => {
     const seedBytes = responseSeed();
-    const seedRes = assertCallerRecord('seed', seedBytes, decode(nestedRes(seedBytes)));
+    const seedRes = assertCallerRecord('seed', seedBytes, decodeDbReply(nestedRes(seedBytes)));
     const fallbackBytes = fallbackReply();
-    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decode(nestedRes(fallbackBytes)));
+    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decodeDbReply(nestedRes(fallbackBytes)));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = countMutants(seedBytes);
     assertCountCorpus(seedBytes, mutants, 3);
@@ -400,7 +401,7 @@ describe('client readLoop dispatch under hostile peer frames', () => {
       const o = await pending;
       let mutValue: unknown;
       try {
-        mutValue = decode(nestedRes(m.bytes));
+        mutValue = decodeDbReply(nestedRes(m.bytes));
       } catch {
         mutValue = undefined;
       }
@@ -427,9 +428,9 @@ describe('client readLoop dispatch under hostile peer frames', () => {
 
   it('64 pseudo-random byte strings end typed for the caller', async () => {
     const seedBytes = responseSeed();
-    const seedRes = assertCallerRecord('seed', seedBytes, decode(nestedRes(seedBytes)));
+    const seedRes = assertCallerRecord('seed', seedBytes, decodeDbReply(nestedRes(seedBytes)));
     const fallbackBytes = fallbackReply();
-    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decode(nestedRes(fallbackBytes)));
+    const fallbackRes = assertCallerRecord('fallback', fallbackBytes, decodeDbReply(nestedRes(fallbackBytes)));
     expect(sameValue(seedRes, fallbackRes)).toBe(false);
     const mutants = randomMutants(seedBytes, 64, 0x7b3aa5);
     let cases = 0;

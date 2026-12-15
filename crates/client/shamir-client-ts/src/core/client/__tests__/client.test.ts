@@ -25,7 +25,6 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import type { Socket, Platform } from '../../support/platform.js';
 import { encode } from '../../protocol/framing.js';
 import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
@@ -38,7 +37,7 @@ import {
 } from '../../support/wire-dict/__tests__/numeric-envelope.js';
 import type { ResumeOptions } from '../../types/index.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../protocol/scram.js';
-import { ShamirDbError, ShamirTimeoutError } from '../../support/errors.js';
+import type { Socket, Platform } from '../../support/platform.js';
 
 // Track opened clients so afterEach can close them — otherwise the persistent
 // readLoop keeps the socket handle alive and vitest hangs on exit.
@@ -613,7 +612,7 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
     client.subscriptions.register(7, (ev) => events.push(ev.seq as number));
     const pending = client.ping();
     socket.pushFrame(numericPushEnvelope('event', 7, 5, { data: hexToBytes('010203') }));
-    socket.pushFrame(numericResponseEnvelope(1, encode({ kind: 'pong' })));
+    socket.pushFrame(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' })));
     await expect(pending).resolves.toEqual({ kind: 'pong' });
     await new Promise((r) => setTimeout(r, 10));
     expect(events).toEqual([5]);
@@ -622,7 +621,7 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
 
   it('named-map frames are refused (no named fallback)', async () => {
     for (const named of [
-      encode({ rid: 1, res: encode({ kind: 'pong' }) }),
+      encode({ rid: 1, res: encodeDbResponse({ kind: 'pong' }) }),
       encode({ push: 'ready', sub: 4, seq: 0 }),
       encode({ sub: 7 }),
     ]) {
