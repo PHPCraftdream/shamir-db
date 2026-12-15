@@ -21,9 +21,13 @@ use crate::common::types::limits;
 use serde::{Deserialize, Serialize};
 use std::convert::TryInto;
 
+/// Role id of a request envelope.
 pub const ROLE_REQUEST: u8 = 0;
+/// Role id of a response envelope.
 pub const ROLE_RESPONSE: u8 = 1;
+/// Role id of an error envelope.
 pub const ROLE_ERROR: u8 = 2;
+/// Role id of a push envelope.
 pub const ROLE_PUSH: u8 = 3;
 
 /// Client → server request envelope, encoded as a positional MessagePack array.
@@ -105,6 +109,7 @@ impl RequestEnvelope {
     }
 
     /// Return the session id as a fixed-size array, validating length.
+    /// The session id as a fixed-size array; fails on a wrong length.
     pub fn session_id_array(&self) -> Result<[u8; limits::SESSION_ID_BYTES]> {
         if self.session_id.len() != limits::SESSION_ID_BYTES {
             return Err(Error::InvalidInput("envelope: session_id wrong length"));
@@ -160,6 +165,7 @@ impl<'a> RequestEnvelopeRef<'a> {
 /// A strict positional request view decoded into owned fields.
 #[derive(Debug)]
 pub struct RequestEnvelopeView {
+    /// Session id bytes (`sid`).
     pub session_id: Vec<u8>,
     /// `rid` is an unsigned 32-bit integer or nil.
     pub request_id: Option<u32>,
@@ -223,6 +229,7 @@ impl RequestEnvelopeView {
 /// Server → client positional success envelope.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ResponseEnvelope {
+    /// Correlation id of the request this answers.
     #[serde(rename = "rid", default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<u32>,
     /// Application-level response bytes held in a MessagePack bin.
