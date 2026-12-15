@@ -408,15 +408,15 @@ async fn run_scenario() {
             journal_checksum,
             local_id,
         } => {
-            assert_eq!(ordinal, 1, "drift reported at ordinal 1");
-            assert_eq!(journal_id, M1_ID, "the journal keeps the applied id");
+            assert_eq!(*ordinal, 1, "drift reported at ordinal 1");
+            assert_eq!(*journal_id, M1_ID, "the journal keeps the applied id");
             assert_eq!(
-                journal_checksum,
+                *journal_checksum,
                 set_full.checksums()[0],
                 "the journal checksum is the UNMODIFIED applied body's"
             );
             assert_eq!(
-                local_id, M1_ID,
+                *local_id, M1_ID,
                 "the local set has the SAME id, a changed body"
             );
         }
