@@ -607,7 +607,7 @@ fn one_repository_envelope() -> SeedSubscriptionLiveStatus {
                 last_terminal_reason: None,
                 recorded_identity: Some(SeedLineageIdentity {
                     lineage_id: [0x5A; 16],
-                    history_epoch: 3,
+                    history_epoch: u64::MAX,
                 }),
                 observed_identity: None,
                 upstream_bookmark: Some(7),
@@ -652,7 +652,7 @@ fn typed_id8_and_named_replies_render_identical_subscription_output() {
     assert_eq!(named_out["subscriptions"][0]["name"].as_str(), Some("sub"));
     assert_eq!(
         named_out["subscriptions"][0]["recorded_identity"]["history_epoch"].as_str(),
-        Some("3")
+        Some("18446744073709551615")
     );
 
     // Catalogue fallback: the fallback row is the raw ordered record; the

@@ -33,16 +33,19 @@ pub(crate) fn resume_ws_browser(
             // them in its own zeroizing buffer before the first poll; only an
             // empty Vec stays behind in the local wrapper.
             let ticket = std::mem::take(&mut *ticket);
-            core::Client::resume_ws_browser(core::BrowserResumeOptions::new(
-                core::ResumeOptions {
-                    addr,
-                    server_name,
-                    ticket,
-                    pinned_hash,
-                },
-                origin,
-                trust,
-            ))
+            core::Client::resume_ws_browser(
+                core::BrowserResumeOptions::new(
+                    core::ResumeOptions {
+                        addr,
+                        server_name,
+                        ticket,
+                        pinned_hash,
+                    },
+                    origin,
+                    trust,
+                )
+                .with_body_codec(core::BodyCodec::Numeric),
+            )
             .await
         };
         let client = bounded(budget, "resume", resumed)
