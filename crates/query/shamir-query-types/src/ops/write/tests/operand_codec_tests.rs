@@ -1,5 +1,5 @@
 use crate::batch::BatchOp;
-use crate::read::FieldId;
+use crate::read::{FieldId, FieldTarget};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::{DVal, SetOp, UpdateOp};
 use crate::TableRef;
@@ -34,7 +34,9 @@ fn numeric_write_slots_roundtrip_contextual_refs_and_literal_ref_maps() {
             call: crate::filter::FnCall::complex(
                 "strings/lower",
                 vec![crate::filter::FilterValue::FieldRef {
-                    path: crate::filter::IdPath::new(vec![FieldId::new(3).unwrap()]).unwrap(),
+                    path: FieldTarget::Source(
+                        crate::filter::IdPath::new(vec![FieldId::new(3).unwrap()]).unwrap(),
+                    ),
                 }],
             ),
         }),

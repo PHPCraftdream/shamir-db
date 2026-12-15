@@ -1,6 +1,7 @@
 use shamir_types::types::common::TMap;
 
 use crate::filter::{FieldId, IdPath};
+use crate::read::FieldTarget;
 use crate::filter::{FilterValue, FnCall};
 use crate::ops::write::DVal;
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -59,7 +60,7 @@ fn executable_extension_allows_refs_only_in_the_defined_nested_context() {
         call: FnCall::complex(
             "f",
             vec![FilterValue::FieldRef {
-                path: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+                path: FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
             }],
         ),
     });
@@ -70,7 +71,7 @@ fn executable_extension_allows_refs_only_in_the_defined_nested_context() {
         call: FnCall::complex(
             "f",
             vec![FilterValue::Array(vec![FilterValue::FieldRef {
-                path: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+                path: FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
             }])],
         ),
     };
