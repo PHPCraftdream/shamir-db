@@ -2,6 +2,7 @@ use crate::read::filter::Filter;
 use crate::read::{FieldId, GroupBy, IdPath, OutputSlot};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode};
+use shamir_types::mpack;
 
 // Empty grouping fields and output slots; `having: None` is skipped.
 // 5 bytes: map header + fields id/empty array + output_slots id/empty array.
@@ -35,8 +36,14 @@ fn group_by_empty_and_numeric_paths_have_exact_bytes() {
     assert_eq!(wire_encode(&numeric).unwrap(), GROUP_ID_1);
     assert_eq!(wire_decode::<GroupBy>(GROUP_ID_1).unwrap(), numeric);
 
-    // Named source-map form is refused by the strict numeric wire entry.
-    let named = rmp_serde::to_vec_named(&numeric).unwrap();
+    // The production numeric serializer refuses named encoding. A legacy
+    // named GroupBy with a string path must likewise be rejected by decoding.
+    assert!(rmp_serde::to_vec_named(&numeric).is_err());
+    let named = rmp_serde::to_vec_named(&mpack!({
+        "fields": [["address", "city"]],
+        "output_slots": [0]
+    }))
+    .unwrap();
     assert!(wire_decode::<GroupBy>(&named).is_err());
 }
 

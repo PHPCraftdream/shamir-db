@@ -348,7 +348,7 @@ impl Serialize for Select {
                 "Select requires numeric wire encoding",
             ));
         }
-        validate_select_items::<S::Error>(&self.items)?;
+        validate_select_items(&self.items).map_err(serde::ser::Error::custom)?;
         #[derive(Serialize)]
         struct Repr<'a> {
             items: &'a [SelectItem],
@@ -378,7 +378,7 @@ impl<'de> Deserialize<'de> for Select {
             distinct: bool,
         }
         let repr = Repr::deserialize(StrictIds::new(deserializer))?;
-        validate_select_items::<D::Error>(&repr.items)?;
+        validate_select_items(&repr.items).map_err(serde::de::Error::custom)?;
         Ok(Select {
             items: repr.items,
             distinct: repr.distinct,
@@ -417,10 +417,10 @@ impl Select {
     }
 }
 
-fn validate_select_items<E: serde::de::Error>(items: &[SelectItem]) -> Result<(), E> {
+fn validate_select_items(items: &[SelectItem]) -> Result<(), &'static str> {
     if items.iter().any(|item| matches!(item, SelectItem::All)) {
         if items.len() != 1 {
-            return Err(E::custom("All cannot be combined with other select items"));
+            return Err("All cannot be combined with other select items");
         }
         return Ok(());
     }
@@ -435,9 +435,7 @@ fn validate_select_items<E: serde::de::Error>(items: &[SelectItem]) -> Result<()
             | SelectItem::Expression { alias, .. } => alias,
         };
         if alias.0 != ordinal as u64 {
-            return Err(E::custom(
-                "select item alias must equal its declaration-order ordinal",
-            ));
+            return Err("select item alias must equal its declaration-order ordinal");
         }
     }
     Ok(())

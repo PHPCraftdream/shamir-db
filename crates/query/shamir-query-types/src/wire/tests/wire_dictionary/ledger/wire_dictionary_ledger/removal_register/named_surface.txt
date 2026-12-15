@@ -90,6 +90,8 @@ selector	builder-msgpack-conversion	-	-	to_request_via_msgpack	-	-	builder-calle
 selector	client-dial-option	-	-	with_body_codec	-	-	rust-client	crates/client/shamir-client/src/client/session/options.rs	with_body_codec	live
 selector	cohort-selector	-	-	CohortSelector::DEFAULT	-	-	subscription-bridge	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	CohortSelector	live
 selector	http-header-knob	-	-	X-Shamir-Body-Codec	-	-	http-clients	crates/net/shamir-transport-http/src/gate.rs	X-Shamir-Body-Codec	live
+selector	query-named-aggregate-order-group-returning	Aggregate/OrderBy/GroupBy/Returning	c2s	-	-	-	shamir-query-types	crates/query/shamir-query-types/src/read/clause/agg.rs	Field(Vec<String>)	retired
+selector	query-named-select	SelectItem/SelectExpr	c2s	SelectItem::Serialize	SelectItem::Deserialize	-	shamir-query-types	crates/query/shamir-query-types/src/read/core/select.rs	alias: Option<OutputSlot>	retired
 selector	replication-factory-selector	-	-	build_prod_factory_with_codec	-	-	replication-dial	crates/server/shamir-sync/src/sync/replication/transport/prod_factory.rs	build_prod_factory_with_codec	retired
 selector	root-sniff	-	-	sniff_root	-	-	every-dial	crates/query/shamir-query-types/src/wire/preflight/root_sniff.rs	pub fn sniff_root	live
 selector	ts-body-codec-option	-	-	bodyCodec	-	-	ts-sdk	crates/client/shamir-client-ts/src/core/types/connection.ts	bodyCodec?:	retired

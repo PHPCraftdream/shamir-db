@@ -829,7 +829,10 @@ fn rv_query_types_8257acb4_deep_select_expr_conversion_is_gated() {
         from: crate::TableRef::new("t"),
         r#where: None,
         select: crate::read::Select {
-            items: vec![crate::read::SelectItem::Expression { expr, alias: None }],
+            items: vec![crate::read::SelectItem::Expression {
+                expr,
+                alias: crate::read::OutputSlot(0),
+            }],
             distinct: false,
         },
         order_by: None,

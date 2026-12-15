@@ -3,6 +3,7 @@ use crate::read::{FieldId, FieldTarget, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::write::{DeleteOp, DeleteSelect};
+use shamir_types::mpack;
 
 // Reused golden bytes: Filter::Eq {field: ["x"], value: "y"} from
 // converted/read_side/filter/filter_tests.rs (12 bytes); TableRef::new("users")
@@ -25,7 +26,7 @@ const DELETE_FULL: &[u8] = &[
 ];
 
 #[test]
-fn delete_op_full_frame_exact_bytes_round_trip_and_named_form() {
+fn delete_op_full_frame_exact_bytes_round_trip_and_named_refusal() {
     let value = DeleteOp {
         delete_from: crate::TableRef::new("users"),
         where_clause: Filter::Eq {
@@ -41,12 +42,16 @@ fn delete_op_full_frame_exact_bytes_round_trip_and_named_form() {
     };
     assert_eq!(wire_encode(&value).unwrap(), DELETE_FULL);
     assert_eq!(wire_decode::<DeleteOp>(DELETE_FULL).unwrap(), value);
-    let named = rmp_serde::to_vec_named(&value).unwrap();
-    assert_eq!(rmp_serde::from_slice::<DeleteOp>(&named).unwrap(), value);
-    assert_eq!(
-        rmp_serde::to_vec_named(&rmp_serde::from_slice::<DeleteOp>(&named).unwrap()).unwrap(),
-        named
-    );
+    let named = rmp_serde::to_vec_named(&value);
+    assert!(named.is_err());
+    let named_path = rmp_serde::to_vec_named(&mpack!({
+        "delete_from": "users",
+        "where": {"op": "eq", "field": "status", "value": "y"},
+        "select": {"fields": ["address.city"]},
+        "expected_version": 7
+    }))
+    .unwrap();
+    assert!(rmp_serde::from_slice::<DeleteOp>(&named_path).is_err());
 }
 
 #[test]
