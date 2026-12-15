@@ -351,7 +351,18 @@ describe('token WS lifecycle dispatch under hostile peer frames', () => {
     }
     expect(accepted + unrouted + refused).toBe(mutants.length);
     expect(cases).toBe(mutants.length);
-    expect(accepted).toBeGreaterThan(0);
+  });
+
+  it('unknown numeric response id is ignored while the matching response resolves the request', async () => {
+    const { socket, pending } = freshPeer();
+    socket.deliver(bindingSeed());
+    const lifecycle = await pending;
+    const request = lifecycle.request({ op: 'ping' }, { timeoutMs: 1500 });
+    // Numeric reply mutations refuse or route elsewhere, so test unknown-rid behavior with valid producer frames.
+    socket.deliver(numericResponseEnvelope(9999, encodeDbResponse({ kind: 'pong' })));
+    socket.deliver(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong' })));
+    await expect(request).resolves.toEqual(decodeDbReply(encodeDbResponse({ kind: 'pong' })));
+    await lifecycle.close().catch(() => undefined);
   });
 
   it('msgpack header count rewrites of a response frame settle the request typed', async () => {

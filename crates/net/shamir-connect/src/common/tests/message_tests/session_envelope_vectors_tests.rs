@@ -53,7 +53,7 @@ fn shared_session_envelope_vectors_round_trip() {
     assert_eq!(rows.len(), 4);
     for (name, row_hex) in rows {
         let expected_bytes = hex::decode(row_hex).unwrap();
-        let encoded = match name {
+        let encoded = match name.as_str() {
             "session-envelope-request" => {
                 let envelope = RequestEnvelope::new([0; 32], Some(7), vec![0xaa, 0xbb]);
                 let encoded = envelope.to_msgpack().unwrap();
@@ -98,7 +98,13 @@ fn shared_session_envelope_vectors_round_trip() {
                 let outer = decoded.as_array().unwrap();
                 assert_eq!(outer[0].as_u64(), Some(3));
                 let payload = outer[1].as_map().unwrap();
+                assert_eq!(payload.len(), 3);
+                assert_eq!(payload[0].0.as_u64(), Some(0));
                 assert_eq!(payload[0].1.as_u64(), Some(3));
+                assert_eq!(payload[1].0.as_u64(), Some(1));
+                assert_eq!(payload[1].1.as_u64(), Some(1));
+                assert_eq!(payload[2].0.as_u64(), Some(2));
+                assert_eq!(payload[2].1.as_u64(), Some(2));
                 let decoded = PushEnvelope {
                     push: PushKind::Ready,
                     sub: payload[1].1.as_u64().unwrap(),

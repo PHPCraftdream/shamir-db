@@ -152,10 +152,29 @@ describe('shared positional session-envelope codec', () => {
     expect(() => decodePushEnvelope(encode([3, { entries: [{ key: 0, value: 99 }] }]))).toThrow();
   });
 
+  it('refuses invalid values during strict encoding', () => {
+    expect(() => encodeRequestEnvelope({ sessionId: SID, requestId: -1, req: BODY })).toThrow();
+    expect(() => encodeRequestEnvelope({ sessionId: 'sid' as unknown as Uint8Array, req: BODY })).toThrow();
+    expect(() => encodePushEnvelope({ kind: 'event', sub: 1, seq: 2 } as never)).toThrow();
+    expect(() => encodePushEnvelope({ kind: 'ready', sub: 1, seq: 2, data: BODY } as never)).toThrow();
+  });
+
+  it('refuses truncated generic and response envelopes', () => {
+    const response = bytesOf(vectorHex(netVectors, 'session-envelope-response', 'numeric_session_envelopes.json'));
+    const truncated = response.subarray(0, response.length - 1);
+    expect(() => decodeSessionEnvelope(truncated)).toThrow();
+    expect(() => decodeResponseEnvelope(truncated)).toThrow();
+  });
+
   it('refuses a trailing-byte mutation of every canonical role row', () => {
     for (const name of vectorNames) {
       const canonical = bytesOf(vectorHex(netVectors, name, 'numeric_session_envelopes.json'));
-      expect(() => decodeSessionEnvelope(Uint8Array.from([...canonical, 0]))).toThrow();
+      const mutated = Uint8Array.from([...canonical, 0]);
+      expect(() => decodeSessionEnvelope(mutated)).toThrow();
+      if (name.endsWith('request')) expect(() => decodeRequestEnvelope(mutated)).toThrow();
+      else if (name.endsWith('response')) expect(() => decodeResponseEnvelope(mutated)).toThrow();
+      else if (name.endsWith('error')) expect(() => decodeErrorEnvelope(mutated)).toThrow();
+      else expect(() => decodePushEnvelope(mutated)).toThrow();
     }
   });
 });

@@ -28,6 +28,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { encode } from '../../protocol/framing.js';
 import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
+import { ShamirDbError, ShamirTimeoutError } from '../../support/errors.js';
 import { ShamirClient } from '../client.js';
 import { decodeRequestEnvelope } from '../../support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import {
@@ -559,10 +560,10 @@ describe('ShamirClient numeric subscription demux (unit, fake WS socket)', () =>
     const second = client.ping();
     // Push BEFORE both acks; acks resolve out of order (second first).
     socket.pushFrame(numericPushEnvelope('event', 7, 2, { data: hexToBytes('010203') }));
-    socket.pushFrame(numericResponseEnvelope(2, encode({ kind: 'pong', n: 2 })));
+    socket.pushFrame(numericResponseEnvelope(2, encodeDbResponse({ kind: 'pong', n: 2 })));
     // Gap for sub 7 (seq 100, gap_at 50) — same shape as GAP_HEX.
     socket.pushFrame(numericPushEnvelopeFromPayload(hexToBytes('840001010702640432')));
-    socket.pushFrame(numericResponseEnvelope(1, encode({ kind: 'pong', n: 1 })));
+    socket.pushFrame(numericResponseEnvelope(1, encodeDbResponse({ kind: 'pong', n: 1 })));
 
     await Promise.all([first, second]);
     await new Promise((r) => setTimeout(r, 10));
