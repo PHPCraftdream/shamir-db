@@ -7,6 +7,7 @@ import { schemaMigration, migrationDdl } from '../../model/index.js';
 import type { Socket, Platform } from '../../../../../support/platform.js';
 import { encode, decode } from '../../../../../protocol/framing.js';
 import { ShamirClient } from '../../../../../client/client.js';
+import { encodeDbResponse } from '../../../../../support/wire-dict/root/response.js';
 import type { ResumeOptions } from '../../../../../types/index.js';
 
 // Node-binding look-alike: same stable shape, DIFFERENT prototype (never
@@ -23,6 +24,28 @@ const IDENTITY = '2222222222222222';
 const M1 = 'node-err-class-mig';
 const STATUS_ALIAS = 'application_schema_status';
 const APPLY_ALIAS = 'apply_application_schema_migration';
+
+function toAdapterValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toAdapterValue);
+  if (value === null || typeof value !== 'object' || value instanceof Uint8Array) return value;
+  const entries = Object.entries(value as Record<string, unknown>).map(([key, item]) => ({ key, value: toAdapterValue(item) }));
+  return { entries };
+}
+
+function toAdapterResponse(response: Record<string, unknown>): Record<string, unknown> {
+  if (response.kind !== 'batch' && response.kind !== 'tx_batch') return response;
+  const batch = response.response as Record<string, unknown>;
+  const results = batch['results'] as Record<string, Record<string, unknown>>;
+  const adaptedResults: Record<string, unknown> = {};
+  for (const [alias, result] of Object.entries(results)) {
+    adaptedResults[alias] = {
+      ...(Array.isArray(result['records']) ? { records: result['records'].map(toAdapterValue) } : {}),
+      ...('value' in result ? { value: toAdapterValue(result['value']) } : {}),
+      ...Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'records' && key !== 'value')),
+    };
+  }
+  return { ...response, response: { ...batch, id: toAdapterValue(batch['id']), results: adaptedResults } };
+}
 
 function emptyJournal(): Record<string, unknown> {
   return {
@@ -397,7 +420,13 @@ function decodeLastEnvelope(socket: FakeSocket): Record<string, unknown> {
 
 /** Push an actual framed reply envelope `{ rid, res }` for the given rid. */
 function pushReply(socket: FakeSocket, rid: number, nested: unknown): void {
-  socket.pushFrame(encode({ rid, res: encode(nested) }));
+  const normalized = nested !== null && typeof nested === 'object' && 'kind' in nested
+    ? toAdapterResponse(nested as Record<string, unknown>)
+    : nested;
+  const res = normalized !== null && typeof normalized === 'object' && 'kind' in normalized
+    ? encodeDbResponse(normalized as { kind: string })
+    : encode(normalized);
+  socket.pushFrame(encode({ rid, res }));
 }
 
 /**

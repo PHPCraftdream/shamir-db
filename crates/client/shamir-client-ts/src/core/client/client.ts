@@ -719,7 +719,6 @@ export class ShamirClient {
   async executeWithTouch(db: string, batch: object): Promise<BatchResponse> {
     return executeWithTouch(
       this._internerCache,
-      this._serverQueryVersion,
       (execDb, execBatch) => this.execute(execDb, execBatch),
       (touchDb, touchRepo, touchNames) => this.touchFields(touchDb, touchRepo, touchNames),
       db,

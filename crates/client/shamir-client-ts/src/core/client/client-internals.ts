@@ -23,8 +23,6 @@ import { ApiToken } from '../../entry/api-token.js';
 import type { DdlOpStatus } from '../types/write/batch.js';
 import {
   collectFieldNames,
-  encodeRecordIdMsgpack,
-  qvHasOperandMarker,
   deinternResponse,
 } from '../support/interner-ops.js';
 
@@ -612,18 +610,14 @@ export async function touchFields(
  *
  * 1. Collects field names from INSERT/SET/UPDATE ops, grouped by repo.
  * 2. Touches unknown field names per repo (populates the FieldMap cache).
- * 3. On v2+ servers: encodes fully-literal INSERT records into id-keyed
- *    msgpack (`records_idmsgpack`); removes them from `values`. Records
- *    with `$fn` markers stay on `values` (server-side eval). Sets
- *    `result_encoding = "id"` so the server returns id-keyed rows.
+ * 3. Registers fields and attaches epochs so result deltas stay current.
  * 4. Calls `execute()`.
- * 5. De-interns any id-keyed result rows back to name-keyed objects.
+ * 5. De-interns any id-keyed result rows already present in the response.
  *
  * Mirrors the Rust `Client::execute_with_touch`.
  */
 export async function executeWithTouch(
   internerCache: InternerCacheRegistry,
-  serverQueryVersion: number,
   execute: (db: string, batch: object) => Promise<BatchResponse>,
   touchFieldsFn: (db: string, repo: string, names: string[]) => Promise<Map<string, bigint>>,
   db: string,
@@ -652,9 +646,7 @@ export async function executeWithTouch(
     }
   }
 
-  // Touch each repo's unknown fields. If touch fails (e.g. non-admin user
-  // lacks permission for interner_touch), fall back to plain execute — the
-  // id-on-wire path requires a warm cache so we skip it entirely.
+  // Register the fields before the numeric batch lowering; no id-keyed raw-record side channel.
   let touchOk = true;
   for (const [repo, names] of perRepo) {
     const unique = [...new Set(names)].sort();
@@ -692,46 +684,7 @@ export async function executeWithTouch(
     batchObj['interner_epochs'] = wireEpochs;
   }
 
-  // v2 id-keyed write path.
-  if (serverQueryVersion >= 2) {
-    for (const entry of Object.values(queries)) {
-      if ('insert_into' in entry && Array.isArray(entry['values'])) {
-        const tableRef = entry['insert_into'];
-        const repo = tableRefToRepo(tableRef);
-        const fm = internerCache.getOrCreate(db, repo);
-        const values = entry['values'] as WireValue[];
-        const remaining: WireValue[] = [];
-        const idmsgpackList: Uint8Array[] = [];
-
-        for (const qv of values) {
-          if (qvHasOperandMarker(qv)) {
-            remaining.push(qv);
-          } else {
-            const bytes = encodeRecordIdMsgpack(
-              qv as Record<string, WireValue>,
-              fm,
-            );
-            idmsgpackList.push(bytes);
-          }
-        }
-
-        entry['values'] = remaining;
-        if (idmsgpackList.length > 0) {
-          entry['records_idmsgpack'] = idmsgpackList;
-        }
-      }
-    }
-    // Request id-keyed result rows only when no query-ref or sub-batch
-    // dependencies exist — those rely on server-side intermediate results
-    // staying name-keyed for path resolution ($param, queryRef).
-    if (!batchHasRefs(queries)) {
-      batchObj['result_encoding'] = 'id';
-    }
-  }
-
   const response = await execute(db, batch);
-
-  // De-intern id-keyed result rows (no-op when result_encoding was not set).
   const repos = [...allRepos];
   return deinternResponse(internerCache, db, response, repos);
 }

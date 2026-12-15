@@ -13,6 +13,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Socket, Platform } from '../../core/support/platform.js';
 import { encode } from '../../core/protocol/framing.js';
+import { encodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { WsFramer } from '../../core/protocol/framing.js';
 import { ShamirClient } from '../../core/client/client.js';
 
@@ -71,8 +72,8 @@ class FakeSocket implements Socket {
  * Encode a server response envelope as the server would send it.
  * `res` is already msgpack-encoded (inner DbResponse bytes).
  */
-function serverSuccessFrame(rid: number, dbResponse: object): Uint8Array {
-  const resBytes = encode(dbResponse);
+function serverSuccessFrame(rid: number, dbResponse: { kind: string } & Record<string, unknown>): Uint8Array {
+  const resBytes = encodeDbResponse(dbResponse as never);
   return encode({ rid, res: resBytes });
 }
 
@@ -173,14 +174,13 @@ describe('ShamirClient rid-demux (unit)', () => {
     await Promise.resolve();
 
     // Deliver rid=2 with payload A and rid=1 with payload B.
-    socket.pushFrame(serverSuccessFrame(2, { kind: 'batch', response: { id: 'B' } }));
-    socket.pushFrame(serverSuccessFrame(1, { kind: 'batch', response: { id: 'A' } }));
+    socket.pushFrame(serverSuccessFrame(2, { kind: 'api_token_revoked' }));
+    socket.pushFrame(serverSuccessFrame(1, { kind: 'change_password_ok' }));
 
     const [r1, r2] = await Promise.all([p1, p2]);
     // r1 came from rid=1 → payload B (sent last but destined for p1)
-    expect((r1 as { kind: string; response: { id: string } }).response.id).toBe('A');
-    // r2 came from rid=2 → payload A (sent first but destined for p2)
-    expect((r2 as { kind: string; response: { id: string } }).response.id).toBe('B');
+    expect((r1 as { kind: string }).kind).toBe('change_password_ok');
+    expect((r2 as { kind: string }).kind).toBe('api_token_revoked');
   });
 
   /**

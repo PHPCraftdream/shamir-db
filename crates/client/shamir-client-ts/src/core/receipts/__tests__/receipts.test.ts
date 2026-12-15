@@ -53,7 +53,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
       });
       // Implicit path: the batch is NOT flipped transactional.
       expect((request.batch as Record<string, unknown>).transactional).toBeFalsy();
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: {
           id: 1,
@@ -96,7 +96,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
         .build();
       const run = f.client.executeWithReceipts('db', batch);
       await f.nextRequest();
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: {
           id: 1,
@@ -128,7 +128,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
       const batch = f.client.db('db').batch().add('w1', insert('items', [{ id: 1 }])).build();
       const run = f.client.executeWithReceipts('db', batch);
       await f.nextRequest();
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: { id: 1, execution_plan: [], execution_time_us: 0,
           results: { w1: { records: [], receipt: { tx_id: 7, ...receipt, materialized: true } } } },
@@ -172,7 +172,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
         .build();
       const run = f.client.executeWithReceipts('db', batch);
       await f.nextRequest();
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: {
           id: 1,
@@ -218,7 +218,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
       const batch = f.client.db('db').batch().add('w1', insert('items', [{ id: 1 }])).build();
       const run = f.client.executeWithReceipts('db', batch);
       await f.nextRequest();
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: {
           id: 1,
@@ -251,7 +251,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
       await f.nextRequest();
       // Real server code for receipt-less Call/admin writes under Bounded
       // (engine/.../receipts/policy.rs): code "validation".
-      f.respond({ kind: 'error', code: 'validation', message: 'bounded visibility is unsupported' });
+      f.respondNumeric({ kind: 'error', code: 'validation', message: 'bounded visibility is unsupported' });
       await expect(run).rejects.toMatchObject({ code: 'validation', retryable: false });
       expect(f.requests.map((r) => r.op)).toEqual(['execute']);
     } finally { await f.client.close(); }
@@ -286,7 +286,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
               visibility_wait: { mode: 'bounded', timeout_ms: 0n },
             });
             observed.push({ repo, version });
-            f.respond({ kind: 'visibility_observed', version, visibility: { state: 'visible' } });
+            f.respondNumeric({ kind: 'visibility_observed', version, visibility: { state: 'visible' } });
             return requestDone.then((state) => {
               expect(state).toEqual({ state: 'visible' });
               return state;
@@ -312,7 +312,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
         .build();
       const run = f.client.executeWithReceipts('db', batch);
       await f.nextRequest();
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: {
           id: 1,
@@ -353,7 +353,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
       const batch = f.client.db('db').batch().add('w1', f.client.db('db').query('items')).build();
       const run = f.client.executeWithReceipts('db', batch);
       await f.nextRequest();
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: {
           id: 1,
@@ -394,7 +394,7 @@ describe('typed changesSince (VIS-5b)', () => {
         op: 'execute',
         batch: { queries: { changes_since: { changes_since: cursor, repo: 'archive', limit: 7 } } },
       });
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: {
           id: 1,
@@ -445,7 +445,7 @@ describe('typed changesSince (VIS-5b)', () => {
     try {
       const run = f.client.changesSince('db', 'main', 41);
       await f.nextRequest();
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: {
           id: 1,
@@ -466,7 +466,7 @@ describe('typed changesSince (VIS-5b)', () => {
     try {
       const run = f.client.changesSince('db', 'main', 41);
       await f.nextRequest();
-      f.respond({
+      f.respondNumeric({
         kind: 'batch',
         response: { id: 1, execution_plan: [], execution_time_us: 0,
           results: { changes_since: { records: [{ changes_since: 41, events: [] }] } } },

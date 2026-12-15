@@ -528,7 +528,7 @@ async function runInsertDrain(
   const batch = Batch.create(1)
     .add('ins', insert('users', rows))
     .build();
-  await executeWithTouch(registry, 2, execute, touchFieldsFn, 'testdb', batch);
+  await executeWithTouch(registry, execute, touchFieldsFn, 'testdb', batch);
 
   expect(captured.length).toBe(1);
   const wire = captured[0] as Record<string, unknown>;
