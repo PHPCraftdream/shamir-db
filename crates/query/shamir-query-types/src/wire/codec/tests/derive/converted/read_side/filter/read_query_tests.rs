@@ -72,7 +72,7 @@ fn populated_query() -> ReadQuery {
             items: vec![
                 SelectItem::Field {
                     path: FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
-                    alias: Some(OutputSlot(0)),
+                    alias: OutputSlot(0),
                 },
                 SelectItem::Aggregate {
                     func: AggFunc::Sum,
@@ -80,7 +80,7 @@ fn populated_query() -> ReadQuery {
                         IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
                     ),
                     input: None,
-                    alias: Some(OutputSlot(1)),
+                    alias: OutputSlot(1),
                     distinct: true,
                 },
                 SelectItem::Function {
@@ -90,7 +90,7 @@ fn populated_query() -> ReadQuery {
                             IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
                         ),
                     }],
-                    alias: Some(OutputSlot(2)),
+                    alias: OutputSlot(2),
                 },
             ],
             distinct: true,
@@ -149,11 +149,8 @@ fn read_query_empty_has_exact_numeric_and_named_bytes() {
     let value = smallest_query();
     assert_eq!(wire_encode(&value).unwrap(), SMALLEST_NUMERIC);
     assert_eq!(wire_decode::<ReadQuery>(SMALLEST_NUMERIC).unwrap(), value);
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), SMALLEST_NAMED);
-    assert_eq!(
-        rmp_serde::from_slice::<ReadQuery>(SMALLEST_NAMED).unwrap(),
-        value
-    );
+    assert!(rmp_serde::to_vec_named(&value).is_err());
+    assert!(rmp_serde::from_slice::<ReadQuery>(SMALLEST_NAMED).is_err());
 }
 
 #[test]

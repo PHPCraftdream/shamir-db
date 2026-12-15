@@ -9,7 +9,7 @@ use crate::read::{AggFunc, AggregateField, FieldTarget, OutputSlot, SelectExpr};
 use crate::wire::codec::strict_ids::StrictIds;
 use crate::wire::codec::{is_wire_mode, IndexedKeys};
 
-/// Called only for a present field; `serde(default)` handles absence as None.
+/// Called only for a present field; absent input remains None.
 /// Deserialize FilterValue directly so JSON null / MessagePack nil become
 /// Some(Null), without Option's present-null-to-None normalization.
 fn deserialize_aggregate_input<'de, D>(deserializer: D) -> Result<Option<FilterValue>, D::Error>
@@ -31,21 +31,18 @@ impl Serialize for SelectItem {
             All,
             Field {
                 path: &'a FieldTarget,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                alias: &'a Option<OutputSlot>,
+                alias: &'a OutputSlot,
             },
             Aggregate {
                 func: &'a AggFunc,
                 field: &'a AggregateField,
                 #[serde(skip_serializing_if = "Option::is_none")]
                 input: &'a Option<FilterValue>,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                alias: &'a Option<OutputSlot>,
+                alias: &'a OutputSlot,
                 distinct: &'a bool,
             },
             CountAll {
-                #[serde(skip_serializing_if = "Option::is_none")]
-                alias: &'a Option<OutputSlot>,
+                alias: &'a OutputSlot,
             },
             AggregateFn {
                 name: &'a String,
@@ -53,20 +50,17 @@ impl Serialize for SelectItem {
                 #[serde(skip_serializing_if = "Option::is_none")]
                 input: &'a Option<FilterValue>,
                 args: &'a Vec<FilterValue>,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                alias: &'a Option<OutputSlot>,
+                alias: &'a OutputSlot,
                 distinct: &'a bool,
             },
             Function {
                 name: &'a String,
                 args: &'a Vec<FilterValue>,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                alias: &'a Option<OutputSlot>,
+                alias: &'a OutputSlot,
             },
             Expression {
                 expr: &'a SelectExpr,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                alias: &'a Option<OutputSlot>,
+                alias: &'a OutputSlot,
             },
         }
         let repr = match self {
@@ -112,8 +106,7 @@ impl Serialize for SelectItem {
 #[serde(deny_unknown_fields)]
 struct FieldPayload {
     path: FieldTarget,
-    #[serde(default)]
-    alias: Option<OutputSlot>,
+    alias: OutputSlot,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,16 +115,14 @@ struct AggregatePayload {
     field: AggregateField,
     #[serde(default, deserialize_with = "deserialize_aggregate_input")]
     input: Option<FilterValue>,
-    #[serde(default)]
-    alias: Option<OutputSlot>,
+    alias: OutputSlot,
     #[serde(default)]
     distinct: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CountPayload {
-    #[serde(default)]
-    alias: Option<OutputSlot>,
+    alias: OutputSlot,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,8 +133,7 @@ struct AggregateFnPayload {
     input: Option<FilterValue>,
     #[serde(default)]
     args: Vec<FilterValue>,
-    #[serde(default)]
-    alias: Option<OutputSlot>,
+    alias: OutputSlot,
     #[serde(default)]
     distinct: bool,
 }
@@ -153,15 +143,13 @@ struct FunctionPayload {
     name: String,
     #[serde(default)]
     args: Vec<FilterValue>,
-    #[serde(default)]
-    alias: Option<OutputSlot>,
+    alias: OutputSlot,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExpressionPayload {
     expr: SelectExpr,
-    #[serde(default)]
-    alias: Option<OutputSlot>,
+    alias: OutputSlot,
 }
 
 struct SelectItemVariantId(u64);
@@ -345,14 +333,57 @@ impl<'de> Deserialize<'de> for SelectItem {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Select {
     /// Select items (fields, aggregations, expressions)
     pub items: Vec<SelectItem>,
     /// Return distinct results
-    #[serde(default)]
     pub distinct: bool,
+}
+
+impl Serialize for Select {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !is_wire_mode() {
+            return Err(serde::ser::Error::custom(
+                "Select requires numeric wire encoding",
+            ));
+        }
+        validate_select_items(&self.items).map_err(serde::ser::Error::custom)?;
+        #[derive(Serialize)]
+        struct Repr<'a> {
+            items: &'a [SelectItem],
+            #[serde(default)]
+            distinct: bool,
+        }
+        Repr {
+            items: &self.items,
+            distinct: self.distinct,
+        }
+        .serialize(IndexedKeys(serializer))
+    }
+}
+
+impl<'de> Deserialize<'de> for Select {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !is_wire_mode() {
+            return Err(serde::de::Error::custom(
+                "Select requires numeric wire encoding",
+            ));
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Repr {
+            items: Vec<SelectItem>,
+            #[serde(default)]
+            distinct: bool,
+        }
+        let repr = Repr::deserialize(StrictIds::new(deserializer))?;
+        validate_select_items(&repr.items).map_err(serde::de::Error::custom)?;
+        Ok(Select {
+            items: repr.items,
+            distinct: repr.distinct,
+        })
+    }
 }
 
 impl Select {
@@ -372,7 +403,7 @@ impl Select {
                 .enumerate()
                 .map(|(slot, path)| SelectItem::Field {
                     path,
-                    alias: Some(OutputSlot(slot as u64)),
+                    alias: OutputSlot(slot as u64),
                 })
                 .collect(),
             distinct: false,
@@ -386,16 +417,40 @@ impl Select {
     }
 }
 
+fn validate_select_items(items: &[SelectItem]) -> Result<(), &'static str> {
+    if items.iter().any(|item| matches!(item, SelectItem::All)) {
+        if items.len() != 1 {
+            return Err("All cannot be combined with other select items");
+        }
+        return Ok(());
+    }
+    for (ordinal, item) in items.iter().enumerate() {
+        let alias = match item {
+            SelectItem::All => unreachable!(),
+            SelectItem::Field { alias, .. }
+            | SelectItem::Aggregate { alias, .. }
+            | SelectItem::CountAll { alias }
+            | SelectItem::AggregateFn { alias, .. }
+            | SelectItem::Function { alias, .. }
+            | SelectItem::Expression { alias, .. } => alias,
+        };
+        if alias.0 != ordinal as u64 {
+            return Err("select item alias must equal its declaration-order ordinal");
+        }
+    }
+    Ok(())
+}
+
 /// Single select item
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectItem {
     /// Select all fields (*)
     All,
 
-    /// Select a field with optional alias
+    /// Select a field with an output slot
     Field {
         path: FieldTarget,
-        alias: Option<OutputSlot>,
+        alias: OutputSlot,
     },
 
     /// Aggregation function
@@ -407,12 +462,12 @@ pub enum SelectItem {
         /// Missing input uses the legacy field/All source and is omitted on serialization.
         /// Present null is a literal NULL expression, not a missing input.
         input: Option<FilterValue>,
-        alias: Option<OutputSlot>,
+        alias: OutputSlot,
         distinct: bool,
     },
 
     /// Count all records
-    CountAll { alias: Option<OutputSlot> },
+    CountAll { alias: OutputSlot },
 
     /// Library aggregate dispatched by name through the funclib aggregate
     /// registry (`median`, `mode`, `stddev`, `variance`, `percentile`,
@@ -435,7 +490,7 @@ pub enum SelectItem {
         /// dynamic `$ref`/`$fn`/etc. are rejected at execution time. Mirrors
         /// [`SelectItem::Function`]'s `args` field shape.
         args: Vec<FilterValue>,
-        alias: Option<OutputSlot>,
+        alias: OutputSlot,
         distinct: bool,
     },
 
@@ -447,7 +502,7 @@ pub enum SelectItem {
         /// Folder-qualified scalar function name (e.g. `"strings/upper"`).
         name: String,
         args: Vec<FilterValue>,
-        alias: Option<OutputSlot>,
+        alias: OutputSlot,
     },
 
     /// Expression (computed fields) — a simple arithmetic expression tree
@@ -460,8 +515,5 @@ pub enum SelectItem {
     /// `crates/engine/shamir-engine/src/query/read/select_projection.rs`'s
     /// `SelectProjection::new` and `crates/engine/shamir-engine/src/query/read/
     /// aggregate.rs`'s `build_aggregate_object`.
-    Expression {
-        expr: SelectExpr,
-        alias: Option<OutputSlot>,
-    },
+    Expression { expr: SelectExpr, alias: OutputSlot },
 }

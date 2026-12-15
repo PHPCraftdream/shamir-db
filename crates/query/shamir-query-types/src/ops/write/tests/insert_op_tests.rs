@@ -3,13 +3,38 @@
 use serde_bytes::ByteBuf;
 use shamir_types::mpack;
 
-use crate::read::{FieldId, IdPath};
+use crate::read::{FieldId, FieldTarget, IdPath};
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::write::{ConflictAction, InsertConflict, InsertOp};
+use crate::write::{ConflictAction, InsertConflict, InsertOp, InsertSelect};
 use crate::TableRef;
 
 fn table_ref() -> TableRef {
     TableRef::new("users")
+}
+
+#[test]
+fn insert_select_fields_roundtrip_as_numeric_field_targets_and_refuse_named_form() {
+    let projection = InsertSelect {
+        fields: Some(vec![FieldTarget::Source(
+            IdPath::new(vec![FieldId::new(17).unwrap(), FieldId::new(300).unwrap()]).unwrap(),
+        )]),
+    };
+    // InsertSelect.fields is member 0; each Source target is its numeric
+    // FieldId path [17, 300], with no named path segments.
+    let golden = [0x81, 0x00, 0x91, 0x92, 0x11, 0xcd, 0x01, 0x2c];
+    assert_eq!(wire_encode(&projection).unwrap(), golden);
+    assert_eq!(wire_decode::<InsertSelect>(&golden).unwrap(), projection);
+    assert_eq!(
+        wire_encode(&wire_decode::<InsertSelect>(&golden).unwrap()).unwrap(),
+        golden
+    );
+
+    let named = rmp_serde::to_vec_named(&mpack!({
+        "fields": ["address.city"]
+    }))
+    .unwrap();
+    assert!(wire_decode::<InsertSelect>(&named).is_err());
+    assert!(rmp_serde::to_vec_named(&projection).is_err());
 }
 
 #[test]

@@ -21,10 +21,13 @@ fn aggregate_input_states_roundtrip_numeric_wire() {
     let cases = [
         (
             None,
-            [0x81, 0x02, 0x83, 0x00, 0x00, 0x01, 0x01, 0x04, 0xc2].as_slice(),
+            [
+                0x81, 0x02, 0x83, 0x00, 0x00, 0x01, 0x01, 0x03, 0x00, 0x04, 0xc2,
+            ]
+            .as_slice(),
             [
                 0x81, 0x04, 0x84, 0x00, 0xa6, b'm', b'e', b'd', b'i', b'a', b'n', 0x01, 0x01, 0x03,
-                0x90, 0x05, 0xc2,
+                0x90, 0x04, 0x01, 0x05, 0xc2,
             ]
             .as_slice(),
         ),
@@ -36,7 +39,7 @@ fn aggregate_input_states_roundtrip_numeric_wire() {
             .as_slice(),
             [
                 0x81, 0x04, 0x85, 0x00, 0xa6, b'm', b'e', b'd', b'i', b'a', b'n', 0x01, 0x01, 0x02,
-                0x00, 0x03, 0x90, 0x05, 0xc2,
+                0x00, 0x03, 0x90, 0x04, 0x01, 0x05, 0xc2,
             ]
             .as_slice(),
         ),
@@ -49,7 +52,7 @@ fn aggregate_input_states_roundtrip_numeric_wire() {
             .as_slice(),
             [
                 0x81, 0x04, 0x85, 0x00, 0xa6, b'm', b'e', b'd', b'i', b'a', b'n', 0x01, 0x01, 0x02,
-                0x81, 0x07, 0x81, 0x00, 0x91, 0x01, 0x03, 0x90, 0x05, 0xc2,
+                0x81, 0x07, 0x81, 0x00, 0x91, 0x01, 0x03, 0x90, 0x04, 0x01, 0x05, 0xc2,
             ]
             .as_slice(),
         ),
@@ -62,7 +65,7 @@ fn aggregate_input_states_roundtrip_numeric_wire() {
                     func: AggFunc::Count,
                     field: AggregateField::All,
                     input: input.clone(),
-                    alias: None,
+                    alias: crate::read::OutputSlot(0),
                     distinct: false,
                 },
                 aggregate_bytes,
@@ -73,7 +76,7 @@ fn aggregate_input_states_roundtrip_numeric_wire() {
                     field: AggregateField::All,
                     input,
                     args: Vec::new(),
-                    alias: None,
+                    alias: crate::read::OutputSlot(1),
                     distinct: false,
                 },
                 aggregate_fn_bytes,
