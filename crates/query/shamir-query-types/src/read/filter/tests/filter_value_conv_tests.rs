@@ -306,6 +306,16 @@ fn fallible_conversion_rejects_maps_even_inside_lists() {
     );
 }
 
+/// Filter uses numeric-only encoding; its named refusal is tested alongside numeric round trips.
+#[test]
+fn filter_rejects_named_serde_forms() {
+    let filter = Filter::IsNull {
+        field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+    };
+    assert!(rmp_serde::to_vec_named(&filter).is_err());
+    assert!(rmp_serde::from_slice::<Filter>(b"\x81\xa7is_null\x80").is_err());
+}
+
 // ── #983 round 2: FilterValue::Binary misclassified as String on real wire
 //    input (untagged-enum variant-order ambiguity) ──────────────────────────
 //
@@ -338,8 +348,8 @@ fn real_wire_bytes_bin8_payload_decodes_as_binary_not_string() {
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .collect();
 
-    let filter: Filter =
-        rmp_serde::from_slice(&bytes).expect("real-wire Eq filter bytes must deserialize");
+    let filter: Filter = crate::wire::codec::wire_decode(&bytes)
+        .expect("real-wire Eq filter bytes must deserialize");
 
     match filter {
         Filter::Eq { field, value } => {
@@ -364,8 +374,8 @@ fn binary_value_all_ascii_range_round_trips_as_binary() {
         field: IdPath::new(vec![FieldId::new(19).unwrap()]).unwrap(),
         value: FilterValue::Binary(vec![1, 2, 3]),
     };
-    let bytes = rmp_serde::to_vec_named(&f).unwrap();
-    let f2: Filter = rmp_serde::from_slice(&bytes).unwrap();
+    let bytes = crate::wire::codec::wire_encode(&f).unwrap();
+    let f2: Filter = crate::wire::codec::wire_decode(&bytes).unwrap();
     assert_eq!(f, f2);
     match f2 {
         Filter::Eq { value, .. } => assert_eq!(value, FilterValue::Binary(vec![1, 2, 3])),
@@ -383,8 +393,8 @@ fn binary_value_invalid_utf8_round_trips_as_binary() {
         field: IdPath::new(vec![FieldId::new(19).unwrap()]).unwrap(),
         value: FilterValue::Binary(vec![0xDE, 0xAD, 0xBE, 0xEF]),
     };
-    let bytes = rmp_serde::to_vec_named(&f).unwrap();
-    let f2: Filter = rmp_serde::from_slice(&bytes).unwrap();
+    let bytes = crate::wire::codec::wire_encode(&f).unwrap();
+    let f2: Filter = crate::wire::codec::wire_decode(&bytes).unwrap();
     assert_eq!(f, f2);
     match f2 {
         Filter::Eq { value, .. } => {
@@ -408,8 +418,8 @@ fn string_value_still_decodes_as_string_after_reorder() {
         field: IdPath::new(vec![FieldId::new(3).unwrap()]).unwrap(),
         value: FilterValue::String("hello".to_string()),
     };
-    let bytes = rmp_serde::to_vec_named(&f).unwrap();
-    let f2: Filter = rmp_serde::from_slice(&bytes).unwrap();
+    let bytes = crate::wire::codec::wire_encode(&f).unwrap();
+    let f2: Filter = crate::wire::codec::wire_decode(&bytes).unwrap();
     assert_eq!(f, f2);
     match f2 {
         Filter::Eq { value, .. } => assert_eq!(value, FilterValue::String("hello".to_string())),
@@ -432,8 +442,8 @@ fn array_value_still_decodes_as_array_not_binary() {
             FilterValue::Int(3),
         ]),
     };
-    let bytes = rmp_serde::to_vec_named(&f).unwrap();
-    let f2: Filter = rmp_serde::from_slice(&bytes).unwrap();
+    let bytes = crate::wire::codec::wire_encode(&f).unwrap();
+    let f2: Filter = crate::wire::codec::wire_decode(&bytes).unwrap();
     assert_eq!(f, f2);
     match f2 {
         Filter::Eq { value, .. } => assert_eq!(

@@ -205,7 +205,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
 }
 
 #[test]
-fn all_filter_ids_have_numeric_prefix_and_strict_named_refusal() {
+fn all_filter_ids_have_numeric_prefix_and_named_refusal() {
     let cases = cases();
     assert_eq!(cases.len(), 27);
     for (sample, id, name) in cases {

@@ -91,7 +91,7 @@ impl<'de> Deserialize<'de> for IdPath {
                     .ok_or_else(|| serde::de::Error::custom("field path must not be empty"))
             }
         }
-        deserializer.deserialize_seq(PathVisitor)
+        deserializer.deserialize_any(PathVisitor)
     }
 }
 

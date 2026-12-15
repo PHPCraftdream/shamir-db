@@ -2,13 +2,16 @@
 
 use super::value_compare_op::ValueCompareOp;
 use crate::read::filter::{FilterValue, IdPath};
+use crate::wire::codec::WireCodec;
 
 /// Maximum nesting depth for filter trees. Deeply-nested `$cond`/`not`/`and`/`or`
 /// beyond this cap will be rejected to prevent stack overflow post-handshake.
 pub const MAX_FILTER_DEPTH: usize = 64;
 
 /// A complete filter expression (WHERE/HAVING)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, WireCodec)]
+#[wire_codec(crate = "crate", named_with = "super::filter_serialize")]
+#[serde(deny_unknown_fields)]
 pub enum Filter {
     // Comparison operators
     Eq {
@@ -135,8 +138,10 @@ pub enum Filter {
     Fts {
         field: IdPath,
         query: String,
+        #[serde(default = "default_fts_mode")]
         mode: String,
         /// Optional ranked-result cap for FTS lookups.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
 
@@ -154,7 +159,9 @@ pub enum Filter {
         field: IdPath,
         query: Vec<f32>,
         k: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         ef_search: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         oversample: Option<f32>,
     },
 
@@ -164,8 +171,13 @@ pub enum Filter {
     Computed {
         expr_op: String,
         field: IdPath,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         expr_args: Option<Vec<FilterValue>>,
         cmp: String,
         value: FilterValue,
     },
+}
+
+fn default_fts_mode() -> String {
+    "and".to_string()
 }

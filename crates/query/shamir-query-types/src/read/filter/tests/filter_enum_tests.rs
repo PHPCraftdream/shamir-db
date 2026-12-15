@@ -22,6 +22,40 @@ fn nested_filter_unknown_key_is_rejected() {
 }
 
 #[test]
+fn filter_named_grammar_is_refused_on_serialize_and_deserialize() {
+    let filters = [
+        Filter::IsNull {
+            field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+        },
+        Filter::And {
+            filters: vec![Filter::Not {
+                filter: Box::new(Filter::Eq {
+                    field: IdPath::new(vec![FieldId::new(2).unwrap(), FieldId::new(3).unwrap()])
+                        .unwrap(),
+                    value: FilterValue::Int(7),
+                }),
+            }],
+        },
+    ];
+    for filter in filters {
+        let numeric = crate::wire::codec::wire_encode(&filter).unwrap();
+        assert_eq!(
+            crate::wire::codec::wire_decode::<Filter>(&numeric).unwrap(),
+            filter
+        );
+        assert!(rmp_serde::to_vec_named(&filter).is_err());
+    }
+
+    // A direct no-wire named map, not a WireCodec encode, must be rejected.
+    let named_is_null = [
+        0x82, 0xa2, b'o', b'p', 0xa7, b'i', b's', b'_', b'n', b'u', b'l', b'l', 0xa5, b'f', b'i',
+        b'e', b'l', b'd', 0x91, 0x01,
+    ];
+    assert!(rmp_serde::from_slice::<Filter>(&named_is_null).is_err());
+    assert!(!crate::wire::codec::is_wire_mode());
+}
+
+#[test]
 fn persisted_conditional_filter_rejects_unknown_filter_fields() {
     let value = serde_json::json!({
         "$cond": {
@@ -71,17 +105,15 @@ fn fts_serde_round_trip() {
 
 #[test]
 fn fts_default_mode_is_and() {
-    let f: Filter = serde_json::from_str(
-        r#"{
-            "op": "fts",
-            "field": [1],
-            "query": "test"
-        }"#,
-    )
-    .unwrap();
-    match &f {
-        Filter::Fts { mode, .. } => assert_eq!(mode, "and"),
-        _ => panic!("expected Fts"),
+    // Filter's named DTO is deliberately unavailable. The numeric Filter variant
+    // omits optional/default members exactly as the wire grammar specifies.
+    let bytes = [0x81, 0x18, 0x82, 0x00, 0x91, 0x01, 0x01, 0xa4, b't', b'e', b's', b't'];
+    match crate::wire::codec::wire_decode::<Filter>(&bytes).unwrap() {
+        Filter::Fts { mode, limit, .. } => {
+            assert_eq!(mode, "and");
+            assert_eq!(limit, None);
+        }
+        other => panic!("expected Fts, got {other:?}"),
     }
 }
 
