@@ -13,7 +13,7 @@ use shamir_connect::server::TokenSessionStore;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::{Batch, IntoBatchOp, Subscribe};
 use shamir_query_builder::write::{doc, insert};
-use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_transport_http::{
     AuthHeader, Endpoint as HttpEndpoint, ExecStatus, GateDecision, PeerInfo, RestExecutor,

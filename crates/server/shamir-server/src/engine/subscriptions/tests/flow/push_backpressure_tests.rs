@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use shamir_connect::server::conn_services::{PushRejected, PushSink};
-use shamir_query_types::subscription_wire::{decode_push, encode_push, PushKind, SubscriptionPush};
+use shamir_query_types::subscription_wire::{
+    decode_push, encode_push, PushKind as ConnectPushKind, SubscriptionPush,
+};
 use shamir_tunables::instance_defaults::SLOW_CONSUMER_THRESHOLD;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -24,7 +26,8 @@ impl PushSink for RejectingSink {
         let call = self.calls.fetch_add(1, Ordering::Relaxed);
         let rejected = self.always_reject
             || call < self.reject_first
-            || (envelope.kind != PushKind::SlowConsumer && self.reject_seq == Some(envelope.seq));
+            || (envelope.kind != ConnectPushKind::SlowConsumer
+                && self.reject_seq == Some(envelope.seq));
         self.attempts
             .try_send((envelope, !rejected))
             .expect("bounded attempt recorder has room for the retry budget");
@@ -82,7 +85,7 @@ async fn transient_rejection_delivers_once_in_order_with_contiguous_seq() {
         .filter_map(|(frame, accepted)| accepted.then_some(frame))
         .collect();
     assert_eq!(accepted.len(), 2);
-    assert_eq!(accepted[0].push, PushKind::Event);
+    assert_eq!(accepted[0].kind, ConnectPushKind::Event);
     assert_eq!(accepted[0].sub, 7);
     assert_eq!(accepted[0].seq, 0);
     assert_eq!(accepted[0].data.as_deref(), Some(b"first".as_slice()));
@@ -106,13 +109,13 @@ async fn permanent_rejection_is_terminal_and_attempts_slow_consumer() {
     assert_eq!(attempts.len(), SLOW_CONSUMER_THRESHOLD as usize + 1);
     for (frame, accepted) in &attempts[..SLOW_CONSUMER_THRESHOLD as usize] {
         assert!(!accepted);
-        assert_eq!(frame.kind, PushKind::Event);
+        assert_eq!(frame.kind, ConnectPushKind::Event);
         assert_eq!(frame.seq, 0);
         assert_eq!(frame.data.as_deref(), Some(b"blocked".as_slice()));
     }
     let (terminal, accepted) = attempts.last().expect("slow consumer attempt");
     assert!(!accepted);
-    assert_eq!(terminal.kind, PushKind::SlowConsumer);
+    assert_eq!(terminal.kind, ConnectPushKind::SlowConsumer);
     assert_eq!(terminal.sub, 7);
     assert_eq!(terminal.seq, 0);
     assert_eq!(terminal.data, None);
@@ -136,9 +139,9 @@ async fn rejected_event_and_terminal_notification_do_not_advance_seq() {
 #[tokio::test(start_paused = true)]
 async fn ready_and_both_gap_shapes_retry_without_consuming_rejected_seq() {
     for (kind, gap_at) in [
-        (PushKind::Ready, None),
-        (PushKind::Gap, Some(19)),
-        (PushKind::Gap, None),
+        (ConnectPushKind::Ready, None),
+        (ConnectPushKind::Gap, Some(19)),
+        (ConnectPushKind::Gap, None),
     ] {
         let (push, mut receiver) = sink(2, None, false);
         let seq = AtomicU64::new(4);
@@ -171,7 +174,7 @@ async fn ready_and_both_gap_shapes_retry_without_consuming_rejected_seq() {
             .all(|(frame, accepted)| frame == &envelope && !accepted));
         assert_eq!(
             attempts.last().expect("terminal attempt").0.kind,
-            PushKind::SlowConsumer,
+            ConnectPushKind::SlowConsumer,
         );
     }
 }
@@ -205,7 +208,7 @@ async fn second_change_rejection_stops_before_third_change() {
     }
     let (terminal, accepted) = attempts.last().expect("slow consumer attempt");
     assert!(*accepted);
-    assert_eq!(terminal.kind, PushKind::SlowConsumer);
+    assert_eq!(terminal.kind, ConnectPushKind::SlowConsumer);
     assert_eq!(terminal.seq, 1);
     assert_eq!(seq.load(Ordering::Relaxed), 2);
     assert!(attempts
