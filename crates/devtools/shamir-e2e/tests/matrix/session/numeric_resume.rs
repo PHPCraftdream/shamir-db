@@ -17,7 +17,8 @@
 //!   `rmp_serde` struct = positional array) — then the FIRST
 //!   post-resume request is asserted byte-exact: numeric `Ping` body
 //!   `0x00` in, numeric `Pong` body `0x00` out inside the exact
-//!   `{rid, res}` envelope; the named control replies with named bytes;
+//!   `[1, rid, bin(res)]` positional envelope; the named control replies
+//!   with named bytes;
 //!   a strict-invalid numeric body gets exactly one error reply and the
 //!   session continues (no retry, no duplicated reply, no duplicate
 //!   effect).
@@ -214,52 +215,41 @@ async fn numeric_connect_host_ping_and_batch_equality_with_named_control() {
     shutdown(matrix, &guard).await;
 }
 
-/// Browser-profile WebSocket session: the numeric opt-in decodes and
-/// serves typed reads identical to the named control on the same server.
+/// Browser-profile WebSocket session: the numeric default codec decodes
+/// the ping and returns the exact expected full row from a round-trip batch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn numeric_browser_ws_ping_and_batch_equality_with_named_control() {
+async fn browser_ws_default_codec_ping_and_batch_matches_expected_row() {
     let guard = FlakeGuard::new("numeric browser ws leg");
     let matrix = boot().await;
     guard.mark("boot done");
 
-    let numeric = tokio::time::timeout(
-        AWAIT,
-        Client::connect_ws_browser(
-            browser_session_options(&matrix).with_body_codec(BodyCodec::Numeric),
-        ),
-    )
-    .await
-    .expect("numeric browser connect timeout")
-    .expect("numeric browser connect");
-    let named = tokio::time::timeout(
+    let browser = tokio::time::timeout(
         AWAIT,
         Client::connect_ws_browser(browser_session_options(&matrix)),
     )
     .await
-    .expect("named browser connect timeout")
-    .expect("named browser connect");
-    guard.mark("clients connected");
+    .expect("default-codec browser connect timeout")
+    .expect("default-codec browser connect");
+    guard.mark("browser client connected");
 
-    tokio::time::timeout(AWAIT, numeric.ping())
+    tokio::time::timeout(AWAIT, browser.ping())
         .await
-        .expect("numeric browser ping timeout")
-        .expect("numeric browser ping decodes");
-    tokio::time::timeout(AWAIT, named.ping())
-        .await
-        .expect("named browser ping timeout")
-        .expect("named browser ping control");
-    guard.mark("pings done");
+        .expect("default-codec browser ping timeout")
+        .expect("default-codec browser ping decodes");
+    guard.mark("ping done");
 
-    tokio::time::timeout(AWAIT, create_db_and_items(&numeric, "num"))
+    tokio::time::timeout(AWAIT, create_db_and_items(&browser, "num"))
         .await
-        .expect("numeric ddl timeout");
-    tokio::time::timeout(AWAIT, create_db_and_items(&named, "named"))
-        .await
-        .expect("named ddl timeout");
-    numeric_vs_named_rows(&numeric, &named, &guard).await;
+        .expect("browser ddl timeout");
 
-    close(numeric, &guard, "closing numeric browser client").await;
-    close(named, &guard, "closing named browser client").await;
+    let response = tokio::time::timeout(AWAIT, browser.execute("num", roundtrip_batch()))
+        .await
+        .expect("browser round-trip batch timeout")
+        .expect("browser round-trip batch");
+    let row = full_row(&response);
+    assert_eq!(row, expected_full_row(), "row is exactly k/marker/n");
+
+    close(browser, &guard, "closing default-codec browser client").await;
     shutdown(matrix, &guard).await;
 }
 
@@ -494,14 +484,11 @@ impl<'a> Mp<'a> {
     }
 }
 
-/// Assert the exact `{rid, res}` reply envelope bytes for one request id
-/// and one reply body — same shape as `numeric/native.rs`'s raw controls:
-/// fixmap2(0x82), "rid"(0xa3 72 69 64) fixint, "res"(0xa3 72 65 73)
-/// bin8(N) + N bytes.
+/// Assert the exact positional `[1, rid, bin(res)]` reply envelope bytes
+/// for one request id and one reply body: fixarray3 (`0x93`), response role
+/// (`0x01`), fixint `rid`, bin8 (`0xc4`), byte length, then payload.
 fn assert_envelope(rid: u8, body: &[u8], reply_envelope: &[u8]) {
-    let mut expected = vec![
-        0x82, 0xa3, b'r', b'i', b'd', rid, 0xa3, b'r', b'e', b's', 0xc4,
-    ];
+    let mut expected = vec![0x93, 0x01, rid, 0xc4];
     expected.push(body.len() as u8);
     expected.extend_from_slice(body);
     assert_eq!(
@@ -510,7 +497,7 @@ fn assert_envelope(rid: u8, body: &[u8], reply_envelope: &[u8]) {
     );
     assert_eq!(
         reply_envelope.len(),
-        1 + 4 + 1 + 4 + 2 + body.len(),
+        1 + 1 + 1 + 1 + 1 + body.len(),
         "envelope length recount"
     );
 }

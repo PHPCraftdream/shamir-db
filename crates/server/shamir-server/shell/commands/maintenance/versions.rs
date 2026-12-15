@@ -2,7 +2,7 @@
 
 use serde_json::json;
 use shamir_query_builder::batch::Batch;
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{QueryRecord, TypedReplyDto};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
@@ -27,8 +27,8 @@ pub(in crate::shell) fn database_id(text: &str) -> Result<RecordId, ShellError> 
         .map_err(|_| ShellError::InvalidRecordId)
 }
 
-/// Send one application-schema status op and project its single direct
-/// result record.
+/// Send one application-schema status op and project its single direct or
+/// typed status result record.
 pub(in crate::shell) async fn query(
     client: &SessionClient,
     db: &str,
@@ -65,10 +65,17 @@ pub(in crate::shell) async fn query(
         return Err(ShellError::Server);
     };
     let value = match record {
-        QueryRecord::Direct(value) => value,
+        QueryRecord::Direct(value) => return project(value),
+        QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(status)) => {
+            let bytes = shamir_query_types::wire::codec::with_named_mode(|| {
+                rmp_serde::to_vec_named(status)
+            })
+            .map_err(|_| ShellError::Server)?;
+            QueryValue::from_bytes(&bytes).map_err(|_| ShellError::Server)?
+        }
         _ => return Err(ShellError::Server),
     };
-    project(value)
+    project(&value)
 }
 
 /// Strict allowlist projection of the status payload; counters are decimal

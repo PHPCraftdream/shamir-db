@@ -186,7 +186,20 @@ async fn one_rest_request(
         .await
         .expect("REST connect timeout")
         .expect("REST connect");
-    let body = ping_body();
+    let body = if hold_partial {
+        shamir_query_types::wire::codec::wire_encode(&DbRequest::GetDdlOpStatus {
+            db: "db".into(),
+            repo: "repo".into(),
+            table: "table".into(),
+            op_id: "op".into(),
+        })
+        .expect("encode multi-byte numeric status request")
+    } else {
+        ping_body()
+    };
+    if hold_partial {
+        assert!(body.len() > 1, "held request body must remain incomplete");
+    }
     let head = format!(
         "POST /shamir/v1/request HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/msgpack\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
         body.len()
