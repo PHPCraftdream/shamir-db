@@ -271,7 +271,7 @@ async fn dispatch_request_view_round_trip() {
     let bytes = env.to_msgpack().unwrap();
 
     let view = RequestEnvelopeView::from_msgpack(&bytes).unwrap();
-    assert_eq!(view.session_id_array().unwrap(), &sid);
+    assert_eq!(view.session_id_array().unwrap(), sid);
     assert_eq!(view.request_id, Some(7));
     assert_eq!(view.req, b"ping");
 
@@ -354,7 +354,7 @@ fn request_envelope_ref_wire_compat_with_owning_and_view() {
     // And the view-side decode of either must succeed and observe the
     // expected content.
     let view = RequestEnvelopeView::from_msgpack(&borrowed_bytes).unwrap();
-    assert_eq!(view.session_id_array().unwrap(), &sid);
+    assert_eq!(view.session_id_array().unwrap(), sid);
     assert_eq!(view.request_id, Some(7));
     assert_eq!(view.req, req);
 }

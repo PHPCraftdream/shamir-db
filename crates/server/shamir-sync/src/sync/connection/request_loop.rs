@@ -37,7 +37,9 @@ use serde::Serialize;
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
 
-use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelopeView};
+use shamir_connect::common::envelope::{
+    ErrorEnvelope, RequestEnvelopeView, ROLE_ERROR, ROLE_RESPONSE,
+};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::{dispatch_request_view, DispatchOutcome};
 
@@ -55,7 +57,7 @@ use super::ConnectionContext;
 
 const WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Serialize `val` as named msgpack directly into a length-prefixed buffer,
+/// Serialize a positional numeric envelope directly into a length-prefixed buffer,
 /// avoiding the extra memcpy that `write_frame_into` does to prepend the
 /// 4-byte length prefix.
 ///
@@ -65,10 +67,10 @@ const WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// `write_frame_into`).
 fn encode_prereserved<T: Serialize>(val: &T) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     let mut buf = Vec::with_capacity(256);
-    // Reserve 4 bytes for the length prefix — patched after serialization.
     buf.extend_from_slice(&[0u8; 4]);
-    rmp_serde::encode::write_named(&mut buf, val)?;
-    let payload_len = (buf.len() - 4) as u32;
+    rmp_serde::encode::write(&mut buf, val)?;
+    let payload_len = u32::try_from(buf.len() - 4)
+        .map_err(|_| rmp_serde::encode::Error::Syntax("frame too large".to_owned()))?;
     buf[0..4].copy_from_slice(&payload_len.to_be_bytes());
     Ok(buf)
 }
@@ -103,7 +105,6 @@ pub(crate) enum WriterMsg {
     Reply(Vec<u8>, Option<ByteBudgetGuard>),
     /// Write these bytes, then shut down the connection.
     ReplyAndClose(Vec<u8>, Option<ByteBudgetGuard>),
-    /// Server-initiated push frame (subscription event).
     Push(Vec<u8>),
 }
 
@@ -370,21 +371,33 @@ async fn run_request_loop<R, W>(
                             let rid = v.request_id;
                             // §3.4: serialize directly into a length-prefixed
                             // buffer to avoid the memcpy in write_frame_into.
-                            match encode_prereserved(&resp) {
+                            match encode_prereserved(&(
+                                ROLE_RESPONSE,
+                                resp.request_id,
+                                serde_bytes::Bytes::new(&resp.res),
+                            )) {
                                 Ok(b) => Some(WriterMsg::Reply(b, budget_guard)),
                                 Err(_) => {
                                     // Serialisation failure — best-effort error.
                                     let err = ErrorEnvelope::new(rid, "internal_error");
-                                    encode_prereserved(&err)
-                                        .ok()
-                                        .map(|b| WriterMsg::Reply(b, budget_guard))
+                                    encode_prereserved(&(
+                                        ROLE_ERROR,
+                                        err.request_id,
+                                        err.error.as_str(),
+                                    ))
+                                    .ok()
+                                    .map(|b| WriterMsg::Reply(b, budget_guard))
                                 }
                             }
                         }
                         Ok(DispatchOutcome::Error(err)) => {
                             let close = err.error == "session_invalidated"
                                 || err.error == "session_expired";
-                            match encode_prereserved(&err) {
+                            match encode_prereserved(&(
+                                ROLE_ERROR,
+                                err.request_id,
+                                err.error.as_str(),
+                            )) {
                                 Ok(b) => {
                                     if close {
                                         // Signal the reader loop to stop.
@@ -400,7 +413,7 @@ async fn run_request_loop<R, W>(
                         Err(_) => {
                             // Internal dispatch error.
                             let err = ErrorEnvelope::new(v.request_id, "internal_error");
-                            encode_prereserved(&err)
+                            encode_prereserved(&(ROLE_ERROR, err.request_id, err.error.as_str()))
                                 .ok()
                                 .map(|b| WriterMsg::Reply(b, budget_guard))
                         }
@@ -408,8 +421,7 @@ async fn run_request_loop<R, W>(
                 }
                 Err(_) => {
                     // Malformed envelope.
-                    let err = ErrorEnvelope::new(None, "invalid_envelope");
-                    encode_prereserved(&err)
+                    encode_prereserved(&(ROLE_ERROR, None::<u32>, "invalid_envelope"))
                         .ok()
                         .map(|b| WriterMsg::Reply(b, None))
                 }

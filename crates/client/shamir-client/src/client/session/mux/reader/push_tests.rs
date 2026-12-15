@@ -67,7 +67,13 @@ fn section2_outer_vectors_decode_exactly() {
         2,
         PushKind::SlowConsumer,
     );
-    expect_numeric_push("ready", &hex_bytes("83000301010202"), 1, 2, PushKind::Ready);
+    expect_numeric_push(
+        "role-push-ready",
+        &hex_bytes("920383000301010202"),
+        1,
+        2,
+        PushKind::Ready,
+    );
     expect_numeric_push(
         "closed",
         &hex_bytes("83000401010202"),
@@ -120,25 +126,23 @@ fn routing_width_ids_survive() {
     );
 }
 
-/// The named producer Event twin still demuxes through the named path
-/// (string-keyed map, unchanged behavior).
+/// The leading role array wraps the existing numeric push payload.
 #[test]
-fn named_producer_event_still_routes() {
-    let named = hex_bytes("84a470757368a56576656e74a373756201a373657102a464617461c403010203");
-    let Some(DemuxResult::Push(envelope)) = decode_frame(&named) else {
-        panic!("named event refused: {}", hex(&named));
-    };
-    assert_eq!(envelope.push, PushKind::Event);
-    assert_eq!(envelope.sub, 1);
-    assert_eq!(envelope.seq, 2);
-    assert_eq!(envelope.data.as_deref(), Some(&[1u8, 2, 3][..]));
+fn tagged_push_is_classified_by_role() {
+    expect_numeric_push(
+        "role-push-ready",
+        &hex_bytes("920383000301010202"),
+        1,
+        2,
+        PushKind::Ready,
+    );
 }
 
-/// §2 mandatory push refusals: unknown kind, duplicate field, string and
-/// signed keys, positional arrays, trailing bytes, data-shape violations,
-/// mixed roles, and nil optionals.
+/// Mandatory strict refusals for both the envelope and typed push payload.
 #[test]
 fn section2_push_refusals() {
+    expect_refused("unknown-role", &hex_bytes("930907c402aabb"));
+    expect_refused("wrong-push-role-length", &hex_bytes("9201"));
     expect_refused("unknown-kind", &hex_bytes("83000501010202"));
     expect_refused("duplicate-sub-missing-seq", &hex_bytes("83000301010102"));
     expect_refused("string-zero-key", &hex_bytes("83a1300301010202"));
@@ -165,11 +169,11 @@ fn section2_push_refusals() {
     );
     // Absent Event data.
     expect_refused("absent-event-data", &hex_bytes("83000001010202"));
-    // Present-nil numeric optionals (absent, never nil, in the typed profile).
+    // Numeric optional fields are omitted, never nil.
     expect_refused("nil-gap-optional", &hex_bytes("8500010101026404c0"));
-    // Empty map and non-map roots are not push candidates.
-    expect_refused("empty-map", &hex_bytes("80"));
-    expect_refused("bare-uint-root", &hex_bytes("07"));
+    expect_refused("named-map", &hex_bytes("83a372696407a3726573c402aabb"));
+    expect_refused("unknown-role", &hex_bytes("930907c402aabb"));
+    expect_refused("bad-push-array-length", &hex_bytes("9201"));
 }
 
 /// Pseudo-random frames (fixed-seed xorshift) never decode: classification
