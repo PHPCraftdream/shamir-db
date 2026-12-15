@@ -1,9 +1,7 @@
-//! Exact snapshot/journal cut regressions; all interleavings use an explicit hook.
+//! Exact snapshot/journal cut regressions; all interleavings use explicit hooks.
 
-use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::FutureExt;
 use shamir_collections::THasher;
@@ -20,10 +18,9 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::insert;
-use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse};
-use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::batch::{BatchLimits, BatchOp, BatchRequest};
+use shamir_query_types::read::QueryRecord;
 use shamir_query_types::subscribe::DeliverMode;
-use shamir_query_types::subscription_wire::{decode_subscription_data, SubscriptionData};
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::{mpsc, Notify};
 
@@ -31,15 +28,11 @@ use crate::db_handler::subscribe_handler::{
     activate_subscriptions, ActivationRequest, CohortSelector,
 };
 use crate::subscriptions::bridge::bridge_task;
-use crate::subscriptions::deliver_cache::{deliver_cache_evict_up_to, deliver_cache_get};
-use crate::subscriptions::payload::hex_encode;
-use crate::subscriptions::registry::SubscriptionRegistry;
-use crate::subscriptions::tests::payload::payload_numeric_tests::op_str;
 use crate::subscriptions::BridgeProfile;
 
 /// (table, hex of the record's 16-byte RecordId) for every row a helper
 /// write committed — the journal payload key form for that record.
-type WrittenKeys = std::collections::BTreeMap<(String, String), String>;
+pub(super) type WrittenKeys = std::collections::BTreeMap<(String, String), String>;
 
 /// Record id of the alias's inserted row (`"user"` → table `"users"`).
 fn table_of_alias(alias: &str) -> &'static str {
@@ -85,50 +78,50 @@ pub(crate) async fn pause(stage: u8, cut: u64) {
     }
 }
 
-struct Sink(mpsc::Sender<PushEnvelope>);
+pub(super) struct Sink(pub(super) mpsc::Sender<PushEnvelope>);
 
 impl PushSink for Sink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
         self.0
-            .try_send(rmp_serde::from_slice(&frame).unwrap())
+            .try_send(decode_push(&frame).unwrap())
             .map_err(|_| PushRejected)
     }
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct Row {
-    table: String,
-    op: String,
-    key: QueryValue,
+pub(super) struct Row {
+    pub(super) table: String,
+    pub(super) op: String,
+    pub(super) key: QueryValue,
     // Numeric payloads encode fields in DECLARATION order; this struct must
     // mirror the payload structs (`EventData` / `SnapshotEvent`: `value`
     // before `commit_version`) or the numeric decode shifts every field.
-    value: Option<QueryValue>,
-    commit_version: u64,
+    pub(super) value: Option<QueryValue>,
+    pub(super) commit_version: u64,
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct KeysRow {
-    table: String,
-    op: String,
-    key: QueryValue,
-    commit_version: u64,
+pub(super) struct KeysRow {
+    pub(super) table: String,
+    pub(super) op: String,
+    pub(super) key: QueryValue,
+    pub(super) commit_version: u64,
 }
 
 fn decode_storage_key(bytes: &[u8], parsed: &QueryValue) -> QueryValue {
     if !matches!(parsed, QueryValue::Bin(_)) {
         return parsed.clone();
     }
-    let QueryValue::Map(fields) = rmp_serde::from_slice(bytes).unwrap() else {
+    let QueryValue::Map(fields) = wire_decode(bytes).unwrap() else {
         panic!("record payload must be a map");
     };
     fields.get("key").cloned().unwrap_or_else(|| parsed.clone())
 }
 
-fn row(frame: &PushEnvelope) -> Row {
+pub(super) fn row(frame: &PushEnvelope) -> Row {
     assert_eq!(frame.push, PushKind::Event);
     let bytes = frame.data.as_deref().unwrap();
-    let mut row: Row = rmp_serde::from_slice(bytes).unwrap();
+    let mut row: Row = wire_decode(bytes).unwrap();
     row.key = decode_storage_key(bytes, &row.key);
     row
 }
@@ -149,7 +142,7 @@ fn numeric_keys_row(bytes: &[u8]) -> KeysRow {
     KeysRow { table: record.table, op: op_str(record.op), key: record.key, commit_version: record.commit_version }
 }
 
-fn assert_payload(
+pub(super) fn assert_payload(
     frame: &PushEnvelope,
     codec: BodyCodec,
     deliver: &DeliverMode,
@@ -159,7 +152,7 @@ fn assert_payload(
     match deliver {
         DeliverMode::Records => {
             let mut row: Row = match codec {
-                BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
+                BodyCodec::Named => wire_decode(frame.data.as_deref().unwrap()).unwrap(),
                 BodyCodec::Numeric => numeric_row(frame.data.as_deref().unwrap()),
             };
             row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);
@@ -176,7 +169,7 @@ fn assert_payload(
         }
         DeliverMode::Keys => {
             let mut row: KeysRow = match codec {
-                BodyCodec::Named => rmp_serde::from_slice(frame.data.as_deref().unwrap()).unwrap(),
+                BodyCodec::Named => wire_decode(frame.data.as_deref().unwrap()).unwrap(),
                 BodyCodec::Numeric => numeric_keys_row(frame.data.as_deref().unwrap()),
             };
             row.key = decode_storage_key(frame.data.as_deref().unwrap(), &row.key);
@@ -190,7 +183,7 @@ fn assert_payload(
     }
 }
 
-async fn database_named(name: &str) -> Arc<ShamirDb> {
+pub(super) async fn database_named(name: &str) -> Arc<ShamirDb> {
     let db = Arc::new(ShamirDb::init_memory().await.unwrap());
     db.create_db(name).await.expect("create_db");
     let config = RepoConfig::new("main", BoxRepoFactory::in_memory())
@@ -236,7 +229,7 @@ async fn database() -> Arc<ShamirDb> {
     db
 }
 
-async fn write_to(db: &ShamirDb, db_name: &str, key: &str, both: bool) -> WrittenKeys {
+pub(super) async fn write_to(db: &ShamirDb, db_name: &str, key: &str, both: bool) -> WrittenKeys {
     let mut batch = Batch::new();
     batch.transactional();
     batch.insert(
@@ -282,7 +275,7 @@ fn written_keys(response: &BatchResponse, key: &str) -> WrittenKeys {
     out
 }
 
-fn make_subscribe_batch(deliver: DeliverMode, initial: bool) -> BatchRequest {
+pub(super) fn make_subscribe_batch(deliver: DeliverMode, initial: bool) -> BatchRequest {
     let mut batch = Batch::new();
     batch.subscribe(
         "watch",
@@ -577,211 +570,6 @@ async fn snapshot_failure_closes_without_ready_and_releases_pin() {
         assert!(gate.active_snapshots_empty());
         assert_eq!(registry.count(), 0);
     }
-}
-
-// Codec-provenance oracle: two concurrent bridges over one journal version,
-// one per codec, in either cache fill order. Each subscriber must decode its
-// OWN payload from the shared deliver cache; the payloads must differ; and
-// eviction between the two orders must not merge the codec entries. Grant,
-// ack and live routing are asserted on the handler activation path (which
-// production still gates to Named until numeric push is opted in).
-async fn bridge_codec_pair(fill_numeric_first: bool, deliver: DeliverMode, db_name: &str) {
-    let db = database_named(db_name).await;
-    let written = write_to(&db, db_name, "seed", false).await;
-    let seed_hex = written
-        .get(&("users".to_owned(), "seed".to_owned()))
-        .expect("seed insert returned its record id")
-        .clone();
-    let version = db.changelog_visible_floor(db_name, "main").await.unwrap();
-    let db_id = Arc::as_ptr(&db) as u64;
-    let mut hasher = THasher::default().build_hasher();
-    db_id.hash(&mut hasher);
-    db_name.hash(&mut hasher);
-    let cache_db_id = hasher.finish();
-    let order: Vec<(u64, BodyCodec)> = if fill_numeric_first {
-        vec![(1, BodyCodec::Numeric), (2, BodyCodec::Named)]
-    } else {
-        vec![(1, BodyCodec::Named), (2, BodyCodec::Numeric)]
-    };
-    let registry = Arc::new(SubscriptionRegistry::with_cap(4));
-    let mut cache_receivers = Vec::new();
-    for (id, codec) in order {
-        registry.try_reserve().unwrap();
-        registry.reserve_pending(id);
-        let (frames, mut observed) = mpsc::channel(8);
-        let handle = tokio::spawn(bridge_task(
-            id,
-            Arc::clone(&db),
-            db_name.to_owned(),
-            vec![SourceBuilder::table("users").build()],
-            deliver.clone(),
-            Actor::System,
-            Arc::new(Sink(frames)),
-            Some(version),
-            false,
-            BatchLimits::default(),
-            Arc::clone(&registry),
-            BridgeProfile::with_inner(codec),
-        ));
-        let event = tokio::time::timeout(Duration::from_secs(5), observed.recv())
-            .await
-            .expect("history delivery deadline")
-            .expect("history event");
-        assert_eq!(event.push, PushKind::Event);
-        assert_eq!(event.sub, id);
-        assert_eq!(event.seq, 0);
-        assert_payload(&event, codec, &deliver, version, &seed_hex);
-        let mode = if matches!(deliver, DeliverMode::Records) {
-            0
-        } else {
-            1
-        };
-        let cached = deliver_cache_get(cache_db_id, "main", version, 0, mode, codec)
-            .expect("cache stores the codec-specific payload");
-        assert_eq!(cached.as_slice(), event.data.as_deref().unwrap());
-        let other_codec = match codec {
-            BodyCodec::Named => BodyCodec::Numeric,
-            BodyCodec::Numeric => BodyCodec::Named,
-        };
-        if cache_receivers.is_empty() {
-            assert!(
-                deliver_cache_get(cache_db_id, "main", version, 0, mode, other_codec).is_none()
-            );
-        } else {
-            let earlier = deliver_cache_get(cache_db_id, "main", version, 0, mode, other_codec)
-                .expect("previous subscriber's payload is independently cached");
-            assert_ne!(earlier.as_slice(), cached.as_slice());
-        }
-        cache_receivers.push((handle, observed));
-    }
-    for (handle, _) in cache_receivers {
-        handle.abort();
-        assert!(handle.await.unwrap_err().is_cancelled());
-    }
-    assert_eq!(registry.count(), 0);
-    // Evict between the two fill orders so the second order cannot pass by
-    // reading the first order's cache leftovers.
-    deliver_cache_evict_up_to(u64::MAX);
-    let registry = Arc::new(SubscriptionRegistry::with_cap(4));
-    let (frames, mut observed) = mpsc::channel(8);
-    let conn = ConnectionServices {
-        conn_id: 7,
-        push: Some(Arc::new(Sink(frames)) as Arc<dyn PushSink>),
-        extensions: Some(registry.clone() as Arc<dyn std::any::Any + Send + Sync>),
-    };
-    let batch = make_subscribe_batch(deliver.clone(), false);
-    let mut response = BatchResponse {
-        id: QueryValue::Int(1),
-        results: Default::default(),
-        execution_plan: vec![],
-        edge_provenance: Default::default(),
-        execution_time_us: 0,
-        transaction: None,
-        interner_delta: Default::default(),
-    };
-    response.results.insert(
-        "watch".to_owned(),
-        QueryResult::with_value(QueryValue::Map(new_map())),
-    );
-    // `activate_subscriptions` reports whole-request failure on its outcome.
-    let mut activation = activate_subscriptions(
-        ActivationRequest {
-            conn: &conn,
-            db: &db,
-            db_name,
-            batch: &batch,
-            actor: Actor::System,
-            codec: BodyCodec::Named,
-            selector: CohortSelector::DEFAULT,
-        },
-        &mut response,
-    )
-    .await;
-    assert!(
-        !activation.failed(),
-        "activation with a push channel must grant the subscription",
-    );
-    // Ack accepted: release the gate so the live events below push legally (mirrors finalize_reply).
-    activation.release_ok();
-    let grant = response.results["watch"]
-        .value
-        .as_ref()
-        .and_then(|value| value.get("sub"))
-        .cloned();
-    let grant_id = match grant {
-        Some(QueryValue::Int(value)) => u64::try_from(value).unwrap(),
-        other => panic!("grant acknowledgement missing subscription id: {other:?}"),
-    };
-    assert_eq!(registry.count(), 1);
-    let mut live_row = Batch::new();
-    live_row.insert("reactive", insert("users").row(doc! { "_id" => "live" }));
-    let live_response = db
-        .execute_as(Actor::System, db_name, &live_row.build())
-        .await
-        .unwrap();
-    // The journal key of a live row is the hex of its 16-byte `RecordId`.
-    let live_key_hex = match live_response.results["reactive"].records.first() {
-        Some(QueryRecord::Inserted(record)) => hex_encode(
-            record
-                .id
-                .as_ref()
-                .expect("the live insert reports its record id")
-                .as_bytes(),
-        ),
-        other => panic!("the live insert must report an inserted record: {other:?}"),
-    };
-    let event = tokio::time::timeout(Duration::from_secs(5), observed.recv())
-        .await
-        .expect("live delivery deadline")
-        .expect("live event after the grant");
-    assert_eq!(event.push, PushKind::Event);
-    assert_eq!(event.sub, grant_id);
-    match deliver {
-        DeliverMode::Records => {
-            let live = row(&event);
-            assert_eq!(live.table, "users");
-            assert_eq!(
-                live.value.as_ref().and_then(|v| v.get("_id")),
-                Some(&QueryValue::Str("live".into()))
-            );
-            assert!(live.commit_version > version);
-        }
-        DeliverMode::Keys => {
-            let live: KeysRow = rmp_serde::from_slice(event.data.as_deref().unwrap()).unwrap();
-            assert_eq!(live.table, "users");
-            assert_eq!(live.key, QueryValue::Str(live_key_hex));
-            assert!(live.commit_version > version);
-        }
-        _ => panic!("activation oracle only exercises Records and Keys"),
-    }
-    // Closing the connection must release the subscription slot (cleanup).
-    registry.close_all();
-    let mut released = false;
-    for _ in 0..10_000 {
-        if registry.count() == 0 {
-            released = true;
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert!(
-        released,
-        "closed connection must release the subscription slot"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_named_and_numeric_bridges_decode_records_and_keys() {
-    bridge_codec_pair(false, DeliverMode::Records, "codec_named_records").await;
-    bridge_codec_pair(false, DeliverMode::Keys, "codec_named_keys").await;
-    bridge_codec_pair(true, DeliverMode::Records, "codec_numeric_records").await;
-    bridge_codec_pair(true, DeliverMode::Keys, "codec_numeric_keys").await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_numeric_and_named_bridges_decode_keys_and_records_reverse_order() {
-    bridge_codec_pair(true, DeliverMode::Records, "codec_reverse_records").await;
-    bridge_codec_pair(true, DeliverMode::Keys, "codec_reverse_keys").await;
 }
 
 // Compatibility control: snapshot filters and authorization still apply.

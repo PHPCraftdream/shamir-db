@@ -26,6 +26,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
@@ -150,9 +151,9 @@ async fn measure_one_response_size(n_rows: usize) -> usize {
         )
         .await;
     match resp {
-        DbResponse::Batch { response } => {
-            rmp_serde::to_vec_named(&response).expect("serialize").len()
-        }
+        DbResponse::Batch { response } => wire_encode(&DbResponse::Batch { response })
+            .expect("serialize")
+            .len(),
         other => panic!("expected DbResponse::Batch, got {other:?}"),
     }
 }
@@ -317,11 +318,11 @@ async fn wire_bytes_are_byte_identical_to_the_bytes_measured_for_the_budget() {
         db: "app".to_string(),
         batch: select_all_batch(),
     };
-    let req_bytes = rmp_serde::to_vec_named(&req).expect("encode request");
+    let bytes = wire_encode(&req).expect("encode request");
 
     let wire_bytes = run_with_guard_slot(async {
         let bytes = handler
-            .handle(&session, &req_bytes, &conn)
+            .handle(&session, &bytes, &conn)
             .await
             .expect("handle must not error at the protocol level");
         // Drop whatever guard was stashed for this response so the budget
@@ -338,8 +339,8 @@ async fn wire_bytes_are_byte_identical_to_the_bytes_measured_for_the_budget() {
     // form must match byte-for-byte (msgpack encoding of a given value is
     // deterministic, so any divergence here would indicate two DIFFERENT
     // serialization passes disagreeing, not just "any valid encoding").
-    let decoded: DbResponse = rmp_serde::from_slice(&wire_bytes).expect("decode wire bytes");
-    let reencoded = rmp_serde::to_vec_named(&decoded).expect("reencode decoded response");
+    let decoded: DbResponse = wire_decode(&wire_bytes).expect("decode wire bytes");
+    let reencoded = wire_encode(&decoded).expect("reencode decoded response");
     assert_eq!(
         wire_bytes, reencoded,
         "wire bytes must be byte-identical to a fresh serialize of the same logical value"
@@ -396,7 +397,7 @@ async fn execute_stashes_serialized_bytes_exactly_once_per_response() {
 
         // The stashed bytes must decode back to the SAME logical response
         // `execute()` returned.
-        let decoded: DbResponse = rmp_serde::from_slice(&stashed).expect("decode stashed bytes");
+        let decoded: DbResponse = wire_decode(&stashed).expect("decode stashed bytes");
         assert!(matches!(decoded, DbResponse::Batch { .. }));
 
         // Taking again must now return `None` — proves this is a

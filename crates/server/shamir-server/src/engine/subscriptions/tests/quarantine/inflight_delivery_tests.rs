@@ -6,21 +6,21 @@ use super::pausing_sink::PausingSink;
 use super::quarantine_termination_tests::{bridge_database, quarantine, write_user};
 use crate::subscriptions::tests::bridge::bridge_snapshot_cut_tests::{Hook, HOOK};
 use crate::subscriptions::BridgeProfile;
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_connect::server::conn_services::{PushRejected, PushSink};
 use shamir_db::access::Actor;
 use shamir_query_builder::batch::subscribe::SourceBuilder;
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
+use shamir_query_types::subscription_wire::{decode_push, PushKind};
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
 
-struct RecordingSink(mpsc::Sender<PushEnvelope>);
+struct RecordingSink(mpsc::Sender<shamir_connect::common::push_envelope::PushEnvelope>);
 
 impl PushSink for RecordingSink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
         self.0
-            .try_send(rmp_serde::from_slice(&frame).unwrap())
+            .try_send(decode_push(&frame).unwrap())
             .map_err(|_| PushRejected)
     }
 }

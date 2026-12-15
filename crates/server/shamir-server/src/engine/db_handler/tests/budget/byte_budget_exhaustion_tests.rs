@@ -164,7 +164,9 @@ async fn measure_one_response_size(n_rows: usize) -> usize {
         .await;
     match resp {
         DbResponse::Batch { response } => {
-            rmp_serde::to_vec_named(&response).expect("serialize").len()
+            shamir_query_types::wire::codec::wire_encode(&DbResponse::Batch { response })
+                .expect("serialize")
+                .len()
         }
         other => panic!("expected DbResponse::Batch, got {other:?}"),
     }

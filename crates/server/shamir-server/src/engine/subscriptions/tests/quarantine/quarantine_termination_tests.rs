@@ -32,6 +32,7 @@ use shamir_query_builder::write::insert;
 use shamir_query_types::admin::types::repl_ops::{ReplDirection, ReplMode};
 use shamir_query_types::batch::BatchLimits;
 use shamir_query_types::subscribe::deliver_mode::DeliverMode;
+use shamir_query_types::subscription_wire::decode_push;
 use shamir_query_types::wire::preflight::BodyCodec;
 use tokio::sync::mpsc;
 
@@ -118,7 +119,7 @@ struct Sink(mpsc::Sender<PushEnvelope>);
 impl PushSink for Sink {
     fn try_push(&self, frame: Vec<u8>) -> Result<(), PushRejected> {
         self.0
-            .try_send(rmp_serde::from_slice(&frame).unwrap())
+            .try_send(decode_push(&frame).unwrap())
             .map_err(|_| PushRejected)
     }
 }

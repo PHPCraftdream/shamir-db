@@ -838,7 +838,7 @@ async fn register_failure_does_not_leak_stale_cursor_page_bytes() {
     // stashed-then-reused stale `CursorPage` encoding from before
     // `register()` ran.
     let decoded_from_wire: DbResponse =
-        rmp_serde::from_slice(&wire2).expect("decode wire bytes for the rejected attempt");
+        wire_decode(&wire2).expect("decode wire bytes for the rejected attempt");
     match decoded_from_wire {
         DbResponse::Error { code, .. } => assert_eq!(code, "cursor_limit_exceeded"),
         other => panic!(
