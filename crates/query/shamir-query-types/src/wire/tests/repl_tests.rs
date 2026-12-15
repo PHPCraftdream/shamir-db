@@ -219,15 +219,15 @@ fn repl_pull_response_roundtrip_without_gap() {
 fn repl_error_response_roundtrip() {
     let resp = DbResponse::Repl(ReplResponse::Error {
         leader_epoch: 3,
-        fault: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
+        fault_code: crate::wire::WireFaultCode::Internal,
     });
     match roundtrip_db_response(&resp) {
         DbResponse::Repl(ReplResponse::Error {
             leader_epoch,
-            fault,
+            fault_code,
         }) => {
             assert_eq!(leader_epoch, 3);
-            assert_eq!(fault.code, crate::wire::WireFaultCode::Internal);
+            assert_eq!(fault_code, crate::wire::WireFaultCode::Internal);
         }
         other => panic!("expected Repl(Error), got {other:?}"),
     }

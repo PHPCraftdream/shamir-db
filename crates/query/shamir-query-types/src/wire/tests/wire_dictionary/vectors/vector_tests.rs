@@ -33,7 +33,7 @@ use crate::batch::{
     VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use crate::call::CallOp;
-use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
+use crate::read::filter::{Filter, FilterExprOp, ValueCompareOp};
 use crate::read::{
     AggFunc, At, CorruptRecordRef, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem,
     OrderDirection, Pagination, QueryRecord, SelectItem,
@@ -42,7 +42,7 @@ use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
 use crate::wire::{
     ApiTokenChannels, ApiTokenMode, ApiTokenView, ChangePasswordSecrets, CreatedApiToken, CursorId,
-    DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
+    DbRequest, DbResponse, ReplRequest, ReplResponse, StatusReplication, StatusRole, StatusStampOutcome,
     StatusWal, WireFault,
 };
 use crate::write::{
@@ -71,6 +71,7 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("BatchOp", roundtrip::<BatchOp>),
     ("QueryEntry", roundtrip::<QueryEntry>),
     ("ReplRequest", roundtrip::<ReplRequest>),
+    ("ReplResponse", roundtrip::<ReplResponse>),
     ("ActivityRow", roundtrip::<ActivityRow>),
     ("ResetShapeStatsReq", roundtrip::<ResetShapeStatsReq>),
     ("ListShapeStatsReq", roundtrip::<ListShapeStatsReq>),

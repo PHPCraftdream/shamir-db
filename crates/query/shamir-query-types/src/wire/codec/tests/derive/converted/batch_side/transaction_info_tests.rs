@@ -3,14 +3,13 @@ use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError}
 
 // Most oracles keep visibility None; the committed cases at the end carry Some(VisibilityState).
 const POPULATED_NUMERIC: &[u8] = &[
-    0x88, 0x00, 0x07, 0x01, 0x01, 0x02, 0x0a, 0x03, 0x06, 0x04, 0x0a, 0x05, 0x05, 0x06, 0x06, 0x07,
-    0xc2,
+    0x88, 0x00, 0x07, 0x01, 0x01, 0x02, 0x81, 0x00, 0x0a, 0x03, 0x81, 0x00, 0x06, 0x04, 0x0a, 0x05,
+    0x05, 0x06, 0x06, 0x07, 0xc2,
 ];
-const POPULATED_NAMED: &[u8] = &[];
 const MINIMAL_NUMERIC: &[u8] = &[0x83, 0x00, 0x01, 0x01, 0x01, 0x07, 0xc3];
-const MINIMAL_NAMED: &[u8] = &[];
 const VALID_INDETERMINATE: &[u8] = &[
-    0x86, 0x00, 0x08, 0x01, 0x02, 0x04, 0x0a, 0x05, 0x09, 0x06, 0x0a, 0x07, 0xc2,
+    0x86, 0x00, 0x08, 0x01, 0x02, 0x04, 0x81, 0x00, 0x0a, 0x05, 0x09, 0x06, 0x81, 0x00, 0x0a, 0x07,
+    0xc2,
 ];
 
 fn populated() -> TransactionInfo {
@@ -91,9 +90,7 @@ fn transaction_info_valid_indeterminate_invariant_survives_numeric_decode() {
 fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
     let wrong_type = [0x82, 0x00, 0x01, 0x01, 0x01];
     let missing_status = [0x81, 0x00, 0x01];
-    let duplicate_id = [
-        0x83, 0x00, 0x01, 0x00, 0x02, 0x01, 0xa7, b'a', b'b', b'o', b'r', b't', b'e', b'd',
-    ];
+    let duplicate_id = [0x83, 0x00, 0x01, 0x00, 0x02, 0x01, 0x01, 0x01, 0x01];
     let positional = [0x92, 0x01, 0xa7, b'a', b'b', b'o', b'r', b't', b'e', b'd'];
     for bytes in [&wrong_type[..], &missing_status, &duplicate_id] {
         assert!(matches!(
@@ -115,9 +112,7 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
     );
 
     // TransactionInfo.Fields is permissive: unknown numeric ids are ignored.
-    let unknown_id = [
-        0x83, 0x00, 0x01, 0x01, 0xa7, b'a', b'b', b'o', b'r', b't', b'e', b'd', 0x09, 0xc0,
-    ];
+    let unknown_id = [0x83, 0x00, 0x01, 0x01, 0x01, 0x01, 0x09, 0xc0];
     assert_eq!(
         wire_decode::<TransactionInfo>(&unknown_id).unwrap(),
         minimal()
@@ -134,18 +129,10 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
     assert!(!is_wire_mode());
 
     // Committed without visibility, and the indeterminate reason and version rules.
-    let committed_without_visibility = [
-        0x82, 0x00, 0x01, 0x01, 0xa9, b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd',
-    ];
-    let indeterminate_with_reason = [
-        0x84, 0x00, 0x01, 0x01, 0xad, b'i', b'n', b'd', b'e', b't', b'e', b'r', b'm', b'i', b'n',
-        b'a', b't', b'e', 0x02, 0xa1, b'x', 0x06, 0x03,
-    ];
-    let indeterminate_without_commit_version = [
-        0x82, 0x00, 0x01, 0x01, 0xad, b'i', b'n', b'd', b'e', b't', b'e', b'r', b'm', b'i', b'n',
-        b'a', b't', b'e',
-    ];
-    let unknown_status = [0x82, 0x00, 0x01, 0x01, 0xa5, b'o', b't', b'h', b'e', b'r'];
+    let committed_without_visibility = [0x82, 0x00, 0x01, 0x01, 0x00];
+    let indeterminate_with_reason = [0x83, 0x00, 0x01, 0x01, 0x02, 0x02, 0x81, 0x00, 0x06];
+    let indeterminate_without_commit_version = [0x82, 0x00, 0x01, 0x01, 0x02];
+    let unknown_status = [0x82, 0x00, 0x01, 0x01, 0x03];
     for bytes in [
         &committed_without_visibility[..],
         &indeterminate_with_reason,
@@ -166,6 +153,14 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
 #[test]
 fn transaction_status_accepts_only_numeric_contract_values() {
     let committed = [0x84, 0x00, 0x01, 0x01, 0x00, 0x07, 0xc3, 0x08, 0x00];
+    assert_eq!(
+        wire_encode(&TransactionInfo {
+            status: TransactionStatus::Committed,
+            ..minimal()
+        })
+        .unwrap(),
+        committed
+    );
     assert_eq!(
         wire_decode::<TransactionInfo>(&committed).unwrap().status,
         TransactionStatus::Committed

@@ -309,6 +309,53 @@
     "error": "decode"
   },
   {
+    "name": "wire-fault-member10-too-many",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "reject",
+    "hex": "82000a0a91a0",
+    "error": "decode"
+  },
+  {
+    "name": "wire-fault-member10-nested",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "reject",
+    "hex": "82000a0a9182000a0a91",
+    "error": "decode"
+  },
+  {
+    "name": "wire-fault-path-needs-repo",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "reject",
+    "hex": "82000a039101",
+    "error": "decode"
+  },
+  {
+    "name": "wire-fault-member-one-refused",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "reject",
+    "hex": "82000a01c0",
+    "error": "decode"
+  },
+  {
+    "name": "repl-error-numeric-code",
+    "family": "admin",
+    "type": "ReplResponse",
+    "kind": "accept",
+    "hex": "8102820001010a"
+  },
+  {
+    "name": "repl-error-message-member-refused",
+    "family": "admin",
+    "type": "ReplResponse",
+    "kind": "reject",
+    "hex": "8102820001010a02a16d",
+    "error": "decode"
+  },
+  {
     "name": "repl-request-hello",
     "family": "admin",
     "type": "ReplRequest",
@@ -2556,21 +2603,21 @@
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "accept",
-    "hex": "8300010007c3"
+    "hex": "830001010107c3"
   },
   {
     "name": "transaction-info-populated",
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "accept",
-    "hex": "880007010a0081000601000a0505060607c2"
+    "hex": "8800070101010281000a0306048100060505060607c2"
   },
   {
     "name": "transaction-info-indeterminate",
     "family": "TransactionInfo",
     "type": "TransactionInfo",
     "kind": "accept",
-    "hex": "860008020a00050109060a07c2"
+    "hex": "8600080201020481000a0509060a07c2"
   },
   {
     "name": "transaction-info-committed-visible",
@@ -4825,7 +4872,7 @@
     "family": "SubscriptionResultValue",
     "type": "SubscriptionResultValue",
     "kind": "accept",
-    "hex": "81098300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29"
+    "hex": "81098300c301010381000a"
   },
   {
     "name": "subresultvalue-unsubscribe-seven",
@@ -4860,7 +4907,15 @@
     "family": "SubscribeGrant",
     "type": "SubscribeGrant",
     "kind": "accept",
-    "hex": "8300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29"
+    "hex": "8300c301010381000a"
+  },
+  {
+    "name": "subscribe-grant-cap-refusal-named-rejected",
+    "family": "SubscribeGrant",
+    "type": "SubscribeGrant",
+    "kind": "reject",
+    "hex": "8300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29",
+    "error": "decode"
   },
   {
     "name": "unsubscribe-grant-seven",
@@ -4881,42 +4936,42 @@
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81008500a57573657273010002a16b032a04070500"
+    "hex": "81008600a57573657273010002a16b032a04070500"
   },
   {
     "name": "subdata-live-records-absent-value",
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81008400a57573657273010002a16b040300"
+    "hex": "81008500a57573657273010002a16b040300"
   },
   {
     "name": "subdata-live-records-present-nil",
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81008500a57573657273010002a16b03c004070500"
+    "hex": "81008600a57573657273010002a16b03c004070500"
   },
   {
     "name": "subdata-keys-delete",
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81018400a57573657273010102a16b030900"
+    "hex": "81018500a57573657273010102a16b030900"
   },
   {
     "name": "subdata-snapshot-records",
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81008500a57573657273010002a16b0381a35f6964a16b040000"
+    "hex": "81008600a57573657273010002a16b0381a35f6964a16b040000"
   },
   {
     "name": "subdata-snapshot-keys",
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "81018400a57573657273010002a16b030000"
+    "hex": "81018500a57573657273010002a16b030000"
   },
   {
     "name": "subdata-reactive-success-minimal",
@@ -4930,21 +4985,21 @@
     "family": "SubscriptionData",
     "type": "SubscriptionData",
     "kind": "accept",
-    "hex": "8103810081000a"
+    "hex": "810381000a"
   },
   {
     "name": "subscriptionrecord-live-put",
     "family": "SubscriptionRecord",
     "type": "SubscriptionRecord",
     "kind": "accept",
-    "hex": "8500a57573657273010002a16b032a04070500"
+    "hex": "8600a57573657273010002a16b032a04070500"
   },
   {
     "name": "subscriptionkeyrecord-delete",
     "family": "SubscriptionKeyRecord",
     "type": "SubscriptionKeyRecord",
     "kind": "accept",
-    "hex": "8400a57573657273010102a16b030900"
+    "hex": "8500a57573657273010102a16b030900"
   },
   {
     "name": "reactiveerror-x",
@@ -5178,19 +5233,5 @@
     "kind": "reject",
     "error": "decode",
     "hex": "81090285"
-  },
-  {
-    "name": "subscription-record-source-ordinal",
-    "family": "SubscriptionRecord",
-    "type": "SubscriptionRecord",
-    "kind": "accept",
-    "hex": "81008500a57573657273010002a16b032a04070500"
-  },
-  {
-    "name": "subscription-key-source-ordinal",
-    "family": "SubscriptionKeyRecord",
-    "type": "SubscriptionKeyRecord",
-    "kind": "accept",
-    "hex": "81018500a57573657273010002a16b03090400"
   }
 ]

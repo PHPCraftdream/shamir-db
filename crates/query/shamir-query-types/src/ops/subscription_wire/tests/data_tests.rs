@@ -13,17 +13,17 @@ use crate::ops::subscription_wire::{
 };
 
 /// §2 row "Live Records": users put k=42 v7.
-const RECORDS_HEX: &str = "81008500a57573657273010002a16b032a04070500";
+const RECORDS_HEX: &str = "81008600a57573657273010002a16b032a04070500";
 /// §2 row "omitted value": put v3 with no value member (id 3 absent).
-const RECORDS_NO_VALUE_HEX: &str = "81008400a57573657273010002a16b04030500";
-/// §2 present nil: id 3 present with `c0`, map stays len 5.
-const RECORDS_PRESENT_NIL_HEX: &str = "81008500a57573657273010002a16b03c004070500";
-/// §2 row "Keys Delete" v9: four-field map, op tag 1, no value id.
-const KEYS_DELETE_HEX: &str = "81018400a57573657273010102a16b03090400";
+const RECORDS_NO_VALUE_HEX: &str = "81008500a57573657273010002a16b04030500";
+/// §2 present nil: id 3 present with `c0`, map stays len 6.
+const RECORDS_PRESENT_NIL_HEX: &str = "81008600a57573657273010002a16b03c004070500";
+/// §2 row "Keys Delete" v9: five-field map, op tag 1, no value id.
+const KEYS_DELETE_HEX: &str = "81018500a57573657273010102a16b03090400";
 /// §2 snapshot Records: value `{"_id": "k"}`, commit_version 0.
-const SNAPSHOT_RECORDS_HEX: &str = "81008500a57573657273010002a16b0381a35f6964a16b04000500";
-/// §2 snapshot Keys: four-field map with version 0.
-const SNAPSHOT_KEYS_HEX: &str = "81018400a57573657273010002a16b03000400";
+const SNAPSHOT_RECORDS_HEX: &str = "81008600a57573657273010002a16b0381a35f6964a16b04000500";
+/// §2 snapshot Keys: five-field map with version 0.
+const SNAPSHOT_KEYS_HEX: &str = "81018500a57573657273010002a16b03000400";
 /// §2 reactive success: bare BatchResponse `{0:7, 1:{}, 2:[], 4:5}`.
 const REACTIVE_SUCCESS_HEX: &str = "8102840007018002900405";
 /// §2 reactive failure: `{3: {0: {0: 10}}}` uses numeric WireFault.
@@ -32,7 +32,7 @@ const REACTIVE_ERROR_HEX: &str = "810381000a";
 const HEX_KEY_FRAGMENT_HEX: &str = "a26331";
 /// §2 two-layer Event prefix: outer Event whose `data` bin claims the
 /// 21-byte `RECORDS_HEX` vector.
-const TWO_LAYER_EVENT_PREFIX_HEX: &str = "8400000101020203c413";
+const TWO_LAYER_EVENT_PREFIX_HEX: &str = "8400000101020203c415";
 /// §2 populated reactive parity: the committed 60-byte numeric body of
 /// `G::BATCH_RESPONSE_NUMERIC` (transcribed verbatim), prefixed by the
 /// two-byte union root `81 02`.
@@ -237,6 +237,7 @@ fn raw_key_rides_as_hex_text() {
         key: Value::Str("c1".to_owned()),
         value: Some(Value::Int(2)),
         commit_version: 3,
+        source_ordinal: 0,
     };
     let bytes = encode_subscription_data(&SubscriptionData::Records(record)).expect("encode");
     let needle = hex(HEX_KEY_FRAGMENT_HEX);

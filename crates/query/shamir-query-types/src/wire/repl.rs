@@ -145,6 +145,6 @@ pub enum ReplResponse {
         /// Current leader epoch — followers fence on regressions.
         leader_epoch: u64,
         /// Stable numeric fault; no prose or repository detail is echoed.
-        fault: crate::wire::WireFault,
+        fault_code: crate::wire::WireFaultCode,
     },
 }

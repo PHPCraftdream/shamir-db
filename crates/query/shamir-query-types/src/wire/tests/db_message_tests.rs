@@ -418,7 +418,7 @@ fn tx_committed_with_error_response_roundtrip() {
     assert_eq!(tx.get("status").and_then(QueryValue::as_i64), Some(0),);
     assert_eq!(
         tx.get("error")
-            .and_then(|v| v.get(0))
+            .and_then(|v| v.get("0"))
             .and_then(QueryValue::as_i64),
         Some(10),
     );

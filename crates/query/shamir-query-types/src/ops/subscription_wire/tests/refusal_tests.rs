@@ -101,16 +101,16 @@ fn malformed_inner_data_is_refused() {
 #[test]
 fn data_field_rules_are_enforced() {
     assert_refused(decode_subscription_data(&hex(
-        "81008500a57573657273010202a16b032a0407",
+        "81018600a57573657273010202a16b032a040700",
     )));
     assert_refused(decode_subscription_data(&hex(
-        "81018500a57573657273010102a16b03090400",
+        "81018600a57573657273010102a16b0309040500",
     )));
     assert_refused(decode_subscription_data(&hex(
-        "81018400a57573657273010102a16b0403",
+        "81018400a57573657273010102a16b0309",
     )));
     assert_refused(decode_subscription_data(&hex(
-        "81008400a57573657273010002a16b0303",
+        "81008500a57573657273010002a16b0303",
     )));
 }
 

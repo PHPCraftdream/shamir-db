@@ -222,7 +222,7 @@ fn transaction_info_indeterminate_roundtrip() {
     assert_eq!(qv.get("status").and_then(QueryValue::as_i64), Some(2));
     assert_eq!(
         qv.get("error")
-            .and_then(|v| v.get(0))
+            .and_then(|v| v.get("0"))
             .and_then(QueryValue::as_i64),
         Some(10)
     );
@@ -254,7 +254,7 @@ fn transaction_info_committed_with_error_roundtrip() {
         let qv = to_qv(&info);
         assert_eq!(
             qv.get("error")
-                .and_then(|v| v.get(0))
+                .and_then(|v| v.get("0"))
                 .and_then(QueryValue::as_i64),
             Some(10),
         );
