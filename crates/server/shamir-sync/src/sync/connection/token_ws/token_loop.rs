@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde::Serialize;
-use shamir_connect::common::envelope::RequestEnvelopeView;
+use shamir_connect::common::envelope::{RequestEnvelopeView, ROLE_ERROR, ROLE_RESPONSE};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::token::Endpoint;
 use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
@@ -34,33 +34,22 @@ const TOKEN_WS_REVALIDATE_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a closed connection keeps draining the peer before its socket is released.
 const CLOSE_LINGER: Duration = Duration::from_secs(1);
 
-/// Context shared with the token WebSocket request loop.
-#[derive(Serialize)]
 pub struct ErrorReply<'a> {
-    #[serde(rename = "rid", skip_serializing_if = "Option::is_none")]
     pub rid: Option<u32>,
     pub error: &'a str,
-}
-
-#[derive(Serialize)]
-struct SuccessReply<'a> {
-    #[serde(rename = "rid", skip_serializing_if = "Option::is_none")]
-    rid: Option<u32>,
-    #[serde(with = "serde_bytes")]
-    res: &'a [u8],
 }
 
 pub fn encode_prereserved<T: Serialize>(value: &T) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(256);
     bytes.extend_from_slice(&[0; 4]);
-    rmp_serde::encode::write_named(&mut bytes, value).ok()?;
+    rmp_serde::encode::write(&mut bytes, value).ok()?;
     let payload_len = u32::try_from(bytes.len() - 4).ok()?;
     bytes[..4].copy_from_slice(&payload_len.to_be_bytes());
     Some(bytes)
 }
 
 fn error_message(rid: Option<u32>, code: &'static str) -> Option<WriterMsg> {
-    encode_prereserved(&ErrorReply { rid, error: code }).map(|bytes| WriterMsg::Reply(bytes, None))
+    encode_prereserved(&(ROLE_ERROR, rid, code)).map(|bytes| WriterMsg::Reply(bytes, None))
 }
 
 async fn send_internal_error(sender: &mpsc::Sender<WriterMsg>, rid: Option<u32>) {
@@ -308,14 +297,14 @@ pub async fn run_token_halves<R, W>(
         };
         if !envelope
             .session_id_array()
-            .is_ok_and(|sid| sid == &ctx.session.session_id)
+            .is_ok_and(|sid| sid == ctx.session.session_id)
         {
             close.set_code(4010);
             drop(permit);
             break 'connection;
         }
         let request_id = envelope.request_id;
-        let request_bytes = envelope.req.to_vec();
+        let request_bytes = envelope.req;
         let service = Arc::clone(&ctx.service);
         let grant = Arc::clone(&ctx.grant);
         let session = Arc::clone(&ctx.session);
@@ -399,10 +388,11 @@ pub async fn run_token_halves<R, W>(
                 match result {
                     Ok(response) => {
                         let response_bytes = response;
-                        let Some(bytes) = encode_prereserved(&SuccessReply {
-                            rid: request_id,
-                            res: &response_bytes,
-                        }) else {
+                        let Some(bytes) = encode_prereserved(&(
+                            ROLE_RESPONSE,
+                            request_id,
+                            serde_bytes::Bytes::new(&response_bytes),
+                        )) else {
                             return send_internal_error(&sender, request_id).await;
                         };
                         let message = WriterMsg::Reply(bytes, budget);
@@ -412,10 +402,11 @@ pub async fn run_token_halves<R, W>(
                         metrics::counter!("shamir_token_request_denied_total", "endpoint" => "ws")
                             .increment(1);
                         let Some(response) = denied_body(code, codec).and_then(|res| {
-                            encode_prereserved(&SuccessReply {
-                                rid: request_id,
-                                res: &res,
-                            })
+                            encode_prereserved(&(
+                                ROLE_RESPONSE,
+                                request_id,
+                                serde_bytes::Bytes::new(&res),
+                            ))
                         }) else {
                             return send_internal_error(&sender, request_id).await;
                         };

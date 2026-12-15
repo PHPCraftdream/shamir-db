@@ -181,7 +181,7 @@ pub async fn dispatch_request_view<H: RequestHandler + ?Sized, F: Fn(&[u8; 16]) 
     let sid = view.session_id_array()?;
     let now_ns = crate::common::time::UnixNanos::try_now()?.as_u64();
 
-    let session: Arc<Session> = match store.lookup_at(sid, now_ns) {
+    let session: Arc<Session> = match store.lookup_at(&sid, now_ns) {
         Some(s) => s,
         None => {
             return Ok(DispatchOutcome::Error(ErrorEnvelope::new(
@@ -193,7 +193,7 @@ pub async fn dispatch_request_view<H: RequestHandler + ?Sized, F: Fn(&[u8; 16]) 
 
     let user_invalid_before = lookup_tickets_invalid_before_ns(&session.user_id);
     if !session.is_valid_for_user(user_invalid_before) {
-        store.remove(sid);
+        store.remove(&sid);
         return Ok(DispatchOutcome::Error(ErrorEnvelope::new(
             view.request_id,
             "session_invalidated",
@@ -213,7 +213,7 @@ pub async fn dispatch_request_view<H: RequestHandler + ?Sized, F: Fn(&[u8; 16]) 
     // Application-level dispatch — async, no blocking bridge needed.
     // Same rid forwarding as [`dispatch_request`] (R4b-1).
     match handler
-        .handle_with_request_id(&session, view.req, conn, view.request_id)
+        .handle_with_request_id(&session, &view.req, conn, view.request_id)
         .await
     {
         Ok(res_bytes) => Ok(DispatchOutcome::Response(ResponseEnvelope::ok(

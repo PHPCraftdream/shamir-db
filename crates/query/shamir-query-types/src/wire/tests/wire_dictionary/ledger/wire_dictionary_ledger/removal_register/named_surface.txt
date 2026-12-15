@@ -6,12 +6,13 @@
 # The four counters below must each reach EXACTLY zero at release (report
 # section 4 item 1); until then they are pinned with the value OBSERVED in the
 # tree at this baseline and may only be lowered, never paid for by a removal.
-# The plan's owner questions (section 5: outer envelopes, auth frames, HTTP
-# login, observability, napi Buffer ABI, shell output, replication event
+# The plan's owner questions (section 5: auth frames, HTTP login, observability, napi Buffer ABI, shell output, replication event
 # interior, local contracts) are OPEN: no identity below covers them, and
 # nothing in this register decides them. Local-only named codecs (shell
 # projection, WASM guest, storage/signing bytes) are deliberately NOT counted
 # here; they only appear in the mechanical [tokens] baseline.
+# B4-R pins post-auth numeric envelope roles: request=0, response=1, error=2,
+# push=3. SCRAM/resume wire identities are outside this lane.
 #
 # Identity row columns (TAB separated, sorted and unique by the whole row):
 #   class      emitter | acceptor | selector | fixture  (the four counters)
@@ -37,7 +38,7 @@ fixture	6
 selector	12
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
 [identities]
-acceptor	client-mux	DbResponse	s2c	-	classify_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	classify_frame	live
+acceptor	client-mux	SessionEnvelope	s2c	-	decode_frame	-	rust-mux	crates/client/shamir-client/src/client/session/mux/reader.rs	decode_frame	retired
 acceptor	db-body	DbRequest	c2s	-	decode_db_request_named	-	server-db-handler	crates/query/shamir-query-types/src/wire/preflight/request_decode.rs	BodyCodec::Named	live
 acceptor	db-rest	DbRequest	c2s	-	named_body_is_one_value	-	http-rest-executor	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	named_body_is_one_value	live
 acceptor	native-db	DbRequest	c2s	-	native_handler_named_decode	-	server-db-handler	crates/server/shamir-server/src/engine/db_handler/repo_admin/native_handler.rs	BodyCodec::Named	live
@@ -59,8 +60,8 @@ emitter	subscription-ack	DbResponse	s2c	subscribe_handler_encode_reply	-	-	grant
 emitter	subscription-bridge	SubscriptionPush.data.bin	s2c	BridgeProfile::from_request	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/core/profile.rs	BodyCodec::Named	live
 emitter	subscription-cache	SubscriptionData	s2c	deliver_cache_named	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/cache/deliver_cache.rs	BodyCodec	live
 emitter	subscription-reactive	QueryResult.value	s2c	reactive_nested_named	-	-	ts-named-grant-scan	crates/server/shamir-server/src/engine/subscriptions/flow/reactive.rs	to_vec_named	live
-emitter	sync-request-loop	SessionResponse	s2c	request_loop_write_named	-	-	native-client	crates/server/shamir-sync/src/sync/connection/request_loop.rs	write_named	live
-emitter	token-ws	DbResponse	s2c	token_loop_write_named	-	-	token-ws-client	crates/server/shamir-sync/src/sync/connection/token_ws/token_loop.rs	write_named	live
+emitter	sync-request-loop	SessionEnvelope	s2c	request_loop_write_numeric	-	-	native-client	crates/server/shamir-sync/src/sync/connection/request_loop.rs	write_named	retired
+emitter	token-ws	SessionEnvelope	s2c	token_loop_write_numeric	-	-	token-ws-client	crates/server/shamir-sync/src/sync/connection/token_ws/token_loop.rs	write_named	retired
 fixture	builder-wire-ops-matrix	BatchRequest	c2s	builder-fixture-writer	-	wire_ops_matrix	query-builder-tests	crates/query/shamir-query-builder/tests/wire_ops_matrix.rs	to_vec_named	live
 fixture	e2e-legacy-capture	DbRequest.Ping	c2s	old-named-client	-	captured_named_ping_body	e2e-matrix	crates/devtools/shamir-e2e/tests/matrix/legacy/fixture.rs	captured_named_ping_body	live
 fixture	python-reference-datadir	DbResponse.Pong	s2c	reference-datadir-verifier	-	-	ci-reference-datadir	scripts/runners/make_reference_datadir.py	pong	live
