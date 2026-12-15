@@ -1,5 +1,4 @@
 use shamir_collections::{new_map, TMap};
-use shamir_types::types::value::QueryValue;
 
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{

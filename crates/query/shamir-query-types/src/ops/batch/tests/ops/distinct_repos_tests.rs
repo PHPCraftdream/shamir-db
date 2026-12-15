@@ -2,7 +2,6 @@
 //! bodies (#660).
 
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 use crate::batch::{
     distinct_repos, BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding,

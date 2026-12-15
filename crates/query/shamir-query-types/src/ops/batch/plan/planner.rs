@@ -406,7 +406,7 @@ impl BatchPlanner {
                         );
                     if invalid {
                         return Err(BatchError::InvalidCondCondition {
-                            alias: alias,
+                            alias,
                             message: "field-based comparisons are not meaningful inside `$cond`'s condition when used in a write value (no record exists) — use Filter::ValueCompare for value-vs-value comparisons instead".to_string(),
                         });
                     }

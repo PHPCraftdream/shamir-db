@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use shamir_types::types::value::QueryValue;
 
-use super::{Cond, FilterExpr, FnCall, IdPath};
+use super::{Cond, FilterExpr, FnCall};
 use crate::read::{BindingSlot, FieldTarget, NavStep, OpSlot, RefStep};
 
 #[path = "../filter_value_decoder.rs"]

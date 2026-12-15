@@ -66,7 +66,6 @@ use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::DbRequest;
 use crate::TableRef;
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 // ---------------------------------------------------------------------------
 // Sample values

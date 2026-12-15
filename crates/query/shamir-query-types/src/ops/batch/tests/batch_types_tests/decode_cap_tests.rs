@@ -13,7 +13,7 @@ use crate::batch::{
 };
 use crate::read::{OpSlot, ReadQuery};
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
+use crate::wire::CURRENT_QUERY_LANG_VERSION;
 use crate::write::InsertOp;
 use crate::TableRef;
 

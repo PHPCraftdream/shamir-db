@@ -2,7 +2,6 @@
 
 use shamir_collections::TMap;
 use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, ResultEncoding};
 use crate::filter::FilterValue;

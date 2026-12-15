@@ -28,7 +28,6 @@
 use rmp::encode::{write_array_len, write_bool, write_map_len, write_nil, write_str, write_uint};
 use shamir_collections::TMap;
 use shamir_types::mpack;
-use shamir_types::types::value::QueryValue;
 
 use crate::admin::{CreateIndexOp, CreateTableOp};
 use crate::batch::{
