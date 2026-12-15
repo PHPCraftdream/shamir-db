@@ -30,6 +30,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::ops::batch::batch_response::BatchResponse;
+use crate::ops::subscription_wire::error::SubscriptionWireError;
 use crate::wire::codec::{wire_decode, wire_encode};
 use shamir_types::types::value::Value;
 

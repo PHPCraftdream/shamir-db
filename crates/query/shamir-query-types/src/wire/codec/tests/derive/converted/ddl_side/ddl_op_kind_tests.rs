@@ -87,7 +87,6 @@ const RENAME_INDEX2: &[u8] = &[
     0x81, 0x09, 0x82, 0x00, 0xa7, 0x6f, 0x6c, 0x64, 0x5f, 0x66, 0x74, 0x73, 0x01, 0xa7, 0x6e, 0x65,
     0x77, 0x5f, 0x66, 0x74, 0x73,
 ];
-const OTHER: &[u8] = &[0x81, 0x0a];
 
 #[test]
 fn ddl_op_kind_variants_have_exact_numeric_and_named_bytes() {
@@ -194,7 +193,7 @@ fn ddl_op_kind_variants_have_exact_numeric_and_named_bytes() {
             },
             RENAME_INDEX2,
         ),
-        (DdlOpKind::Other, DdlOpKindTwin::Other, OTHER),
+        (DdlOpKind::Other, DdlOpKindTwin::Other, &[0x81, 0x0a][..]),
     ];
 
     assert_eq!(cases.len(), 11);

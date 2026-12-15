@@ -1,7 +1,7 @@
 use serde::Serialize;
 use shamir_types::types::value::QueryValue;
 
-use crate::batch::{TransactionInfo, VisibilityPendingReason, VisibilityState};
+use crate::batch::{TransactionInfo, TransactionStatus, VisibilityPendingReason, VisibilityState};
 use crate::read::{QueryResult, VisibilityDependencyCode, VisibilityDependencyPending};
 
 /// Old-protocol fixture: a result as peers encoded it before the receipt field.
@@ -13,7 +13,7 @@ struct LegacyResult {
 #[derive(Serialize)]
 struct MalformedReceipt {
     tx_id: u64,
-    status: &'static str,
+    status: TransactionStatus,
     commit_version: u64,
     materialized: bool,
 }
@@ -50,8 +50,8 @@ fn receipts_roundtrip_absence_visible_pending_and_durability_warning() {
         let decoded: QueryResult = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!(decoded, result);
         let wire = named(&result);
-        assert_eq!(wire["receipt"]["status"].as_str(), Some("committed"));
-        assert_eq!(wire["receipt"]["error"].as_str(), Some("wal_durability"));
+        assert_eq!(wire["receipt"]["status"].as_i64(), Some(0));
+        assert_eq!(wire["receipt"]["error"][0].as_i64(), Some(10));
         assert!(wire["receipt"].get("visibility").is_some());
     }
     let legacy = rmp_serde::to_vec_named(&LegacyResult {
@@ -79,7 +79,7 @@ fn dependency_failure_has_stable_code_and_lossless_positions() {
         records: Vec::new(),
         receipt: MalformedReceipt {
             tx_id: 7,
-            status: "committed",
+            status: TransactionStatus::Committed,
             commit_version: 43,
             materialized: false,
         },

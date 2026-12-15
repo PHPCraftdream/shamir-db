@@ -201,9 +201,15 @@ impl TransactionInfo {
     /// can fail this check because of it.
     pub fn validate(&self) -> Result<(), &'static str> {
         match (self.status, self.visibility) {
-            (TransactionStatus::Committed, Some(visibility)) if self.reason.is_none() => visibility.validate(),
+            (TransactionStatus::Committed, Some(visibility)) if self.reason.is_none() => {
+                visibility.validate()
+            }
             (TransactionStatus::Aborted, None) => Ok(()),
-            (TransactionStatus::Indeterminate, None) if self.reason.is_none() && self.commit_version.is_some() => Ok(()),
+            (TransactionStatus::Indeterminate, None)
+                if self.reason.is_none() && self.commit_version.is_some() =>
+            {
+                Ok(())
+            }
             _ => Err("malformed transaction visibility metadata"),
         }
     }

@@ -297,23 +297,3 @@ mod tests {
         assert_eq!(fault.path.unwrap().segments().len(), 2);
     }
 }
-/// Constructor for a field-scoped fault.
-pub fn field_fault(
-    code: WireFaultCode,
-    repo: u64,
-    path: Vec<u64>,
-) -> Result<WireFault, &'static str> {
-    if path.is_empty() {
-        return Err("fault path must not be empty");
-    }
-    let mut ids = Vec::with_capacity(path.len());
-    for id in path {
-        ids.push(FieldId::new(id).ok_or("fault path contains invalid field id")?);
-    }
-    let path = IdPath::new(ids).ok_or("fault path must not be empty")?;
-    Ok(WireFault {
-        path: Some(path),
-        repo: Some(repo),
-        ..WireFault::code(code)
-    })
-}

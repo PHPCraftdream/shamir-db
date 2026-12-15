@@ -170,10 +170,7 @@ fn transaction_info_committed_roundtrip() {
     assert!(info.materialized);
 
     let qv = to_qv(&info);
-    assert_eq!(
-        qv.get("status").and_then(QueryValue::as_str),
-        Some("committed")
-    );
+    assert_eq!(qv.get("status").and_then(QueryValue::as_i64), Some(0));
     assert_eq!(
         qv.get("materialized").and_then(QueryValue::as_bool),
         Some(true)
@@ -185,7 +182,7 @@ fn transaction_info_committed_roundtrip() {
         rmp_serde::to_vec_named(&info).unwrap(),
         rmp_serde::to_vec_named(&mpack!({
             "tx_id": 42_i64,
-            "status": "committed",
+            "status": 0_i64,
             "snapshot_version": 100_i64,
             "commit_version": 105_i64,
             "materialized": true,
@@ -200,17 +197,16 @@ fn transaction_info_committed_roundtrip() {
 fn transaction_info_aborted_roundtrip() {
     let info = TransactionInfo::aborted(7, "tx_conflict");
     assert!(!info.is_committed());
-    assert_eq!(info.reason, Some("tx_conflict".to_string()));
+    assert_eq!(
+        info.reason,
+        Some(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal
+        ))
+    );
 
     let qv = to_qv(&info);
-    assert_eq!(
-        qv.get("status").and_then(QueryValue::as_str),
-        Some("aborted")
-    );
-    assert_eq!(
-        qv.get("reason").and_then(QueryValue::as_str),
-        Some("tx_conflict")
-    );
+    assert_eq!(qv.get("status").and_then(QueryValue::as_i64), Some(1));
+    assert_eq!(qv.get("reason").and_then(QueryValue::as_i64), None);
     assert!(info.error.is_none());
     assert!(qv.get("error").is_none());
     assert_eq!(from_qv::<TransactionInfo>(qv), info);
@@ -223,13 +219,12 @@ fn transaction_info_indeterminate_roundtrip() {
     assert_eq!(info.validate(), Ok(()));
 
     let qv = to_qv(&info);
+    assert_eq!(qv.get("status").and_then(QueryValue::as_i64), Some(2));
     assert_eq!(
-        qv.get("status").and_then(QueryValue::as_str),
-        Some("indeterminate")
-    );
-    assert_eq!(
-        qv.get("error").and_then(QueryValue::as_str),
-        Some("wal_outcome_unknown")
+        qv.get("error")
+            .and_then(|v| v.get(0))
+            .and_then(QueryValue::as_i64),
+        Some(10)
     );
     assert!(qv.get("reason").is_none());
     assert!(qv.get("commit_version").is_some());
@@ -238,7 +233,9 @@ fn transaction_info_indeterminate_roundtrip() {
 
     // Malformed indeterminate forms must fail validation.
     let with_reason = TransactionInfo {
-        reason: Some("wal_requires_reopen".into()),
+        reason: Some(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal,
+        )),
         ..info.clone()
     };
     assert!(with_reason.validate().is_err());
@@ -256,8 +253,10 @@ fn transaction_info_committed_with_error_roundtrip() {
             TransactionInfo::committed_with_error(9, 200, 207, materialized, "wal_durability");
         let qv = to_qv(&info);
         assert_eq!(
-            qv.get("error").and_then(QueryValue::as_str),
-            Some("wal_durability"),
+            qv.get("error")
+                .and_then(|v| v.get(0))
+                .and_then(QueryValue::as_i64),
+            Some(10),
         );
         assert!(qv.get("reason").is_none());
         let back: TransactionInfo = from_qv(qv);
@@ -278,10 +277,7 @@ fn transaction_info_deferred_materialization_roundtrip() {
     assert!(!info.materialized);
 
     let qv = to_qv(&info);
-    assert_eq!(
-        qv.get("status").and_then(QueryValue::as_str),
-        Some("committed")
-    );
+    assert_eq!(qv.get("status").and_then(QueryValue::as_i64), Some(0));
     assert_eq!(
         qv.get("materialized").and_then(QueryValue::as_bool),
         Some(false)
@@ -299,7 +295,7 @@ fn transaction_info_missing_materialized_defaults_true() {
     // common case (materialized=true), not a deferred commit.
     let qv = mpack!({
         "tx_id": 5_i64,
-        "status": "committed",
+        "status": 0_i64,
         "snapshot_version": 100_i64,
         "commit_version": 105_i64,
         "visibility": {

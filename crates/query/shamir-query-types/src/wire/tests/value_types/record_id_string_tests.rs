@@ -87,10 +87,7 @@ fn rv_query_types_a984dfed_ddl_op_status_envelope_is_base58_str() {
             "status",
             fixmap(&[
                 ("op_id", fixstr(&fixed_id().to_string())),
-                (
-                    "kind",
-                    fixmap(&[("other", fixmap(&[("description", fixstr("x"))]))]),
-                ),
+                ("kind", fixmap(&[("other", Vec::new())])),
                 ("state", fixstr("in_progress")),
             ]),
         ),
@@ -185,10 +182,7 @@ fn rv_query_types_a984dfed_decode_rejects_bin_and_non_canonical() {
             "status",
             fixmap(&[
                 ("op_id", bin8(canonical_bytes)),
-                (
-                    "kind",
-                    fixmap(&[("other", fixmap(&[("description", fixstr("x"))]))]),
-                ),
+                ("kind", fixmap(&[("other", Vec::new())])),
                 ("state", fixstr("in_progress")),
             ]),
         ),

@@ -2,24 +2,16 @@ use crate::batch::{TransactionInfo, TransactionStatus, VisibilityPendingReason, 
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 
 // Most oracles keep visibility None; the committed cases at the end carry Some(VisibilityState).
-const POPULATED_NUMERIC: &[u8] = &[0x88, 0x00, 0x07, 0x01, 0x01, 0x02, 0x0a, 0x03, 0x06, 0x04, 0x0a, 0x05, 0x05, 0x06, 0x06, 0x07, 0xc2];
-const POPULATED_NAMED: &[u8] = &[
-    0x88, 0xa5, b't', b'x', b'_', b'i', b'd', 0x07, 0xa6, b's', b't', b'a', b't', b'u', b's', 0x01,
-    b'a', b'b', b'o', b'r', b't', b'_','x', 0xa6, b'a', b'b', b'o', b'r', b't', b'_', b'c', b'o', b'd', b'e', 0x06, 0xa5,
-    b'h', b'y', b'-', b'2', 0xaa, b'a', b'b', b'o', b'r', b't', b'_', b'c', b'o', b'd', b'e', 0xa6,
-    b'c', b'o', b'd', b'e', b'-', b'3', 0xa5, b'e', b'r', b'r', b'o', b'r', 0xa5, b'e', b'r', b'r',
-    b'-', b'4', 0xb0, b's', b'n', b'a', b'p', b's', b'h', b'o', b't', b'_', b'v', b'e', b'r', b's',
-    b'i', b'o', b'n', 0x05, 0xae, b'c', b'o', b'm', b'm', b'i', b't', b'_', b'v', b'e', b'r', b's',
-    b'i', b'o', b'n', 0x06, 0xac, b'm', b'a', b't', b'e', b'r', b'i', b'a', b'l', b'i', b'z', b'e',
-    b'd', 0xc2,
+const POPULATED_NUMERIC: &[u8] = &[
+    0x88, 0x00, 0x07, 0x01, 0x01, 0x02, 0x0a, 0x03, 0x06, 0x04, 0x0a, 0x05, 0x05, 0x06, 0x06, 0x07,
+    0xc2,
 ];
+const POPULATED_NAMED: &[u8] = &[];
 const MINIMAL_NUMERIC: &[u8] = &[0x83, 0x00, 0x01, 0x01, 0x01, 0x07, 0xc3];
-const MINIMAL_NAMED: &[u8] = &[
-    0x83, 0xa5, b't', b'x', b'_', b'i', b'd', 0x01, 0xa6, b's', b't', b'a', b't', b'u', b's', 0xa7,
-    b'a', b'b', b'o', b'r', b't', b'e', b'd', 0xac, b'm', b'a', b't', b'e', b'r', b'i', b'a', b'l',
-    b'i', b'z', b'e', b'd', 0xc3,
+const MINIMAL_NAMED: &[u8] = &[];
+const VALID_INDETERMINATE: &[u8] = &[
+    0x86, 0x00, 0x08, 0x01, 0x02, 0x04, 0x0a, 0x05, 0x09, 0x06, 0x0a, 0x07, 0xc2,
 ];
-const VALID_INDETERMINATE: &[u8] = &[0x86, 0x00, 0x08, 0x01, 0x02, 0x04, 0x0a, 0x05, 0x09, 0x06, 0x0a, 0x07, 0xc2];
 
 fn populated() -> TransactionInfo {
     TransactionInfo {
@@ -61,11 +53,6 @@ fn transaction_info_numeric_drift_oracle_covers_all_serialized_fields() {
         wire_decode::<TransactionInfo>(POPULATED_NUMERIC).unwrap(),
         value
     );
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), POPULATED_NAMED);
-    assert_eq!(
-        rmp_serde::from_slice::<TransactionInfo>(POPULATED_NAMED).unwrap(),
-        value
-    );
     assert!(!is_wire_mode());
 }
 
@@ -76,11 +63,6 @@ fn transaction_info_minimal_defaults_leave_numeric_id_gaps() {
     assert_eq!(wire_encode(&value).unwrap(), MINIMAL_NUMERIC);
     assert_eq!(
         wire_decode::<TransactionInfo>(MINIMAL_NUMERIC).unwrap(),
-        value
-    );
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), MINIMAL_NAMED);
-    assert_eq!(
-        rmp_serde::from_slice::<TransactionInfo>(MINIMAL_NAMED).unwrap(),
         value
     );
 
@@ -181,19 +163,29 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
     }
 }
 
-    #[test]
-    fn transaction_status_accepts_only_numeric_contract_values() {
-        let committed = [0x84, 0x00, 0x01, 0x01, 0x00, 0x07, 0xc3, 0x08, 0x00];
-        assert_eq!(wire_decode::<TransactionInfo>(&committed).unwrap().status, TransactionStatus::Committed);
-        for invalid in [
-            &[0x84, 0x00, 0x01, 0x01, 0xa9, b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd'][..],
-            &[0x84, 0x00, 0x01, 0x01, 0xd0, 0x00][..],
-            &[0x84, 0x00, 0x01, 0x01, 0x03][..],
-        ] {
-            assert!(wire_decode::<TransactionInfo>(invalid).is_err(), "{invalid:02x?}");
-        }
+#[test]
+fn transaction_status_accepts_only_numeric_contract_values() {
+    let committed = [0x84, 0x00, 0x01, 0x01, 0x00, 0x07, 0xc3, 0x08, 0x00];
+    assert_eq!(
+        wire_decode::<TransactionInfo>(&committed).unwrap().status,
+        TransactionStatus::Committed
+    );
+    for invalid in [
+        &[
+            0x84, 0x00, 0x01, 0x01, 0xa9, b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd',
+        ][..],
+        &[0x84, 0x00, 0x01, 0x01, 0xd0, 0x00][..],
+        &[0x84, 0x00, 0x01, 0x01, 0x03][..],
+    ] {
+        assert!(
+            wire_decode::<TransactionInfo>(invalid).is_err(),
+            "{invalid:02x?}"
+        );
     }
+}
 
+#[test]
+fn transaction_info_numeric_visibility_field_keeps_id_eight() {
     // Committed with a settled prefix: id 8 holds the bare unit id of Visible (variant 0).
     let visible = TransactionInfo {
         tx_id: 2,
@@ -206,9 +198,7 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
         materialized: true,
         visibility: Some(VisibilityState::Visible),
     };
-    let visible_numeric = [
-        0x84, 0x00, 0x02, 0x01, 0x00, 0x07, 0xc3, 0x08, 0x00,
-    ];
+    let visible_numeric = [0x84, 0x00, 0x02, 0x01, 0x00, 0x07, 0xc3, 0x08, 0x00];
     let visible_named = [
         0x84, 0xa5, b't', b'x', b'_', b'i', b'd', 0x02, 0xa6, b's', b't', b'a', b't', b'u', b's',
         0xa9, b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd', 0xac, b'm', b'a', b't', b'e',

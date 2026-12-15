@@ -394,10 +394,7 @@ fn tx_committed_response_carries_transaction_info() {
         Some("tx_committed")
     );
     let tx = v.get("transaction").expect("transaction key");
-    assert_eq!(
-        tx.get("status").and_then(QueryValue::as_str),
-        Some("committed")
-    );
+    assert_eq!(tx.get("status").and_then(QueryValue::as_i64), Some(0));
 
     let back: DbResponse = from_qv(v);
     assert!(matches!(
@@ -418,13 +415,12 @@ fn tx_committed_with_error_response_roundtrip() {
         Some("tx_committed"),
     );
     let tx = v.get("transaction").expect("transaction key");
+    assert_eq!(tx.get("status").and_then(QueryValue::as_i64), Some(0),);
     assert_eq!(
-        tx.get("status").and_then(QueryValue::as_str),
-        Some("committed"),
-    );
-    assert_eq!(
-        tx.get("error").and_then(QueryValue::as_str),
-        Some("wal_durability"),
+        tx.get("error")
+            .and_then(|v| v.get(0))
+            .and_then(QueryValue::as_i64),
+        Some(10),
     );
     assert_eq!(
         tx.get("commit_version").and_then(QueryValue::as_i64),
