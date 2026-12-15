@@ -71,3 +71,13 @@ text key is a separate large program (about nine lanes). See
    download/refresh and replication field bindings.
 3. Database, repository and table names stay text. Index field paths are field ids like every
    other field path (index names as identifiers: text unless a reason is found; to be flagged).
+
+## Field-key program: answers on documents and dictionary access (2026-12-15)
+
+1. `to_json` / `parse_json` over documents on the network channel: not needed. They are refused
+   there (typed refusal); a JSON text is user data and may stay a string, but no feature is
+   built around it.
+2. Dictionary access: the repository dictionary is issued to every principal that has access
+   to the repository (read or write), not to read-only principals only. Recommendation to
+   examine in lane L2: truncate the issued dictionary to the repositories and tables the
+   principal may access.
