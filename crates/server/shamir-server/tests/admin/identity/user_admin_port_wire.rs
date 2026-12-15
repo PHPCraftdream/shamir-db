@@ -149,12 +149,13 @@ async fn exec_batch_raw(
         db: "scratch".to_string(),
         batch: req.clone(),
     };
-    let req_bytes = rmp_serde::to_vec_named(&wire_req).expect("encode request");
+    let req_bytes =
+        shamir_query_types::wire::codec::wire_encode(&wire_req).expect("encode request");
     let res = handler
         .handle(session, &req_bytes, &ConnectionServices::without_push(0))
         .await
         .unwrap();
-    rmp_serde::from_slice(&res).expect("decode response")
+    shamir_query_types::wire::codec::wire_decode::<DbResponse>(&res).expect("decode response")
 }
 
 /// Execute a batch and extract the BatchResponse (panics if it's an Error).
