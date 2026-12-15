@@ -6,9 +6,9 @@ import { Query } from '../../../core/builders/read/query.js';
 import { createTokenWsClient } from '../token-ws-client.js';
 import { createTokenOperations } from '../../token-client.js';
 import { TokenTransportError } from '../../../core/protocol/token/errors.js';
-import { decodeTokenPayload } from '../../../core/protocol/token/ws.js';
 import { WireWriter } from '../../../core/support/wire-dict/primitives/writer.js';
 import type { WireValue } from '../../../core/support/wire-dict/primitives/reader.js';
+import { decodeDbRequest } from '../../../core/support/wire-dict/root/request.js';
 import { decodeRequestEnvelope } from '../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import {
   mockSessionEnvelope,
@@ -44,7 +44,7 @@ function numericBinding(): Uint8Array {
   return numericBytes({ entries: [{ key: 'ok', value: true }, { key: 'sid', value: new Uint8Array(32).fill(1) }, { key: 'expires_at_ns', value: 1n }] });
 }
 function numericReply(kind: number, fields: Array<{ key: number; value: WireValue }> = []): Uint8Array {
-  return numericBytes({ entries: [{ key: kind, value: { entries: fields } }] });
+  return numericBytes(fields.length === 0 ? kind : { entries: [{ key: kind, value: { entries: fields } }] });
 }
 function numericBatchReply(results: Record<string, WireValue> = {}): Uint8Array {
   return numericBytes({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: Object.entries(results).map(([key, value]) => ({ key, value })) } }, { key: 2, value: [] }, { key: 4, value: 1 }] } }] } }] });
@@ -72,7 +72,7 @@ describe('token websocket client regressions', () => {
     const live = client.db('db').runLive(batch);
     socket.onSend = (frame) => {
       if (socket.frames.length === 1) return;
-      const outer = decodeRequestEnvelope(frame); const request = decodeTokenPayload(outer.req) as { batch?: { queries?: Record<string, unknown> } };
+      const outer = decodeRequestEnvelope(frame); const request = decodeDbRequest(outer.req) as { batch?: { queries?: Record<string, unknown> } };
       if (request.batch?.queries?._unsub !== undefined) socket.receive({ rid: outer.requestId, res: numericBatchReply() });
     };
     const results: Record<string, WireValue> = {};
@@ -80,8 +80,8 @@ describe('token websocket client regressions', () => {
     socket.receive({ rid: 1, res: numericBatchReply(results) });
     const rejection = expect(live).rejects.toMatchObject({ code: 'token_limit_reached' }); await rejection;
     expect(socket.frames).toHaveLength(130);
-    const unsubscriptions = socket.frames.slice(1).map((frame) => decodeTokenPayload(decodeRequestEnvelope(frame).req) as { batch: { queries: { _unsub: { unsubscribe: number } } } });
-    const unsubscribedIds = unsubscriptions.map((request) => request.batch.queries._unsub.unsubscribe);
+    const unsubscriptions = socket.frames.slice(1).map((frame) => decodeDbRequest(decodeRequestEnvelope(frame).req) as { batch: { queries: { _unsub: { op: { unsubscribe: number } } } } });
+    const unsubscribedIds = unsubscriptions.map((request) => request.batch.queries._unsub.op.unsubscribe);
     expect(unsubscribedIds).toHaveLength(129); expect(unsubscribedIds).toEqual(expect.arrayContaining(Array.from({ length: 129 }, (_, id) => id)));
     socket.onSend = undefined; const usable = client.ping(); socket.receive({ rid: 131, res: numericReply(0) });
     await expect(usable).resolves.toMatchObject({ kind: 'pong' }); await client.close();
@@ -191,9 +191,9 @@ describe('token websocket client regressions', () => {
     socket.onSend = (frame) => { const outer = decodeRequestEnvelope(frame); socket.receive({ rid: outer.requestId, res: numericBatchReply() }); };
     const unsubscribe = result.subs.first!.unsubscribe();
     expect(result.subs.first!.unsubscribe()).toBe(unsubscribe);
-    const unsubscribeRequest = decodeTokenPayload(decodeRequestEnvelope(socket.frames[1]!).req) as { op: string; query_version?: number; batch?: { queries: { _unsub: { unsubscribe: number } } } };
-    expect(unsubscribeRequest.batch?.queries._unsub.unsubscribe).toBe(7);
-    expect(socket.frames.slice(1).map((frame) => decodeTokenPayload(decodeRequestEnvelope(frame).req))).toHaveLength(1);
+    const unsubscribeRequest = decodeDbRequest(decodeRequestEnvelope(socket.frames[1]!).req) as { op: string; query_version?: number; batch?: { queries: { _unsub: { op: { variant: string; unsubscribe: number } } } } };
+    expect(unsubscribeRequest.batch?.queries._unsub.op).toEqual({ variant: 'unsubscribe', unsubscribe: 7 });
+    expect(socket.frames.slice(1).map((frame) => decodeDbRequest(decodeRequestEnvelope(frame).req))).toHaveLength(1);
     await unsubscribe;
     await expect(result.subs.first!.next()).resolves.toBeUndefined();
     socket.receiveRaw(numericPushEnvelope('event', 7, 1, { data: Uint8Array.of(3) }));

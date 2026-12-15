@@ -20,7 +20,7 @@ import type { SubscriptionEvent } from '../../core/client/subscription-router.js
 import type { SubId } from '../../core/types/stream/subscribe.js';
 import { Batch } from '../../core/builders/write/batch.js';
 import { unsubscribeOp } from '../../core/builders/stream/subscribe.js';
-import { lowerDbRequest, deriveGrantExpectations, takeCheckedGrants } from '../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
+import { deriveGrantExpectations, takeCheckedGrants } from '../../core/support/wire-dict/adapters/impl/c4d/bridge/db-bridge.js';
 import { Query } from '../../core/builders/read/query.js';
 import type { WireValue } from '../../core/types/write/write.js';
 import { ShamirDbError } from '../../core/support/errors.js';
@@ -98,7 +98,7 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
     try { normalized = structuredClone(batch) as BatchRequest; } catch { throw new TokenTransportError('token_request_denied', 'Token request denied'); }
     if (wait !== undefined) normalized.visibility_wait = wait;
     const expectedGrants = deriveGrantExpectations(normalized);
-    const request = lowerDbRequest({ op: 'execute', db, batch: normalized, query_version: 4 });
+    const request = { op: 'execute', db, batch: normalized, query_version: 4 };
     const result = await this.request(request as TokenWsRequest, { expectedGrants });
     if (result.kind !== 'batch' || !isRecord(result.response)) throw new TokenTransportError('protocol_error', 'Malformed batch response');
     return validateTokenBatchResponse(result.response);
@@ -118,7 +118,7 @@ export class TokenWsClientImpl implements PublicTokenWsClient {
     if (this.terminalController.signal.aborted || !this.transactionHandles.has(handle)) throw new TokenTransportError('connection_closed', 'Token transaction is closed');
     validateBatch(batch, true);
     const expectedGrants = deriveGrantExpectations(batch);
-    const request = lowerDbRequest({ op: 'tx_execute', query_version: 4, db, tx_handle: handle, batch: batch as never });
+    const request = { op: 'tx_execute', query_version: 4, db, tx_handle: handle, batch };
     const r = await this.request(request as TokenWsRequest, { expectedGrants });
     if (r.kind !== 'tx_batch' || !isRecord(r.response)) throw new TokenTransportError('protocol_error', 'Malformed transaction batch response');
     return validateTokenBatchResponse(r.response);

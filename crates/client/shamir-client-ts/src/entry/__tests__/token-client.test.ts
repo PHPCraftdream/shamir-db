@@ -19,10 +19,10 @@ function bytesOf(value: WireValue): Uint8Array {
   return writer.finish();
 }
 function numericBatchResponse(): Uint8Array {
-  return bytesOf({ entries: [{ key: 3, value: { entries: [{ key: 0, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: [] } }, { key: 2, value: [] }, { key: 4, value: 2 }] } }] } }] });
+  return bytesOf({ entries: [{ key: 3, value: { entries: [{ key: '_', value: { entries: [{ key: 0, value: 1 }, { key: 1, value: { entries: [] } }, { key: 2, value: [] }, { key: 4, value: 2 }] } }] } }] });
 }
 function numericVisibility(version: bigint): Uint8Array {
-  return bytesOf({ entries: [{ key: 1, value: { entries: [{ key: 0, value: version }, { key: 1, value: { entries: [{ key: 0, value: [] }] } }] } }] });
+  return bytesOf({ entries: [{ key: 1, value: { entries: [{ key: 0, value: version }, { key: 1, value: 0 }] } }] });
 }
 function numericVisibilityTimeout(): Uint8Array {
   return bytesOf({ entries: [{ key: 2, value: { entries: [{ key: 0, value: 'as_of_visibility_timeout' }, { key: 1, value: 'peer secret' }, { key: 2, value: 12n }, { key: 3, value: 9n }, { key: 4, value: 10n }] } }] });
@@ -74,11 +74,11 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
     const originalBatch = request();
     await client.execute('db', originalBatch, { mode: 'bounded', timeout_ms: 10 });
     const executeWire = requests[0]?.body as Record<string, { visibility_wait?: unknown }>;
-    expect(executeWire.batch.visibility_wait).toEqual({ mode: 'bounded', timeout_ms: 10n });
+    expect(executeWire.batch.visibility_wait).toEqual({ variant: 'bounded', timeout_ms: 10 });
     expect(originalBatch).not.toHaveProperty('visibility_wait');
     await expect(client.waitForVisibility('db', 'repo', 9007199254740991n, { mode: 'bounded', timeout_ms: 10 })).resolves.toEqual({ state: 'visible' });
     expect((requests[1]?.body as Record<string, unknown>).version).toBe(9007199254740991n);
-    expect((requests[1]?.body as Record<string, unknown>).visibility_wait).toEqual({ mode: 'bounded', timeout_ms: 10n });
+    expect((requests[1]?.body as Record<string, unknown>).visibility_wait).toEqual({ variant: 'bounded', timeout_ms: 10 });
   });
   it('preserves structured visibility errors through execute and visibility waits', async () => {
     const structuredTimeout = numericVisibilityTimeout();
@@ -121,6 +121,12 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
     await db.withRepo('repo', 'items').rows();
     expect(requests).toHaveLength(5);
     expect(requests.every((request) => request.method === 'POST')).toBe(true);
+    const txWire = requests[0]?.body as { op: string; query_version: number; batch: { transactional: boolean } };
+    expect(txWire.op).toBe('execute');
+    expect(txWire.query_version).toBe(4);
+    expect(txWire.batch.transactional).toBe(true);
+    expect(requests.slice(1).every((request) => (request.body as { op: string }).op === 'execute')).toBe(true);
+    expect(requests.slice(1).every((request) => Object.keys((request.body as { batch: { queries: Record<string, unknown> } }).batch.queries).length > 0)).toBe(true);
   });
   it('accepts nested for-each and sub-batch operations', async () => {
     const { client, requests } = harness();
@@ -129,9 +135,12 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
       .subBatch('nested', inner)
       .forEach('loop', [{ $query: 'source' }], 'row', inner).build();
     await client.execute('db', batch);
-    const wire = requests[0]?.body as Record<string, { queries: Record<string, Record<string, unknown>> }>;
-    expect(wire.batch.queries.nested?.batch).toBeDefined();
-    expect(wire.batch.queries.loop?.for_each).toBeDefined();
+    const wire = requests[0]?.body as { batch: { queries: Record<string, Record<string, unknown>> } };
+    expect((wire.batch.queries.nested?.op as Record<string, unknown>).variant).toBe('batch');
+    expect((wire.batch.queries.nested?.op as Record<string, unknown>).batch).toBeDefined();
+    expect((wire.batch.queries.loop?.op as Record<string, unknown>).variant).toBe('for_each');
+    expect((wire.batch.queries.loop?.op as Record<string, unknown>).for_each).toBeDefined();
+    expect(((wire.batch.queries.loop?.op as Record<string, unknown>).for_each as Record<string, unknown>).bind_row).toBe('row');
   });
   it('rejects nested and wire-only token operations with exact errors before sending', async () => {
     const { client, requests } = harness();
@@ -156,17 +165,18 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
   it('reads DDL status and normalizes tagged state', async () => {
     const { client, requests } = harness([
       numericDdlStatus(null),
-      numericDdlStatus(ddlStatus('op', 0, emptyStatus(), 'in_progress')),
+      numericDdlStatus(ddlStatus('op', 0, { entries: [{ key: 0, value: 'idx' }, { key: 1, value: 'items' }] }, 0)),
     ]);
     await expect(client.getDdlOpStatus('db', 'r', 't', 'op')).resolves.toBeNull();
     await expect(client.getDdlOpStatus('db', 'r', 't', 'op')).resolves.toMatchObject({ op_id: 'op', state: { kind: 'in_progress' } });
+    expect(requests.every((request) => (request.body as { op: string }).op === 'get_ddl_op_status')).toBe(true);
   });
   it('normalizes DDL state timestamps and rejects malformed required fields', async () => {
     const { client } = harness([
-      numericDdlStatus(ddlStatus('one', 0, { entries: [{ key: 0, value: 'idx' }, { key: 1, value: 'items' }] }, 'in_progress')),
+      numericDdlStatus(ddlStatus('one', 0, { entries: [{ key: 0, value: 'idx' }, { key: 1, value: 'items' }] }, 0)),
       numericDdlStatus(ddlStatus('two', 7, { entries: [{ key: 0, value: 'fixture' }] }, { entries: [{ key: 1, value: { entries: [{ key: 0, value: 9007199254740991n }] } }] })),
-      numericDdlStatus(ddlStatus('three', 2, { entries: [{ key: 0, value: 'idx' }] }, { entries: [{ key: 2, value: { entries: [{ key: 0, value: 'failure' }] } }] })),
-      numericDdlStatus(ddlStatus('bad', 0, { entries: [{ key: 0, value: 'idx' }] }, 'in_progress')),
+      numericDdlStatus(ddlStatus('three', 2, { entries: [{ key: 0, value: 'idx' }] }, { entries: [{ key: 3, value: { entries: [{ key: 0, value: 'failure' }] } }] })),
+      numericDdlStatus(ddlStatus('bad', 0, { entries: [{ key: 0, value: 'idx' }] }, 0)),
       numericDdlStatus(ddlStatus('bad', 7, { entries: [{ key: 0, value: 'fixture' }] }, { entries: [{ key: 1, value: { entries: [{ key: 0, value: 9007199254740992n }] } }] })),
     ]);
     await expect(client.getDdlOpStatus('db', 'r', 't', 'one')).resolves.toMatchObject({ kind: { kind: 'create_hash_index', index_name: 'idx', table_name: 'items' }, state: { kind: 'in_progress' } });
@@ -196,18 +206,20 @@ const request = () => Batch.create().add('read', Query.from('items')).build();
       op: 'execute',
       db: 'db',
       query_version: 4,
-      batch: { queries: { live: { deliver: 'records', initial: true, from_version: 7 } } },
+      batch: { queries: { live: { op: { variant: 'subscribe', deliver: 'records', initial: true, from_version: 7 } } } },
     });
   });
   it('retains builder updates and posts the update condition', async () => {
     const { client, requests } = harness();
     const update = Batch.create().add('change', { update: 'items', set: { count: 2 }, where: { op: 'eq', field: ['id'], value: 1 } }).build();
     await client.execute('db', update);
-    const wire = requests[0]?.body as Record<string, { queries: Record<string, Record<string, unknown>> }>;
-    expect(wire.batch.queries.change?.where).toBeDefined();
+    const wire = requests[0]?.body as { batch: { queries: Record<string, Record<string, unknown>> } };
+    const query = wire.batch.queries.change;
+    expect(query).toMatchObject({ op: { variant: 'update', where: { variant: 'eq', field: ['id'], value: 1 } } });
+    expect((query?.op as Record<string, unknown>).where).toBeDefined();
   });
   it('rejects malformed batch and visibility protocol responses', async () => {
-    const { client } = harness([numericBatchResponse(), numericVisibility(3n)]);
+    const { client } = harness([bytesOf(0), numericVisibility(3n)]);
     await expect(client.execute('db', request())).rejects.toMatchObject({ code: 'protocol_error' });
     await expect(client.waitForVisibility('db', 'r', 4n, { mode: 'bounded', timeout_ms: 1 })).rejects.toMatchObject({ code: 'protocol_error' });
   });
