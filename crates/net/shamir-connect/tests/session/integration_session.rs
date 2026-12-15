@@ -480,7 +480,7 @@ fn admit_zero_cap_disables_eviction() {
 fn request_envelope_view_rejects_wrong_session_id_length() {
     let bytes = rmp_serde::to_vec(&(
         0u8,
-        serde_bytes::Bytes::new(&vec![0u8; 16]),
+        serde_bytes::Bytes::new(&[0u8; 16]),
         None::<u32>,
         serde_bytes::Bytes::new(&[]),
     ))
