@@ -62,7 +62,10 @@ fn standalone_ref_in_literal_slot_is_not_mistaken_for_operand() {
     });
     let bytes = wire_encode(&op).unwrap();
     let decoded: BatchOp = wire_decode(&bytes).unwrap();
-    assert_eq!(decoded, op, "a literal map stays DVal data, never an operand");
+    assert_eq!(
+        decoded, op,
+        "a literal map stays DVal data, never an operand"
+    );
 }
 
 #[test]

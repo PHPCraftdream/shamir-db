@@ -67,7 +67,6 @@ use crate::filter::{Filter, FilterValue};
 use crate::read::SelectExpr;
 use crate::write::DVal;
 use shamir_collections::{new_map, new_set, TFxSet, TMap, TSet};
-use shamir_types::types::value::QueryValue;
 
 /// Maximum nesting depth for the planner's value/filter extraction walks.
 /// Bounds native recursion on attacker-shaped trees BEFORE the engine's own
