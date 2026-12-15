@@ -39,13 +39,14 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
+use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
-use crate::replication::follower_loop::tests::hostile_input::pull_body_tests::wire_events;
-
+use crate::replication::follower_loop::test_support::wire_events;
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::in_process::InProcessReplSource;
 use crate::replication::source::ReplSource;

@@ -1,7 +1,9 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use shamir_db::engine::tx::{ApplyOutcome, ApplyPolicy, ChangelogEvent, RecordChange, ReplicatedEvent};
+use shamir_db::engine::tx::{
+    ApplyOutcome, ApplyPolicy, ChangelogEvent, RecordChange, ReplicatedEvent,
+};
 use shamir_db::ShamirDb;
 use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::repl::ReplResponse;

@@ -9,8 +9,8 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
-use shamir_query_types::wire::repl::ReplResponse;
 use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::repl::ReplResponse;
 use shamir_query_types::wire::replicated::{ReplicatedChangeOp, ReplicatedEvent as WireEvent};
 
 use crate::replication::in_process::{InProcessReplSource, MAX_PULL_EVENTS};

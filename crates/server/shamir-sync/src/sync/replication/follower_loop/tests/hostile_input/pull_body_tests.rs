@@ -9,21 +9,17 @@ use shamir_db::engine::repo::{BoxRepoFactory, RepoConfig};
 use shamir_db::engine::table::TableConfig;
 use shamir_db::engine::tx::ReplicatedEvent;
 use shamir_db::ShamirDb;
-use shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_types::wire::replicated::{
-    ReplicatedChangeOp as WireChangeOp, ReplicatedEvent as WireEvent,
-    ReplicatedRecordChange as WireChange,
-};
-
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireEvent;
 use tokio_util::sync::CancellationToken;
 
-use crate::replication::follower_loop::tests::hostile_input::pull_body_tests::pull_body_events;
-
+use crate::replication::error::ReplError;
 use crate::replication::follower_loop::loop_body::decode_events_strict;
+use crate::replication::follower_loop::test_support::{pull_body_events, wire_events};
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::in_process::InProcessReplSource;
 use crate::replication::source::ReplSource;
@@ -88,34 +84,6 @@ async fn write_one_row(leader: &ShamirDb, id: &str) {
     panic!("leader journal did not durable-land the event in time");
 }
 
-pub(crate) fn wire_events(events: &[ReplicatedEvent]) -> Vec<WireEvent> {
-    events
-        .iter()
-        .map(|event| WireEvent {
-            repo: event.event.repo.clone(),
-            commit_version: event.event.commit_version,
-            tx_id: event.event.tx_id,
-            actor: event.event.actor.clone(),
-            timestamp_ns: event.event.timestamp_ns,
-            changes: event
-                .event
-                .changes
-                .iter()
-                .map(|change| WireChange {
-                    table: change.table.clone(),
-                    key: change.key.to_vec(),
-                    op: match change.op {
-                        shamir_db::engine::tx::ChangeOp::Put => WireChangeOp::Put,
-                        shamir_db::engine::tx::ChangeOp::Delete => WireChangeOp::Delete,
-                    },
-                    value: change.value.as_ref().map(|value| value.to_vec()),
-                })
-                .collect(),
-            field_bindings: event.field_bindings.clone(),
-        })
-        .collect()
-}
-
 async fn run_versioned_body(
     leader: &ShamirDb,
     events: Vec<ReplicatedEvent>,
@@ -149,10 +117,6 @@ async fn producer_pull_body(leader: &ShamirDb) -> Vec<u8> {
         Ok(ReplResponse::Pull { events, .. }) => events,
         other => panic!("producer pull did not yield a Pull reply: {other:?}"),
     }
-}
-
-pub(crate) fn pull_body_events(bytes: &[u8]) -> Vec<ReplicatedEvent> {
-    decode_events_strict(bytes).expect("producer numeric events decode")
 }
 
 async fn follower_bookmark(follower: &ShamirDb) -> u64 {
@@ -369,7 +333,8 @@ async fn hostile_pull_bodies_never_advance_the_bookmark() {
     assert_eq!(source_events.len(), 2, "fixture needs a two-event page");
     let seed_bytes = producer_pull_body(&leader).await;
     let seed_events = pull_body_events(&seed_bytes);
-    let seed_wire: Vec<WireEvent> = wire_decode(&seed_bytes).expect("numeric producer seed decodes");
+    let seed_wire: Vec<WireEvent> =
+        wire_decode(&seed_bytes).expect("numeric producer seed decodes");
     assert_eq!(seed_wire.len(), seed_events.len());
     let len = seed_bytes.len();
 

@@ -10,6 +10,8 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{repl_scope, replication_profile, subscription};
+use shamir_query_builder::doc;
+use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::repl::ReplResponse;
@@ -383,8 +385,8 @@ async fn real_follower_apply_records_durable_receipt_and_converges_metrics() {
     let ReplResponse::Pull { events, .. } = barrier else {
         panic!("expected leader pull reply, got {barrier:?}");
     };
-    let decoded: Vec<WireReplicatedEvent> =
-        shamir_query_types::wire::codec::wire_decode(&events).expect("decode committed leader event");
+    let decoded: Vec<WireReplicatedEvent> = shamir_query_types::wire::codec::wire_decode(&events)
+        .expect("decode committed leader event");
     assert!(
         !decoded.is_empty(),
         "leader pull must contain the committed write"

@@ -221,7 +221,7 @@ async fn numeric_factory_follower_converges_to_leader() {
                 advertised
                     .publications
                     .iter()
-                    .any(|publication| publication.name == wire::PUBLICATION),
+                    .any(|publication| publication.create_publication == wire::PUBLICATION),
                 "hello must advertise the publication: {:?}",
                 advertised.publications,
             );

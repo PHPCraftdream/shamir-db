@@ -24,13 +24,13 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::BatchError;
-use shamir_query_types::wire::codec::wire_decode;
 use shamir_query_types::wire::repl::ReplResponse;
 use shamir_tx::changefeed::{encode_gap_marker, gap_marker_key};
 use tokio::runtime::{Builder, Runtime};
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
+use crate::replication::follower_loop::test_support::pull_body_events;
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::in_process::InProcessReplSource;
 use crate::replication::source::ReplSource;
@@ -197,9 +197,9 @@ fn cold_reopen_reconciles_events_for_consumer_and_supervisor() {
             panic!("expected real pull");
         };
         assert_eq!(gap_at, None);
-        let events: Vec<ReplicatedEvent> = rmp_serde::from_slice(&events).unwrap();
+        let events: Vec<ReplicatedEvent> = pull_body_events(&events);
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].commit_version, h);
+        assert_eq!(events[0].event.commit_version, h);
         let journal = leader
             .read_changelog_from_journal("app", "main", 1, 100)
             .await
@@ -278,9 +278,9 @@ fn explicit_persisted_gap_stops_consumer_and_supervisor_but_not_beyond_h_body() 
             panic!("expected real pull");
         };
         assert_eq!(gap_at, Some(1));
-        let events: Vec<ReplicatedEvent> = rmp_serde::from_slice(&events).unwrap();
+        let events: Vec<ReplicatedEvent> = pull_body_events(&events);
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].commit_version, h);
+        assert_eq!(events[0].event.commit_version, h);
         let follower = open(None).await;
         let error = run(&follower, &leader).await.unwrap_err();
         assert!(matches!(
@@ -433,7 +433,7 @@ fn clean_reopen_allows_follower_at_head() {
             panic!("expected head pull: {reply:?}");
         };
         assert_eq!(gap_at, None);
-        let events: Vec<ReplicatedEvent> = rmp_serde::from_slice(&events).unwrap();
+        let events: Vec<ReplicatedEvent> = pull_body_events(&events);
         assert!(events.is_empty(), "head pull must contain no events");
         assert_eq!(repo(&follower).replication_bookmark().await.unwrap(), h);
     });
