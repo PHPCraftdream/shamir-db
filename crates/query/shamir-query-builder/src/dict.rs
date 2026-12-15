@@ -126,10 +126,7 @@ impl FieldResolver for LocalFieldDictionary {
 }
 
 /// Resolve each textual segment to an `IdPath` (root → leaf, nonempty).
-pub fn id_path(
-    scope: &dyn FieldResolver,
-    path: impl IntoFieldPath,
-) -> Result<IdPath, DictError> {
+pub fn id_path(scope: &dyn FieldResolver, path: impl IntoFieldPath) -> Result<IdPath, DictError> {
     let segments: Vec<String> = path.into_field_path();
     debug_assert!(!segments.is_empty(), "field path must not be empty");
     let mut ids = Vec::with_capacity(segments.len());

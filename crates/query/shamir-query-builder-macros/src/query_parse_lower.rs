@@ -382,7 +382,7 @@ fn lower_select_item(item: &SelectItemAst, root: &TokenStream2) -> syn::Result<T
         SelectItemAst::BuiltinAgg {
             func,
             field_segments,
-            alias,
+            alias: _,
         } => {
             let field = segments_to_field_path(field_segments);
             let func_ident = syn::Ident::new(func, proc_macro2::Span::call_site());
@@ -394,7 +394,7 @@ fn lower_select_item(item: &SelectItemAst, root: &TokenStream2) -> syn::Result<T
         SelectItemAst::AggFn {
             name,
             field_segments,
-            alias,
+            alias: _,
         } => {
             let field = segments_to_field_path(field_segments);
             Ok(quote! {

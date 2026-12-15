@@ -250,10 +250,7 @@ pub fn regex(
 // ── null / existence checks ──────────────────────────────────────────
 
 /// `field IS NULL`
-pub fn is_null(
-    scope: &dyn FieldResolver,
-    field: impl IntoFieldPath,
-) -> Result<Filter, DictError> {
+pub fn is_null(scope: &dyn FieldResolver, field: impl IntoFieldPath) -> Result<Filter, DictError> {
     Ok(Filter::IsNull {
         field: fp(scope, field)?,
     })

@@ -7,8 +7,8 @@
 //! before any encoding. An EXT in a row makes it a template, not storage
 //! bytes.
 
-use shamir_query_types::write::DVal;
 use shamir_query_types::read::FieldTarget;
+use shamir_query_types::write::DVal;
 use shamir_query_types::write::{ByteBuf, ConflictAction, InsertConflict, InsertOp, InsertSelect};
 use shamir_query_types::TableRef;
 
@@ -94,7 +94,8 @@ impl Insert {
     ) -> Result<Self, BuilderError> {
         let mut targets = Vec::new();
         for field in fields {
-            let path = dict::single_segment(scope, field.into()).map_err(BuilderError::Dictionary)?;
+            let path =
+                dict::single_segment(scope, field.into()).map_err(BuilderError::Dictionary)?;
             targets.push(FieldTarget::Source(path));
         }
         self.select = Some(InsertSelect {
@@ -114,7 +115,8 @@ impl Insert {
     ) -> Result<Self, BuilderError> {
         let mut targets = Vec::new();
         for field in target {
-            let path = dict::single_segment(scope, field.into()).map_err(BuilderError::Dictionary)?;
+            let path =
+                dict::single_segment(scope, field.into()).map_err(BuilderError::Dictionary)?;
             targets.push(path);
         }
         self.on_conflict = Some(InsertConflict {

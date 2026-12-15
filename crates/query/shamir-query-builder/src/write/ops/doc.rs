@@ -10,8 +10,8 @@
 use crate::dict::{DictError, FieldResolver};
 use crate::write::builder_error::BuilderError;
 use shamir_query_types::filter::{check_filter_depth_at, FilterValue, MAX_FILTER_DEPTH};
-use shamir_query_types::write::DVal;
 use shamir_query_types::read::FieldId;
+use shamir_query_types::write::DVal;
 use shamir_types::types::common::{new_map, TMap};
 
 /// A record-value builder that produces a [`DVal::Map`] keyed by field IDs.

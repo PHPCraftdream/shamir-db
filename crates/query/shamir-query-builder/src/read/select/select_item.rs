@@ -9,7 +9,7 @@
 
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{
-    AggregateField, AggFunc, FieldTarget, IdPath, OutputSlot, SelectExpr, SelectItem,
+    AggFunc, AggregateField, FieldTarget, IdPath, OutputSlot, SelectExpr, SelectItem,
 };
 
 use crate::dict::{self, DictError, FieldResolver};
@@ -26,10 +26,7 @@ pub fn all() -> SelectItem {
 
 /// Select a single field (slot placeholder; re-assigned to the item
 /// ordinal by the query builder).
-pub fn field(
-    scope: &dyn FieldResolver,
-    path: impl IntoFieldPath,
-) -> Result<SelectItem, DictError> {
+pub fn field(scope: &dyn FieldResolver, path: impl IntoFieldPath) -> Result<SelectItem, DictError> {
     Ok(SelectItem::Field {
         path: dict::field_target(scope, path)?,
         alias: OutputSlot(0),

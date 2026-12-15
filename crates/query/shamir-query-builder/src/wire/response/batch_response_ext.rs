@@ -175,9 +175,9 @@ impl BatchResponseExt for BatchResponse {
         handle: &Handle,
     ) -> Result<Vec<T>, ResponseError> {
         let slot = handle.slot();
-        let qr = self.result_slot(slot).ok_or_else(|| {
-            ResponseError::MissingAlias(format!("op slot {slot}"))
-        })?;
+        let qr = self
+            .result_slot(slot)
+            .ok_or_else(|| ResponseError::MissingAlias(format!("op slot {slot}")))?;
         codec_setup();
         let records: Vec<_> = qr.records.iter().map(|record| record.as_value()).collect();
         let bytes =

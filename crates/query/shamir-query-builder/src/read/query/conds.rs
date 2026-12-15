@@ -18,32 +18,56 @@ macro_rules! where_methods {
         // ── comparison ──────────────────────────────────────────
 
         /// AND-combine: `field == value`.
-        pub fn where_eq(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn where_eq(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_dict(f::eq(self.dict_scope(), field, value))
         }
 
         /// AND-combine: `field != value`.
-        pub fn where_ne(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn where_ne(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_dict(f::ne(self.dict_scope(), field, value))
         }
 
         /// AND-combine: `field > value`.
-        pub fn where_gt(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn where_gt(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_dict(f::gt(self.dict_scope(), field, value))
         }
 
         /// AND-combine: `field >= value`.
-        pub fn where_gte(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn where_gte(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_dict(f::gte(self.dict_scope(), field, value))
         }
 
         /// AND-combine: `field < value`.
-        pub fn where_lt(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn where_lt(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_dict(f::lt(self.dict_scope(), field, value))
         }
 
         /// AND-combine: `field <= value`.
-        pub fn where_lte(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn where_lte(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_dict(f::lte(self.dict_scope(), field, value))
         }
 
@@ -169,17 +193,29 @@ macro_rules! where_methods {
         // ── OR variants ─────────────────────────────────────────
 
         /// OR-combine: `field == value`.
-        pub fn or_where_eq(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn or_where_eq(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_or_dict(f::eq(self.dict_scope(), field, value))
         }
 
         /// OR-combine: `field != value`.
-        pub fn or_where_ne(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn or_where_ne(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_or_dict(f::ne(self.dict_scope(), field, value))
         }
 
         /// OR-combine: `field > value`.
-        pub fn or_where_gt(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn or_where_gt(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_or_dict(f::gt(self.dict_scope(), field, value))
         }
 
@@ -193,7 +229,11 @@ macro_rules! where_methods {
         }
 
         /// OR-combine: `field < value`.
-        pub fn or_where_lt(mut self, field: impl IntoFieldPath, value: impl Into<FilterValue>) -> Self {
+        pub fn or_where_lt(
+            mut self,
+            field: impl IntoFieldPath,
+            value: impl Into<FilterValue>,
+        ) -> Self {
             self.push_or_dict(f::lt(self.dict_scope(), field, value))
         }
 
