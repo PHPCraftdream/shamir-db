@@ -476,20 +476,17 @@ const SETUP_AWAIT: Duration = Duration::from_secs(60);
 async fn create_items_table(native: SocketAddr) {
     let admin = tokio::time::timeout(
         SETUP_AWAIT,
-        Client::connect(
-            ConnectOptions {
-                addr: native,
-                server_name: SERVER_NAME.into(),
-                username: "admin".into(),
-                password: Zeroizing::new(ADMIN_PASSWORD.to_vec()),
-                accept_new_host: true,
-                trusted_pin: None,
-                connect_timeout: Some(Duration::from_secs(10)),
-                handshake_timeout: Some(Duration::from_secs(60)),
-                request_timeout: Some(Duration::from_secs(30)),
-            }
-            .with_body_codec(shamir_client::BodyCodec::Numeric),
-        ),
+        Client::connect(ConnectOptions {
+            addr: native,
+            server_name: SERVER_NAME.into(),
+            username: "admin".into(),
+            password: Zeroizing::new(ADMIN_PASSWORD.to_vec()),
+            accept_new_host: true,
+            trusted_pin: None,
+            connect_timeout: Some(Duration::from_secs(10)),
+            handshake_timeout: Some(Duration::from_secs(60)),
+            request_timeout: Some(Duration::from_secs(30)),
+        }),
     )
     .await
     .expect("admin connect timeout")
