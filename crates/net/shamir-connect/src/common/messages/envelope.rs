@@ -109,7 +109,6 @@ impl RequestEnvelope {
     }
 
     /// Return the session id as a fixed-size array, validating length.
-    /// The session id as a fixed-size array; fails on a wrong length.
     pub fn session_id_array(&self) -> Result<[u8; limits::SESSION_ID_BYTES]> {
         if self.session_id.len() != limits::SESSION_ID_BYTES {
             return Err(Error::InvalidInput("envelope: session_id wrong length"));
@@ -218,6 +217,7 @@ impl RequestEnvelopeView {
         })
     }
 
+    /// The session id as a fixed-size array; fails on a wrong length.
     pub fn session_id_array(&self) -> Result<[u8; limits::SESSION_ID_BYTES]> {
         self.session_id
             .as_slice()
