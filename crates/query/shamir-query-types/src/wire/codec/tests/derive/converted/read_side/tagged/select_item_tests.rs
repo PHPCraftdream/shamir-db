@@ -225,13 +225,11 @@ fn select_item_refuses_missing_or_malformed_alias_and_paths() {
         alias: crate::read::OutputSlot(0),
     };
     assert!(rmp_serde::to_vec_named(&item).is_err());
-    assert!(matches!(
-        rmp_serde::from_slice::<SelectItem>(&[
-            0x81, 0xa5, b'F', b'i', b'e', b'l', b'd', 0x82, 0xa4, b'p', b'a', b't', b'h', 0x91,
-            0x11, 0xa5, b'a', b'l', b'i', b'a', b's', 0x00
-        ]),
-        Err(_)
-    ));
+    assert!(rmp_serde::from_slice::<SelectItem>(&[
+        0x81, 0xa5, b'F', b'i', b'e', b'l', b'd', 0x82, 0xa4, b'p', b'a', b't', b'h', 0x91, 0x11,
+        0xa5, b'a', b'l', b'i', b'a', b's', 0x00
+    ])
+    .is_err());
 }
 
 #[test]
