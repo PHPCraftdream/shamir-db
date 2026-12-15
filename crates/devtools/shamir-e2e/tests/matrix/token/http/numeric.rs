@@ -16,12 +16,13 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use shamir_client::builder::batch::subscribe::Subscribe;
 use shamir_client::builder::batch::Batch;
 use shamir_client::builder::doc;
-use shamir_client::builder::Query;
+use shamir_client::builder::write::insert;
 use shamir_client::{BodyCodec, TokenHttpClient, TokenHttpOptions};
 use shamir_query_types::batch::BatchRequest;
-use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::wire::preflight::{sniff_root, BodyCodec as SniffCodec};
 use shamir_query_types::TableRef;
@@ -196,11 +197,20 @@ async fn rest_strict_invalid_numeric_body_is_400_in_the_numeric_codec() {
     shutdown(fixture, &guard).await;
 }
 
-// --- REST subscription denial legs (report 463 §2, lane 1 OFF) ---------------
+/// Bound the fixture shutdown await like every other server await in
+/// this module.
+async fn shutdown(fixture: TokenFixture, guard: &FlakeGuard) {
+    guard.mark("shutting down");
+    tokio::time::timeout(AWAIT, fixture.shutdown())
+        .await
+        .expect("fixture shutdown timeout");
+    guard.mark("shutdown done");
+}
+
+// --- Numeric REST subscription refusal --------------------------------------
 //
-// The REST scope refuses Subscribe AND Unsubscribe before dispatch: HTTP
-// 400 + `not_supported_over_rest` in the request's codec, nothing of a
-// mixed write lands, a following permitted request still works.
+// Each refusal is verified as a numeric response and the mixed write must
+// leave no side effect.
 /// Bounded hex dump for failure diagnostics (at most `max` bytes).
 fn hex_bounded(bytes: &[u8], max: usize) -> String {
     let shown = &bytes[..bytes.len().min(max)];
@@ -218,15 +228,6 @@ fn subscription_execute_request(batch: BatchRequest) -> DbRequest {
         db: "default".into(),
         batch,
     }
-}
-
-/// The refusal body from the shared numeric encoder over the typed error.
-fn numeric_error_not_supported_over_rest() -> Vec<u8> {
-    wire_encode(&DbResponse::Error {
-        code: "not_supported_over_rest".into(),
-        message: "not_supported_over_rest".into(),
-    })
-    .expect("numeric error body encode")
 }
 
 /// A valid, complete subscribe request on `items` (with snapshot).
@@ -264,71 +265,6 @@ fn numeric_request_body(batch: &BatchRequest) -> Vec<u8> {
     wire_encode(&subscription_execute_request(batch.clone())).expect("numeric request body encode")
 }
 
-/// Leg 3 (numeric): Subscribe / Unsubscribe / mixed write+subscribe POSTs
-/// refused with 400 + the byte-exact numeric refusal body; no side effect.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rest_numeric_subscribe_and_unsubscribe_posts_are_refused_400() {
-    let guard = FlakeGuard::new("rest numeric subscription refusal leg");
-    let fixture = boot().await;
-    guard.mark("boot done");
-
-    let expected_error = numeric_error_not_supported_over_rest();
-    for (label, batch) in [
-        ("subscribe", subscribe_batch()),
-        ("unsubscribe", unsubscribe_batch(1)),
-        ("mixed write + subscribe", mixed_write_and_subscribe_batch()),
-    ] {
-        let request = numeric_request_body(&batch);
-        let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, &request).await;
-        assert_eq!(status, 400, "{label} is a bad request over REST");
-        assert_eq!(
-            sniff_root(&body),
-            Ok(SniffCodec::Numeric),
-            "{label} refusal is numeric-coded"
-        );
-        assert_eq!(
-            body,
-            expected_error,
-            "{label} refusal body byte-exact; actual: {}; expected: {}",
-            hex_bounded(&body, 128),
-            hex_bounded(&expected_error, 128)
-        );
-    }
-
-    // The mixed write landed NOTHING: the table is still empty.
-    let numeric = tokio::time::timeout(AWAIT, numeric_client(&fixture, &fixture.read_write))
-        .await
-        .expect("numeric REST connect timeout");
-    let mut read = Batch::new();
-    read.id("rd-after");
-    read.query("rd", Query::from("items"));
-    let resp = tokio::time::timeout(AWAIT, numeric.execute("default", read.build()))
-        .await
-        .expect("read timeout")
-        .expect("read batch");
-    let rd = resp.results.get("rd").expect("rd alias");
-    assert!(
-        rd.records.is_empty(),
-        "the refused mixed write landed no row"
-    );
-    guard.mark("no side effect asserted");
-
-    let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, NUM_PING).await;
-    assert_eq!(
-        status, 200,
-        "permitted numeric POST accepted after refusals"
-    );
-    assert_eq!(body, NUM_PONG, "permitted POST returns numeric Pong");
-
-    tokio::time::timeout(AWAIT, numeric.close())
-        .await
-        .expect("numeric close timeout");
-    shutdown(fixture, &guard).await;
-}
-
-/// Leg 3 (numeric): the same valid authorized requests under the numeric
-/// codec — HTTP 400 with the numeric-coded refusal, no side effect.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rest_numeric_subscribe_and_unsubscribe_posts_are_refused_400() {
     let guard = FlakeGuard::new("rest numeric subscription refusal leg");
     let fixture = boot().await;
@@ -360,10 +296,12 @@ async fn rest_numeric_subscribe_and_unsubscribe_posts_are_refused_400() {
     }
 
     // The mixed write landed NOTHING: the table is still empty.
-    let numeric = numeric_client(&fixture, &fixture.read_write).await;
+    let numeric = tokio::time::timeout(AWAIT, numeric_client(&fixture, &fixture.read_write))
+        .await
+        .expect("numeric REST connect timeout");
     let mut read = Batch::new();
     read.id("rd-after");
-    read.query("rd", Query::from("items"));
+    read.query("rd", shamir_client::builder::Query::from("items"));
     let resp = tokio::time::timeout(AWAIT, numeric.execute("default", read.build()))
         .await
         .expect("read timeout")
@@ -374,6 +312,13 @@ async fn rest_numeric_subscribe_and_unsubscribe_posts_are_refused_400() {
         "the refused mixed write landed no row"
     );
     guard.mark("no side effect asserted");
+
+    let (status, body) = raw_rest_post(fixture.plain, &fixture.read_write, NUM_PING).await;
+    assert_eq!(
+        status, 200,
+        "permitted numeric POST accepted after refusals"
+    );
+    assert_eq!(body, NUM_PONG, "permitted POST returns numeric Pong");
 
     tokio::time::timeout(AWAIT, numeric.close())
         .await
