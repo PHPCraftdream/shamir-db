@@ -17,7 +17,8 @@
 //!   `rmp_serde` struct = positional array) — then the FIRST
 //!   post-resume request is asserted byte-exact: numeric `Ping` body
 //!   `0x00` in, numeric `Pong` body `0x00` out inside the exact
-//!   `{rid, res}` envelope; the named control replies with named bytes;
+//!   `[1, rid, bin(res)]` positional envelope; the named control replies
+//!   with named bytes;
 //!   a strict-invalid numeric body gets exactly one error reply and the
 //!   session continues (no retry, no duplicated reply, no duplicate
 //!   effect).
@@ -236,6 +237,10 @@ async fn browser_ws_default_codec_ping_and_batch_matches_expected_row() {
         .expect("default-codec browser ping timeout")
         .expect("default-codec browser ping decodes");
     guard.mark("ping done");
+
+    tokio::time::timeout(AWAIT, create_db_and_items(&browser, "num"))
+        .await
+        .expect("browser ddl timeout");
 
     let response = tokio::time::timeout(AWAIT, browser.execute("num", roundtrip_batch()))
         .await
@@ -479,14 +484,11 @@ impl<'a> Mp<'a> {
     }
 }
 
-/// Assert the exact `{rid, res}` reply envelope bytes for one request id
-/// and one reply body — same shape as `numeric/native.rs`'s raw controls:
-/// fixmap2(0x82), "rid"(0xa3 72 69 64) fixint, "res"(0xa3 72 65 73)
-/// bin8(N) + N bytes.
+/// Assert the exact positional `[1, rid, bin(res)]` reply envelope bytes
+/// for one request id and one reply body: fixarray3 (`0x93`), response role
+/// (`0x01`), fixint `rid`, bin8 (`0xc4`), byte length, then payload.
 fn assert_envelope(rid: u8, body: &[u8], reply_envelope: &[u8]) {
-    let mut expected = vec![
-        0x82, 0xa3, b'r', b'i', b'd', rid, 0xa3, b'r', b'e', b's', 0xc4,
-    ];
+    let mut expected = vec![0x93, 0x01, rid, 0xc4];
     expected.push(body.len() as u8);
     expected.extend_from_slice(body);
     assert_eq!(
@@ -495,7 +497,7 @@ fn assert_envelope(rid: u8, body: &[u8], reply_envelope: &[u8]) {
     );
     assert_eq!(
         reply_envelope.len(),
-        1 + 4 + 1 + 4 + 2 + body.len(),
+        1 + 1 + 1 + 1 + 1 + body.len(),
         "envelope length recount"
     );
 }
