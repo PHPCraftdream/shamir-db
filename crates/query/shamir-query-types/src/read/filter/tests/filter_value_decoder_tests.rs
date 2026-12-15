@@ -2,9 +2,9 @@
 
 use crate::filter::{Cond, Filter, FilterExpr, FilterValue, FnCall};
 use crate::read::{FieldId, IdPath};
-use serde::de::{Deserializer, Visitor};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::de::{Deserializer, Visitor};
+use serde_json::{Value, json};
 
 #[test]
 fn marker_wire_shapes_and_round_trips() {
@@ -137,7 +137,12 @@ fn named_field_refs_are_refused_for_text_and_map_paths() {
         );
     }
     let path = IdPath::new(vec![FieldId::new(8).unwrap()]).unwrap();
-    assert!(serde_json::to_value(FilterValue::field_ref(path)).is_err());
+    assert!(
+        serde_json::to_value(FilterValue::field_ref(crate::read::FieldTarget::Source(
+            path
+        )))
+        .is_err()
+    );
 }
 
 #[test]

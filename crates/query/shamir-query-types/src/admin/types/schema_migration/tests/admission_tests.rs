@@ -72,7 +72,9 @@ fn nested_schema_expressions_are_rejected_and_server_computed_flags_are_ignored(
         r#type: "int".to_owned(),
         constraints: crate::admin::types::ConstraintsDto {
             default: Some(crate::filter::FilterValue::field_ref(
-                crate::read::IdPath::new(vec![crate::read::FieldId::new(1).unwrap()]).unwrap(),
+                crate::read::FieldTarget::Source(
+                    crate::read::IdPath::new(vec![crate::read::FieldId::new(1).unwrap()]).unwrap(),
+                ),
             )),
             ..Default::default()
         },

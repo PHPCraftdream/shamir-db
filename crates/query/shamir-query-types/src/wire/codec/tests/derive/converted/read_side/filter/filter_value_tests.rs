@@ -1,5 +1,5 @@
 use crate::read::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue, FnCall};
-use crate::read::{FieldId, IdPath};
+use crate::read::{FieldId, FieldTarget, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract;
 use crate::wire::codec::{wire_decode, wire_encode};
 
@@ -123,16 +123,16 @@ fn all_filter_value_ids_round_trip_and_preserve_named_bytes() {
 #[test]
 fn filter_value_field_ref_uses_numeric_tag_seven_and_refuses_named_codec() {
     let value = FilterValue::FieldRef {
-        path: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+        path: FieldTarget::Source(IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap()),
     };
     const NUMERIC: &[u8] = &[0x81, 0x07, 0x81, 0x00, 0x91, 0x11];
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<FilterValue>(NUMERIC).unwrap(), value);
     assert!(rmp_serde::to_vec_named(&value).is_err());
-    assert!(rmp_serde::from_slice::<FilterValue>(&[
-        0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0x11
-    ])
-    .is_err());
+    assert!(
+        rmp_serde::from_slice::<FilterValue>(&[0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0x11])
+            .is_err()
+    );
     assert!(!crate::wire::codec::is_wire_mode());
 }
 

@@ -56,18 +56,19 @@
     "hex": "01"
   },
   {
-    "name": "aggregate-field-empty",
+    "name": "aggregate-field-path-one",
     "family": "AggregateField",
     "type": "AggregateField",
     "kind": "accept",
-    "hex": "810090"
+    "hex": "81009101"
   },
   {
-    "name": "aggregate-field-x",
+    "name": "reject-aggregate-field-empty-path",
     "family": "AggregateField",
     "type": "AggregateField",
-    "kind": "accept",
-    "hex": "810091a178"
+    "kind": "reject",
+    "hex": "810090",
+    "error": "decode"
   },
   {
     "name": "reject-aggregate-field-unknown-variant",
@@ -83,6 +84,38 @@
     "type": "AggregateField",
     "kind": "reject",
     "hex": "8100a178",
+    "error": "decode"
+  },
+  {
+    "name": "reject-aggregate-field-signed-identifier",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "81d001c0",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-aggregate-field-named-form",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "81a54669656c6491a178",
+    "error": "invalid-identifier"
+  },
+  {
+    "name": "reject-aggregate-field-multiple-entries",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "82009101c0",
+    "error": "multiple-entries"
+  },
+  {
+    "name": "reject-aggregate-field-trailing-bytes",
+    "family": "AggregateField",
+    "type": "AggregateField",
+    "kind": "reject",
+    "hex": "01ff",
     "error": "decode"
   },
   {

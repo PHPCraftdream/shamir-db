@@ -1,5 +1,5 @@
 use crate::read::filter::{Filter, FilterValue};
-use crate::read::{FieldId, IdPath};
+use crate::read::{FieldId, FieldTarget, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::write::{DeleteOp, DeleteSelect};
@@ -17,11 +17,11 @@ pub(super) const FILTER_EQ: &[u8] = &[
 // 3 expected_version (skip).
 // ---------------------------------------------------------------------------
 
-// 29 bytes; recount 1: 1 header + 7 (key + table) + 13 (key + filter) + 6
-// (key + select) + 2 (key + version); recount 2: 29 tokens from the literal.
+// 31 bytes; recount 1: 1 header + 7 (key + table) + 13 (key + filter) + 8
+// (key + select) + 2 (key + version); recount 2: 31 tokens from the literal.
 const DELETE_FULL: &[u8] = &[
     0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1, b'x',
-    0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0xa1, b'a', 0x03, 0x07,
+    0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0x91, 0x01, 0x03, 0x07,
 ];
 
 #[test]
@@ -33,7 +33,9 @@ fn delete_op_full_frame_exact_bytes_round_trip_and_named_form() {
             value: FilterValue::String("y".into()),
         },
         select: Some(DeleteSelect {
-            fields: Some(vec!["a".into()]),
+            fields: Some(vec![FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            )]),
         }),
         expected_version: Some(7),
     };
@@ -140,17 +142,19 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     // expected_version ABSENT while select present: correctly-sized
     // three-member map {0: table, 1: filter, 2: select} decodes with
     // expected_version defaulting to None.
-    // 27 bytes; recount 1: 1 + 7 + 13 + 6; recount 2: token count.
+    // 29 bytes; recount 1: 1 + 7 + 13 + 8; recount 2: token count.
     let no_version = [
         0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1,
-        b'x', 0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0xa1, b'a',
+        b'x', 0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0x91, 0x01,
     ];
     let decoded = wire_decode::<DeleteOp>(&no_version).unwrap();
     assert_eq!(decoded.expected_version, None);
     assert_eq!(
         decoded.select,
         Some(DeleteSelect {
-            fields: Some(vec!["a".into()])
+            fields: Some(vec![FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            )])
         })
     );
     // BOTH optional members absent: correctly-sized two-member map

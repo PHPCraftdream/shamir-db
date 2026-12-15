@@ -130,7 +130,7 @@ mod wire {
 
     use super::FilterValue;
     use crate::read::filter::{Cond, FilterExpr, FnCall};
-    use crate::read::{FieldTarget, IdPath};
+    use crate::read::FieldTarget;
     use crate::wire::codec::external_enum::{
         EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE,
         EXTERNAL_ENUM_MULTIPLE_ENTRIES,

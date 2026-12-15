@@ -36,7 +36,7 @@ use crate::batch::{
 };
 use crate::filter::{Filter, FilterValue};
 use crate::ops::subscribe::DeliverMode;
-use crate::read::{FieldId, IdPath, Pagination, ReadQuery, Select, Temporal};
+use crate::read::{FieldId, FieldTarget, IdPath, Pagination, ReadQuery, Select, Temporal};
 use crate::validator::WriteOp;
 use crate::wire::db_message::DbRequest;
 use crate::wire::token_admin::ApiTokenMode;
@@ -306,13 +306,16 @@ fn write_ops_decode_integer_keyed_directly() {
     write_map_len(&mut buf, 1).unwrap();
     write_str(&mut buf, "fields").unwrap();
     write_array_len(&mut buf, 1).unwrap();
-    write_str(&mut buf, "id").unwrap();
+    write_array_len(&mut buf, 1).unwrap();
+    write_uint(&mut buf, 1).unwrap(); // FieldTarget::Source(IdPath([FieldId(1)]))
     let expected = InsertOp {
         insert_into: TableRef::new("users"),
         values: vec![QueryValue::Str("alice".to_string())],
         records_idmsgpack: Vec::new(), // key 2 absent → default
         select: Some(InsertSelect {
-            fields: Some(vec!["id".to_string()]),
+            fields: Some(vec![FieldTarget::Source(
+                IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            )]),
         }),
         on_conflict: None, // key 4 absent → default
     };

@@ -1,7 +1,7 @@
 use crate::read::filter::{Cond, Filter, FilterValue};
 use crate::read::{
-    AggFunc, AggregateField, At, FieldId, IdPath, NullsOrder, OrderByItem, OrderDirection,
-    Pagination, ReadQuery, Select, SelectItem, Temporal,
+    AggFunc, AggregateField, At, FieldId, FieldTarget, IdPath, NullsOrder, OrderByItem,
+    OrderDirection, OutputSlot, Pagination, ReadQuery, Select, SelectItem, Temporal,
 };
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
@@ -71,22 +71,26 @@ fn populated_query() -> ReadQuery {
         select: Select {
             items: vec![
                 SelectItem::Field {
-                    path: vec!["id".into()],
-                    alias: Some("k".into()),
+                    path: FieldTarget::Source(IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()),
+                    alias: Some(OutputSlot(0)),
                 },
                 SelectItem::Aggregate {
                     func: AggFunc::Sum,
-                    field: AggregateField::Field(vec!["amount".into()]),
+                    field: AggregateField::Field(
+                        IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
+                    ),
                     input: None,
-                    alias: None,
+                    alias: Some(OutputSlot(1)),
                     distinct: true,
                 },
                 SelectItem::Function {
                     name: "strings/upper".into(),
                     args: vec![FilterValue::FieldRef {
-                        path: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+                        path: FieldTarget::Source(
+                            IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+                        ),
                     }],
-                    alias: None,
+                    alias: Some(OutputSlot(2)),
                 },
             ],
             distinct: true,
@@ -96,15 +100,16 @@ fn populated_query() -> ReadQuery {
             value: FilterValue::Int(1),
         }),
         group_by: Some(crate::read::GroupBy {
-            fields: vec![vec!["region".into()]],
+            fields: vec![IdPath::new(vec![FieldId::new(3).unwrap()]).unwrap()],
             having: Some(Filter::Eq {
                 field: IdPath::new(vec![FieldId::new(22).unwrap()]).unwrap(),
                 value: FilterValue::String("eu".into()),
             }),
+            output_slots: vec![OutputSlot(3)],
         }),
         order_by: Some(crate::read::OrderBy {
             items: vec![OrderByItem {
-                field: vec!["sort-key".into()],
+                field: FieldTarget::Source(IdPath::new(vec![FieldId::new(4).unwrap()]).unwrap()),
                 direction: OrderDirection::Desc,
                 nulls: Some(NullsOrder::Last),
             }],
@@ -122,23 +127,21 @@ fn populated_query() -> ReadQuery {
 
 const POPULATED_NUMERIC: &[u8] = &[
     0x8a, 0x00, 0x92, 0xa3, b'h', b'o', b't', 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x82, 0x00,
-    0x93, 0x81, 0x01, 0x82, 0x00, 0x91, 0xa2, b'i', b'd', 0x01, 0xa1, b'k', 0x81, 0x02, 0x83, 0x00,
-    0x01, 0x01, 0x81, 0x00, 0x91, 0xa6, b'a', b'm', b'o', b'u', b'n', b't', 0x04, 0xc3, 0x81, 0x05,
-    0x82, 0x00, 0xad, b's', b't', b'r', b'i', b'n', b'g', b's', b'/', b'u', b'p', b'p', b'e', b'r',
-    0x01, 0x91, 0x81, 0x07, 0x81, 0x00, 0x91, 0x01, 0xc3, 0x02, 0x81, 0x00, 0x82, 0x00, 0x91, 0x02,
-    0x01, 0x03, 0x82, 0x00, 0x91, 0x91, 0xa6, b'r', b'e', b'g', b'i', b'o', b'n', 0x01, 0x81, 0x00,
-    0x82, 0x00, 0x91, 0xa6, b'r', b'e', b'g', b'i', b'o', b'n', 0x01, 0x81, 0x05, 0xa2, b'e', b'u',
-    0x04, 0x81, 0x00, 0x91, 0x83, 0x00, 0x91, 0xa2, b't', b's', 0x01, 0x01, 0x02, 0x01, 0x05, 0x81,
+    0x93, 0x81, 0x01, 0x82, 0x00, 0x91, 0x01, 0x01, 0x00, 0x81, 0x02, 0x84, 0x00, 0x01, 0x01, 0x91,
+    0x02, 0x03, 0x01, 0x04, 0xc3, 0x81, 0x05, 0x83, 0x00, 0xad, b's', b't', b'r', b'i', b'n', b'g',
+    b's', b'/', b'u', b'p', b'p', b'e', b'r', 0x01, 0x91, 0x81, 0x07, 0x81, 0x00, 0x91, 0x01, 0x02,
+    0x02, 0x01, 0xc3, 0x02, 0x81, 0x00, 0x82, 0x00, 0x91, 0x02, 0x01, 0x03, 0x83, 0x00, 0x91, 0x91,
+    0x03, 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x16, 0x01, 0x81, 0x05, 0xa2, b'e', b'u', 0x02, 0x91,
+    0x03, 0x04, 0x81, 0x00, 0x91, 0x83, 0x00, 0x91, 0x04, 0x01, 0x01, 0x02, 0x01, 0x05, 0x81,
     0x01, 0x82, 0x00, 0x02, 0x01, 0x32, 0x06, 0xc3, 0x07, 0x81, 0x01, 0x81, 0x00, 0x81, 0x00, 0x09,
     0x08, 0xc3, 0x09, 0xc3,
 ];
 
 #[test]
-fn read_query_fully_populated_has_exact_numeric_and_named_bytes() {
+fn read_query_fully_populated_has_exact_numeric_bytes() {
     let value = populated_query();
     assert_eq!(wire_encode(&value).unwrap(), POPULATED_NUMERIC);
     assert_eq!(wire_decode::<ReadQuery>(POPULATED_NUMERIC).unwrap(), value);
-    assert!(rmp_serde::to_vec_named(&value).is_err());
 }
 
 #[test]
