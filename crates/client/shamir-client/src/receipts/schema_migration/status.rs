@@ -250,32 +250,32 @@ pub(super) async fn execute_admin(
 }
 
 pub(super) trait AdminTypedReply: DeserializeOwned + Sized {
-    fn from_typed_reply(reply: TypedReplyDto) -> Result<Self, TypedReplyDto>;
+    fn from_typed_reply(reply: &TypedReplyDto) -> Option<Self>;
 }
 
 impl AdminTypedReply for SchemaMigrationApplyResult {
-    fn from_typed_reply(reply: TypedReplyDto) -> Result<Self, TypedReplyDto> {
+    fn from_typed_reply(reply: &TypedReplyDto) -> Option<Self> {
         match reply {
-            TypedReplyDto::SchemaMigrationApplyResult(value) => Ok(value),
-            other => Err(other),
+            TypedReplyDto::SchemaMigrationApplyResult(value) => Some(value.clone()),
+            _ => None,
         }
     }
 }
 
 impl AdminTypedReply for SchemaMigrationPlanResult {
-    fn from_typed_reply(reply: TypedReplyDto) -> Result<Self, TypedReplyDto> {
+    fn from_typed_reply(reply: &TypedReplyDto) -> Option<Self> {
         match reply {
-            TypedReplyDto::SchemaMigrationPlanResult(value) => Ok(value),
-            other => Err(other),
+            TypedReplyDto::SchemaMigrationPlanResult(value) => Some(value.clone()),
+            _ => None,
         }
     }
 }
 
 impl AdminTypedReply for SchemaMigrationStatusResult {
-    fn from_typed_reply(reply: TypedReplyDto) -> Result<Self, TypedReplyDto> {
+    fn from_typed_reply(reply: &TypedReplyDto) -> Option<Self> {
         match reply {
-            TypedReplyDto::SchemaMigrationStatusResult(value) => Ok(value),
-            other => Err(other),
+            TypedReplyDto::SchemaMigrationStatusResult(value) => Some(value.clone()),
+            _ => None,
         }
     }
 }
@@ -307,7 +307,7 @@ pub(super) fn admin_record<T: AdminTypedReply>(
     })?;
     if let QueryRecord::TypedReply(reply) = record {
         if codec == BodyCodec::Numeric {
-            return T::from_typed_reply(reply.clone()).map_err(|_| {
+            return T::from_typed_reply(reply).ok_or_else(|| {
                 ClientError::Protocol(format!(
                     "{alias} numeric payload is not the expected typed reply record"
                 ))

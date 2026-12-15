@@ -212,14 +212,27 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         "rolled-back",
         insert("items").row(doc! { "sku" => "a5-rollback-row", "marker" => "rollback" }),
     );
+    let skipped = batch.query(
+        "abort-trigger",
+        Query::from("items")
+            .where_(shamir_client::builder::filter::eq("sku", "a5-no-such-row"))
+            .build(),
+    );
+    batch.when(
+        &skipped,
+        shamir_client::builder::filter::is_not_null("never_present"),
+    );
+    batch.abort_on_skip(&skipped);
     let response = client
         .execute(db, batch.build())
         .await
         .expect("rollback result is typed");
-    assert!(
-        response.transaction.is_some(),
-        "transaction outcome is returned"
-    );
+    let tx = response
+        .transaction
+        .as_ref()
+        .expect("transaction outcome is returned");
+    assert_eq!(tx.status, "aborted", "abort-on-skip aborts transaction");
+    assert_eq!(tx.abort_code.as_deref(), Some("skip_aborted"));
     let after_rollback = client
         .execute(db, {
             let mut query = Batch::new();
@@ -240,7 +253,13 @@ async fn wire_matrix_public_client_crud_and_typed_values() {
         "rolled-back insert is not visible"
     );
 
-    let mut cursor = client.stream_cursor(db, Query::from("items").build(), 1);
+    let mut cursor = client.stream_cursor(
+        db,
+        Query::from("items")
+            .where_(shamir_client::builder::filter::eq("sku", "a5-no-such-row"))
+            .build(),
+        1,
+    );
     assert!(cursor.next().await.is_none(), "empty cursor yields no rows");
     cursor.close().await.expect("cursor close");
     guard.mark("update/delete/transactions/refusal/cursor typed results passed");
