@@ -11,11 +11,11 @@ describe('visibility wire adoption', () => {
         visibilityWait: { mode: 'bounded', timeout_ms: 0 },
       });
       expect((await f.nextRequest()).op).toBe('tx_begin');
-      f.respond({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
+      f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
       const commit = await f.nextRequest();
       expect(commit).toMatchObject({ op: 'tx_commit', query_version: 4,
         visibility_wait: { mode: 'bounded', timeout_ms: 0n } });
-      f.respond({ kind: 'tx_committed', transaction: {
+      f.respondNumeric({ kind: 'tx_committed', transaction: {
         tx_id: 7, status: 'committed', commit_version: version, snapshot_version: 1,
         materialized: false, error: 'wal_durability', visibility: {
           state: 'pending', visible_through: version - 2n, blocking_version: version - 1n, reason: 'timeout',
@@ -29,7 +29,7 @@ describe('visibility wire adoption', () => {
       expect(f.requests.map((r) => r.op)).toEqual(['tx_begin', 'tx_commit']);
       const observed = f.client.waitForVisibility('db', 'main', version, { mode: 'bounded', timeout_ms: 0 });
       expect(await f.nextRequest()).toMatchObject({ op: 'wait_for_visibility', version, query_version: 4 });
-      f.respond({ kind: 'visibility_observed', version, visibility: { state: 'visible' } });
+      f.respondNumeric({ kind: 'visibility_observed', version, visibility: { state: 'visible' } });
       expect(await observed).toEqual({ state: 'visible' });
     } finally { await f.client.close(); }
   });
@@ -43,7 +43,7 @@ describe('visibility wire adoption', () => {
       expect(await f.nextRequest()).toMatchObject({ op: 'execute', batch: {
         transactional: true, visibility_wait: { mode: 'bounded', timeout_ms: 0n },
       } });
-      f.respond({ kind: 'batch', response: { id: 1, results: {}, execution_plan: [], execution_time_us: 0,
+      f.respondNumeric({ kind: 'batch', response: { id: 1, results: {}, execution_plan: [], execution_time_us: 0,
         transaction: { tx_id: 7, status: 'committed', commit_version: 4, materialized: true,
           visibility: { state: 'pending', reason: 'reopen_required', visible_through: 1, blocking_version: 2 } } } });
       expect((await result).transaction).toMatchObject({ commit_version: 4n,
@@ -57,9 +57,9 @@ describe('visibility wire adoption', () => {
     try {
       const result = f.client.db('db').tx(async () => 123);
       await f.nextRequest();
-      f.respond({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
+      f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
       await f.nextRequest();
-      f.respond({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'committed',
+      f.respondNumeric({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'committed',
         commit_version: 2, snapshot_version: 1, materialized: true, visibility: { state: 'visible' } } });
       expect(await result).toMatchObject({ status: 'committed', state: 'visible', value: 123,
         transaction: { commit_version: 2n, snapshot_version: 1n } });
@@ -73,9 +73,9 @@ describe('visibility wire adoption', () => {
       const result = f.client.db('db').tx(async () => 1);
       const rejected = expect(result).rejects.toMatchObject({ code: reason, transaction: { reason, status: 'aborted' } });
       await f.nextRequest();
-      f.respond({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
+      f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
       await f.nextRequest();
-      f.respond({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'aborted', reason, materialized: false } });
+      f.respondNumeric({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'aborted', reason, materialized: false } });
       await rejected;
       expect(f.requests.map((r) => r.op)).toEqual(['tx_begin', 'tx_commit']);
     } finally { await f.client.close(); }
@@ -92,9 +92,9 @@ describe('visibility wire adoption', () => {
         transaction: { status: 'indeterminate', commit_version: 9n },
       });
       await f.nextRequest();
-      f.respond({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
+      f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
       await f.nextRequest();
-      f.respond({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'indeterminate', commit_version: 9, snapshot_version: 1, error: 'wal_outcome_unknown', materialized: false } });
+      f.respondNumeric({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'indeterminate', commit_version: 9, snapshot_version: 1, error: 'wal_outcome_unknown', materialized: false } });
       await rejected;
       expect(f.requests.map((r) => r.op)).toEqual(['tx_begin', 'tx_commit']);
     } finally { await f.client.close(); }
@@ -107,7 +107,7 @@ describe('visibility wire adoption', () => {
       const result = f.client.db('db').tx(async () => 1);
       const rejected = expect(result).rejects.toMatchObject({ code: 'client_timeout', retryable: false, acknowledgement: 'unknown' });
       await f.nextRequest();
-      f.respond({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
+      f.respondNumeric({ kind: 'tx_opened', tx_handle: 7, snapshot_version: 1, isolation: 'snapshot' });
       await f.nextRequest();
       await vi.advanceTimersByTimeAsync(50);
       await rejected;
@@ -122,7 +122,7 @@ describe('visibility wire adoption', () => {
       const result = f.client.waitForVisibility('db', 'main', 1n, { mode: 'bounded', timeout_ms: 0 });
       const rejected = expect(result).rejects.toBeInstanceOf(VisibilityError);
       await f.nextRequest();
-      f.respond({ kind: code === 'as_of_visibility_timeout' ? code : 'error', code, message: 'detail',
+      f.respondNumeric({ kind: code === 'as_of_visibility_timeout' ? code : 'error', code, message: 'detail',
         ...(code === 'as_of_visibility_timeout' ? { requested: 9007199254740993n, visible_through: 1, blocking_version: 2 } : {}) });
       await rejected;
       const error = await result.catch((e: unknown) => e);
@@ -137,7 +137,7 @@ describe('visibility wire adoption', () => {
       const result = f.client.waitForVisibility('db', 'main', 1n, { mode: 'bounded', timeout_ms: 0 });
       const rejected = expect(result).rejects.toBeInstanceOf(VisibilityError);
       await f.nextRequest();
-      f.respond({ kind: 'error', code: 'resync_required', message: 'detail' });
+      f.respondNumeric({ kind: 'error', code: 'resync_required', message: 'detail' });
       await rejected;
       const error = await result.catch((e: unknown) => e);
       expect(error).toMatchObject({ code: 'resync_required', retryable: false });
@@ -151,7 +151,7 @@ describe('visibility wire adoption', () => {
       const result = f.client.txCommit('db', 7);
       const rejected = expect(result).rejects.toThrow();
       await f.nextRequest();
-      f.respond({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'committed', materialized: true, visibility } });
+      f.respondNumeric({ kind: 'tx_committed', transaction: { tx_id: 7, status: 'committed', materialized: true, visibility } });
       await rejected;
       expect(f.requests).toHaveLength(1);
     } finally { await f.client.close(); }

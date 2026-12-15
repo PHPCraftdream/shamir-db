@@ -2,6 +2,7 @@ import type { Platform, Socket } from '../../support/platform.js';
 import { ShamirClient } from '../../client/client.js';
 import { decode, encode } from '../../protocol/framing.js';
 import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
+import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 
 function toAdapterValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(toAdapterValue);
@@ -34,6 +35,7 @@ export async function fixture(requestTimeoutMs = 0): Promise<{
   requests: Record<string, unknown>[];
   nextRequest: () => Promise<Record<string, unknown>>;
   respond: (response: Record<string, unknown>) => void;
+  respondNumeric: (response: Record<string, unknown>) => void;
 }> {
   let message: (bytes: Uint8Array) => void = () => {};
   let close: (err?: Error) => void = () => {};
@@ -80,5 +82,8 @@ export async function fixture(requestTimeoutMs = 0): Promise<{
       : new Promise((resolve) => { waiters.push(resolve); });
   }, respond: (response) => {
     message(frame(encode({ rid, res: encodeDbResponse(toAdapterResponse(response)) })));
+  }, respondNumeric: (response) => {
+    message(frame(encode({ rid, res: encodeDbResponse(toAdapterResponse(response)) })));
+  } };
   } };
 }

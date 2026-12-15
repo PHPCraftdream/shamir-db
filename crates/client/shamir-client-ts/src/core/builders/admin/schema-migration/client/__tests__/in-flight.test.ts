@@ -112,7 +112,7 @@ async function answer(
   record: unknown,
 ): Promise<void> {
   await f.nextRequest();
-  f.respond({
+  f.respondNumeric({
     kind: 'batch',
     response: {
       id: 1,
