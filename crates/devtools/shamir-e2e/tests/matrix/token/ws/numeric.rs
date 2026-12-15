@@ -37,7 +37,7 @@ use shamir_test_diag::FlakeGuard;
 
 use crate::common::{
     expected_full_row, full_row, roundtrip_batch, seed_numeric_key_batch, INVALID_NUMERIC,
-    NAMED_PING, NAMED_PONG, NUM_PING, NUM_PONG, UNCLASSIFIABLE,
+    NUM_PING, NUM_PONG, UNCLASSIFIABLE,
 };
 use crate::token::common::boot;
 

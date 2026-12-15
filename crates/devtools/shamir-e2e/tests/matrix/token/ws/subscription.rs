@@ -1,5 +1,5 @@
-//! Numeric typed subscription request is pinned against the shared wire
-//! encoder; legacy named subscription behavior is not exercised.
+//! Numeric subscription lifecycle over token WebSocket. The captured
+//! request is checked against the production numeric encoder.
 //!
 //! A failing leg is a real finding: no weakened assertions, no ignores,
 //! no retries, no sleeps — every wait is an explicit bounded timeout on
@@ -227,8 +227,7 @@ fn unsubscribe_batch(alias: &str, sub_id: u64) -> BatchRequest {
     batch.build()
 }
 
-/// The legacy grant map read from a typed reply's value slot, returning
-/// the granted id (the existing named reader's projection).
+/// Reads the granted id from the typed client projection of the numeric reply.
 fn grant_sub_from_value(resp: &shamir_client::BatchResponse, alias: &str) -> u64 {
     let result = resp.results.get(alias).expect("subscribe alias result");
     let Some(QueryValue::Map(map)) = &result.value else {
@@ -241,7 +240,7 @@ fn grant_sub_from_value(resp: &shamir_client::BatchResponse, alias: &str) -> u64
     assert_eq!(
         keys,
         ["subscription_grant", "sources_count", "sub"] as [&str; 3],
-        "legacy grant map key set and order"
+        "numeric grant map key set"
     );
     assert_eq!(map["subscription_grant"], QueryValue::Bool(true));
     assert_eq!(map["sources_count"], QueryValue::Int(1));
@@ -262,8 +261,8 @@ async fn shutdown(fixture: TokenFixture, guard: &FlakeGuard) {
 
 // --- the leg -----------------------------------------------------------------
 
-/// Numeric subscribe lifecycle: capture the first request body, then
-/// assert the server's strict numeric refusal and session behavior.
+/// Numeric subscribe succeeds; pin request bytes and verify the pushed
+/// snapshot, live event, unsubscribe echo, and healthy session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn token_ws_numeric_subscription_lifecycle_with_pinned_request_bytes() {
     let guard = FlakeGuard::new("token ws numeric subscription leg");
@@ -354,7 +353,7 @@ async fn token_ws_numeric_subscription_lifecycle_with_pinned_request_bytes() {
     );
     guard.mark("subscribe request body pinned");
 
-    // (ii) The legacy grant map in the value slot carries the granted id.
+    // (ii) The numeric grant is projected into the typed value slot.
     let sub = grant_sub_from_value(&resp, "sub");
 
     // (iii) Snapshot Event BEFORE Ready, then a mutation Event (the seed
@@ -417,7 +416,7 @@ async fn token_ws_numeric_subscription_lifecycle_with_pinned_request_bytes() {
     assert_eq!(
         keys,
         ["unsubscribe_grant", "sub_id"] as [&str; 2],
-        "legacy unsubscribe map echoes the captured id"
+        "numeric unsubscribe grant echoes the captured id"
     );
     assert_eq!(map["unsubscribe_grant"], QueryValue::Bool(true));
     assert_eq!(
