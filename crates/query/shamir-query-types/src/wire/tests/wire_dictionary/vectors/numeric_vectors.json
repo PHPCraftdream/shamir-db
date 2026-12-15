@@ -783,7 +783,7 @@
     "family": "root",
     "type": "DbRequest",
     "kind": "accept",
-    "hex": "810283000401a3646230028600c002c20783a17282008100830092a3686f74a57573657273018200910001c2058100820005010a01c3a169820081018200a57573657273019181a37174790101c3a177830081008200a57573657273018200910001c201c3038109810091a661637469766508c20a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400c00",
+    "hex": "810283000401a3646230028600c002c20783a17282008100830092a3686f74a57573657273018200910001c2058100820005010a01c3a169820081018100a5757365727301c3a177830081008200a57573657273018200910001c201c3038109810091a661637469766508c20a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400c00",
     "variant": "execute"
   },
   {
@@ -3734,16 +3734,24 @@
     "hex": "cb3ff8000000000000"
   },
   {
-    "name": "insertop-values",
+    "name": "insertop-records-idmsgpack",
     "family": "InsertOp",
     "type": "InsertOp",
     "kind": "accept",
-    "hex": "8200a57573657273019181a371747901"
+    "hex": "8200a575736572730291c40581c4010107"
   },
-  {"name": "insertop-onconflict-select-row9", "family": "InsertOp", "type": "InsertOp", "kind": "accept", "hex": "8300a57573657273019181a3717479010482009191010100"},
-  {"name": "insertop-reject-onconflict-unknown-action", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a3717479010482009191010101"},
-  {"name": "insertop-reject-onconflict-wrong-slot", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a37174790104820091910101c0"},
-  {"name": "insertop-reject-onconflict-truncated", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a57573657273019181a3717479010482"},
+  {
+    "name": "reject-insertop-values-member-1",
+    "family": "InsertOp",
+    "type": "InsertOp",
+    "kind": "reject",
+    "hex": "8200a57573657273019181a371747901",
+    "error": "decode"
+  },
+  {"name": "insertop-onconflict-select", "family": "InsertOp", "type": "InsertOp", "kind": "accept", "hex": "8200a575736572730482009191010100"},
+  {"name": "insertop-reject-onconflict-unknown-action", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40581c40101070482009191010101"},
+  {"name": "insertop-reject-onconflict-wrong-slot", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40581c401010704820091910101c0"},
+  {"name": "insertop-reject-onconflict-truncated", "family": "InsertOp", "type": "InsertOp", "kind": "reject", "error": "decode", "hex": "8300a575736572730291c40581c40101070482"},
   {
     "name": "update-select-changed-fields",
     "family": "UpdateSelect",

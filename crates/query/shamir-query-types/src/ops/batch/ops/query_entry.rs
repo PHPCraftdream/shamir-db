@@ -24,9 +24,6 @@ use crate::batch::tree_visitor::BatchTreeVisitor;
 /// // Query
 /// { "from": "users", "where": { "op": "eq", "field": "status", "value": "active" } }
 ///
-/// // Insert
-/// { "insert_into": "users", "values": [{ "name": "Alice" }] }
-///
 /// // Update
 /// { "update": "users", "where": { "op": "eq", "field": "id", "value": 1 }, "set": { "name": "Bob" } }
 ///

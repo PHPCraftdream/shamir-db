@@ -193,8 +193,8 @@ pub(crate) struct IdTable {
     pub(crate) batch_op_cancel_tx: u64,
     /// `InsertOp.insert_into` field id.
     pub(crate) insert_op_insert_into: u64,
-    /// `InsertOp.values` field id.
-    pub(crate) insert_op_values: u64,
+    /// Retired `InsertOp.values` field id (tombstone; never reused).
+    pub(crate) insert_op_values_tombstone: u64,
     /// `FilterValue::Int` external variant declaration index.
     pub(crate) filter_value_int: u64,
     /// `SubBatchOp.batch` field id.
@@ -244,7 +244,7 @@ pub(crate) const IDS: IdTable = IdTable {
     batch_op_for_each: 67,
     batch_op_cancel_tx: 89,
     insert_op_insert_into: 0,
-    insert_op_values: 1,
+    insert_op_values_tombstone: 1,
     sub_batch_op_batch: 0,
     sub_batch_op_bind: 1,
     foreach_over: 0,

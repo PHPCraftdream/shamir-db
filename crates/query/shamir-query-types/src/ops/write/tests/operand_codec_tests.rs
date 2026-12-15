@@ -3,7 +3,7 @@ use shamir_types::mpack;
 use crate::batch::BatchOp;
 use crate::read::FieldId;
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::write::{DVal, InsertOp, SetOp, UpdateOp};
+use crate::write::{DVal, SetOp, UpdateOp};
 use crate::TableRef;
 
 #[test]
@@ -53,32 +53,19 @@ fn numeric_write_slots_roundtrip_contextual_refs_and_literal_ref_maps() {
 
 #[test]
 fn standalone_ref_in_literal_slot_is_not_mistaken_for_operand() {
-    let op = BatchOp::Insert(InsertOp {
-        insert_into: TableRef::new("users"),
-        values: vec![mpack!({ "$ref": [ "email" ] })],
-        records_idmsgpack: Vec::new(),
-        select: None,
-        on_conflict: None,
+    let literal = mpack!({ "$ref": [ "email" ] });
+    let op = BatchOp::Set(SetOp {
+        set: TableRef::new("users"),
+        key: mpack!({ "id": 1 }),
+        value: literal.clone(),
     });
     let bytes = wire_encode(&op).unwrap();
     let decoded: BatchOp = wire_decode(&bytes).unwrap();
-    assert_eq!(decoded, op);
+    assert_eq!(decoded, op, "a nested literal $ref remains QueryValue data");
 }
 
 #[test]
-fn insert_update_slots_preserve_literal_ref_maps() {
-    let row = mpack!({ "literal": { "$ref": [ "email" ] }, "number": 42 });
-    let insert = InsertOp {
-        insert_into: TableRef::new("users"),
-        values: vec![row.clone()],
-        records_idmsgpack: Vec::new(),
-        select: None,
-        on_conflict: None,
-    };
-    let bytes = rmp_serde::to_vec_named(&insert).unwrap();
-    let decoded: InsertOp = rmp_serde::from_slice(&bytes).unwrap();
-    assert_eq!(decoded.values, vec![row.clone()]);
-
+fn update_slots_preserve_literal_ref_maps() {
     let mut set = shamir_collections::TMap::default();
     let mut literal = shamir_collections::TMap::default();
     literal.insert(FieldId::new(1).unwrap(), DVal::String("email".into()));

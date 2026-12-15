@@ -434,27 +434,6 @@ fn decode_value(value: rmpv::Value) -> Result<QueryValue, String> {
     }
 }
 
-pub(super) fn serialize_values<S: serde::Serializer>(
-    values: &[QueryValue],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    let mut output = serializer.serialize_seq(Some(values.len()))?;
-    for value in values {
-        output.serialize_element(&OperandValue(value))?;
-    }
-    output.end()
-}
-
-pub(super) fn deserialize_values<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<QueryValue>, D::Error> {
-    if !is_wire_mode() {
-        return Vec::<QueryValue>::deserialize(deserializer);
-    }
-    Vec::<DecodedValue>::deserialize(deserializer)
-        .map(|values| values.into_iter().map(|value| value.0).collect())
-}
-
 fn extension_tag_is_unique() -> bool {
     !REGISTERED_EXTENSION_TAGS
         .iter()

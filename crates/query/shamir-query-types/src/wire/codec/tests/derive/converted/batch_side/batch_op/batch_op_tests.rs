@@ -1,6 +1,8 @@
 //! BatchOp numeric/named wire oracles, table driven from the snapshot `ops` array.
 
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::write::InsertOp;
+use crate::TableRef;
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -42,7 +44,8 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
         "Read",
         r#"{"from":"x","select":{"items":[{"type":"all"}],"distinct":false}}"#,
     ),
-    ("Insert", r#"{"insert_into":"x","values":[]}"#),
+    // Insert uses a typed sample below; named-form decode is intentionally refused.
+    ("Insert", ""),
     ("Update", r#"{"update":"x","set":1}"#),
     ("Set", r#"{"set":"x","key":1,"value":1}"#),
     (
@@ -288,6 +291,18 @@ fn samples() -> Vec<(&'static str, crate::batch::BatchOp)> {
     let mut decoded = Vec::new();
     let mut failures = Vec::new();
     for (variant, json) in SAMPLE_JSON {
+        if *variant == "Insert" {
+            decoded.push((
+                *variant,
+                crate::batch::BatchOp::Insert(InsertOp {
+                    insert_into: TableRef::new("x"),
+                    records_idmsgpack: vec![],
+                    select: None,
+                    on_conflict: None,
+                }),
+            ));
+            continue;
+        }
         match serde_json::from_str::<crate::batch::BatchOp>(json) {
             Ok(value) => decoded.push((*variant, value)),
             Err(error) => failures.push(format!("{variant}: {error}")),
@@ -412,7 +427,9 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
     assert_eq!(ids.len(), 93);
     assert_eq!(cases.len(), 93);
     assert_eq!(BLOCKED.len(), BLOCKED_COUNT);
-    for (index, ((variant, value), snapshot_variant)) in cases.iter().zip(ids.iter()).enumerate() {
+    let mut cases = cases.iter();
+    for (index, snapshot_variant) in ids.iter().enumerate() {
+        let (variant, value) = cases.next().expect("sample for snapshot variant");
         assert_eq!(
             variant, snapshot_variant,
             "table order must follow the snapshot ops array"
@@ -424,16 +441,24 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
             &[0x81, index as u8],
             "{variant}: numeric form must start with the map marker and declaration id"
         );
-        let named = rmp_serde::to_vec_named(value).unwrap();
-        assert_eq!(
-            rmp_serde::from_slice::<crate::batch::BatchOp>(&named).unwrap(),
-            *value,
-            "{variant}: named bytes must keep decoding"
-        );
+        let named = rmp_serde::to_vec_named(value);
+        if *variant != "Insert" {
+            let named = named.unwrap();
+            assert_eq!(
+                rmp_serde::from_slice::<crate::batch::BatchOp>(&named).unwrap(),
+                *value,
+                "{variant}: named bytes must keep decoding"
+            );
+        } else {
+            // BatchOp requires numeric wire encoding for Insert.
+            assert!(named.is_err(), "Insert named serialization must be refused");
+        }
         match blocked_type(variant) {
             // Blocked variant: only the id prefix and the named bytes above are
             // asserted; its payload still reaches a pending type, so no numeric
             // roundtrip is claimed.
+            // Insert is intentionally excluded from the named sample harness;
+            // its numeric payload/member IDs are covered by InsertOp wire tests.
             Some(_pending) => {}
             None => {
                 assert_eq!(

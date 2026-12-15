@@ -42,9 +42,8 @@
 //!   map `{0: {0: limit, 1: offset}}` (skip-None limit); named tag is the
 //!   PascalCase variant name `"LimitOffset"` (NO rename_all on the enum —
 //!   pinned by `pagination_tests.rs`'s unrenamed twin).
-//! - `InsertOp` is a plain derived struct (`ops/write/types.rs:84-110`),
-//!   ids 0 insert_into, 1 values, 2 records_idmsgpack(skip-empty),
-//!   3 select(skip-None).
+//! - `InsertOp` is custom-decoded only in wire mode; its records are member 2
+//!   storage MessagePack BIN values. Named InsertOp bodies are refused.
 //! - `BatchLimits` is a plain derived struct (`batch_limits.rs`), numeric
 //!   ids 0..9 in declaration order, ten fields -> fixmap header `0x8a`;
 //!   defaults 50,10,30,10485760,4,1000,10000,1000000,100000,1000000.
@@ -130,13 +129,10 @@ fn when_entry() -> QueryEntry {
 }
 
 fn insert_entry() -> QueryEntry {
-    let mut record = TMap::default();
-    record.insert("qty".to_string(), QueryValue::Int(1));
     QueryEntry {
         op: BatchOp::Insert(crate::write::InsertOp {
             // DEFAULT-repo TableRef -> bare string "users" on the wire.
             insert_into: TableRef::new("users"),
-            values: vec![QueryValue::Map(record)],
             records_idmsgpack: Vec::new(),
             select: None,
             on_conflict: None,
@@ -285,13 +281,11 @@ const ENTRY_R_NUMERIC: &[u8] = &[
 ];
 
 /// Numeric insert entry (DEFAULT-repo bare-string TableRef):
-/// `{0: {1: InsertOp{keys 0,1}}, 1: true}` — BatchOp::Insert id 1;
-/// InsertOp `{0: "users", 1: [{"qty":1}]}` (ids 2,3 skipped).
-/// Recount: 82(1) 00(1) 81 01(2) 82(1) [00 + a5"users" = 7]
-///   [01 + 91 81 a3"qty" 01 = 8] 01 c3(2) = 22 bytes.
+/// `{0: {1: InsertOp{key 0}}, 1: true}` — BatchOp::Insert id 1;
+/// InsertOp `{0: "users"}` (records omitted).
+/// Recount: 82(1) 00(1) 81 01(2) [00 + a5"users" = 7] 01 c3(2) = 13 bytes.
 const ENTRY_I_NUMERIC: &[u8] = &[
-    0x82, 0x00, 0x81, 0x01, 0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3,
-    b'q', b't', b'y', 0x01, 0x01, 0xc3,
+    0x82, 0x00, 0x81, 0x01, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0xc3,
 ];
 
 /// Numeric entry C's plain ReadQuery: `{0: "users", 1: select}` (no where,
@@ -367,51 +361,7 @@ fn batch_tail_named() -> Vec<u8> {
     .collect()
 }
 
-/// FRAME A's named bytes, fully assembled from hand-derived fragments
-/// (current named flatten shape: `QueryEntry` flattens `op`, `BatchOp::Read`
-/// forwards the ReadQuery map verbatim, `BatchOp::Insert` forwards the
-/// InsertOp map, and a `when: Some(Filter)` entry appends `"when"` AFTER
-/// `return_result`).
-///
-/// ```text
-/// Recount: root 40 + batch head 28 + `83 a1"r"` (3)
-///   + read entry 111 + `a1"i"` (2) + insert entry 48
-///   + `a1"w"` (2) + when entry 93 + tail 235 = 562.
-///   read entry: 84 | from 5+11=16 | select 7+28 | pagination 11+33 | rr 15
-///     = 1+16+35+44+15 = 111.
-///   insert entry: 83 | "insert_into" 12 | pair 6 | values 7+7 | rr 15
-///     = 1+12+6+14+15 = 48.
-///   when entry (same shape as frame C's): 84 | from 11 | select 7+28
-///     | rr 15 | when 5+26 = 1+11+35+15+31 = 93.
-/// ```
-fn frame_a_named() -> Vec<u8> {
-    ROOT_PREFIX_NAMED
-        .iter()
-        .copied()
-        .chain(BATCH_HEAD_NAMED.iter().copied())
-        .chain([
-            0x83, 0xa1, b'r', // queries: three aliases, first "r"
-            // read entry: flatten(ReadQuery) + return_result
-            0x84, 0xa4, b'f', b'r', b'o', b'm', 0x92, 0xa3, b'h', b'o', b't', 0xa5, b'u', b's',
-            b'e', b'r', b's', 0xa6, b's', b'e', b'l', b'e', b'c', b't',
-        ])
-        .chain(SELECT_ALL_NAMED.iter().copied())
-        .chain([
-            0xaa, b'p', b'a', b'g', b'i', b'n', b'a', b't', b'i', b'o', b'n', 0x83, 0xa4, b'm',
-            b'o', b'd', b'e', 0xab, b'L', b'i', b'm', b'i', b't', b'O', b'f', b'f', b's', b'e',
-            b't', 0xa5, b'l', b'i', b'm', b'i', b't', 0x05, 0xa6, b'o', b'f', b'f', b's', b'e',
-            b't', 0x0a, 0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's', b'u',
-            b'l', b't', 0xc3, 0xa1, b'i',
-            // insert entry: flatten(InsertOp) + return_result
-            0x83, 0xab, b'i', b'n', b's', b'e', b'r', b't', b'_', b'i', b'n', b't', b'o', 0xa5,
-            b'u', b's', b'e', b'r', b's', 0xa6, b'v', b'a', b'l', b'u', b'e', b's', 0x91, 0x81,
-            0xa3, b'q', b't', b'y', 0x01, 0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r',
-            b'e', b's', b'u', b'l', b't', 0xc3, 0xa1, b'w', // third alias "w"
-        ])
-        .chain(entry_w_named())
-        .chain(batch_tail_named())
-        .collect()
-}
+// Named frame A is not constructed because its InsertOp body is refused.
 
 /// Named read entry B: flatten(from, select, where) + return_result = 84.
 /// Recount: 1 + 11 + (7 + 28) + (6 + 34) + 15 = 102 bytes.
@@ -489,11 +439,12 @@ fn frame_c_named() -> Vec<u8> {
 ///   root 81 02 (2)
 ///   Execute payload: 83(1) 00 04(2) 01 a3"db0"(5) 02(1) = 9
 ///   batch: 86(1) 00 c0(2) 02 c2(2) 07(1) queries 83(1) a1"r"(2)
-///     + ENTRY_R_NUMERIC(34) + a1"i"(2) + ENTRY_I_NUMERIC(22)
-///     + a1"w"(2) + when entry(34) = 97
+///   + ENTRY_R_NUMERIC(34) + a1"i"(2) + ENTRY_I_NUMERIC(13)
+///     + a1"w"(2) + when entry(34) = 88
+///
 ///   08 c2(2) 0a(1) LIMITS(41) 0c 00(2) = 46
-///   batch = 1 + 2 + 2 + 1 + 97 + 2 + 1 + 41 + 2 = 149;
-///   total = 2 + 9 + 149 = 160 bytes.
+///   batch = 1 + 2 + 2 + 1 + 88 + 2 + 1 + 41 + 2 = 140;
+///   total = 2 + 9 + 140 = 151 bytes.
 ///   when entry = 83(1) 00(1) 81 00(2) READ_QUERY_PLAIN(15) 01 c3(2) 03(1)
 ///     + FILTER_IS_NULL(12) = 34.
 fn frame_a_numeric() -> Vec<u8> {
@@ -516,9 +467,8 @@ fn frame_a_numeric() -> Vec<u8> {
         0x05, 0x81, 0x00, 0x82, 0x00, 0x05, 0x01, 0x0a, // pagination LimitOffset 5/10
         0x01, 0xc3, // return_result = true
         0xa1, b'i', 0x82, 0x00, 0x81, 0x01, // QueryEntry {0: BatchOp::Insert(...)}
-        0x82, // InsertOp: keys 0 insert_into, 1 values (2,3 skipped)
+        0x81, // InsertOp: key 0 insert_into only (records omitted)
         0x00, 0xa5, b'u', b's', b'e', b'r', b's', // "users" (default repo bare string)
-        0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01, // values: [{"qty": 1}]
         0x01, 0xc3, // return_result = true
         0xa1, b'w', // third alias "w"
     ]
@@ -632,23 +582,18 @@ fn batch_limits_has_exact_ten_field_numeric_and_named_frames() {
 }
 
 #[test]
-fn execute_complex_read_insert_frame_matches_full_numeric_and_named_bytes() {
+fn execute_complex_read_insert_frame_matches_numeric_bytes() {
     let value = execute(batch_a());
 
-    // Full numeric frame (160 bytes, hand-counted: batch = header 1 + id
-    // pair 2 + transactional pair 2 + queries key 1 + queries map 97
+    // Full numeric frame (151 bytes, hand-counted: batch = header 1 + id
+    // pair 2 + transactional pair 2 + queries key 1 + queries map 88
     // + return_all pair 2 + limits key+limits 42 + result_encoding pair 2
-    // = 149; total = root 2 + payload 9 + batch 149).
+    // = 140; total = root 2 + payload 9 + batch 140).
     let numeric = frame_a_numeric();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
-    assert_eq!(numeric.len(), 160);
+    assert_eq!(numeric.len(), 151);
 
-    // Full named frame (563 bytes, hand-counted; recount:
-    // 40+28+3+111+2+48+2+93+235 = 562).
-    let named = frame_a_named();
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), named);
-    assert_eq!(named.len(), 562);
-
+    // The named InsertOp path is intentionally not used in this valid batch.
     // One exact frame covers all three grammar shapes: paginated read
     // (where: None, ReadQuery key 5), an Insert, and a QueryEntry `when`
     // Filter (keys {0,1,3}).
@@ -659,6 +604,16 @@ fn execute_complex_read_insert_frame_matches_full_numeric_and_named_bytes() {
         assert_eq!(&entry[21..22], &[0x03], "when at QueryEntry key 3");
         assert_eq!(&entry[22..34], FILTER_IS_NULL_NUMERIC);
         assert_eq!(wire_encode(&insert_entry()).unwrap(), ENTRY_I_NUMERIC);
+        assert_eq!(
+            &ENTRY_I_NUMERIC[..5],
+            &[0x82, 0x00, 0x81, 0x01, 0x81],
+            "QueryEntry has {{0: Insert}}, whose InsertOp has only key 0"
+        );
+        assert_eq!(
+            &ENTRY_I_NUMERIC[12..],
+            &[0x01, 0xc3],
+            "QueryEntry key 1 is return_result"
+        );
     }
 
     // Sub-frame spot checks: the read really has ReadQuery keys {0,1,5}.
@@ -689,6 +644,14 @@ fn execute_complex_read_insert_frame_matches_full_numeric_and_named_bytes() {
         &[0x00, 0xa5, b'u', b's', b'e', b'r', b's']
     );
 
+    // Named INSERT is a refusal stimulus, not a successful BatchRequest oracle.
+    let named_insert = [
+        0x82, 0xab, b'i', b'n', b's', b'e', b'r', b't', b'_', b'i', b'n', b't', b'o', 0xa5, b'u',
+        b's', b'e', b'r', b's', 0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's',
+        b'u', b'l', b't', 0xc3,
+    ];
+    assert!(rmp_serde::from_slice::<QueryEntry>(&named_insert).is_err());
+
     // Roundtrip + value equality (BatchRequest derives PartialEq).
     match wire_decode::<DbRequest>(&numeric) {
         Ok(DbRequest::Execute {
@@ -703,17 +666,6 @@ fn execute_complex_read_insert_frame_matches_full_numeric_and_named_bytes() {
         other => panic!("expected DbRequest::Execute, got {other:?}"),
     }
 
-    // Named-equality oracle: the numeric roundtrip re-encodes to the exact
-    // named bytes.
-    let decoded = wire_decode::<DbRequest>(&numeric).unwrap();
-    assert_eq!(rmp_serde::to_vec_named(&decoded).unwrap(), named);
-
-    // Negative controls.
-    assert!(matches!(
-        wire_decode::<DbRequest>(&named),
-        Err(e) if typed_error_contract::matches(&e, Expected::InvalidIdentifier)
-    ));
-    assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
     assert!(!is_wire_mode());
 }
 

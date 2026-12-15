@@ -13,7 +13,10 @@ use crate::batch::{
     RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
 };
 use crate::read::ReadQuery;
-use crate::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
+use crate::wire::codec::{wire_decode, wire_encode};
+use crate::wire::CURRENT_QUERY_LANG_VERSION;
+use crate::write::InsertOp;
+use crate::TableRef;
 
 fn entry() -> QueryEntry {
     QueryEntry::from(ReadQuery::new("t"))
@@ -220,13 +223,11 @@ fn rv_collections_da7d2cd3_stream_preflight_valid_batch_controls() {
 
 #[test]
 fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps() {
-    // Real wire shape of an Insert op (field-name-keyed record values),
-    // serialized structurally: the record map holds 1001 distinct field
-    // names and must NOT be capped as an alias collection.
+    // Opaque record BIN payloads are not interpreted as alias collections.
     #[derive(Serialize)]
     struct InsertWire {
         insert_into: &'static str,
-        values: Vec<TMap<String, i64>>,
+        records_idmsgpack: Vec<serde_bytes::ByteBuf>,
     }
     #[derive(Serialize)]
     struct QueryWire {
@@ -240,15 +241,38 @@ fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps()
         db: &'static str,
         batch: QueryWire,
     }
-    let record: TMap<String, i64> = (0..BatchLimits::CEILING.max_queries + 1)
-        .map(|i| (format!("f{i}"), i as i64))
-        .collect();
+    fn storage_record_with_fields() -> Vec<u8> {
+        let mut record = vec![0xde, 0x03, 0xe9]; // map16, 1001 fields
+        for field in 1u16..=1001 {
+            record.push(0xc4); // BIN key
+            if field <= u8::MAX as u16 {
+                record.extend_from_slice(&[0x01, field as u8]);
+            } else {
+                record.extend_from_slice(&[0x02, field as u8, (field >> 8) as u8]);
+            }
+            rmp::encode::write_uint(&mut record, field as u64).unwrap();
+        }
+        record
+    }
+
+    let record = storage_record_with_fields();
+    let insert = InsertOp {
+        insert_into: TableRef::new("t"),
+        records_idmsgpack: vec![serde_bytes::ByteBuf::from(record.clone())],
+        select: None,
+        on_conflict: None,
+    };
+    let insert_bytes = wire_encode(&insert).expect("numeric InsertOp must encode");
+    let decoded: InsertOp = wire_decode(&insert_bytes).expect("1001-field row must decode");
+    assert_eq!(decoded.records_idmsgpack.len(), 1);
+    assert_eq!(decoded.records_idmsgpack[0].as_ref(), record.as_slice());
+
     let mut queries = shamir_collections::new_map();
     queries.insert(
         "q".to_string(),
         InsertWire {
             insert_into: "t",
-            values: vec![record],
+            records_idmsgpack: vec![serde_bytes::ByteBuf::from(record)],
         },
     );
     let bytes = rmp_serde::to_vec_named(&RequestWire {
@@ -262,7 +286,6 @@ fn rv_collections_da7d2cd3_stream_preflight_does_not_cap_arbitrary_record_maps()
     })
     .unwrap();
     assert!(crate::validate_request_alias_caps(&bytes).is_ok());
-    assert!(rmp_serde::from_slice::<DbRequest>(&bytes).is_ok());
 }
 
 #[test]

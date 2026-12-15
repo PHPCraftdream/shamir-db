@@ -76,7 +76,6 @@ fn for_each_is_write_reflects_body() {
         crate::batch::QueryEntry {
             op: BatchOp::Insert(crate::write::InsertOp {
                 insert_into: crate::TableRef::new("orders"),
-                values: vec![QueryValue::Map(Default::default())],
                 records_idmsgpack: Vec::new(),
                 select: None,
 

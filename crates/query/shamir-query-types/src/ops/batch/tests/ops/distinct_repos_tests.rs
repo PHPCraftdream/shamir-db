@@ -44,7 +44,6 @@ fn entry(op: BatchOp) -> QueryEntry {
 fn insert_into(repo: &str, table: &str) -> BatchOp {
     BatchOp::Insert(InsertOp {
         insert_into: TableRef::with_repo(repo, table),
-        values: vec![QueryValue::Map(Default::default())],
         records_idmsgpack: Vec::new(),
         select: None,
 

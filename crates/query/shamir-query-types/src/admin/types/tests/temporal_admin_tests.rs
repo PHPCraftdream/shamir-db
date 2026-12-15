@@ -6,6 +6,8 @@ use shamir_types::types::value::QueryValue;
 
 use crate::admin::{ChangesSinceOp, PurgeHistoryOp, PurgeScope, Retention};
 use crate::batch::BatchOp;
+use crate::write::InsertOp;
+use crate::TableRef;
 
 fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
     let bytes = rmp_serde::to_vec_named(v).unwrap();
@@ -311,14 +313,17 @@ fn batch_op_dispatch_changes_since() {
     assert_eq!(op, op2);
 }
 
-/// The new `changes_since` discriminator does not disturb existing BatchOp
-/// parsing — an `insert_into` payload still parses to `BatchOp::Insert`, and
-/// a `purge_history` payload still parses to `BatchOp::PurgeHistory`.
+/// `ChangesSinceOp` does not disturb existing BatchOp parsing — typed inserts
+/// and `purge_history` payloads still produce their expected variants.
 #[test]
 fn changes_since_does_not_break_existing_batch_op_parsing() {
-    let ins = mpack!({ "insert_into": "users", "values": [] });
-    let ins_op: BatchOp = from_qv(ins);
-    assert!(matches!(ins_op, BatchOp::Insert(_)));
+    let ins_op = BatchOp::Insert(InsertOp {
+        insert_into: TableRef::new("users"),
+        records_idmsgpack: vec![],
+        select: None,
+        on_conflict: None,
+    });
+    assert_eq!(ins_op.table_ref(), Some(&TableRef::new("users")));
 
     let ph = mpack!({
         "purge_history": "events",
