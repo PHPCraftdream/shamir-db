@@ -31,8 +31,7 @@ enum ReplResponseTwin {
     },
     Error {
         leader_epoch: u64,
-        code: String,
-        message: String,
+        fault: crate::wire::WireFault,
     },
 }
 
@@ -177,13 +176,11 @@ fn repl_response_has_exact_numeric_and_named_bytes() {
 
     let error = ReplResponse::Error {
         leader_epoch: 1,
-        code: "c".into(),
-        message: "m".into(),
+        fault: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
     };
     let error_twin = ReplResponseTwin::Error {
         leader_epoch: 1,
-        code: "c".into(),
-        message: "m".into(),
+        fault: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
     };
     // Literal named map: {repl_kind: error, leader_epoch: 1, code: c, message: m}.
     const NAMED_ERROR: &[u8] = &[

@@ -42,8 +42,8 @@ use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
 use crate::wire::{
     ApiTokenChannels, ApiTokenMode, ApiTokenView, ChangePasswordSecrets, CreatedApiToken, CursorId,
-    DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
-    StatusWal,
+    DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome, StatusWal,
+    WireFault,
 };
 use crate::write::{
     DeleteOp, InsertOp, InsertedRecord, SetOp, UpdateOp, UpdateReturnMode, UpdateSelect,
@@ -66,7 +66,7 @@ const VECTORS_JSON: &str = include_str!("numeric_vectors.json");
 /// exercised by at least one vector.
 const TABLE: &[(&str, RoundtripFn)] = &[
     ("Filter", roundtrip::<Filter>),
-    ("FilterValue", roundtrip::<FilterValue>),
+    ("WireFault", roundtrip::<WireFault>),
     ("ResourceRef", roundtrip::<ResourceRef>),
     ("BatchOp", roundtrip::<BatchOp>),
     ("QueryEntry", roundtrip::<QueryEntry>),
@@ -434,7 +434,7 @@ const TABLE: &[(&str, RoundtripFn)] = &[
 /// same cases are asserted per root through the SAME classifier source as
 /// `typed_error_contract.rs`.
 const REJECT_TABLE: &[(&str, ObserveFn)] = &[
-    ("FilterValue", observe_reject::<FilterValue>),
+    ("WireFault", observe_reject::<WireFault>),
     // Task #242 continuation 2: the nested slice struct with required
     // `FkAction` members — a wrong member type (string where the unit enum
     // is expected) and an out-of-range unit-enum index are both `Decode`.

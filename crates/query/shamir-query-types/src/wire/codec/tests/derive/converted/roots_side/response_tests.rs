@@ -167,8 +167,7 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             "AsOfVisibilityTimeout",
             2,
             DbResponse::AsOfVisibilityTimeout {
-                code: "lock_timeout".into(),
-                message: "read-wait timed out".into(),
+                fault: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
                 requested: 42,
                 visible_through: 41,
                 blocking_version: 42,
@@ -261,8 +260,7 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             "Error",
             14,
             DbResponse::Error {
-                code: error_code::CANCELLED.into(),
-                message: "cancelled".into(),
+                fault: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
             },
         ),
         (

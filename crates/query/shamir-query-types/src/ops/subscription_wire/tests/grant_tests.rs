@@ -25,10 +25,9 @@ const NAMED_UNSUBSCRIBE_HEX: &str = "82b1756e7375627363726962655f6772616e74c3a67
 const GRANT_MARKER_HEX: &str = "81098200c30101";
 /// §2 row "active (n=1, sub=7)": `{9: {0: true, 1: 1, 2: 7}}`.
 const GRANT_ACTIVE_HEX: &str = "81098300c301010207";
-/// §2 row "refused cap=1": error is `d92d` + the 45-byte cap message.
-const GRANT_CAP_PREFIX_HEX: &str = "81098300c3010103d92d";
-/// The cap refusal text (report §1 `ERR`, exactly 45 ASCII bytes).
-const CAP_ERROR: &str = "subscription limit reached (1 per connection)";
+const GRANT_CAP_PREFIX_HEX: &str = "81098300c30101038100";
+/// Numeric refusal with fault code 10 (internal).
+const GRANT_CAP_FAULT_HEX: &str = "81098300c30101038100";
 /// §2 row "unsubscribe 7": `{10: {0: true, 1: 7}}`.
 const UNSUBSCRIBE_GRANT_HEX: &str = "810a8200c30107";
 /// §2 max-id unsubscribe: sub_id = u64::MAX as an unsigned `cf`.
@@ -102,15 +101,16 @@ fn grant_active_decodes_with_sub() {
 /// no subscription id.
 #[test]
 fn grant_cap_refusal_decodes() {
-    let mut bytes = hex(GRANT_CAP_PREFIX_HEX);
-    bytes.extend_from_slice(CAP_ERROR.as_bytes());
-    let value = decode_grant(&bytes).expect("cap refusal grant");
+    let value = decode_grant(&hex(GRANT_CAP_FAULT_HEX)).expect("cap refusal grant");
     let SubscriptionResultValue::Subscribe(grant) = &value else {
         panic!("expected tag 9");
     };
     assert_eq!(grant.sources_count, 1);
     assert!(grant.sub.is_none());
-    assert_eq!(grant.error.as_deref(), Some(CAP_ERROR));
+    assert_eq!(
+        grant.error.as_ref().unwrap().code,
+        crate::wire::WireFaultCode::Internal
+    );
 }
 
 /// §2 rows "unsubscribe 7" and max-id: tag 10 with the ORIGINAL
@@ -145,12 +145,13 @@ fn canonical_encoding_reproduces_the_corpus() {
     .expect("encode active");
     assert_eq!(active, hex(GRANT_ACTIVE_HEX));
     let refused = encode_grant(&SubscriptionResultValue::Subscribe(
-        SubscribeGrant::refused(1, CAP_ERROR.to_owned()),
+        SubscribeGrant::refused(
+            1,
+            crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
+        ),
     ))
     .expect("encode refused");
-    let mut expected = hex(GRANT_CAP_PREFIX_HEX);
-    expected.extend_from_slice(CAP_ERROR.as_bytes());
-    assert_eq!(refused, expected);
+    assert_eq!(refused, hex(GRANT_CAP_FAULT_HEX));
     let max = encode_grant(&SubscriptionResultValue::Unsubscribe(
         UnsubscribeGrant::new(u64::MAX),
     ))

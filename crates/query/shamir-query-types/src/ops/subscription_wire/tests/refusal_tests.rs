@@ -104,7 +104,7 @@ fn data_field_rules_are_enforced() {
         "81008500a57573657273010202a16b032a0407",
     )));
     assert_refused(decode_subscription_data(&hex(
-        "81018500a57573657273010102a16b032a0409",
+        "81018500a57573657273010102a16b03090400",
     )));
     assert_refused(decode_subscription_data(&hex(
         "81018400a57573657273010102a16b0403",
@@ -114,7 +114,11 @@ fn data_field_rules_are_enforced() {
     )));
 }
 
-/// A DB-root-wrapped reactive success is not a valid inner bin (the
+#[test]
+fn reactive_error_rejects_named_free_text_fault() {
+    assert_refused(decode_subscription_data(&hex("81038100a178")));
+}
+
 /// union must be the BARE BatchResponse).
 #[test]
 fn db_root_wrapped_reactive_success_is_refused() {

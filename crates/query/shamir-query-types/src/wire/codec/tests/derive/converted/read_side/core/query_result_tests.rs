@@ -1,4 +1,4 @@
-use crate::batch::{TransactionInfo, VisibilityState};
+use crate::batch::{TransactionInfo, TransactionStatus, VisibilityState};
 use crate::read::{
     CorruptRecordRef, ExplainPlan, PaginationInfo, PlanType, QueryRecord, QueryResult, QueryStats,
 };
@@ -15,7 +15,7 @@ fn populated() -> QueryResult {
     QueryResult {
         receipt: Some(TransactionInfo {
             tx_id: 9,
-            status: "committed".into(),
+            status: TransactionStatus::Committed,
             reason: None,
             abort_code: None,
             error: None,

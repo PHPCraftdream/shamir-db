@@ -13,21 +13,21 @@ use crate::ops::subscription_wire::{
 };
 
 /// §2 row "Live Records": users put k=42 v7.
-const RECORDS_HEX: &str = "81008500a57573657273010002a16b032a0407";
+const RECORDS_HEX: &str = "81008600a57573657273010002a16b032a04070500";
 /// §2 row "omitted value": put v3 with no value member (id 3 absent).
-const RECORDS_NO_VALUE_HEX: &str = "81008400a57573657273010002a16b0403";
+const RECORDS_NO_VALUE_HEX: &str = "81008500a57573657273010002a16b04030500";
 /// §2 present nil: id 3 present with `c0`, map stays len 5.
-const RECORDS_PRESENT_NIL_HEX: &str = "81008500a57573657273010002a16b03c00407";
+const RECORDS_PRESENT_NIL_HEX: &str = "81008600a57573657273010002a16b03c004070500";
 /// §2 row "Keys Delete" v9: four-field map, op tag 1, no value id.
-const KEYS_DELETE_HEX: &str = "81018400a57573657273010102a16b0309";
+const KEYS_DELETE_HEX: &str = "81018500a57573657273010102a16b03090400";
 /// §2 snapshot Records: value `{"_id": "k"}`, commit_version 0.
-const SNAPSHOT_RECORDS_HEX: &str = "81008500a57573657273010002a16b0381a35f6964a16b0400";
+const SNAPSHOT_RECORDS_HEX: &str = "81008600a57573657273010002a16b0381a35f6964a16b04000500";
 /// §2 snapshot Keys: four-field map with version 0.
-const SNAPSHOT_KEYS_HEX: &str = "81018400a57573657273010002a16b0300";
+const SNAPSHOT_KEYS_HEX: &str = "81018500a57573657273010002a16b03000400";
 /// §2 reactive success: bare BatchResponse `{0:7, 1:{}, 2:[], 4:5}`.
 const REACTIVE_SUCCESS_HEX: &str = "8102840007018002900405";
 /// §2 reactive failure: `{3: {0: "x"}}`.
-const REACTIVE_ERROR_HEX: &str = "81038100a178";
+const REACTIVE_ERROR_HEX: &str = "81038100";
 /// §1: a raw key `[c1]` rides as the hex TEXT `c1` (`a26331`).
 const HEX_KEY_FRAGMENT_HEX: &str = "a26331";
 /// §2 two-layer Event prefix: outer Event whose `data` bin claims the
@@ -169,14 +169,14 @@ fn reactive_success_decodes_and_encodes_bare() {
     );
 }
 
-/// §2 reactive failure: `{3: {0: "x"}}` decodes the error text.
+/// §2 reactive failure: `{3: {0: WireFault(Internal)}}` carries numeric fault only.
 #[test]
 fn reactive_error_decodes() {
     let data = decode_subscription_data(&hex(REACTIVE_ERROR_HEX)).expect("reactive error");
     assert_eq!(
         data,
         SubscriptionData::ReactiveError(ReactiveError {
-            error: "x".to_owned(),
+            error: crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
         })
     );
     assert_eq!(
@@ -202,18 +202,18 @@ fn populated_reactive_parity_is_sixty_bytes() {
     assert_eq!(encode_subscription_data(&data).expect("re-encode"), full);
 }
 
-/// §2 two-layer Event: the bin payload is the complete 19-byte
-/// `SubscriptionData` root (not the 17-byte bare record map); the outer
+/// §2 two-layer Event: the bin payload is the complete 21-byte
+/// `SubscriptionData` root (not the 19-byte bare record map); the outer
 /// `data` bin header sits at bytes 8..10 and the payload follows it.
 #[test]
 fn two_layer_event_bin_is_the_full_union_root() {
     let mut bin = hex(RECORDS_HEX);
-    assert_eq!(bin.len(), 19);
+    assert_eq!(bin.len(), 21);
     let mut frame = hex(TWO_LAYER_EVENT_PREFIX_HEX);
     frame.append(&mut bin);
     assert_eq!(
         &frame[8..10],
-        &[0xc4, 0x13],
+        &[0xc4, 0x15],
         "bin header at bytes 8..10: frame = {:02x?}",
         frame
     );

@@ -75,9 +75,7 @@ fn rv_query_types_a984dfed_query_result_op_id_is_base58_str() {
 fn rv_query_types_a984dfed_ddl_op_status_envelope_is_base58_str() {
     let status = DdlOpStatus {
         op_id: fixed_id(),
-        kind: DdlOpKind::Other {
-            description: "x".to_string(),
-        },
+        kind: DdlOpKind::Other,
         state: DdlOpState::InProgress,
     };
     let response = DbResponse::DdlOpStatus {

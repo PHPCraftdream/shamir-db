@@ -32,6 +32,7 @@ use shamir_types::types::value::Value;
 use super::data::StrictU64;
 use super::error::SubscriptionWireError;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
+use crate::wire::WireFault;
 
 /// Result-value tag of a subscribe grant.
 pub const SUBSCRIBE_GRANT_TAG: u64 = 9;
@@ -79,10 +80,9 @@ pub struct SubscribeGrant {
     /// activated (absent on a per-alias cap refusal).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sub: Option<u64>,
-    /// Per-alias refusal text (e.g. the connection cap message);
-    /// present only without `sub`.
+    /// Typed per-source refusal; never contains a diagnostic string.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub error: Option<WireFault>,
 }
 
 impl SubscribeGrant {
@@ -97,7 +97,7 @@ impl SubscribeGrant {
     }
 
     /// Per-alias cap-refusal constructor: marker `true`, no id.
-    pub fn refused(sources_count: u64, error: String) -> Self {
+    pub fn refused(sources_count: u64, error: WireFault) -> Self {
         Self {
             subscription_grant: true,
             sources_count,
@@ -106,25 +106,16 @@ impl SubscribeGrant {
         }
     }
 
-    /// Legacy named projection: the dynamic `QueryValue` map today's
-    /// producer places in the value slot, declaration order preserved,
-    /// absent optionals omitted (byte-identical to the §1 named bytes).
+    /// No named diagnostic projection exists for a numeric fault.
     pub fn to_named_value(&self) -> Value<String> {
         let mut map = TMap::default();
-        map.insert(
-            "subscription_grant".to_owned(),
-            Value::Bool(self.subscription_grant),
-        );
-        // Legacy producer cast; the numeric contract keeps the u64 exact.
+        map.insert("subscription_grant".to_owned(), Value::Bool(true));
         map.insert(
             "sources_count".to_owned(),
             Value::Int(self.sources_count as i64),
         );
         if let Some(sub) = self.sub {
             map.insert("sub".to_owned(), Value::Int(sub as i64));
-        }
-        if let Some(error) = &self.error {
-            map.insert("error".to_owned(), Value::Str(error.clone()));
         }
         Value::Map(map)
     }
@@ -163,7 +154,7 @@ impl<'de> Visitor<'de> for SubscribeGrantVisitor {
         let mut subscription_grant: Option<bool> = None;
         let mut sources_count: Option<u64> = None;
         let mut sub: Option<u64> = None;
-        let mut error: Option<String> = None;
+        let mut error: Option<WireFault> = None;
         let mut seen = BTreeSet::new();
         while let Some(id) = map.next_key::<StrictU64>()? {
             let id = id.0;

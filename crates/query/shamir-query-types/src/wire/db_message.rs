@@ -433,8 +433,7 @@ pub enum DbResponse {
     },
     /// Structured read-wait failure; no older snapshot was substituted.
     AsOfVisibilityTimeout {
-        code: String,
-        message: String,
+        fault: crate::wire::WireFault,
         requested: u64,
         visible_through: u64,
         blocking_version: u64,
@@ -508,46 +507,8 @@ pub enum DbResponse {
     /// DB-layer failure (permission, planner, query, lock-timeout, …).
     /// Not a protocol error; the wire frame is a normal `ResponseEnvelope`.
     Error {
-        /// Coarse classification of the failure. The full vocabulary actually
-        /// emitted by the server (see `shamir-server` `db_handler`):
-        ///
-        /// - Auth / routing: `permission_denied`, `access_denied`,
-        ///   `read_only_replica`, `bad_role`, `unsupported_query_version`.
-        /// - Wire / decode-level rejection: `invalid_request` — malformed
-        ///   msgpack, unknown `BatchRequest` key (`deny_unknown_fields`), or
-        ///   bad enum value (e.g. `durability: "syncedd"`); the offending
-        ///   field is named in the message.
-        /// - Destructive-op HMAC gate: `hmac_required`, `hmac_mismatch`.
-        /// - API-token administration: `token_label_exists`, `token_limit_reached`,
-        ///   `token_ttl_invalid`, `token_not_found`, `token_browser_session`,
-        ///   `token_request_denied`, `token_self_service_disabled`,
-        ///   `session_invalidated`, `invalid_username`, `not_found`, `internal`.
-        /// - User / auth administration (Argon2 permit gate): `server_busy` —
-        ///   an Argon2 KDF permit could not be acquired before the
-        ///   administrative write (e.g. SCRAM user creation); the refused
-        ///   creation itself made no change, so retry after backoff (this is
-        ///   not a promise that other operations in a surrounding batch did
-        ///   not mutate state).
-        /// - Batch / planner: `limits`, `validation`, `query`, `timeout`,
-        ///   `lock_timeout`, `nesting_too_deep`, `unknown_db`, `not_supported`,
-        ///   `user_exists`, `cancelled`.
-        /// - Interactive transactions: `tx_conflict`, `tx_not_found`,
-        ///   `tx_already_open`, `tx_in_tx`, `tx_forbidden`, `tx_write`,
-        ///   `tx_wrong_db`, `tx_wrong_repo`, `tx_cross_repo_not_supported`,
-        ///   `tx_too_large`, `tx_expired`, `tx_error`.
-        /// - Commit admission (via `QueryError` structured `code`):
-        ///   `wal_requires_reopen`, `wal_retention_exceeded` (transient —
-        ///   the refusal clears once the drainer truncates the retained
-        ///   sealed WAL back under `durability.wal_retention_max_bytes`).
-        /// - Foreign keys: `fk_violation`, `fk_restrict`, `fk_cascade_depth`,
-        ///   `fk_requires_index`, `fk_actions`, `fk_on_update`,
-        ///   `fk_update_unsupported_new_value`.
-        ///
-        /// A `QueryError` may also carry a structured `code` verbatim (e.g.
-        /// `bad_hmac`, `fk_*`); untagged legacy errors fall back to `query`.
-        code: String,
-        /// Human-readable detail.
-        message: String,
+        /// Stable numeric fault code and optional scoped context.
+        fault: crate::wire::WireFault,
     },
 
     // --- Phase B: interactive (multi-call) transactions ---
