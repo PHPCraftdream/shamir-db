@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiToken } from '../../../entry/api-token.js';
 import { createNodeTokenPlatform } from '../http-node.js';
 import { TokenHttpTransport } from '../../../core/protocol/token/http.js';
-import { decode, encode } from '../../../core/protocol/framing.js';
+import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
 import { Query } from '../../../core/builders/read/query.js';
 import { Batch } from '../../../core/builders/write/batch.js';
 import type { NodeTokenHttpConnectOptions } from '../../../core/types/connection.js';
@@ -33,14 +33,14 @@ function startServer(handler: (request: IncomingMessage, response: ServerRespons
 }
 const options = (port: number, extra: Partial<NodeTokenHttpConnectOptions> = {}): NodeTokenHttpConnectOptions => ({ auth: 'token', channel: 'http', url: `http://127.0.0.1:${port}`, token, ...extra });
 function msgpackReply(value: unknown, status = 200, headers: Record<string, string> = {}): Reply {
-  return { status, headers: { 'content-type': 'application/msgpack', ...headers }, body: encode(value) };
+  return { status, headers: { 'content-type': 'application/msgpack', ...headers }, body: encodeDbResponse(value as { kind: string }) };
 }
 function answer(reply: Reply) {
   return (_request: IncomingMessage, response: ServerResponse) => {
     response.writeHead(reply.status ?? 200, reply.headers);
     if (reply.hang) return;
     if (reply.abort) { response.write(Buffer.from([0x81])); response.socket?.destroy(); return; }
-    response.end(reply.body ?? encode({ kind: 'pong' }));
+    response.end(reply.body ?? encodeDbResponse({ kind: 'pong' }));
   };
 }
 async function shutdown(server: ReturnType<typeof createServer>, clients: Array<{ close(): Promise<void> }>): Promise<void> {
@@ -68,9 +68,9 @@ describe('Node token HTTP adapter', () => {
 
   it('uses auth header only and performs ping plus builder-backed msgpack execute without interner fields', async () => {
     const fixture = startServer((_request, response, seen) => {
-      if (seen.method === 'GET') { response.writeHead(200, { 'content-type': 'application/msgpack' }); response.end(encode({ kind: 'pong' })); return; }
+      if (seen.method === 'GET') { response.writeHead(200, { 'content-type': 'application/msgpack' }); response.end(encodeDbResponse({ kind: 'pong' })); return; }
       response.writeHead(200, { 'content-type': 'application/msgpack' });
-      response.end(encode({ kind: 'batch', response: { id: 'b', results: {}, execution_plan: [], execution_time_us: 1 } }));
+      response.end(encodeDbResponse({ kind: 'batch', response: { id: 'b', results: {}, execution_plan: [], execution_time_us: 1 } }));
     });
     const port = await fixture.ready;
     const platform = createNodeTokenPlatform(options(port));
@@ -119,7 +119,7 @@ describe('Node token HTTP adapter', () => {
 
   it('does not follow redirects', async () => {
     let secondHits = 0;
-    const second = createServer((_request, response) => { secondHits++; response.end(encode({ kind: 'pong' })); });
+    const second = createServer((_request, response) => { secondHits++; response.end(encodeDbResponse({ kind: 'pong' })); });
     await new Promise<void>(resolve => second.listen(0, '127.0.0.1', resolve));
     const target = (second.address() as AddressInfo).port;
     const fixture = startServer((_request, response) => { response.writeHead(302, { location: `http://127.0.0.1:${target}/` }); response.end(); });
@@ -183,7 +183,7 @@ describe('Node token HTTP adapter', () => {
     let requests = 0;
     const fixture = startServer((_request, response) => {
       requests++;
-      if (requests === 1) { response.writeHead(200, { 'content-type': 'application/msgpack' }); response.end(encode({ kind: 'pong' })); }
+      if (requests === 1) { response.writeHead(200, { 'content-type': 'application/msgpack' }); response.end(encodeDbResponse({ kind: 'pong' })); }
       else accepted.resolve();
     });
     const port = await fixture.ready;

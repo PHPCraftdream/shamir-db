@@ -24,6 +24,7 @@ import { decode as msgpackDecode } from '@msgpack/msgpack';
 import { encode, WsFramer } from '../framing.js';
 import type { Socket } from '../../support/platform.js';
 import { ShamirClient } from '../../client/client.js';
+import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 
 // ─── byte oracle helpers (mirror the Rust test's fixstr/fixmap) ──────────────
 
@@ -251,17 +252,7 @@ describe('getDdlOpStatus over a fake transport encodes op_id as a msgpack str', 
     // `poll_by_response_string_round_trip` test): decode the response as an
     // untyped `{ kind, status: { op_id: String } }` and hand it back.
     socket.pushFrame(
-      encode({
-        rid: envelope.rid,
-        res: encode({
-          kind: 'ddl_op_status',
-          status: {
-            op_id: OP_ID,
-            kind: { other: { description: 'x' } },
-            state: 'in_progress',
-          },
-        }),
-      }),
+      encode({ rid: envelope.rid, res: encodeDbResponse({ kind: 'ddl_op_status', status: { op_id: OP_ID, kind: { other: { description: 'x' } }, state: 'in_progress' } }) }),
     );
 
     const status = await pending;
@@ -280,7 +271,7 @@ describe('getDdlOpStatus over a fake transport encodes op_id as a msgpack str', 
       rid: number;
     };
     socket.pushFrame(
-      encode({ rid: envelope.rid, res: encode({ kind: 'ddl_op_status', status: null }) }),
+      encode({ rid: envelope.rid, res: encodeDbResponse({ kind: 'ddl_op_status', status: null }) }),
     );
 
     expect(await pending).toBeNull();

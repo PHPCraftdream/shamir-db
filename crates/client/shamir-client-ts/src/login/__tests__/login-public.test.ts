@@ -12,6 +12,7 @@ import { decode as decodeWire, encode as encodeWire } from '@msgpack/msgpack';
 import type { LoginHttp } from '../core.js';
 import type { TokenPlatform, TokenSocket, TokenSocketCloseEvent } from '../../platform/token/types.js';
 import { decodeTokenFrame, decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { encodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { TokenTransportError } from '../../core/protocol/token/errors.js';
 import type { TokenHttpClient } from '../../entry/token-client.js';
 import type { TokenWsClient } from '../../entry/ws/token-client.js';
@@ -62,7 +63,7 @@ function loginHttp(security = 0): LoginHttp {
 }
 class Socket implements TokenSocket {
   sent: Uint8Array[] = []; private handler: ((data: Uint8Array) => void) | undefined; private early: Uint8Array[] = [];
-  send(data: Uint8Array): void { this.sent.push(data); const frame = decodeTokenFrame(data); if ('token' in frame) return; const req = decodeTokenPayload(frame.req as Uint8Array) as { op?: string }; if (req.op === 'ping') this.deliver({ rid: frame.rid, res: encodeTokenPayload({ kind: 'pong' }) }); }
+  send(data: Uint8Array): void { this.sent.push(data); const frame = decodeTokenFrame(data); if ('token' in frame) return; const req = decodeTokenPayload(frame.req as Uint8Array) as { op?: string }; if (req.op === 'ping') this.deliver({ rid: frame.rid, res: encodeDbResponse({ kind: 'pong' }) }); }
   onMessage(handler: (data: Uint8Array) => void): void { this.handler = handler; for (const data of this.early.splice(0)) handler(data); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
   close(): Promise<void> { return Promise.resolve(); }
@@ -70,7 +71,7 @@ class Socket implements TokenSocket {
 }
 function platform(runtime: 'browser' | 'node', socket = new Socket()): TokenPlatform & { requests: URL[] } {
   const requests: URL[] = [];
-  return { runtime, requests, async requestHttp(url) { requests.push(url); return { status: 200, headers: { get: () => 'application/msgpack' }, body: encodeTokenPayload({ kind: 'pong' }) }; }, async openTokenSocket() { if (runtime === 'browser') socket.send(encodeTokenPayload({ token: secret })); await socket.deliver({ ok: true, sid: bytes(32, 1), expires_at_ns: BigInt(Date.now() + 3_600_000) * 1_000_000n }); return socket; }, async close() {} };
+  return { runtime, requests, async requestHttp(url) { requests.push(url); return { status: 200, headers: { get: () => 'application/msgpack' }, body: encodeDbResponse({ kind: 'pong' }) }; }, async openTokenSocket() { if (runtime === 'browser') socket.send(encodeTokenPayload({ token: secret })); await socket.deliver({ ok: true, sid: bytes(32, 1), expires_at_ns: BigInt(Date.now() + 3_600_000) * 1_000_000n }); return socket; }, async close() {} };
 }
 
 describe('public login token handoff', () => {
