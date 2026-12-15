@@ -44,12 +44,13 @@ async fn disabled_http_login_hides_both_routes() {
     let token = harness
         .token("disabled-login-ping", TokenMode::ReadOnly)
         .await;
-    let ping = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode ping");
+    let ping = shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).expect("encode ping");
     let (status, _, body) =
         crate::http_rest::common::request(harness.addr(), Some(&token), &ping).await;
     assert_eq!(status, 200);
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&body).expect("decode ping response"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body)
+            .expect("decode ping response"),
         DbResponse::Pong
     ));
     let report = harness.handle.shutdown().await;

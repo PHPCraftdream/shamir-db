@@ -74,10 +74,10 @@ async fn make_db_with_table(db: &str, repo: &str, table: &str) -> Arc<ShamirDb> 
 }
 
 fn encode(req: &DbRequest) -> Vec<u8> {
-    rmp_serde::to_vec_named(req).expect("encode req")
+    shamir_query_types::wire::codec::wire_encode(req).expect("encode req")
 }
 fn decode(bytes: &[u8]) -> DbResponse {
-    rmp_serde::from_slice(bytes).expect("decode response")
+    shamir_query_types::wire::codec::wire_decode(bytes).expect("decode response")
 }
 fn tx_begin(db: &str, repo: &str) -> DbRequest {
     DbRequest::TxBegin {

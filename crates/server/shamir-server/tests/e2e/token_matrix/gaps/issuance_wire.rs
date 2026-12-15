@@ -28,7 +28,7 @@ fn sign_create(session: &RawScram, label: &str, username: &str) -> DbRequest {
 }
 
 fn decoded(bytes: &[u8]) -> DbResponse {
-    rmp_serde::from_slice(bytes).expect("decode raw DbResponse bytes")
+    shamir_query_types::wire::codec::wire_decode(bytes).expect("decode raw DbResponse bytes")
 }
 
 fn count_occurrences(haystack: &[u8], needle: &[u8]) -> usize {

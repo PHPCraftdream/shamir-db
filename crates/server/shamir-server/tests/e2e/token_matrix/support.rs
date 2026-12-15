@@ -289,7 +289,8 @@ impl RawScram {
         let deadline = tokio::time::Instant::now() + DEADLINE;
         let rid = self.next_rid;
         self.next_rid = self.next_rid.checked_add(1).expect("request id overflow");
-        let payload = rmp_serde::to_vec_named(request).expect("encode request");
+        let payload =
+            shamir_query_types::wire::codec::wire_encode(request).expect("encode request");
         let envelope = RequestEnvelope::new(self.session_id, Some(rid), payload)
             .to_msgpack()
             .expect("encode envelope");

@@ -88,7 +88,7 @@ async fn send_request_collect_pushes(
     rid: u32,
     request: &DbRequest,
 ) -> (Vec<u8>, Vec<Vec<u8>>) {
-    let body = rmp_serde::to_vec_named(request).expect("encode DB request");
+    let body = shamir_query_types::wire::codec::wire_encode(request).expect("encode DB request");
     let envelope = RequestEnvelope::new(*sid, Some(rid), body)
         .to_msgpack()
         .expect("encode envelope");
@@ -320,7 +320,8 @@ async fn http_ws_revocation_expiry_group() {
     let subscribed =
         ResponseEnvelope::from_msgpack(&subscribed_bytes).expect("subscription response");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&subscribed.res).expect("subscription result"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&subscribed.res)
+            .expect("subscription result"),
         DbResponse::Batch { .. }
     ));
     let mut saw_ready = false;
@@ -361,11 +362,12 @@ async fn http_ws_revocation_expiry_group() {
     };
     let begun = ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 2, &tx_begin).await)
         .expect("tx begin envelope");
-    let tx_handle =
-        match rmp_serde::from_slice::<DbResponse>(&begun.res).expect("tx begin response") {
-            DbResponse::TxOpened { tx_handle, .. } => tx_handle,
-            other => panic!("expected opened transaction, got {other:?}"),
-        };
+    let tx_handle = match shamir_query_types::wire::codec::wire_decode::<DbResponse>(&begun.res)
+        .expect("tx begin response")
+    {
+        DbResponse::TxOpened { tx_handle, .. } => tx_handle,
+        other => panic!("expected opened transaction, got {other:?}"),
+    };
     let mut staged = Batch::new();
     staged.insert(
         "staged",
@@ -382,7 +384,8 @@ async fn http_ws_revocation_expiry_group() {
         ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 3, &staged_write).await)
             .expect("staged write envelope");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&staged_response.res).expect("staged write"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&staged_response.res)
+            .expect("staged write"),
         DbResponse::TxBatch { .. }
     ));
 
@@ -396,7 +399,9 @@ async fn http_ws_revocation_expiry_group() {
         ResponseEnvelope::from_msgpack(&send_request(&mut ws, &sid, 4, &cursor).await)
             .expect("cursor envelope");
     let cursor_id =
-        match rmp_serde::from_slice::<DbResponse>(&cursor_reply.res).expect("cursor result") {
+        match shamir_query_types::wire::codec::wire_decode::<DbResponse>(&cursor_reply.res)
+            .expect("cursor result")
+        {
             DbResponse::CursorPage {
                 cursor_id,
                 has_more: true,
@@ -432,12 +437,13 @@ async fn http_ws_revocation_expiry_group() {
         &send_request(&mut verify_ws, &verify_sid, 6, &visibility_request).await,
     )
     .expect("native read envelope");
-    let visible = match rmp_serde::from_slice::<DbResponse>(&visibility_reply.res)
-        .expect("native read result")
-    {
-        DbResponse::Batch { response } => response,
-        other => panic!("expected native read batch, got {other:?}"),
-    };
+    let visible =
+        match shamir_query_types::wire::codec::wire_decode::<DbResponse>(&visibility_reply.res)
+            .expect("native read result")
+        {
+            DbResponse::Batch { response } => response,
+            other => panic!("expected native read batch, got {other:?}"),
+        };
     assert!(
         !visible
             .results
@@ -457,7 +463,7 @@ async fn http_ws_revocation_expiry_group() {
     )
     .expect("cursor error envelope");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&cursor_error.res).expect("cursor error"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&cursor_error.res).expect("cursor error"),
         DbResponse::Error { ref code, .. } if code == "cursor_not_found"
     ), "cursor ownership mismatch is not proof of removal; the cursor is not visible to another session");
     let read = native_admin(&harness).await;

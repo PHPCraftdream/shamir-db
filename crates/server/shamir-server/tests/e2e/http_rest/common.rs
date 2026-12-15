@@ -515,13 +515,13 @@ async fn request_inner(
 }
 
 pub fn ping_body() -> Vec<u8> {
-    rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode ping")
+    shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).expect("encode ping")
 }
 
 pub fn assert_pong(status: u16, body: &[u8]) {
     assert_eq!(status, 200);
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(body).expect("decode pong"),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(body).expect("decode pong"),
         DbResponse::Pong
     ));
 }

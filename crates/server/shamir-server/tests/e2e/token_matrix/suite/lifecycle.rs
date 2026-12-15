@@ -154,7 +154,8 @@ async fn preauth_declared_body_flood_does_not_consume_authenticated_body_capacit
         .expect("reservation release timeout");
         if status == 200 {
             assert!(matches!(
-                rmp_serde::from_slice::<DbResponse>(&body).expect("successful ping response"),
+                shamir_query_types::wire::codec::wire_decode::<DbResponse>(&body)
+                    .expect("successful ping response"),
                 DbResponse::Pong
             ));
             break;
@@ -211,7 +212,7 @@ async fn admin_revoke_invalidates_online_token() {
         shamir_query_builder::write::insert("items")
             .rows([shamir_query_builder::doc! {"marker" => "must-not-commit"}]),
     );
-    let body = rmp_serde::to_vec_named(&DbRequest::Execute {
+    let body = shamir_query_types::wire::codec::wire_encode(&DbRequest::Execute {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "default".into(),
         batch: insert.build(),
@@ -317,11 +318,13 @@ async fn admin_revoke_invalidates_online_token() {
     let (status, _, bytes) = request(
         harness.addr(),
         Some(control.token.reveal()),
-        &rmp_serde::to_vec_named(&query).expect("encode query"),
+        &shamir_query_types::wire::codec::wire_encode(&query).expect("encode query"),
     )
     .await;
     assert_eq!(status, 200);
-    let DbResponse::Batch { response } = rmp_serde::from_slice(&bytes).expect("decode read") else {
+    let DbResponse::Batch { response } =
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&bytes).expect("decode read")
+    else {
         panic!("expected batch response")
     };
     let records = &response.results.get("rows").expect("rows result").records;

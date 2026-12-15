@@ -82,7 +82,8 @@ async fn http_ws_shutdown_group() {
         let bytes = send_request(socket, sid, rid as u32 + 1, &DbRequest::Ping).await;
         let response = ResponseEnvelope::from_msgpack(&bytes).expect("response envelope");
         assert!(matches!(
-            rmp_serde::from_slice::<DbResponse>(&response.res).expect("pong"),
+            shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res)
+                .expect("pong"),
             DbResponse::Pong
         ));
     }

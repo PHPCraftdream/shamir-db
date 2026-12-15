@@ -270,7 +270,7 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let bytes = rmp_serde::to_vec_named(req).expect("encode req");
+    let bytes = shamir_query_types::wire::codec::wire_encode(req).expect("encode req");
     let envelope = RequestEnvelope::new(sid, Some(rid), bytes);
     let envelope_bytes = envelope.to_msgpack().expect("envelope encode");
     write_frame(w, &envelope_bytes).await.expect("send request");
@@ -282,7 +282,7 @@ where
     .expect("response within 10s")
     .expect("read response");
     let resp_envelope = ResponseEnvelope::from_msgpack(&resp_bytes).expect("response envelope");
-    rmp_serde::from_slice(&resp_envelope.res).expect("decode DbResponse")
+    shamir_query_types::wire::codec::wire_decode(&resp_envelope.res).expect("decode DbResponse")
 }
 
 fn create_table_req(name: &str) -> DbRequest {

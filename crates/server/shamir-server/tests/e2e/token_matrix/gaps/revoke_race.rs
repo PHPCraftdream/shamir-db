@@ -107,7 +107,7 @@ async fn send_ws_ping(
     sid: [u8; 32],
     rid: u32,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
-    let body = rmp_serde::to_vec_named(&DbRequest::Ping).expect("encode ping");
+    let body = shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).expect("encode ping");
     let envelope = RequestEnvelope::new(sid, Some(rid), body)
         .to_msgpack()
         .expect("encode request envelope");
@@ -128,7 +128,7 @@ async fn expect_ws_pong(socket: &mut WebSocketStream<TcpStream>, rid: u32) {
     let response = ResponseEnvelope::from_msgpack(&bytes).expect("decode response envelope");
     assert_eq!(response.request_id, Some(rid));
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&response.res),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&response.res),
         Ok(DbResponse::Pong)
     ));
 }
@@ -256,7 +256,7 @@ async fn rest_and_websocket_revoke_race_is_deterministic() {
         crate::http_rest::common::request(addr, Some(&token), &baseline_body).await;
     assert_eq!(baseline_status, 200, "REST token baseline ping");
     assert!(matches!(
-        rmp_serde::from_slice::<DbResponse>(&baseline_response),
+        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&baseline_response),
         Ok(DbResponse::Pong)
     ));
 

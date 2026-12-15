@@ -247,11 +247,15 @@ async fn token_sessions_cannot_manage_tokens_over_rest() {
         token_admin::revoke_user_tokens().build(),
     ];
     for query in requests {
-        let body = rmp_serde::to_vec_named(&query).expect("serialize token administration request");
+        let body = shamir_query_types::wire::codec::wire_encode(&query)
+            .expect("serialize token administration request");
         let (status, _, response) = request(harness.addr(), Some(&token), &body).await;
         assert_eq!(status, 403);
         let response: shamir_query_types::wire::DbResponse =
-            rmp_serde::from_slice(&response).expect("decode token administration response");
+            shamir_query_types::wire::codec::wire_decode::<shamir_query_types::wire::DbResponse>(
+                &response,
+            )
+            .expect("decode token administration response");
         assert!(
             matches!(response, shamir_query_types::wire::DbResponse::Error { code, .. } if code == "token_request_denied")
         );
