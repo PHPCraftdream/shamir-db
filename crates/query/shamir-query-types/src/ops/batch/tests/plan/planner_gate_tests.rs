@@ -1,4 +1,4 @@
-use shamir_collections::{new_map, TMap};
+use shamir_collections::{TMap, new_map};
 use shamir_types::types::value::QueryValue;
 
 use super::planner_tests::read_entry;

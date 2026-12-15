@@ -3,15 +3,15 @@
 use shamir_collections::TMap;
 use shamir_types::access::{Action, ResourcePath};
 
+use crate::TableRef;
 use crate::admin::DropTableOp;
 use crate::batch::{
-    collect_required_access, distinct_repos, BatchError, BatchLimits, BatchOp, BatchPlanner,
-    BatchRequest, BatchTreeVisitor, ForEachOp, QueryEntry, RequestMetadata, ResultEncoding,
-    SubBatchOp,
+    BatchError, BatchLimits, BatchOp, BatchPlanner, BatchRequest, BatchTreeVisitor, ForEachOp,
+    QueryEntry, RequestMetadata, ResultEncoding, SubBatchOp, collect_required_access,
+    distinct_repos,
 };
 use crate::filter::FilterValue;
-use crate::read::{OpSlot, Pagination, ReadQuery, Select, Temporal};
-use crate::TableRef;
+use crate::read::{BindingSlot, OpSlot, Pagination, ReadQuery, Select, Temporal};
 
 // Typed DTO fixtures: the query builder depends on query-types, so using it
 // here would introduce a dependency cycle. No JSON query construction.
@@ -62,7 +62,7 @@ fn wrap(queries: TMap<OpSlot, QueryEntry>, loop_body: bool) -> QueryEntry {
     if loop_body {
         entry(BatchOp::ForEach(ForEachOp {
             over: FilterValue::Array(Vec::new()),
-            bind_row: "row".into(),
+            bind_row: BindingSlot(0),
             batch: batch(queries),
         }))
     } else {

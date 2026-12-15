@@ -6,6 +6,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, ResultEncoding};
 use crate::filter::FilterValue;
+use crate::read::BindingSlot;
 
 fn empty_inner_batch() -> BatchRequest {
     BatchRequest {
@@ -35,7 +36,7 @@ fn for_each_serde_roundtrip() {
                 crate::read::NavStep::Field(crate::read::FieldId::new(1).unwrap()),
             ],
         ),
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: empty_inner_batch(),
     });
 
@@ -48,7 +49,7 @@ fn for_each_serde_roundtrip() {
 fn for_each_dispatch_by_for_each_key() {
     let request = mpack!({
         "over": {8_i64: {0_i64: 0_i64, 1_i64: [2_i64, {0_i64: 0_i64}]}},
-        "bind_row": "row",
+        "bind_row": 0_u64,
         "for_each": { "id": 1_i64, "queries": {} }
     });
     let bytes = rmp_serde::to_vec_named(&request).unwrap();
@@ -61,7 +62,7 @@ fn for_each_is_write_reflects_body() {
     // Empty body → not a write.
     let read_only = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: empty_inner_batch(),
     });
     assert!(!read_only.is_write());
@@ -92,7 +93,7 @@ fn for_each_is_write_reflects_body() {
     let write_body = BatchOp::ForEach(ForEachOp {
         // Zero iterations at runtime — still classified as a write.
         over: FilterValue::Array(vec![]),
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: inner,
     });
     assert!(write_body.is_write());
@@ -102,7 +103,7 @@ fn for_each_is_write_reflects_body() {
 fn for_each_table_ref_and_required_access_are_none() {
     let op = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: empty_inner_batch(),
     });
     assert!(op.table_ref().is_none());

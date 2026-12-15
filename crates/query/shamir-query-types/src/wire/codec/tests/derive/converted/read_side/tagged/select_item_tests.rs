@@ -1,7 +1,7 @@
 use crate::filter::FilterValue;
 use crate::read::{AggFunc, AggregateField, FieldId, IdPath, SelectExpr, SelectItem};
 use crate::wire::codec::tests::derive::typed_error_contract;
-use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{StrictIdsError, wire_decode, wire_encode};
 use serde::{Deserialize, Serialize};
 
 fn deserialize_aggregate_input<'de, D>(deserializer: D) -> Result<Option<FilterValue>, D::Error>

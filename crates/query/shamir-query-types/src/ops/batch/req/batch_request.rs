@@ -23,7 +23,6 @@ use crate::batch::result_encoding::ResultEncoding;
 ///
 /// ```text
 /// {
-///   "name": "my_batch",
 ///   "transactional": false,
 ///   "queries": {
 ///     1: { "from": "users" },
@@ -40,7 +39,7 @@ use crate::batch::result_encoding::ResultEncoding;
 ///
 /// # Fields
 ///
-/// - `name`: Optional name for logging/debugging
+/// - `name`: Optional debug name; not part of the wire format
 /// - `transactional`: Enable MVCC transaction semantics
 /// - `queries`: Map of operation slot -> query entry
 /// - `return_all`: Return all results (default: true)
@@ -57,7 +56,7 @@ pub struct BatchRequest {
     pub id: u64,
 
     /// Assigned numeric slots. Debug names are kept only in local SDK metadata.
-    #[serde(default, skip_serializing)]
+    #[serde(default, skip_serializing, deserialize_with = "reject_wire_name")]
     pub name: Option<String>,
 
     /// Enable transactional semantics (MVCC).
@@ -163,6 +162,15 @@ pub struct BatchRequest {
     /// client de-interns. Backward-compatible: absent → [`ResultEncoding::Name`].
     #[serde(default)]
     pub result_encoding: ResultEncoding,
+}
+
+fn reject_wire_name<'de, D>(_: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Err(serde::de::Error::custom(
+        "BatchRequest.name is local metadata and is not accepted on the wire",
+    ))
 }
 
 fn deserialize_durability<'de, D>(deserializer: D) -> Result<Option<RequestDurability>, D::Error>

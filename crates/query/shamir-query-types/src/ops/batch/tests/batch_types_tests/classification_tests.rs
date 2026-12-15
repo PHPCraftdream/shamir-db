@@ -355,7 +355,7 @@ fn is_write_for_each_with_only_reads_is_false() {
     let inner_read = roundtrip_op(mpack!({"from": "users"}));
     let fe = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: single_query_batch(OpSlot(1), inner_read),
     });
     assert!(!fe.is_write(), "for_each of pure reads must not be a write");
@@ -371,7 +371,7 @@ fn is_write_for_each_with_write_body_and_zero_iterations_is_true() {
     let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
     let fe = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: single_query_batch(OpSlot(1), inner_insert),
     });
     assert!(
@@ -389,12 +389,12 @@ fn is_write_nested_for_each_depth_2_is_true() {
     let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
     let inner_for_each = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: single_query_batch(OpSlot(1), inner_insert),
     });
     let outer = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: single_query_batch(OpSlot(1), inner_for_each),
     });
     assert!(
@@ -411,7 +411,7 @@ fn required_access_none_for_for_each() {
     let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
     let fe = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: single_query_batch(OpSlot(1), inner_insert),
     });
     assert!(fe.table_ref().is_none());

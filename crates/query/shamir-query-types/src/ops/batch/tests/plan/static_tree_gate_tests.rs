@@ -1,4 +1,4 @@
-use shamir_collections::{new_map, TMap};
+use shamir_collections::{TMap, new_map};
 
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{
@@ -49,7 +49,7 @@ fn entry(op: BatchOp) -> QueryEntry {
 fn loop_over(over: FilterValue, body: TMap<OpSlot, QueryEntry>) -> QueryEntry {
     entry(BatchOp::ForEach(ForEachOp {
         over,
-        bind_row: "row".to_string(),
+        bind_row: crate::read::BindingSlot(0),
         batch: request(body),
     }))
 }

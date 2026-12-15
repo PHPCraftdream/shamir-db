@@ -9,8 +9,6 @@
 //! the numeric form wraps the payload in an external-enum map, so id
 //! lists start at level 4. The encoded body depth is measured for each fixture.
 
-use shamir_collections::TMap;
-use shamir_query_types::batch::{BatchRequest, QueryEntry};
 use shamir_query_types::wire::codec::{wire_encode, StrictIdsError};
 use shamir_query_types::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use shamir_query_types::wire::preflight::raw_cursor::{RawCursorError, MAX_RAW_WIRE_DEPTH};
@@ -20,33 +18,55 @@ use shamir_query_types::wire::preflight::{
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_types::types::value::QueryValue;
 
-fn request_with_nested_id(depth: usize) -> DbRequest {
-    let id = (0..depth).fold(QueryValue::Null, |value, _| QueryValue::List(vec![value]));
-    let mut queries: TMap<String, QueryEntry> = TMap::default();
-    queries.insert(
-        "q".to_string(),
-        QueryEntry::from(shamir_query_types::read::ReadQuery::new("items")),
-    );
-    let batch = BatchRequest {
-        id,
-        name: None,
-        transactional: false,
-        isolation: None,
-        durability: None,
-        index_visibility: None,
-        visibility_wait: None,
-        queries,
-        return_all: true,
-        return_only: None,
-        limits: Default::default(),
-        interner_epochs: TMap::default(),
-        result_encoding: Default::default(),
+/// Serialize a request-shaped raw MessagePack body with an intentionally
+/// non-u64 list id. Both forms let raw preflight run before typed decoding.
+fn raw_request_with_list_id(depth: usize, numeric: bool) -> Vec<u8> {
+    let value = if numeric {
+        numeric_raw_value(depth)
+    } else {
+        named_raw_value(depth)
     };
-    DbRequest::Execute {
-        query_version: 4,
-        db: "main".to_string(),
-        batch,
-    }
+    let mut bytes = Vec::new();
+    rmpv::encode::write_value(&mut bytes, &value).expect("raw request body");
+    bytes
+}
+
+fn named_raw_value(depth: usize) -> rmpv::Value {
+    use rmpv::Value;
+
+    let id = (0..depth).fold(Value::Nil, |value, _| Value::Array(vec![value]));
+    let map = |items: Vec<(Value, Value)>| Value::Map(items);
+    let queries = map(vec![(Value::from("0"), map(Vec::new()))]);
+    let batch = map(vec![
+        (Value::from("id"), id),
+        (Value::from("transactional"), Value::from(false)),
+        (Value::from("queries"), queries),
+    ]);
+    map(vec![
+        (Value::from("op"), Value::from("execute")),
+        (Value::from("query_version"), Value::from(4)),
+        (Value::from("db"), Value::from("main")),
+        (Value::from("batch"), batch),
+    ])
+}
+
+fn numeric_raw_value(depth: usize) -> rmpv::Value {
+    use rmpv::Value;
+
+    let id = (0..depth).fold(Value::Nil, |value, _| Value::Array(vec![value]));
+    let map = |items: Vec<(Value, Value)>| Value::Map(items);
+    let batch = map(vec![
+        (Value::from(0), id),
+        (Value::from(2), Value::from(false)),
+        (Value::from(7), map(vec![(Value::from(0), map(Vec::new()))])),
+        (Value::from(8), Value::from(true)),
+    ]);
+    let payload = map(vec![
+        (Value::from(0), Value::from(4)),
+        (Value::from(1), Value::from("main")),
+        (Value::from(2), batch),
+    ]);
+    map(vec![(Value::from(2), payload)])
 }
 
 fn deep_record(depth: usize) -> DbResponse {
@@ -96,20 +116,22 @@ fn measured_depth(bytes: &[u8]) -> usize {
 }
 
 #[test]
-fn named_request_accepts_exact_depth_and_rejects_one_deeper() {
+fn named_request_preflight_accepts_exact_depth_before_typed_id_refusal() {
     let cap = MAX_RAW_WIRE_DEPTH;
-    let at_limit =
-        rmp_serde::to_vec_named(&request_with_nested_id(cap - 2)).expect("named at-limit body");
+    let at_limit = raw_request_with_list_id(cap - 2, false);
     assert_eq!(
         measured_depth(&at_limit),
         cap,
         "named fixture must encode exactly {cap} containers"
     );
-    let decoded = decode_db_request(&at_limit).expect("named boundary request passes");
-    assert_eq!(decoded.codec, BodyCodec::Named);
+    assert!(matches!(
+        decode_db_request(&at_limit),
+        // Exact depth passes raw preflight; named typed decoding then rejects
+        // the intentionally malformed list-valued BatchRequest.id.
+        Err(RequestDecodeError::NamedDecode(_))
+    ));
 
-    let over_limit =
-        rmp_serde::to_vec_named(&request_with_nested_id(cap - 1)).expect("named over-limit body");
+    let over_limit = raw_request_with_list_id(cap - 1, false);
     assert_eq!(
         measured_depth(&over_limit),
         cap + 1,
@@ -125,19 +147,22 @@ fn named_request_accepts_exact_depth_and_rejects_one_deeper() {
 }
 
 #[test]
-fn numeric_request_accepts_exact_depth_and_rejects_one_deeper() {
+fn numeric_request_preflight_accepts_exact_depth_before_typed_id_refusal() {
     let cap = MAX_RAW_WIRE_DEPTH;
-    let at_limit = wire_encode(&request_with_nested_id(cap - 3)).expect("numeric at-limit body");
+    let at_limit = raw_request_with_list_id(cap - 3, true);
     assert_eq!(
         measured_depth(&at_limit),
         cap,
         "numeric fixture must encode exactly {cap} containers"
     );
-    let decoded = decode_db_request(&at_limit).expect("numeric boundary request passes");
-    assert_eq!(decoded.codec, BodyCodec::Numeric);
+    assert!(matches!(
+        decode_db_request(&at_limit),
+        // Exact depth passes raw preflight; numeric typed decoding then
+        // rejects the intentionally malformed list-valued BatchRequest.id.
+        Err(RequestDecodeError::NumericDecode(_))
+    ));
 
-    let over_limit =
-        wire_encode(&request_with_nested_id(cap - 2)).expect("numeric over-limit body");
+    let over_limit = raw_request_with_list_id(cap - 2, true);
     assert_eq!(
         measured_depth(&over_limit),
         cap + 1,
@@ -240,6 +265,15 @@ fn named_alias_cap_diagnostic_matches_standalone_helper_exactly() {
         }
         other => panic!("expected NamedPreflight cap refusal, got {other:?}"),
     }
+}
+
+#[test]
+fn numeric_nested_list_id_is_refused_by_typed_decode() {
+    let bytes = raw_request_with_list_id(1, true);
+    assert!(matches!(
+        decode_db_request(&bytes),
+        Err(RequestDecodeError::NumericDecode(_))
+    ));
 }
 
 #[test]

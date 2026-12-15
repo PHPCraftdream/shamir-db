@@ -7,9 +7,9 @@
 use shamir_types::types::value::Value;
 
 use crate::ops::subscription_wire::{
-    decode_subscription_data, encode_subscription_data, ReactiveError, SubscriptionData,
-    SubscriptionDataOp, SubscriptionRecord, KEYS_TAG, REACTIVE_ERROR_TAG, REACTIVE_SUCCESS_TAG,
-    RECORDS_TAG,
+    KEYS_TAG, REACTIVE_ERROR_TAG, REACTIVE_SUCCESS_TAG, RECORDS_TAG, ReactiveError,
+    SubscriptionData, SubscriptionDataOp, SubscriptionRecord, decode_subscription_data,
+    encode_subscription_data,
 };
 
 /// §2 row "Live Records": users put k=42 v7.
@@ -159,7 +159,7 @@ fn reactive_success_decodes_and_encodes_bare() {
     let SubscriptionData::ReactiveSuccess(response) = &data else {
         panic!("expected variant 2");
     };
-    assert_eq!(response.id, 7u64);
+    assert_eq!(response.id, 7);
     assert!(response.results.is_empty());
     assert!(response.execution_plan.is_empty());
     assert_eq!(response.execution_time_us, 5);

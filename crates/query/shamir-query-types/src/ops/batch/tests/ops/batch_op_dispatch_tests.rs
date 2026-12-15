@@ -138,10 +138,12 @@ fn ambiguous_discriminator_error_is_preserved() {
         "from": "users",
         "insert_into": "orders"
     });
-    assert!(decode(&op)
-        .unwrap_err()
-        .to_string()
-        .contains("ambiguous BatchOp discriminators"));
+    assert!(
+        decode(&op)
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous BatchOp discriminators")
+    );
 }
 
 fn decode(qv: &QueryValue) -> Result<BatchOp, Box<dyn std::error::Error>> {

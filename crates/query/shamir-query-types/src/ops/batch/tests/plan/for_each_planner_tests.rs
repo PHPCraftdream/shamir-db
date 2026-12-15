@@ -8,14 +8,14 @@
 //! accounting for a `ForEach` body (mirrors the existing `SubBatchOp`
 //! coverage in `planner_tests.rs`).
 
-use shamir_collections::{new_map, TMap};
+use shamir_collections::{TMap, new_map};
 
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{
     BatchError, BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding,
 };
 use crate::filter::FilterValue;
-use crate::read::{FieldId, NavStep, OpSlot, ReadQuery};
+use crate::read::{BindingSlot, FieldId, NavStep, OpSlot, ReadQuery};
 
 // -------------------------------------------------------------------------
 // Helpers (mirrors planner_tests.rs's conventions)
@@ -79,11 +79,11 @@ fn batch_request_with_queries(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest
     }
 }
 
-fn for_each_entry(over: FilterValue, bind_row: &str, batch: BatchRequest) -> QueryEntry {
+fn for_each_entry(over: FilterValue, batch: BatchRequest) -> QueryEntry {
     QueryEntry {
         op: BatchOp::ForEach(ForEachOp {
             over,
-            bind_row: bind_row.to_string(),
+            bind_row: BindingSlot(0),
             batch,
         }),
         return_result: true,
@@ -102,7 +102,7 @@ fn for_each_entry(over: FilterValue, bind_row: &str, batch: BatchRequest) -> Que
 fn for_each_over_query_ref_creates_dep() {
     // outer batch:
     //   a    -> ReadQuery (no deps)
-    //   loop -> ForEach { over: $query @a[].id, bind_row: "elem", batch: {} }
+    //   loop -> ForEach { over: $query @a[].id, bind_row: 0, batch: {} }
     // Expected: "a" is in an earlier stage than "loop";
     //           dependencies["loop"] contains "a".
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
@@ -114,7 +114,6 @@ fn for_each_over_query_ref_creates_dep() {
                 OpSlot(1),
                 vec![NavStep::All, NavStep::Field(FieldId::new(1).unwrap())],
             ),
-            "elem",
             empty_batch_request(),
         ),
     );
@@ -154,7 +153,6 @@ fn for_each_literal_over_has_no_outer_dep() {
         OpSlot(2),
         for_each_entry(
             FilterValue::Array(vec![FilterValue::Int(1), FilterValue::Int(2)]),
-            "elem",
             empty_batch_request(),
         ),
     );
@@ -190,7 +188,7 @@ fn for_each_body_aliases_do_not_unfold_into_parent_dag() {
     let mut queries: TMap<OpSlot, QueryEntry> = new_map();
     queries.insert(
         OpSlot(2),
-        for_each_entry(FilterValue::Array(vec![]), "elem", inner_batch),
+        for_each_entry(FilterValue::Array(vec![]), inner_batch),
     );
 
     let limits = BatchLimits::default();

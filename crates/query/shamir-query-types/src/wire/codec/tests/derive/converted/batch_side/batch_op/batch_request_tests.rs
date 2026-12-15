@@ -2,7 +2,7 @@
 //! field rejection, and the nested duplicate-alias decode cap.
 
 use crate::batch::{BatchOp, BatchRequest, QueryEntry};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{StrictIdsError, is_wire_mode, wire_decode, wire_encode};
 use shamir_collections::TMap;
 
 fn entry(op: BatchOp) -> QueryEntry {
@@ -56,6 +56,13 @@ fn batch_request_numeric_rejects_unknown_container_field_ids() {
     let unknown_field = [0x82, 0x00, 0xc0, 0x0d, 0xc0];
     assert!(matches!(
         wire_decode::<BatchRequest>(&unknown_field),
+        Err(StrictIdsError::Decode(_))
+    ));
+    // {0: 0, 1: "x", 7: {}}: a complete BatchRequest with required id and
+    // queries, but the local-only name member is forbidden on the wire.
+    let skipped_name = [0x83, 0x00, 0x00, 0x01, 0xa1, b'x', 0x07, 0x80];
+    assert!(matches!(
+        wire_decode::<BatchRequest>(&skipped_name),
         Err(StrictIdsError::Decode(_))
     ));
     assert!(

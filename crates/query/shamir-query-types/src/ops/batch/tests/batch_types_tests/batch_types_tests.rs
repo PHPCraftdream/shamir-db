@@ -8,6 +8,7 @@ use crate::batch::{
     QueryEntry, RequestDurability, ResultEncoding, SubBatchOp, TransactionInfo,
 };
 use crate::filter::FilterValue;
+use crate::read::OpSlot;
 
 fn from_qv<T: serde::de::DeserializeOwned>(qv: QueryValue) -> T {
     let bytes = rmp_serde::to_vec_named(&qv).unwrap();
@@ -485,7 +486,7 @@ fn query_entry_after_nonempty_roundtrip() {
         "after": [1_i64]
     });
     let entry: QueryEntry = from_qv(qv);
-    assert_eq!(entry.after, vec![crate::read::OpSlot(1)]);
+    assert_eq!(entry.after, vec![OpSlot(1)]);
 
     let back = to_qv(&entry);
     let after_list = back.get("after").expect("after key present");
@@ -590,7 +591,10 @@ fn nested_batch_serde_roundtrip() {
         result_encoding: ResultEncoding::default(),
     };
     let mut bind = TMap::default();
-    bind.insert("uid".to_string(), FilterValue::String("u1".into()));
+    bind.insert(
+        crate::read::BindingSlot(1),
+        FilterValue::String("u1".into()),
+    );
     let sub = SubBatchOp { batch: inner, bind };
     let op = BatchOp::Batch(sub);
 
