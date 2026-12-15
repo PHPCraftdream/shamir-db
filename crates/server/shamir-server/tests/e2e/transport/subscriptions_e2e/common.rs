@@ -480,7 +480,7 @@ pub(crate) async fn next_push(
     rx: &mut UnboundedReceiver<Vec<u8>>,
     dur: Duration,
 ) -> Option<SubscriptionPush> {
-    let frame = timeout(dur, rx.recv()).await?;
+    let frame = timeout(dur, rx.recv()).await.ok().flatten()?;
     Some(decode_push(&frame).expect("decode push envelope"))
 }
 
