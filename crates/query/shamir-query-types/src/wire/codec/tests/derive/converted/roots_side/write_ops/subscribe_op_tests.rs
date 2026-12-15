@@ -121,7 +121,7 @@ fn subscribe_op_exact_numeric_bytes_cover_defaults_and_holes() {
         source_events_delete()
     );
 
-    /// The filter at member 4: 33-byte source.
+    // The filter at member 4: 33-byte source.
     let filtered = SubscriptionSource {
         filter: Some(filter_eq()),
         ..source()
