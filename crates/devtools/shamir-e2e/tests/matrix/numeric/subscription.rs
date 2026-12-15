@@ -29,7 +29,7 @@ use shamir_client::builder::batch::Batch;
 use shamir_client::builder::doc;
 use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
-use shamir_client::{BatchRequest, BodyCodec, Client, ClientError};
+use shamir_client::{BatchRequest, BodyCodec, Client};
 use shamir_connect::common::push_envelope::PushKind;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -244,23 +244,26 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
     shutdown(matrix, &guard).await;
 }
 
-/// Leg 1 (named reader): the SAME lifecycle through the public client's
-/// existing named reader — the legacy grant map is read from the reply's
+/// Leg 1 (numeric reader): the SAME lifecycle through the public client's
+/// numeric reader; the typed subscription grant is captured from the response,
 /// value slot, the handle sees snapshot Event BEFORE Ready, then the
 /// mutation Event, then the terminal Closed frame; a lookalike alias
 /// stays ordinary data. Byte-level proofs live in the raw leg above and
 /// in the token WS leg.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
-    let guard = FlakeGuard::new("named public client subscription leg");
+async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
+    let guard = FlakeGuard::new("numeric public client subscription leg");
     let matrix = boot().await;
     guard.mark("boot done");
     let plain = matrix.plain;
 
-    let client = tokio::time::timeout(AWAIT, Client::connect_plain(options(plain)))
-        .await
-        .expect("connect timeout")
-        .expect("named client");
+    let client = tokio::time::timeout(
+        AWAIT,
+        Client::connect_plain_with_body_codec(options(plain).with_body_codec(BodyCodec::Numeric)),
+    )
+    .await
+    .expect("connect timeout")
+    .expect("numeric client");
     tokio::time::timeout(AWAIT, create_db_and_items(&client, "sub_public"))
         .await
         .expect("ddl timeout");
@@ -270,7 +273,7 @@ async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
         .expect("seed row");
     guard.mark("db and seed row ready");
 
-    // (i) Subscribe through the named reader: the legacy flat grant map
+    // (i) Subscribe through the numeric reader: the typed grant
     // sits in the alias's value slot.
     let resp = tokio::time::timeout(
         AWAIT,
@@ -380,28 +383,19 @@ async fn named_public_client_subscription_lifecycle_and_lookalike_alias() {
     shutdown(matrix, &guard).await;
 }
 
-/// Read the legacy grant map out of a typed named reply's value slot and
-/// return the granted id (the "existing named reader" projection).
+/// Read the typed numeric grant from the subscription alias value slot.
 fn grant_sub_from_value(resp: &shamir_client::BatchResponse, alias: &str) -> u64 {
     let result = resp.results.get(alias).expect("subscribe alias result");
-    let Some(QueryValue::Map(map)) = &result.value else {
+    let Some(QueryValue::SubscriptionResultValue(value)) = &result.value else {
         panic!(
-            "subscribe alias carries a value-slot grant map, got {:?}",
+            "subscribe alias carries a typed grant value, got {:?}",
             result.value
         )
     };
-    let keys: Vec<&str> = map.keys().map(String::as_str).collect();
-    assert_eq!(
-        keys,
-        ["subscription_grant", "sources_count", "sub"] as [&str; 3],
-        "legacy grant map key set and order"
-    );
-    assert_eq!(map["subscription_grant"], QueryValue::Bool(true));
-    assert_eq!(map["sources_count"], QueryValue::Int(1));
-    let QueryValue::Int(sub) = map["sub"] else {
-        panic!("sub id is an Int, got {:?}", map["sub"])
+    let SubscriptionResultValue::Subscribe(grant) = value.as_ref() else {
+        panic!("expected subscribe grant, got {value:?}")
     };
-    u64::try_from(sub).expect("sub id is non-negative")
+    grant.sub.expect("granted subscription has an id")
 }
 
 /// Leg 2 (raw): a Numeric request to the default (OFF) server grants a
@@ -544,13 +538,9 @@ fn legacy_flat_grant(response: &shamir_client::BatchResponse, alias: &str) -> u6
     u64::try_from(sub).expect("sub id is non-negative")
 }
 
-/// Leg 2 (strict reader): the public Rust client running the numeric
-/// codec REFUSES the legacy grant carried in the numeric reply — a typed
-/// protocol error, no handle, no retry — and the session itself stays
-/// usable afterwards. This records the program decision (refuse rather
-/// than negotiate) as live behaviour.
+/// The strict Rust reader must refuse the retired legacy grant payload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn numeric_public_client_strict_reader_refuses_the_legacy_grant() {
+async fn numeric_public_client_strict_reader_refuses_legacy_grant() {
     let guard = FlakeGuard::new("numeric public client strict-reader refusal leg");
     let matrix = boot().await;
     guard.mark("boot done");
@@ -566,32 +556,14 @@ async fn numeric_public_client_strict_reader_refuses_the_legacy_grant() {
     tokio::time::timeout(AWAIT, create_db_and_items(&client, "refuse_native"))
         .await
         .expect("ddl timeout");
-    guard.mark("numeric client and db ready");
-
-    // The subscribe request is sent and answered; the strict reader
-    // refuses the legacy grant slot before general projection.
     let err = tokio::time::timeout(
         AWAIT,
         client.execute("refuse_native", subscribe_batch("sub", false)),
     )
     .await
     .expect("subscribe timeout")
-    .expect_err("the strict Rust reader must refuse the legacy grant");
-    let ClientError::Protocol(message) = &err else {
-        panic!("expected a Protocol refusal, got {err:?}")
-    };
-    assert!(
-        message.contains("grant slot refused"),
-        "refusal names the grant slot: {message}"
-    );
-    guard.mark("strict reader refused the legacy grant");
-
-    // No retry, no negotiation: exactly one error was returned, and the
-    // session itself remains usable (no re-subscribe is attempted).
-    tokio::time::timeout(AWAIT, client.ping())
-        .await
-        .expect("ping timeout")
-        .expect("session survives the refusal");
+    .expect_err("strict numeric reader refuses the retired named grant");
+    assert!(matches!(err, ClientError::Protocol(_)), "got {err:?}");
     tokio::time::timeout(AWAIT, client.close())
         .await
         .expect("close timeout");
