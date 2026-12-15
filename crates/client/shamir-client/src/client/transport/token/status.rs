@@ -39,6 +39,7 @@ pub(crate) fn map_reply(reply: TokenReply) -> Result<DbResponse, ClientError> {
     Err(map_failure(&reply))
 }
 
+#[cfg(test)]
 /// Maps a reply of `GET /shamir/v1/ping`; only the status matters.
 pub(crate) fn map_ping_reply(reply: TokenReply) -> Result<(), ClientError> {
     if reply.status == 200 {

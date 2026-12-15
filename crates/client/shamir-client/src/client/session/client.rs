@@ -76,8 +76,7 @@ pub struct Client {
     pub(in crate::client) kdf_upgrade_required: bool,
     pub(in crate::client) auth: AuthKind,
     /// Request body codec chosen by the caller (wire-dict-3). Read ONCE per
-    /// request in `roundtrip`; `Named` (the default from every pre-existing
-    /// construction path) keeps today's wire bytes.
+    /// request in `roundtrip`; plain constructors default to Numeric.
     pub(in crate::client) body_codec: shamir_query_types::wire::preflight::BodyCodec,
     /// Test-only lifecycle hooks (P0 C1). The type is zero-sized in
     /// production; the fields (and this field's readers) are test-only.
@@ -122,7 +121,7 @@ impl Client {
             rotation_in_progress: meta.rotation_in_progress,
             kdf_upgrade_required: meta.kdf_upgrade_required,
             auth: meta.auth,
-            body_codec: shamir_query_types::wire::preflight::BodyCodec::Named,
+            body_codec: shamir_query_types::wire::preflight::BodyCodec::Numeric,
             #[cfg(test)]
             hooks,
         }
