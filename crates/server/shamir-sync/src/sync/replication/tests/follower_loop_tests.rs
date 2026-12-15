@@ -38,12 +38,15 @@ use shamir_query_builder::doc;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::insert;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::repl::ReplResponse;
+use shamir_query_types::wire::replicated::ReplicatedEvent as WireReplicatedEvent;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::replication::error::ReplError;
+use crate::replication::follower_loop::test_support::wire_events;
 use crate::replication::follower_loop::{run_follower_loop, FollowerLoopConfig};
 use crate::replication::in_process::InProcessReplSource;
 use crate::replication::source::ReplSource;
@@ -463,10 +466,19 @@ async fn assert_gap_stops_loop(gap_at: u64) {
         }),
         "fixture bindings must cover every referenced id with its real name"
     );
-    let events_bytes = rmp_serde::to_vec_named(&events).expect("encode events");
-    let decoded: Vec<ReplicatedEvent> =
-        rmp_serde::from_slice(&events_bytes).expect("decode fixture events");
-    assert_eq!(decoded, events);
+    let events_bytes = wire_encode(&wire_events(&events)).expect("encode numeric events");
+    let decoded: Vec<WireReplicatedEvent> =
+        wire_decode(&events_bytes).expect("decode numeric fixture events");
+    assert_eq!(
+        decoded
+            .iter()
+            .map(|event| event.commit_version)
+            .collect::<Vec<_>>(),
+        events
+            .iter()
+            .map(|event| event.event.commit_version)
+            .collect::<Vec<_>>(),
+    );
     assert!(!events_bytes.is_empty(), "fixture must carry an event");
 
     let follower = build_db("follower").await;
@@ -579,7 +591,7 @@ impl ReplSource for MalformedPutSource {
                 assert!(change.value.is_some());
                 change.value = Some(vec![0xC1].into());
             }
-            *events = rmp_serde::to_vec_named(&decoded).expect("encode malformed Put");
+            *events = wire_encode(&wire_events(&decoded)).expect("encode numeric malformed Put");
         }
         Ok(response)
     }

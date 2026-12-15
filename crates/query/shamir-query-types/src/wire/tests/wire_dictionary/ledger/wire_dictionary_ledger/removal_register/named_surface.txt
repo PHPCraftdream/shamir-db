@@ -32,8 +32,8 @@
 #
 # [counters] class<TAB>live rows; must equal the live rows of [identities].
 [counters]
-acceptor	9
-emitter	15
+acceptor	8
+emitter	12
 fixture	6
 selector	12
 # [identities] the legacy named-network identities, OBSERVED at this baseline.
@@ -53,8 +53,9 @@ emitter	db-body	DbResponse	s2c	encode_reply_named	-	-	rust-client	crates/query/s
 emitter	db-rest	DbResponse	s2c	http_rest_encode_reply	-	-	rest-client	crates/server/shamir-server-security/src/security/perimeter/http_rest/executor.rs	BodyCodec::Named	live
 emitter	db-rest-ping	DbResponse.Pong	s2c	launcher_named_ping	-	-	python-reference-datadir	crates/server/shamir-server/src/engine/server/server_launcher/http/launcher.rs	to_vec_named	live
 emitter	native-db	DbResponse	s2c	handler_core_encode_reply	-	-	rust-client	crates/server/shamir-server/src/engine/db_handler/handler/core.rs	encode_reply	live
-emitter	replication-event-interior	Pull.events.bin	s2c	repl_handler_events_named	-	-	follower-loop	crates/server/shamir-server/src/engine/db_handler/handlers/repl_handler.rs	to_vec_named	live
-emitter	replication-event-interior-inproc	Pull.events.bin	s2c	in_process_events_named	-	-	follower-loop	crates/server/shamir-sync/src/sync/replication/transport/in_process.rs	to_vec_named	live
+emitter	replication-event-interior	Pull.events.bin	s2c	repl_handler_events_named	-	-	follower-loop	crates/server/shamir-server/src/engine/db_handler/handlers/repl_handler.rs	to_vec_named	retired
+emitter	replication-event-interior-inproc	Pull.events.bin	s2c	in_process_events_named	-	-	follower-loop	crates/server/shamir-sync/src/sync/replication/transport/in_process.rs	to_vec_named	retired
+emitter	replication-event-interior-numeric	Pull.events.bin	s2c	wire_encode	-	-	follower-loop	crates/query/shamir-query-types/src/wire/replicated/event.rs	ReplicatedEvent	live
 emitter	replication-transport	ReplRequest	both	prod_factory_named	-	-	follower-dial	crates/server/shamir-sync/src/sync/replication/transport/prod_factory.rs	BodyCodec::Named	live
 emitter	subscription-ack	DbResponse	s2c	subscribe_handler_encode_reply	-	-	grant-readers	crates/server/shamir-server/src/engine/db_handler/handlers/subscribe_handler.rs	encode_reply	live
 emitter	subscription-bridge	SubscriptionPush.data.bin	s2c	BridgeProfile::from_request	-	-	push-readers	crates/server/shamir-server/src/engine/subscriptions/core/profile.rs	BodyCodec::Named	live
@@ -80,13 +81,6 @@ selector	root-sniff	-	-	sniff_root	-	-	every-dial	crates/query/shamir-query-type
 selector	ts-body-codec-option	-	-	bodyCodec	-	-	ts-sdk	crates/client/shamir-client-ts/src/core/types/connection.ts	bodyCodec?:	live
 selector	ts-client-codec-default	-	-	_bodyCodec	-	-	ts-sdk	crates/client/shamir-client-ts/src/core/client/client.ts	_bodyCodec	live
 selector	wire-mode-global	-	-	is_wire_mode	-	-	local-conversions	crates/query/shamir-query-types/src/wire/codec/entry.rs	is_wire_mode	live
-# [tokens] mechanical whole-product named-surface baseline (surface_scan.rs):
-# product `*.rs` under crates/ (no tests/benches/examples/node_modules/dist/
-# target segment, no dot-directory, no `*_tests.rs`/`*_test.rs` file),
-# non-overlapping hits of the four counted
-# spellings, keyed by `<group>/<crate>` + token. It may only shrink; a new pair
-# or a higher count fails, and all four counters at zero beside a non-zero
-# total is refused as a vacuous zero.
 [tokens]
 client/shamir-client	BodyCodec::Named	13
 client/shamir-client	to_vec_named	20

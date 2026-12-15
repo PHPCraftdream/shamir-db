@@ -27,6 +27,7 @@
  */
 
 export const SLICE_ENUMS = Object.freeze({
+  'ReplicatedChangeOp': Object.freeze(['Put', 'Delete']),
   'StatusStampOutcome': Object.freeze(['created', 'adopted', 'unchanged', 'version_updated', 'inspected_stampless', 'inspected_older']),
   'StatusRole': Object.freeze(['follower', 'unknown']),
   'ActivityRequestState': Object.freeze(['running', 'done', 'committing', 'cancelled', 'waiting_lock', 'waiting_visibility', 'waiting_budget']),
@@ -361,6 +362,8 @@ export const SLICE_NEWTYPES = Object.freeze({
 });
 
 export const SLICE_STRUCTS = Object.freeze({
+  'ReplicatedEvent': Object.freeze({ deny: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'repo', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'commit_version', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 2, wire: 'tx_id', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 3, wire: 'actor', type: 'Actor', option: false, serde: [] }), Object.freeze({ index: 4, wire: 'timestamp_ns', type: 'u64', option: false, serde: [] }), Object.freeze({ index: 5, wire: 'changes', type: 'ReplicatedRecordChange', option: false, vec: true, serde: [] }), Object.freeze({ index: 6, wire: 'field_bindings', type: 'u64-string', option: false, vec: true, serde: [] })]) }),
+  'ReplicatedRecordChange': Object.freeze({ deny: false, fields: Object.freeze([Object.freeze({ index: 0, wire: 'table', type: 'string', option: false, serde: [] }), Object.freeze({ index: 1, wire: 'key', type: 'bytes', option: false, serde: [['with', 'serde_bytes']] }), Object.freeze({ index: 2, wire: 'op', type: 'ReplicatedChangeOp', option: false, serde: [] }), Object.freeze({ index: 3, wire: 'value', type: 'bytes', option: true, serde: [['with', 'optional_bin']] })]) }),
   'StatusReplication': Object.freeze({
     deny: false,
     fields: Object.freeze([
