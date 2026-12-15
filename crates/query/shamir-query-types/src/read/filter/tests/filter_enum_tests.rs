@@ -107,7 +107,9 @@ fn fts_serde_round_trip() {
 fn fts_default_mode_is_and() {
     // Filter's named DTO is deliberately unavailable. The numeric Filter variant
     // omits optional/default members exactly as the wire grammar specifies.
-    let bytes = [0x81, 0x18, 0x82, 0x00, 0x91, 0x01, 0x01, 0xa4, b't', b'e', b's', b't'];
+    let bytes = [
+        0x81, 0x18, 0x82, 0x00, 0x91, 0x01, 0x01, 0xa4, b't', b'e', b's', b't',
+    ];
     match crate::wire::codec::wire_decode::<Filter>(&bytes).unwrap() {
         Filter::Fts { mode, limit, .. } => {
             assert_eq!(mode, "and");

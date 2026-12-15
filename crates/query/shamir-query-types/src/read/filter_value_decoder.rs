@@ -408,9 +408,7 @@ mod wire {
             self.unit(id)
         }
         fn visit_u128<E: Error>(self, id: u128) -> Result<Self::Value, E> {
-            if id == 0 {
-                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
-            } else if id <= 12 {
+            if id <= 12 {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             } else {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
