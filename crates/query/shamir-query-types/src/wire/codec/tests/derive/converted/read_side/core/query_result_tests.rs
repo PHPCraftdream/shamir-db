@@ -1,4 +1,4 @@
-use crate::batch::{TransactionInfo, VisibilityState};
+use crate::batch::{TransactionInfo, TransactionStatus, VisibilityState};
 use crate::ops::write::operand::DVal;
 use crate::read::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::read::{
@@ -17,7 +17,7 @@ fn populated() -> QueryResult {
     QueryResult {
         receipt: Some(TransactionInfo {
             tx_id: 9,
-            status: "committed".into(),
+            status: TransactionStatus::Committed,
             reason: None,
             abort_code: None,
             error: None,

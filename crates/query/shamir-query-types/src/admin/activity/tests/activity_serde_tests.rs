@@ -12,7 +12,7 @@ use crate::admin::activity::{
     CancelOutcome, ListActivityReq, RequestExecId,
 };
 use crate::batch::BatchOp;
-use crate::wire::{error_code, DbResponse};
+use crate::wire::DbResponse;
 
 fn full_request() -> ListActivityReq {
     ListActivityReq {
@@ -336,13 +336,14 @@ fn cancel_outcomes_have_exact_tagged_response_shape() {
 }
 
 #[test]
-fn cancelled_is_an_ordinary_wire_error_code() {
+fn error_json_has_string_member_keys_for_numeric_wire_fault() {
     let response = DbResponse::Error {
-        code: error_code::CANCELLED.to_string(),
-        message: "request cancelled".to_string(),
+        fault: Box::new(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal,
+        )),
     };
     assert_eq!(
         serde_json::to_value(response).expect("encode error"),
-        json!({"kind": "error", "code": "cancelled", "message": "request cancelled"})
+        json!({"kind": "error", "fault": {"0": 10}})
     );
 }

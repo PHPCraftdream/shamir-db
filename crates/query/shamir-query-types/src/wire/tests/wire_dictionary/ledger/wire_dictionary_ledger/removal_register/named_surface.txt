@@ -53,6 +53,7 @@ acceptor	ddl-create-validator-wasm	CreateValidatorOp.wasm	c2s	-	Deserialize	-	qu
 acceptor	ddl-field-rule-path	FieldRuleWire.0	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	FieldRuleDto requires numeric wire decoding	live
 acceptor	ddl-foreign-key-ref-field	ForeignKeyDto.ref_field	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	ForeignKeyDto requires numeric wire decoding	live
 acceptor	ddl-remove-schema-rule-path	RemoveSchemaRuleOp.path	c2s	-	Deserialize	-	query-types	crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs	IdPath	live
+acceptor	error-message	DbResponse.Error	s2c	-	DbResponse::Error	-	shamir-query-types	crates/query/shamir-query-types/src/wire/db_message.rs	message: String	retired
 acceptor	filter-field-path	Filter.field	-	-	de_field_path	-	filter-named-reader	crates/query/shamir-query-types/src/read/filter/filter_enum/filter_deserialize.rs	#[serde(deserialize_with = "de_field_path")]	retired
 acceptor	filtervalue-fieldref	FilterValue.FieldRef	-	-	deserialize_named	-	filter-value-named-reader	crates/query/shamir-query-types/src/read/filter_value_decoder.rs	"$ref" => map.next_value().map(|path| FilterValue::FieldRef { path })	retired
 acceptor	filtervalue-queryref	FilterValue.QueryRef	-	-	deserialize_named	-	filter-value-named-reader	crates/query/shamir-query-types/src/read/filter_value_decoder.rs	"$query" => map.next_value().map(|id| FilterValue::QueryRef { id })	retired

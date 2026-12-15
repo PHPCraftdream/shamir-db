@@ -1,7 +1,9 @@
 use serde::{de::DeserializeOwned, Serialize};
 use shamir_types::mpack;
 
-use crate::batch::{TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait};
+use crate::batch::{
+    TransactionInfo, TransactionStatus, VisibilityPendingReason, VisibilityState, VisibilityWait,
+};
 
 fn roundtrip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: T) {
     let bytes = rmp_serde::to_vec_named(&value).expect("encode");
@@ -40,7 +42,10 @@ fn visibility_contract_roundtrips_every_variant_and_u64_boundary() {
                 assert!(info.is_committed());
                 assert!(!info.is_visible());
                 assert_eq!(info.reason, None);
-                assert_eq!(info.error.as_deref(), Some("wal_durability"));
+                assert_eq!(
+                    info.error.as_ref().map(|f| f.code),
+                    Some(crate::wire::WireFaultCode::Internal)
+                );
                 assert_eq!(info.validate(), Ok(()));
                 roundtrip(info);
             }
@@ -61,21 +66,18 @@ fn abort_code_is_optional_and_roundtrips_when_present() {
     // defaults to `None` and does not affect validation.
     let legacy = mpack!({
         "tx_id": 7_i64,
-        "status": "aborted",
-        "reason": "call_in_tx_not_supported"
+        "status": 1_i64,
+        "reason": {0: 10_i64}
     });
     let bytes = rmp_serde::to_vec_named(&legacy).expect("encode legacy payload");
     let info: TransactionInfo = rmp_serde::from_slice(&bytes).expect("decode legacy payload");
     assert_eq!(info.abort_code, None);
+    assert_eq!(info.status, TransactionStatus::Aborted);
     assert_eq!(info.validate(), Ok(()));
 
     // Present: it survives a full serde round trip alongside the reason.
-    let coded = TransactionInfo::aborted(7, "call_in_tx_not_supported")
-        .with_abort_code("call_in_tx_not_supported");
-    assert_eq!(
-        coded.abort_code.as_deref(),
-        Some("call_in_tx_not_supported")
-    );
+    let coded = TransactionInfo::aborted(7, "call_in_tx_not_supported").with_abort_code(6);
+    assert_eq!(coded.abort_code, Some(6));
     assert_eq!(coded.validate(), Ok(()));
     roundtrip(coded.clone());
 
@@ -107,21 +109,21 @@ fn malformed_committed_visibility_is_not_assumed_visible() {
     for payload in [
         mpack!({
             "tx_id": 7_i64,
-            "status": "committed"
+            "status": 0_i64
         }),
         mpack!({
             "tx_id": 7_i64,
-            "status": "committed",
+            "status": 0_i64,
             "visibility": null
         }),
         mpack!({
             "tx_id": 7_i64,
-            "status": "aborted",
+            "status": 1_i64,
             "visibility": { "state": "visible" }
         }),
         mpack!({
             "tx_id": 7_i64,
-            "status": "committed",
+            "status": 0_i64,
             "visibility": {
                 "state": "pending",
                 "visible_through": 41_i64,

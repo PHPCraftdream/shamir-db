@@ -9,6 +9,13 @@ use crate::wire::cursor_id::CursorId;
 use crate::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use crate::wire::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken};
 
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("test hex literal"))
+        .collect()
+}
+
 fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
     let bytes = rmp_serde::to_vec_named(v).unwrap();
     rmp_serde::from_slice(&bytes).unwrap()
@@ -17,6 +24,19 @@ fn to_qv<T: serde::Serialize>(v: &T) -> QueryValue {
 fn from_qv<T: serde::de::DeserializeOwned>(qv: QueryValue) -> T {
     let bytes = rmp_serde::to_vec_named(&qv).unwrap();
     rmp_serde::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn error_response_wire_bytes_are_unchanged_when_fault_is_boxed() {
+    let response = DbResponse::Error {
+        fault: Box::new(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal,
+        )),
+    };
+    assert_eq!(
+        crate::wire::codec::wire_encode(&response).unwrap(),
+        hex("810e810081000a"),
+    );
 }
 
 #[test]
@@ -394,10 +414,7 @@ fn tx_committed_response_carries_transaction_info() {
         Some("tx_committed")
     );
     let tx = v.get("transaction").expect("transaction key");
-    assert_eq!(
-        tx.get("status").and_then(QueryValue::as_str),
-        Some("committed")
-    );
+    assert_eq!(tx.get("status").and_then(QueryValue::as_i64), Some(0));
 
     let back: DbResponse = from_qv(v);
     assert!(matches!(
@@ -418,13 +435,12 @@ fn tx_committed_with_error_response_roundtrip() {
         Some("tx_committed"),
     );
     let tx = v.get("transaction").expect("transaction key");
+    assert_eq!(tx.get("status").and_then(QueryValue::as_i64), Some(0),);
     assert_eq!(
-        tx.get("status").and_then(QueryValue::as_str),
-        Some("committed"),
-    );
-    assert_eq!(
-        tx.get("error").and_then(QueryValue::as_str),
-        Some("wal_durability"),
+        tx.get("error")
+            .and_then(|v| v.get("0"))
+            .and_then(QueryValue::as_i64),
+        Some(10),
     );
     assert_eq!(
         tx.get("commit_version").and_then(QueryValue::as_i64),
@@ -645,7 +661,7 @@ fn cursor_id_serializes_as_bare_integer_not_wrapped_object() {
 fn cursor_page_response_roundtrip_and_tag() {
     let resp = DbResponse::CursorPage {
         cursor_id: CursorId(5),
-        page: crate::read::QueryResult::records_only(vec![]),
+        page: Box::new(crate::read::QueryResult::records_only(vec![])),
         has_more: true,
     };
     let v = to_qv(&resp);
@@ -760,8 +776,9 @@ fn visibility_request_response_roundtrip_and_tags() {
         ));
     }
     let error = DbResponse::AsOfVisibilityTimeout {
-        code: "as_of_visibility_timeout".into(),
-        message: "unsettled".into(),
+        fault: Box::new(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal,
+        )),
         requested: 43,
         visible_through: 40,
         blocking_version: 41,

@@ -2,9 +2,9 @@
 //!
 //! Every literal is transcribed from report 451 §2/§1 (row named in the
 //! comment) and was re-verified by hand; expected bytes are never
-//! produced by the serializer under test. Grant marker / active /
-//! refused-cap / unsubscribe / max-id literals are the report's
-//! "byte corpus to freeze" table, rows 1.
+//! produced by the serializer under test. Grant active / refused-cap /
+//! unsubscribe / max-id literals are the report's "byte corpus to freeze"
+//! table, rows 1.
 
 use crate::ops::subscription_wire::{
     decode_grant, encode_grant, SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
@@ -19,14 +19,13 @@ const NAMED_GRANT_HEX: &str =
     "82b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401";
 /// §1 named unsubscribe grant (marker + sub_id 7).
 const NAMED_UNSUBSCRIBE_HEX: &str = "82b1756e7375627363726962655f6772616e74c3a67375625f696407";
-/// §2 row "Grant marker": `{9: {0: true, 1: 1}}`.
-const GRANT_MARKER_HEX: &str = "81098200c30101";
+/// §2 incomplete marker-only shape.
+const GRANT_INCOMPLETE_HEX: &str = "81098200c30101";
 /// §2 row "active (n=1, sub=7)": `{9: {0: true, 1: 1, 2: 7}}`.
 const GRANT_ACTIVE_HEX: &str = "81098300c301010207";
-/// §2 row "refused cap=1": error is `d92d` + the 45-byte cap message.
-const GRANT_CAP_PREFIX_HEX: &str = "81098300c3010103d92d";
-/// The cap refusal text (report §1 `ERR`, exactly 45 ASCII bytes).
-const CAP_ERROR: &str = "subscription limit reached (1 per connection)";
+const GRANT_CAP_PREFIX_HEX: &str = "81098300c3010103";
+/// Numeric refusal with fault code 10 (internal).
+const GRANT_CAP_FAULT_HEX: &str = "81098300c30101038100";
 /// §2 row "unsubscribe 7": `{10: {0: true, 1: 7}}`.
 const UNSUBSCRIBE_GRANT_HEX: &str = "810a8200c30107";
 /// §2 max-id unsubscribe: sub_id = u64::MAX as an unsigned `cf`.
@@ -45,16 +44,14 @@ fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-/// §1 marker row: the two-pair named grant decodes losslessly and
-/// projects back to the exact named bytes.
+/// §1 marker row: the two-pair named grant projection keeps the
+/// legacy bytes (the numeric grant itself must be complete).
 #[test]
 fn named_grant_projection_is_byte_exact() {
-    let grant = SubscribeGrant {
-        subscription_grant: true,
-        sources_count: 1,
-        sub: None,
-        error: None,
-    };
+    let grant = SubscribeGrant::refused(
+        1,
+        crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
+    );
     let bytes = rmp_serde::to_vec_named(&grant.to_named_value()).expect("named encode");
     assert_eq!(bytes, hex(NAMED_GRANT_HEX));
 }
@@ -68,19 +65,20 @@ fn named_unsubscribe_projection_is_byte_exact() {
     assert_eq!(bytes, hex(NAMED_UNSUBSCRIBE_HEX));
 }
 
-/// §2 row "Grant marker": strict decode of the typed union.
+/// §2 incomplete marker-only shape is refused by the typed union.
 #[test]
-fn grant_marker_decodes() {
-    let value = decode_grant(&hex(GRANT_MARKER_HEX)).expect("grant marker");
-    assert_eq!(
-        value,
-        SubscriptionResultValue::Subscribe(SubscribeGrant {
-            subscription_grant: true,
-            sources_count: 1,
-            sub: None,
-            error: None,
-        })
-    );
+fn incomplete_grant_marker_is_refused() {
+    assert!(decode_grant(&hex(GRANT_INCOMPLETE_HEX)).is_err());
+    let incomplete = SubscribeGrant {
+        subscription_grant: true,
+        sources_count: 1,
+        sub: None,
+        error: None,
+    };
+    assert!(encode_grant(&SubscriptionResultValue::Subscribe(incomplete.clone())).is_err());
+    assert!(rmp_serde::to_vec(&incomplete).is_err());
+    let direct = rmp_serde::from_slice::<SubscribeGrant>(&hex("8200c30101"));
+    assert!(direct.is_err());
 }
 
 /// §2 row "active (n=1, sub=7)": field ids and the assigned id.
@@ -96,19 +94,20 @@ fn grant_active_decodes_with_sub() {
     assert!(grant.error.is_none());
 }
 
-/// §2 row "refused cap=1": per-alias refusal carries the error text and
-/// no subscription id.
+/// §2 row "refused cap=1": per-alias refusal carries the typed fault
+/// and no subscription id; the exact source count is preserved.
 #[test]
 fn grant_cap_refusal_decodes() {
-    let mut bytes = hex(GRANT_CAP_PREFIX_HEX);
-    bytes.extend_from_slice(CAP_ERROR.as_bytes());
-    let value = decode_grant(&bytes).expect("cap refusal grant");
+    let value = decode_grant(&hex(GRANT_CAP_FAULT_HEX)).expect("cap refusal grant");
     let SubscriptionResultValue::Subscribe(grant) = &value else {
         panic!("expected tag 9");
     };
     assert_eq!(grant.sources_count, 1);
     assert!(grant.sub.is_none());
-    assert_eq!(grant.error.as_deref(), Some(CAP_ERROR));
+    assert_eq!(
+        grant.error.as_ref().unwrap().code,
+        crate::wire::WireFaultCode::Internal
+    );
 }
 
 /// §2 rows "unsubscribe 7" and max-id: tag 10 with the ORIGINAL
@@ -143,12 +142,30 @@ fn canonical_encoding_reproduces_the_corpus() {
     .expect("encode active");
     assert_eq!(active, hex(GRANT_ACTIVE_HEX));
     let refused = encode_grant(&SubscriptionResultValue::Subscribe(
-        SubscribeGrant::refused(1, CAP_ERROR.to_owned()),
+        SubscribeGrant::refused(
+            1,
+            crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
+        ),
     ))
     .expect("encode refused");
-    let mut expected = hex(GRANT_CAP_PREFIX_HEX);
-    expected.extend_from_slice(CAP_ERROR.as_bytes());
-    assert_eq!(refused, expected);
+    let refusal_prefix = hex(GRANT_CAP_PREFIX_HEX);
+    assert!(refused.starts_with(&refusal_prefix));
+    assert_eq!(refused, hex(GRANT_CAP_FAULT_HEX));
+    let max_count = SubscribeGrant::granted(u64::MAX, 7);
+    let max_count_bytes = rmp_serde::to_vec(&max_count).expect("encode max count success");
+    assert_eq!(max_count_bytes, hex("8300c30101cfffffffffffffffff0207"));
+    let max_refusal = SubscribeGrant::refused(
+        u64::MAX,
+        crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
+    );
+    let max_refusal_bytes = rmp_serde::to_vec(&max_refusal).expect("encode max count refusal");
+    assert_eq!(
+        max_refusal_bytes,
+        hex("8400c30101cfffffffffffffffff0381000a")
+    );
+    let decoded_max_refusal: SubscribeGrant =
+        rmp_serde::from_slice(&max_refusal_bytes).expect("decode max count refusal");
+    assert_eq!(decoded_max_refusal.sources_count, u64::MAX);
     let max = encode_grant(&SubscriptionResultValue::Unsubscribe(
         UnsubscribeGrant::new(u64::MAX),
     ))

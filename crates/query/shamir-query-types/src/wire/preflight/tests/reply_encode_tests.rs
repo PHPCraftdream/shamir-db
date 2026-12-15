@@ -46,8 +46,9 @@ struct OptionalDto {
 #[test]
 fn named_parity_table_matches_to_vec_named_exactly() {
     let error = DbResponse::Error {
-        code: "query".to_string(),
-        message: "boom".to_string(),
+        fault: Box::new(crate::wire::WireFault::code(
+            crate::wire::WireFaultCode::Internal,
+        )),
     };
     let pong = DbResponse::Pong;
     let batch = DbResponse::Batch {

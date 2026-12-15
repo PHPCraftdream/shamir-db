@@ -32,8 +32,8 @@ use crate::read::{DdlOpKind, DdlOpState, DdlOpStatus, QueryRecord, QueryResult};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::{
-    error_code, ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken, CursorId,
-    DbResponse, OperatorStatus, ReplResponse, StatusReplication, StatusRepository, StatusRole,
+    ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken, CursorId, DbResponse,
+    OperatorStatus, ReplResponse, StatusReplication, StatusRepository, StatusRole,
     StatusStampOutcome, StatusWal,
 };
 use shamir_collections::TMap;
@@ -167,8 +167,9 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             "AsOfVisibilityTimeout",
             2,
             DbResponse::AsOfVisibilityTimeout {
-                code: "lock_timeout".into(),
-                message: "read-wait timed out".into(),
+                fault: Box::new(crate::wire::WireFault::code(
+                    crate::wire::WireFaultCode::Internal,
+                )),
                 requested: 42,
                 visible_through: 41,
                 blocking_version: 42,
@@ -261,8 +262,9 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             "Error",
             14,
             DbResponse::Error {
-                code: error_code::CANCELLED.into(),
-                message: "cancelled".into(),
+                fault: Box::new(crate::wire::WireFault::code(
+                    crate::wire::WireFaultCode::Internal,
+                )),
             },
         ),
         (
@@ -319,7 +321,7 @@ fn samples() -> Vec<(&'static str, u8, DbResponse)> {
             22,
             DbResponse::CursorPage {
                 cursor_id: CursorId(5),
-                page: QueryResult::default(),
+                page: Box::new(QueryResult::default()),
                 has_more: false,
             },
         ),

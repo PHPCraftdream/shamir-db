@@ -33,7 +33,7 @@ use crate::batch::{
     ResultEncoding, TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use crate::call::CallOp;
-use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
+use crate::read::filter::{Filter, FilterExprOp, ValueCompareOp};
 use crate::read::{
     AggFunc, At, CorruptRecordRef, DdlOpKind, DdlOpState, GroupBy, OrderBy, OrderByItem,
     OrderDirection, Pagination, QueryRecord, SelectItem,
@@ -42,8 +42,8 @@ use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
 use crate::wire::{
     ApiTokenChannels, ApiTokenMode, ApiTokenView, ChangePasswordSecrets, CreatedApiToken, CursorId,
-    DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
-    StatusWal,
+    DbRequest, DbResponse, ReplRequest, ReplResponse, StatusReplication, StatusRole,
+    StatusStampOutcome, StatusWal, WireFault,
 };
 use crate::write::{DeleteOp, InsertOp, InsertedRecord, UpdateReturnMode, UpdateSelect};
 // Round SW6a: the subscription families ride the sibling dispatch tables.
@@ -65,7 +65,7 @@ const VECTORS_JSON: &str = include_str!("numeric_vectors.json");
 /// exercised by at least one vector.
 const TABLE: &[(&str, RoundtripFn)] = &[
     ("Filter", roundtrip::<Filter>),
-    ("FilterValue", roundtrip::<FilterValue>),
+    ("WireFault", roundtrip::<WireFault>),
     ("ResourceRef", roundtrip::<ResourceRef>),
     ("BatchOp", roundtrip::<BatchOp>),
     ("BatchRequest", roundtrip::<BatchRequest>),
@@ -84,6 +84,7 @@ const TABLE: &[(&str, RoundtripFn)] = &[
         "ReplicatedChangeOp",
         roundtrip::<crate::wire::replicated::ReplicatedChangeOp>,
     ),
+    ("ReplResponse", roundtrip::<ReplResponse>),
     ("ActivityRow", roundtrip::<ActivityRow>),
     ("ResetShapeStatsReq", roundtrip::<ResetShapeStatsReq>),
     ("ListShapeStatsReq", roundtrip::<ListShapeStatsReq>),
@@ -463,6 +464,7 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     ("CreateValidatorOp", observe_reject::<CreateValidatorOp>),
     ("FilterValue", observe_reject::<FilterValue>),
     ("BatchRequest", observe_reject::<BatchRequest>),
+    ("WireFault", observe_reject::<WireFault>),
     // Task #242 continuation 2: the nested slice struct with required
     // `FkAction` members — a wrong member type (string where the unit enum
     // is expected) and an out-of-range unit-enum index are both `Decode`.

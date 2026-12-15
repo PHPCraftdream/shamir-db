@@ -29,11 +29,13 @@ use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::ops::batch::batch_response::BatchResponse;
+use crate::ops::subscription_wire::error::SubscriptionWireError;
+use crate::wire::codec::{wire_decode, wire_encode};
 use shamir_types::types::value::Value;
 
-use super::error::SubscriptionWireError;
-use crate::ops::batch::batch_response::BatchResponse;
-use crate::wire::codec::{wire_decode, wire_encode};
+/// Local placeholder until the owning DVal type lands; this is not DVal semantics.
+pub type DValSubscriptionPlaceholder = Value<String>;
 
 /// Data variant tag: record change (live, replayed or snapshot).
 pub const RECORDS_TAG: u64 = 0;
@@ -63,12 +65,14 @@ pub struct SubscriptionRecord {
     pub op: SubscriptionDataOp,
     /// The storage key as a literal `QueryValue` (string key, hex text
     /// of raw bytes, nil, …) — never re-interpreted.
-    pub key: Value<String>,
+    pub key: DValSubscriptionPlaceholder,
     /// New record for [`SubscriptionDataOp::Put`]; `None` only when the
     /// member is ABSENT — a present nil is [`Value::Null`].
-    pub value: Option<Value<String>>,
+    pub value: Option<DValSubscriptionPlaceholder>,
     /// Committed version (0 for the initial snapshot cut).
     pub commit_version: u64,
+    /// Zero-based source ordinal retained from SubscribeOp.sources.
+    pub source_ordinal: u64,
 }
 
 /// One key-level change inside a `SubscriptionData::Keys` payload
@@ -80,16 +84,18 @@ pub struct SubscriptionKeyRecord {
     /// The mutation kind.
     pub op: SubscriptionDataOp,
     /// The storage key as a literal `QueryValue`.
-    pub key: Value<String>,
+    pub key: DValSubscriptionPlaceholder,
     /// Committed version (0 for the initial snapshot cut).
     pub commit_version: u64,
+    /// Zero-based source ordinal retained from SubscribeOp.sources.
+    pub source_ordinal: u64,
 }
 
-/// Reactive Batch/Call failure payload.
+/// Reactive Batch/Call failure payload: `{0: WireFault}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReactiveError {
-    /// Human-readable failure text (already `{error: …}` today).
-    pub error: String,
+    pub error: crate::wire::WireFault,
 }
 
 /// The explicit inner union discriminating the `data` bin payload.
@@ -146,7 +152,7 @@ fn op_from_id(id: u64) -> Result<SubscriptionDataOp, String> {
 
 impl Serialize for SubscriptionRecord {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let len = if self.value.is_some() { 5 } else { 4 };
+        let len = if self.value.is_some() { 6 } else { 5 };
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry(&0u64, &self.table)?;
         map.serialize_entry(&1u64, &op_id(self.op))?;
@@ -155,6 +161,7 @@ impl Serialize for SubscriptionRecord {
             map.serialize_entry(&3u64, value)?;
         }
         map.serialize_entry(&4u64, &self.commit_version)?;
+        map.serialize_entry(&5u64, &self.source_ordinal)?;
         map.end()
     }
 }
@@ -171,7 +178,7 @@ impl<'de> Visitor<'de> for RecordVisitor {
     type Value = SubscriptionRecord;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a numeric-keyed record change map (ids 0..=4)")
+        f.write_str("a numeric-keyed record change map (ids 0..=5)")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -181,6 +188,7 @@ impl<'de> Visitor<'de> for RecordVisitor {
         let mut value: Option<Value<String>> = None;
         let mut value_present = false;
         let mut commit_version: Option<u64> = None;
+        let mut source_ordinal: Option<u64> = None;
         let mut seen = BTreeSet::new();
         while let Some(id) = map.next_key::<StrictU64>()? {
             let id = id.0;
@@ -196,6 +204,7 @@ impl<'de> Visitor<'de> for RecordVisitor {
                     value = Some(map.next_value()?);
                 }
                 4 => commit_version = Some(map.next_value::<StrictU64>()?.0),
+                5 => source_ordinal = Some(map.next_value::<StrictU64>()?.0),
                 _ => {
                     return Err(de::Error::custom(format!("unknown record field id {id}")));
                 }
@@ -206,6 +215,8 @@ impl<'de> Visitor<'de> for RecordVisitor {
         let key = key.ok_or_else(|| de::Error::missing_field("key"))?;
         let commit_version =
             commit_version.ok_or_else(|| de::Error::missing_field("commit_version"))?;
+        let source_ordinal =
+            source_ordinal.ok_or_else(|| de::Error::missing_field("source_ordinal"))?;
         let op = op_from_id(op).map_err(de::Error::custom)?;
         if op == SubscriptionDataOp::Delete && value_present {
             return Err(de::Error::custom("a Delete record change carries no value"));
@@ -216,6 +227,7 @@ impl<'de> Visitor<'de> for RecordVisitor {
             key,
             value,
             commit_version,
+            source_ordinal,
         })
     }
 
@@ -256,11 +268,12 @@ impl<'de> Visitor<'de> for RecordVisitor {
 
 impl Serialize for SubscriptionKeyRecord {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(4))?;
+        let mut map = serializer.serialize_map(Some(5))?;
         map.serialize_entry(&0u64, &self.table)?;
         map.serialize_entry(&1u64, &op_id(self.op))?;
         map.serialize_entry(&2u64, &self.key)?;
         map.serialize_entry(&3u64, &self.commit_version)?;
+        map.serialize_entry(&4u64, &self.source_ordinal)?;
         map.end()
     }
 }
@@ -277,7 +290,7 @@ impl<'de> Visitor<'de> for KeyRecordVisitor {
     type Value = SubscriptionKeyRecord;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a numeric-keyed key-change map (ids 0..=3, no value)")
+        f.write_str("a numeric-keyed key-change map (ids 0..=4, no value)")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -285,6 +298,7 @@ impl<'de> Visitor<'de> for KeyRecordVisitor {
         let mut op: Option<u64> = None;
         let mut key: Option<Value<String>> = None;
         let mut commit_version: Option<u64> = None;
+        let mut source_ordinal: Option<u64> = None;
         let mut seen = BTreeSet::new();
         while let Some(id) = map.next_key::<StrictU64>()? {
             let id = id.0;
@@ -298,7 +312,7 @@ impl<'de> Visitor<'de> for KeyRecordVisitor {
                 1 => op = Some(map.next_value::<StrictU64>()?.0),
                 2 => key = Some(map.next_value()?),
                 3 => commit_version = Some(map.next_value::<StrictU64>()?.0),
-                4 => return Err(de::Error::custom("a Keys payload carries no value member")),
+                4 => source_ordinal = Some(map.next_value::<StrictU64>()?.0),
                 _ => {
                     return Err(de::Error::custom(format!(
                         "unknown key-change field id {id}"
@@ -311,12 +325,15 @@ impl<'de> Visitor<'de> for KeyRecordVisitor {
         let key = key.ok_or_else(|| de::Error::missing_field("key"))?;
         let commit_version =
             commit_version.ok_or_else(|| de::Error::missing_field("commit_version"))?;
+        let source_ordinal =
+            source_ordinal.ok_or_else(|| de::Error::missing_field("source_ordinal"))?;
         let op = op_from_id(op).map_err(de::Error::custom)?;
         Ok(SubscriptionKeyRecord {
             table,
             op,
             key,
             commit_version,
+            source_ordinal,
         })
     }
 
