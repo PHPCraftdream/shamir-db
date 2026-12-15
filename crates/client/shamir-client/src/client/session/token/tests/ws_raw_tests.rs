@@ -613,11 +613,11 @@ fn with_body_codec_leaves_timeouts_and_defaults_untouched() {
     let endpoint = TokenEndpoint::plain_loopback("127.0.0.1:1".parse().unwrap()).expect("endpoint");
 
     let fresh = TokenWsOptions::new(endpoint.clone(), any_token());
-    // Defaults recount: connect 10s, handshake 30s, request 60s, Named.
+    // Defaults recount: connect 10s, handshake 30s, request 60s, Numeric.
     assert_eq!(fresh.connect_timeout, Some(Duration::from_secs(10)));
     assert_eq!(fresh.handshake_timeout, Some(Duration::from_secs(30)));
     assert_eq!(fresh.request_timeout, Some(Duration::from_secs(60)));
-    assert_eq!(fresh.body_codec, BodyCodec::Named);
+    assert_eq!(fresh.body_codec, BodyCodec::Numeric);
 
     let selected = TokenWsOptions::new(endpoint, any_token())
         .with_connect_timeout(Some(Duration::from_secs(1)))

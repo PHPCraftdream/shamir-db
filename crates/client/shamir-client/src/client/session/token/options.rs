@@ -28,7 +28,7 @@ impl TokenHttpOptions {
             token,
             connect_timeout: Some(DEFAULT_CONNECT_TIMEOUT),
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
-            body_codec: BodyCodec::Named,
+            body_codec: BodyCodec::Numeric,
         }
     }
 
@@ -77,7 +77,7 @@ impl TokenWsOptions {
             connect_timeout: Some(DEFAULT_CONNECT_TIMEOUT),
             handshake_timeout: Some(DEFAULT_HANDSHAKE_TIMEOUT),
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
-            body_codec: BodyCodec::Named,
+            body_codec: BodyCodec::Numeric,
         }
     }
 
