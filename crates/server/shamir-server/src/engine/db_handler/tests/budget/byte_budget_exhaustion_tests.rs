@@ -288,7 +288,9 @@ async fn release_on_simulated_write_error_recovers_budget() {
     let (resp, guard) = execute_select_with_guard(&handler).await;
     assert!(matches!(resp, DbResponse::Batch { .. }));
     let guard = guard.expect("bounded budget must stash a guard");
-    assert!(budget.used() >= one_response);
+    // The reply carries `execution_time_us` as a variable-width integer, so two
+    // runs of the same query differ by at most 8 bytes (fixint 1 .. u64 9).
+    assert!(budget.used() + 8 >= one_response);
 
     // Simulate the writer task's error path: `connection::request_loop`'s
     // writer drops `budget_guard` unconditionally after
