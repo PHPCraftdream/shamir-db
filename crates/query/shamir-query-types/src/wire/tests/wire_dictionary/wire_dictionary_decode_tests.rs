@@ -40,7 +40,7 @@ use crate::read::{FieldId, IdPath, Pagination, ReadQuery, Select, Temporal};
 use crate::validator::WriteOp;
 use crate::wire::db_message::DbRequest;
 use crate::wire::token_admin::ApiTokenMode;
-use crate::write::{InsertOp, InsertSelect, UpdateOp};
+use crate::write::{DVal, InsertOp, InsertSelect, UpdateOp};
 use crate::TableRef;
 
 // ---------------------------------------------------------------------------
@@ -76,7 +76,19 @@ where
     );
 }
 
-/// Same oracle for DTOs that do NOT derive `PartialEq`. `DbRequest` derives
+/// Decode an integer-keyed value when the named form is unavailable.
+fn assert_indexed_matches_expected<T>(indexed: &[u8], expected: &T)
+where
+    T: serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let from_indexed: T = rmp_serde::from_slice(indexed)
+        .unwrap_or_else(|e| panic!("integer-keyed decode failed: {e}"));
+    assert_eq!(
+        &from_indexed, expected,
+        "decoded value differs from expected; decoded = {from_indexed:?}"
+    );
+}
+
 /// only `Debug, Clone, Serialize, Deserialize` (crates/query/shamir-query-types/
 /// src/wire/db_message.rs container attrs) and the production file is
 /// untouchable in this task, so typed equality is unavailable and equality is
@@ -194,8 +206,8 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
     write_str(&mut buf, "value").unwrap();
     write_str(&mut buf, "active").unwrap(); // FilterValue::String (untagged)
     write_str(&mut buf, "set").unwrap(); // UpdateOp 2
-    write_map_len(&mut buf, 1).unwrap(); // QueryValue::Map({"name": "bob"})
-    write_str(&mut buf, "name").unwrap();
+    write_map_len(&mut buf, 1).unwrap(); // DVal::Map({field id 1: "bob"})
+    buf.extend_from_slice(&[0xc4, 0x01, 0x01]); // BIN key for FieldId(1)
     write_str(&mut buf, "bob").unwrap();
     write_uint(&mut buf, 8).unwrap(); // 8: return_all (prove a non-default value)
     write_bool(&mut buf, false).unwrap();
@@ -242,7 +254,7 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
         },
     );
     let mut set = TMap::default();
-    set.insert("name".to_string(), QueryValue::Str("bob".to_string()));
+    set.insert(FieldId::new(1).unwrap(), DVal::String("bob".to_string()));
     queries.insert(
         "u1".to_string(),
         QueryEntry {
@@ -252,7 +264,7 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
                     field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
                     value: FilterValue::String("active".to_string()),
                 }),
-                set: QueryValue::Map(set),
+                set: DVal::Map(set),
                 select: None,           // key 3 absent → default
                 expected_version: None, // key 4 absent → default
             }),
@@ -277,7 +289,7 @@ fn batch_request_decodes_integer_keyed_map_matching_named_decode() {
         interner_epochs: TMap::default(),
         result_encoding: ResultEncoding::Name, // key 12 absent → default
     };
-    assert_indexed_matches_named(&buf, &expected);
+    assert_indexed_matches_expected(&buf, &expected);
 }
 
 /// Direct typed decode of the WRITE op DTOs with INTEGER field keys — the
@@ -335,24 +347,24 @@ fn write_ops_decode_integer_keyed_directly() {
     write_str(&mut buf, "value").unwrap();
     write_str(&mut buf, "active").unwrap(); // FilterValue::String (untagged)
     write_uint(&mut buf, 2).unwrap(); // 2: set
-    write_map_len(&mut buf, 1).unwrap(); // QueryValue::Map({"name": "bob"})
-    write_str(&mut buf, "name").unwrap();
+    write_map_len(&mut buf, 1).unwrap(); // DVal::Map({field id 1: "bob"})
+    buf.extend_from_slice(&[0xc4, 0x01, 0x01]); // BIN key for FieldId(1)
     write_str(&mut buf, "bob").unwrap();
     write_uint(&mut buf, 4).unwrap(); // 4: expected_version
     write_uint(&mut buf, 7).unwrap(); // Some(7)
     let mut set = TMap::default();
-    set.insert("name".to_string(), QueryValue::Str("bob".to_string()));
+    set.insert(FieldId::new(1).unwrap(), DVal::String("bob".to_string()));
     let expected = UpdateOp {
         update: TableRef::new("users"),
         where_clause: Some(Filter::Eq {
             field: IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap(),
             value: FilterValue::String("active".to_string()),
         }),
-        set: QueryValue::Map(set),
+        set: DVal::Map(set),
         select: None, // key 3 absent → default
         expected_version: Some(7),
     };
-    assert_indexed_matches_named(&buf, &expected);
+    assert_indexed_matches_expected(&buf, &expected);
 }
 
 // ---------------------------------------------------------------------------

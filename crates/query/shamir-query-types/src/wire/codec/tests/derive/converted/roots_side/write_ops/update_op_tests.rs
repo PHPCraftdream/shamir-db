@@ -1,9 +1,8 @@
 use crate::filter::{FieldId, Filter, FilterValue, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
-use crate::write::{UpdateOp, UpdateReturnMode, UpdateSelect};
+use crate::write::{DVal, UpdateOp, UpdateReturnMode, UpdateSelect};
 use crate::TableRef;
-use shamir_types::types::value::QueryValue;
 
 fn filter_eq() -> Filter {
     Filter::Eq {
@@ -14,7 +13,7 @@ fn filter_eq() -> Filter {
 
 /// The numeric-vector scalar sample (`numeric_vectors.json`
 /// `updateop-minimal`): `UpdateOp {update: "users", set: "v"}` — scalar
-/// `QueryValue::Str` set, field ids 0 update, 1 where (skip-None hole),
+/// `DVal::String` set, member ids 0 update, 1 where (skip-None hole),
 /// 2 set, 3 select (skip hole), 4 expected_version (skip hole).
 /// 11 bytes; recount 1: 1 header + 7 + 3 = 11; recount 2:
 /// [00 + a5"users" = 7] + [02 + a1"v" = 3].
@@ -22,25 +21,19 @@ const UPDATE_MIN: &[u8] = &[
     0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0xa1, b'v',
 ];
 
-/// The R-O2 map control (NOT in the JSON vector list): `set` is a plain
-/// `QueryValue` MAP with a STRING key (`{"v": 1}`).
-/// 13 bytes; recount 1: 1 header + 7 + 5 = 13; recount 2:
-/// [00 + a5"users" = 7] + [02 + 81 a1"v" 01 = 5].
-const UPDATE_SET_PLAIN: &[u8] = &[
-    0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x81, 0xa1, b'v', 0x01,
+/// Numeric document map keyed by field id 1. Its map key is BIN(01),
+/// never the previous string key `"v"`.
+/// 14 bytes: header 1 + table 7 + set member pair 1 + document 5.
+const UPDATE_SET_DOCUMENT: &[u8] = &[
+    0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x81, 0xc4, 0x01, 0x01, 0x01,
 ];
 
-/// The R-O2 twin: `where` is a real Filter AND `set` is a `$`-slot data map
-/// (data terminal, `$` key verbatim) AND `expected_version` is present —
-/// field ids {0, 1, 2, 4} -> fixmap 0x84 (hole at 3 select).
-/// 39 bytes; recount 1: 1 header + 7 + 23 + 6 + 2 = 39; recount 2:
-/// [00 + a5"users" = 7] + [01 + the 22-byte Filter Eq golden of
-/// `read_side/filter/filter_tests.rs` / execute FRAME B = 23] + [02 + 81 a2"$x" 01 = 6]
-/// + [04 + 07 = 2].
-const UPDATE_WHERE_DOLLAR: &[u8] = &[
+/// `where` and expected_version with a field-id keyed set document.
+/// 39 bytes: 1 header + 7 table + 23 filter + 6 set pair + 2 version.
+const UPDATE_WHERE_DOCUMENT: &[u8] = &[
     0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa6, b's',
     b't', b'a', b't', b'u', b's', 0x01, 0x81, 0x05, 0xa6, b'a', b'c', b't', b'i', b'v', b'e', 0x02,
-    0x81, 0xa2, 0x24, b'x', 0x01, 0x04, 0x07,
+    0x81, 0xc4, 0x01, 0x01, 0x01, 0x04, 0x07,
 ];
 
 /// `select` present with an explicit projection: `UpdateSelect
@@ -79,7 +72,7 @@ fn update_min() -> UpdateOp {
     UpdateOp {
         update: TableRef::new("users"),
         where_clause: None,
-        set: QueryValue::Str("v".into()),
+        set: DVal::String("v".into()),
         select: None,
         expected_version: None,
     }
@@ -87,9 +80,9 @@ fn update_min() -> UpdateOp {
 
 fn update_set_plain() -> UpdateOp {
     let mut set = shamir_collections::TMap::default();
-    set.insert("v".to_string(), QueryValue::Int(1));
+    set.insert(FieldId::new(1).unwrap(), DVal::Int(1));
     UpdateOp {
-        set: QueryValue::Map(set),
+        set: DVal::Map(set),
         ..update_min()
     }
 }
@@ -98,19 +91,19 @@ fn update_set_plain() -> UpdateOp {
 fn update_op_exact_numeric_bytes_skip_holes_and_dollar_slot() {
     let cases = [
         (update_min(), UPDATE_MIN, 11),
-        (update_set_plain(), UPDATE_SET_PLAIN, 13),
+        (update_set_plain(), UPDATE_SET_DOCUMENT, 14),
         (
             UpdateOp {
                 where_clause: Some(filter_eq()),
-                set: QueryValue::Map({
+                set: DVal::Map({
                     let mut map = shamir_collections::TMap::default();
-                    map.insert("$x".to_string(), QueryValue::Int(1));
+                    map.insert(FieldId::new(1).unwrap(), DVal::Int(1));
                     map
                 }),
                 expected_version: Some(7),
                 ..update_min()
             },
-            UPDATE_WHERE_DOLLAR,
+            UPDATE_WHERE_DOCUMENT,
             39,
         ),
         (
@@ -153,22 +146,17 @@ fn update_op_exact_numeric_bytes_skip_holes_and_dollar_slot() {
         assert_eq!(wire_encode(&value).unwrap(), golden);
         assert_eq!(golden.len(), len, "hand-count mismatch");
         assert_eq!(wire_decode::<UpdateOp>(golden).unwrap(), value);
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(rmp_serde::from_slice::<UpdateOp>(&named).unwrap(), value);
+        let named = rmp_serde::to_vec_named(&value);
+        assert!(named.is_err(), "DVal must reject named encoding");
         assert!(!is_wire_mode());
     }
-    // The `$`-slot data map travels verbatim in the NAMED form too.
-    let named = rmp_serde::to_vec_named(&UpdateOp {
+    // DVal's numeric-only contract intentionally rejects named serialization.
+    assert!(rmp_serde::to_vec_named(&UpdateOp {
         where_clause: None,
-        set: QueryValue::Map({
-            let mut map = shamir_collections::TMap::default();
-            map.insert("$x".to_string(), QueryValue::Int(1));
-            map
-        }),
+        set: DVal::String("v".into()),
         ..update_min()
     })
-    .unwrap();
-    assert!(named.windows(4).any(|w| w == [0xa2, 0x24, b'x', 0x01]));
+    .is_err());
 }
 
 #[test]

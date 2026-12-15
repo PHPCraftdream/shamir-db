@@ -9,7 +9,7 @@ use shamir_types::types::value::QueryValue;
 use crate::filter::Filter;
 use crate::write::insert_conflict::InsertConflict;
 use crate::write::operand::{
-    deserialize_value, deserialize_values, serialize_value, serialize_values,
+    deserialize_values, deserialize_write_dval, serialize_values, serialize_write_dval,
 };
 use crate::TableRef;
 
@@ -141,12 +141,11 @@ pub struct UpdateOp {
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "where")]
     pub where_clause: Option<Filter>,
 
-    /// Fields to update (partial) or full record (format-agnostic).
     #[serde(
-        serialize_with = "serialize_value",
-        deserialize_with = "deserialize_value"
+        serialize_with = "serialize_write_dval",
+        deserialize_with = "deserialize_write_dval"
     )]
-    pub set: QueryValue,
+    pub set: crate::write::DVal,
 
     /// Optional select configuration for returning updated records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,17 +182,17 @@ pub struct SetOp {
 
     /// Key to match (id or unique field, format-agnostic).
     #[serde(
-        serialize_with = "serialize_value",
-        deserialize_with = "deserialize_value"
+        serialize_with = "serialize_write_dval",
+        deserialize_with = "deserialize_write_dval"
     )]
-    pub key: QueryValue,
+    pub key: crate::write::DVal,
 
     /// Value to set (merged with existing on update, format-agnostic).
     #[serde(
-        serialize_with = "serialize_value",
-        deserialize_with = "deserialize_value"
+        serialize_with = "serialize_write_dval",
+        deserialize_with = "deserialize_write_dval"
     )]
-    pub value: QueryValue,
+    pub value: crate::write::DVal,
 }
 
 /// Delete operation - deletes records matching a filter.

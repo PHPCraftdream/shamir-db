@@ -19,6 +19,7 @@
 //!   class of the shared contract, exactly like the plain-enum unknown-id
 //!   cases of `at_tests.rs` / `ddl_op_kind_tests.rs`.
 
+use crate::read::{FieldId, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::{ConflictAction, InsertConflict, InsertOp};
@@ -33,14 +34,14 @@ use shamir_types::types::value::QueryValue;
 /// [01 + 91 81 a3"qty" 01 = 8] + [04 + 82 00 91 a4"name" 01 00 = 11].
 const INSERT_ONCONFLICT_SELECT: &[u8] = &[
     0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0x00,
+    0x04, 0x82, 0x00, 0x91, 0x91, 0x01, 0x01, 0x00,
 ];
 
 /// Unknown action id: the accepted frame with the `action` slot carrying
 /// declaration id 1, which `ConflictAction` does not declare.
 const INSERT_ONCONFLICT_UNKNOWN_ACTION: &[u8] = &[
     0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0x01,
+    0x04, 0x82, 0x00, 0x91, 0x91, 0x01, 0x01, 0x01,
 ];
 
 /// Wrong slot: the NIL marker at the numeric variant site of
@@ -49,7 +50,7 @@ const INSERT_ONCONFLICT_UNKNOWN_ACTION: &[u8] = &[
 /// both the Rust and the TypeScript decoder).
 const INSERT_ONCONFLICT_WRONG_SLOT: &[u8] = &[
     0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0xc0,
+    0x04, 0x82, 0x00, 0x91, 0x91, 0x01, 0x01, 0xc0,
 ];
 
 /// Truncated: the accepted frame cut INSIDE the `on_conflict` payload, after
@@ -70,7 +71,7 @@ fn insert_on_conflict_select() -> InsertOp {
         records_idmsgpack: Vec::new(),
         select: None,
         on_conflict: Some(InsertConflict {
-            target: vec!["name".to_string()],
+            target: vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()],
             action: ConflictAction::Select,
         }),
     }

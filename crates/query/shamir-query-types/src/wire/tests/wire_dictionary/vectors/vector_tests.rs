@@ -46,7 +46,8 @@ use crate::wire::{
     StatusWal,
 };
 use crate::write::{
-    DeleteOp, InsertOp, InsertedRecord, SetOp, UpdateOp, UpdateReturnMode, UpdateSelect,
+    DeleteOp, InsertConflict, InsertOp, InsertedRecord, SetOp, UpdateOp, UpdateReturnMode,
+    UpdateSelect, DVal,
 };
 // Round SW6a: the subscription families ride the sibling dispatch tables.
 use super::subscription_vectors;
@@ -216,6 +217,8 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("DeliverMode", roundtrip::<DeliverMode>),
     ("ForEachOp", roundtrip::<ForEachOp>),
     ("InsertedRecord", roundtrip::<InsertedRecord>),
+    ("DVal", roundtrip::<DVal>),
+    ("InsertConflict", roundtrip::<InsertConflict>),
     ("SetOp", roundtrip::<SetOp>),
     ("SubscribeOp", roundtrip::<SubscribeOp>),
     ("UpdateOp", roundtrip::<UpdateOp>),
