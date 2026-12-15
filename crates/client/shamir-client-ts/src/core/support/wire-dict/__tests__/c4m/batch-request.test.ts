@@ -131,17 +131,25 @@ describe('round C4m: the BatchRequest / QueryEntry / BatchOp components', () => 
     }
   });
 
-  it('the application_schema variant is refused on BOTH directions (pinned characterization)', () => {
-    // `SchemaMigrationAdminOp` has no TypeScript dictionary entry and no
-    // converted TS-reachable oracle pins its bytes — the adapter refuses
-    // instead of guessing (id 80 = 0x50).
-    try {
-      readSlice([0x81, 0x50, 0xc0], 'BatchOp');
-      expect.unreachable();
-    } catch (error) {
-      expect((error as WireStrictError).kind).toBe('decode');
-    }
-    expect(() => writeSlice('BatchOp', { variant: 'application_schema' })).toThrowError(TypeError);
+  it('the application_schema variant decodes and encodes its Rust-pinned numeric status shape', () => {
+    const status = [0x81, 0x50, 0x81, 0x00, 0x82, 0x00, 0x01, 0x01, 0x81, 0x00, 0xb0,
+      ...Array.from({ length: 16 }, () => 0x31)];
+    expect(readSlice(status, 'BatchOp')).toEqual({
+      variant: 'application_schema',
+      application_schema: {
+        variant: 'application_schema_status',
+        protocol_version: 1,
+        target: { database_identity: '1111111111111111' },
+      },
+    });
+    expect(writeSlice('BatchOp', {
+      variant: 'application_schema',
+      application_schema: {
+        variant: 'application_schema_status',
+        protocol_version: 1,
+        target: { database_identity: '1111111111111111' },
+      },
+    })).toEqual(status);
   });
 
   it('BatchRequest denies unknown members, duplicates and missing required members', () => {

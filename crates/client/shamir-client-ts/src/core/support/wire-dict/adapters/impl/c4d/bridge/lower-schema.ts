@@ -150,7 +150,7 @@ export const ADAPTER_PASSTHROUGH: ReadonlySet<string> = new Set([
   'ResetShapeStatsReq', 'DurabilityOverride', 'TransactionInfo',
   'InsertedRecord', 'QueryRecord', 'FieldRuleDto',
   'SchemaMigrationSubmission', 'SchemaMigrationMetadata',
-  'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'RecordId',
+  'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'SchemaMigrationAdminOp', 'RecordId',
   'ByteBuf', 'BatchResponse',
 ]);
 

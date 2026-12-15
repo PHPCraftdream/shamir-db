@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { ActivityProtocolError, Batch, listActivity, listAllActivity, ShamirDbError } from '../../../../../browser.js';
+import { ActivityProtocolError, listAllActivity, ShamirDbError } from '../../../../../browser.js';
 import type { ActivityPage, ListActivityRequest, ShamirClient } from '../../../../../browser.js';
 import { CURRENT_QUERY_LANG_VERSION } from '../../../../protocol/scram.js';
+import {
+  DB_RESPONSE_IDS,
+  DB_RESPONSE_PAYLOAD_FIELDS,
+} from '../../../../support/wire-dict/ids/generated/ids.gen.js';
 import { fixture } from '../../../../visibility/__tests__/fixture.js';
 
 const db = 'activity_db';
@@ -9,8 +13,41 @@ const request: ListActivityRequest = {
   scope: 'all', kind: 'sessions', limit: 7, continuation: 'start:+/=%2F',
 };
 
+// ── Malformed numeric DbResponse bodies ──────────────────────────────────
+// `encodeDbResponse` refuses malformed `ActivityPage` payloads by design, so
+// the malformed reply fixtures build the raw numeric DbResponse body from the
+// generated root variant id (`DbResponse::ActivityPage`) and its declaration-
+// index field keys: fixmap { variant id: payload struct map }.
+const ACTIVITY_PAGE_VARIANT_ID = DB_RESPONSE_IDS['activity_page'].id;
+const ROWS_FIELD_INDEX = DB_RESPONSE_PAYLOAD_FIELDS['activity_page']
+  .find((field) => field.wire === 'rows')?.index;
+
+function malformedActivityPageBody(payload: Uint8Array): Uint8Array {
+  const body = new Uint8Array(2 + payload.length);
+  body[0] = 0x81; // fixmap with one entry: the root variant
+  body[1] = ACTIVITY_PAGE_VARIANT_ID;
+  body.set(payload, 2);
+  return body;
+}
+
+function rowsStringPayload(text: string): Uint8Array {
+  if (ROWS_FIELD_INDEX === undefined || text.length > 31) {
+    throw new Error('malformed rows fixture requires a short string and the rows index');
+  }
+  const textBytes = new TextEncoder().encode(text);
+  const payload = new Uint8Array(3 + textBytes.length);
+  payload[0] = 0x81; // fixmap with one entry: the struct member map
+  payload[1] = ROWS_FIELD_INDEX;
+  payload[2] = 0xa0 | textBytes.length; // fixstr
+  payload.set(textBytes, 3);
+  return payload;
+}
+
+const MALFORMED_ROWS_BODY = malformedActivityPageBody(rowsStringPayload('not an array'));
+const MISSING_PAGE_BODY = malformedActivityPageBody(new Uint8Array([0x80])); // empty payload map
+
 async function roundTrip(
-  response: Record<string, unknown>,
+  response: unknown,
   inspect?: (sent: Record<string, unknown>, requests: Record<string, unknown>[]) => void,
 ): Promise<ActivityPage> {
   const f = await fixture();
@@ -20,7 +57,7 @@ async function roundTrip(
       f.nextRequest(),
       pending.then(() => { throw new Error('listActivity completed before the scripted reply'); }),
     ]);
-    f.respond(response);
+    f.respondNumeric(response);
     const page = await pending;
     inspect?.(sent, f.requests);
     return page;
@@ -40,11 +77,14 @@ describe('ShamirClient.listActivity', () => {
       { kind: 'activity_page', page: { rows: [row], continuation: 'next:+/=%2F' } },
       (sent, requests) => {
         expect(requests).toHaveLength(1);
-        expect(sent).toStrictEqual({
-          op: 'execute',
-          query_version: CURRENT_QUERY_LANG_VERSION,
-          db,
-          batch: Batch.create().add('list_activity', listActivity(request)).build(),
+        expect(sent.op).toBe('execute');
+        expect(sent.query_version).toBe(CURRENT_QUERY_LANG_VERSION);
+        expect(sent.db).toBe(db);
+        const batch = sent.batch as { queries: Record<string, { op: Record<string, unknown> }> };
+        expect(Object.keys(batch.queries)).toEqual(['list_activity']);
+        expect(batch.queries['list_activity']?.op).toStrictEqual({
+          variant: 'list_activity', scope: request.scope, kind: request.kind,
+          limit: request.limit, continuation: request.continuation,
         });
       },
     );
@@ -63,32 +103,33 @@ describe('ShamirClient.listActivity', () => {
 
   it.each([
     {
-      response: { kind: 'activity_page', page: { rows: 'not an array' } },
+      name: 'activity_page rows as a string',
+      response: MALFORMED_ROWS_BODY,
       code: 'shape_mismatch',
     },
     {
-      response: {
-        kind: 'batch', response: { id: 1, results: {}, execution_plan: [], execution_time_us: 0 },
-      },
+      name: 'batch',
+      response: { kind: 'batch', response: { id: 1, results: {}, execution_plan: [], execution_time_us: 0 } },
       code: 'unexpected_response',
     },
-    { response: { kind: 'activity_page' }, code: 'shape_mismatch' },
-    { response: { kind: 'pong' }, code: 'unexpected_response' },
+    { name: 'activity_page without a page payload', response: MISSING_PAGE_BODY, code: 'shape_mismatch' },
+    { name: 'pong', response: { kind: 'pong' }, code: 'unexpected_response' },
     {
+      name: 'as_of_visibility_timeout',
       response: {
         kind: 'as_of_visibility_timeout', code: 'as_of_visibility_timeout',
         message: 'Visibility wait timed out', requested: 12n, visible_through: 9n, blocking_version: 10n,
       },
       code: 'unexpected_response',
     },
-  ])('rejects $response.kind as $code', async ({ response, code }) => {
+  ])('rejects $name as $code', async ({ response, code }) => {
     const pending = roundTrip(response);
     await expect(pending).rejects.toBeInstanceOf(ActivityProtocolError);
     await expect(pending).rejects.toMatchObject({ code });
   });
 
   it('rejects a MessagePack null as unexpected_response', async () => {
-    const pending = roundTrip(null as unknown as Record<string, unknown>);
+    const pending = roundTrip(null);
     await expect(pending).rejects.toBeInstanceOf(ActivityProtocolError);
     await expect(pending).rejects.toMatchObject({ code: 'unexpected_response' });
   });

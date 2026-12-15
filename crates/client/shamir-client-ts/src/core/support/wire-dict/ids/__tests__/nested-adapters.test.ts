@@ -49,6 +49,11 @@ describe('adapter-owned family drift (round C4c-2)', () => {
     expect(SLICE_ADAPTERS['ReplRequest']).toEqual({ adapter: 'root-enum', members: 0 });
     expect(SLICE_ADAPTERS['ReplResponse']).toEqual({ adapter: 'root-enum', members: 0 });
     expect(SLICE_ADAPTERS['SchemaMigrationOp']).toEqual({ adapter: 'schema-migration-op', members: 0 });
+    expect(SLICE_ADAPTERS['SchemaMigrationAdminOp']).toEqual({ adapter: 'schema-migration-admin-op', members: 0 });
+    expect(snapshot.types['SchemaMigrationAdminOp']!.impl).toBe('derived');
+    expect(snapshot.types['SchemaMigrationAdminOp']!.variants?.map(({ wire }) => wire)).toEqual([
+      'application_schema_status', 'application_schema_plan', 'apply_application_schema_migration',
+    ]);
     expect(SLICE_ADAPTERS['SchemaMigrationMetadata']).toEqual({ adapter: 'schema-migration-metadata', members: 4 });
     expect(Object.hasOwn(SLICE_STRUCTS, 'SchemaMigrationMetadata')).toBe(false);
     expect(SLICE.has('SchemaMigrationMetadata')).toBe(false);
