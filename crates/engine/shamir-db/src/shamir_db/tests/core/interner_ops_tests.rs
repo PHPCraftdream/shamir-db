@@ -100,16 +100,12 @@ async fn registration_rejects_bad_names_and_limits_before_allocation() {
     let request = batch.to_request_via_msgpack().unwrap();
     let error = shamir.execute("testdb", &request).await.unwrap_err();
     assert!(error.to_string().contains("interner registration rejected"));
-    let interner = shamir
+    let repo = shamir
         .get_db("testdb")
         .and_then(|db| db.get_repo("main"))
-        .unwrap()
-        .repo_interner()
-        .await
-        .unwrap()
-        .get()
-        .await
         .unwrap();
+    let manager = repo.repo_interner().await.unwrap();
+    let interner = manager.get().await.unwrap();
     assert_eq!(interner.len(), 0);
     assert_eq!(interner.generation(), 0);
 
@@ -124,16 +120,12 @@ async fn registration_rejects_bad_names_and_limits_before_allocation() {
     let request = batch.to_request_via_msgpack().unwrap();
     let error = shamir.execute("testdb", &request).await.unwrap_err();
     assert!(error.to_string().contains("interner registration rejected"));
-    let interner = shamir
+    let repo = shamir
         .get_db("testdb")
         .and_then(|db| db.get_repo("main"))
-        .unwrap()
-        .repo_interner()
-        .await
-        .unwrap()
-        .get()
-        .await
         .unwrap();
+    let manager = repo.repo_interner().await.unwrap();
+    let interner = manager.get().await.unwrap();
     assert_eq!(interner.len(), 0);
     assert_eq!(interner.generation(), 0);
 }
@@ -159,16 +151,12 @@ async fn registration_rejects_aggregate_bytes_before_allocation() {
         other => panic!("expected a query error, got {other:?}"),
     }
 
-    let interner = shamir
+    let repo = shamir
         .get_db("testdb")
         .and_then(|db| db.get_repo("main"))
-        .unwrap()
-        .repo_interner()
-        .await
-        .unwrap()
-        .get()
-        .await
         .unwrap();
+    let manager = repo.repo_interner().await.unwrap();
+    let interner = manager.get().await.unwrap();
     assert_eq!(interner.len(), 0);
     assert_eq!(interner.generation(), 0);
 }
@@ -192,16 +180,12 @@ async fn repo_registration_limits_are_load_bearing() {
     let request = batch.to_request_via_msgpack().unwrap();
     let error = shamir.execute("testdb", &request).await.unwrap_err();
     assert!(error.to_string().contains("interner_quota_exceeded"));
-    let interner = shamir
+    let repo = shamir
         .get_db("testdb")
         .and_then(|db| db.get_repo("main"))
-        .unwrap()
-        .repo_interner()
-        .await
-        .unwrap()
-        .get()
-        .await
         .unwrap();
+    let manager = repo.repo_interner().await.unwrap();
+    let interner = manager.get().await.unwrap();
     assert_eq!(interner.quota_usage().1, 60 * 1024);
 
     let names: Vec<String> = (0..1_025).map(|n| format!("n{n}")).collect();
@@ -210,16 +194,12 @@ async fn repo_registration_limits_are_load_bearing() {
         max_bytes: u64::MAX,
     })
     .await;
-    let interner = count_shamir
+    let repo = count_shamir
         .get_db("testdb")
         .and_then(|db| db.get_repo("main"))
-        .unwrap()
-        .repo_interner()
-        .await
-        .unwrap()
-        .get()
-        .await
         .unwrap();
+    let manager = repo.repo_interner().await.unwrap();
+    let interner = manager.get().await.unwrap();
     for name in names.iter().take(1_024) {
         interner.touch_ind(name).unwrap();
     }

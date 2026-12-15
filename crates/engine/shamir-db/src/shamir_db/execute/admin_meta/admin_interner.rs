@@ -166,7 +166,7 @@ impl ShamirAdminExecutor {
             .iter()
             .try_fold(0usize, |total, name| total.checked_add(name.len()));
         if op.names.len() > MAX_REGISTRATION_NAMES_PER_REQUEST
-            || registration_bytes.map_or(true, |bytes| bytes > MAX_REGISTRATION_BYTES_PER_REQUEST)
+            || registration_bytes.is_none_or(|bytes| bytes > MAX_REGISTRATION_BYTES_PER_REQUEST)
             || op.names.iter().any(|name| {
                 name.len() > MAX_REGISTRATION_NAME_BYTES
                     || Interner::validate_registration_name(name).is_err()
