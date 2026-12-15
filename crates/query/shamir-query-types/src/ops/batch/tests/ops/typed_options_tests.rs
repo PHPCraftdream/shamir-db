@@ -25,7 +25,7 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Box<dyn std
 /// [`QueryValue`]) so tests can inject/tamper individual keys.
 fn base_request_qv() -> QueryValue {
     let req = BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: true,
         isolation: None,
@@ -48,7 +48,7 @@ fn base_request_qv() -> QueryValue {
 #[test]
 fn v4_typed_options_roundtrip() {
     let req = BatchRequest {
-        id: QueryValue::Int(7),
+        id: 7,
         name: None,
         transactional: true,
         isolation: Some(IsolationLevel::Serializable),

@@ -300,10 +300,7 @@ fn fallible_conversion_rejects_maps_even_inside_lists() {
     let valid = shamir_types::mpack!({
         "$query": "a"
     });
-    assert_eq!(
-        FilterValue::try_from_query_value(valid).unwrap(),
-        FilterValue::query_ref("a")
-    );
+    assert!(FilterValue::try_from_query_value(valid).is_err());
 }
 
 /// Filter uses numeric-only encoding; its named refusal is tested alongside numeric round trips.

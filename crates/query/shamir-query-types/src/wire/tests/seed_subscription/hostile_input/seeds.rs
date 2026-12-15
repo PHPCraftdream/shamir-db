@@ -10,10 +10,10 @@
 //! `wire_decode`, named response frames through `rmp_serde::from_slice`.
 //! There is no cross-routing and no codec retry.
 use shamir_collections::new_map;
-use shamir_types::types::value::QueryValue;
 
 use crate::admin::DropDbOp;
 use crate::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry};
+use crate::read::OpSlot;
 use crate::wire::codec::wire_encode;
 use crate::wire::{DbRequest, DbResponse};
 
@@ -156,18 +156,15 @@ fn wait_for_visibility() -> DbRequest {
 }
 
 /// The `DbResponse::Batch` sample with a nested `BatchResponse` carrying a
-/// nested list (`execution_plan: Vec<Vec<String>>`) and a nested struct
+/// nested list of operation slots and a nested struct
 /// (`TransactionInfo`); `results` stays empty so no `QueryRecord` (whose
 /// byte payloads serde_json cannot capture) enters the JSON oracle.
 fn nested_batch_response() -> DbResponse {
     DbResponse::Batch {
         response: BatchResponse {
-            id: QueryValue::Null,
+            id: 0,
             results: new_map(),
-            execution_plan: vec![
-                vec!["users".to_owned(), "orders".to_owned()],
-                vec!["stats".to_owned()],
-            ],
+            execution_plan: vec![vec![OpSlot(0), OpSlot(1)], vec![OpSlot(2)]],
             edge_provenance: new_map(),
             execution_time_us: 1_234,
             transaction: Some(crate::batch::TransactionInfo::committed(7, 100, 101, true)),
@@ -265,7 +262,7 @@ pub(crate) fn valid_execute(n_queries: usize) -> DbRequest {
     let mut queries = new_map();
     for i in 0..n_queries {
         queries.insert(
-            format!("k{i}"),
+            crate::read::OpSlot(i as u64),
             QueryEntry {
                 op: op.clone(),
                 return_result: true,
@@ -279,7 +276,7 @@ pub(crate) fn valid_execute(n_queries: usize) -> DbRequest {
         query_version: 0,
         db: "db0".to_owned(),
         batch: BatchRequest {
-            id: QueryValue::Null,
+            id: 0,
             name: None,
             transactional: false,
             isolation: None,

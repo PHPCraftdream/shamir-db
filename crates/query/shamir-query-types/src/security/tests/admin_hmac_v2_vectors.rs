@@ -10,7 +10,6 @@ use crate::admin::{
 };
 use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
 use crate::hmac::{
@@ -461,7 +460,7 @@ fn drop_table_op(v: &Vector, cascade_override: Option<bool>) -> (String, BatchOp
 fn single_op_request(db: &str, op: BatchOp) -> DbRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "a".to_owned(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op,
             return_result: true,
@@ -474,7 +473,7 @@ fn single_op_request(db: &str, op: BatchOp) -> DbRequest {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: db.to_owned(),
         batch: BatchRequest {
-            id: QueryValue::Null,
+            id: 0,
             name: None,
             transactional: false,
             isolation: None,

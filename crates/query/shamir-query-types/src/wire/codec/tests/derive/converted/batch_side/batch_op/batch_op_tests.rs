@@ -188,7 +188,7 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
     ),
     (
         "ForEach",
-        r#"{"over":1,"bind_row":"x","for_each":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000},"result_encoding":"name"}}"#,
+        r#"{"over":1,"bind_row":0,"for_each":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000},"result_encoding":"name"}}"#,
     ),
     (
         "Subscribe",

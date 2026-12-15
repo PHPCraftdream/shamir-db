@@ -26,19 +26,24 @@ use shamir_collections::TMap;
 
 use crate::batch::batch_limits::BatchLimits;
 
-/// Maximum number of entries in any client-keyed alias collection.
+/// Maximum number of entries in any client-keyed bounded collection.
 pub(crate) const MAX_ALIAS_ENTRIES: usize = BatchLimits::CEILING.max_queries;
 
-/// Deserialize a `TMap<String, V>` with at most [`MAX_ALIAS_ENTRIES`] entries.
-pub(crate) fn capped_string_map<'de, D, V>(deserializer: D) -> Result<TMap<String, V>, D::Error>
+/// Deserialize a bounded map with arbitrary slot-native keys.
+pub(crate) fn capped_map<'de, D, K, V>(deserializer: D) -> Result<TMap<K, V>, D::Error>
 where
     D: Deserializer<'de>,
+    K: Deserialize<'de> + Eq + std::hash::Hash,
     V: Deserialize<'de>,
 {
-    struct CappedMapVisitor<V>(PhantomData<V>);
+    struct CappedMapVisitor<K, V>(PhantomData<(K, V)>);
 
-    impl<'de, V: Deserialize<'de>> Visitor<'de> for CappedMapVisitor<V> {
-        type Value = TMap<String, V>;
+    impl<'de, K, V> Visitor<'de> for CappedMapVisitor<K, V>
+    where
+        K: Deserialize<'de> + Eq + std::hash::Hash,
+        V: Deserialize<'de>,
+    {
+        type Value = TMap<K, V>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "a map of at most {} entries", MAX_ALIAS_ENTRIES)
@@ -49,7 +54,7 @@ where
             // Count WIRE entries, not distinct keys: duplicate keys must
             // also grow the counter or 1001 repeated keys slip past.
             let mut visited = 0usize;
-            while let Some(key) = access.next_key::<String>()? {
+            while let Some(key) = access.next_key::<K>()? {
                 visited += 1;
                 if visited > MAX_ALIAS_ENTRIES {
                     return Err(de::Error::custom(cap_error_message("map")));
@@ -64,20 +69,15 @@ where
     deserializer.deserialize_map(CappedMapVisitor(PhantomData))
 }
 
-/// Deserialize an `Option<Vec<String>>` with at most
-/// [`MAX_ALIAS_ENTRIES`] entries.
-pub(crate) fn capped_string_vec_opt<'de, D>(
-    deserializer: D,
-) -> Result<Option<Vec<String>>, D::Error>
+pub(crate) fn capped_vec_opt<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
 where
     D: Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    // Option-level visitor (mirrors serde's OptionVisitor): nil → None,
-    // Some(seq) → collect through the bounded SeqCollector.
-    struct CappedSeqVisitor;
+    struct CappedSeqVisitor<T>(PhantomData<T>);
 
-    impl<'de> Visitor<'de> for CappedSeqVisitor {
-        type Value = Option<Vec<String>>;
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for CappedSeqVisitor<T> {
+        type Value = Option<Vec<T>>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(
@@ -96,14 +96,14 @@ where
         }
 
         fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            d.deserialize_seq(SeqCollector).map(Some)
+            d.deserialize_seq(SeqCollector(PhantomData)).map(Some)
         }
     }
 
-    struct SeqCollector;
+    struct SeqCollector<T>(PhantomData<T>);
 
-    impl<'de> Visitor<'de> for SeqCollector {
-        type Value = Vec<String>;
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for SeqCollector<T> {
+        type Value = Vec<T>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "a sequence of at most {} entries", MAX_ALIAS_ENTRIES)
@@ -112,7 +112,7 @@ where
         fn visit_seq<A: SeqAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
             let mut vec = Vec::new();
             let mut visited = 0usize;
-            while let Some(item) = access.next_element::<String>()? {
+            while let Some(item) = access.next_element::<T>()? {
                 visited += 1;
                 if visited > MAX_ALIAS_ENTRIES {
                     return Err(de::Error::custom(cap_error_message("sequence")));
@@ -123,7 +123,7 @@ where
         }
     }
 
-    deserializer.deserialize_option(CappedSeqVisitor)
+    deserializer.deserialize_option(CappedSeqVisitor(PhantomData))
 }
 
 fn cap_error_message(kind: &str) -> String {

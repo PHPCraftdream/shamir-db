@@ -5,7 +5,6 @@ use crate::read::ReadQuery;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 /// The BatchRequest subframe copied BYTE-FOR-BYTE from the existing numeric
 /// execute golden: `roots_side/execute_oracle_tests.rs` fn `frame_c_numeric`
@@ -42,7 +41,7 @@ const EXECUTE_FRAME_C_BATCH: &[u8] = &[
 fn frame_c_batch_value() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "w".to_string(),
+        crate::read::OpSlot(2),
         QueryEntry {
             op: BatchOp::Read(ReadQuery::new("users")),
             return_result: true,
@@ -54,7 +53,7 @@ fn frame_c_batch_value() -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,
@@ -73,7 +72,7 @@ fn frame_c_batch_value() -> BatchRequest {
 fn for_each(over: FilterValue) -> ForEachOp {
     ForEachOp {
         over,
-        bind_row: "row".into(),
+        bind_row: crate::read::BindingSlot(0),
         batch: frame_c_batch_value(),
     }
 }
@@ -85,25 +84,21 @@ fn for_each_op_exact_numeric_bytes_cover_the_over_hole_shapes() {
     // uses the declaration index 2). The nested batch bytes are the EXISTING
     // execute FRAME C golden subframe, never a hand-invented frame.
     // Frame A: over = String("x") = {5: a"x"} (4 bytes).
-    // 101 bytes; recount 1: 1 header + (1 + 4) + (1 + 4) + (1 + 89) = 101;
-    // recount 2: [00 + 81 05 a1"x" = 5] + [01 + a3"row" = 5] + [02 + 89 = 90].
+    // 98 bytes; recount: 1 + 6 + 2 + 89 = 98.
     // Frame B: over = Param("p") = {12: {0: a"p"}} (6 bytes).
-    // 103 bytes; recount 1: 1 + (1 + 6) + 5 + 90 = 103; recount 2:
-    // [00 + 81 0c 81 00 a1"p" = 7] + [01 + a3"row" = 5] + [02 + 89 = 90].
+    // 100 bytes; recount: 1 + 8 + 2 + 89 = 100.
     let cases: [(ForEachOp, usize, &[u8]); 2] = [
         (
             for_each(FilterValue::String("x".into())),
-            101,
-            &[
-                0x83, 0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0xa3, b'r', b'o', b'w', 0x02,
-            ],
+            98,
+            &[0x83, 0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0x00, 0x02],
         ),
         (
-            for_each(FilterValue::Param { name: "p".into() }),
-            103,
-            &[
-                0x83, 0x00, 0x81, 0x0c, 0x81, 0x00, 0xa1, b'p', 0x01, 0xa3, b'r', b'o', b'w', 0x02,
-            ],
+            for_each(FilterValue::Param {
+                slot: crate::read::BindingSlot(1),
+            }),
+            100,
+            &[0x83, 0x00, 0x81, 0x0c, 0x81, 0x00, 0x01, 0x01, 0x00, 0x02],
         ),
     ];
     assert_eq!(cases.len(), 2);
@@ -140,32 +135,28 @@ fn for_each_op_rejects_frames_with_derived_decode_classes() {
     // UNDECLARED and the struct is deny_unknown_fields -> Decode. The frame
     // carries the COMPLETE valid members (0 over, 1 bind_row, 2 batch = the
     // FRAME C golden) and only appends the undeclared {3: nil} pair (header
-    // grows 0x83 -> 0x84): 1 + 5 + 5 + 90 + 2 = 103 bytes.
+    // grows 0x83 -> 0x84): 1 + 6 + 2 + 90 + 2 = 101 bytes.
     let mut unknown = vec![0x84];
-    unknown.extend_from_slice(&[
-        0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0xa3, b'r', b'o', b'w', 0x02,
-    ]);
+    unknown.extend_from_slice(&[0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0x00, 0x02]);
     unknown.extend_from_slice(EXECUTE_FRAME_C_BATCH);
     unknown.extend_from_slice(&[0x03, 0xc0]);
-    assert_eq!(unknown.len(), 103);
+    assert_eq!(unknown.len(), 101);
     assert_rejected(&unknown, Expected::Decode);
-    // Wrong member type: uint where the bind_row string (id 1) lives. The
+    // Wrong member type: string where numeric bind_row (id 1) lives. The
     // earlier members are valid: the map visits {0: over, 2: batch} first
-    // and the wrong-typed id-1 uint LAST (map order may put id 2 before
+    // and the wrong-typed id-1 string LAST (map order may put id 2 before
     // id 1) -> Decode (rmp-serde scalar type mismatch; the FK wrong-member
-    // precedent). 1 + 5 + 90 + 2 = 98 bytes:
-    // 83 00 81 05 a1"x" 02 <batch> 01 00.
+    // precedent). 1 + 6 + 90 + 3 = 100 bytes:
+    // 83 00 81 05 a1"x" 02 <batch> 01 a1"p".
     let mut wrong_bind = vec![0x83];
     wrong_bind.extend_from_slice(&[0x00, 0x81, 0x05, 0xa1, b'x', 0x02]);
     wrong_bind.extend_from_slice(EXECUTE_FRAME_C_BATCH);
-    wrong_bind.extend_from_slice(&[0x01, 0x00]);
-    assert_eq!(wrong_bind.len(), 98);
+    wrong_bind.extend_from_slice(&[0x01, 0xa1, b'p']);
+    assert_eq!(wrong_bind.len(), 100);
     assert_rejected(&wrong_bind, Expected::Decode);
     // Trailing bytes after a valid frame -> Decode.
     let mut trailing = vec![0x83];
-    trailing.extend_from_slice(&[
-        0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0xa3, b'r', b'o', b'w', 0x02,
-    ]);
+    trailing.extend_from_slice(&[0x00, 0x81, 0x05, 0xa1, b'x', 0x01, 0x00, 0x02]);
     trailing.extend_from_slice(EXECUTE_FRAME_C_BATCH);
     trailing.push(0xff);
     assert_rejected(&trailing, Expected::Decode);

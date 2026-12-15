@@ -528,13 +528,8 @@ fn walk_batch_op(cursor: &mut RawCursor<'_>, depth: usize) -> Result<(), Numeric
 
 /// Count the entries of an alias/repo-keyed map at the cursor.
 ///
-/// Each key must be a complete MessagePack string (alias and repo keys are
-/// data strings, never protocol ids). The occurrence is counted and checked
-/// against [`MAX_ALIAS_ENTRIES`] **before** the entry's value is read, so a
-/// truncated duplicate-key flood reports the cap error, not truncation.
-/// `Queries` values are additionally descended as `QueryEntry` structs so
-/// nested batches are reached; other collection values are structurally
-/// skipped.
+/// Keys for `Queries` and `ReturnOnly` are unsigned operation slots; repo
+/// keys in `InternerEpochs` remain strings. Values are otherwise skipped.
 fn count_alias_map(
     cursor: &mut RawCursor<'_>,
     depth: usize,
@@ -547,7 +542,11 @@ fn count_alias_map(
     };
     let mut count = 0usize;
     for _ in 0..entries {
-        read_string(cursor)?;
+        if collection == AliasCollection::InternerEpochs {
+            read_string(cursor)?;
+        } else {
+            read_unsigned_id(cursor)?;
+        }
         count += 1;
         if count > MAX_ALIAS_ENTRIES {
             // Rejected before reading this entry's value.
@@ -562,8 +561,7 @@ fn count_alias_map(
     Ok(())
 }
 
-/// Count a `return_only` value at the cursor: nil/absent (already handled by
-/// struct iteration) or an array of alias strings.
+/// Count `return_only`: nil/absent or an array of unsigned operation slots.
 ///
 /// Element 1001 is rejected before its bytes are consumed.
 fn count_return_only(
@@ -590,7 +588,7 @@ fn count_return_only(
                         AliasCollection::ReturnOnly,
                     ));
                 }
-                read_string(cursor)?;
+                read_unsigned_id(cursor)?;
             }
             Ok(())
         }

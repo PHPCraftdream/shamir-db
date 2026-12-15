@@ -202,7 +202,7 @@ fn subbatch_query_entry(nested_batch: &[u8]) -> Vec<u8> {
 }
 
 /// Outer `QueryEntry` for the nested `ForEach` case:
-/// `{0: {67: {0: {2: 0}, 1: "r", 2: batch}}}` + nested batch bytes + `{1: true}`.
+/// `{0: {67: {0: {2: 0}, 1: 0, 2: batch}}}` + nested batch bytes + `{1: true}`.
 fn foreach_query_entry(nested_batch: &[u8]) -> Vec<u8> {
     let mut bytes = vec![
         0x82,                   // QueryEntry map2
@@ -214,9 +214,8 @@ fn foreach_query_entry(nested_batch: &[u8]) -> Vec<u8> {
         0x81,
         id(IDS.filter_value_int),
         0x00,
-        id(IDS.foreach_bind_row), // field 1: bind_row = "r"
-        0xa1,
-        0x72,
+        id(IDS.foreach_bind_row), // field 1: bind_row = 0
+        0x00,
         id(IDS.foreach_op_batch), // field 2: batch
     ];
     bytes.extend_from_slice(nested_batch);

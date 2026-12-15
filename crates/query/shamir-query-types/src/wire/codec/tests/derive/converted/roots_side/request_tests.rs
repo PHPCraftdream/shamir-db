@@ -26,14 +26,13 @@ use crate::batch::{
     BatchOp, BatchRequest, ForEachOp, IsolationLevel, QueryEntry, SubBatchOp, VisibilityWait,
 };
 use crate::read::filter::{Filter, FilterValue};
-use crate::read::{FieldId, IdPath, ReadQuery, Select};
+use crate::read::{BindingSlot, FieldId, IdPath, ReadQuery, Select};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
 use crate::TableRef;
 use shamir_collections::TMap;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 
 // ---------------------------------------------------------------------------
 // Sample-value builders
@@ -60,7 +59,7 @@ fn read_query() -> ReadQuery {
 fn batch_request() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "r".to_string(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(read_query()),
             return_result: true,
@@ -70,7 +69,7 @@ fn batch_request() -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,
@@ -526,7 +525,7 @@ fn tx_execute(batch: BatchRequest) -> DbRequest {
 fn nested_batch() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "b".to_string(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Batch(SubBatchOp {
                 batch: inner_batch(),
@@ -539,15 +538,15 @@ fn nested_batch() -> BatchRequest {
         },
     );
     queries.insert(
-        "f".to_string(),
+        crate::read::OpSlot(1),
         QueryEntry {
             op: BatchOp::ForEach(ForEachOp {
                 over: FilterValue::Int(7),
-                bind_row: "p".into(),
+                bind_row: BindingSlot(0),
                 batch: inner_batch(),
             }),
             return_result: true,
-            after: vec!["r".into()],
+            after: vec![crate::read::OpSlot(0)],
             when: Some(Filter::IsNull {
                 field: IdPath::new(vec![FieldId::new(21).unwrap()]).unwrap(),
             }),
@@ -585,16 +584,16 @@ const SUB_BATCH_OP_NUMERIC: &[u8] = &[
     0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09,
     0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
 ]; // 55 bytes
-/// FOR_EACH_OP_NUMERIC.len() = 62. Recount (1): 83 | 00 81 02 07 over |
-/// 01 a1"p" bind_row | 02 inner(53) = 1+4+3+54 = 62. Recount (2): header
-/// plus pairs 4+3+54 = 62 bytes for const FOR_EACH_OP_NUMERIC.
-const FOR_EACH_OP_NUMERIC_LEN: usize = 62;
+/// FOR_EACH_OP_NUMERIC.len() = 61. Recount (1): 83 | 00 81 02 07 over |
+/// 01 00 bind_row | 02 inner(53) = 1+4+2+54 = 61. Recount (2): header
+/// plus pairs 4+2+54 = 61 bytes for const FOR_EACH_OP_NUMERIC.
+const FOR_EACH_OP_NUMERIC_LEN: usize = 61;
 const FOR_EACH_OP_NUMERIC: &[u8] = &[
-    0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0xa1, b'p', 0x02, 0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, 0x80,
-    0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00,
-    0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@',
-    0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
-]; // 62 bytes
+    0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0x00, 0x02, 0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, 0x80, 0x08,
+    0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04,
+    0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08,
+    0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
+]; // 61 bytes
 /// BATCH_OP_BATCH_NUMERIC.len() = 57. Recount (1): 81 42 | 55 = 57.
 /// Recount (2): one-entry map + id 66 + SUB_BATCH_OP_NUMERIC = 57 bytes
 /// for const BATCH_OP_BATCH_NUMERIC.
@@ -605,16 +604,16 @@ const BATCH_OP_BATCH_NUMERIC: &[u8] = &[
     0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86,
     0xa0, 0x09, 0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
 ]; // 57 bytes
-/// BATCH_OP_FOR_EACH_NUMERIC.len() = 64. Recount (1): 81 43 | 62 = 64.
-/// Recount (2): one-entry map + id 67 + FOR_EACH_OP_NUMERIC = 64 bytes
+/// BATCH_OP_FOR_EACH_NUMERIC.len() = 63. Recount (1): 81 43 | 61 = 63.
+/// Recount (2): one-entry map + id 67 + FOR_EACH_OP_NUMERIC = 63 bytes
 /// for const BATCH_OP_FOR_EACH_NUMERIC.
-const BATCH_OP_FOR_EACH_NUMERIC_LEN: usize = 64;
+const BATCH_OP_FOR_EACH_NUMERIC_LEN: usize = 63;
 const BATCH_OP_FOR_EACH_NUMERIC: &[u8] = &[
-    0x81, b'C', 0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0xa1, b'p', 0x02, 0x86, 0x00, 0xc0, 0x02, 0xc2,
-    0x07, 0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0,
-    0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f,
-    b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
-]; // 64 bytes
+    0x81, b'C', 0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0x00, 0x02, 0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07,
+    0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00,
+    0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B',
+    b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
+]; // 63 bytes
 
 #[test]
 fn tx_execute_full_body_matches_exact_numeric_and_named_bytes() {
@@ -634,7 +633,7 @@ fn tx_execute_full_body_matches_exact_numeric_and_named_bytes() {
     assert_eq!(subbatch_bytes.len(), BATCH_OP_BATCH_NUMERIC_LEN);
     let foreach_bytes = wire_encode(&BatchOp::ForEach(ForEachOp {
         over: FilterValue::Int(7),
-        bind_row: "p".into(),
+        bind_row: BindingSlot(0),
         batch: inner_batch(),
     }))
     .unwrap();
@@ -650,29 +649,29 @@ fn tx_execute_full_body_matches_exact_numeric_and_named_bytes() {
     assert_eq!(subbatch_struct_bytes.len(), SUB_BATCH_OP_NUMERIC_LEN);
     let foreach_struct_bytes = wire_encode(&ForEachOp {
         over: FilterValue::Int(7),
-        bind_row: "p".into(),
+        bind_row: BindingSlot(0),
         batch: inner_batch(),
     })
     .unwrap();
     assert_eq!(foreach_struct_bytes, FOR_EACH_OP_NUMERIC);
     assert_eq!(foreach_struct_bytes.len(), FOR_EACH_OP_NUMERIC_LEN);
 
-    // FULL numeric frame: TX_EXECUTE_NESTED_NUMERIC.len() = 216 bytes.
+    // FULL numeric frame: TX_EXECUTE_NESTED_NUMERIC.len() = 215 bytes.
     // Recount (1): root 81 05 (2) + payload map 84 (1) + pairs 00 04 (2),
-    // 01 a3"db0" (5), 02 09 (2), 03 batch (203) = 13+203 = 216, where the
-    // outer batch = 86(1) + 00 c0(2) + 02 c2(2) + 07 queries(151) + 08 c2
-    // (2) + 0a limits(43) + 0c 00(2) = 203 and queries = 82 + (a1"b"+61) +
-    // (a1"f"+85) = 151. Recount (2): sub-batch entry 82 00 <57> 01 c3 = 61;
-    // for-each entry 84 00 <64> 01 c3 02 91 a1"r" 03 <filter 12> = 85;
-    // limits pair = 0a + 42 = 43. 13 + (1+2+2+151+2+43+2) = 216 bytes for
+    // 01 a3"db0" (5), 02 09 (2), 03 batch (202) = 13+202 = 215, where the
+    // outer batch = 86(1) + 00 c0(2) + 02 c2(2) + 07 queries(150) + 08 c2
+    // (2) + 0a limits(43) + 0c 00(2) = 202 and queries = 82 + (a1"b"+61) +
+    // (a1"f"+84) = 150. Recount (2): sub-batch entry 82 00 <57> 01 c3 = 61;
+    // for-each entry 84 00 <63> 01 c3 02 91 a1"r" 03 <filter 12> = 84;
+    // limits pair = 0a + 42 = 43. 13 + (1+2+2+150+2+43+2) = 215 bytes for
     // const TX_EXECUTE_NESTED_NUMERIC (byte comparison below).
     let numeric = TX_EXECUTE_NESTED_NUMERIC.to_vec();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
     assert_eq!(numeric.len(), TX_EXECUTE_NESTED_NUMERIC_LEN);
     assert_eq!(NESTED_LIMITS_NAMED.len(), NESTED_LIMITS_NAMED_LEN);
 
-    // FULL named frame: named.len() = 954 bytes (root head 54 + outer batch
-    // 900; each inner batch is the 264-byte named form `86 id nil,
+    // FULL named frame: named.len() = 953 bytes (root head 54 + outer batch
+    // 899; each inner batch is the 264-byte named form `86 id nil,
     // transactional false, queries {}, return_all false, limits
     // <NESTED_LIMITS_NAMED 195>, result_encoding "name"`).
     let named = tx_execute_nested_named();
@@ -729,23 +728,23 @@ fn tx_execute_rejects_malformed_bodies_with_typed_errors() {
     ));
 }
 
-const TX_EXECUTE_NESTED_NUMERIC_LEN: usize = 216;
+const TX_EXECUTE_NESTED_NUMERIC_LEN: usize = 215;
 const TX_EXECUTE_NESTED_NUMERIC: &[u8] = &[
     0x81, 0x05, 0x84, 0x00, 0x04, 0x01, 0xa3, b'd', b'b', b'0', 0x02, 0x09, 0x03, 0x86, 0x00, 0xc0,
     0x02, 0xc2, 0x07, 0x82, 0xa1, b'b', 0x82, 0x00, 0x81, b'B', 0x81, 0x00, 0x86, 0x00, 0xc0, 0x02,
     0xc2, 0x07, 0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00,
     0xa0, 0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00,
     0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, b'B', b'@', 0x0c,
-    0x00, 0x01, 0xc3, 0xa1, b'f', 0x84, 0x00, 0x81, b'C', 0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0xa1,
-    b'p', 0x02, 0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01,
+    0x00, 0x01, 0xc3, 0xa1, b'f', 0x84, 0x00, 0x81, b'C', 0x83, 0x00, 0x81, 0x02, 0x07, 0x01, 0x00,
+    0x02, 0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01, 0x0a,
+    0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06, 0xcd,
+    0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09, 0xce,
+    0x00, 0x0f, b'B', b'@', 0x0c, 0x00, 0x01, 0xc3, 0x02, 0x91, 0xa1, b'r', 0x03, 0x81, 0x09, 0x81,
+    0x00, 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e', 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2', 0x01,
     0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8, 0x06,
     0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0, 0x09,
-    0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00, 0x01, 0xc3, 0x02, 0x91, 0xa1, b'r', 0x03, 0x81, 0x09,
-    0x81, 0x00, 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e', 0x08, 0xc2, 0x0a, 0x8a, 0x00, b'2',
-    0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05, 0xcd, 0x03, 0xe8,
-    0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, b'B', b'@', 0x08, 0xce, 0x00, 0x01, 0x86, 0xa0,
-    0x09, 0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
-]; // 216 bytes (recount: root 13 + outer batch 203; Recount (1)/(2) for
+    0xce, 0x00, 0x0f, b'B', b'@', 0x0c, 0x00,
+]; // 215 bytes (recount: root 13 + outer batch 202; Recount (1)/(2) for
    // const TX_EXECUTE_NESTED_NUMERIC are in the test above).
 
 /// The 195-byte named `BatchLimits::default()` — mirrors the verified
@@ -807,9 +806,9 @@ fn inner_batch_named() -> Vec<u8> {
 }
 
 const ENTRY_B_LEN: usize = 286;
-const ENTRY_F_LEN: usize = 346;
-const OUTER_BATCH_NAMED_LEN: usize = 900;
-const TX_EXECUTE_NESTED_NAMED_LEN: usize = 954;
+const ENTRY_F_LEN: usize = 344;
+const OUTER_BATCH_NAMED_LEN: usize = 898;
+const TX_EXECUTE_NESTED_NAMED_LEN: usize = 952;
 fn tx_execute_nested_named() -> Vec<u8> {
     let inner = inner_batch_named();
     // Sub-batch entry: flatten(SubBatchOp) = `batch:` then return_result;
@@ -829,12 +828,11 @@ fn tx_execute_nested_named() -> Vec<u8> {
     // For-each entry: flatten(ForEachOp) = `over`, `bind_row`, `for_each`
     // (the wire-renamed body key), then return_result, after, when;
     // abort_on_skip=false is skipped, so the map holds SIX pairs. Names:
-    // "over" 4, "bind_row" 8 (0xa8), "for_each" 8, "return_result" 13,
-    // "after" 5, "when" 4. entry_f.len() = 1+6+11+9+264+15+9+31 = 346
-    // (when key 5 + the 26-byte is_null filter map = 31).
+    // Field id 1 uses the unsigned integer `0` for BindingSlot(0).
+    // (when key 5 + the 26-byte is_null filter map = 31);
     let entry_f = [
         0x86, 0xa4, b'o', b'v', b'e', b'r', 0x07, 0xa8, b'b', b'i', b'n', b'd', b'_', b'r', b'o',
-        b'w', 0xa1, b'p', 0xa8, b'f', b'o', b'r', b'_', b'e', b'a', b'c', b'h',
+        b'w', 0x00, 0xa8, b'f', b'o', b'r', b'_', b'e', b'a', b'c', b'h',
     ]
     .iter()
     .copied()
@@ -850,12 +848,7 @@ fn tx_execute_nested_named() -> Vec<u8> {
     .collect::<Vec<u8>>();
     assert_eq!(entry_b.len(), ENTRY_B_LEN);
     assert_eq!(entry_f.len(), ENTRY_F_LEN);
-    // Outer batch named: head(28) + queries(637) + tail(235) = 900;
-    // Recount (1): head = 86 + a2"id" c0 + ad"transactional" c2 +
-    // a7"queries" = 28; queries = 82 a1"b" entry_b(286) a1"f" entry_f(346)
-    // = 637; tail = aa"return_all" c2 (12) + a6"limits" (7) + 195 +
-    // result_encoding (21) = 235. Recount (2): 28+637+235 = 900 bytes
-    // (asserted below against OUTER_BATCH_NAMED_LEN).
+    // Outer batch named component lengths are asserted below.
     let mut batch = Vec::new();
     batch.extend_from_slice(&[
         0x86, 0xa2, b'i', b'd', 0xc0, 0xad, b't', b'r', b'a', b'n', b's', b'a', b'c', b't', b'i',
@@ -877,7 +870,7 @@ fn tx_execute_nested_named() -> Vec<u8> {
     assert_eq!(batch.len(), OUTER_BATCH_NAMED_LEN);
     // Root: {"op":"tx_execute","query_version":4,"db":"db0","tx_handle":9,
     // "batch": <outer batch>} — FIVE pairs, so the map is 0x85; the head
-    // is 54 bytes, so named = 54 + 900 = 954. Recount (1): 85 (1) |
+    // is 54 bytes, so named = 54 + 898 = 952. Recount (1): 85 (1) |
     // a2"op" aa"tx_execute" (14) |
     // ad"query_version" 04 (15) | a2"db" a3"db0" (7) | a9"tx_handle" 09
     // (11) | a5"batch" (6) = 1+14+15+7+11+6 = 54. Recount (2): header 1 +

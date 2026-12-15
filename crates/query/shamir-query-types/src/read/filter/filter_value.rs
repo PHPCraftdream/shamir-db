@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 use shamir_types::types::value::QueryValue;
 
-use super::{Cond, FilterExpr, FnCall};
-use crate::read::FieldTarget;
+use super::{Cond, FilterExpr, FnCall, IdPath};
+use crate::read::{BindingSlot, FieldTarget, NavStep, OpSlot, RefStep};
 
 #[path = "../filter_value_decoder.rs"]
 mod decoder;
@@ -25,9 +25,7 @@ pub enum FilterValue {
     },
     /// Reference to another query's result in the same batch
     QueryRef {
-        alias: String,
-        /// Optional path into the result
-        path: Option<String>,
+        reference: RefStep,
     },
     /// System function call ($fn)
     FnCall {
@@ -41,10 +39,9 @@ pub enum FilterValue {
     Cond {
         cond: Box<Cond>,
     },
-    /// Parameter reference — reads a named binding from the sub-batch's
-    /// injected `bind` map.
+    /// Parameter reference to a request-local binding slot.
     Param {
-        name: String,
+        slot: BindingSlot,
     },
 }
 
@@ -68,10 +65,11 @@ impl Serialize for FilterValue {
 
 impl<'de> Deserialize<'de> for FilterValue {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if !is_wire_mode() {
-            return decoder::deserialize_named(deserializer);
+        if is_wire_mode() {
+            decoder::deserialize_wire(deserializer)
+        } else {
+            decoder::deserialize_named(deserializer)
         }
-        decoder::deserialize_wire(deserializer)
     }
 }
 
@@ -90,12 +88,6 @@ mod named {
         Binary(&'a serde_bytes::Bytes),
         String(&'a String),
         Array(&'a Vec<FilterValue>),
-        QueryRef {
-            #[serde(rename = "$query")]
-            alias: &'a String,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            path: Option<&'a String>,
-        },
         FnCall {
             #[serde(rename = "$fn")]
             call: &'a FnCall,
@@ -107,10 +99,6 @@ mod named {
         Cond {
             #[serde(rename = "$cond")]
             cond: &'a Cond,
-        },
-        Param {
-            #[serde(rename = "$param")]
-            name: &'a String,
         },
     }
 
@@ -127,14 +115,19 @@ mod named {
             FilterValue::String(value) => NamedFilterValue::String(value),
             FilterValue::Array(value) => NamedFilterValue::Array(value),
             FilterValue::FieldRef { .. } => unreachable!(),
-            FilterValue::QueryRef { alias, path } => NamedFilterValue::QueryRef {
-                alias,
-                path: path.as_ref(),
-            },
+            FilterValue::QueryRef { .. } => {
+                return Err(serde::ser::Error::custom(
+                    "query references require numeric batch slots",
+                ));
+            }
             FilterValue::FnCall { call } => NamedFilterValue::FnCall { call },
             FilterValue::Expr { expr } => NamedFilterValue::Expr { expr },
             FilterValue::Cond { cond } => NamedFilterValue::Cond { cond },
-            FilterValue::Param { name } => NamedFilterValue::Param { name },
+            FilterValue::Param { .. } => {
+                return Err(serde::ser::Error::custom(
+                    "parameter references require numeric binding slots",
+                ));
+            }
         };
         value.serialize(serializer)
     }
@@ -145,6 +138,7 @@ mod wire {
     use serde::{Serialize, Serializer};
 
     use super::FilterValue;
+    use crate::read::BindingSlot;
 
     #[derive(Serialize)]
     struct SingleField<'a, T> {
@@ -152,10 +146,8 @@ mod wire {
     }
 
     #[derive(Serialize)]
-    struct QueryRefFields<'a> {
-        alias: &'a String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        path: Option<&'a String>,
+    struct BindingPayload {
+        slot: BindingSlot,
     }
 
     fn serialize_payload<S: Serializer, T: Serialize + ?Sized>(
@@ -185,14 +177,7 @@ mod wire {
             FilterValue::FieldRef { path } => {
                 serialize_payload(serializer, 7, &SingleField { value: path })
             }
-            FilterValue::QueryRef { alias, path } => serialize_payload(
-                serializer,
-                8,
-                &QueryRefFields {
-                    alias,
-                    path: path.as_ref(),
-                },
-            ),
+            FilterValue::QueryRef { reference } => serialize_payload(serializer, 8, reference),
             FilterValue::FnCall { call } => {
                 serialize_payload(serializer, 9, &SingleField { value: call })
             }
@@ -202,8 +187,8 @@ mod wire {
             FilterValue::Cond { cond } => {
                 serialize_payload(serializer, 11, &SingleField { value: cond })
             }
-            FilterValue::Param { name } => {
-                serialize_payload(serializer, 12, &SingleField { value: name })
+            FilterValue::Param { slot } => {
+                serialize_payload(serializer, 12, &BindingPayload { slot: *slot })
             }
         }
     }
@@ -243,18 +228,18 @@ impl FilterValue {
     }
 
     /// Create a query reference (references another query's result in a batch)
-    pub fn query_ref(alias: impl Into<String>) -> Self {
+    pub fn query_ref(op: OpSlot) -> Self {
         FilterValue::QueryRef {
-            alias: alias.into(),
-            path: None,
+            reference: RefStep {
+                op,
+                steps: Vec::new(),
+            },
         }
     }
 
-    /// Create a query reference with a path
-    pub fn query_ref_with_path(alias: impl Into<String>, path: impl Into<String>) -> Self {
+    pub fn query_ref_with_path(op: OpSlot, steps: Vec<NavStep>) -> Self {
         FilterValue::QueryRef {
-            alias: alias.into(),
-            path: Some(path.into()),
+            reference: RefStep { op, steps },
         }
     }
 }

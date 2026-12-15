@@ -394,8 +394,10 @@ fn select_item_aggregate_variants_have_exact_numeric_bytes() {
                         ),
                     },
                     FilterValue::QueryRef {
-                        alias: "q".to_string(),
-                        path: None,
+                        reference: crate::read::RefStep {
+                            op: crate::read::OpSlot(0),
+                            steps: Vec::new(),
+                        },
                     },
                 ],
                 alias: None,
@@ -410,8 +412,10 @@ fn select_item_aggregate_variants_have_exact_numeric_bytes() {
                         ),
                     },
                     FilterValue::QueryRef {
-                        alias: "q".to_string(),
-                        path: None,
+                        reference: crate::read::RefStep {
+                            op: crate::read::OpSlot(0),
+                            steps: Vec::new(),
+                        },
                     },
                 ],
                 alias: None,
@@ -421,7 +425,7 @@ fn select_item_aggregate_variants_have_exact_numeric_bytes() {
                 0x93, // variant + name + args header
                 0x81, 0x02, 0x07, // Int(7)
                 0x81, 0x07, 0x81, 0x00, 0x91, 0x11, // $ref [17]
-                0x81, 0x08, 0x81, 0x00, 0xa1, b'q', // $query "q"
+                0x81, 0x08, 0x82, 0x00, 0x00, 0x01, 0x90, // query-ref slot 0
             ],
         ),
         // Aggregate + alias "t": ids {0,1,3,4} -> fixmap4.

@@ -8,6 +8,7 @@ use crate::batch::{
     QueryEntry, RequestDurability, ResultEncoding, SubBatchOp, TransactionInfo,
 };
 use crate::filter::FilterValue;
+use crate::read::OpSlot;
 
 fn from_qv<T: serde::de::DeserializeOwned>(qv: QueryValue) -> T {
     let bytes = rmp_serde::to_vec_named(&qv).unwrap();
@@ -482,16 +483,16 @@ fn query_entry_after_nonempty_roundtrip() {
     let qv = mpack!({
         "from": "orders",
         "return_result": true,
-        "after": ["create_tbl"]
+        "after": [1_i64]
     });
     let entry: QueryEntry = from_qv(qv);
-    assert_eq!(entry.after, vec!["create_tbl".to_string()]);
+    assert_eq!(entry.after, vec![OpSlot(1)]);
 
     let back = to_qv(&entry);
     let after_list = back.get("after").expect("after key present");
     if let QueryValue::List(items) = after_list {
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].as_str(), Some("create_tbl"));
+        assert_eq!(items[0].as_i64(), Some(1));
     } else {
         panic!("expected List for 'after', got {after_list:?}");
     }
@@ -575,7 +576,7 @@ fn access_tree_defaults_serde() {
 #[test]
 fn nested_batch_serde_roundtrip() {
     let inner = BatchRequest {
-        id: QueryValue::Int(99),
+        id: 99,
         name: None,
         transactional: false,
         isolation: None,
@@ -590,7 +591,10 @@ fn nested_batch_serde_roundtrip() {
         result_encoding: ResultEncoding::default(),
     };
     let mut bind = TMap::default();
-    bind.insert("uid".to_string(), FilterValue::String("u1".into()));
+    bind.insert(
+        crate::read::BindingSlot(1),
+        FilterValue::String("u1".into()),
+    );
     let sub = SubBatchOp { batch: inner, bind };
     let op = BatchOp::Batch(sub);
 
@@ -614,7 +618,7 @@ fn nested_batch_serde_roundtrip() {
 #[test]
 fn nested_batch_empty_bind_omitted() {
     let inner = BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -654,7 +658,7 @@ fn nested_batch_dispatch_by_batch_key() {
 #[test]
 fn empty_nested_batch_is_not_admin() {
     let inner = BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -679,10 +683,12 @@ fn empty_nested_batch_is_not_admin() {
 
 #[test]
 fn filter_value_param_serde() {
-    let v = FilterValue::Param { name: "uid".into() };
+    let v = FilterValue::Param {
+        slot: crate::read::BindingSlot(1),
+    };
     let bytes = rmp_serde::to_vec_named(&v).unwrap();
     let qv: QueryValue = rmp_serde::from_slice(&bytes).unwrap();
-    assert_eq!(qv.get("$param").and_then(QueryValue::as_str), Some("uid"));
+    assert_eq!(qv.get("$param").and_then(QueryValue::as_u64), Some(1));
 
     let back: FilterValue = rmp_serde::from_slice(&bytes).unwrap();
     assert_eq!(v, back);
@@ -719,7 +725,7 @@ fn chown_function_serde() {
 #[test]
 fn batch_request_interner_epochs_omitted_when_empty() {
     let req = BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -748,7 +754,7 @@ fn batch_request_interner_epochs_roundtrip() {
     epochs.insert("repo_a".to_string(), 5u64);
     epochs.insert("repo_b".to_string(), 42u64);
     let req = BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
@@ -784,7 +790,7 @@ fn batch_request_backward_compat_old_peer_no_field() {
 #[test]
 fn batch_response_interner_delta_omitted_when_empty() {
     let resp = BatchResponse {
-        id: QueryValue::Int(1),
+        id: 1,
         results: TMap::default(),
         execution_plan: vec![],
         edge_provenance: TMap::default(),
@@ -812,7 +818,7 @@ fn batch_response_interner_delta_roundtrip() {
         },
     );
     let resp = BatchResponse {
-        id: QueryValue::Int(1),
+        id: 1,
         results: TMap::default(),
         execution_plan: vec![],
         edge_provenance: TMap::default(),
@@ -863,7 +869,7 @@ fn batch_response_backward_compat_old_peer_no_field() {
 #[test]
 fn batch_response_edge_provenance_omitted_when_empty() {
     let resp = BatchResponse {
-        id: QueryValue::Int(1),
+        id: 1,
         results: TMap::default(),
         execution_plan: vec![],
         edge_provenance: TMap::default(),
@@ -882,19 +888,20 @@ fn batch_response_edge_provenance_omitted_when_empty() {
 
 #[test]
 fn batch_response_edge_provenance_roundtrip() {
-    let mut orders_provenance: TMap<String, EdgeKind> = TMap::default();
-    orders_provenance.insert("users".to_string(), EdgeKind::DataFlow);
-    orders_provenance.insert("marker".to_string(), EdgeKind::Explicit);
+    let mut orders_provenance: TMap<crate::read::OpSlot, EdgeKind> = TMap::default();
+    orders_provenance.insert(crate::read::OpSlot(0), EdgeKind::DataFlow);
+    orders_provenance.insert(crate::read::OpSlot(1), EdgeKind::Explicit);
 
-    let mut edge_provenance: TMap<String, TMap<String, EdgeKind>> = TMap::default();
-    edge_provenance.insert("orders".to_string(), orders_provenance);
+    let mut edge_provenance: TMap<crate::read::OpSlot, TMap<crate::read::OpSlot, EdgeKind>> =
+        TMap::default();
+    edge_provenance.insert(crate::read::OpSlot(2), orders_provenance);
 
     let resp = BatchResponse {
-        id: QueryValue::Int(1),
+        id: 1,
         results: TMap::default(),
         execution_plan: vec![
-            vec!["users".to_string(), "marker".to_string()],
-            vec!["orders".to_string()],
+            vec![crate::read::OpSlot(0), crate::read::OpSlot(1)],
+            vec![crate::read::OpSlot(2)],
         ],
         edge_provenance,
         execution_time_us: 42,
@@ -912,10 +919,16 @@ fn batch_response_edge_provenance_roundtrip() {
 
     let orders = back
         .edge_provenance
-        .get("orders")
+        .get(&crate::read::OpSlot(2))
         .expect("orders provenance entry");
-    assert_eq!(orders.get("users"), Some(&EdgeKind::DataFlow));
-    assert_eq!(orders.get("marker"), Some(&EdgeKind::Explicit));
+    assert_eq!(
+        orders.get(&crate::read::OpSlot(0)),
+        Some(&EdgeKind::DataFlow)
+    );
+    assert_eq!(
+        orders.get(&crate::read::OpSlot(1)),
+        Some(&EdgeKind::Explicit)
+    );
 }
 
 #[test]
@@ -952,7 +965,7 @@ fn batch_request_result_encoding_defaults_to_name() {
 #[test]
 fn batch_request_result_encoding_id_roundtrip_via_msgpack() {
     let req = BatchRequest {
-        id: QueryValue::Int(42),
+        id: 42,
         name: None,
         transactional: false,
         isolation: None,

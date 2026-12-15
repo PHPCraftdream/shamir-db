@@ -392,25 +392,25 @@ fn generic_record_data_maps_remain_direct_beside_typed_records() {
         payloads.push(QueryRecord::Direct(QueryValue::Map(map)));
     }
     let response = crate::batch::BatchResponse {
-        id: QueryValue::Null,
+        id: 0,
         results: {
             let mut results = shamir_collections::TMap::default();
             results.insert(
-                "start".to_string(),
+                crate::read::OpSlot(0),
                 crate::read::QueryResult::records_only(vec![
                     payloads[0].clone(),
                     payloads[1].clone(),
                 ]),
             );
             results.insert(
-                "status".to_string(),
+                crate::read::OpSlot(1),
                 crate::read::QueryResult::records_only(vec![
                     payloads[2].clone(),
                     payloads[3].clone(),
                 ]),
             );
             results.insert(
-                "cancel".to_string(),
+                crate::read::OpSlot(2),
                 crate::read::QueryResult::records_only(vec![
                     payloads[4].clone(),
                     payloads[5].clone(),
@@ -418,7 +418,11 @@ fn generic_record_data_maps_remain_direct_beside_typed_records() {
             );
             results
         },
-        execution_plan: Vec::new(),
+        execution_plan: vec![vec![
+            crate::read::OpSlot(0),
+            crate::read::OpSlot(1),
+            crate::read::OpSlot(2),
+        ]],
         edge_provenance: shamir_collections::TMap::default(),
         execution_time_us: 0,
         transaction: None,
@@ -427,13 +431,17 @@ fn generic_record_data_maps_remain_direct_beside_typed_records() {
     let bytes = wire_encode(&response).unwrap();
     let decoded: crate::batch::BatchResponse = wire_decode(&bytes).unwrap();
     assert_eq!(decoded, response);
-    for alias in ["start", "status", "cancel"] {
+    for slot in [
+        crate::read::OpSlot(0),
+        crate::read::OpSlot(1),
+        crate::read::OpSlot(2),
+    ] {
         assert!(matches!(
-            &decoded.results[alias].records[0],
+            &decoded.results[&slot].records[0],
             QueryRecord::TypedReply(_)
         ));
         assert!(matches!(
-            &decoded.results[alias].records[1],
+            &decoded.results[&slot].records[1],
             QueryRecord::Direct(_)
         ));
     }

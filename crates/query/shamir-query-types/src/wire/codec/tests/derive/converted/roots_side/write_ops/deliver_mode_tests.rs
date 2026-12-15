@@ -6,7 +6,6 @@ use crate::subscribe::DeliverMode;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 /// The BatchRequest subframe copied BYTE-FOR-BYTE from the existing numeric
 /// execute golden: `roots_side/execute_oracle_tests.rs` fn `frame_c_numeric`
@@ -50,7 +49,7 @@ const EXECUTE_FRAME_C_BATCH: &[u8] = &[
 fn frame_c_batch_value() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "w".to_string(),
+        crate::read::OpSlot(2),
         QueryEntry {
             op: BatchOp::Read(ReadQuery::new("users")),
             return_result: true,
@@ -62,7 +61,7 @@ fn frame_c_batch_value() -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,

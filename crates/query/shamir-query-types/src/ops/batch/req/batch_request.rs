@@ -1,13 +1,13 @@
 //! [`BatchRequest`] — the wire DTO for a batch of operations.
 
+use crate::read::OpSlot;
 use serde::{Deserialize, Serialize};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 use crate::batch::batch_limits::BatchLimits;
 use crate::batch::options::{
-    capped_string_map, capped_string_vec_opt, deserialize_optional_field, IndexVisibility,
-    IsolationLevel, RequestDurability,
+    capped_map, capped_vec_opt, deserialize_optional_field, IndexVisibility, IsolationLevel,
+    RequestDurability,
 };
 use crate::batch::query_entry::QueryEntry;
 use crate::batch::result_encoding::ResultEncoding;
@@ -23,11 +23,10 @@ use crate::batch::result_encoding::ResultEncoding;
 ///
 /// ```text
 /// {
-///   "name": "my_batch",
 ///   "transactional": false,
 ///   "queries": {
-///     "users": { "from": "users" },
-///     "orders": {
+///     1: { "from": "users" },
+///     2: {
 ///       "query": { "from": "orders" },
 ///       "return_result": false
 ///     }
@@ -40,11 +39,11 @@ use crate::batch::result_encoding::ResultEncoding;
 ///
 /// # Fields
 ///
-/// - `name`: Optional name for logging/debugging
+/// - `name`: Optional debug name; not part of the wire format
 /// - `transactional`: Enable MVCC transaction semantics
-/// - `queries`: Map of alias -> query entry
+/// - `queries`: Map of operation slot -> query entry
 /// - `return_all`: Return all results (default: true)
-/// - `return_only`: Specific aliases to return (overrides return_all)
+/// - `return_only`: Specific operation slots to return (overrides return_all)
 /// - `limits`: Security limits
 /// - `isolation`: `snapshot|serializable|pessimistic` (typed enum, v4)
 /// - `durability`: `buffered|synced` (typed enum, v4); the old
@@ -54,10 +53,10 @@ use crate::batch::result_encoding::ResultEncoding;
 pub struct BatchRequest {
     /// Client-provided request ID, echoed back in the response.
     /// Used for correlating async requests with responses.
-    pub id: QueryValue,
+    pub id: u64,
 
-    /// Optional name for logging/debugging.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Assigned numeric slots. Debug names are kept only in local SDK metadata.
+    #[serde(default, skip_serializing, deserialize_with = "reject_wire_name")]
     pub name: Option<String>,
 
     /// Enable transactional semantics (MVCC).
@@ -122,18 +121,8 @@ pub struct BatchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility_wait: Option<super::super::VisibilityWait>,
 
-    /// Queries map: alias -> query entry.
-    ///
-    /// Each key is the alias used in `$query` references.
-    /// The value can be just a `Query` or a `QueryEntry` with options.
-    /// Duplicate aliases on the wire keep the first position with the last
-    /// value winning (IndexMap insert semantics — see `shamir_collections::TMap`).
-    ///
-    /// Decode-capped: deserialization rejects the 1001st alias entry (see
-    /// `options::decode_caps`), including nested `SubBatchOp.batch` maps,
-    /// which decode through this same impl.
-    #[serde(deserialize_with = "capped_string_map")]
-    pub queries: TMap<String, QueryEntry>,
+    /// Request-local operation slots, in declaration order.
+    pub queries: TMap<OpSlot, QueryEntry>,
 
     /// Return all results (default: true).
     #[serde(default = "default_return_all")]
@@ -143,9 +132,9 @@ pub struct BatchRequest {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "capped_string_vec_opt"
+        deserialize_with = "capped_vec_opt"
     )]
-    pub return_only: Option<Vec<String>>,
+    pub return_only: Option<Vec<OpSlot>>,
 
     /// Execution limits (security).
     #[serde(default = "BatchLimits::default")]
@@ -161,7 +150,7 @@ pub struct BatchRequest {
     #[serde(
         default,
         skip_serializing_if = "TMap::is_empty",
-        deserialize_with = "capped_string_map"
+        deserialize_with = "capped_map"
     )]
     pub interner_epochs: TMap<String, u64>,
 
@@ -173,6 +162,15 @@ pub struct BatchRequest {
     /// client de-interns. Backward-compatible: absent → [`ResultEncoding::Name`].
     #[serde(default)]
     pub result_encoding: ResultEncoding,
+}
+
+fn reject_wire_name<'de, D>(_: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Err(serde::de::Error::custom(
+        "BatchRequest.name is local metadata and is not accepted on the wire",
+    ))
 }
 
 fn deserialize_durability<'de, D>(deserializer: D) -> Result<Option<RequestDurability>, D::Error>

@@ -56,7 +56,7 @@ fn query_entry_named_bytes_are_unchanged_for_plain_and_populated_entries() {
     // Every optional field except `when`: return_result false, after, abort_on_skip.
     let populated = QueryEntry {
         return_result: false,
-        after: vec!["x".into()],
+        after: vec![crate::read::OpSlot(0)],
         abort_on_skip: true,
         ..plain()
     };
@@ -105,13 +105,13 @@ fn query_entry_numeric_ids_keep_gaps_of_omitted_optionals() {
     // Ids 0, 1, 2, 4: `when` (id 3) stays None and leaves the gap.
     let populated = QueryEntry {
         return_result: false,
-        after: vec!["x".into()],
+        after: vec![crate::read::OpSlot(0)],
         abort_on_skip: true,
         ..numeric_entry()
     };
     let mut populated_numeric = vec![0x84u8, 0x00];
     populated_numeric.extend_from_slice(&op);
-    populated_numeric.extend_from_slice(&[0x01, 0xc2, 0x02, 0x91, 0xa1, b'x', 0x04, 0xc3]);
+    populated_numeric.extend_from_slice(&[0x01, 0xc2, 0x02, 0x91, 0x00, 0x04, 0xc3]);
     assert_eq!(wire_encode(&populated).unwrap(), populated_numeric);
     assert_eq!(
         wire_decode::<QueryEntry>(&populated_numeric).unwrap(),

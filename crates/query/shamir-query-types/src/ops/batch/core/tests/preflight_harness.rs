@@ -15,7 +15,7 @@ use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, IndexVisibility, IsolationLevel, QueryEntry,
     RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
 };
-use crate::read::ReadQuery;
+use crate::read::{OpSlot, ReadQuery};
 use crate::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
 
 /// Cap source: `MAX_ALIAS_ENTRIES = BatchLimits::CEILING.max_queries` at
@@ -253,9 +253,9 @@ pub fn decoded_execute_matches(bytes: &[u8], producer: &DbRequest) -> bool {
     same_execute(&decoded, producer)
 }
 
-pub fn queries_map(n: usize) -> TMap<String, QueryEntry> {
+pub fn queries_map(n: usize) -> TMap<OpSlot, QueryEntry> {
     (0..n)
-        .map(|i| (format!("a{i}"), QueryEntry::from(ReadQuery::new("t"))))
+        .map(|i| (OpSlot(i as u64), QueryEntry::from(ReadQuery::new("t"))))
         .collect()
 }
 
@@ -265,7 +265,7 @@ pub fn epochs_map(n: usize) -> TMap<String, u64> {
 
 fn base_batch() -> BatchRequest {
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None::<IsolationLevel>,
@@ -303,7 +303,7 @@ fn execute(batch: BatchRequest) -> DbRequest {
 fn queries_batch() -> BatchRequest {
     let mut batch = seed_batch();
     batch.return_all = false;
-    batch.return_only = Some(vec!["a0".to_string(), "a1".to_string()]);
+    batch.return_only = Some(vec![OpSlot(0), OpSlot(1)]);
     batch
 }
 
@@ -314,7 +314,7 @@ fn nested_batch() -> BatchRequest {
     let mut batch = seed_batch();
     let mut queries = shamir_collections::new_map();
     queries.insert(
-        "sub".to_string(),
+        OpSlot(1),
         QueryEntry {
             op: BatchOp::Batch(SubBatchOp {
                 batch: seed_batch(),
@@ -377,7 +377,7 @@ pub fn seed_cases() -> Vec<(&'static str, Vec<u8>, DbRequest)> {
 pub fn over_cap_return_only_wire(n: usize) -> Vec<u8> {
     let mut batch = seed_batch();
     batch.return_all = false;
-    batch.return_only = Some((0..n).map(|i| format!("a{i}")).collect());
+    batch.return_only = Some((0..n).map(|i| OpSlot(i as u64)).collect());
     encode(&execute(batch))
 }
 
@@ -402,24 +402,24 @@ pub fn over_cap_return_only_wire(n: usize) -> Vec<u8> {
 /// Minimal `batch` whose LAST pair is `queries`.
 #[derive(Serialize)]
 struct LastQueriesBatchWire {
-    id: QueryValue,
-    queries: TMap<String, QueryEntry>,
+    id: u64,
+    queries: TMap<OpSlot, QueryEntry>,
 }
 
 /// Minimal `batch` whose LAST pair is `return_only` (a small REQUIRED
 /// `queries` map precedes it).
 #[derive(Serialize)]
 struct LastReturnOnlyBatchWire {
-    id: QueryValue,
-    queries: TMap<String, QueryEntry>,
-    return_only: Vec<String>,
+    id: u64,
+    queries: TMap<OpSlot, QueryEntry>,
+    return_only: Vec<OpSlot>,
 }
 
 /// Minimal `batch` whose LAST pair is `interner_epochs`.
 #[derive(Serialize)]
 struct LastEpochsBatchWire {
-    id: QueryValue,
-    queries: TMap<String, QueryEntry>,
+    id: u64,
+    queries: TMap<OpSlot, QueryEntry>,
     interner_epochs: TMap<String, u64>,
 }
 
@@ -447,7 +447,7 @@ fn last_field_execute<B: Serialize>(batch: B) -> Vec<u8> {
 /// ends, so an inflated declared count fails at the missing next marker.
 pub fn last_queries_wire(n: usize) -> Vec<u8> {
     last_field_execute(LastQueriesBatchWire {
-        id: QueryValue::Null,
+        id: 0,
         queries: queries_map(n),
     })
 }
@@ -456,9 +456,9 @@ pub fn last_queries_wire(n: usize) -> Vec<u8> {
 /// return_only}` with the `return_only` array (n items) LAST.
 pub fn last_return_only_wire(n: usize) -> Vec<u8> {
     last_field_execute(LastReturnOnlyBatchWire {
-        id: QueryValue::Null,
+        id: 0,
         queries: queries_map(1),
-        return_only: (0..n).map(|i| format!("a{i}")).collect(),
+        return_only: (0..n).map(|i| OpSlot(i as u64)).collect(),
     })
 }
 
@@ -466,7 +466,7 @@ pub fn last_return_only_wire(n: usize) -> Vec<u8> {
 /// interner_epochs}` with the `interner_epochs` map (n entries) LAST.
 pub fn last_epochs_wire(n: usize) -> Vec<u8> {
     last_field_execute(LastEpochsBatchWire {
-        id: QueryValue::Null,
+        id: 0,
         queries: queries_map(1),
         interner_epochs: epochs_map(n),
     })
@@ -479,7 +479,8 @@ pub struct DupQueries(pub usize);
 
 impl Serialize for DupQueries {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map((0..self.0).map(|_| ("dup", QueryEntry::from(ReadQuery::new("t")))))
+        serializer
+            .collect_map((0..self.0).map(|_| (OpSlot(1), QueryEntry::from(ReadQuery::new("t")))))
     }
 }
 
@@ -487,7 +488,7 @@ impl Serialize for DupQueries {
 /// nested `SubBatchOp.batch`.
 #[derive(Serialize)]
 struct DupNestedBatchWire {
-    id: QueryValue,
+    id: u64,
     queries: DupQueries,
 }
 
@@ -500,13 +501,11 @@ struct DupNestedEntry {
 
 /// The top-level `batch.queries` map: alias "sub" → the nested entry.
 #[derive(Serialize)]
-struct DupNestedQueries {
-    sub: DupNestedEntry,
-}
+struct DupNestedQueries(TMap<OpSlot, DupNestedEntry>);
 
 #[derive(Serialize)]
 struct DupNestedTop {
-    id: QueryValue,
+    id: u64,
     queries: DupNestedQueries,
 }
 
@@ -529,15 +528,20 @@ pub fn nested_dup_queries_wire(n: usize) -> Vec<u8> {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "x",
         batch: DupNestedTop {
-            id: QueryValue::Null,
-            queries: DupNestedQueries {
-                sub: DupNestedEntry {
-                    batch: DupNestedBatchWire {
-                        id: QueryValue::Null,
-                        queries: DupQueries(n),
+            id: 0,
+            queries: DupNestedQueries(
+                [(
+                    OpSlot(1),
+                    DupNestedEntry {
+                        batch: DupNestedBatchWire {
+                            id: 0,
+                            queries: DupQueries(n),
+                        },
                     },
-                },
-            },
+                )]
+                .into_iter()
+                .collect(),
+            ),
         },
     })
     .expect("the crate's own encoder serializes the nested duplicate-key producer")
@@ -549,7 +553,7 @@ pub fn nested_dup_queries_wire(n: usize) -> Vec<u8> {
 /// collapse. Values are the crate's own `QueryEntry` DTO.
 #[derive(Serialize)]
 struct DupBatchWire {
-    id: QueryValue,
+    id: u64,
     queries: DupQueries,
 }
 
@@ -567,7 +571,7 @@ pub fn dup_queries_wire(n: usize) -> Vec<u8> {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "x",
         batch: DupBatchWire {
-            id: QueryValue::Null,
+            id: 0,
             queries: DupQueries(n),
         },
     })
@@ -643,18 +647,38 @@ pub fn compact_seed() -> Vec<u8> {
     encode(&execute(batch))
 }
 
-/// Compact VALID request whose `batch.id` carries a real encoder-emitted
-/// binary payload: `QueryValue::Bin` serializes via
-/// `serializer.serialize_bytes` (shamir-types value.rs:73), which the real
-/// MessagePack encoder emits as bin16 for lengths > 255 and bin32 for
-/// lengths > 65535. `len` selects which bin form the encoder produces.
+/// Compact raw request map whose `batch.id` is deliberately a binary value.
+/// This is not a `BatchRequest` (whose ID is `u64`); it exists only to
+/// exercise raw preflight handling of bin16/bin32 and typed-decoder refusal.
 pub fn compact_seed_with_bin(len: usize) -> Vec<u8> {
-    let mut batch = seed_batch();
-    batch.queries = shamir_collections::new_map();
-    batch.return_all = false;
-    batch.return_only = None;
-    batch.id = QueryValue::Bin(vec![0xa5; len]);
-    encode(&execute(batch))
+    let batch: TMap<String, QueryValue> = [
+        ("id".to_owned(), QueryValue::Bin(vec![0xa5; len])),
+        (
+            "queries".to_owned(),
+            QueryValue::Map(shamir_collections::new_map()),
+        ),
+        ("return_all".to_owned(), QueryValue::Bool(false)),
+    ]
+    .into_iter()
+    .collect();
+    let root: TMap<String, QueryValue> = [
+        ("op".to_owned(), QueryValue::Str("execute".to_owned())),
+        (
+            "query_version".to_owned(),
+            QueryValue::Int(i64::from(CURRENT_QUERY_LANG_VERSION)),
+        ),
+        ("db".to_owned(), QueryValue::Str("x".to_owned())),
+        ("batch".to_owned(), QueryValue::Map(batch)),
+    ]
+    .into_iter()
+    .collect();
+    let wire = rmp_serde::to_vec_named(&root)
+        .expect("the crate's own encoder serializes the raw request map");
+    assert!(
+        decode_typed(&wire).is_err(),
+        "typed BatchRequest decoding must reject a binary ID"
+    );
+    wire
 }
 
 /// Parse the one-entry wire map's ROOT map header (a self-check that the

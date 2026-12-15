@@ -8,7 +8,6 @@ use crate::wire::codec::indexed_keys::IndexedKeys;
 use crate::wire::db_message::{DbRequest, DbResponse};
 use serde::{Serialize, Serializer};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     let mut serializer = rmp_serde::Serializer::new(Vec::new());
@@ -124,7 +123,7 @@ fn adapter_forwards_rmp_serde_non_human_readable_probe() {
 fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
     let mut queries = TMap::default();
     queries.insert(
-        "read".to_string(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(ReadQuery {
                 r#where: Some(Filter::Eq {
@@ -140,7 +139,7 @@ fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
         },
     );
     queries.insert(
-        "table".to_string(),
+        crate::read::OpSlot(1),
         QueryEntry {
             op: BatchOp::CreateTable(CreateTableOp {
                 create_table: "events".into(),
@@ -156,7 +155,7 @@ fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
         },
     );
     queries.insert(
-        "index".to_string(),
+        crate::read::OpSlot(2),
         QueryEntry {
             op: BatchOp::CreateIndex(CreateIndexOp {
                 create_index: "idx_events_status".into(),
@@ -186,7 +185,7 @@ fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
         query_version: 4,
         db: "app".into(),
         batch: BatchRequest {
-            id: QueryValue::Null,
+            id: 0,
             name: None,
             transactional: false,
             isolation: None,
@@ -203,7 +202,7 @@ fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
     };
     let batch = DbResponse::Batch {
         response: BatchResponse {
-            id: QueryValue::Null,
+            id: 0,
             results: TMap::default(),
             execution_plan: Vec::new(),
             edge_provenance: TMap::default(),

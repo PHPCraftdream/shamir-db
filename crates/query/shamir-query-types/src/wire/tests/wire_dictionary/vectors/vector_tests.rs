@@ -29,8 +29,8 @@ use crate::admin::{
 use crate::admin::{CreateDbOp, DropDbOp, GetBufferConfigOp};
 use crate::auth::SecretString;
 use crate::batch::{
-    BatchOp, ForEachOp, InternerDelta, IsolationLevel, QueryEntry, ResultEncoding, TransactionInfo,
-    VisibilityPendingReason, VisibilityState, VisibilityWait,
+    BatchOp, BatchRequest, BatchResponse, ForEachOp, InternerDelta, IsolationLevel, QueryEntry,
+    ResultEncoding, TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use crate::call::CallOp;
 use crate::read::filter::{Filter, FilterExprOp, FilterValue, ValueCompareOp};
@@ -68,6 +68,8 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("FilterValue", roundtrip::<FilterValue>),
     ("ResourceRef", roundtrip::<ResourceRef>),
     ("BatchOp", roundtrip::<BatchOp>),
+    ("BatchRequest", roundtrip::<BatchRequest>),
+    ("BatchResponse", roundtrip::<BatchResponse>),
     ("QueryEntry", roundtrip::<QueryEntry>),
     ("ReplRequest", roundtrip::<ReplRequest>),
     (
@@ -456,6 +458,7 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
         observe_reject::<crate::wire::replicated::ReplicatedChangeOp>,
     ),
     ("FilterValue", observe_reject::<FilterValue>),
+    ("BatchRequest", observe_reject::<BatchRequest>),
     // Task #242 continuation 2: the nested slice struct with required
     // `FkAction` members — a wrong member type (string where the unit enum
     // is expected) and an out-of-range unit-enum index are both `Decode`.

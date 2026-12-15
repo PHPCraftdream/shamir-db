@@ -21,7 +21,6 @@ use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
 use crate::TableRef;
 use shamir_collections::TMap;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 
 // ---------------------------------------------------------------------------
 // Sample-value builders (copied from the root-oracle table)
@@ -48,7 +47,7 @@ fn read_query() -> ReadQuery {
 fn batch_request() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        "r".to_string(),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(read_query()),
             return_result: true,
@@ -58,7 +57,7 @@ fn batch_request() -> BatchRequest {
         },
     );
     BatchRequest {
-        id: QueryValue::Null,
+        id: 0,
         name: None,
         transactional: false,
         isolation: None,

@@ -4,6 +4,7 @@ use super::planner_tests::read_entry;
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{BatchError, BatchLimits, BatchOp, QueryEntry};
 use crate::filter::{Cond, FieldId, Filter, FilterValue, IdPath};
+use crate::read::OpSlot;
 use crate::write::{DVal, InsertOp, UpdateOp};
 
 // -------------------------------------------------------------------------
@@ -32,15 +33,15 @@ fn gated_entry_when(when_filter: Filter) -> QueryEntry {
 }
 
 fn assert_when_rejected(when_filter: Filter, label: &str) {
-    let mut queries: TMap<String, QueryEntry> = new_map();
-    queries.insert("probe".to_string(), gated_entry_when(when_filter));
+    let mut queries: TMap<OpSlot, QueryEntry> = new_map();
+    queries.insert(OpSlot(1), gated_entry_when(when_filter));
 
     let limits = BatchLimits::default();
     let err = BatchPlanner::plan(&queries, &limits).expect_err(&format!(
         "{label}: field-based comparison inside `when` must be rejected"
     ));
     assert!(
-        matches!(&err, BatchError::InvalidWhenFilter { alias, .. } if alias == "probe"),
+        matches!(&err, BatchError::InvalidWhenFilter { alias, .. } if *alias == OpSlot(1)),
         "{label}: expected InvalidWhenFilter, got {:?}",
         err
     );
@@ -187,8 +188,8 @@ fn when_gap1_presence_guards_still_accepted() {
     ];
 
     for (label, filter) in cases {
-        let mut queries: TMap<String, QueryEntry> = new_map();
-        queries.insert("probe".to_string(), gated_entry_when(filter));
+        let mut queries: TMap<OpSlot, QueryEntry> = new_map();
+        queries.insert(OpSlot(1), gated_entry_when(filter));
 
         let limits = BatchLimits::default();
         let result = BatchPlanner::plan(&queries, &limits);
@@ -276,8 +277,8 @@ fn when_gap2_nested_cond_with_value_compare_condition_is_accepted() {
         right: FilterValue::Int(1),
     };
 
-    let mut queries: TMap<String, QueryEntry> = new_map();
-    queries.insert("probe".to_string(), gated_entry_when(when_filter));
+    let mut queries: TMap<OpSlot, QueryEntry> = new_map();
+    queries.insert(OpSlot(1), gated_entry_when(when_filter));
 
     let limits = BatchLimits::default();
     let result = BatchPlanner::plan(&queries, &limits);
@@ -311,10 +312,10 @@ fn planner_does_not_infer_dependencies_from_opaque_insert_record_bytes() {
         on_conflict: None,
     };
     let mut queries = new_map();
-    queries.insert("source".to_owned(), read_entry("users"));
-    queries.insert("write".to_owned(), insert_entry(op));
+    queries.insert(OpSlot(2), read_entry("users"));
+    queries.insert(OpSlot(3), insert_entry(op));
     let plan = BatchPlanner::plan(&queries, &BatchLimits::default()).unwrap();
-    assert!(!plan.dependencies["write"].contains("source"));
+    assert!(!plan.dependencies[&OpSlot(3)].contains(&OpSlot(2)));
 }
 
 #[test]
@@ -340,9 +341,9 @@ fn update_set_value_cond_with_field_based_condition_is_rejected_at_plan_time() {
         expected_version: None,
     };
 
-    let mut queries: TMap<String, QueryEntry> = new_map();
+    let mut queries: TMap<OpSlot, QueryEntry> = new_map();
     queries.insert(
-        "update_row".to_string(),
+        OpSlot(5),
         QueryEntry {
             op: BatchOp::Update(update_op),
             return_result: true,
@@ -358,7 +359,7 @@ fn update_set_value_cond_with_field_based_condition_is_rejected_at_plan_time() {
          rejected at plan time",
     );
     assert!(
-        matches!(&err, BatchError::InvalidCondCondition { alias, .. } if alias == "update_row"),
+        matches!(&err, BatchError::InvalidCondCondition { alias, .. } if *alias == OpSlot(5)),
         "expected InvalidCondCondition, got {:?}",
         err
     );

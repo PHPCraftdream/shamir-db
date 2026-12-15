@@ -7,7 +7,7 @@ use shamir_collections::{TFxSet, TMap};
 use shamir_types::access::{Action, ResourcePath};
 
 use crate::filter::Filter;
-use crate::read::ReadQuery;
+use crate::read::{OpSlot, ReadQuery};
 use crate::wire::codec::is_wire_mode;
 use crate::write::{DeleteOp, InsertOp, SetOp, UpdateOp};
 
@@ -16,7 +16,7 @@ use crate::batch::tree_visitor::BatchTreeVisitor;
 
 /// Operation entry for batch requests.
 ///
-/// Used as the value in the `queries` map where the key is the alias.
+/// Used as the value in the `queries` map where the key is the operation slot.
 ///
 /// # Examples
 ///
@@ -44,14 +44,15 @@ pub struct QueryEntry {
     /// - `false`: Exclude (useful for intermediate queries)
     pub return_result: bool,
 
-    /// Explicit ordering dependencies: aliases (in this batch) that MUST
-    /// execute before this entry. Complements the auto-extracted `$query`
+    /// Explicit ordering dependencies: operation slots (in this batch) that MUST
+    /// execute before this entry. Complements the auto-extracted typed query
     /// dependencies. Enables DDL→DML ordering (e.g. insert after create_table).
-    pub after: Vec<String>,
+    pub after: Vec<OpSlot>,
 
     /// Conditional-execution gate (Epic03/B, #645). When present, the op
     /// executes iff `filter` evaluates to `true` against an empty synthetic
-    /// record (only `$query`/`$fn`/`$param`/literals are meaningful — see
+    /// record (only typed query references/functions/parameters/literals are
+    /// meaningful — see
     /// `docs/dev-artifacts/design/oql-03-conditional-execution-adr.md`
     /// Decision 1). `None` (the default) is today's unconditional-execution
     /// behavior — omitted from the wire for full backward compatibility.
@@ -68,7 +69,7 @@ struct NamedEntryRef<'a> {
     #[serde(default = "default_return")]
     return_result: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    after: &'a Vec<String>,
+    after: &'a Vec<OpSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     when: Option<&'a Filter>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -82,7 +83,7 @@ struct NamedEntryOwned {
     #[serde(default = "default_return")]
     return_result: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    after: Vec<String>,
+    after: Vec<OpSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     when: Option<Filter>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -94,7 +95,7 @@ struct WireEntryRef<'a> {
     op: &'a BatchOp,
     return_result: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    after: &'a Vec<String>,
+    after: &'a Vec<OpSlot>,
     // Filter is converted on another line; keep this closed boundary at None in numeric oracles.
     #[serde(skip_serializing_if = "Option::is_none")]
     when: Option<&'a Filter>,
@@ -109,7 +110,7 @@ struct WireEntryOwned {
     #[serde(default = "default_return")]
     return_result: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    after: Vec<String>,
+    after: Vec<OpSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     when: Option<Filter>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -214,8 +215,8 @@ impl From<DeleteOp> for BatchOp {
 /// Metadata derived from one static preorder walk of a root request.
 #[derive(Debug, Clone)]
 pub struct RequestMetadata {
-    /// Write classification for each root alias, including static nested bodies.
-    pub writes: TMap<String, bool>,
+    /// Write classification for each root operation slot, including static nested bodies.
+    pub writes: TMap<OpSlot, bool>,
     /// Repositories referenced by data operations at any depth.
     pub repos: TFxSet<String>,
     /// Unique access requirements in first-encounter order.
@@ -224,7 +225,7 @@ pub struct RequestMetadata {
 
 impl RequestMetadata {
     /// Collect root metadata without evaluating runtime gates or loop lengths.
-    pub fn collect(queries: &TMap<String, QueryEntry>, db: &str) -> Self {
+    pub fn collect(queries: &TMap<OpSlot, QueryEntry>, db: &str) -> Self {
         let mut metadata = Self {
             writes: TMap::default(),
             repos: TFxSet::default(),
@@ -234,11 +235,11 @@ impl RequestMetadata {
         let mut root = None;
         for visit in BatchTreeVisitor::new(queries) {
             if visit.depth == 0 {
-                metadata.writes.insert(visit.alias.to_owned(), false);
-                root = Some(visit.alias);
+                metadata.writes.insert(*visit.op, false);
+                root = Some(*visit.op);
             }
             if visit.entry.op.is_write_leaf() {
-                if let Some(value) = root.and_then(|alias| metadata.writes.get_mut(alias)) {
+                if let Some(value) = root.and_then(|slot| metadata.writes.get_mut(&slot)) {
                     *value = true;
                 }
             }
@@ -275,7 +276,7 @@ impl RequestMetadata {
 ///
 /// Used by the executor to enforce the cross-repo guard for
 /// transactional batches (Stage 4.C).
-pub fn distinct_repos(queries: &TMap<String, QueryEntry>) -> TFxSet<String> {
+pub fn distinct_repos(queries: &TMap<OpSlot, QueryEntry>) -> TFxSet<String> {
     let mut repos = TFxSet::default();
     for visit in BatchTreeVisitor::new(queries) {
         if let Some(tr) = visit.entry.op.table_ref() {
@@ -298,7 +299,7 @@ pub fn distinct_repos(queries: &TMap<String, QueryEntry>) -> TFxSet<String> {
 /// top-level `Batch`/`ForEach`, since the inner op's own
 /// `required_access()` was never consulted).
 pub fn collect_required_access(
-    queries: &TMap<String, QueryEntry>,
+    queries: &TMap<OpSlot, QueryEntry>,
     db: &str,
 ) -> Vec<(Action, ResourcePath)> {
     BatchTreeVisitor::new(queries)

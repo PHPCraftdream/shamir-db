@@ -5,8 +5,8 @@
 //!
 //! # How It Works
 //!
-//! 1. **Extract Dependencies**: Scans all filters for `$query` references
-//! 2. **Validate**: Checks for unknown aliases and cycles
+//! 1. **Extract Dependencies**: Scans all filters for numeric query-slot references
+//! 2. **Validate**: Checks for unknown slots and cycles
 //! 3. **Calculate Depth**: Ensures dependency chain isn't too deep
 //! 4. **Topological Sort**: Groups queries into LOGICAL stages
 //!
@@ -27,44 +27,42 @@
 //!
 //! # $query Validation Strategy
 //!
-//! We use **strict validation**: all `$query` references must point to aliases
+//! We use **strict validation**: all query-slot references must point to slots
 //! that exist in the same batch. If a reference is invalid, we return
 //! `BatchError::UnknownAlias` at planning time.
 //!
-//! **Why strict validation?**
-//! - Catches typos immediately (e.g., `"usres"` instead of `"users"`)
+//! - Catches invalid slots immediately
 //! - Prevents silent data corruption in write operations
 //! - Fails fast with clear error instead of producing wrong results
-//! - Dependencies are auto-extracted, so there's no way to "lie" about them
+//! - Dependencies are extracted from typed query references
 //!
 //! See `batch/README.md` for detailed rationale.
 //!
 //! # Example
 //!
 //! ```text
-//! Input queries: { users: {...}, products: {...}, orders: {...}, stats: {...} }
+//! Input queries: { 1: {...}, 2: {...}, 3: {...}, 4: {...} }
 //!
 //! Dependencies:
-//!   users -> {}
-//!   products -> {}
-//!   orders -> {users, products}
-//!   stats -> {orders}
+//!   1 -> {}
+//!   2 -> {}
+//!   3 -> {1, 2}
+//!   4 -> {3}
 //!
-//! Output stages: [[users, products], [orders], [stats]]
+//! Output stages: [[1, 2], [3], [4]]
 //! ```
 //!
-//! Stage 1 runs `users` and `products` in parallel.
-//! Stage 2 runs `orders` after Stage 1 completes.
-//! Stage 3 runs `stats` after Stage 2 completes.
+//! Stage 1 runs slots 1 and 2 in parallel.
+//! Stage 2 runs slot 3 after Stage 1 completes.
+//! Stage 3 runs slot 4 after Stage 2 completes.
 
 use std::collections::VecDeque;
 
-use crate::batch::alias::split_path_tail;
 use crate::batch::{
     BatchError, BatchLimits, BatchOp, BatchPlan, BatchTreeVisitor, EdgeKind, QueryEntry,
 };
 use crate::filter::{Filter, FilterValue};
-use crate::read::SelectExpr;
+use crate::read::{OpSlot, SelectExpr};
 use crate::write::DVal;
 use shamir_collections::{new_map, new_set, TFxSet, TMap, TSet};
 
@@ -85,8 +83,8 @@ pub(super) const MAX_EXTRACT_DEPTH: usize = 256;
 /// use shamir_db::types::common::new_map;
 ///
 /// let mut queries = new_map();
-/// queries.insert("users".to_string(), QueryEntry::from(ReadQuery::new("users")));
-/// queries.insert("orders".to_string(), QueryEntry::from(ReadQuery::new("orders")));
+/// queries.insert(OpSlot(1), QueryEntry::from(ReadQuery::new("users")));
+/// queries.insert(OpSlot(2), QueryEntry::from(ReadQuery::new("orders")));
 ///
 /// let plan = BatchPlanner::plan(&queries, &BatchLimits::default())?;
 /// println!("Stages: {:?}", plan.stages);
@@ -104,11 +102,11 @@ impl BatchPlanner {
     /// # Errors
     ///
     /// - `TooManyQueries`: More queries than `limits.max_queries`
-    /// - `UnknownAlias`: Reference to non-existent alias
+    /// - `UnknownAlias`: Reference to a non-existent operation slot
     /// - `CircularDependency`: Cycle in dependency graph
     /// - `TooDeep`: Dependency chain exceeds `limits.max_dependency_depth`
     pub fn plan(
-        queries: &TMap<String, QueryEntry>,
+        queries: &TMap<OpSlot, QueryEntry>,
         limits: &BatchLimits,
     ) -> Result<BatchPlan, BatchError> {
         // Check query count
@@ -182,17 +180,17 @@ impl BatchPlanner {
             });
         }
 
-        // Aliases are keys in the map (no duplicates possible)
-        let alias_order: Vec<&str> = queries.keys().map(String::as_str).collect();
+        // Operation slots are keys in the map (no duplicates possible).
+        let alias_order: Vec<OpSlot> = queries.keys().copied().collect();
 
-        // Extract dependencies for each query, tagging each edge with its
-        // provenance (Explicit from `after`, DataFlow from `$query`, or
-        // Both when the same alias is named by both sources).
-        let mut dependencies: TMap<&str, TSet<&str>> = new_map();
-        let mut edge_provenance: TMap<&str, TMap<&str, EdgeKind>> = new_map();
+        // Extract dependencies for each operation slot, tagging each edge with its
+        // provenance (Explicit from `after`, DataFlow from a typed query reference, or
+        // Both when the same slot is named by both sources).
+        let mut dependencies: TMap<OpSlot, TSet<OpSlot>> = new_map();
+        let mut edge_provenance: TMap<OpSlot, TMap<OpSlot, EdgeKind>> = new_map();
 
         for (alias, entry) in queries {
-            let mut data_flow_deps = Self::extract_dependencies(&entry.op, alias)?;
+            let mut data_flow_deps = Self::extract_dependencies(&entry.op, *alias)?;
 
             // Epic03/B (#645): `when: Option<Filter>` participates in the
             // DAG exactly like a WHERE clause's `$query` refs — a `when`
@@ -209,7 +207,7 @@ impl BatchPlanner {
                 // fold to a fixed result (see `QueryRunner::resolve_skip`).
                 if Self::contains_field_based_comparison(when_filter, 0) {
                     return Err(BatchError::InvalidWhenFilter {
-                        alias: alias.clone(),
+                        alias: *alias,
                         message: "field-based comparisons are not meaningful inside `when` \
                             (no record exists) — use Filter::ValueCompare for value-vs-value \
                             comparisons instead"
@@ -219,60 +217,29 @@ impl BatchPlanner {
                 Self::extract_deps_from_filter(when_filter, &mut data_flow_deps, 0)?;
             }
 
-            let mut provenance: TMap<String, EdgeKind> = data_flow_deps
+            let mut provenance: TMap<OpSlot, EdgeKind> = data_flow_deps
                 .into_iter()
                 .map(|dep| (dep, EdgeKind::DataFlow))
                 .collect();
 
-            // Merge explicit ordering dependencies from `after`. A garbage
-            // path tail (e.g. "mk[0].id") is rejected: `after` is alias-only
-            // ordering and never resolves a value path the way `$query`
-            // does, so a path tail here is almost always the developer
-            // mistakenly expecting `after` to behave like `$query`. Failing
-            // fast at plan time is more useful than silently stripping to
-            // the base alias.
-            for raw in &entry.after {
-                if let Some((base, path)) = split_path_tail(raw) {
-                    return Err(BatchError::AfterPathIgnored {
-                        alias: alias.clone(),
-                        raw: format!("{}{}", base, path),
-                    });
-                }
-                let base = Self::extract_base_alias(raw);
+            // Merge explicit ordering dependencies from `after`, keyed by slot.
+            for dep in &entry.after {
                 provenance
-                    .entry(base)
+                    .entry(*dep)
                     .and_modify(|kind| *kind = kind.merge(EdgeKind::Explicit))
                     .or_insert(EdgeKind::Explicit);
             }
 
-            // Validate all referenced aliases exist
             for dep in provenance.keys() {
                 if !queries.contains_key(dep) {
                     return Err(BatchError::UnknownAlias {
-                        alias: dep.clone(),
-                        referenced_by: alias.clone(),
+                        alias: *dep,
+                        referenced_by: *alias,
                     });
                 }
             }
-
-            let borrowed_provenance: TMap<&str, EdgeKind> = provenance
-                .iter()
-                .map(|(dep, kind)| {
-                    (
-                        queries
-                            .get_key_value(dep)
-                            .expect("validated alias")
-                            .0
-                            .as_str(),
-                        *kind,
-                    )
-                })
-                .collect();
-            dependencies.insert(
-                alias.as_str(),
-                borrowed_provenance.keys().copied().collect(),
-            );
-            edge_provenance.insert(alias.as_str(), borrowed_provenance);
+            dependencies.insert(*alias, provenance.keys().copied().collect());
+            edge_provenance.insert(*alias, provenance);
         }
 
         // Check for cycles
@@ -294,39 +261,15 @@ impl BatchPlanner {
 
         Ok(BatchPlan {
             stages,
-            aliases: alias_order.into_iter().map(str::to_owned).collect(),
-            dependencies: dependencies
-                .into_iter()
-                .map(|(alias, deps)| {
-                    (
-                        alias.to_owned(),
-                        deps.into_iter().map(str::to_owned).collect(),
-                    )
-                })
-                .collect(),
-            edge_provenance: edge_provenance
-                .into_iter()
-                .map(|(alias, edges)| {
-                    (
-                        alias.to_owned(),
-                        edges
-                            .into_iter()
-                            .map(|(dep, kind)| (dep.to_owned(), kind))
-                            .collect(),
-                    )
-                })
-                .collect(),
+            aliases: alias_order,
+            dependencies,
+            edge_provenance,
         })
     }
 
-    /// Extract all query references from a batch operation.
-    ///
-    /// `alias` is the batch alias `op` belongs to — threaded through purely
-    /// for error attribution: #663's `InvalidCondCondition` (raised deep
-    /// inside [`Self::extract_deps_from_dval`] when an UpdateOp write-value `$cond`'s
-    /// condition is field-based) needs to name the offending alias.
-    fn extract_dependencies(op: &BatchOp, alias: &str) -> Result<TSet<String>, BatchError> {
-        let mut deps = new_set();
+    /// Extract all typed query references from a batch operation.
+    fn extract_dependencies(op: &BatchOp, alias: OpSlot) -> Result<TSet<OpSlot>, BatchError> {
+        let mut deps: TSet<OpSlot> = new_set();
 
         match op {
             BatchOp::Read(query) => {
@@ -429,8 +372,8 @@ impl BatchPlanner {
     /// traversed independently of InsertOp's QueryValue representation.
     fn extract_deps_from_dval(
         value: &DVal,
-        deps: &mut TSet<String>,
-        alias: &str,
+        deps: &mut TSet<OpSlot>,
+        alias: OpSlot,
         depth: usize,
     ) -> Result<(), BatchError> {
         if depth > MAX_EXTRACT_DEPTH {
@@ -463,7 +406,7 @@ impl BatchPlanner {
                         );
                     if invalid {
                         return Err(BatchError::InvalidCondCondition {
-                            alias: alias.to_string(),
+                            alias: alias,
                             message: "field-based comparisons are not meaningful inside `$cond`'s condition when used in a write value (no record exists) — use Filter::ValueCompare for value-vs-value comparisons instead".to_string(),
                         });
                     }
@@ -480,7 +423,7 @@ impl BatchPlanner {
     /// before the engine's own filter-depth validation runs.
     fn extract_deps_from_filter(
         filter: &Filter,
-        deps: &mut TSet<String>,
+        deps: &mut TSet<OpSlot>,
         depth: usize,
     ) -> Result<(), BatchError> {
         if depth > MAX_EXTRACT_DEPTH {
@@ -566,7 +509,7 @@ impl BatchPlanner {
     /// before the engine's filter-depth validation.
     fn extract_deps_from_filter_value(
         value: &crate::filter::FilterValue,
-        deps: &mut TSet<String>,
+        deps: &mut TSet<OpSlot>,
         depth: usize,
     ) -> Result<(), BatchError> {
         if depth > MAX_EXTRACT_DEPTH {
@@ -581,9 +524,8 @@ impl BatchPlanner {
                     Self::extract_deps_from_filter_value(v, deps, depth + 1)?;
                 }
             }
-            FilterValue::QueryRef { alias, .. } => {
-                let base_alias = Self::extract_base_alias(alias);
-                deps.insert(base_alias);
+            FilterValue::QueryRef { reference } => {
+                deps.insert(reference.op);
             }
             FilterValue::Cond { cond } => {
                 Self::extract_deps_from_filter(&cond.condition, deps, depth + 1)?;
@@ -605,62 +547,46 @@ impl BatchPlanner {
         Ok(())
     }
 
-    /// Extract base alias from a `$query` reference string like
-    /// `"@users[0].id"` → `"users"`.
-    ///
-    /// Thin delegate to [`crate::batch::alias::extract_base_alias`], which
-    /// is the shared, crate-public normalization (Epic01/B reuses it from
-    /// `shamir-query-builder`). Kept as an inherent method here so the
-    /// existing `Self::extract_base_alias(..)` call sites are unchanged.
-    fn extract_base_alias(s: &str) -> String {
-        crate::batch::alias::extract_base_alias(s)
-    }
-
     /// Detect cycle in the dependency graph — ITERATIVE DFS (white-gray-black
     /// with an explicit stack). The cycle check precedes the depth rejection,
     /// so its walk depth must not scale with an attacker-controlled alias
     /// chain length.
-    fn detect_cycle(deps: &TMap<&str, TSet<&str>>) -> Option<Vec<String>> {
-        // Borrow-based sets — no allocations in the happy path.
-        let mut white: TFxSet<&str> = deps.keys().copied().collect();
-        let mut black: TFxSet<&str> = TFxSet::default();
-
-        // Collect keys once so we can iterate without borrowing `white` mutably.
-        let all_nodes: Vec<&str> = deps.keys().copied().collect();
+    fn detect_cycle(deps: &TMap<OpSlot, TSet<OpSlot>>) -> Option<Vec<OpSlot>> {
+        let mut white: TFxSet<OpSlot> = deps.keys().copied().collect();
+        let mut black: TFxSet<OpSlot> = TFxSet::default();
+        let all_nodes: Vec<OpSlot> = deps.keys().copied().collect();
         for start in all_nodes {
-            if !white.contains(start) {
+            if !white.contains(&start) {
                 continue;
             }
             // Explicit-stack DFS: gray set == nodes on the current path.
-            let mut gray: TFxSet<&str> = TFxSet::default();
-            let mut path: Vec<&str> = Vec::new();
-            // (node, next neighbor index)
-            let mut stack: Vec<(&str, usize)> = Vec::new();
-            white.remove(start);
+            let mut gray: TFxSet<OpSlot> = TFxSet::default();
+            let mut path: Vec<OpSlot> = Vec::new();
+            let mut stack: Vec<(OpSlot, usize)> = Vec::new();
+            white.remove(&start);
             gray.insert(start);
             path.push(start);
             stack.push((start, 0));
 
             while let Some(top) = stack.last_mut() {
                 let (node, idx) = *top;
-                let next = deps.get(node).and_then(|ns| ns.iter().nth(idx));
+                let next = deps.get(&node).and_then(|ns| ns.iter().nth(idx));
                 if let Some(n) = next {
                     top.1 += 1;
-                    let nb: &str = n;
-                    if gray.contains(nb) {
-                        // Found cycle — allocate only here (error path).
+                    let nb = *n;
+                    if gray.contains(&nb) {
                         let cycle_start = path.iter().position(|&x| x == nb)?;
-                        return Some(path[cycle_start..].iter().map(|&s| s.to_string()).collect());
+                        return Some(path[cycle_start..].to_vec());
                     }
-                    if white.contains(nb) {
-                        white.remove(nb);
+                    if white.contains(&nb) {
+                        white.remove(&nb);
                         gray.insert(nb);
                         path.push(nb);
                         stack.push((nb, 0));
                     }
                 } else {
                     stack.pop();
-                    gray.remove(node);
+                    gray.remove(&node);
                     black.insert(node);
                     path.pop();
                 }
@@ -691,29 +617,25 @@ impl BatchPlanner {
         true
     }
 
-    /// Calculate maximum dependency depth — iterative Kahn wave counting.
-    /// The graph is a DAG by the time this runs (`detect_cycle` ran first),
-    /// and the wave index of a node IS its dependency depth, so a long
-    /// alias chain never drives native recursion.
+    /// Calculate maximum dependency depth with iterative Kahn wave counting.
     ///
     /// `deps` maps node → its DEPENDENCIES, so `in_degree[node]` = number of
     /// dependencies: the initial frontier is the no-dependency nodes and the
     /// wave walk must traverse the REVERSE adjacency (dep → dependents),
     /// exactly like [`Self::topological_sort`] below.
-    fn calculate_max_depth(deps: &TMap<&str, TSet<&str>>) -> usize {
-        let mut in_degree: TMap<&str, usize> = deps.iter().map(|(k, v)| (*k, v.len())).collect();
-
-        // reverse_adj[dep] = list of nodes that depend on `dep`.
-        let mut reverse_adj: TMap<&str, Vec<&str>> = deps.keys().map(|k| (*k, vec![])).collect();
+    fn calculate_max_depth(deps: &TMap<OpSlot, TSet<OpSlot>>) -> usize {
+        let mut in_degree: TMap<OpSlot, usize> = deps.iter().map(|(k, v)| (*k, v.len())).collect();
+        let mut reverse_adj: TMap<OpSlot, Vec<OpSlot>> =
+            deps.keys().map(|k| (*k, vec![])).collect();
         for (node, neighbors) in deps {
             for n in neighbors {
                 if let Some(list) = reverse_adj.get_mut(n) {
-                    list.push(node);
+                    list.push(*node);
                 }
             }
         }
 
-        let mut frontier: Vec<&str> = in_degree
+        let mut frontier: Vec<OpSlot> = in_degree
             .iter()
             .filter(|&(_, &d)| d == 0)
             .map(|(&k, _)| k)
@@ -721,14 +643,14 @@ impl BatchPlanner {
         let mut waves = 0usize;
         while !frontier.is_empty() {
             waves += 1;
-            let mut next: Vec<&str> = Vec::new();
+            let mut next: Vec<OpSlot> = Vec::new();
             for node in &frontier {
-                if let Some(dependents) = reverse_adj.get(*node) {
+                if let Some(dependents) = reverse_adj.get(node) {
                     for n in dependents {
                         if let Some(deg) = in_degree.get_mut(n) {
                             *deg -= 1;
                             if *deg == 0 {
-                                next.push(n);
+                                next.push(*n);
                             }
                         }
                     }
@@ -741,7 +663,7 @@ impl BatchPlanner {
 
     /// Compute maximum static body nesting depth with the shared visitor.
     /// Outer batch = 0; Batch and ForEach each add 1, even for empty bodies.
-    fn max_nesting_depth_of_ops(queries: &TMap<String, QueryEntry>) -> usize {
+    fn max_nesting_depth_of_ops(queries: &TMap<OpSlot, QueryEntry>) -> usize {
         BatchTreeVisitor::new(queries)
             .filter_map(|visit| visit.body_depth())
             .max()
@@ -753,45 +675,37 @@ impl BatchPlanner {
     /// Each stage contains queries whose dependencies are all satisfied
     /// by previous stages. Ties within a stage are broken by insertion order
     /// (`order` slice) for deterministic output.
-    fn topological_sort(deps: &TMap<&str, TSet<&str>>, order: &[&str]) -> Vec<Vec<String>> {
-        // Build a position map for O(1) tie-breaking.
-        let pos: TMap<&str, usize> = order.iter().enumerate().map(|(i, s)| (*s, i)).collect();
-
-        // In this DAG an edge A→B means "A depends on B, so B must run first".
-        // For Kahn's we need the *reverse* adjacency (B→A: "completing B unblocks A")
-        // and in-degree[A] = number of A's dependencies.
-
-        // in_degree[node] = how many deps the node still has outstanding.
-        let mut in_degree: TMap<&str, usize> = deps.keys().map(|k| (*k, deps[k].len())).collect();
-
-        // reverse_adj[dep] = list of nodes that depend on `dep`.
-        let mut reverse_adj: TMap<&str, Vec<&str>> = deps.keys().map(|k| (*k, vec![])).collect();
+    fn topological_sort(deps: &TMap<OpSlot, TSet<OpSlot>>, order: &[OpSlot]) -> Vec<Vec<OpSlot>> {
+        let pos: TMap<OpSlot, usize> = order.iter().enumerate().map(|(i, s)| (*s, i)).collect();
+        let mut in_degree: TMap<OpSlot, usize> = deps.keys().map(|k| (*k, deps[k].len())).collect();
+        let mut reverse_adj: TMap<OpSlot, Vec<OpSlot>> =
+            deps.keys().map(|k| (*k, vec![])).collect();
         for (node, neighbors) in deps {
             for n in neighbors {
                 if let Some(list) = reverse_adj.get_mut(n) {
-                    list.push(node);
+                    list.push(*node);
                 }
             }
         }
 
         // Seed the queue with zero-in-degree nodes (no dependencies).
-        let mut queue: VecDeque<&str> = in_degree
+        let mut queue: VecDeque<OpSlot> = in_degree
             .iter()
             .filter_map(|(&k, &v)| if v == 0 { Some(k) } else { None })
             .collect();
 
-        let mut stages: Vec<Vec<String>> = Vec::with_capacity(8);
+        let mut stages: Vec<Vec<OpSlot>> = Vec::with_capacity(8);
 
         while !queue.is_empty() {
             // Collect the current wave, sort by original insertion order.
-            let mut wave: Vec<&str> = queue.drain(..).collect();
-            wave.sort_by_key(|&s| pos.get(s).copied().unwrap_or(usize::MAX));
+            let mut wave: Vec<OpSlot> = queue.drain(..).collect();
+            wave.sort_by_key(|&s| pos.get(&s).copied().unwrap_or(usize::MAX));
 
             // For each completed node, decrement in-degree of dependents.
             for &node in &wave {
-                if let Some(dependents) = reverse_adj.get(node) {
+                if let Some(dependents) = reverse_adj.get(&node) {
                     for &dep_node in dependents {
-                        if let Some(deg) = in_degree.get_mut(dep_node) {
+                        if let Some(deg) = in_degree.get_mut(&dep_node) {
                             *deg -= 1;
                             if *deg == 0 {
                                 queue.push_back(dep_node);
@@ -801,7 +715,7 @@ impl BatchPlanner {
                 }
             }
 
-            stages.push(wave.into_iter().map(str::to_string).collect());
+            stages.push(wave);
         }
 
         stages

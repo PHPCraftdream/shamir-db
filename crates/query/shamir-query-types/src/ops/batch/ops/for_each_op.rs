@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::filter::FilterValue;
+use crate::read::BindingSlot;
 
 use crate::batch::batch_request::BatchRequest;
 
@@ -23,10 +24,9 @@ pub struct ForEachOp {
     /// iterate over (e.g. `@alias[].field` or a literal array).
     pub over: FilterValue,
 
-    /// The name under which the current iteration's element is exposed to
-    /// the body as a `$param` (resolved the same way `SubBatchOp::bind`'s
-    /// values are resolved today).
-    pub bind_row: String,
+    /// The numeric binding slot under which the current iteration's element
+    /// is declared in the child scope.
+    pub bind_row: BindingSlot,
 
     /// The loop body, planned once and executed K times (ADR Decision 1).
     ///

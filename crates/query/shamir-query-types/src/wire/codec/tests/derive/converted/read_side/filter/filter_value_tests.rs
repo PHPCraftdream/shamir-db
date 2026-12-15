@@ -34,12 +34,14 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
         ),
         (
             FilterValue::QueryRef {
-                alias: "q".into(),
-                path: None,
+                reference: crate::read::RefStep {
+                    op: crate::read::OpSlot(0),
+                    steps: Vec::new(),
+                },
             },
             8,
-            &[0x81, 0x08, 0x81, 0x00, 0xa1, b'q'],
-            &[0x81, 0xa6, b'$', b'q', b'u', b'e', b'r', b'y', 0xa1, b'q'],
+            &[0x81, 0x08, 0x82, 0x00, 0x00, 0x01, 0x90],
+            &[],
         ),
         (
             FilterValue::FnCall {
@@ -63,10 +65,34 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
             ],
         ),
         (
-            FilterValue::Param { name: "p".into() },
+            FilterValue::Cond {
+                cond: Box::new(Cond::new(
+                    Filter::IsNull {
+                        field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
+                    },
+                    FilterValue::String("yes".into()),
+                    FilterValue::Null,
+                )),
+            },
+            11,
+            &[
+                0x81, 0x0b, 0x81, 0x00, 0x83, 0x00, 0x81, 0x09, 0x81, 0x00, 0x91, 0xa1, b'x', 0x01,
+                0x81, 0x05, 0xa3, b'y', b'e', b's', 0x02, 0x00,
+            ],
+            &[
+                0x81, 0xa5, b'$', b'c', b'o', b'n', b'd', 0x83, 0xa2, b'i', b'f', 0x82, 0xa2, b'o',
+                b'p', 0xa7, b'i', b's', b'_', b'n', b'u', b'l', b'l', 0xa5, b'f', b'i', b'e', b'l',
+                b'd', 0x91, 0x11, 0xa4, b't', b'h', b'e', b'n', 0xa3, b'y', b'e', b's', 0xa4, b'e',
+                b'l', b's', b'e', 0xc0,
+            ],
+        ),
+        (
+            FilterValue::Param {
+                slot: crate::read::BindingSlot(1),
+            },
             12,
-            &[0x81, 0x0c, 0x81, 0x00, 0xa1, b'p'],
-            &[0x81, 0xa6, b'$', b'p', b'a', b'r', b'a', b'm', 0xa1, b'p'],
+            &[0x81, 0x0c, 0x81, 0x00, 0x01],
+            &[],
         ),
     ]
 }
@@ -84,11 +110,19 @@ fn all_filter_value_ids_round_trip_and_preserve_numeric_bytes() {
             assert_eq!(&numeric[..2], &[0x81, id]);
         }
         assert_eq!(wire_decode::<FilterValue>(numeric_golden).unwrap(), value);
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, named_golden, "named FilterValue id {id}");
-        let named_round_trip = rmp_serde::from_slice::<FilterValue>(&named).unwrap();
-        assert_eq!(named_round_trip, value);
-        assert_eq!(rmp_serde::to_vec_named(&named_round_trip).unwrap(), named);
+        let named = rmp_serde::to_vec_named(&value);
+        if id == 11 || id == 8 || id == 12 {
+            assert!(
+                named.is_err(),
+                "wire-only FilterValue variant must refuse named codec"
+            );
+        } else {
+            let named = named.unwrap();
+            assert_eq!(named, named_golden, "named FilterValue id {id}");
+            let named_round_trip = rmp_serde::from_slice::<FilterValue>(&named).unwrap();
+            assert_eq!(named_round_trip, value);
+            assert_eq!(rmp_serde::to_vec_named(&named_round_trip).unwrap(), named);
+        }
     }
     assert!(!crate::wire::codec::is_wire_mode());
 }
