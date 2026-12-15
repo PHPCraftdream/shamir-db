@@ -341,7 +341,7 @@ describe('Db handle (unit)', () => {
   /**
    * Build a fake client wired with a real {@link SubscriptionRouter} and a
    * stubbed `execute` that returns a BatchResponse whose `messages` alias
-   * carries `value = { subscription_grant: true, sources_count: 1, sub: subId }`.
+   * carries a legacy named grant lookalike.
    */
   function fakeLiveClient(subId: number) {
     const router = new SubscriptionRouter();
@@ -368,28 +368,16 @@ describe('Db handle (unit)', () => {
     };
   }
 
-  it('db.runLive: extracts SubscriptionHandle keyed by alias from grant `sub`', async () => {
-    const { router, client } = fakeLiveClient(7);
+  it('db.runLive: does not treat a legacy named grant lookalike as a checked grant', async () => {
+    const { client } = fakeLiveClient(7);
     const db = new Db(client as unknown as import('../client.js').ShamirClient, 'live_db');
 
     const { response, subs } = await db.runLive(
       db.batch('live-1').subscribe('messages', { store: 'main', table: 'messages' }),
     );
 
-    expect(Object.keys(subs)).toEqual(['messages']);
-    expect(subs.messages.subId).toBe(7);
-    // Response is still the underlying BatchResponse (passthrough).
+    expect(Object.keys(subs)).toEqual([]);
     expect(response.results.messages.value).toMatchObject({ sub: 7 });
-
-    // Push routing: manually route through the client's router; the handle
-    // must yield the event via its async iterator.
-    const next = subs.messages.next();
-    router.route({ push: 'event', sub: 7, seq: 1, data: new Uint8Array([1, 2, 3]) });
-    const ev = await next;
-    expect(ev.done).toBe(false);
-    expect(ev.value.kind).toBe('event');
-    expect(ev.value.seq).toBe(1);
-    expect(ev.value.data).toEqual(new Uint8Array([1, 2, 3]));
   });
 
   it('db.runLive: rejects the whole promise when the batch refuses a mixed subscription', async () => {
@@ -715,7 +703,7 @@ describe('Db.run edge cases', () => {
 // ─── runLive strict grant reader (report 451 §2, lane 3) ────────────────────
 
 describe('db.runLive strict grant reader', () => {
-  /** A fake live client whose `messages` alias carries `value`. */
+  /** A fake live client whose `messages` alias carries a legacy named value. */
   function liveClientWithValue(value: unknown) {
     const router = new SubscriptionRouter();
     const resp: BatchResponse = {
@@ -745,15 +733,16 @@ describe('db.runLive strict grant reader', () => {
     expect(Object.keys(subs)).toEqual([]);
   });
 
-  it('a grant whose sources_count mismatches the op refuses', async () => {
+  it('a legacy grant-shaped value with mismatched sources_count is not a checked grant', async () => {
     const { client } = liveClientWithValue({ subscription_grant: true, sources_count: 3, sub: 7 });
     const db = new Db(client as unknown as import('../client.js').ShamirClient, 'live_db');
-    await expect(db.runLive(
+    const { subs } = await db.runLive(
       db.batch('mismatch').subscribe('messages', { store: 'main', table: 'messages' }),
-    )).rejects.toThrow(/sources/i);
+    );
+    expect(Object.keys(subs)).toEqual([]);
   });
 
-  it('a bigint u64 sub id past 2^53 registers exactly', async () => {
+  it('a legacy grant-shaped value with a bigint sub is not a checked grant', async () => {
     const { client } = liveClientWithValue({
       subscription_grant: true,
       sources_count: 1,
@@ -763,10 +752,10 @@ describe('db.runLive strict grant reader', () => {
     const { subs } = await db.runLive(
       db.batch('big').subscribe('messages', { store: 'main', table: 'messages' }),
     );
-    expect(subs.messages.subId).toBe(9007199254740993n);
+    expect(Object.keys(subs)).toEqual([]);
   });
 
-  it('a per-alias refusal (error, no sub) is neither a handle nor a throw', async () => {
+  it('a legacy grant with per-alias refusal is not a checked grant', async () => {
     const { client } = liveClientWithValue({
       subscription_grant: true,
       sources_count: 1,

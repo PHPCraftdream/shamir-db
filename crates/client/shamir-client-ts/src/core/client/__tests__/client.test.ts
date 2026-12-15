@@ -27,6 +27,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import type { Socket, Platform } from '../../support/platform.js';
 import { encode, decode } from '../../protocol/framing.js';
+import { decodeDbRequest } from '../../support/wire-dict/root/request.js';
+import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 import { ShamirClient } from '../client.js';
 import { encodePush } from '../../support/wire-dict/adapters/impl/c4k/subscription/push.js';
 import type { ResumeOptions } from '../../types/index.js';
@@ -167,7 +169,7 @@ function decodeLastRequest(socket: FakeSocket): Record<string, unknown> {
   const envelopeBytes = frame.subarray(4);
   const outer = decode(envelopeBytes) as Record<string, unknown>;
   const reqBytes = outer['req'] as Uint8Array;
-  return decode(reqBytes) as Record<string, unknown>;
+  return decodeDbRequest(reqBytes) as unknown as Record<string, unknown>;
 }
 
 /**
@@ -179,7 +181,7 @@ function pushDbResponse(
   rid: number,
   dbResponse: Record<string, unknown>,
 ): void {
-  socket.pushFrame(encode({ rid, res: encode(dbResponse) }));
+  socket.pushFrame(encode({ rid, res: encodeDbResponse(dbResponse as never) }));
 }
 
 // ─── tests ──────────────────────────────────────────────────────────────────

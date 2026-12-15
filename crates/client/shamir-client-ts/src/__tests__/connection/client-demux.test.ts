@@ -73,8 +73,7 @@ class FakeSocket implements Socket {
  * `res` is already msgpack-encoded (inner DbResponse bytes).
  */
 function serverSuccessFrame(rid: number, dbResponse: { kind: string } & Record<string, unknown>): Uint8Array {
-  const resBytes = encodeDbResponse(dbResponse as never);
-  return encode({ rid, res: resBytes });
+  return encode({ rid, res: encodeDbResponse(dbResponse as never) });
 }
 
 function serverErrorFrame(rid: number, errorMsg: string): Uint8Array {

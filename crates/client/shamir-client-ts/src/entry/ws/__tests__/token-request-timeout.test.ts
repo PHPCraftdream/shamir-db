@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { encode } from '../../../core/protocol/framing.js';
+import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
 import { TokenWsLifecycle } from '../token-lifecycle.js';
 import type { TokenSocket, TokenSocketCloseEvent } from '../../../platform/token/types.js';
 
@@ -27,9 +28,9 @@ describe('token request timeout', () => {
       const rejection = expect(timedOut).rejects.toMatchObject({ code: 'client_timeout' });
       await vi.advanceTimersByTimeAsync(25);
       await rejection;
-      socket.receive({ rid: 1, res: encode({ kind: 'pong' }) });
+      socket.receive({ rid: 1, res: encodeDbResponse({ kind: 'pong' } as never) });
       const later = lifecycle.request({ op: 'ping' });
-      socket.receive({ rid: 2, res: encode({ kind: 'pong' }) });
+      socket.receive({ rid: 2, res: encodeDbResponse({ kind: 'pong' } as never) });
       await expect(later).resolves.toMatchObject({ kind: 'pong' });
       await lifecycle.close();
     } finally {
