@@ -161,16 +161,7 @@ pub async fn dispatch_request<H: RequestHandler + ?Sized, F: Fn(&[u8; 16]) -> u6
     }
 }
 
-/// **Optim #4** zero-copy variant of [`dispatch_request`].
-///
-/// Takes a [`RequestEnvelopeView`] borrowed directly from a wire buffer —
-/// no `Vec<u8>` allocation for `session_id` or `req`. Functionally
-/// identical: same §7.5 validity check, same handler dispatch, same
-/// outcome shape.
-///
-/// Use this on transport hot paths where you already hold the raw msgpack
-/// bytes; pair with [`shamir-transport-tcp::framing::read_frame_into`] to
-/// keep the entire request path allocation-free.
+/// Identical to `dispatch_request`, with the request fields already decoded.
 pub async fn dispatch_request_view<H: RequestHandler + ?Sized, F: Fn(&[u8; 16]) -> u64>(
     view: &RequestEnvelopeView<'_>,
     store: &SessionStore,

@@ -3,8 +3,8 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use rmpv::Value;
 use serde::Deserialize;
+use rmpv::Value;
 
 use shamir_connect::common::envelope::{ROLE_ERROR, ROLE_PUSH, ROLE_RESPONSE};
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
@@ -79,7 +79,10 @@ fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
 fn decode_optional_rid(value: &rmpv::Value) -> Option<Option<u32>> {
     match value {
         rmpv::Value::Nil => Some(None),
-        rmpv::Value::Integer(number) => number.as_u32().map(Some),
+        rmpv::Value::Integer(number) => number
+            .as_u64()
+            .and_then(|rid| u32::try_from(rid).ok())
+            .map(Some),
         _ => None,
     }
 }
