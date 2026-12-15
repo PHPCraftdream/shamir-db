@@ -3,7 +3,7 @@
 //! vectors (report 451 §1), and repeated encodes are identical.
 
 use shamir_connect::common::push_envelope::PushKind as ConnectPushKind;
-use shamir_query_types::subscription_wire::{decode_push, PushKind as WirePushKind};
+use shamir_query_types::subscription_wire::{decode_push, PushKind};
 use shamir_query_types::wire::preflight::BodyCodec;
 
 use crate::subscriptions::push::encode_outer_frame;
