@@ -236,7 +236,12 @@ pub(in crate::shell_tests) fn record(run: &ShellRun, command: &str) -> Value {
 }
 
 pub(in crate::shell_tests) fn result(run: &ShellRun, command: &str, op: Option<&str>) -> Value {
-    assert_eq!(run.exit_code, 0, "{command}: expected success");
+    assert_eq!(
+        run.exit_code,
+        0,
+        "{command}: expected success; stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let value = record(run, command);
     assert!(value["kind"].as_str() == Some("result"), "expected result");
     assert!(

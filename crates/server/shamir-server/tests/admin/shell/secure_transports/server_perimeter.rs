@@ -118,7 +118,12 @@ fn server_refuses_describe_repo_on_token_transports() {
 }
 
 fn assert_success(run: &ShellRun, command: &str, op: &str) {
-    assert_eq!(run.exit_code, 0, "{command}: expected success");
+    assert_eq!(
+        run.exit_code,
+        0,
+        "{command}: expected success; stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let line = run
         .stdout
         .strip_suffix(b"\n")
