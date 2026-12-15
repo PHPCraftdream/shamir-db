@@ -109,7 +109,7 @@ describe('token websocket codec and lifecycle', () => {
     const second = lifecycle.request({ op: 'tx_begin', db: 'db', repo: 'main', query_version: 4 });
     const responseFields: Array<{ key: number; value: WireValue }> = [
       { key: 0, value: 1 },
-      { key: 1, value: { entries: [{ key: 0, value: 1 }, { key: 1, value: 1 }, { key: 2, value: 'snapshot' }] } },
+      { key: 1, value: 1 },
       { key: 2, value: 'snapshot' },
     ];
     const secondFields = responseFields.map((field) => field.key === 0 ? { key: 0, value: 2 } : field);

@@ -52,6 +52,9 @@ function numericBatchReply(results: Record<string, WireValue> = {}): Uint8Array 
 function grantedResult(sub: number): WireValue {
   return { entries: [{ key: 1, value: [] }, { key: 4, value: { entries: [{ key: 9, value: { entries: [{ key: 0, value: true }, { key: 1, value: 1 }, { key: 2, value: sub }] } }] } }] };
 }
+function unsubscribedResult(sub: number): WireValue {
+  return { entries: [{ key: 1, value: [] }, { key: 4, value: { entries: [{ key: 10, value: { entries: [{ key: 0, value: true }, { key: 1, value: sub }] } }] } }] };
+}
 
 describe('token websocket client regressions', () => {
   it('rejects pessimistic transactions before invoking the callback or sending', async () => {
@@ -72,8 +75,10 @@ describe('token websocket client regressions', () => {
     const live = client.db('db').runLive(batch);
     socket.onSend = (frame) => {
       if (socket.frames.length === 1) return;
-      const outer = decodeRequestEnvelope(frame); const request = decodeDbRequest(outer.req) as { batch?: { queries?: Record<string, unknown> } };
-      if (request.batch?.queries?._unsub !== undefined) socket.receive({ rid: outer.requestId, res: numericBatchReply() });
+      const outer = decodeRequestEnvelope(frame);
+      const request = decodeDbRequest(outer.req) as { batch?: { queries?: { _unsub?: { op?: { unsubscribe?: number } } } } };
+      const unsub = request.batch?.queries?._unsub?.op?.unsubscribe;
+      if (unsub !== undefined) socket.receive({ rid: outer.requestId, res: numericBatchReply({ _unsub: unsubscribedResult(unsub) }) });
     };
     const results: Record<string, WireValue> = {};
     for (const [alias, sub] of names.map((name, id) => [name, id] as const)) results[alias] = grantedResult(sub);
@@ -188,7 +193,7 @@ describe('token websocket client regressions', () => {
     socket.receiveRaw(numericPushEnvelope('event', 8, 0, { data: Uint8Array.of(2) }));
     await expect(firstEvent).resolves.toMatchObject({ kind: 'event', seq: 0, data: Uint8Array.of(1) });
     await expect(result.subs.second!.next()).resolves.toMatchObject({ kind: 'event', seq: 0, data: Uint8Array.of(2) });
-    socket.onSend = (frame) => { const outer = decodeRequestEnvelope(frame); socket.receive({ rid: outer.requestId, res: numericBatchReply() }); };
+    socket.onSend = (frame) => { const outer = decodeRequestEnvelope(frame); const unsub = (decodeDbRequest(outer.req) as unknown as { batch?: { queries?: { _unsub?: { op?: { unsubscribe?: number } } } } }).batch?.queries?._unsub?.op?.unsubscribe; socket.receive({ rid: outer.requestId, res: numericBatchReply({ ...(unsub !== undefined ? { _unsub: unsubscribedResult(unsub) } : {}) }) }); };
     const unsubscribe = result.subs.first!.unsubscribe();
     expect(result.subs.first!.unsubscribe()).toBe(unsubscribe);
     const unsubscribeRequest = decodeDbRequest(decodeRequestEnvelope(socket.frames[1]!).req) as { op: string; query_version?: number; batch?: { queries: { _unsub: { op: { variant: string; unsubscribe: number } } } } };

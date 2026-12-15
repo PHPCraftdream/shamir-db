@@ -43,8 +43,8 @@ function grantedResult(sub: number): WireValue {
 function recordsResult(): WireValue {
   return { entries: [{ key: 1, value: [{ entries: [{ key: 'name', value: 'ok' }] }] }] };
 }
-function emptyResult(): WireValue {
-  return { entries: [{ key: 1, value: [] }] };
+function unsubscribedResult(sub: number): WireValue {
+  return { entries: [{ key: 1, value: [] }, { key: 4, value: { entries: [{ key: 10, value: { entries: [{ key: 0, value: true }, { key: 1, value: sub }] } }] } }] };
 }
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -56,17 +56,17 @@ class FakeSocket implements TokenSocket {
   send(bytes: Uint8Array): void {
     this.sent.push(bytes);
     const envelope = decodeRequestEnvelope(bytes);
-    const request = decodeDbRequest(envelope.req) as { op?: string; batch?: { queries?: Record<string, { op?: { variant?: string } }> } };
+    const request = decodeDbRequest(envelope.req) as { op?: string; batch?: { queries?: Record<string, { op?: { variant?: string; unsubscribe?: number } }> } };
     if (request.op === 'ping') { this.deliver({ rid: envelope.requestId, res: encodeDbResponse({ kind: 'pong' }) }); return; }
     if (request.op !== 'execute') return;
     const queries = request.batch?.queries ?? {};
     const results: Record<string, WireValue> = {};
     for (const [alias, query] of Object.entries(queries)) {
       if (query?.op?.variant === 'subscribe') results[alias] = grantedResult(this.nextSubId++);
-      else if (query?.op?.variant === 'unsubscribe') results[alias] = emptyResult();
+      else if (query?.op?.variant === 'unsubscribe') results[alias] = unsubscribedResult(query.op.unsubscribe ?? this.nextSubId++);
       else results[alias] = recordsResult();
     }
-    this.deliver(numericBatchReply(results));
+    this.deliver({ rid: envelope.requestId, res: numericBatchReply(results) });
   }
   onMessage(handler: (bytes: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
@@ -85,7 +85,7 @@ function fakePlatform(runtime: 'node' | 'browser', socket: FakeSocket): TokenPla
     async requestHttp(url, _token, init) {
       requests.push(url);
       const request = init.body ? decodeDbRequest(init.body) as { batch?: { queries?: Record<string, unknown> } } : undefined;
-      const results = Object.fromEntries(Object.keys(request?.batch?.queries ?? {}).map((alias) => [alias, { records: [{ name: 'ok' }] }]));
+      const results = Object.fromEntries(Object.keys(request?.batch?.queries ?? {}).map((alias) => [alias, { records: [{ entries: [{ key: 'name', value: 'ok' }] }] }]));
       const body = init.method === 'GET' ? encodeDbResponse({ kind: 'pong' }) : encodeDbResponse({ kind: 'batch', response: { id: 1, results, execution_plan: [], execution_time_us: 1 } });
       return { status: 200, headers: { get: (name: string) => name.toLowerCase() === 'content-type' ? 'application/msgpack' : null }, body };
     },

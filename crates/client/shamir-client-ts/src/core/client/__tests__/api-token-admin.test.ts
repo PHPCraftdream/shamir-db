@@ -465,7 +465,7 @@ describe('ShamirClient.apiTokens', () => {
         label: 'robot',
       }));
       const result = rejection(operation.result);
-      const response = { ...createdResponse(), ...changes };
+      const response = 'kind' in changes ? changes : { ...createdResponse(), ...changes };
       pushReply(socket, operation.rid, response);
       const error = await result;
       expect(error.message).toBe('malformed api_token_created response');
@@ -474,7 +474,7 @@ describe('ShamirClient.apiTokens', () => {
     }
   });
 
-  it('validates malformed listing rows and revoke counts', async () => {
+  it('validates malformed listing rows (the strict encoder makes bad revoke counts unrepresentable)', async () => {
     const { client, socket } = await makeClient();
     const list = await captureRequest(socket, () => client.apiTokens.list());
     expect(list.req).toEqual({
@@ -488,25 +488,22 @@ describe('ShamirClient.apiTokens', () => {
       kind: 'api_tokens_listed',
       tokens: [
         {
-          id: tokenId,
+          id: 'short',
+          label: 'robot',
+          owner: 'e\u0301',
+          mode: 'read_only',
+          channels: 'rest',
+          databases: null,
+          created_at_ns: 1,
+          expires_at_ns: 1,
         },
       ],
     });
     expect((await listResult).message).toBe('malformed api token response');
 
-    const revokeUser = await captureRequest(socket, () => client.apiTokens.revokeUser());
-    expect(revokeUser.req).toEqual({
-      op: 'revoke_user_tokens',
-      user: null,
-      hmac: revokeUser.req.hmac,
-    });
-    expect(Object.keys(revokeUser.req).sort()).toEqual(['hmac', 'op', 'user']);
-    const countResult = rejection(revokeUser.result);
-    pushReply(socket, revokeUser.rid, {
-      kind: 'api_user_tokens_revoked',
-      count: -1,
-    });
-    expect((await countResult).message).toBe('malformed api token response');
+    // Producer-side oracle for the unrepresentable bad revoke count: the
+    // numeric u64 encoder refuses -1 before any client parse could.
+    expect(() => encodeDbResponse({ kind: 'api_user_tokens_revoked', count: -1 })).toThrow();
   });
 
   it('normalizes small creation timestamps and absent, null and wide revocation timestamps', async () => {

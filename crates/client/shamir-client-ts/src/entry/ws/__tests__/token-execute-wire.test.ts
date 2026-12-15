@@ -19,7 +19,7 @@ class WireSocket implements TokenSocket {
     this.frames.push(data);
     const outer = decodeRequestEnvelope(data);
     const request = decodeDbRequest(outer.req) as { op?: string };
-    if (request.op === 'execute') this.receive({ rid: outer.requestId, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results: { read: { records: [{ name: 'ok' }] } }, execution_plan: [], execution_time_us: 1 } } as never) });
+    if (request.op === 'execute') this.receive({ rid: outer.requestId, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results: { read: { records: [{ entries: [{ key: 'name', value: 'ok' }] }] } }, execution_plan: [], execution_time_us: 1 } } as never) });
   }
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
