@@ -13,6 +13,8 @@ use shamir_db::engine::table::TableConfig;
 use shamir_db::query::batch::BatchRequest;
 use shamir_db::ShamirDb;
 
+use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::preflight::decode_db_response;
 use shamir_server::db_handler::{DbRequest, DbResponse};
 
 pub(crate) fn make_session(roles: Vec<String>) -> Session {
@@ -65,11 +67,11 @@ pub(crate) async fn make_db_with_table(db: &str, repo: &str, table: &str) -> Arc
 }
 
 pub(crate) fn encode(req: &DbRequest) -> Vec<u8> {
-    rmp_serde::to_vec_named(req).expect("encode req")
+    wire_encode(req).expect("encode req")
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> DbResponse {
-    rmp_serde::from_slice(bytes).expect("decode response")
+    decode_db_response(bytes).expect("decode response").0
 }
 
 /// Build a `DbRequest::Execute` from a pre-built [`BatchRequest`].

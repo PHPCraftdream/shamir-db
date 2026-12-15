@@ -21,11 +21,11 @@ use shamir_db::ShamirDb;
 
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::admin::activity::ListActivityReq;
+use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::preflight::decode_db_response;
 use shamir_query_types::wire::CursorId;
 
 use shamir_server::db_handler::{DbRequest, DbResponse, ShamirDbHandler};
-use shamir_server::version::CURRENT_QUERY_LANG_VERSION;
-
 /// The standard fixture database coordinates.
 pub(crate) const DB: &str = "app";
 pub(crate) const REPO: &str = "main";
@@ -122,7 +122,7 @@ pub(crate) fn register_session(store: &SessionStore, session: Session) -> Arc<Se
 }
 
 pub(crate) fn encode(req: &DbRequest) -> Vec<u8> {
-    rmp_serde::to_vec_named(req).expect("encode req")
+    wire_encode(req).expect("encode req")
 }
 
 /// Hard per-call bound: every fixture await is bounded by the test's own
@@ -141,7 +141,7 @@ pub(crate) async fn call(
         .await
         .expect("handle request within the per-call timeout")
         .expect("handle request");
-    rmp_serde::from_slice(&raw).expect("decode DbResponse")
+    decode_db_response(&raw).expect("decode DbResponse").0
 }
 
 /// `count` committed rows with distinct `n` values (0..count) so result
