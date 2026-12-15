@@ -102,9 +102,7 @@ impl<'de> Visitor<'de> for FilterValueVisitor {
                 )));
             }
             let value = match name {
-                "$query" => map
-                    .next_value()
-                    .map(|alias| FilterValue::QueryRef { alias, path: None }),
+                "$query" => return Err(A::Error::custom("named query references are local-only")),
                 "$fn" => map.next_value().map(|call| FilterValue::FnCall { call }),
                 "$expr" => map.next_value().map(|expr| FilterValue::Expr { expr }),
                 "$cond" => map.next_value().map(|cond| FilterValue::Cond { cond }),
@@ -130,7 +128,7 @@ mod wire {
 
     use super::FilterValue;
     use crate::read::filter::{Cond, FilterExpr, FnCall};
-    use crate::read::IdPath;
+    use crate::read::{IdPath, RefStep};
     use crate::wire::codec::external_enum::{
         EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE,
         EXTERNAL_ENUM_MULTIPLE_ENTRIES,
@@ -288,56 +286,11 @@ mod wire {
         }
     }
 
-    struct QueryRefFields {
-        alias: String,
-        path: Option<String>,
-    }
+    struct QueryRefFields(RefStep);
 
     impl<'de> Deserialize<'de> for QueryRefFields {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct QueryRefVisitor;
-            impl<'de> Visitor<'de> for QueryRefVisitor {
-                type Value = QueryRefFields;
-
-                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    formatter.write_str("an indexed query-reference map")
-                }
-
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut alias = None;
-                    let mut path: Option<Option<String>> = None;
-                    while let Some(Id(id)) = map.next_key()? {
-                        match id {
-                            0 => {
-                                if alias.is_some() {
-                                    return Err(A::Error::duplicate_field("alias"));
-                                }
-                                alias = Some(map.next_value()?);
-                            }
-                            1 => {
-                                if path.is_some() {
-                                    return Err(A::Error::duplicate_field("path"));
-                                }
-                                path = Some(map.next_value::<Option<String>>()?);
-                            }
-                            _ => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
-                        }
-                    }
-                    Ok(QueryRefFields {
-                        alias: alias.ok_or_else(|| A::Error::missing_field("alias"))?,
-                        path: path.flatten(),
-                    })
-                }
-
-                fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
-                    Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
-                }
-            }
-            deserializer.deserialize_struct(
-                "FilterValueQueryRef",
-                &["alias", "path"],
-                QueryRefVisitor,
-            )
+            RefStep::deserialize(deserializer).map(Self)
         }
     }
 
@@ -453,10 +406,7 @@ mod wire {
                     .map(|SingleIdPath(path)| FilterValue::FieldRef { path }),
                 8 => map
                     .next_value::<QueryRefFields>()
-                    .map(|value| FilterValue::QueryRef {
-                        alias: value.alias,
-                        path: value.path,
-                    }),
+                    .map(|value| FilterValue::QueryRef { reference: value.0 }),
                 9 => map
                     .next_value::<Single<FnCall>>()
                     .map(|Single(call)| FilterValue::FnCall { call }),

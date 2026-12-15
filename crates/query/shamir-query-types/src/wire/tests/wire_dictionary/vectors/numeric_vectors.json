@@ -110,7 +110,7 @@
     "family": "read",
     "type": "FilterValue",
     "kind": "accept",
-    "hex": "81088100a171"
+    "hex": "810882000001938101008100118100cd012c"
   },
   {
     "name": "filter-value-fn-call-now",
@@ -139,6 +139,13 @@
     "type": "FilterValue",
     "kind": "accept",
     "hex": "810c8100a170"
+  },
+  {
+    "name": "filter-value-param-slot",
+    "family": "read",
+    "type": "FilterValue",
+    "kind": "accept",
+    "hex": "810c81008100"
   },
   {
     "name": "resource-ref-database",

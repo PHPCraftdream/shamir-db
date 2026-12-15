@@ -1,6 +1,7 @@
 //! [`BatchError`] — errors that can occur during batch processing.
 
 use crate::batch::limit_kind::LimitKind;
+use crate::read::OpSlot;
 
 /// Errors during batch processing.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,7 +21,7 @@ pub enum BatchError {
     /// Circular dependency detected.
     ///
     /// The `cycle` field contains the cycle path, e.g., `["a", "b", "c", "a"]`.
-    CircularDependency { cycle: Vec<String> },
+    CircularDependency { cycle: Vec<OpSlot> },
 
     /// Dependency depth exceeded.
     ///
@@ -314,7 +315,7 @@ impl std::fmt::Display for BatchError {
                 write!(f, "Too many queries: {} (max: {})", count, max)
             }
             BatchError::CircularDependency { cycle } => {
-                write!(f, "Circular dependency: {}", cycle.join(" -> "))
+                write!(f, "Circular dependency: {:?}", cycle)
             }
             BatchError::TooDeep { depth, max } => {
                 write!(f, "Dependency depth too deep: {} (max: {})", depth, max)
@@ -325,7 +326,7 @@ impl std::fmt::Display for BatchError {
             } => {
                 write!(
                     f,
-                    "Unknown alias '{}' referenced by '{}'",
+                    "Unknown operation slot {} referenced by {}",
                     alias, referenced_by
                 )
             }

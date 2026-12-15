@@ -17,6 +17,7 @@ pub use core::field_path::{
     BindingSlot, FieldId, FieldTarget, IdPath, LabelSlot, OpSlot, OutputSlot, ScopeTable,
 };
 pub use core::query_record;
+pub use core::query_ref::{NavStep, RefStep};
 pub use core::query_result;
 pub use core::read_query;
 pub use core::select;

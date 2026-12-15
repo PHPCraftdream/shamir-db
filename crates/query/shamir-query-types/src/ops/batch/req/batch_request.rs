@@ -2,12 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
+use crate::read::OpSlot;
 
 use crate::batch::batch_limits::BatchLimits;
 use crate::batch::options::{
-    capped_string_map, capped_string_vec_opt, deserialize_optional_field, IndexVisibility,
-    IsolationLevel, RequestDurability,
+    deserialize_optional_field, IndexVisibility, IsolationLevel, RequestDurability,
 };
 use crate::batch::query_entry::QueryEntry;
 use crate::batch::result_encoding::ResultEncoding;
@@ -54,10 +53,10 @@ use crate::batch::result_encoding::ResultEncoding;
 pub struct BatchRequest {
     /// Client-provided request ID, echoed back in the response.
     /// Used for correlating async requests with responses.
-    pub id: QueryValue,
+    pub id: u64,
 
-    /// Optional name for logging/debugging.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Assigned numeric slots. Debug names are kept only in local SDK metadata.
+    #[serde(default, skip_serializing)]
     pub name: Option<String>,
 
     /// Enable transactional semantics (MVCC).
@@ -122,30 +121,16 @@ pub struct BatchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility_wait: Option<super::super::VisibilityWait>,
 
-    /// Queries map: alias -> query entry.
-    ///
-    /// Each key is the alias used in `$query` references.
-    /// The value can be just a `Query` or a `QueryEntry` with options.
-    /// Duplicate aliases on the wire keep the first position with the last
-    /// value winning (IndexMap insert semantics — see `shamir_collections::TMap`).
-    ///
-    /// Decode-capped: deserialization rejects the 1001st alias entry (see
-    /// `options::decode_caps`), including nested `SubBatchOp.batch` maps,
-    /// which decode through this same impl.
-    #[serde(deserialize_with = "capped_string_map")]
-    pub queries: TMap<String, QueryEntry>,
+    /// Request-local operation slots, in declaration order.
+    pub queries: TMap<OpSlot, QueryEntry>,
 
     /// Return all results (default: true).
     #[serde(default = "default_return_all")]
     pub return_all: bool,
 
     /// Specific aliases to return (overrides return_all).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "capped_string_vec_opt"
-    )]
-    pub return_only: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_only: Option<Vec<OpSlot>>,
 
     /// Execution limits (security).
     #[serde(default = "BatchLimits::default")]

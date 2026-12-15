@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::filter::FilterValue;
+use crate::read::BindingSlot;
 use shamir_collections::TMap;
 
 use crate::batch::batch_request::BatchRequest;
@@ -13,5 +14,5 @@ use crate::batch::batch_request::BatchRequest;
 pub struct SubBatchOp {
     pub batch: BatchRequest,
     #[serde(default, skip_serializing_if = "TMap::is_empty")]
-    pub bind: TMap<String, FilterValue>,
+    pub bind: TMap<BindingSlot, FilterValue>,
 }

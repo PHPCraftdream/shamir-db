@@ -1,10 +1,8 @@
 //! [`BatchResponse`] — the wire DTO returned after executing a batch.
 
+use crate::read::{OpSlot, QueryResult};
 use serde::{Deserialize, Serialize};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
-
-use crate::read::QueryResult;
 
 use crate::batch::edge_kind::EdgeKind;
 use crate::batch::interner_delta::InternerDelta;
@@ -29,23 +27,23 @@ use crate::batch::transaction_info::TransactionInfo;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchResponse {
     /// Echoed request ID from BatchRequest.
-    pub id: QueryValue,
+    pub id: u64,
 
     /// Results by alias.
     #[serde(default)]
-    pub results: TMap<String, QueryResult>,
+    pub results: TMap<OpSlot, QueryResult>,
 
     /// Execution plan (for debugging).
     ///
     /// Each inner array contains queries that run in parallel.
-    pub execution_plan: Vec<Vec<String>>,
+    pub execution_plan: Vec<Vec<OpSlot>>,
 
     /// Dependency-edge provenance (for debugging): alias -> dep_alias ->
     /// whether the edge came from an explicit `after`, an auto-extracted
     /// `$query` reference, or both. Lets the client tell ordering-only
     /// edges apart from real data-flow edges in `execution_plan`.
     #[serde(default, skip_serializing_if = "TMap::is_empty")]
-    pub edge_provenance: TMap<String, TMap<String, EdgeKind>>,
+    pub edge_provenance: TMap<OpSlot, TMap<OpSlot, EdgeKind>>,
 
     /// Total execution time in microseconds.
     pub execution_time_us: u64,
