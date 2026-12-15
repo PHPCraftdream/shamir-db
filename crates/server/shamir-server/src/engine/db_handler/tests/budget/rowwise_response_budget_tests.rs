@@ -20,7 +20,7 @@ use shamir_query_builder::Query;
 use shamir_query_types::batch::{BatchLimits, BatchRequest};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::hmac as canon;
-use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use tempfile::TempDir;
 

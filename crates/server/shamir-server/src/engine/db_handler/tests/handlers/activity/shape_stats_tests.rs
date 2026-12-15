@@ -46,7 +46,7 @@ use shamir_query_types::admin::activity::{
 };
 use shamir_query_types::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
 use shamir_query_types::admin::{ShapeStatsPage, ShapeStatsRow, ShapeStatsTotals};
-use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{error_code, DbRequest, DbResponse};
 
 use shamir_types::access::{ResourceMeta, ResourcePath};

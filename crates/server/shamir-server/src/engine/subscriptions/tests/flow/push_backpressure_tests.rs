@@ -2,9 +2,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_connect::server::conn_services::{PushRejected, PushSink};
-use shamir_query_types::subscription_wire::decode_push;
+use shamir_query_types::subscription_wire::{decode_push, encode_push, PushKind, SubscriptionPush};
 use shamir_tunables::instance_defaults::SLOW_CONSUMER_THRESHOLD;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -16,7 +15,7 @@ struct RejectingSink {
     reject_seq: Option<u64>,
     always_reject: bool,
     calls: AtomicUsize,
-    attempts: mpsc::Sender<(PushEnvelope, bool)>,
+    attempts: mpsc::Sender<(SubscriptionPush, bool)>,
 }
 
 impl PushSink for RejectingSink {
@@ -25,7 +24,7 @@ impl PushSink for RejectingSink {
         let call = self.calls.fetch_add(1, Ordering::Relaxed);
         let rejected = self.always_reject
             || call < self.reject_first
-            || (envelope.push != PushKind::SlowConsumer && self.reject_seq == Some(envelope.seq));
+            || (envelope.kind != PushKind::SlowConsumer && self.reject_seq == Some(envelope.seq));
         self.attempts
             .try_send((envelope, !rejected))
             .expect("bounded attempt recorder has room for the retry budget");
@@ -37,11 +36,15 @@ impl PushSink for RejectingSink {
     }
 }
 
+fn numeric_frame(envelope: &SubscriptionPush) -> Vec<u8> {
+    encode_push(envelope).expect("encode numeric push envelope")
+}
+
 fn sink(
     reject_first: usize,
     reject_seq: Option<u64>,
     always_reject: bool,
-) -> (Arc<dyn PushSink>, mpsc::Receiver<(PushEnvelope, bool)>) {
+) -> (Arc<dyn PushSink>, mpsc::Receiver<(SubscriptionPush, bool)>) {
     let (attempts, receiver) = mpsc::channel(512);
     let push = Arc::new(RejectingSink {
         reject_first,
@@ -53,7 +56,7 @@ fn sink(
     (push, receiver)
 }
 
-fn drain(receiver: &mut mpsc::Receiver<(PushEnvelope, bool)>) -> Vec<(PushEnvelope, bool)> {
+fn drain(receiver: &mut mpsc::Receiver<(SubscriptionPush, bool)>) -> Vec<(SubscriptionPush, bool)> {
     let mut attempts = Vec::new();
     while let Ok(attempt) = receiver.try_recv() {
         attempts.push(attempt);
@@ -103,13 +106,13 @@ async fn permanent_rejection_is_terminal_and_attempts_slow_consumer() {
     assert_eq!(attempts.len(), SLOW_CONSUMER_THRESHOLD as usize + 1);
     for (frame, accepted) in &attempts[..SLOW_CONSUMER_THRESHOLD as usize] {
         assert!(!accepted);
-        assert_eq!(frame.push, PushKind::Event);
+        assert_eq!(frame.kind, PushKind::Event);
         assert_eq!(frame.seq, 0);
         assert_eq!(frame.data.as_deref(), Some(b"blocked".as_slice()));
     }
     let (terminal, accepted) = attempts.last().expect("slow consumer attempt");
     assert!(!accepted);
-    assert_eq!(terminal.push, PushKind::SlowConsumer);
+    assert_eq!(terminal.kind, PushKind::SlowConsumer);
     assert_eq!(terminal.sub, 7);
     assert_eq!(terminal.seq, 0);
     assert_eq!(terminal.data, None);
@@ -139,41 +142,15 @@ async fn ready_and_both_gap_shapes_retry_without_consuming_rejected_seq() {
     ] {
         let (push, mut receiver) = sink(2, None, false);
         let seq = AtomicU64::new(4);
-        let envelope = PushEnvelope {
-            push: match kind {
-                PushKind::Event => shamir_query_types::subscription_wire::PushKind::Event,
-                PushKind::Gap => shamir_query_types::subscription_wire::PushKind::Gap,
-                PushKind::SlowConsumer => {
-                    shamir_query_types::subscription_wire::PushKind::SlowConsumer
-                }
-                PushKind::Ready => shamir_query_types::subscription_wire::PushKind::Ready,
-                PushKind::Closed => shamir_query_types::subscription_wire::PushKind::Closed,
-            },
+        let envelope = SubscriptionPush {
+            kind,
             sub: 7,
             seq: 4,
             data: None,
             gap_at,
         };
-        let numeric_frame = || {
-            crate::subscriptions::push::encode_outer_frame(
-                match envelope.push {
-                    shamir_query_types::subscription_wire::PushKind::Event => PushKind::Event,
-                    shamir_query_types::subscription_wire::PushKind::Gap => PushKind::Gap,
-                    shamir_query_types::subscription_wire::PushKind::SlowConsumer => {
-                        PushKind::SlowConsumer
-                    }
-                    shamir_query_types::subscription_wire::PushKind::Ready => PushKind::Ready,
-                    shamir_query_types::subscription_wire::PushKind::Closed => PushKind::Closed,
-                },
-                envelope.sub,
-                envelope.seq,
-                envelope.data.as_deref(),
-                envelope.gap_at,
-                shamir_query_types::wire::preflight::BodyCodec::Numeric,
-            )
-            .expect("encode numeric control envelope")
-        };
-        assert!(push_required(&push, 7, &seq, numeric_frame()).await);
+        let frame = numeric_frame(&envelope);
+        assert!(push_required(&push, 7, &seq, frame).await);
         let attempts = drain(&mut receiver);
         assert_eq!(attempts.len(), 3);
         assert_eq!(attempts[0], (envelope.clone(), false));
@@ -185,7 +162,7 @@ async fn ready_and_both_gap_shapes_retry_without_consuming_rejected_seq() {
 
         let (blocked_push, mut blocked_receiver) = sink(0, None, true);
         let blocked_seq = AtomicU64::new(4);
-        assert!(!push_required(&blocked_push, 7, &blocked_seq, numeric_frame()).await);
+        assert!(!push_required(&blocked_push, 7, &blocked_seq, numeric_frame(&envelope)).await);
         assert_eq!(blocked_seq.load(Ordering::Relaxed), 4);
         let attempts = drain(&mut blocked_receiver);
         assert_eq!(attempts.len(), SLOW_CONSUMER_THRESHOLD as usize + 1);
@@ -193,7 +170,7 @@ async fn ready_and_both_gap_shapes_retry_without_consuming_rejected_seq() {
             .iter()
             .all(|(frame, accepted)| frame == &envelope && !accepted));
         assert_eq!(
-            attempts.last().expect("terminal attempt").0.push,
+            attempts.last().expect("terminal attempt").0.kind,
             PushKind::SlowConsumer,
         );
     }
@@ -228,7 +205,7 @@ async fn second_change_rejection_stops_before_third_change() {
     }
     let (terminal, accepted) = attempts.last().expect("slow consumer attempt");
     assert!(*accepted);
-    assert_eq!(terminal.push, PushKind::SlowConsumer);
+    assert_eq!(terminal.kind, PushKind::SlowConsumer);
     assert_eq!(terminal.seq, 1);
     assert_eq!(seq.load(Ordering::Relaxed), 2);
     assert!(attempts

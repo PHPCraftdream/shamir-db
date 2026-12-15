@@ -12,7 +12,7 @@ use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::preflight::{decode_db_response, BodyCodec};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 
