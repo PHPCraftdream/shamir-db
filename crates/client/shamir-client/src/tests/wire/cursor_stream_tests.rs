@@ -6,6 +6,7 @@ use futures::StreamExt;
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_builder::query::Query;
 use shamir_query_types::read::QueryResult;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{CursorId, DbRequest, DbResponse};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
@@ -28,7 +29,7 @@ async fn empty_first_page_publishes_cursor_before_fetch_completes() {
                 page: QueryResult::records_only(vec![]),
                 has_more: true,
             };
-            let payload = rmp_serde::to_vec_named(&page).expect("page");
+            let payload = wire_encode(&page).expect("page");
             let reply = ResponseEnvelope::ok(req.request_id, payload)
                 .to_msgpack()
                 .expect("response");
@@ -38,7 +39,7 @@ async fn empty_first_page_publishes_cursor_before_fetch_completes() {
                 .expect("fetch");
             let envelope = RequestEnvelope::from_msgpack(&fetch).expect("fetch envelope");
             assert!(matches!(
-                rmp_serde::from_slice::<DbRequest>(&envelope.req).unwrap(),
+                wire_decode::<DbRequest>(&envelope.req).unwrap(),
                 DbRequest::FetchNext { .. }
             ));
         };

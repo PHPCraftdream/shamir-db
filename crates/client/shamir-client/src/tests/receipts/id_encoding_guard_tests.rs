@@ -21,6 +21,7 @@ use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding};
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{QueryResult, ReadQuery, Select, Temporal};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_types::types::value::QueryValue;
@@ -177,7 +178,7 @@ async fn rv_client_5212ed16_id_encoding_without_refs_is_sent_unchanged() {
             .await
             .expect("execute frame");
         let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
-        let req: DbRequest = rmp_serde::from_slice(&env.req).expect("decode DbRequest");
+        let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { batch, .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");
         };
@@ -187,8 +188,7 @@ async fn rv_client_5212ed16_id_encoding_without_refs_is_sent_unchanged() {
             "caller-supplied Id encoding without refs must be sent unchanged"
         );
         let response = empty_batch_response("q");
-        let payload =
-            rmp_serde::to_vec_named(&DbResponse::Batch { response }).expect("encode response");
+        let payload = wire_encode(&DbResponse::Batch { response }).expect("encode response");
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
             .expect("encode envelope");
@@ -222,7 +222,7 @@ async fn rv_client_5212ed16_refs_with_name_encoding_stay_name() {
             .await
             .expect("execute frame");
         let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
-        let req: DbRequest = rmp_serde::from_slice(&env.req).expect("decode DbRequest");
+        let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
         let DbRequest::Execute { batch, .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");
         };
@@ -232,8 +232,7 @@ async fn rv_client_5212ed16_refs_with_name_encoding_stay_name() {
             "a Name-encoded ref-bearing batch must keep Name on the wire"
         );
         let response = empty_batch_response("q");
-        let payload =
-            rmp_serde::to_vec_named(&DbResponse::Batch { response }).expect("encode response");
+        let payload = wire_encode(&DbResponse::Batch { response }).expect("encode response");
         let bytes = ResponseEnvelope::ok(env.request_id, payload)
             .to_msgpack()
             .expect("encode envelope");

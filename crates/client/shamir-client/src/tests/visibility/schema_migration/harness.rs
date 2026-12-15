@@ -19,6 +19,7 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 use shamir_query_types::batch::{BatchOp, BatchResponse, QueryEntry};
 use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::decode_db_request;
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_tcp::framing::write_frame;
@@ -104,7 +105,7 @@ pub(crate) async fn respond<W: AsyncWriteExt + Unpin>(
     rid: Option<u32>,
     response: DbResponse,
 ) {
-    let payload = rmp_serde::to_vec_named(&response).expect("encode DbResponse");
+    let payload = wire_encode(&response).expect("encode DbResponse");
     let envelope = ResponseEnvelope::ok(rid, payload);
     write_frame(writer, &envelope.to_msgpack().expect("encode envelope"))
         .await

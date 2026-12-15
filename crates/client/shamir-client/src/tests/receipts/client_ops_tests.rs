@@ -11,6 +11,7 @@ use shamir_query_types::batch::{
     BatchOp, BatchRequest, BatchResponse, TransactionInfo, VisibilityPendingReason,
     VisibilityState, VisibilityWait,
 };
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::types::common::TMap;
 use shamir_types::types::value::QueryValue;
 use tokio::sync::oneshot;
@@ -69,7 +70,7 @@ fn response_with(
 }
 
 fn db_response_bytes(response: &DbResponse) -> Vec<u8> {
-    rmp_serde::to_vec_named(response).unwrap()
+    wire_encode(response).unwrap()
 }
 
 /// The mock transport: records the rmp-encoded request bytes and answers
@@ -84,12 +85,10 @@ fn logging_send(
     Result<(DbResponse, shamir_query_types::wire::preflight::BodyCodec), ClientError>,
 > {
     move |req: DbRequest| {
-        log.lock()
-            .unwrap()
-            .push(rmp_serde::to_vec_named(&req).unwrap());
+        log.lock().unwrap().push(wire_encode(&req).unwrap());
         let bytes = db_response_bytes(&response);
         std::future::ready(
-            rmp_serde::from_slice(&bytes)
+            wire_decode(&bytes)
                 .map(|decoded| {
                     (
                         decoded,
@@ -124,15 +123,12 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
     let registry = InternerCacheRegistry::new();
     let (batch_response, receipts) = execute_with_receipts_via(
         move |req: DbRequest| {
-            capture
-                .lock()
-                .unwrap()
-                .push(rmp_serde::to_vec_named(&req).unwrap());
-            let bytes = rmp_serde::to_vec_named(&DbResponse::Batch {
+            capture.lock().unwrap().push(wire_encode(&req).unwrap());
+            let bytes = wire_encode(&DbResponse::Batch {
                 response: response.clone(),
             })
             .unwrap();
-            std::future::ready(rmp_serde::from_slice(&bytes).map_err(ClientError::from))
+            std::future::ready(wire_decode(&bytes).map_err(ClientError::from))
         },
         Some(&registry),
         "db",
@@ -145,7 +141,7 @@ async fn execute_with_receipts_sends_one_implicit_execute_and_extracts() {
     // requested wait and transactional == false (decoded from wire bytes).
     let sent = log.lock().unwrap();
     assert_eq!(sent.len(), 1, "exactly one request");
-    let decoded: DbRequest = rmp_serde::from_slice(&sent[0]).unwrap();
+    let decoded: DbRequest = wire_decode(&sent[0]).unwrap();
     let DbRequest::Execute {
         query_version,
         db,
@@ -194,10 +190,7 @@ async fn transport_timeout_sends_exactly_once_and_never_replays() {
     let capture = log.clone();
     let result = execute_with_receipts_via(
         move |req: DbRequest| {
-            capture
-                .lock()
-                .unwrap()
-                .push(rmp_serde::to_vec_named(&req).unwrap());
+            capture.lock().unwrap().push(wire_encode(&req).unwrap());
             let state = Lifecycle::new();
             let (tx, rx) = oneshot::channel();
             let _ = state.pending.map.insert_sync(1, tx);
@@ -224,7 +217,7 @@ async fn transport_timeout_sends_exactly_once_and_never_replays() {
     );
     // Transport log: ONE Execute, no second attempt, no resend.
     assert_eq!(log.lock().unwrap().len(), 1);
-    let decoded: DbRequest = rmp_serde::from_slice(&log.lock().unwrap()[0]).unwrap();
+    let decoded: DbRequest = wire_decode(&log.lock().unwrap()[0]).unwrap();
     assert!(matches!(decoded, DbRequest::Execute { ref batch, .. } if !batch.transactional));
 }
 
@@ -279,7 +272,7 @@ async fn changes_since_sends_the_built_execute_request_and_decodes() {
         query_version,
         db,
         batch,
-    } = rmp_serde::from_slice(&sent[0]).unwrap()
+    } = wire_decode(&sent[0]).unwrap()
     else {
         panic!("expected Execute");
     };
@@ -319,10 +312,7 @@ async fn reconciliation_sends_the_exact_wait_for_visibility_requests() {
         async move {
             wait_for_visibility_via(
                 move |req: DbRequest| {
-                    capture
-                        .lock()
-                        .unwrap()
-                        .push(rmp_serde::to_vec_named(&req).unwrap());
+                    capture.lock().unwrap().push(wire_encode(&req).unwrap());
                     std::future::ready(Ok::<DbResponse, ClientError>(
                         DbResponse::VisibilityObserved {
                             version,
@@ -350,8 +340,8 @@ async fn reconciliation_sends_the_exact_wait_for_visibility_requests() {
     .unwrap();
     let sent = log.lock().unwrap();
     assert_eq!(sent.len(), 2, "one WaitForVisibility per repository");
-    let first: DbRequest = rmp_serde::from_slice(&sent[0]).unwrap();
-    let second: DbRequest = rmp_serde::from_slice(&sent[1]).unwrap();
+    let first: DbRequest = wire_decode(&sent[0]).unwrap();
+    let second: DbRequest = wire_decode(&sent[1]).unwrap();
     let DbRequest::WaitForVisibility {
         query_version,
         db,
