@@ -5,6 +5,7 @@ use super::super::wire_dictionary_scan_authorization::registered_helper_target;
 use super::super::wire_dictionary_scan_tests::{
     check_completeness, check_snapshot_sanity, Corpus, Snapshot, FIXED_ROOTS,
 };
+use super::super::wire_dictionary_scan_typegraph::snapshot_pinned_path;
 use super::wire_dictionary_scan_fixture_tests::{
     fixture_roots, fixture_scan_errors, fixture_snap_type, scan_of, scan_sources_with_errors,
     subscription_root_snap_types, SUBSCRIPTION_ROOT_STUBS_SRC,
@@ -108,7 +109,7 @@ fn fixture_cfg_attr_serde_default_is_rejected_as_cfg_attr() {
 fn fixture_path_decode_is_direct_id_path_without_named_fallback_helper() {
     let file = Path::new("src/read/filter/filter_enum.rs");
     let source = "pub struct DbRequest { a: crate::read::IdPath }";
-    let (scan, errs) = scan_sources_with_errors(&[(file.to_path_buf(), source)]);
+    let ((scan, _, _), errs) = scan_sources_with_errors(&[(file.to_path_buf(), source)]);
     assert!(errs.is_empty(), "direct IdPath field passes: {errs:?}");
     assert_eq!(scan["DbRequest"].fields[0].ty, "crate::read::IdPath");
     assert!(

@@ -3,12 +3,6 @@ use crate::read::{FieldId, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
-// Hand-calculated named-Serde bytes independently pin the current representation.
-const NAMED_EQ: &[u8] = &[
-    0x83, 0xa2, b'o', b'p', 0xa2, b'e', b'q', 0xa5, b'f', b'i', b'e', b'l', b'd', 0x91, 0x01, 0xa5,
-    b'v', b'a', b'l', b'u', b'e', 0xa1, b'y',
-];
-
 fn cases() -> Vec<(Filter, u8, &'static str)> {
     let path = || IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap();
     vec![
@@ -211,7 +205,7 @@ fn cases() -> Vec<(Filter, u8, &'static str)> {
 }
 
 #[test]
-fn all_filter_ids_have_numeric_prefix_and_unchanged_named_round_trips() {
+fn all_filter_ids_have_numeric_prefix_and_strict_named_refusal() {
     let cases = cases();
     assert_eq!(cases.len(), 27);
     for (sample, id, name) in cases {
@@ -223,16 +217,9 @@ fn all_filter_ids_have_numeric_prefix_and_unchanged_named_round_trips() {
             "numeric round trip for {id} ({name})"
         );
 
-        let named = rmp_serde::to_vec_named(&sample).unwrap();
-        let named_round_trip = rmp_serde::from_slice::<Filter>(&named).unwrap();
-        assert_eq!(
-            named_round_trip, sample,
-            "named round trip for {id} ({name})"
-        );
-        assert_eq!(
-            rmp_serde::to_vec_named(&named_round_trip).unwrap(),
-            named,
-            "named bytes changed for {id} ({name})"
+        assert!(
+            rmp_serde::to_vec_named(&sample).is_err(),
+            "named Filter serialization must refuse field paths for {id} ({name})"
         );
     }
     assert!(!crate::wire::codec::is_wire_mode());
@@ -360,14 +347,13 @@ fn filter_has_filter_specific_typed_error_contract() {
 }
 
 #[test]
-fn filter_named_golden_is_stable() {
-    // Numeric IdPath is retained in named mode; the named Filter uses [17].
+fn filter_named_serialization_refuses_field_paths() {
+    // Named Filter serialization strictly refuses numeric IdPath field paths.
     let sample = Filter::Eq {
         field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
         value: FilterValue::String("y".into()),
     };
-    assert_eq!(rmp_serde::to_vec_named(&sample).unwrap(), NAMED_EQ);
-    assert_eq!(rmp_serde::from_slice::<Filter>(NAMED_EQ).unwrap(), sample);
+    assert!(rmp_serde::to_vec_named(&sample).is_err());
     assert!(!crate::wire::codec::is_wire_mode());
 }
 

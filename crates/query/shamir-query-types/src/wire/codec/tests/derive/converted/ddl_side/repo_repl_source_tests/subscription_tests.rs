@@ -28,7 +28,7 @@
 //! all struct fields are strings, `TableRef`, `Option<Filter>` or enums).
 
 use crate::admin::{AlterSubscriptionOp, SubAction};
-use crate::read::filter::Filter;
+use crate::read::filter::{FieldId, Filter, IdPath};
 use crate::subscribe::{EventMask, SubscriptionSource};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -70,7 +70,7 @@ const SOURCE_EVENTS_PUT: &[u8] = &[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's
 const SOURCE_WITH_FILTER: &[u8] = &[
     0x83, //
     0x00, 0xa5, b'u', b's', b'e', b'r', b's', //
-    0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1, b'x', 0x01, 0x81, 0x05, 0xa1, b'y', //
+    0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'y', //
     0x02, 0x00,
 ];
 
@@ -195,7 +195,7 @@ fn subscription_source_has_exact_numeric_bytes() {
 
     let with_filter = SubscriptionSource {
         filter: Some(Filter::Eq {
-            field: vec!["x".into()],
+            field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
             value: crate::read::filter::FilterValue::String("y".into()),
         }),
         ..minimal.clone()
@@ -205,6 +205,7 @@ fn subscription_source_has_exact_numeric_bytes() {
         wire_decode::<SubscriptionSource>(SOURCE_WITH_FILTER).unwrap(),
         with_filter
     );
+    assert!(rmp_serde::to_vec_named(&with_filter).is_err());
 
     let put = SubscriptionSource {
         events: EventMask::Put,
@@ -217,10 +218,11 @@ fn subscription_source_has_exact_numeric_bytes() {
     );
 }
 
-/// Named (`rmp_serde` named-mode) behavior of all four types is untouched:
-/// the named bytes decode back to an equal value and re-encode stably.
+/// Named (`rmp_serde` named-mode) behavior: `SubAction`, `EventMask` and
+/// `AlterSubscriptionOp` still round-trip stably, while a `SubscriptionSource`
+/// carrying a field-path `Filter` is refused by named serialization.
 #[test]
-fn subscription_types_named_forms_round_trip_unchanged() {
+fn subscription_types_named_forms_round_trip_or_refuse_filter_path() {
     for action in [
         SubAction::Pause,
         SubAction::Resume,
@@ -249,15 +251,12 @@ fn subscription_types_named_forms_round_trip_unchanged() {
     let source = SubscriptionSource {
         table: crate::TableRef::new("users"),
         filter: Some(Filter::Eq {
-            field: vec!["x".into()],
+            field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
             value: crate::read::filter::FilterValue::String("y".into()),
         }),
         events: EventMask::Put,
     };
-    let named = rmp_serde::to_vec_named(&source).unwrap();
-    let back: SubscriptionSource = rmp_serde::from_slice(&named).unwrap();
-    assert_eq!(back, source);
-    assert_eq!(rmp_serde::to_vec_named(&back).unwrap(), named);
+    assert!(rmp_serde::to_vec_named(&source).is_err());
 }
 
 fn assert_sub_action_rejected(bytes: &[u8], expected: Expected) {

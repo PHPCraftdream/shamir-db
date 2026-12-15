@@ -1,5 +1,5 @@
 use crate::read::{FieldId, IdPath, SelectExpr};
-use crate::wire::codec::{StrictIdsError, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

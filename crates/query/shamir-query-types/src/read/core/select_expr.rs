@@ -1,6 +1,7 @@
 //! SelectExpr — simple expressions for computed fields.
 
-use crate::read::{FilterExpr, FilterExprOp, FilterValue, IdPath};
+use crate::read::filter::{FilterExpr, FilterExprOp, FilterValue};
+use crate::read::IdPath;
 use crate::wire::codec::WireCodec;
 
 /// Simple expressions (for future expansion)

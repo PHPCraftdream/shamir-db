@@ -10,7 +10,7 @@ pub mod fn_call;
 #[cfg(test)]
 mod tests;
 
-pub use crate::read::core::field_path::{FieldPath, IdPath};
+pub use crate::read::core::field_path::{FieldId, FieldPath, IdPath};
 pub use cond::Cond;
 pub use filter_enum::{
     check_filter_depth, check_filter_depth_at, check_filter_value_depth, check_select_expr_depth,

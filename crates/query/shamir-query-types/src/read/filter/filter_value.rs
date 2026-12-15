@@ -77,7 +77,7 @@ impl<'de> Deserialize<'de> for FilterValue {
 mod named {
     use serde::Serialize;
 
-    use super::{Cond, FilterExpr, FilterValue, FnCall, IdPath};
+    use super::{Cond, FilterExpr, FilterValue, FnCall};
 
     #[derive(Serialize)]
     #[serde(untagged)]

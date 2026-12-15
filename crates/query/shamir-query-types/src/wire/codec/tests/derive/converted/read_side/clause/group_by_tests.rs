@@ -1,5 +1,5 @@
 use crate::read::filter::Filter;
-use crate::read::GroupBy;
+use crate::read::{FieldId, GroupBy, IdPath};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode};
 use serde::{Deserialize, Serialize};
@@ -20,12 +20,13 @@ const GROUP_EMPTY: &[u8] = &[0x81, 0x00, 0x90];
 // recount 2: map header + field id + outer array + path array + string marker/data (5) = 9.
 const GROUP_TEAM: &[u8] = &[0x81, 0x00, 0x91, 0x91, 0xa4, b't', b'e', b'a', b'm'];
 
-// Grouping fields plus the exact Filter::Eq oracle payload borrowed from filter/filter_tests.rs:243-264.
-// This GroupBy frame is 22 bytes; recount 1: GroupBy prefix+fields (9) + having key (1) + Filter (12) = 22;
-// recount 2: map/key/arrays/team (9) + key (1) + Filter map/id/payload/string values (12) = 22.
+// Grouping fields plus the exact Filter::Eq oracle payload borrowed from filter/filter_tests.rs:232-240.
+// GROUP fields keep the named API unchanged, while the Filter path encodes as a numeric ID.
+// This GroupBy frame is 21 bytes; recount 1: GroupBy prefix+fields (9) + having key (1) + Filter (11) = 21;
+// recount 2: map/key/arrays/team (9) + key (1) + Filter map/id/payload/string values (11) = 21.
 const GROUP_TEAM_HAVING_EQ: &[u8] = &[
-    0x82, 0x00, 0x91, 0x91, 0xa4, b't', b'e', b'a', b'm', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1,
-    b'x', 0x01, 0x81, 0x05, 0xa1, b'y',
+    0x82, 0x00, 0x91, 0x91, 0xa4, b't', b'e', b'a', b'm', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x01,
+    0x01, 0x81, 0x05, 0xa1, b'y',
 ];
 
 fn assert_oracle(value: GroupBy, twin: GroupByTwin, golden: &[u8]) {
@@ -64,18 +65,22 @@ fn group_by_empty_and_nonempty_paths_have_exact_bytes_with_having_absent() {
         GROUP_TEAM,
     );
     let having = Filter::Eq {
-        field: vec!["x".into()],
+        field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
         value: crate::read::filter::FilterValue::String("y".into()),
     };
     let with_having = GroupBy {
         fields: vec![vec!["team".into()]],
         having: Some(having.clone()),
     };
-    let with_having_twin = GroupByTwin {
-        fields: vec![vec!["team".into()]],
-        having: Some(having),
-    };
-    assert_oracle(with_having, with_having_twin, GROUP_TEAM_HAVING_EQ);
+    assert_eq!(
+        wire_encode(&with_having).unwrap(),
+        &GROUP_TEAM_HAVING_EQ[..]
+    );
+    assert_eq!(
+        wire_decode::<GroupBy>(GROUP_TEAM_HAVING_EQ).unwrap(),
+        with_having
+    );
+    assert!(rmp_serde::to_vec_named(&with_having).is_err());
 }
 
 fn assert_error(bytes: &[u8], expected: Expected) {
@@ -97,5 +102,6 @@ fn group_by_rejects_unknown_member_and_non_map_struct_frames() {
 }
 
 // Derive anchors: fields/having attrs are read/clause/group_by.rs:7-16; FieldPath is Vec<String>
-// at read/core/field_path.rs:1-2. The nested Filter payload is copied from the Filter::Eq golden
-// at filter/filter_tests.rs:243-251 (bytes 81 00 82 00 91 a1 78 01 81 05 a1 79).
+// at read/core/field_path.rs:1-2. GROUP fields keep the named API unchanged, while the nested Filter
+// path encodes as a numeric ID; the Filter::Eq payload is copied from the golden at
+// filter/filter_tests.rs:232-240 (bytes 81 00 82 00 91 01 01 81 05 a1 79).

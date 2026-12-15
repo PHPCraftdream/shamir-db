@@ -36,7 +36,7 @@ fn nested_query() -> ReadQuery {
 }
 
 #[test]
-fn read_query_nested_filter_cond_has_exact_numeric_and_named_bytes() {
+fn read_query_nested_filter_cond_has_exact_numeric_bytes_and_named_refusal() {
     let value = nested_query();
     // ReadQuery fields 0=from, 1=select, 2=where. The nested condition is
     // Filter -> FilterValue::Cond -> Cond -> Filter, with every map expanded.
@@ -46,23 +46,9 @@ fn read_query_nested_filter_cond_has_exact_numeric_and_named_bytes() {
         0x09, 0x81, 0x00, 0x91, 0x15, 0x01, 0x81, 0x05, 0xa5, b'r', b'e', b'a', b'd', b'y', 0x02,
         0x00,
     ];
-    const NAMED: &[u8] = &[
-        0x83, 0xa4, b'f', b'r', b'o', b'm', 0xa5, b'u', b's', b'e', b'r', b's', 0xa6, b's', b'e',
-        b'l', b'e', b'c', b't', 0x82, 0xa5, b'i', b't', b'e', b'm', b's', 0x91, 0x81, 0xa4, b't',
-        b'y', b'p', b'e', 0xa3, b'a', b'l', b'l', 0xa8, b'd', b'i', b's', b't', b'i', b'n', b'c',
-        b't', 0xc2, 0xa5, b'w', b'h', b'e', b'r', b'e', 0x83, 0xa2, b'o', b'p', 0xa2, b'e', b'q',
-        0xa5, b'f', b'i', b'e', b'l', b'd', 0x91, 0x02, 0xa5, b'v', b'a', b'l', b'u', b'e', 0x81,
-        0xa5, b'$', b'c', b'o', b'n', b'd', 0x83, 0xa2, b'i', b'f', 0x82, 0xa2, b'o', b'p', 0xa7,
-        b'i', b's', b'_', b'n', b'u', b'l', b'l', 0xa5, b'f', b'i', b'e', b'l', b'd', 0x91, 0x15,
-        0xa4, b't', b'h', b'e', b'n', 0xa5, b'r', b'e', b'a', b'd', b'y', 0xa4, b'e', b'l', b's',
-        b'e', 0xc0,
-    ];
-
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<ReadQuery>(NUMERIC).unwrap(), value);
-    let named = rmp_serde::to_vec_named(&value).unwrap();
-    assert_eq!(named, NAMED);
-    assert_eq!(rmp_serde::from_slice::<ReadQuery>(NAMED).unwrap(), value);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
     assert!(!crate::wire::codec::is_wire_mode());
 }
 
@@ -118,7 +104,7 @@ fn populated_query() -> ReadQuery {
         }),
         order_by: Some(crate::read::OrderBy {
             items: vec![OrderByItem {
-                field: IdPath::new(vec![FieldId::new(23).unwrap()]).unwrap(),
+                field: vec!["sort-key".into()],
                 direction: OrderDirection::Desc,
                 nulls: Some(NullsOrder::Last),
             }],
