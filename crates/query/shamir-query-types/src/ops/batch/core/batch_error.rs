@@ -119,8 +119,8 @@ pub enum BatchError {
     /// answer bug into a caught, explicit plan-time error.
     InvalidWhenFilter { alias: String, message: String },
 
-    /// #663: a `$cond` marker embedded inside a write value
-    /// (`InsertOp.values`/`UpdateOp.set`/`SetOp.{key,value}`) has a
+    /// #663: a `$cond` marker embedded inside an executable write operand
+    /// (`UpdateOp.set`/`SetOp.{key,value}`) has a
     /// `condition` that contains an old record-field-based comparison
     /// variant.
     ///

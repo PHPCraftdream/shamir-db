@@ -172,8 +172,7 @@ fn unknown_operation_fields_name_the_typo() {
         ),
         (
             r#"{
-                "insert_into": "t",
-                "values": [],
+                "from": "t",
                 "return_results": true
             }"#,
             "return_results",
@@ -281,13 +280,9 @@ fn user_data_and_entry_metadata_remain_open() {
                     "field": ["x"]
                 }
             },
-            "other": {
-                "insert_into": "t",
-                "values": [
-                    {
-                        "arbitrary_field": 2
-                    }
-                ]
+            "read_other": {
+                "from": "t",
+                "select": {"items": [{"type": "all"}], "distinct": false}
             },
             "nested": {
                 "batch": {

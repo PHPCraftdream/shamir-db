@@ -253,9 +253,9 @@ fn insert_record_query_entry(data_map: &[u8]) -> Vec<u8> {
         0x82,                    // InsertOp map2
         id(IDS.insert_op_insert_into),
         0xa1,
-        0x74,                     // insert_into = "t"
-        id(IDS.insert_op_values), // values = [one record map]
-        0x91,                     // fixarray1
+        0x74,                               // insert_into = "t"
+        id(IDS.insert_op_values_tombstone), // tombstoned member 1
+        0x91,                               // fixarray1
     ];
     bytes.extend_from_slice(data_map);
     bytes.extend_from_slice(&[

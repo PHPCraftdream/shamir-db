@@ -143,7 +143,12 @@ fn id_table_matches_wire_dictionary_declaration_positions() {
             "insert_into",
             IDS.insert_op_insert_into,
         ),
-        ("InsertOp", "fields", "values", IDS.insert_op_values),
+        (
+            "InsertOp",
+            "fields",
+            "values",
+            IDS.insert_op_values_tombstone,
+        ),
         ("FilterValue", "variants", "Int", IDS.filter_value_int),
     ];
 
@@ -199,7 +204,7 @@ fn id_table_matches_wire_dictionary_declaration_positions() {
             &mut failures,
         );
     }
-    // InsertOp.values is already pinned exactly once via list_pins above.
+    // InsertOp.values is pinned to declaration index 1 as a retired tombstone.
     assert!(
         failures.is_empty(),
         "snapshot pin failures:\n{}",

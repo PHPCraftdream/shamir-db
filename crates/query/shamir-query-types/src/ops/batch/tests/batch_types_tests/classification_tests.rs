@@ -8,11 +8,20 @@ use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding, SubBatchOp,
 };
 use crate::filter::FilterValue;
+use crate::write::InsertOp;
+use crate::TableRef;
 
 use super::batch_types_tests::roundtrip_op;
 
-// ========================================================================
-// BatchOp::is_write() — follower read-only gate classification (PR1)
+fn typed_insert() -> BatchOp {
+    BatchOp::Insert(InsertOp {
+        insert_into: TableRef::new("users"),
+        records_idmsgpack: vec![],
+        select: None,
+        on_conflict: None,
+    })
+}
+
 // ========================================================================
 //
 // is_write() is the symmetric counterpart of is_admin(): it classifies
@@ -61,7 +70,7 @@ fn is_write_read_is_false() {
 
 #[test]
 fn is_write_insert_is_true() {
-    let op = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    let op = typed_insert();
     assert!(matches!(op, BatchOp::Insert(_)));
     assert!(op.is_write());
 }
@@ -108,7 +117,7 @@ fn required_access_read_is_read_action() {
 
 #[test]
 fn required_access_insert_is_create_action() {
-    let op = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    let op = typed_insert();
     assert!(matches!(op, BatchOp::Insert(_)));
     let (action, path) = op.required_access("mydb").expect("Insert has a table_ref");
     assert_eq!(action, Action::Create);
@@ -121,11 +130,15 @@ fn required_access_insert_is_create_action() {
 /// requirement (never a downgrade).
 #[test]
 fn on_conflict_insert_additionally_requires_read() {
-    let op = roundtrip_op(mpack!({
-        "insert_into": "users",
-        "values": [{"name": "Alice"}],
-        "on_conflict": {"target": ["name"], "action": "select"}
-    }));
+    let op = BatchOp::Insert(InsertOp {
+        insert_into: TableRef::new("users"),
+        records_idmsgpack: vec![],
+        select: None,
+        on_conflict: Some(crate::write::InsertConflict {
+            target: vec!["name".to_string()],
+            action: crate::write::ConflictAction::Select,
+        }),
+    });
     assert!(matches!(op, BatchOp::Insert(_)));
     let extra = op.additional_required_access("mydb");
     assert_eq!(extra.len(), 1);
@@ -141,7 +154,7 @@ fn on_conflict_insert_additionally_requires_read() {
 /// #2196 must not change semantics for today's Create-only inserts.
 #[test]
 fn plain_insert_has_no_additional_required_access() {
-    let op = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    let op = typed_insert();
     assert!(op.additional_required_access("mydb").is_empty());
 }
 
@@ -206,7 +219,7 @@ fn required_access_none_for_batch_and_subscribe() {
     // Batch/Subscribe/Unsubscribe have no table_ref() either, despite
     // carrying table-shaped data internally (recursion / grant markers
     // handle their own authorization elsewhere).
-    let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    let inner_insert = typed_insert();
     let sub_batch = SubBatchOp {
         batch: single_query_batch("inner", inner_insert),
         bind: TMap::default(),
@@ -272,7 +285,7 @@ fn is_write_subbatch_with_only_reads_is_false() {
 #[test]
 fn is_write_subbatch_with_read_and_insert_is_true() {
     let inner_read = roundtrip_op(mpack!({"from": "users"}));
-    let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    let inner_insert = typed_insert();
     let mut queries: TMap<String, QueryEntry> = TMap::default();
     queries.insert(
         "r".to_string(),
@@ -323,7 +336,7 @@ fn is_write_subbatch_with_read_and_insert_is_true() {
 fn is_write_nested_subbatch_depth_2_is_true() {
     // Depth-2 nesting: outer sub-batch wraps an inner sub-batch that
     // contains an Insert. The recursion must reach down two levels.
-    let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    let inner_insert = typed_insert();
     let inner_batch = BatchOp::Batch(SubBatchOp {
         batch: single_query_batch("i", inner_insert),
         bind: TMap::default(),
@@ -367,7 +380,7 @@ fn is_write_for_each_with_write_body_and_zero_iterations_is_true() {
     // write. This is the exact edge case ADR Decision 5 calls out: the
     // pessimistic (maximal-branch) model classifies over the full static
     // body, independent of runtime iteration count (including 0).
-    let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    let inner_insert = typed_insert();
     let fe = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
         bind_row: "row".to_string(),
@@ -385,7 +398,7 @@ fn is_write_nested_for_each_depth_2_is_true() {
     // Depth-2 nesting: outer ForEach wraps a plain sub-batch that contains
     // an inner ForEach whose body has an Insert. The recursion must reach
     // down two levels, mirroring `is_write_nested_subbatch_depth_2_is_true`.
-    let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    let inner_insert = typed_insert();
     let inner_for_each = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
         bind_row: "row".to_string(),
@@ -407,7 +420,7 @@ fn required_access_none_for_for_each() {
     // ForEach carries no table_ref() either -- mirrors
     // `required_access_none_for_batch_and_subscribe` -- its body's ops are
     // authorized recursively at execution time, once per iteration.
-    let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
+    let inner_insert = typed_insert();
     let fe = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
         bind_row: "row".to_string(),
@@ -757,8 +770,9 @@ fn list_activity_serde_and_classify() {
 fn activity_name_vocabulary_is_pinned() {
     let read = roundtrip_op(mpack!({"from": "users"}));
     assert_eq!(read.activity_name(), "read");
+    let typed = typed_insert();
+    assert_eq!(typed.activity_name(), "write");
     for wire in [
-        mpack!({"insert_into": "users", "values": []}),
         mpack!({"update": "users", "set": {}}),
         mpack!({"set": "users", "key": {"id": 1_i64}, "value": {"name": "x"}}),
         mpack!({"delete_from": "users", "where": {"op": "eq", "field": ["id"], "value": 1_i64}}),

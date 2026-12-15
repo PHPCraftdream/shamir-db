@@ -23,24 +23,21 @@ use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::{ConflictAction, InsertConflict, InsertOp};
 use crate::TableRef;
-use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 /// The accepted select-form frame (task #2196): `InsertOp { insert_into:
-/// "users", values: [{"qty": 1}], records_idmsgpack: [], select: None,
+/// "users", records_idmsgpack: [], select: None,
 /// on_conflict: Some(InsertConflict { target: ["name"], action: Select }) }`.
-/// 27 bytes; recount: [83 header = 1] + [00 + a5"users" = 7] +
-/// [01 + 91 81 a3"qty" 01 = 8] + [04 + 82 00 91 a4"name" 01 00 = 11].
+/// 19 bytes: [83 header = 1] + [00 + a5"users" = 7] + [04 + 82 00 91 a4"name" 01 00 = 11].
 const INSERT_ONCONFLICT_SELECT: &[u8] = &[
-    0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0x00,
+    0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm',
+    b'e', 0x01, 0x00,
 ];
 
 /// Unknown action id: the accepted frame with the `action` slot carrying
 /// declaration id 1, which `ConflictAction` does not declare.
 const INSERT_ONCONFLICT_UNKNOWN_ACTION: &[u8] = &[
-    0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0x01,
+    0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0xc4, 0x06, 0x81, 0xc4, 0x01, 0x01,
+    0x07, 0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0x01,
 ];
 
 /// Wrong slot: the NIL marker at the numeric variant site of
@@ -48,25 +45,20 @@ const INSERT_ONCONFLICT_UNKNOWN_ACTION: &[u8] = &[
 /// id; nil is serde `invalid_type` at the enum site, the `Decode` class on
 /// both the Rust and the TypeScript decoder).
 const INSERT_ONCONFLICT_WRONG_SLOT: &[u8] = &[
-    0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0xc0,
+    0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0xc4, 0x06, 0x81, 0xc4, 0x01, 0x01,
+    0x07, 0x04, 0x82, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0xc0,
 ];
 
 /// Truncated: the accepted frame cut INSIDE the `on_conflict` payload, after
 /// the `InsertConflict` map header.
 const INSERT_ONCONFLICT_TRUNCATED: &[u8] = &[
-    0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
-    0x04, 0x82,
+    0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x91, 0xc4, 0x06, 0x81, 0xc4, 0x01, 0x01,
+    0x07, 0x04, 0x82,
 ];
 
 fn insert_on_conflict_select() -> InsertOp {
     InsertOp {
         insert_into: TableRef::new("users"),
-        values: vec![QueryValue::Map({
-            let mut value = TMap::default();
-            value.insert("qty".to_string(), QueryValue::Int(1));
-            value
-        })],
         records_idmsgpack: Vec::new(),
         select: None,
         on_conflict: Some(InsertConflict {

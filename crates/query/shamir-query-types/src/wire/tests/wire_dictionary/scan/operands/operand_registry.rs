@@ -62,7 +62,6 @@ const ROWS: &[(&str, SlotClass)] = &[
     // Executable slots — operands decoded as filter grammar. QueryValue
     // write slots first (same classes as before), then every reachable
     // FilterValue-typed edge.
-    ("InsertOp.values", SlotClass::Executable),
     ("UpdateOp.set", SlotClass::Executable),
     ("SetOp.key", SlotClass::Executable),
     ("SetOp.value", SlotClass::Executable),

@@ -2,7 +2,7 @@ use shamir_types::mpack;
 
 use crate::batch::BatchOp;
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::write::{InsertOp, SetOp, UpdateOp};
+use crate::write::{SetOp, UpdateOp};
 use crate::TableRef;
 
 #[test]
@@ -36,7 +36,6 @@ fn numeric_write_slots_roundtrip_contextual_refs_and_literal_ref_maps() {
 fn standalone_ref_in_literal_slot_is_not_mistaken_for_operand() {
     let op = BatchOp::Insert(InsertOp {
         insert_into: TableRef::new("users"),
-        values: vec![mpack!({ "$ref": [ "email" ] })],
         records_idmsgpack: Vec::new(),
         select: None,
         on_conflict: None,
@@ -47,19 +46,8 @@ fn standalone_ref_in_literal_slot_is_not_mistaken_for_operand() {
 }
 
 #[test]
-fn insert_update_slots_preserve_literal_ref_maps() {
+fn update_slots_preserve_literal_ref_maps() {
     let row = mpack!({ "literal": { "$ref": [ "email" ] }, "number": 42 });
-    let insert = InsertOp {
-        insert_into: TableRef::new("users"),
-        values: vec![row.clone()],
-        records_idmsgpack: Vec::new(),
-        select: None,
-        on_conflict: None,
-    };
-    let bytes = rmp_serde::to_vec_named(&insert).unwrap();
-    let decoded: InsertOp = rmp_serde::from_slice(&bytes).unwrap();
-    assert_eq!(decoded.values, vec![row.clone()]);
-
     let update = UpdateOp {
         update: TableRef::new("users"),
         where_clause: None,

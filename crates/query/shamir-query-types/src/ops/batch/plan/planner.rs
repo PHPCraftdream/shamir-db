@@ -391,11 +391,9 @@ impl BatchPlanner {
             BatchOp::Delete(delete) => {
                 Self::extract_deps_from_filter(&delete.where_clause, &mut deps, 0)?;
             }
-            BatchOp::Insert(insert) => {
-                for value in &insert.values {
-                    Self::extract_deps_from_value(value, &mut deps, alias, 0)?;
-                }
-            }
+            // Insert records are opaque storage-compatible MessagePack BINs;
+            // dependencies embedded in their bytes are intentionally not scanned.
+            BatchOp::Insert(_insert) => {}
             // Stored-procedure call: scan positional params for `$query` refs
             // so a Call participates in the topological order (runs after any
             // query whose result it consumes as an argument).
@@ -426,8 +424,7 @@ impl BatchPlanner {
         Ok(deps)
     }
 
-    /// Extract dependencies from a write-row `QueryValue`
-    /// (`InsertOp.values[i]`/`UpdateOp.set`/`SetOp.{key,value}`).
+    /// Extract dependencies from an update/set write-value `QueryValue`.
     ///
     /// #641 fix: `$query` detection used to be LOOSE (`map.get("$query")`
     /// anywhere, no recursion into `$fn`/`$cond`/`$expr` operands), so a
