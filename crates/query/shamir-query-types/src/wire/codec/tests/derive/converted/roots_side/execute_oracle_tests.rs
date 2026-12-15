@@ -300,19 +300,14 @@ const READ_QUERY_PLAIN_NUMERIC: &[u8] = &[
     0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01, 0xc2,
 ];
 
-/// Numeric `Filter::IsNull {field: ["active"]}`: `{9: {0: ["active"]}}`.
-/// Recount: 1+1 + 1+1+ (1+1+7) = 12 bytes.
-const FILTER_IS_NULL_NUMERIC: &[u8] = &[
-    0x81, 0x09, 0x81, 0x00, 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
-];
+/// Numeric `Filter::IsNull {field: [1]}`: `{9: {0: [1]}}`.
+/// Recount: 1+1 + 1+1+ (1+1+1) = 7 bytes.
+const FILTER_IS_NULL_NUMERIC: &[u8] = &[0x81, 0x09, 0x81, 0x00, 0x91, 0x01];
 
-/// Numeric `Filter::Eq {field: ["status"], value: String("active")}`:
-/// `{0: {0: ["status"], 1: {5: "active"}}}`.
-/// Recount: 81 00(2) 82(1) [00 + 91 a6"status" = 9] [01 + 81 05 a6"active"
-///   = 10] = 22 bytes.
+/// Numeric `Filter::Eq {field: [1], value: String("active")}`:
+/// `{0: {0: [1], 1: {5: "active"}}}`. 16 bytes.
 const FILTER_EQ_NUMERIC: &[u8] = &[
-    0x81, 0x00, 0x82, 0x00, 0x91, 0xa6, b's', b't', b'a', b't', b'u', b's', 0x01, 0x81, 0x05, 0xa6,
-    b'a', b'c', b't', b'i', b'v', b'e',
+    0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
 ];
 
 /// Named `Filter::Eq {field: ["status"], value: String("active")}` — the

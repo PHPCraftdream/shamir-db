@@ -216,11 +216,11 @@ fn all_filter_ids_have_numeric_prefix_and_strict_named_refusal() {
             numeric_round_trip, sample,
             "numeric round trip for {id} ({name})"
         );
-
         assert!(
             rmp_serde::to_vec_named(&sample).is_err(),
-            "named Filter serialization must refuse field paths for {id} ({name})"
+            "Filter must refuse named serialization for {id} ({name})"
         );
+
     }
     assert!(!crate::wire::codec::is_wire_mode());
 }
@@ -327,7 +327,8 @@ fn filter_has_filter_specific_typed_error_contract() {
     );
     assert_filter_error(&[0x81, 0xa1, b'x', 0xc0], Expected::InvalidIdentifier);
     assert_filter_error(&[0xa1, b'x'], Expected::InvalidShape);
-    assert_filter_error(&[0x81, 0x00, 0x01], Expected::Decode);
+    assert_filter_error(&[0x81, 0x00, 0x81, 0x01, 0xc0], Expected::Decode);
+    assert_filter_error(&[0x81, 0x00, 0x81, 0x00, 0x81, 0x00, 0x91, 0x01], Expected::Decode);
     assert_filter_error(
         &[
             0x81, 0xd0, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'y',
@@ -348,12 +349,18 @@ fn filter_has_filter_specific_typed_error_contract() {
 
 #[test]
 fn filter_named_serialization_refuses_field_paths() {
-    // Named Filter serialization strictly refuses numeric IdPath field paths.
+    // Numeric-only Filter must refuse even in a mixed named parent tree.
     let sample = Filter::Eq {
         field: IdPath::new(vec![FieldId::new(17).unwrap()]).unwrap(),
         value: FilterValue::String("y".into()),
     };
     assert!(rmp_serde::to_vec_named(&sample).is_err());
+    // The legacy named source-map form is refused by the strict wire decoder.
+    assert!(wire_decode::<Filter>(&[
+        0x83, 0xa2, b'o', b'p', 0xa2, b'e', b'q', 0xa5, b'f', b'i', b'e', b'l', b'd', 0x91, 0xa1,
+        b'x', 0xa5, b'v', b'a', b'l', b'u', b'e', 0x01,
+    ])
+    .is_err());
     assert!(!crate::wire::codec::is_wire_mode());
 }
 

@@ -2,12 +2,12 @@ use crate::filter::filter_enum::{check_filter_depth, Filter, MAX_FILTER_DEPTH};
 use crate::filter::{Cond, FieldId, FilterValue, IdPath};
 
 fn roundtrip_filter(f: &Filter) -> Filter {
-    let bytes = rmp_serde::to_vec_named(f).unwrap();
-    rmp_serde::from_slice(&bytes).unwrap()
+    let bytes = crate::wire::codec::wire_encode(f).unwrap();
+    crate::wire::codec::wire_decode(&bytes).unwrap()
 }
 
 #[test]
-fn nested_filter_unknown_key_is_a_compatibility_exemption() {
+fn nested_filter_unknown_key_is_rejected() {
     let value = serde_json::json!({
         "op": "and",
         "filters": [
@@ -18,12 +18,11 @@ fn nested_filter_unknown_key_is_a_compatibility_exemption() {
             }
         ]
     });
-    let filter: Filter = serde_json::from_value(value).unwrap();
-    assert!(matches!(filter, Filter::And { .. }));
+    assert!(serde_json::from_value::<Filter>(value).is_err());
 }
 
 #[test]
-fn persisted_conditional_filter_accepts_future_fields() {
+fn persisted_conditional_filter_rejects_unknown_filter_fields() {
     let value = serde_json::json!({
         "$cond": {
             "if": {
@@ -41,8 +40,7 @@ fn persisted_conditional_filter_accepts_future_fields() {
         }
     });
     let bytes = rmp_serde::to_vec_named(&value).unwrap();
-    let decoded: FilterValue = rmp_serde::from_slice(&bytes).unwrap();
-    assert!(matches!(decoded, FilterValue::Cond { .. }));
+    assert!(rmp_serde::from_slice::<FilterValue>(&bytes).is_err());
 }
 
 #[test]
@@ -131,7 +129,7 @@ fn vector_similarity_back_compat_old_payload_without_ef_fields() {
         ef_search: None,
         oversample: None,
     };
-    let old_bytes = rmp_serde::to_vec_named(&bare).unwrap();
+    let old_bytes = crate::wire::codec::wire_encode(&bare).unwrap();
     // Sanity: the bytes must NOT contain the ef_search / oversample keys.
     let hex: String = old_bytes.iter().map(|b| format!("{:02x}", b)).collect();
     assert!(
@@ -143,8 +141,8 @@ fn vector_similarity_back_compat_old_payload_without_ef_fields() {
         "pre-V1.1 payload must omit oversample key; bytes={hex}"
     );
     // Decode back — both fields default to None.
-    let f: Filter = rmp_serde::from_slice(&old_bytes)
-        .expect("old VectorSimilarity payload must deserialize (back-compat)");
+    let f: Filter = crate::wire::codec::wire_decode(&old_bytes)
+        .expect("old numeric VectorSimilarity payload must deserialize");
     match f {
         Filter::VectorSimilarity {
             ef_search,
@@ -168,8 +166,8 @@ fn vector_similarity_with_ef_and_oversample_round_trip() {
         ef_search: Some(400),
         oversample: Some(2.0),
     };
-    let bytes = rmp_serde::to_vec_named(&f).unwrap();
-    let f2: Filter = rmp_serde::from_slice(&bytes).unwrap();
+    let bytes = crate::wire::codec::wire_encode(&f).unwrap();
+    let f2: Filter = crate::wire::codec::wire_decode(&bytes).unwrap();
     assert_eq!(f, f2);
 }
 
@@ -184,7 +182,7 @@ fn vector_similarity_none_fields_omitted_from_wire() {
         ef_search: None,
         oversample: None,
     };
-    let bytes = rmp_serde::to_vec_named(&f).unwrap();
+    let bytes = crate::wire::codec::wire_encode(&f).unwrap();
     let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
     assert!(
         !hex.contains("65665f736561726368"),

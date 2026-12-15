@@ -228,6 +228,16 @@ mod wire {
                     }
                 }
 
+                fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                }
+                fn visit_borrowed_bytes<E: Error>(self, _: &'de [u8]) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                }
+                fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                }
+
                 fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
                     Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
                 }
@@ -258,7 +268,7 @@ mod wire {
                             }
                             value = Some(map.next_value()?);
                         } else {
-                            let _: IgnoredAny = map.next_value()?;
+                            return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER));
                         }
                     }
                     value
@@ -310,9 +320,7 @@ mod wire {
                                 }
                                 path = Some(map.next_value::<Option<String>>()?);
                             }
-                            _ => {
-                                let _: IgnoredAny = map.next_value()?;
-                            }
+                            _ => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
                         }
                     }
                     Ok(QueryRefFields {
@@ -429,11 +437,7 @@ mod wire {
                 .ok_or_else(|| A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))?
                 .0;
             if id == 0 {
-                map.next_value::<()>()?;
-                if map.next_key::<IgnoredAny>()?.is_some() {
-                    return Err(A::Error::custom(EXTERNAL_ENUM_MULTIPLE_ENTRIES));
-                }
-                return Ok(FilterValue::Null);
+                return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE));
             }
             let value = match id {
                 1 => map.next_value().map(FilterValue::Bool),

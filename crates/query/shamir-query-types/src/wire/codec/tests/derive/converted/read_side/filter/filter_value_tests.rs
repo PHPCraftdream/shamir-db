@@ -106,11 +106,16 @@ fn all_filter_value_ids_round_trip_and_preserve_named_bytes() {
             assert_eq!(&numeric[..2], &[0x81, id]);
         }
         assert_eq!(wire_decode::<FilterValue>(numeric_golden).unwrap(), value);
-        let named = rmp_serde::to_vec_named(&value).unwrap();
-        assert_eq!(named, named_golden, "named FilterValue id {id}");
-        let named_round_trip = rmp_serde::from_slice::<FilterValue>(&named).unwrap();
-        assert_eq!(named_round_trip, value);
-        assert_eq!(rmp_serde::to_vec_named(&named_round_trip).unwrap(), named);
+        let named = rmp_serde::to_vec_named(&value);
+        if id == 11 {
+            assert!(named.is_err(), "named Cond containing Filter must refuse");
+        } else {
+            let named = named.unwrap();
+            assert_eq!(named, named_golden, "named FilterValue id {id}");
+            let named_round_trip = rmp_serde::from_slice::<FilterValue>(&named).unwrap();
+            assert_eq!(named_round_trip, value);
+            assert_eq!(rmp_serde::to_vec_named(&named_round_trip).unwrap(), named);
+        }
     }
     assert!(!crate::wire::codec::is_wire_mode());
 }

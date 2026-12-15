@@ -77,6 +77,8 @@ fn group_by_empty_and_nonempty_paths_have_exact_bytes_with_having_absent() {
         wire_decode::<GroupBy>(GROUP_TEAM_HAVING_EQ).unwrap(),
         with_having
     );
+    // Named source-map Filter bytes are refused by the strict wire entry.
+    assert!(wire_decode::<Filter>(&[0x81, 0xa2, b'o', b'p', 0xa2, b'e', b'q']).is_err());
     assert!(rmp_serde::to_vec_named(&with_having).is_err());
 }
 

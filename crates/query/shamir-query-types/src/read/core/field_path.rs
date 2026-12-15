@@ -71,8 +71,27 @@ impl IdPath {
 
 impl<'de> Deserialize<'de> for IdPath {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let segments = Vec::<FieldId>::deserialize(deserializer)?;
-        Self::new(segments).ok_or_else(|| serde::de::Error::custom("field path must not be empty"))
+        struct PathVisitor;
+        impl<'de> Visitor<'de> for PathVisitor {
+            type Value = IdPath;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a nonempty array of field identifiers")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut segments = Vec::new();
+                while let Some(segment) = seq.next_element::<FieldId>()? {
+                    segments.push(segment);
+                }
+                IdPath::new(segments)
+                    .ok_or_else(|| serde::de::Error::custom("field path must not be empty"))
+            }
+        }
+        deserializer.deserialize_seq(PathVisitor)
     }
 }
 
