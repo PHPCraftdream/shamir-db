@@ -122,5 +122,6 @@ SubscriptionRecord	1	op	live
 SubscriptionRecord	2	key	live
 SubscriptionRecord	3	value	live
 SubscriptionRecord	4	commit_version	live
+SubscriptionRecord	5	source_ordinal	live
 UnsubscribeGrant	0	unsubscribe_grant	live
 UnsubscribeGrant	1	sub_id	live

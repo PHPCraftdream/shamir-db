@@ -27,8 +27,9 @@
 use serde::de::DeserializeOwned;
 
 use crate::ops::subscription_wire::{
-    ReactiveError, SubscribeGrant, SubscriptionData, SubscriptionKeyRecord, SubscriptionPush,
-    SubscriptionRecord, SubscriptionResultValue, UnsubscribeGrant,
+    decode_subscription_data, ReactiveError, SubscribeGrant, SubscriptionData,
+    SubscriptionKeyRecord, SubscriptionPush, SubscriptionRecord, SubscriptionResultValue,
+    SubscriptionWireError, UnsubscribeGrant,
 };
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
@@ -86,6 +87,23 @@ pub(in crate::wire::tests::wire_dictionary) fn observe_reject<T: DeserializeOwne
     classify(&error)
 }
 
+/// Observe the typed-error class of a failed decode through the full
+/// `decode_subscription_data` entry — raw structural preflight first, then
+/// `wire_decode::<SubscriptionData>`. This is the only way the depth-over-256
+/// reject vector can exercise the §18 walk-before-typed-decode cap: a plain
+/// `wire_decode::<SubscriptionData>` bypasses the raw walker and would run
+/// the recursive `Value` decode before any depth bound applies. Any refusal
+/// class other than `Decode` yields `None` so the driver fails loudly.
+pub(in crate::wire::tests::wire_dictionary) fn observe_subscription_data_reject(
+    bytes: &[u8],
+) -> Option<Expected> {
+    match decode_subscription_data(bytes) {
+        Ok(_) => None,
+        Err(SubscriptionWireError::Decode(_)) => Some(Expected::Decode),
+        Err(_) => None,
+    }
+}
+
 /// The concatenated accept dispatch: the core tables plus the
 /// subscription segment; the "every type appears exactly once and every
 /// entry is exercised" guarantees of the driver hold over the full set.
@@ -127,12 +145,15 @@ pub(in crate::wire::tests::wire_dictionary) const ACCEPT_TABLE: &[(&str, Roundtr
 /// The push root refuses unknown kinds, duplicate ids, trailing bytes,
 /// per-kind field-role conflicts, an Event data array and nil optionals;
 /// the data union refuses grant tags, a value member inside Keys, bad op
-/// tags and DB-root-wrapped reactive bodies; the grant union refuses
-/// record-only ids, reserved id 3, second entries, false markers, sub +
-/// error together, missing/duplicate/signed ids and named substitutes.
+/// tags, DB-root-wrapped reactive bodies and raw nesting beyond the
+/// `MAX_RAW_WIRE_DEPTH` preflight cap (the depth vector routes through
+/// [`observe_subscription_data_reject`], the full `decode_subscription_data`
+/// entry, instead of the bare `wire_decode` observer); the grant union
+/// refuses record-only ids, reserved id 3, second entries, false markers,
+/// sub + error together, missing/duplicate/signed ids and named substitutes.
 pub(in crate::wire::tests::wire_dictionary) const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     ("SubscriptionPush", observe_reject::<SubscriptionPush>),
-    ("SubscriptionData", observe_reject::<SubscriptionData>),
+    ("SubscriptionData", observe_subscription_data_reject),
     (
         "SubscriptionResultValue",
         observe_reject::<SubscriptionResultValue>,

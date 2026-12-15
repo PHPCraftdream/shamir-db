@@ -479,6 +479,12 @@ pub fn decode_subscription_data(bytes: &[u8]) -> Result<SubscriptionData, Subscr
     if bytes.is_empty() {
         return Err(SubscriptionWireError::EmptyData);
     }
+    // Bounded structural preflight (field-id-wire §18 order: walk before
+    // typed decode): the raw MessagePack depth walker caps physical
+    // container nesting at MAX_RAW_WIRE_DEPTH before `wire_decode`
+    // constructs the recursive user `Value<String>`.
+    crate::wire::preflight::raw_cursor::walk_raw_body(bytes)
+        .map_err(|e| SubscriptionWireError::Decode(e.to_string()))?;
     wire_decode(bytes).map_err(SubscriptionWireError::from)
 }
 

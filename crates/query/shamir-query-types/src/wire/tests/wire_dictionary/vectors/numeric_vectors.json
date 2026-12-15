@@ -579,6 +579,14 @@
     "error": "decode"
   },
   {
+    "name": "wire-fault-signed-leaf-key",
+    "family": "errors",
+    "type": "WireFault",
+    "kind": "reject",
+    "hex": "82000a0a9181d0000a",
+    "error": "decode"
+  },
+  {
     "name": "wire-fault-duplicate-code",
     "family": "errors",
     "type": "WireFault",
@@ -4869,6 +4877,7 @@
   {"name": "subdata-reject-keys-with-value","family": "SubscriptionData","type": "SubscriptionData","kind": "reject","error": "decode","hex": "81018500a57573657273010102a16b032a0409"},
   {"name": "subdata-reject-bad-op-tag","family": "SubscriptionData","type": "SubscriptionData","kind": "reject","error": "decode","hex": "81008500a57573657273010202a16b032a0407"},
   {"name": "subdata-reject-db-root-reactive","family": "SubscriptionData","type": "SubscriptionData","kind": "reject","error": "decode","hex": "810281038100840007018002900405"},
+  {"name": "subdata-reject-depth-over-256","family": "SubscriptionData","type": "SubscriptionData","kind": "reject","error": "decode","hex": "81008600a174010002a16b0391919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191919191910004010501"},
   {"name": "subresultvalue-reject-record-id-tag","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "81088200c30101"},
   {"name": "subresultvalue-reject-reserved-id-3","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "81038200c30101"},
   {"name": "subresultvalue-reject-second-entry","family": "SubscriptionResultValue","type": "SubscriptionResultValue","kind": "reject","error": "decode","hex": "82098200c301010a8200c30107"},
