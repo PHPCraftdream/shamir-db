@@ -2,13 +2,12 @@ use shamir_collections::{new_map, TMap};
 use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, ForEachOp, IndexVisibility as WireIndexVisibility,
     IsolationLevel as WireIsolationLevel, QueryEntry, RequestDurability as WireRequestDurability,
-    ResultEncoding, SubBatchOp,
+    SubBatchOp,
 };
 use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::ReadQuery;
+use shamir_query_types::read::{BindingSlot, ReadQuery};
 use shamir_query_types::subscribe::{SubscribeOp, UnsubscribeOp};
-use shamir_types::types::value::QueryValue;
 
 #[path = "op/into_batch_op/repo_admin.rs"]
 mod repo_admin;
@@ -31,7 +30,7 @@ mod batch_refs;
 /// [`BatchRequest`].
 #[derive(Debug, Clone)]
 pub struct Batch {
-    id: QueryValue,
+    id: u64,
     name: Option<String>,
     transactional: bool,
     isolation: Option<WireIsolationLevel>,
@@ -42,8 +41,6 @@ pub struct Batch {
     return_all: bool,
     return_only: Option<Vec<String>>,
     limits: BatchLimits,
-    result_encoding: ResultEncoding,
-    interner_epochs: TMap<String, u64>,
     /// Deferred registration errors (duplicate aliases, unknown handles passed
     /// to `after`/`when`) — recorded at the call site and surfaced by
     /// [`Batch::try_build`] so a bad registration can never be silently lost.
@@ -60,7 +57,7 @@ impl Batch {
     /// Create an empty batch with default settings.
     pub fn new() -> Self {
         Self {
-            id: QueryValue::Null,
+            id: 0,
             name: None,
             transactional: false,
             isolation: None,
@@ -71,8 +68,6 @@ impl Batch {
             return_all: true,
             return_only: None,
             limits: BatchLimits::default(),
-            result_encoding: ResultEncoding::default(),
-            interner_epochs: new_map(),
             deferred_errors: Vec::new(),
         }
     }
@@ -92,9 +87,10 @@ impl Batch {
         self
     }
 
-    /// Set the client-provided request id.
-    pub fn id(&mut self, id: impl Into<QueryValue>) -> &mut Self {
-        self.id = id.into();
+    /// Set the client-provided request id (`u64`, echoed by the response;
+    /// FK1 row 7 — presentation correlation values are mapped locally).
+    pub fn id(&mut self, id: u64) -> &mut Self {
+        self.id = id;
         self
     }
 
@@ -176,28 +172,50 @@ impl Batch {
         self
     }
 
-    /// Set the result encoding (Name vs Id).
-    pub fn result_encoding(&mut self, enc: ResultEncoding) -> &mut Self {
-        self.result_encoding = enc;
-        self
-    }
-
-    /// Set the per-repo interner epochs the client has cached.
-    pub fn interner_epochs(&mut self, epochs: TMap<String, u64>) -> &mut Self {
-        self.interner_epochs = epochs;
-        self
-    }
+    // FK1 §B tombstones: `result_encoding` (Name/Id selector) and
+    // `interner_epochs` (ambient delta channel) are retired; the builder
+    // always emits the numeric grammar with ID-keyed rows and no ambient
+    // delta request.
 
     // ── entry insertion ────────────────────────────────────────────
 
     /// Add a read query (returned in the response).
+    ///
+    /// Takes an already-built [`ReadQuery`]; to register a fluent
+    /// [`crate::query::Query`] — whose textual fields lower through a
+    /// dictionary scope at build time — use [`Batch::try_query`], which
+    /// surfaces a dictionary refusal as a typed error instead of panicking.
     pub fn query(&mut self, alias: impl Into<String>, q: impl Into<ReadQuery>) -> Handle {
         self.add_entry(alias, BatchOp::Read(q.into()), true)
+    }
+
+    /// Fallible mirror of [`Batch::query`] for the fluent
+    /// [`crate::query::Query`] builder.
+    ///
+    /// Consumes the query's own stored dictionary scope (bound via
+    /// [`crate::query::Query::with_scope`]); an unknown field spelling is a
+    /// typed [`QueryBuildError`] refusal — the builder never allocates an ID
+    /// or touches the network.
+    pub fn try_query(
+        &mut self,
+        alias: impl Into<String>,
+        q: crate::query::Query,
+    ) -> Result<Handle, crate::query::QueryBuildError> {
+        Ok(self.add_entry(alias, BatchOp::Read(q.build()?), true))
     }
 
     /// Add a read query (silent — not returned in the response).
     pub fn query_silent(&mut self, alias: impl Into<String>, q: impl Into<ReadQuery>) -> Handle {
         self.add_entry(alias, BatchOp::Read(q.into()), false)
+    }
+
+    /// Fallible silent mirror of [`Batch::try_query`].
+    pub fn try_query_silent(
+        &mut self,
+        alias: impl Into<String>,
+        q: crate::query::Query,
+    ) -> Result<Handle, crate::query::QueryBuildError> {
+        Ok(self.add_entry(alias, BatchOp::Read(q.build()?), false))
     }
 
     /// Add a read query with explicit ordering dependencies, in one call.
@@ -216,9 +234,52 @@ impl Batch {
         self.add_entry_after(alias, BatchOp::Read(q.into()), true, after)
     }
 
+    /// Fallible mirror of [`Batch::query_after`] for the fluent
+    /// [`crate::query::Query`] builder (query's own stored scope).
+    pub fn try_query_after(
+        &mut self,
+        alias: impl Into<String>,
+        q: crate::query::Query,
+        after: &[&Handle],
+    ) -> Result<Handle, crate::query::QueryBuildError> {
+        Ok(self.add_entry_after(alias, BatchOp::Read(q.build()?), true, after))
+    }
+
     /// Add an insert operation.
+    ///
+    /// Takes a pre-built wire op ([`InsertOp`] or any other
+    /// [`IntoBatchOp`]). The scope-bearing fluent [`crate::write::Insert`]
+    /// builder has NO implicit conversion — lower its textual keys through
+    /// an explicit dictionary scope with [`Batch::try_insert`], or build it
+    /// yourself via [`crate::write::Insert::build`] and register the
+    /// resulting [`InsertOp`].
     pub fn insert(&mut self, alias: impl Into<String>, op: impl IntoBatchOp) -> Handle {
         self.add_entry(alias, op.into_batch_op(), true)
+    }
+
+    /// Fallible, explicitly scoped insert: lowers the fluent
+    /// [`crate::write::Insert`] builder's textual keys through `scope` and
+    /// registers the resulting op, returning a typed [`BuilderError`] for an
+    /// unknown spelling or a missing row. There is no scope-free shortcut:
+    /// refusals cannot be bypassed.
+    pub fn try_insert(
+        &mut self,
+        alias: impl Into<String>,
+        op: crate::write::Insert,
+        scope: &dyn crate::dict::FieldResolver,
+    ) -> Result<Handle, BuilderError> {
+        Ok(self.add_entry(alias, BatchOp::Insert(op.build(scope)?), true))
+    }
+
+    /// Fallible, explicitly scoped mirror of [`Batch::insert_after`].
+    pub fn try_insert_after(
+        &mut self,
+        alias: impl Into<String>,
+        op: crate::write::Insert,
+        scope: &dyn crate::dict::FieldResolver,
+        after: &[&Handle],
+    ) -> Result<Handle, BuilderError> {
+        Ok(self.add_entry_after(alias, BatchOp::Insert(op.build(scope)?), true, after))
     }
 
     /// Add an insert operation with explicit ordering dependencies.
@@ -298,7 +359,7 @@ impl Batch {
         alias: impl Into<String>,
         op: crate::write::Update,
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry(alias, BatchOp::Update(op.build()?), true))
+        Ok(self.add_entry(alias, BatchOp::Update(op.build()?, true)))
     }
 
     /// Fallible mirror of [`Batch::update_after`].
@@ -308,7 +369,7 @@ impl Batch {
         op: crate::write::Update,
         after: &[&Handle],
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry_after(alias, BatchOp::Update(op.build()?), true, after))
+        Ok(self.add_entry_after(alias, BatchOp::Update(op.build()?, true, after)))
     }
 
     /// Fallible mirror of [`Batch::upsert`]: build `op` and add it, returning a
@@ -319,7 +380,7 @@ impl Batch {
         alias: impl Into<String>,
         op: crate::write::Upsert,
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry(alias, BatchOp::Set(op.build()?), true))
+        Ok(self.add_entry(alias, BatchOp::Set(op.build()?, true)))
     }
 
     /// Fallible mirror of [`Batch::upsert_after`].
@@ -329,7 +390,7 @@ impl Batch {
         op: crate::write::Upsert,
         after: &[&Handle],
     ) -> Result<Handle, BuilderError> {
-        Ok(self.add_entry_after(alias, BatchOp::Set(op.build()?), true, after))
+        Ok(self.add_entry_after(alias, BatchOp::Set(op.build()?, true, after)))
     }
 
     /// Fallible mirror of [`Batch::delete`]: build `op` and add it, returning a
@@ -830,7 +891,7 @@ impl Batch {
         &mut self,
         alias: impl Into<String>,
         inner: impl Into<BatchRequest>,
-        bind: TMap<String, FilterValue>,
+        bind: TMap<BindingSlot, FilterValue>,
     ) -> Handle {
         let op = SubBatchOp {
             batch: inner.into(),
@@ -870,12 +931,12 @@ impl Batch {
         &mut self,
         alias: impl Into<String>,
         over: impl Into<FilterValue>,
-        bind_row: impl Into<String>,
+        bind_row: u64,
         inner: impl Into<BatchRequest>,
     ) -> Handle {
         let op = ForEachOp {
             over: over.into(),
-            bind_row: bind_row.into(),
+            bind_row: BindingSlot(bind_row),
             batch: inner.into(),
         };
         self.add_entry(alias, BatchOp::ForEach(op), true)

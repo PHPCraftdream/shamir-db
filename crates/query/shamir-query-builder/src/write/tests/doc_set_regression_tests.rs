@@ -10,12 +10,43 @@
 //!   round-trip produced (for converter-supported values, both produce the
 //!   same `QueryValue`).
 
+use std::rc::Rc;
+
+use shamir_query_types::filter::{Cond, Filter, FilterValue, FnCall, MAX_FILTER_DEPTH};
+use shamir_query_types::read::{FieldId, IdPath};
+use shamir_query_types::write::DVal;
+
+use crate::dict::{DictError, FieldResolver};
 use crate::val::col;
-use crate::write::doc;
-use shamir_query_types::filter::{
-    filter_value_to_query_value, Cond, Filter, FilterValue, FnCall, MAX_FILTER_DEPTH,
-};
-use shamir_types::types::value::QueryValue;
+use crate::write::{doc, filter_value_to_dval};
+
+// ── dictionary scope ────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn scope() -> Rc<dyn FieldResolver> {
+    Rc::new(TestDict)
+}
+
+fn sc() -> &'static dyn FieldResolver {
+    &TestDict
+}
 
 /// How far past the limit to build pathological inputs. The guard must
 /// reject with early cutoff — any depth > `MAX_FILTER_DEPTH` (64) is
@@ -126,11 +157,11 @@ fn rv_query_builder_20d9732a_doc_set_literal_value_returns_ok_result() {
         .unwrap()
         .set("age", 30_i64)
         .unwrap();
-    let built = d.build();
+    let built = d.build(sc()).unwrap();
     match built {
-        QueryValue::Map(m) => {
-            assert_eq!(m.get("name"), Some(&QueryValue::Str("Alice".to_string())));
-            assert_eq!(m.get("age"), Some(&QueryValue::Int(30)));
+        DVal::Map(m) => {
+            assert_eq!(m.get(&fid("name")), Some(&DVal::String("Alice".into())));
+            assert_eq!(m.get(&fid("age")), Some(&DVal::Int(30)));
         }
         other => panic!("expected map, got {other:?}"),
     }
@@ -163,12 +194,13 @@ fn rv_query_builder_7b79d840_doc_set_literal_matches_converter_output() {
         ]),
     ];
     for fv in cases {
-        let expected =
-            filter_value_to_query_value(&fv).expect("converter must handle literal test cases");
-        let built = doc().set("f", fv.clone()).unwrap().build();
+        // Equivalence oracle: the direct `FilterValue` → `DVal` converter
+        // must be exactly what `Doc::set` stored.
+        let expected = filter_value_to_dval(fv.clone());
+        let built = doc().set("f", fv.clone()).unwrap().build(sc()).unwrap();
         match built {
-            QueryValue::Map(m) => {
-                assert_eq!(m.get("f"), Some(&expected), "mismatch for {fv:?}");
+            DVal::Map(m) => {
+                assert_eq!(m.get(&fid("f")), Some(&expected), "mismatch for {fv:?}");
             }
             other => panic!("expected map, got {other:?}"),
         }
@@ -184,15 +216,15 @@ fn rv_query_builder_7b79d840_doc_set_literal_matches_converter_output() {
 /// pass); the fast path is guarded by code review / CI benches.
 #[test]
 fn rv_query_builder_7b79d840_doc_set_expression_marker_matches_round_trip() {
-    let fv = col("email");
-    assert_eq!(filter_value_to_query_value(&fv), None);
+    let fv = col(sc(), "email").expect("field resolved");
+    assert!(matches!(fv, FilterValue::FieldRef { .. }));
 
-    let bytes = rmp_serde::to_vec_named(&fv).unwrap();
-    let expected: QueryValue = rmp_serde::from_slice(&bytes).unwrap();
+    let expected = filter_value_to_dval(fv.clone());
+    assert!(matches!(expected, DVal::Executable(_)));
 
-    let built = doc().set("email_norm", fv).unwrap().build();
+    let built = doc().set("email_norm", fv).unwrap().build(sc()).unwrap();
     match built {
-        QueryValue::Map(m) => assert_eq!(m.get("email_norm"), Some(&expected)),
+        DVal::Map(m) => assert_eq!(m.get(&fid("email_norm")), Some(&expected)),
         other => panic!("expected map, got {other:?}"),
     }
 }
@@ -212,7 +244,7 @@ fn rv_query_builder_7b79d840_doc_set_expression_marker_matches_round_trip() {
 fn rv_query_builder_20d9732a_cond_condition_counts_toward_total_depth() {
     // A legal-on-its-own `Filter::And` chain, ~5 levels deep.
     let mut condition = Filter::Eq {
-        field: vec!["active".to_string()],
+        field: IdPath::new(vec![fid("active")]).expect("nonempty path"),
         value: FilterValue::Bool(true),
     };
     for _ in 0..5 {

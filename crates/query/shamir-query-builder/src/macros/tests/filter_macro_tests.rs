@@ -3,8 +3,110 @@
 use shamir_query_types::filter::Filter;
 use shamir_types::mpack;
 
+use std::rc::Rc;
+
+use crate::dict::{DictError, FieldResolver};
 use crate::filter as filter_mod;
 use crate::val::*;
+
+/// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> shamir_query_types::read::FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    shamir_query_types::read::FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<shamir_query_types::read::FieldId, DictError> {
+        Ok(fid(name))
+    }
+}
+
+fn sc() -> &'static dyn FieldResolver {
+    &TestDict
+}
+
+/// Scoped leaf builders (unwrapped — the scope always resolves).
+macro_rules! scoped_leaf {
+    ($name:ident) => {
+        #[allow(non_snake_case)]
+        fn $name(field: &str, value: impl Into<shamir_query_types::filter::FilterValue>) -> Filter {
+            filter_mod::$name(sc(), field, value).expect("field resolved")
+        }
+    };
+}
+scoped_leaf!(eq);
+scoped_leaf!(ne);
+scoped_leaf!(gt);
+scoped_leaf!(gte);
+scoped_leaf!(lt);
+scoped_leaf!(lte);
+scoped_leaf!(like);
+scoped_leaf!(ilike);
+scoped_leaf!(regex);
+scoped_leaf!(contains);
+scoped_leaf!(contains_any);
+scoped_leaf!(contains_all);
+scoped_leaf!(in_);
+scoped_leaf!(not_in);
+scoped_leaf!(between);
+
+#[allow(non_snake_case)]
+fn is_null(field: &str) -> Filter {
+    is_null(sc(), field).expect("field resolved")
+}
+
+#[allow(non_snake_case)]
+fn is_not_null(field: &str) -> Filter {
+    is_not_null(sc(), field).expect("field resolved")
+}
+
+#[allow(non_snake_case)]
+fn exists(field: &str) -> Filter {
+    exists(sc(), field).expect("field resolved")
+}
+
+#[allow(non_snake_case)]
+fn not_exists(field: &str) -> Filter {
+    not_exists(sc(), field).expect("field resolved")
+}
+
+#[allow(non_snake_case)]
+fn computed(
+    op: &str,
+    field: &str,
+    cmp: &str,
+    value: impl Into<shamir_query_types::filter::FilterValue>,
+) -> Filter {
+    computed(sc(), op, field, cmp, value).expect("field resolved")
+}
+
+#[allow(non_snake_case)]
+fn computed_with_args(
+    op: &str,
+    field: &str,
+    args: impl IntoIterator<Item = shamir_query_types::filter::FilterValue>,
+    cmp: &str,
+    value: impl Into<shamir_query_types::filter::FilterValue>,
+) -> Filter {
+    computed_with_args(sc(), op, field, args, cmp, value).expect("field resolved")
+}
+
+#[allow(non_snake_case)]
+fn fts(field: &str, query: &str, mode: &str) -> Filter {
+    filter_mod::fts(sc(), field, query, mode).expect("field resolved")
+}
+
+#[allow(non_snake_case)]
+fn vector_similarity(field: &str, query: Vec<f32>, k: u32) -> Filter {
+    vector_similarity(sc(), field, query, k).expect("field resolved")
+}
 
 // The `filter!` proc-macro is re-exported at the crate root.
 // It resolves via `::shamir_query_builder::filter::*` paths internally,
@@ -17,12 +119,12 @@ use crate::filter;
 /// Compare via msgpack-decoded QueryValue (order-insensitive for structural
 /// equality).
 fn assert_same_wire(a: &Filter, b: &Filter) {
-    let bytes_a = rmp_serde::to_vec_named(a).expect("serialize a");
-    let bytes_b = rmp_serde::to_vec_named(b).expect("serialize b");
-    let ja: shamir_types::types::value::QueryValue =
-        rmp_serde::from_slice(&bytes_a).expect("decode a");
-    let jb: shamir_types::types::value::QueryValue =
-        rmp_serde::from_slice(&bytes_b).expect("decode b");
+    // FK1: fields travel as numeric ids — compare through the canonical
+    // numeric wire codec (named msgpack refuses FieldId serialization).
+    let bytes_a = shamir_query_types::wire::codec::wire_encode(a).expect("encode a");
+    let bytes_b = shamir_query_types::wire::codec::wire_encode(b).expect("encode b");
+    let ja: Filter = shamir_query_types::wire::codec::wire_decode(&bytes_a).expect("decode a");
+    let jb: Filter = shamir_query_types::wire::codec::wire_decode(&bytes_b).expect("decode b");
     assert_eq!(
         ja, jb,
         "wire shape mismatch:\n  left:  {ja:?}\n  right: {jb:?}"
@@ -33,43 +135,43 @@ fn assert_same_wire(a: &Filter, b: &Filter) {
 
 #[test]
 fn filter_eq_string() {
-    let from_macro = filter!(status == "active");
-    let from_builder = filter_mod::eq("status", "active");
+    let from_macro = filter!(sc(); status == "active").unwrap();
+    let from_builder = eq("status", "active");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_ne() {
-    let from_macro = filter!(role != "guest");
-    let from_builder = filter_mod::ne("role", "guest");
+    let from_macro = filter!(sc(); role != "guest").unwrap();
+    let from_builder = ne("role", "guest");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_gt() {
-    let from_macro = filter!(age > 18);
-    let from_builder = filter_mod::gt("age", 18);
+    let from_macro = filter!(sc(); age > 18).unwrap();
+    let from_builder = gt("age", 18);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_gte() {
-    let from_macro = filter!(score >= 90);
-    let from_builder = filter_mod::gte("score", 90);
+    let from_macro = filter!(sc(); score >= 90).unwrap();
+    let from_builder = gte("score", 90);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_lt() {
-    let from_macro = filter!(price < 100.0_f64);
-    let from_builder = filter_mod::lt("price", 100.0_f64);
+    let from_macro = filter!(sc(); price < 100.0_f64).unwrap();
+    let from_builder = lt("price", 100.0_f64);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_lte() {
-    let from_macro = filter!(qty <= 5);
-    let from_builder = filter_mod::lte("qty", 5);
+    let from_macro = filter!(sc(); qty <= 5).unwrap();
+    let from_builder = lte("qty", 5);
     assert_same_wire(&from_macro, &from_builder);
 }
 
@@ -77,19 +179,15 @@ fn filter_lte() {
 
 #[test]
 fn filter_and_two() {
-    let from_macro = filter!(status == "active" && age > 18);
-    let from_builder = filter_mod::and([
-        filter_mod::eq("status", "active"),
-        filter_mod::gt("age", 18),
-    ]);
+    let from_macro = filter!(sc(); status == "active" && age > 18).unwrap();
+    let from_builder = filter_mod::and([eq("status", "active"), gt("age", 18)]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_or_two() {
-    let from_macro = filter!(role == "admin" || vip == true);
-    let from_builder =
-        filter_mod::or([filter_mod::eq("role", "admin"), filter_mod::eq("vip", true)]);
+    let from_macro = filter!(sc(); role == "admin" || vip == true).unwrap();
+    let from_builder = filter_mod::or([eq("role", "admin"), eq("vip", true)]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
@@ -97,8 +195,8 @@ fn filter_or_two() {
 
 #[test]
 fn filter_not() {
-    let from_macro = filter!(!(status == "deleted"));
-    let from_builder = filter_mod::not(filter_mod::eq("status", "deleted"));
+    let from_macro = filter!(sc(); !(status == "deleted")).unwrap();
+    let from_builder = filter_mod::not(eq("status", "deleted"));
     assert_same_wire(&from_macro, &from_builder);
 }
 
@@ -107,22 +205,16 @@ fn filter_not() {
 #[test]
 fn filter_precedence_or_and() {
     // `a || b && c` parses as `a || (b && c)` by Rust precedence.
-    let from_macro = filter!(x == 1 || y == 2 && z == 3);
-    let from_builder = filter_mod::or([
-        filter_mod::eq("x", 1),
-        filter_mod::and([filter_mod::eq("y", 2), filter_mod::eq("z", 3)]),
-    ]);
+    let from_macro = filter!(sc(); x == 1 || y == 2 && z == 3).unwrap();
+    let from_builder = filter_mod::or([eq("x", 1), filter_mod::and([eq("y", 2), eq("z", 3)])]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_precedence_parens_override() {
     // `(a || b) && c` — parens force OR to bind first.
-    let from_macro = filter!((x == 1 || y == 2) && z == 3);
-    let from_builder = filter_mod::and([
-        filter_mod::or([filter_mod::eq("x", 1), filter_mod::eq("y", 2)]),
-        filter_mod::eq("z", 3),
-    ]);
+    let from_macro = filter!(sc(); (x == 1 || y == 2) && z == 3).unwrap();
+    let from_builder = filter_mod::and([filter_mod::or([eq("x", 1), eq("y", 2)]), eq("z", 3)]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
@@ -130,8 +222,8 @@ fn filter_precedence_parens_override() {
 
 #[test]
 fn filter_nested_field() {
-    let from_macro = filter!(address.city == "NYC");
-    let from_builder = filter_mod::eq(["address", "city"], "NYC");
+    let from_macro = filter!(sc(); address.city == "NYC").unwrap();
+    let from_builder = eq(["address", "city"], "NYC");
     assert_same_wire(&from_macro, &from_builder);
 }
 
@@ -139,8 +231,8 @@ fn filter_nested_field() {
 
 #[test]
 fn filter_func_rhs() {
-    let from_macro = filter!(name == func("strings/lower", [lit("ALICE")]));
-    let from_builder = filter_mod::eq("name", func("strings/lower", [lit("ALICE")]));
+    let from_macro = filter!(sc(); name == func("strings/lower", [lit("ALICE")])).unwrap();
+    let from_builder = eq("name", func("strings/lower", [lit("ALICE")]));
     assert_same_wire(&from_macro, &from_builder);
 }
 
@@ -149,15 +241,16 @@ fn filter_func_rhs() {
 #[test]
 fn filter_complex_spec_example() {
     // status == "active" && (role == "admin" || vip == true) && age > 18
-    let from_macro = filter!(status == "active" && (role == "admin" || vip == true) && age > 18);
+    let from_macro =
+        filter!(sc(); status == "active" && (role == "admin" || vip == true) && age > 18).unwrap();
 
     // The macro lowers `a && b && c` (left-assoc) as `and([and([a, b]), c])`.
     let expected = filter_mod::and([
         filter_mod::and([
-            filter_mod::eq("status", "active"),
-            filter_mod::or([filter_mod::eq("role", "admin"), filter_mod::eq("vip", true)]),
+            eq("status", "active"),
+            filter_mod::or([eq("role", "admin"), eq("vip", true)]),
         ]),
-        filter_mod::gt("age", 18),
+        gt("age", 18),
     ]);
     assert_same_wire(&from_macro, &expected);
 }
@@ -166,7 +259,7 @@ fn filter_complex_spec_example() {
 
 #[test]
 fn filter_wire_msgpack_snapshot() {
-    let f = filter!(status == "active" && age > 18);
+    let f = filter!(sc(); status == "active" && age > 18).unwrap();
     let bytes = rmp_serde::to_vec_named(&f).expect("serialize");
     let got: shamir_types::types::value::QueryValue =
         rmp_serde::from_slice(&bytes).expect("decode");
@@ -192,106 +285,107 @@ fn filter_wire_msgpack_snapshot() {
 
 #[test]
 fn filter_like() {
-    let from_macro = filter!(like(name, "Al%"));
-    let from_builder = filter_mod::like("name", "Al%");
+    let from_macro = filter!(sc(); like(name, "Al%")).unwrap();
+    let from_builder = like("name", "Al%");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_ilike() {
-    let from_macro = filter!(ilike(name, "al%"));
-    let from_builder = filter_mod::ilike("name", "al%");
+    let from_macro = filter!(sc(); ilike(name, "al%")).unwrap();
+    let from_builder = ilike("name", "al%");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_regex_predicate() {
-    let from_macro = filter!(regex(email, "^admin@"));
-    let from_builder = filter_mod::regex("email", "^admin@");
+    let from_macro = filter!(sc(); regex(email, "^admin@")).unwrap();
+    let from_builder = regex("email", "^admin@");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_is_null() {
-    let from_macro = filter!(is_null(email));
-    let from_builder = filter_mod::is_null("email");
+    let from_macro = filter!(sc(); is_null(email)).unwrap();
+    let from_builder = is_null("email");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_is_not_null() {
-    let from_macro = filter!(is_not_null(phone));
-    let from_builder = filter_mod::is_not_null("phone");
+    let from_macro = filter!(sc(); is_not_null(phone)).unwrap();
+    let from_builder = is_not_null("phone");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_exists_predicate() {
-    let from_macro = filter!(exists(avatar));
-    let from_builder = filter_mod::exists("avatar");
+    let from_macro = filter!(sc(); exists(avatar)).unwrap();
+    let from_builder = exists("avatar");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_not_exists_predicate() {
-    let from_macro = filter!(not_exists(deleted_at));
-    let from_builder = filter_mod::not_exists("deleted_at");
+    let from_macro = filter!(sc(); not_exists(deleted_at)).unwrap();
+    let from_builder = not_exists("deleted_at");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_contains_predicate() {
-    let from_macro = filter!(contains(tags, "rust"));
-    let from_builder = filter_mod::contains("tags", "rust");
+    let from_macro = filter!(sc(); contains(tags, "rust")).unwrap();
+    let from_builder = contains("tags", "rust");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_contains_any_predicate() {
-    let from_macro = filter!(contains_any(tags, ["rust", "python"]));
-    let from_builder = filter_mod::contains_any("tags", ["rust", "python"]);
+    let from_macro = filter!(sc(); contains_any(tags, ["rust", "python"])).unwrap();
+    let from_builder = contains_any("tags", ["rust", "python"]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_contains_all_predicate() {
-    let from_macro = filter!(contains_all(perms, ["read", "write"]));
-    let from_builder = filter_mod::contains_all("perms", ["read", "write"]);
+    let from_macro = filter!(sc(); contains_all(perms, ["read", "write"])).unwrap();
+    let from_builder = contains_all("perms", ["read", "write"]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_in_predicate() {
-    let from_macro = filter!(in_(role, ["admin", "mod"]));
-    let from_builder = filter_mod::in_("role", ["admin", "mod"]);
+    let from_macro = filter!(sc(); in_(role, ["admin", "mod"])).unwrap();
+    let from_builder = in_("role", ["admin", "mod"]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_not_in_predicate() {
-    let from_macro = filter!(not_in(status, ["banned", "deleted"]));
-    let from_builder = filter_mod::not_in("status", ["banned", "deleted"]);
+    let from_macro = filter!(sc(); not_in(status, ["banned", "deleted"])).unwrap();
+    let from_builder = not_in("status", ["banned", "deleted"]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_between_predicate() {
-    let from_macro = filter!(between(age, 18, 65));
-    let from_builder = filter_mod::between("age", 18, 65);
+    let from_macro = filter!(sc(); between(age, 18, 65)).unwrap();
+    let from_builder = between("age", 18, 65);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_fts_predicate() {
-    let from_macro = filter!(fts(content, "hello world", "match"));
-    let from_builder = filter_mod::fts("content", "hello world", "match");
+    let from_macro = filter!(sc(); fts(content, "hello world", "match")).unwrap();
+    let from_builder = fts("content", "hello world", "match");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_vector_similarity_predicate() {
-    let from_macro = filter!(vector_similarity(embedding, vec![0.1_f32, 0.2, 0.3], 10));
-    let from_builder = filter_mod::vector_similarity("embedding", vec![0.1_f32, 0.2, 0.3], 10);
+    let from_macro =
+        filter!(sc(); vector_similarity(embedding, vec![0.1_f32, 0.2, 0.3], 10)).unwrap();
+    let from_builder = vector_similarity("embedding", vec![0.1_f32, 0.2, 0.3], 10);
     assert_same_wire(&from_macro, &from_builder);
 }
 
@@ -299,15 +393,15 @@ fn filter_vector_similarity_predicate() {
 
 #[test]
 fn filter_like_dotted_field() {
-    let from_macro = filter!(like(address.street, "Main%"));
-    let from_builder = filter_mod::like(["address", "street"], "Main%");
+    let from_macro = filter!(sc(); like(address.street, "Main%")).unwrap();
+    let from_builder = like(["address", "street"], "Main%");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_is_null_dotted_field() {
-    let from_macro = filter!(is_null(profile.bio));
-    let from_builder = filter_mod::is_null(["profile", "bio"]);
+    let from_macro = filter!(sc(); is_null(profile.bio)).unwrap();
+    let from_builder = is_null(["profile", "bio"]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
@@ -315,40 +409,35 @@ fn filter_is_null_dotted_field() {
 
 #[test]
 fn filter_predicate_composite() {
-    let from_macro = filter!(
+    let from_macro = filter!(sc();
         like(name, "Al%")
             && (in_(role, ["admin", "mod"]) || is_null(email))
             && between(age, 18, 65)
-    );
+    )
+    .unwrap();
     let from_builder = filter_mod::and([
         filter_mod::and([
-            filter_mod::like("name", "Al%"),
-            filter_mod::or([
-                filter_mod::in_("role", ["admin", "mod"]),
-                filter_mod::is_null("email"),
-            ]),
+            like("name", "Al%"),
+            filter_mod::or([in_("role", ["admin", "mod"]), is_null("email")]),
         ]),
-        filter_mod::between("age", 18, 65),
+        between("age", 18, 65),
     ]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_negated_predicate() {
-    let from_macro = filter!(!is_null(email) && age > 18);
-    let from_builder = filter_mod::and([
-        filter_mod::not(filter_mod::is_null("email")),
-        filter_mod::gt("age", 18),
-    ]);
+    let from_macro = filter!(sc(); !is_null(email) && age > 18).unwrap();
+    let from_builder = filter_mod::and([filter_mod::not(is_null("email")), gt("age", 18)]);
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_predicate_mixed_with_comparison() {
-    let from_macro = filter!(like(name, "Al%") && age > 18 && !is_null(email));
+    let from_macro = filter!(sc(); like(name, "Al%") && age > 18 && !is_null(email)).unwrap();
     let from_builder = filter_mod::and([
-        filter_mod::and([filter_mod::like("name", "Al%"), filter_mod::gt("age", 18)]),
-        filter_mod::not(filter_mod::is_null("email")),
+        filter_mod::and([like("name", "Al%"), gt("age", 18)]),
+        filter_mod::not(is_null("email")),
     ]);
     assert_same_wire(&from_macro, &from_builder);
 }
@@ -358,8 +447,8 @@ fn filter_predicate_mixed_with_comparison() {
 #[test]
 fn filter_func_rhs_not_treated_as_predicate() {
     // When a Call appears on the RHS of a comparison, it's a value expr.
-    let from_macro = filter!(name == func("strings/lower", [lit("ALICE")]));
-    let from_builder = filter_mod::eq("name", func("strings/lower", [lit("ALICE")]));
+    let from_macro = filter!(sc(); name == func("strings/lower", [lit("ALICE")])).unwrap();
+    let from_builder = eq("name", func("strings/lower", [lit("ALICE")]));
     assert_same_wire(&from_macro, &from_builder);
 }
 
@@ -367,38 +456,40 @@ fn filter_func_rhs_not_treated_as_predicate() {
 
 #[test]
 fn filter_computed() {
-    let from_macro = filter!(computed("lower", email, "eq", "alice@foo.com"));
-    let from_builder = filter_mod::computed("lower", "email", "eq", "alice@foo.com");
+    let from_macro = filter!(sc(); computed("lower", email, "eq", "alice@foo.com")).unwrap();
+    let from_builder = computed("lower", "email", "eq", "alice@foo.com");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_computed_dotted_field() {
-    let from_macro = filter!(computed("lower", address.city, "eq", "ny"));
-    let from_builder = filter_mod::computed("lower", ["address", "city"], "eq", "ny");
+    let from_macro = filter!(sc(); computed("lower", address.city, "eq", "ny")).unwrap();
+    let from_builder = computed("lower", ["address", "city"], "eq", "ny");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_computed_with_args() {
-    let from_macro = filter!(computed_with_args(
+    let from_macro = filter!(sc(); computed_with_args(
         "substring",
         name,
         [lit(0_i64), lit(3_i64)],
         "eq",
         "ali"
-    ));
+    ))
+    .unwrap();
     let from_builder =
-        filter_mod::computed_with_args("substring", "name", [lit(0_i64), lit(3_i64)], "eq", "ali");
+        computed_with_args("substring", "name", [lit(0_i64), lit(3_i64)], "eq", "ali");
     assert_same_wire(&from_macro, &from_builder);
 }
 
 #[test]
 fn filter_computed_in_conjunction() {
-    let from_macro = filter!(computed("lower", email, "eq", "alice@foo.com") && age > 18);
+    let from_macro =
+        filter!(sc(); computed("lower", email, "eq", "alice@foo.com") && age > 18).unwrap();
     let from_builder = filter_mod::and([
-        filter_mod::computed("lower", "email", "eq", "alice@foo.com"),
-        filter_mod::gt("age", 18),
+        computed("lower", "email", "eq", "alice@foo.com"),
+        gt("age", 18),
     ]);
     assert_same_wire(&from_macro, &from_builder);
 }
@@ -408,10 +499,10 @@ fn filter_computed_in_conjunction() {
 #[test]
 fn filter_fts_and_contains_any() {
     let from_macro =
-        filter!(fts(body, "rust async", "phrase") && contains_any(tags, ["tutorial", "guide"]));
+        filter!(sc(); fts(body, "rust async", "phrase") && contains_any(tags, ["tutorial", "guide"])).unwrap();
     let from_builder = filter_mod::and([
-        filter_mod::fts("body", "rust async", "phrase"),
-        filter_mod::contains_any("tags", ["tutorial", "guide"]),
+        fts("body", "rust async", "phrase"),
+        contains_any("tags", ["tutorial", "guide"]),
     ]);
     assert_same_wire(&from_macro, &from_builder);
 }

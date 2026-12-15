@@ -16,7 +16,7 @@ fn create_cursor_builds_expected_request() {
             assert_eq!(query_version, CURRENT_QUERY_LANG_VERSION);
             assert_eq!(db, "app");
             assert_eq!(page_size, 50);
-            assert_eq!(query.from, Query::from("users").build().from);
+            assert_eq!(query.from, Query::from("users").build().unwrap().from);
         }
         other => panic!("expected DbRequest::CreateCursor, got {other:?}"),
     }
@@ -28,7 +28,7 @@ fn create_cursor_matches_hand_constructed_request() {
     let expected = DbRequest::CreateCursor {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
-        query: Query::from("users").build(),
+        query: Query::from("users").build().unwrap(),
         page_size: 50,
     };
 

@@ -29,7 +29,8 @@ fn literal_source(tokens: TokenStream2, expected: &str) -> Option<String> {
 #[test]
 fn rv_query_builder_macros_13a0d25a_field_and_alias_literal_spans() {
     let expr: syn::Expr = parse2("r#type.city == 1".parse().unwrap()).unwrap();
-    let tokens = filter_lower::lower_expr(&expr, &quote::quote! { ::qb }).unwrap();
+    let tokens =
+        filter_lower::lower_expr_scoped(&expr, &quote::quote! { ::qb }, &scope_ts()).unwrap();
     assert_eq!(
         literal_source(tokens.clone(), "type").as_deref(),
         Some("r#type")
@@ -37,7 +38,9 @@ fn rv_query_builder_macros_13a0d25a_field_and_alias_literal_spans() {
     assert_eq!(literal_source(tokens, "city").as_deref(), Some("city"));
 
     let query = parse_q("from t group_by profile.city having profile.city == 1 select profile.city as r#label order_by profile.city asc").unwrap();
-    let tokens = query.to_tokens(&quote::quote! { ::qb }).unwrap();
+    let tokens = query
+        .to_tokens(&quote::quote! { ::qb }, &scope_ts())
+        .unwrap();
     assert_eq!(
         literal_source(tokens.clone(), "profile").as_deref(),
         Some("profile")
@@ -63,7 +66,15 @@ fn q_err(src: &str) -> String {
 
 fn lower_src(src: &str) -> syn::Result<TokenStream2> {
     let expr: syn::Expr = parse2(src.parse().unwrap()).unwrap();
-    filter_lower::lower_expr(&expr, &quote::quote! { ::shamir_query_builder })
+    filter_lower::lower_expr_scoped(
+        &expr,
+        &quote::quote! { ::shamir_query_builder },
+        &scope_ts(),
+    )
+}
+
+fn scope_ts() -> TokenStream2 {
+    quote::quote! { ::dict_scope }
 }
 
 /// Preservation test: also passes on the pre-fix code.

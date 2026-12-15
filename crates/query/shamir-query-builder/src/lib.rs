@@ -56,6 +56,8 @@ extern crate self as shamir_query_builder;
 mod testing_alloc;
 
 pub mod batch;
+/// Client-side field dictionary scope (textual spelling -> FieldId).
+pub mod dict;
 #[doc(hidden)]
 pub use shamir_collections;
 #[doc(hidden)]
@@ -149,9 +151,17 @@ pub use shamir_query_builder_macros as __macros;
 /// let f = filter!(status == "active" && (role == "admin" || vip == true) && age > 18);
 /// let g = filter!(like(name, "Al%") && !is_null(email) && between(age, 18, 65));
 /// ```
+/// Build a `Result<Filter, _>` from a natural boolean expression.
+///
+/// FK1: the first argument is the **dictionary scope** expression (anything
+/// deref-coercible to `&dyn FieldResolver`, e.g. `&dict` or an
+/// `Rc<dyn FieldResolver>`); every textual field spelling in the body is
+/// lowered through it. An unresolved spelling is a typed refusal (`?`) —
+/// use the macro only where a fallible result can propagate; builders never
+/// mint an ID.
 #[macro_export]
 macro_rules! filter {
-    ($($t:tt)*) => { $crate::__macros::__filter!($crate; $($t)*) };
+    ($scope:expr; $($t:tt)*) => { $crate::__macros::__filter!($crate; $scope; $($t)*) };
 }
 
 /// Build a query or write operation from a SQL-like DSL.
@@ -277,7 +287,13 @@ macro_rules! filter {
 /// let res = q!(call my_proc(1, "hello"));
 /// let res = q!(call "reports/daily"(2024, "Q1"));
 /// ```
+/// Build a query or write operation from a SQL-like DSL.
+///
+/// FK1: the first argument is the **dictionary scope** expression (an
+/// `Rc<dyn FieldResolver>`; textual field spellings lower through it, an
+/// unresolved spelling refuses). Read/insert/update/delete/upsert evaluate
+/// to `Result`s; call returns its DTO.
 #[macro_export]
 macro_rules! q {
-    ($($t:tt)*) => { $crate::__macros::__q!($crate; $($t)*) };
+    ($scope:expr; $($t:tt)*) => { $crate::__macros::__q!($crate; $scope; $($t)*) };
 }

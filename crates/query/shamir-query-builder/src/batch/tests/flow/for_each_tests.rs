@@ -15,14 +15,14 @@ use crate::val::{func, lit, param};
 #[test]
 fn for_each_with_literal_array_over() {
     let mut inner = Batch::new();
-    inner.query("item", Query::from("products"));
+    inner.try_query("item", Query::from("products")).unwrap();
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
     outer.for_each("loop", vec![lit(1), lit(2)], "row", inner_req.clone());
     let req = outer.build();
 
-    let entry = req.queries.get("loop").expect("entry 'loop' missing");
+    let entry = req.queries.get(&OpSlot(0)).expect("entry `loop` missing");
     match &entry.op {
         BatchOp::ForEach(fe) => {
             assert_eq!(
@@ -46,15 +46,20 @@ fn for_each_with_query_ref_over() {
     let inner_req = Batch::new().build();
 
     let mut outer = Batch::new();
-    let orders_handle = outer.query("orders", Query::from("orders"));
+    let orders_handle = outer.try_query("orders", Query::from("orders")).unwrap();
 
     // over → $query ref into @orders[].id
-    let over_ref = orders_handle.column("id");
+    let over_ref = orders_handle
+        .column(
+            scope().as_ref(),
+            [crate::val::NavStepInput::Key("id".to_string())],
+        )
+        .expect("field resolved");
 
     outer.for_each("loop", over_ref.clone(), "row", inner_req);
     let req = outer.build();
 
-    let entry = req.queries.get("loop").expect("entry 'loop' missing");
+    let entry = req.queries.get(&OpSlot(0)).expect("entry `loop` missing");
     match &entry.op {
         BatchOp::ForEach(fe) => {
             assert_eq!(fe.over, over_ref, "over must be the $query-ref FilterValue");
@@ -78,7 +83,7 @@ fn for_each_with_fn_call_over() {
     outer.for_each("loop", over_fn.clone(), "row", inner_req);
     let req = outer.build();
 
-    let entry = req.queries.get("loop").expect("entry 'loop' missing");
+    let entry = req.queries.get(&OpSlot(0)).expect("entry `loop` missing");
     match &entry.op {
         BatchOp::ForEach(fe) => {
             assert_eq!(fe.over, over_fn, "over must be the $fn-call FilterValue");
@@ -99,7 +104,7 @@ fn for_each_wire_roundtrip_is_for_each_not_batch() {
     // through msgpack must decode as `BatchOp::ForEach`, never
     // `BatchOp::Batch`.
     let mut inner = Batch::new();
-    inner.query("x", Query::from("t"));
+    inner.try_query("x", Query::from("t")).unwrap();
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
@@ -110,7 +115,7 @@ fn for_each_wire_roundtrip_is_for_each_not_batch() {
     let back: shamir_query_types::batch::BatchRequest =
         rmp_serde::from_slice(&bytes).expect("decode BatchRequest");
 
-    let entry = back.queries.get("loop").expect("entry 'loop' missing");
+    let entry = back.queries.get(&OpSlot(0)).expect("entry `loop` missing");
     assert!(
         matches!(entry.op, BatchOp::ForEach(_)),
         "wire round-trip must decode as BatchOp::ForEach, got {:?}",
@@ -118,13 +123,18 @@ fn for_each_wire_roundtrip_is_for_each_not_batch() {
     );
 
     // Also assert the raw wire shape carries a top-level `for_each` key
-    // (not `batch`).
-    let qv: shamir_types::types::value::QueryValue =
-        rmp_serde::from_slice(&bytes).expect("decode as QueryValue");
-    let loop_entry = &qv["queries"]["loop"];
-    assert_ne!(
-        loop_entry["for_each"],
-        mpack!(null),
+    // (not `batch`), decoding through this crate's numeric wire codec.
+    let qv =
+        shamir_query_types::wire::codec::wire_decode::<shamir_types::types::value::QueryValue>(
+            &bytes,
+        )
+        .expect("decode as QueryValue");
+    let loop_entry = qv
+        .get("queries")
+        .and_then(|q| q.get("0"))
+        .expect("entry keyed by numeric slot 0");
+    assert!(
+        loop_entry.get("for_each").is_some(),
         "must have 'for_each' key"
     );
 }
@@ -149,8 +159,8 @@ fn for_each_builds_via_op_escape_hatch() {
     let mut outer = Batch::new();
     outer.for_each("loop", fe.over, fe.bind_row, fe.batch);
     let req = outer.build();
-    let entry = req.queries.get("loop").unwrap();
+    let entry = req.queries.get(&OpSlot(0)).unwrap();
     assert_eq!(entry.op, manual);
 
-    let _ = param("unused"); // keep `param` import exercised for parity with sub_batch_tests style
+    let _ = param(0); // keep `param` import exercised for parity with sub_batch_tests style
 }

@@ -2,7 +2,8 @@
 //! typed extraction from [`BatchResponse`].
 
 use shamir_query_types::batch::{BatchResponse, TransactionInfo};
-use shamir_query_types::read::{QueryRecord, QueryResult};
+use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
+use shamir_query_types::wire::WireFault;
 
 use crate::batch::Handle;
 use crate::wire::WireError;
@@ -98,10 +99,15 @@ fn deserialize_record<T: serde::de::DeserializeOwned>(
 /// Extension trait that adds typed extraction helpers to `BatchResponse`.
 pub trait BatchResponseExt {
     /// The `QueryResult` for an alias, or `None` if absent.
-    fn result(&self, alias: &str) -> Option<&QueryResult>;
+    /// `result` keyed by numeric op slot. Alias-keyed lookups go through
+    /// [`Self::get`] with the registration [`Handle`].
+    fn result_slot(&self, slot: u64) -> Option<&QueryResult>;
+
+    /// `result` keyed by a `Handle` (delegates to its numeric slot).
+    fn result(&self, handle: &Handle) -> Option<&QueryResult>;
 
     /// The raw records for an alias (empty slice if absent).
-    fn rows(&self, alias: &str) -> &[QueryRecord];
+    fn rows(&self, handle: &Handle) -> &[QueryRecord];
 
     /// Deserialize every record of an alias into `T`.
     ///
@@ -117,11 +123,11 @@ pub trait BatchResponseExt {
     /// serde failure.
     fn row_as<T: serde::de::DeserializeOwned>(
         &self,
-        alias: &str,
+        handle: &Handle,
         index: usize,
     ) -> Result<T, ResponseError>;
 
-    /// `result` keyed by a `Handle` (delegates to `handle.alias()`).
+    /// `result` keyed by a `Handle` (delegates to `handle.slot()`).
     fn get(&self, handle: &Handle) -> Option<&QueryResult>;
 
     /// `rows` keyed by a `Handle`.
@@ -133,8 +139,8 @@ pub trait BatchResponseExt {
         handle: &Handle,
     ) -> Result<Vec<T>, ResponseError>;
 
-    /// The execution plan (parallel stages).
-    fn execution_plan(&self) -> &[Vec<String>];
+    /// The execution plan (parallel stages of op slots).
+    fn execution_plan(&self) -> &[Vec<OpSlot>];
 
     /// Transaction info, if this was a transactional batch.
     fn transaction(&self) -> Option<&TransactionInfo>;
@@ -144,30 +150,34 @@ pub trait BatchResponseExt {
     /// A present tx with `status != "committed"` is the only false case.
     fn is_committed(&self) -> bool;
 
-    /// The abort reason, if the tx aborted.
-    fn abort_reason(&self) -> Option<&str>;
+    /// The typed abort fault, if the tx aborted (FK1 row 15: typed faults,
+    /// never forwarded prose).
+    fn abort_fault(&self) -> Option<&WireFault>;
 }
 
 impl BatchResponseExt for BatchResponse {
-    fn result(&self, alias: &str) -> Option<&QueryResult> {
-        self.results.get(alias)
+    fn result_slot(&self, slot: u64) -> Option<&QueryResult> {
+        self.results.get(&OpSlot(slot))
     }
 
-    fn rows(&self, alias: &str) -> &[QueryRecord] {
-        self.results
-            .get(alias)
+    fn result(&self, handle: &Handle) -> Option<&QueryResult> {
+        self.result_slot(handle.slot())
+    }
+
+    fn rows(&self, handle: &Handle) -> &[QueryRecord] {
+        self.result(handle)
             .map(|qr| qr.records.as_slice())
             .unwrap_or(EMPTY_SLICE)
     }
 
     fn rows_as<T: serde::de::DeserializeOwned>(
         &self,
-        alias: &str,
+        handle: &Handle,
     ) -> Result<Vec<T>, ResponseError> {
-        let qr = self
-            .results
-            .get(alias)
-            .ok_or_else(|| ResponseError::MissingAlias(alias.to_owned()))?;
+        let slot = handle.slot();
+        let qr = self.result_slot(slot).ok_or_else(|| {
+            ResponseError::MissingAlias(format!("op slot {slot}"))
+        })?;
         codec_setup();
         let records: Vec<_> = qr.records.iter().map(|record| record.as_value()).collect();
         let bytes =
@@ -183,30 +193,31 @@ impl BatchResponseExt for BatchResponse {
 
     fn row_as<T: serde::de::DeserializeOwned>(
         &self,
-        alias: &str,
+        handle: &Handle,
         index: usize,
     ) -> Result<T, ResponseError> {
+        let slot = handle.slot();
+        let label = format!("op slot {slot}");
         let qr = self
-            .results
-            .get(alias)
-            .ok_or_else(|| ResponseError::MissingAlias(alias.to_owned()))?;
+            .result_slot(slot)
+            .ok_or_else(|| ResponseError::MissingAlias(label.clone()))?;
         let val = qr
             .records
             .get(index)
             .ok_or_else(|| ResponseError::RowOutOfRange {
-                alias: alias.to_owned(),
+                alias: label.clone(),
                 index,
                 len: qr.records.len(),
             })?;
-        deserialize_record(alias, val)
+        deserialize_record(&label, val)
     }
 
     fn get(&self, handle: &Handle) -> Option<&QueryResult> {
-        self.result(handle.alias())
+        self.result(handle)
     }
 
     fn get_rows(&self, handle: &Handle) -> &[QueryRecord] {
-        self.rows(handle.alias())
+        self.rows(handle)
     }
 
     fn get_as<T: serde::de::DeserializeOwned>(
@@ -216,7 +227,7 @@ impl BatchResponseExt for BatchResponse {
         self.rows_as(handle.alias())
     }
 
-    fn execution_plan(&self) -> &[Vec<String>] {
+    fn execution_plan(&self) -> &[Vec<OpSlot>] {
         &self.execution_plan
     }
 
@@ -231,9 +242,7 @@ impl BatchResponseExt for BatchResponse {
         }
     }
 
-    fn abort_reason(&self) -> Option<&str> {
-        self.transaction
-            .as_ref()
-            .and_then(|tx| tx.reason.as_deref())
+    fn abort_fault(&self) -> Option<&WireFault> {
+        self.transaction.as_ref().and_then(|tx| tx.reason.as_ref())
     }
 }
