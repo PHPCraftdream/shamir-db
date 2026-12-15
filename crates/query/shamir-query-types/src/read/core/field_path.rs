@@ -1,6 +1,7 @@
 use std::fmt;
 
-use serde::de::{Error, Visitor};
+use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A nonzero field identifier published by the owning repository.
@@ -112,11 +113,115 @@ pub struct OutputSlot(pub u64);
 pub struct LabelSlot(pub String);
 
 /// A field source or a request-local projected column.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldTarget {
     Source(IdPath),
     Output(OutputSlot),
     RecordIdentity,
+}
+
+impl Serialize for FieldTarget {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            FieldTarget::Source(path) => path.serialize(serializer),
+            FieldTarget::Output(slot) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&0u8, slot)?;
+                map.end()
+            }
+            FieldTarget::RecordIdentity => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&1u8, &())?;
+                map.end()
+            }
+        }
+    }
+}
+
+struct FieldTargetId(u64);
+
+impl<'de> Deserialize<'de> for FieldTargetId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct IdVisitor;
+        impl<'de> Visitor<'de> for IdVisitor {
+            type Value = FieldTargetId;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an unsigned field target identifier")
+            }
+
+            fn visit_u8<E: Error>(self, value: u8) -> Result<Self::Value, E> {
+                Ok(FieldTargetId(u64::from(value)))
+            }
+            fn visit_u16<E: Error>(self, value: u16) -> Result<Self::Value, E> {
+                Ok(FieldTargetId(u64::from(value)))
+            }
+            fn visit_u32<E: Error>(self, value: u32) -> Result<Self::Value, E> {
+                Ok(FieldTargetId(u64::from(value)))
+            }
+            fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(FieldTargetId(value))
+            }
+            fn visit_i8<E: Error>(self, _: i8) -> Result<Self::Value, E> {
+                Err(E::custom("field target identifier must be unsigned"))
+            }
+            fn visit_i16<E: Error>(self, _: i16) -> Result<Self::Value, E> {
+                Err(E::custom("field target identifier must be unsigned"))
+            }
+            fn visit_i32<E: Error>(self, _: i32) -> Result<Self::Value, E> {
+                Err(E::custom("field target identifier must be unsigned"))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom("field target identifier must be unsigned"))
+            }
+            fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom("field target identifier must be unsigned"))
+            }
+        }
+        deserializer.deserialize_identifier(IdVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for FieldTarget {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TargetVisitor;
+        impl<'de> Visitor<'de> for TargetVisitor {
+            type Value = FieldTarget;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a nonempty field path or one-entry numeric field target map")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                IdPath::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+                    .map(FieldTarget::Source)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let id = map
+                    .next_key::<FieldTargetId>()?
+                    .ok_or_else(|| {
+                        A::Error::custom("field target map must have exactly one entry")
+                    })?
+                    .0;
+                let target = match id {
+                    0 => FieldTarget::Output(map.next_value::<OutputSlot>()?),
+                    1 => {
+                        map.next_value::<()>()?;
+                        FieldTarget::RecordIdentity
+                    }
+                    _ => return Err(A::Error::custom("unknown field target identifier")),
+                };
+                if map.next_key::<IgnoredAny>()?.is_some() {
+                    return Err(A::Error::custom(
+                        "field target map must have exactly one entry",
+                    ));
+                }
+                Ok(target)
+            }
+        }
+        deserializer.deserialize_any(TargetVisitor)
+    }
 }
 
 /// A request-local repository scope entry.

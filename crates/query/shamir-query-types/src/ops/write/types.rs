@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use shamir_types::types::value::QueryValue;
 
+use crate::filter::Filter;
 use crate::read::FieldTarget;
 use crate::write::insert_conflict::InsertConflict;
 use crate::write::operand::{

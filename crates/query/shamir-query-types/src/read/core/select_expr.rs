@@ -1,18 +1,16 @@
 //! SelectExpr — simple expressions for computed fields.
 
+use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+
 use crate::read::filter::{FilterExpr, FilterExprOp, FilterValue};
 use crate::read::FieldTarget;
-use crate::wire::codec::WireCodec;
+use crate::wire::codec::strict_ids::StrictIds;
+use crate::wire::codec::{is_wire_mode, IndexedKeys, WireCodec};
 
 /// Simple expressions (for future expansion)
-#[derive(Debug, Clone, PartialEq, WireCodec)]
-#[serde(
-    remote = "Self",
-    tag = "op",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-#[wire_codec(crate = "crate")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SelectExpr {
     // Arithmetic
     Add {
@@ -41,6 +39,170 @@ pub enum SelectExpr {
     Literal {
         value: SelectExprValue,
     },
+}
+
+impl Serialize for SelectExpr {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !is_wire_mode() {
+            return Err(serde::ser::Error::custom(
+                "SelectExpr requires numeric wire encoding",
+            ));
+        }
+        #[derive(Serialize)]
+        enum Repr<'a> {
+            Add {
+                left: &'a SelectExpr,
+                right: &'a SelectExpr,
+            },
+            Sub {
+                left: &'a SelectExpr,
+                right: &'a SelectExpr,
+            },
+            Mul {
+                left: &'a SelectExpr,
+                right: &'a SelectExpr,
+            },
+            Div {
+                left: &'a SelectExpr,
+                right: &'a SelectExpr,
+            },
+            Field {
+                path: &'a FieldTarget,
+            },
+            Literal {
+                value: &'a SelectExprValue,
+            },
+        }
+        let repr = match self {
+            Self::Add { left, right } => Repr::Add {
+                left: left.as_ref(),
+                right: right.as_ref(),
+            },
+            Self::Sub { left, right } => Repr::Sub {
+                left: left.as_ref(),
+                right: right.as_ref(),
+            },
+            Self::Mul { left, right } => Repr::Mul {
+                left: left.as_ref(),
+                right: right.as_ref(),
+            },
+            Self::Div { left, right } => Repr::Div {
+                left: left.as_ref(),
+                right: right.as_ref(),
+            },
+            Self::Field { path } => Repr::Field { path },
+            Self::Literal { value } => Repr::Literal { value },
+        };
+        repr.serialize(IndexedKeys(serializer))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BinaryPayload {
+    left: Box<SelectExpr>,
+    right: Box<SelectExpr>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FieldPayload {
+    path: FieldTarget,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiteralPayload {
+    value: SelectExprValue,
+}
+struct SelectExprVariantId(u64);
+impl<'de> Deserialize<'de> for SelectExprVariantId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct IdVisitor;
+        impl<'de> Visitor<'de> for IdVisitor {
+            type Value = SelectExprVariantId;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an unsigned select-expression variant identifier")
+            }
+            fn visit_u8<E: serde::de::Error>(self, v: u8) -> Result<Self::Value, E> {
+                Ok(SelectExprVariantId(u64::from(v)))
+            }
+            fn visit_u16<E: serde::de::Error>(self, v: u16) -> Result<Self::Value, E> {
+                Ok(SelectExprVariantId(u64::from(v)))
+            }
+            fn visit_u32<E: serde::de::Error>(self, v: u32) -> Result<Self::Value, E> {
+                Ok(SelectExprVariantId(u64::from(v)))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(SelectExprVariantId(v))
+            }
+            fn visit_u128<E: serde::de::Error>(self, v: u128) -> Result<Self::Value, E> {
+                u64::try_from(v).map(SelectExprVariantId).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_identifier(IdVisitor)
+    }
+}
+struct SelectExprVisitor;
+impl<'de> Visitor<'de> for SelectExprVisitor {
+    type Value = SelectExpr;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a numeric select-expression variant")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SelectExpr, A::Error> {
+        let id = map
+            .next_key::<SelectExprVariantId>()?
+            .ok_or_else(|| A::Error::custom("empty select expression map"))?
+            .0;
+        let value = match id {
+            0 => {
+                let p = map.next_value::<BinaryPayload>()?;
+                SelectExpr::Add {
+                    left: p.left,
+                    right: p.right,
+                }
+            }
+            1 => {
+                let p = map.next_value::<BinaryPayload>()?;
+                SelectExpr::Sub {
+                    left: p.left,
+                    right: p.right,
+                }
+            }
+            2 => {
+                let p = map.next_value::<BinaryPayload>()?;
+                SelectExpr::Mul {
+                    left: p.left,
+                    right: p.right,
+                }
+            }
+            3 => {
+                let p = map.next_value::<BinaryPayload>()?;
+                SelectExpr::Div {
+                    left: p.left,
+                    right: p.right,
+                }
+            }
+            4 => {
+                let p = map.next_value::<FieldPayload>()?;
+                SelectExpr::Field { path: p.path }
+            }
+            5 => {
+                let p = map.next_value::<LiteralPayload>()?;
+                SelectExpr::Literal { value: p.value }
+            }
+            _ => return Err(A::Error::custom("unknown select expression identifier")),
+        };
+        if map.next_key::<IgnoredAny>()?.is_some() {
+            return Err(A::Error::custom(
+                "select expression map must have exactly one entry",
+            ));
+        }
+        Ok(value)
+    }
+}
+impl<'de> Deserialize<'de> for SelectExpr {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        StrictIds::new(deserializer).deserialize_any(SelectExprVisitor)
+    }
 }
 
 impl SelectExpr {
