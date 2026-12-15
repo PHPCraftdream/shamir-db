@@ -482,16 +482,16 @@ fn query_entry_after_nonempty_roundtrip() {
     let qv = mpack!({
         "from": "orders",
         "return_result": true,
-        "after": ["create_tbl"]
+        "after": [1_i64]
     });
     let entry: QueryEntry = from_qv(qv);
-    assert_eq!(entry.after, vec!["create_tbl".to_string()]);
+    assert_eq!(entry.after, vec![crate::read::OpSlot(1)]);
 
     let back = to_qv(&entry);
     let after_list = back.get("after").expect("after key present");
     if let QueryValue::List(items) = after_list {
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].as_str(), Some("create_tbl"));
+        assert_eq!(items[0].as_i64(), Some(1));
     } else {
         panic!("expected List for 'after', got {after_list:?}");
     }

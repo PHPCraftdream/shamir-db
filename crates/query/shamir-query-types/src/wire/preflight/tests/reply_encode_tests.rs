@@ -10,7 +10,6 @@ use crate::batch::BatchResponse;
 use crate::wire::codec::wire_decode;
 use crate::wire::db_message::DbResponse;
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 // --- (a) NAMED PARITY -------------------------------------------------------
 

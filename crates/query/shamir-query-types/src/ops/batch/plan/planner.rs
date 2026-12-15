@@ -63,7 +63,7 @@ use crate::batch::{
 };
 use crate::filter::{Filter, FilterValue};
 use crate::read::{OpSlot, SelectExpr};
-use shamir_collections::{TFxSet, TMap, TSet, new_map, new_set};
+use shamir_collections::{new_map, new_set, TFxSet, TMap, TSet};
 use shamir_types::types::value::QueryValue;
 
 /// Maximum nesting depth for the planner's value/filter extraction walks.
@@ -793,7 +793,7 @@ impl BatchPlanner {
 
             // For each completed node, decrement in-degree of dependents.
             for &node in &wave {
-                if let Some(dependents) = reverse_adj.get(node) {
+                if let Some(dependents) = reverse_adj.get(&node) {
                     for &dep_node in dependents {
                         if let Some(deg) = in_degree.get_mut(&dep_node) {
                             *deg -= 1;

@@ -34,7 +34,7 @@ const UNSUBSCRIBE_GRANT_HEX: &str = "810a8200c30107";
 /// §2 max-id unsubscribe: sub_id = u64::MAX as an unsigned `cf`.
 const UNSUBSCRIBE_MAX_HEX: &str = "810a8200c301cfffffffffffffffff";
 /// §2 row "minimal complete Batch": DB root kind 3 (Batch) wrapping
-/// `results["s"]` whose legacy numeric value slot carries the §1 named
+/// `results[OpSlot(1)]` whose legacy numeric value slot carries the §1 named
 /// `g` bytes; BatchResponse holes 3/5/6 skipped, time 5.
 const MINIMAL_BATCH_HEX_PREFIX: &str = "810381008400070181a17382019004";
 /// §1 named grant `g` again, spliced into the minimal Batch slot.
@@ -169,15 +169,18 @@ fn minimal_batch_root_decodes_with_named_grant_slot() {
     let DbResponse::Batch { response } = response else {
         panic!("expected DB root kind 3 (Batch)");
     };
-    assert_eq!(response.id, Value::Int(7));
-    let slot = response.results.get("s").expect("alias s");
+    assert_eq!(response.id, 7u64);
+    let slot = response
+        .results
+        .get(&crate::read::OpSlot(1))
+        .expect("alias s");
     let Value::Map(map) = slot.value.as_ref().expect("grant value slot") else {
         panic!("expected the named pair map in the value slot");
     };
     assert_eq!(map.get("subscription_grant"), Some(&Value::Bool(true)));
     assert_eq!(map.get("sources_count"), Some(&Value::Int(1)));
     assert_eq!(response.execution_time_us, 5);
-    assert!(response.results.get("missing").is_none());
+    assert!(response.results.get(&crate::read::OpSlot(2)).is_none());
 }
 
 /// §1 legacy numeric result row `82 01 90 04 <grant>`: the QueryResult

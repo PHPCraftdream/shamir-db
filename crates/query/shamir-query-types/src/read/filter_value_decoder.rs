@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use serde::Deserializer;
 use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+use serde::Deserializer;
 
 use super::FilterValue;
 
@@ -124,8 +124,8 @@ mod wire {
     use std::fmt;
     use std::marker::PhantomData;
 
-    use serde::Deserializer;
     use serde::de::{Deserialize, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+    use serde::Deserializer;
 
     use super::FilterValue;
     use crate::read::filter::{Cond, FilterExpr, FnCall};

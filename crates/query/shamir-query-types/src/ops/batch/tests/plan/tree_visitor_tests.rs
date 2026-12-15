@@ -3,15 +3,15 @@
 use shamir_collections::TMap;
 use shamir_types::access::{Action, ResourcePath};
 
+use crate::TableRef;
 use crate::admin::DropTableOp;
 use crate::batch::{
-    collect_required_access, distinct_repos, BatchError, BatchLimits, BatchOp, BatchPlanner,
-    BatchRequest, BatchTreeVisitor, ForEachOp, QueryEntry, RequestMetadata, ResultEncoding,
-    SubBatchOp,
+    BatchError, BatchLimits, BatchOp, BatchPlanner, BatchRequest, BatchTreeVisitor, ForEachOp,
+    QueryEntry, RequestMetadata, ResultEncoding, SubBatchOp, collect_required_access,
+    distinct_repos,
 };
 use crate::filter::FilterValue;
 use crate::read::{OpSlot, Pagination, ReadQuery, Select, Temporal};
-use crate::TableRef;
 
 // Typed DTO fixtures: the query builder depends on query-types, so using it
 // here would introduce a dependency cycle. No JSON query construction.
@@ -122,7 +122,7 @@ fn mixed_tree_preorder_aliases_depth_and_collectors() {
     queries.insert(OpSlot(3), read("cold", "events"));
     let tree = Tree(queries);
     let visits: Vec<_> = BatchTreeVisitor::new(&tree.0)
-        .map(|visit| (visit.alias.0, visit.depth, visit.body_depth()))
+        .map(|visit| (visit.op.0, visit.depth, visit.body_depth()))
         .collect();
     assert_eq!(
         visits,

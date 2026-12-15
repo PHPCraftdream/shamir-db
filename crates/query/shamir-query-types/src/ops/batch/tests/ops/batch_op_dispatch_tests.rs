@@ -96,7 +96,7 @@ fn nested_duplicate_discriminator_is_refused() {
         "batch": {
             "id": null,
             "queries": {
-                "nested_read": {
+                "1": {
                     "from": "first",
                     "from": "last"
                 }
@@ -118,7 +118,7 @@ fn nested_duplicate_cancel_discriminator_is_refused() {
         "batch": {
             "id": null,
             "queries": {
-                "nested_cancel": {
+                "1": {
                     "cancel_tx": 7,
                     "cancel_tx": 8
                 }
@@ -138,10 +138,12 @@ fn ambiguous_discriminator_error_is_preserved() {
         "from": "users",
         "insert_into": "orders"
     });
-    assert!(decode(&op)
-        .unwrap_err()
-        .to_string()
-        .contains("ambiguous BatchOp discriminators"));
+    assert!(
+        decode(&op)
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous BatchOp discriminators")
+    );
 }
 
 fn decode(qv: &QueryValue) -> Result<BatchOp, Box<dyn std::error::Error>> {
@@ -269,19 +271,19 @@ fn user_data_and_entry_metadata_remain_open() {
     let request = r#"{
         "id": 1,
         "queries": {
-            "arbitrary_alias": {
+            "1": {
                 "update": "t",
                 "set": {
                     "arbitrary_field": 1
                 },
                 "return_result": false,
-                "after": ["other"],
+                "after": [2],
                 "when": {
                     "op": "is_null",
                     "field": ["x"]
                 }
             },
-            "other": {
+            "2": {
                 "insert_into": "t",
                 "values": [
                     {
@@ -289,13 +291,13 @@ fn user_data_and_entry_metadata_remain_open() {
                     }
                 ]
             },
-            "nested": {
+            "3": {
                 "batch": {
                     "id": 2,
                     "queries": {}
                 },
                 "bind": {
-                    "arbitrary_binding": 3
+                    "1": 3
                 }
             }
         },
@@ -310,9 +312,9 @@ fn user_data_and_entry_metadata_remain_open() {
         decoded.limits.max_iterations,
         crate::batch::BatchLimits::default().max_iterations
     );
-    let entry = &decoded.queries["arbitrary_alias"];
+    let entry = &decoded.queries[&crate::read::OpSlot(1)];
     assert!(!entry.return_result);
-    assert_eq!(entry.after, ["other"]);
+    assert_eq!(entry.after, [crate::read::OpSlot(2)]);
     assert!(entry.when.is_some());
 }
 

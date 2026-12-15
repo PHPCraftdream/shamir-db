@@ -21,7 +21,6 @@ use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
 use crate::TableRef;
 use shamir_collections::TMap;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 
 // ---------------------------------------------------------------------------
 // Sample-value builders (copied from the root-oracle table)

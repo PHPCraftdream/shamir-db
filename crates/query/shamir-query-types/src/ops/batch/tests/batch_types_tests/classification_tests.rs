@@ -7,7 +7,8 @@ use crate::admin::{ReplDirection, ReplMode, SubAction};
 use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding, SubBatchOp,
 };
-use crate::read::OpSlot;
+use crate::filter::FilterValue;
+use crate::read::{BindingSlot, OpSlot};
 
 use super::batch_types_tests::roundtrip_op;
 
@@ -208,8 +209,8 @@ fn required_access_none_for_batch_and_subscribe() {
     // handle their own authorization elsewhere).
     let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
     let sub_batch = SubBatchOp {
-        batch: single_query_batch("inner", inner_insert),
-        bind: TMap::default(),
+        batch: single_query_batch(OpSlot(1), inner_insert),
+        bind: TMap::<BindingSlot, FilterValue>::default(),
     };
     let op = BatchOp::Batch(sub_batch);
     assert!(op.table_ref().is_none());
@@ -259,8 +260,8 @@ fn is_write_read_only_admin_introspection_is_false() {
 fn is_write_subbatch_with_only_reads_is_false() {
     let inner_read = roundtrip_op(mpack!({"from": "users"}));
     let sub = SubBatchOp {
-        batch: single_query_batch("r", inner_read),
-        bind: TMap::default(),
+        batch: single_query_batch(OpSlot(1), inner_read),
+        bind: TMap::<BindingSlot, FilterValue>::default(),
     };
     let op = BatchOp::Batch(sub);
     assert!(
@@ -311,7 +312,7 @@ fn is_write_subbatch_with_read_and_insert_is_true() {
     };
     let op = BatchOp::Batch(SubBatchOp {
         batch,
-        bind: TMap::default(),
+        bind: TMap::<BindingSlot, FilterValue>::default(),
     });
     assert!(
         op.is_write(),
@@ -325,12 +326,12 @@ fn is_write_nested_subbatch_depth_2_is_true() {
     // contains an Insert. The recursion must reach down two levels.
     let inner_insert = roundtrip_op(mpack!({"insert_into": "users", "values": []}));
     let inner_batch = BatchOp::Batch(SubBatchOp {
-        batch: single_query_batch("i", inner_insert),
-        bind: TMap::default(),
+        batch: single_query_batch(OpSlot(1), inner_insert),
+        bind: TMap::<BindingSlot, FilterValue>::default(),
     });
     let outer = BatchOp::Batch(SubBatchOp {
         batch: single_query_batch(OpSlot(1), inner_batch),
-        bind: TMap::default(),
+        bind: TMap::<BindingSlot, FilterValue>::default(),
     });
     assert!(
         outer.is_write(),
@@ -355,7 +356,7 @@ fn is_write_for_each_with_only_reads_is_false() {
     let fe = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
         bind_row: "row".to_string(),
-        batch: single_query_batch("r", inner_read),
+        batch: single_query_batch(OpSlot(1), inner_read),
     });
     assert!(!fe.is_write(), "for_each of pure reads must not be a write");
 }
@@ -371,7 +372,7 @@ fn is_write_for_each_with_write_body_and_zero_iterations_is_true() {
     let fe = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
         bind_row: "row".to_string(),
-        batch: single_query_batch("i", inner_insert),
+        batch: single_query_batch(OpSlot(1), inner_insert),
     });
     assert!(
         fe.is_write(),
@@ -389,12 +390,12 @@ fn is_write_nested_for_each_depth_2_is_true() {
     let inner_for_each = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
         bind_row: "row".to_string(),
-        batch: single_query_batch("i", inner_insert),
+        batch: single_query_batch(OpSlot(1), inner_insert),
     });
     let outer = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
         bind_row: "row".to_string(),
-        batch: single_query_batch("nested", inner_for_each),
+        batch: single_query_batch(OpSlot(1), inner_for_each),
     });
     assert!(
         outer.is_write(),
@@ -411,7 +412,7 @@ fn required_access_none_for_for_each() {
     let fe = BatchOp::ForEach(ForEachOp {
         over: FilterValue::Array(vec![]),
         bind_row: "row".to_string(),
-        batch: single_query_batch("i", inner_insert),
+        batch: single_query_batch(OpSlot(1), inner_insert),
     });
     assert!(fe.table_ref().is_none());
     assert!(fe.required_access("mydb").is_none());

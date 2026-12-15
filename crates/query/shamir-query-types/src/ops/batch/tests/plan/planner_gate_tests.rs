@@ -1,4 +1,4 @@
-use shamir_collections::{new_map, TMap};
+use shamir_collections::{TMap, new_map};
 use shamir_types::types::value::QueryValue;
 
 use super::planner_tests::read_entry;
@@ -42,7 +42,7 @@ fn assert_when_rejected(when_filter: Filter, label: &str) {
         "{label}: field-based comparison inside `when` must be rejected"
     ));
     assert!(
-        matches!(&err, BatchError::InvalidWhenFilter { alias, .. } if alias == OpSlot(1)),
+        matches!(&err, BatchError::InvalidWhenFilter { alias, .. } if *alias == OpSlot(1)),
         "{label}: expected InvalidWhenFilter, got {:?}",
         err
     );
@@ -430,7 +430,7 @@ fn update_set_value_cond_with_field_based_condition_is_rejected_at_plan_time() {
          rejected at plan time",
     );
     assert!(
-        matches!(&err, BatchError::InvalidCondCondition { alias, .. } if alias == OpSlot(5)),
+        matches!(&err, BatchError::InvalidCondCondition { alias, .. } if *alias == OpSlot(5)),
         "expected InvalidCondCondition, got {:?}",
         err
     );

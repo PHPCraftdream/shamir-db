@@ -1,4 +1,4 @@
-use shamir_collections::{new_map, TMap};
+use shamir_collections::{TMap, new_map};
 
 use crate::batch::planner::BatchPlanner;
 use crate::batch::{
@@ -194,7 +194,7 @@ fn zero_after_saturation_and_siblings_restore_their_own_multiplier() {
     let mut queries = nested_loops(16, 16, body);
     queries.insert(OpSlot(11), read());
     let visits: Vec<_> = BatchTreeVisitor::new(&queries)
-        .map(|visit| (visit.alias.0, visit.multiplier))
+        .map(|visit| (visit.op.0, visit.multiplier))
         .collect();
     assert_eq!(
         &visits[16..],

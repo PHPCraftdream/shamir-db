@@ -10,7 +10,6 @@ use crate::admin::{
 };
 use crate::auth::{CreateUserOp, DropUserOp, GrantRoleOp, RevokeRoleOp};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
 use crate::hmac::{

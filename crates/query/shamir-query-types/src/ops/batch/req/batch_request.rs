@@ -6,7 +6,8 @@ use shamir_collections::TMap;
 
 use crate::batch::batch_limits::BatchLimits;
 use crate::batch::options::{
-    IndexVisibility, IsolationLevel, RequestDurability, capped_map, deserialize_optional_field,
+    capped_map, capped_vec_opt, deserialize_optional_field, IndexVisibility, IsolationLevel,
+    RequestDurability,
 };
 use crate::batch::query_entry::QueryEntry;
 use crate::batch::result_encoding::ResultEncoding;
@@ -129,7 +130,11 @@ pub struct BatchRequest {
     pub return_all: bool,
 
     /// Specific aliases to return (overrides return_all).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "capped_vec_opt"
+    )]
     pub return_only: Option<Vec<OpSlot>>,
 
     /// Execution limits (security).

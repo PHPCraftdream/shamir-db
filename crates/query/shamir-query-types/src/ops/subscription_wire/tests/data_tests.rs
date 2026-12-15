@@ -159,7 +159,7 @@ fn reactive_success_decodes_and_encodes_bare() {
     let SubscriptionData::ReactiveSuccess(response) = &data else {
         panic!("expected variant 2");
     };
-    assert_eq!(response.id, Value::Int(7));
+    assert_eq!(response.id, 7u64);
     assert!(response.results.is_empty());
     assert!(response.execution_plan.is_empty());
     assert_eq!(response.execution_time_us, 5);
@@ -197,7 +197,10 @@ fn populated_reactive_parity_is_sixty_bytes() {
     let SubscriptionData::ReactiveSuccess(response) = &data else {
         panic!("expected variant 2");
     };
-    let alias = response.results.get("u").expect("alias u");
+    let alias = response
+        .results
+        .get(&crate::read::OpSlot(0))
+        .expect("alias u");
     assert!(alias.records.is_empty());
     assert_eq!(encode_subscription_data(&data).expect("re-encode"), full);
 }

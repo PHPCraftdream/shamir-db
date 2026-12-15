@@ -16,7 +16,7 @@ use crate::batch::{
     RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
 };
 use crate::read::{OpSlot, ReadQuery};
-use crate::wire::{CURRENT_QUERY_LANG_VERSION, DbRequest};
+use crate::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
 
 /// Cap source: `MAX_ALIAS_ENTRIES = BatchLimits::CEILING.max_queries` at
 /// wire_preflight.rs:11, fixed to 1000 at batch_limits.rs:131-133. The
@@ -647,18 +647,38 @@ pub fn compact_seed() -> Vec<u8> {
     encode(&execute(batch))
 }
 
-/// Compact VALID request whose `batch.id` carries a real encoder-emitted
-/// binary payload: `QueryValue::Bin` serializes via
-/// `serializer.serialize_bytes` (shamir-types value.rs:73), which the real
-/// MessagePack encoder emits as bin16 for lengths > 255 and bin32 for
-/// lengths > 65535. `len` selects which bin form the encoder produces.
+/// Compact raw request map whose `batch.id` is deliberately a binary value.
+/// This is not a `BatchRequest` (whose ID is `u64`); it exists only to
+/// exercise raw preflight handling of bin16/bin32 and typed-decoder refusal.
 pub fn compact_seed_with_bin(len: usize) -> Vec<u8> {
-    let mut batch = seed_batch();
-    batch.queries = shamir_collections::new_map();
-    batch.return_all = false;
-    batch.return_only = None;
-    batch.id = QueryValue::Bin(vec![0xa5; len]);
-    encode(&execute(batch))
+    let batch: TMap<String, QueryValue> = [
+        ("id".to_owned(), QueryValue::Bin(vec![0xa5; len])),
+        (
+            "queries".to_owned(),
+            QueryValue::Map(shamir_collections::new_map()),
+        ),
+        ("return_all".to_owned(), QueryValue::Bool(false)),
+    ]
+    .into_iter()
+    .collect();
+    let root: TMap<String, QueryValue> = [
+        ("op".to_owned(), QueryValue::Str("execute".to_owned())),
+        (
+            "query_version".to_owned(),
+            QueryValue::Int(i64::from(CURRENT_QUERY_LANG_VERSION)),
+        ),
+        ("db".to_owned(), QueryValue::Str("x".to_owned())),
+        ("batch".to_owned(), QueryValue::Map(batch)),
+    ]
+    .into_iter()
+    .collect();
+    let wire = rmp_serde::to_vec_named(&root)
+        .expect("the crate's own encoder serializes the raw request map");
+    assert!(
+        decode_typed(&wire).is_err(),
+        "typed BatchRequest decoding must reject a binary ID"
+    );
+    wire
 }
 
 /// Parse the one-entry wire map's ROOT map header (a self-check that the

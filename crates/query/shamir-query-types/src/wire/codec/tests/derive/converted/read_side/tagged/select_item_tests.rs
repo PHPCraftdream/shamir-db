@@ -1,7 +1,7 @@
 use crate::filter::FilterValue;
 use crate::read::{AggFunc, AggregateField, FieldId, IdPath, SelectExpr, SelectItem};
 use crate::wire::codec::tests::derive::typed_error_contract;
-use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{StrictIdsError, wire_decode, wire_encode};
 use serde::{Deserialize, Serialize};
 
 fn deserialize_aggregate_input<'de, D>(deserializer: D) -> Result<Option<FilterValue>, D::Error>
@@ -206,7 +206,7 @@ fn select_item_supported_variants_have_exact_numeric_and_named_bytes() {
 
     for (value, twin, golden) in cases {
         let named = rmp_serde::to_vec_named(&value);
-        if matches!(value, SelectItem::Function { args, .. } if args.iter().any(|arg| matches!(arg, FilterValue::QueryRef { .. })))
+        if matches!(&value, SelectItem::Function { args, .. } if args.iter().any(|arg| matches!(arg, FilterValue::QueryRef { .. })))
         {
             assert!(named.is_err());
         } else {

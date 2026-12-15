@@ -3,7 +3,7 @@ use shamir_types::{mpack, types::value::QueryValue};
 
 use crate::batch::{BatchOp, QueryEntry};
 use crate::filter::{FieldId, Filter, FilterValue, IdPath};
-use crate::read::ReadQuery;
+use crate::read::{OpSlot, ReadQuery};
 
 fn when_entry(abort_on_skip: bool) -> QueryEntry {
     QueryEntry {
@@ -33,7 +33,7 @@ struct PriorQueryEntry {
     op: BatchOp,
     return_result: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    after: Vec<String>,
+    after: Vec<OpSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     when: Option<Filter>,
 }

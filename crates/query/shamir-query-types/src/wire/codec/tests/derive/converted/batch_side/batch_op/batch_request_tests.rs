@@ -4,7 +4,6 @@
 use crate::batch::{BatchOp, BatchRequest, QueryEntry};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 fn entry(op: BatchOp) -> QueryEntry {
     QueryEntry {

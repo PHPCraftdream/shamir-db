@@ -17,8 +17,8 @@
 //! [`assert_nested_batch_caps`] is a typed-value helper, not the network
 //! preflight guarantee.
 
-use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -69,20 +69,15 @@ where
     deserializer.deserialize_map(CappedMapVisitor(PhantomData))
 }
 
-/// Deserialize an `Option<Vec<String>>` with at most
-/// [`MAX_ALIAS_ENTRIES`] entries.
-pub(crate) fn capped_string_vec_opt<'de, D>(
-    deserializer: D,
-) -> Result<Option<Vec<String>>, D::Error>
+pub(crate) fn capped_vec_opt<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
 where
     D: Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    // Option-level visitor (mirrors serde's OptionVisitor): nil → None,
-    // Some(seq) → collect through the bounded SeqCollector.
-    struct CappedSeqVisitor;
+    struct CappedSeqVisitor<T>(PhantomData<T>);
 
-    impl<'de> Visitor<'de> for CappedSeqVisitor {
-        type Value = Option<Vec<String>>;
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for CappedSeqVisitor<T> {
+        type Value = Option<Vec<T>>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(
@@ -101,14 +96,14 @@ where
         }
 
         fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            d.deserialize_seq(SeqCollector).map(Some)
+            d.deserialize_seq(SeqCollector(PhantomData)).map(Some)
         }
     }
 
-    struct SeqCollector;
+    struct SeqCollector<T>(PhantomData<T>);
 
-    impl<'de> Visitor<'de> for SeqCollector {
-        type Value = Vec<String>;
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for SeqCollector<T> {
+        type Value = Vec<T>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "a sequence of at most {} entries", MAX_ALIAS_ENTRIES)
@@ -117,7 +112,7 @@ where
         fn visit_seq<A: SeqAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
             let mut vec = Vec::new();
             let mut visited = 0usize;
-            while let Some(item) = access.next_element::<String>()? {
+            while let Some(item) = access.next_element::<T>()? {
                 visited += 1;
                 if visited > MAX_ALIAS_ENTRIES {
                     return Err(de::Error::custom(cap_error_message("sequence")));
@@ -128,7 +123,7 @@ where
         }
     }
 
-    deserializer.deserialize_option(CappedSeqVisitor)
+    deserializer.deserialize_option(CappedSeqVisitor(PhantomData))
 }
 
 fn cap_error_message(kind: &str) -> String {

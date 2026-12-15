@@ -12,7 +12,7 @@ use crate::batch::{
     RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
 };
 use crate::read::{OpSlot, ReadQuery};
-use crate::wire::{CURRENT_QUERY_LANG_VERSION, DbRequest};
+use crate::wire::{DbRequest, CURRENT_QUERY_LANG_VERSION};
 
 fn entry() -> QueryEntry {
     QueryEntry::from(ReadQuery::new("t"))

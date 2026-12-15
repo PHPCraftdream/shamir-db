@@ -8,7 +8,6 @@ use crate::wire::codec::indexed_keys::IndexedKeys;
 use crate::wire::db_message::{DbRequest, DbResponse};
 use serde::{Serialize, Serializer};
 use shamir_collections::TMap;
-use shamir_types::types::value::QueryValue;
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     let mut serializer = rmp_serde::Serializer::new(Vec::new());
