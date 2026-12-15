@@ -6,7 +6,6 @@ use serde::de::{Error as _, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_bytes::ByteBuf;
-use shamir_types::types::value::QueryValue;
 use std::fmt;
 
 use crate::filter::Filter;

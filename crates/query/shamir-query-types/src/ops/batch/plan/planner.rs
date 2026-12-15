@@ -425,118 +425,6 @@ impl BatchPlanner {
         Ok(deps)
     }
 
-    /// Extract dependencies from an update/set write-value `QueryValue`.
-    ///
-    /// #641 fix: `$query` detection used to be LOOSE (`map.get("$query")`
-    /// anywhere, no recursion into `$fn`/`$cond`/`$expr` operands), so a
-    /// `$query` ref nested inside one of those silently dropped out of the
-    /// dependency graph (wrong topological order). This now matches the
-    /// precision AND recursion depth of
-    /// [`Self::extract_deps_from_filter_value`] (the #642 fix): a marker is
-    /// detected with the exact reserved-key-map convention (mirroring
-    /// `contains_param_ref`'s `is_marker_map` in `shamir-engine`'s
-    /// `param_subst.rs`), then decoded into a
-    /// [`crate::filter::FilterValue`] using the shared buffered-value decoder,
-    ///
-    /// `$param` is intentionally NOT treated as a marker here: it carries no
-    /// alias to depend on (it reads from the sub-batch's `bind` scope, not
-    /// another query's result), so it contributes no dependency edge either
-    /// way — same as the old code's silent no-op for it.
-    ///
-    /// #663 Gap 3 fix: when the decoded marker is a `FilterValue::Cond`, its
-    /// `condition` is validated with the SAME `contains_field_based_
-    /// comparison` guard `when` already uses — `resolve_write_value`
-    /// (`shamir-engine`'s `param_subst.rs`) evaluates a write-value `$cond`'s
-    /// condition against a record-less dummy, exactly like `when`'s
-    /// `resolve_skip`, so a field-based comparison there is equally
-    /// meaningless and would otherwise silently fold instead of erroring.
-    /// `alias` is threaded through purely for error attribution on that new
-    /// `BatchError::InvalidCondCondition`.
-    fn extract_deps_from_query_value(
-        value: &QueryValue,
-        deps: &mut TSet<String>,
-        alias: &str,
-        depth: usize,
-    ) -> Result<(), BatchError> {
-        if depth > MAX_EXTRACT_DEPTH {
-            return Err(BatchError::NestingTooDeep {
-                depth,
-                max: MAX_EXTRACT_DEPTH,
-            });
-        }
-        match value {
-            QueryValue::Map(map) => {
-                // Reserved-key marker detection (mirrors `is_marker_map` in
-                // `shamir-engine`'s `param_subst.rs`) — `$param` excluded
-                // (see doc comment above). `$query`'s serde shape is
-                // `{"$query": "<alias>", "path"?: "<path>"}` — a SECOND
-                // top-level `path` key is the normal, common case (any
-                // `$query` ref that carries a path), so a 2-key map with
-                // exactly `$query`+`path` is ALSO a marker, not just the
-                // 1-key case `$fn`/`$cond`/`$expr` always are.
-                let is_query_fn_cond_expr_marker = match map.len() {
-                    1 => ["$query", "$fn", "$cond", "$expr"]
-                        .iter()
-                        .any(|k| map.contains_key(*k)),
-                    2 => map.contains_key("$query") && map.contains_key("path"),
-                    _ => false,
-                };
-                if is_query_fn_cond_expr_marker
-                    && Self::value_height_bounded(value, MAX_EXTRACT_DEPTH - depth)
-                {
-                    if let Ok(fv) = FilterValue::try_from_query_value_ref(value) {
-                        if let FilterValue::Cond { cond } = &fv {
-                            // Check the top-level condition, then recurse
-                            // into `then`/`or_else` in case the guard-worthy
-                            // `$cond` is nested deeper inside a branch value
-                            // (a `$cond`'s branches can themselves be
-                            // `$cond`s).
-                            let invalid =
-                                Self::contains_field_based_comparison(&cond.condition, depth + 1)
-                                    || Self::filter_value_contains_field_based_comparison(
-                                        &cond.then,
-                                        depth + 1,
-                                    )
-                                    || Self::filter_value_contains_field_based_comparison(
-                                        &cond.or_else,
-                                        depth + 1,
-                                    );
-                            if invalid {
-                                return Err(BatchError::InvalidCondCondition {
-                                    alias: alias.to_string(),
-                                    message: "field-based comparisons are not meaningful \
-                                        inside `$cond`'s condition when used in a write value \
-                                        (no record exists) — use Filter::ValueCompare for \
-                                        value-vs-value comparisons instead"
-                                        .to_string(),
-                                });
-                            }
-                        }
-                        Self::extract_deps_from_filter_value(&fv, deps, depth + 1)?;
-                        return Ok(());
-                    }
-                    // Malformed marker payload: fall through to plain
-                    // recursion below — execution-time resolution
-                    // (`param_subst.rs`) is the authority that rejects
-                    // malformed markers with a clear error; the planner's
-                    // dependency pass stays best-effort.
-                }
-                // Recurse into nested objects (also covers `$param` markers
-                // and non-marker maps).
-                for v in map.values() {
-                    Self::extract_deps_from_query_value(v, deps, alias, depth + 1)?;
-                }
-            }
-            QueryValue::List(arr) => {
-                for v in arr {
-                    Self::extract_deps_from_query_value(v, deps, alias, depth + 1)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
     /// Extract dependencies from an UpdateOp DVal tree. Executable leaves
     /// are already decoded FilterValues; document maps use field ids and are
     /// traversed independently of InsertOp's QueryValue representation.
@@ -783,34 +671,8 @@ impl BatchPlanner {
         None
     }
 
-    /// Iterative (explicit-stack) check that the `QueryValue` tree's height
-    /// is at most `cap`. Used to prove that a recursive serde serialization
-    /// of `value` cannot overflow the native stack before it is attempted.
-    fn value_height_bounded(value: &QueryValue, cap: usize) -> bool {
-        let mut stack: Vec<(&QueryValue, usize)> = vec![(value, 1)];
-        while let Some((v, h)) = stack.pop() {
-            if h > cap {
-                return false;
-            }
-            match v {
-                QueryValue::Map(map) => {
-                    for child in map.values() {
-                        stack.push((child, h + 1));
-                    }
-                }
-                QueryValue::List(arr) => {
-                    for child in arr {
-                        stack.push((child, h + 1));
-                    }
-                }
-                _ => {}
-            }
-        }
-        true
-    }
-
     /// Iterative (explicit-stack) height check on a `SelectExpr` tree —
-    /// mirrors [`Self::value_height_bounded`]: proves that
+    /// proves that
     /// `to_filter_value`'s recursive translation cannot overflow.
     fn select_expr_height_bounded(expr: &crate::read::SelectExpr, cap: usize) -> bool {
         let mut stack: Vec<(&SelectExpr, usize)> = vec![(expr, 1)];

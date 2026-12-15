@@ -8,6 +8,7 @@ use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, ForEachOp, QueryEntry, ResultEncoding, SubBatchOp,
 };
 use crate::filter::FilterValue;
+use crate::read::{FieldId, IdPath};
 use crate::write::InsertOp;
 use crate::TableRef;
 
@@ -135,7 +136,7 @@ fn on_conflict_insert_additionally_requires_read() {
         records_idmsgpack: vec![],
         select: None,
         on_conflict: Some(crate::write::InsertConflict {
-            target: vec!["name".to_string()],
+            target: vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()],
             action: crate::write::ConflictAction::Select,
         }),
     });

@@ -1,5 +1,3 @@
-use shamir_types::mpack;
-
 use crate::batch::BatchOp;
 use crate::read::FieldId;
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -53,15 +51,18 @@ fn numeric_write_slots_roundtrip_contextual_refs_and_literal_ref_maps() {
 
 #[test]
 fn standalone_ref_in_literal_slot_is_not_mistaken_for_operand() {
-    let literal = mpack!({ "$ref": [ "email" ] });
+    let mut literal = shamir_collections::TMap::default();
+    literal.insert(FieldId::new(1).unwrap(), DVal::String("email".into()));
+    let mut key = shamir_collections::TMap::default();
+    key.insert(FieldId::new(2).unwrap(), DVal::Int(1));
     let op = BatchOp::Set(SetOp {
         set: TableRef::new("users"),
-        key: mpack!({ "id": 1 }),
-        value: literal.clone(),
+        key: DVal::Map(key),
+        value: DVal::Map(literal),
     });
     let bytes = wire_encode(&op).unwrap();
     let decoded: BatchOp = wire_decode(&bytes).unwrap();
-    assert_eq!(decoded, op, "a nested literal $ref remains QueryValue data");
+    assert_eq!(decoded, op, "a literal map stays DVal data, never an operand");
 }
 
 #[test]
