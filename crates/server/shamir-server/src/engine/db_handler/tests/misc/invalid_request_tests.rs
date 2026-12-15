@@ -1,6 +1,8 @@
 //! `invalid_request` decode responses expose the typed DB error code and
 //! preserve the serde diagnostic (including the malformed field/value).
 
+use serde::ser::{SerializeMap, SerializeSeq};
+use serde::{Serialize, Serializer};
 use shamir_connect::common::types::{BindingMode, TransportKind};
 use shamir_connect::server::conn_services::ConnectionServices;
 use shamir_connect::server::dispatch::RequestHandler;
@@ -27,41 +29,48 @@ fn session() -> Session {
     )
 }
 
-fn encode_numeric_value(value: &serde_json::Value, out: &mut Vec<u8>) {
-    match value {
-        serde_json::Value::Null => rmp::encode::write_nil(out).expect("write nil"),
-        serde_json::Value::Bool(value) => rmp::encode::write_bool(out, *value).expect("write bool"),
-        serde_json::Value::Number(value) => {
-            if let Some(value) = value.as_i64() {
-                rmp::encode::write_sint(out, value).expect("write integer");
-            } else if let Some(value) = value.as_u64() {
-                rmp::encode::write_uint(out, value).expect("write unsigned integer");
-            } else {
-                rmp::encode::write_f64(out, value.as_f64().expect("JSON number"))
-                    .expect("write float");
-            }
-        }
-        serde_json::Value::String(value) => {
-            rmp::encode::write_str(out, value).expect("write string");
-        }
-        serde_json::Value::Array(values) => {
-            rmp::encode::write_array_len(out, values.len() as u32).expect("write array length");
-            for value in values {
-                encode_numeric_value(value, out);
-            }
-        }
-        serde_json::Value::Object(values) => {
-            rmp::encode::write_map_len(out, values.len() as u32).expect("write map length");
-            for (key, value) in values {
-                if let Ok(id) = key.parse::<u64>() {
-                    rmp::encode::write_uint(out, id).expect("write numeric field id");
+/// Serializes a JSON tree as MessagePack, writing decimal-string object keys
+/// as integer map keys (the numeric field-id form of the wire).
+struct NumericJson<'a>(&'a serde_json::Value);
+
+impl Serialize for NumericJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            serde_json::Value::Null => serializer.serialize_unit(),
+            serde_json::Value::Bool(value) => serializer.serialize_bool(*value),
+            serde_json::Value::Number(value) => {
+                if let Some(value) = value.as_i64() {
+                    serializer.serialize_i64(value)
+                } else if let Some(value) = value.as_u64() {
+                    serializer.serialize_u64(value)
                 } else {
-                    rmp::encode::write_str(out, key).expect("write string map key");
+                    serializer.serialize_f64(value.as_f64().expect("JSON number"))
                 }
-                encode_numeric_value(value, out);
+            }
+            serde_json::Value::String(value) => serializer.serialize_str(value),
+            serde_json::Value::Array(values) => {
+                let mut output = serializer.serialize_seq(Some(values.len()))?;
+                for value in values {
+                    output.serialize_element(&NumericJson(value))?;
+                }
+                output.end()
+            }
+            serde_json::Value::Object(values) => {
+                let mut output = serializer.serialize_map(Some(values.len()))?;
+                for (key, value) in values {
+                    match key.parse::<u64>() {
+                        Ok(id) => output.serialize_entry(&id, &NumericJson(value))?,
+                        Err(_) => output.serialize_entry(key, &NumericJson(value))?,
+                    }
+                }
+                output.end()
             }
         }
     }
+}
+
+fn encode_numeric_value(value: &serde_json::Value, out: &mut Vec<u8>) {
+    out.extend(rmp_serde::to_vec(&NumericJson(value)).expect("encode numeric value"));
 }
 
 /// Encode a valid numeric Execute request, round-trip its positional maps

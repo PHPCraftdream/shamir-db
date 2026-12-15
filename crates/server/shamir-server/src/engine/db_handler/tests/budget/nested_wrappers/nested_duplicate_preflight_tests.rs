@@ -11,7 +11,6 @@ use shamir_connect::server::dispatch::RequestHandler;
 use shamir_connect::server::session::{Session, SessionPermissions};
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::doc;
 use shamir_query_builder::write;
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -74,7 +73,7 @@ fn session() -> Session {
 async fn rv_collections_da7d2cd3_builder_insert_cap_is_validated_before_decode() {
     let mut batch = Batch::new();
     batch.id("insert-cap");
-    let mut b = doc();
+    let mut b = write::doc();
     for index in 0..1001 {
         b = b
             .set(format!("field_{index}"), index as i64)
