@@ -1,11 +1,11 @@
-/// Shared post-handshake envelope types and positional codecs.
+//! Shared post-handshake envelope types and positional codecs.
 //!
 //! After `auth_ok`, every request the client sends carries the bearer
 //! `session_id`. The server uses it to look up the [`Session`], runs the
 //! per-request validity check (spec §7.5), then dispatches the request body
 //! to the application.
 //!
-//! Wire format is a role-tagged positional array:
+//! Positional payload shapes:
 //!
 //! ```text
 //! Request:  [0, bytes(32), Optional<u32>, bin(request bytes)]
@@ -13,6 +13,7 @@
 //! Error:    [2, Optional<u32>, String]
 //! Push:     [3, <existing numeric SubscriptionPush map>]
 //! ```
+//! Role tags are pinned in A1: request=0, response=1, error=2, push=3.
 
 use crate::common::error::{Error, Result};
 use crate::common::primitives::msgpack_extent;
@@ -20,9 +21,13 @@ use crate::common::types::limits;
 use serde::{Deserialize, Serialize};
 use std::convert::TryInto;
 
+/// Role id of a request envelope.
 pub const ROLE_REQUEST: u8 = 0;
+/// Role id of a response envelope.
 pub const ROLE_RESPONSE: u8 = 1;
+/// Role id of an error envelope.
 pub const ROLE_ERROR: u8 = 2;
+/// Role id of a push envelope.
 pub const ROLE_PUSH: u8 = 3;
 
 /// Client → server request envelope, encoded as a positional MessagePack array.
@@ -32,10 +37,10 @@ pub struct RequestEnvelope {
     /// Bearer session id from the most recent `auth_ok` / `resume_ok`.
     #[serde(with = "serde_bytes", rename = "sid")]
     pub session_id: Vec<u8>,
-    /// `rid` correlation ID.
+    /// `rid` is an unsigned 32-bit integer or nil.
     #[serde(rename = "rid", default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<u32>,
-    /// Request bytes. The body is not decoded or re-encoded here.
+    /// Request body bytes; this wrapper does not decode or re-encode them.
     #[serde(with = "serde_bytes")]
     pub req: Vec<u8>,
 }
@@ -67,7 +72,7 @@ impl RequestEnvelope {
 
     /// Decode and validate one complete positional request.
     ///
-    /// Strictly refuses maps, invalid array lengths, and trailing bytes.
+    /// Strictly refuses maps, invalid lengths, invalid roles, and trailing bytes.
     pub fn from_msgpack(buf: &[u8]) -> Result<Self> {
         require_single_value_msgpack("envelope decode", buf)?;
         let value: rmpv::Value = rmp_serde::from_slice(buf)
@@ -81,12 +86,20 @@ impl RequestEnvelope {
         }
         let session_id = match &fields[1] {
             rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => return Err(Error::Encoding("envelope decode: sid must be bin".to_owned())),
+            _ => {
+                return Err(Error::Encoding(
+                    "envelope decode: sid must be bin".to_owned(),
+                ))
+            }
         };
         let request_id = decode_rid_value(&fields[2])?;
         let req = match &fields[3] {
             rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => return Err(Error::Encoding("envelope decode: req must be bin".to_owned())),
+            _ => {
+                return Err(Error::Encoding(
+                    "envelope decode: req must be bin".to_owned(),
+                ))
+            }
         };
         Ok(Self {
             session_id,
@@ -108,7 +121,7 @@ impl RequestEnvelope {
 
 /// Borrowed request envelope for positional encoding.
 ///
-/// A borrowed representation is used by the Rust client writer.
+/// `req` bytes are already encoded; this wrapper does not modify the body.
 ///
 /// ```rust,ignore
 /// let sid: [u8; 32] = /* from auth_ok */;
@@ -127,16 +140,16 @@ pub struct RequestEnvelopeRef<'a> {
     /// `sid` as raw session bytes.
     #[serde(with = "serde_bytes", rename = "sid")]
     pub session_id: &'a [u8; limits::SESSION_ID_BYTES],
-    /// `rid` correlation ID.
+    /// `rid` is an unsigned 32-bit integer or nil.
     #[serde(rename = "rid", default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<u32>,
-    /// One request body as a byte string.
+    /// Request body bytes; this wrapper does not decode or re-encode them.
     #[serde(with = "serde_bytes")]
     pub req: &'a [u8],
 }
 
 impl<'a> RequestEnvelopeRef<'a> {
-    /// Encode a request in the canonical array form.
+    /// Encode one request array without re-encoding the body bytes.
     pub fn to_msgpack(&self) -> Result<Vec<u8>> {
         rmp_serde::to_vec(&(
             ROLE_REQUEST,
@@ -148,11 +161,12 @@ impl<'a> RequestEnvelopeRef<'a> {
     }
 }
 
+/// Decoded positional request fields for dispatch.
 #[derive(Debug)]
 pub struct RequestEnvelopeView {
-    /// Session bytes from the request array.
+    /// Session id bytes (`sid`).
     pub session_id: Vec<u8>,
-    /// `rid` correlation ID.
+    /// `rid` is an unsigned 32-bit integer or nil.
     pub request_id: Option<u32>,
     /// Request bytes. The body is not decoded or re-encoded here.
     pub req: Vec<u8>,
@@ -162,7 +176,8 @@ fn decode_rid_value(value: &rmpv::Value) -> Result<Option<u32>> {
     match value {
         rmpv::Value::Nil => Ok(None),
         rmpv::Value::Integer(number) => number
-            .as_u32()
+            .as_u64()
+            .and_then(|rid| u32::try_from(rid).ok())
             .map(Some)
             .ok_or_else(|| Error::Encoding("envelope decode: invalid rid".to_owned())),
         _ => Err(Error::Encoding("envelope decode: invalid rid".to_owned())),
@@ -192,7 +207,7 @@ fn require_single_value_msgpack(context: &str, buf: &[u8]) -> Result<()> {
 impl RequestEnvelopeView {
     /// Decode one strict positional request envelope.
     ///
-    /// Strictly refuses trailing bytes and non-request roles.
+    /// Refuses trailing bytes, named maps, and non-request roles.
     pub fn from_msgpack(buf: &[u8]) -> Result<Self> {
         let decoded = RequestEnvelope::from_msgpack(buf)?;
         Ok(Self {
@@ -202,7 +217,7 @@ impl RequestEnvelopeView {
         })
     }
 
-    /// Validate `session_id.len() == 32` and return a fixed-size array.
+    /// The session id as a fixed-size array; fails on a wrong length.
     pub fn session_id_array(&self) -> Result<[u8; limits::SESSION_ID_BYTES]> {
         self.session_id
             .as_slice()
@@ -214,6 +229,7 @@ impl RequestEnvelopeView {
 /// Server → client positional success envelope.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ResponseEnvelope {
+    /// Correlation id of the request this answers.
     #[serde(rename = "rid", default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<u32>,
     /// Application-level response bytes held in a MessagePack bin.
@@ -252,12 +268,13 @@ impl ResponseEnvelope {
         let request_id = decode_rid_value(&fields[1])?;
         let res = match &fields[2] {
             rmpv::Value::Binary(bytes) => bytes.clone(),
-            _ => return Err(Error::Encoding("response decode: res must be bin".to_owned())),
+            _ => {
+                return Err(Error::Encoding(
+                    "response decode: res must be bin".to_owned(),
+                ))
+            }
         };
-        Ok(Self {
-            request_id,
-            res,
-        })
+        Ok(Self { request_id, res })
     }
 }
 
@@ -303,9 +320,6 @@ impl ErrorEnvelope {
             .as_str()
             .ok_or_else(|| Error::Encoding("error decode: error must be string".to_owned()))?
             .to_owned();
-        Ok(Self {
-            request_id,
-            error,
-        })
+        Ok(Self { request_id, error })
     }
 }

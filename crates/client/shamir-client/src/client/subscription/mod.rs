@@ -16,8 +16,7 @@ pub use handle::{PushReceiver, PushSender, SubscriptionHandle};
 pub(crate) use registry::{SubsMap, SubscriptionRegistry};
 #[cfg(test)]
 pub(crate) use registry::{EARLY_BUFFER_CAP, EARLY_BUFFER_TOTAL_CAP};
-pub(crate) use slot_scan::{classify_root, RootClass};
-
+#[cfg(test)]
 // Additive typed inner decoder: the lane-1 `SubscriptionData` root over a
 // push's raw `data` bin. Existing `Vec<u8>` callers keep working; this
 // only widens what a consumer CAN decode, never what it must.

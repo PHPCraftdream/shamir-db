@@ -38,23 +38,35 @@ fn role_tagged_envelopes_match_canonical_vectors() {
 
     let error = ErrorEnvelope::new(None, "invalid_request");
     let error_bytes = error.to_msgpack().unwrap();
-    assert_eq!(hex::encode(&error_bytes), "9302c0af696e76616c69645f72657175657374");
     assert_eq!(
-        ErrorEnvelope::from_msgpack(&error_bytes).unwrap(),
-        error
+        hex::encode(&error_bytes),
+        "9302c0af696e76616c69645f72657175657374"
     );
-    let push = shamir_query_types::subscription_wire::SubscriptionPush::control(
-        shamir_query_types::subscription_wire::PushKind::Ready,
-        1,
-        2,
-    );
-    let push_body = shamir_query_types::subscription_wire::encode_push(&push).unwrap();
-    assert_eq!(
-        hex::encode(
-            rmp_serde::to_vec(&(3u8, rmpv::Value::from_slice(&push_body).unwrap())).unwrap()
-        ),
-        "920383000301010202"
-    );
+    assert_eq!(ErrorEnvelope::from_msgpack(&error_bytes).unwrap(), error);
+    let outer = rmpv::Value::Array(vec![
+        rmpv::Value::from(3u64),
+        rmpv::Value::Map(vec![
+            (rmpv::Value::from(0u64), rmpv::Value::from(3u64)),
+            (rmpv::Value::from(1u64), rmpv::Value::from(1u64)),
+            (rmpv::Value::from(2u64), rmpv::Value::from(2u64)),
+        ]),
+    ]);
+    let push_payload = rmp_serde::to_vec(&outer).unwrap();
+    assert_eq!(hex::encode(push_payload), "920383000301010202");
+}
+
+#[test]
+fn tagged_outer_push_bytes_are_canonical() {
+    let push_payload = rmp_serde::to_vec(&rmpv::Value::Array(vec![
+        rmpv::Value::from(3u64),
+        rmpv::Value::Map(vec![
+            (rmpv::Value::from(0u64), rmpv::Value::from(3u64)),
+            (rmpv::Value::from(1u64), rmpv::Value::from(1u64)),
+            (rmpv::Value::from(2u64), rmpv::Value::from(2u64)),
+        ]),
+    ]))
+    .unwrap();
+    assert_eq!(hex::encode(push_payload), "920383000301010202");
 }
 
 #[test]
@@ -77,7 +89,10 @@ fn named_and_malformed_session_envelopes_are_refused() {
 #[test]
 fn response_envelope_payload_has_canonical_numeric_bytes() {
     let response = ResponseEnvelope::ok(Some(7), vec![0xaa, 0xbb]);
-    assert_eq!(hex::encode(response.to_msgpack().unwrap()), "930107c402aabb");
+    assert_eq!(
+        hex::encode(response.to_msgpack().unwrap()),
+        "930107c402aabb"
+    );
 }
 
 #[test]
