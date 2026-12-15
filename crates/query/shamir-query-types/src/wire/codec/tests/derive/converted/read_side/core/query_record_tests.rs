@@ -54,7 +54,7 @@ fn query_record_bin_slots_distinguish_id_bytes_from_direct_bin() {
     let golden = [0xc4, 0x02, 0x01, 0x02];
     assert_eq!(rmp_serde::to_vec_named(&id_bytes).unwrap(), golden);
     assert_eq!(
-        rmp_serde::from_slice::<QueryRecord>(golden).unwrap(),
+        rmp_serde::from_slice::<QueryRecord>(&golden).unwrap(),
         id_bytes
     );
     assert!(wire_encode(&id_bytes).is_err(), "IdBytes encoded on wire");

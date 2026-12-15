@@ -21,6 +21,8 @@ use crate::read::OutputSlot;
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::write::{DVal, InsertedRecord};
 
+struct TypedReplyPayload<'a>(&'a TypedReplyDto);
+
 /// Read response row.
 ///
 /// `Direct` is the canonical shape for all generic read-path and deserialized
@@ -710,9 +712,7 @@ impl QueryRecord {
         match self {
             QueryRecord::Direct(value) => Cow::Borrowed(value),
             QueryRecord::Inserted(record) => Cow::Owned(record.fields.clone()),
-            QueryRecord::Full(value, _) | QueryRecord::Result(value, _) => {
-                Cow::Owned(QueryValue::Null)
-            }
+            QueryRecord::Full(_, _) | QueryRecord::Result(_, _) => Cow::Owned(QueryValue::Null),
             QueryRecord::Projection(_, _)
             | QueryRecord::TypedReply(_)
             | QueryRecord::IdBytes(_) => Cow::Owned(QueryValue::Null),
@@ -723,7 +723,8 @@ impl QueryRecord {
     pub fn get_value(&self, key: &str) -> Option<&QueryValue> {
         match self {
             QueryRecord::Direct(value) => value.get(key),
-            QueryRecord::IdBytes(_)
+            QueryRecord::Inserted(_)
+            | QueryRecord::IdBytes(_)
             | QueryRecord::TypedReply(_)
             | QueryRecord::Full(_, _)
             | QueryRecord::Projection(_, _)

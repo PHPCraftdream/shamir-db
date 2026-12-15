@@ -1,8 +1,8 @@
 use crate::batch::{TransactionInfo, VisibilityState};
 use crate::ops::write::operand::DVal;
+use crate::read::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::read::{
-    CorruptRecordRef, ExplainPlan, PaginationInfo, PlanType, QueryRecord, QueryResult,
-    QueryResultValue, QueryResultValueKind, QueryStats,
+    CorruptRecordRef, ExplainPlan, PaginationInfo, PlanType, QueryRecord, QueryResult, QueryStats,
 };
 use crate::wire::codec::{wire_decode, wire_encode};
 use shamir_types::types::record_id::RecordId;
