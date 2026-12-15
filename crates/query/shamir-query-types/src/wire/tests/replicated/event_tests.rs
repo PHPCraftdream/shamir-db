@@ -1,6 +1,6 @@
-use crate::access::Actor;
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::wire::{ReplicatedChangeOp, ReplicatedEvent, ReplicatedRecordChange};
+use crate::wire::replicated::{ReplicatedChangeOp, ReplicatedEvent, ReplicatedRecordChange};
+use shamir_types::access::Actor;
 
 fn sample(actor: Actor, op: ReplicatedChangeOp) -> ReplicatedEvent {
     ReplicatedEvent {

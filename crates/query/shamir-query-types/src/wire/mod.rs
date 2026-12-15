@@ -11,8 +11,7 @@
 pub mod codec;
 pub mod db_message;
 pub mod preflight;
-pub mod repl;
-pub mod replicated_event;
+pub mod replicated;
 pub mod scalars;
 
 #[cfg(test)]
@@ -24,9 +23,8 @@ pub use db_message::{
     error_code, DbRequest, DbResponse, OperatorStatus, StatusReplication, StatusRepository,
     StatusRole, StatusStampOutcome, StatusWal, CURRENT_QUERY_LANG_VERSION,
 };
+pub use replicated::repl;
 pub use repl::{ReplRepoInfo, ReplRequest, ReplResponse};
-
-pub use replicated_event::{ReplicatedChangeOp, ReplicatedEvent, ReplicatedRecordChange};
 pub use scalars::change_password_secrets;
 pub use scalars::change_password_secrets::ChangePasswordSecrets;
 pub use scalars::cursor_id;

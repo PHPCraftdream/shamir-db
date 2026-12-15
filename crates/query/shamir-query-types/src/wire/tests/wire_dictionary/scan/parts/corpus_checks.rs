@@ -20,7 +20,6 @@ pub(in super::super) const FIXED_ROOTS: &[&str] = &[
     "SubscriptionPush",
     "SubscriptionData",
     "SubscriptionResultValue",
-    "ReplicatedEvent",
 ];
 
 /// CHECK 0 — snapshot sanity: the roots list must be non-empty and must be
@@ -191,24 +190,8 @@ fn split_top_level(s: &str) -> Vec<String> {
 }
 
 pub(in super::super) const PRIMITIVES: &[&str] = &[
-    "u8",
-    "u16",
-    "u32",
-    "u64",
-    "u128",
-    "i8",
-    "i16",
-    "i32",
-    "i64",
-    "i128",
-    "bool",
-    "String",
-    "char",
-    "f32",
-    "f64",
-    "usize",
-    "isize",
-    "ReplicatedChangeOp",
+    "u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128", "bool", "String", "char",
+    "f32", "f64", "usize", "isize",
 ];
 
 /// Extract EVERY named type argument / tuple element reachable inside a

@@ -1,16 +1,12 @@
-use crate::access::Actor;
-use crate::wire::codec::WireCodec;
 use serde::{Deserialize, Serialize};
+use shamir_types::access::Actor;
 
 /// Numeric Pull DTO. Engine `RecordChange.value` uses an array-of-byte-integers adapter; this new wire DTO uses bin for both byte fields, without changing engine/storage serde. Interner names occur only in `field_bindings`, the sanctioned id-to-name rule download.
-#[derive(Clone, Debug, PartialEq, Eq, WireCodec)]
-#[serde(remote = "Self")]
-#[wire_codec(crate = "crate")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicatedEvent {
     pub repo: String,
     pub commit_version: u64,
     pub tx_id: u64,
-    #[serde(with = "actor_numeric")]
     pub actor: Actor,
     pub timestamp_ns: u64,
     pub changes: Vec<ReplicatedRecordChange>,
@@ -18,9 +14,7 @@ pub struct ReplicatedEvent {
 }
 
 /// Record-level operation carried by a replication Pull event.
-#[derive(Clone, Debug, PartialEq, Eq, WireCodec)]
-#[serde(remote = "Self")]
-#[wire_codec(crate = "crate")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicatedRecordChange {
     pub table: String,
     #[serde(with = "serde_bytes")]
@@ -30,44 +24,10 @@ pub struct ReplicatedRecordChange {
     pub value: Option<Vec<u8>>,
 }
 
-/// Mutation kind for one replicated record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, WireCodec)]
-#[serde(remote = "Self")]
-#[wire_codec(crate = "crate")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReplicatedChangeOp {
     Put,
     Delete,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, WireCodec)]
-#[serde(remote = "Self")]
-#[wire_codec(crate = "crate")]
-enum NumericActor {
-    System,
-    Admin(u64),
-    User(u64),
-}
-
-mod actor_numeric {
-    use super::{Actor, NumericActor};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S: Serializer>(actor: &Actor, serializer: S) -> Result<S::Ok, S::Error> {
-        let numeric = match actor {
-            Actor::System => NumericActor::System,
-            Actor::Admin(id) => NumericActor::Admin(*id),
-            Actor::User(id) => NumericActor::User(*id),
-        };
-        numeric.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Actor, D::Error> {
-        match NumericActor::deserialize(deserializer)? {
-            NumericActor::System => Ok(Actor::System),
-            NumericActor::Admin(id) => Ok(Actor::Admin(id)),
-            NumericActor::User(id) => Ok(Actor::User(id)),
-        }
-    }
 }
 
 mod optional_bin {

@@ -19,11 +19,11 @@ pub(in crate::wire::tests::wire_dictionary) const NAMED_ONLY_HELPERS: &[(&str, &
 pub(in crate::wire::tests::wire_dictionary) const PLAIN_STRUCT_DRIFT_PROOFS: &[(&str, &str)] = &[
     (
         "ReplicatedEvent",
-        "crates/query/shamir-query-types/src/wire/tests/replicated_event_tests.rs",
+        "crates/query/shamir-query-types/src/wire/tests/replicated/event_tests.rs",
     ),
     (
         "ReplicatedRecordChange",
-        "crates/query/shamir-query-types/src/wire/tests/replicated_event_tests.rs",
+        "crates/query/shamir-query-types/src/wire/tests/replicated/event_tests.rs",
     ),
     (
         "ChangesSinceEvent",
@@ -76,7 +76,7 @@ pub(in crate::wire::tests::wire_dictionary) const PLAIN_UNIT_ENUM_DRIFT_PROOFS: 
     &[
         (
             "ReplicatedChangeOp",
-            "crates/query/shamir-query-types/src/wire/tests/replicated_event_tests.rs",
+            "crates/query/shamir-query-types/src/wire/tests/replicated/event_tests.rs",
         ),
         (
             "ChangeOpKind",
