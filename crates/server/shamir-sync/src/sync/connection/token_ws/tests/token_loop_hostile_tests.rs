@@ -542,7 +542,7 @@ async fn assert_envelope_verdict(
     // Classify with the SAME strict borrowed decoder the loop uses; the view's borrow ends here.
     let classification = match RequestEnvelopeView::from_msgpack(&frame) {
         Err(_) => Err(()),
-        Ok(view) => Ok(view.session_id != &fixture.sid[..]),
+        Ok(view) => Ok(view.session_id != fixture.sid[..]),
     };
     match classification {
         Err(()) => {
