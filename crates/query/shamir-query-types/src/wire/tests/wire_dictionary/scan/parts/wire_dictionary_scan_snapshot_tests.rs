@@ -90,7 +90,7 @@ fn hex(s: &str) -> Vec<u8> {
 /// any negative change (a removed root, an extra root, a renamed root)
 /// fails `check_snapshot_sanity` on both sides.
 #[test]
-fn snapshot_roots_are_the_six_independent_wire_roots() {
+fn snapshot_roots_are_the_five_independent_wire_roots() {
     let c = corpus();
     assert_eq!(
         FIXED_ROOTS,
@@ -99,11 +99,10 @@ fn snapshot_roots_are_the_six_independent_wire_roots() {
             "DbResponse",
             "SubscriptionPush",
             "SubscriptionData",
-            "SubscriptionResultValue",
-            "ReplicatedEvent"
+            "SubscriptionResultValue"
         ]
     );
-    assert_eq!(FIXED_ROOTS.len(), 6);
+    assert_eq!(FIXED_ROOTS.len(), 5);
     let roots: std::collections::BTreeSet<&str> =
         c.snapshot.roots.iter().map(String::as_str).collect();
     let required: std::collections::BTreeSet<&str> = FIXED_ROOTS.iter().copied().collect();

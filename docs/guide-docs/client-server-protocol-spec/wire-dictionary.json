@@ -15059,7 +15059,7 @@
   },
   "ReplicatedEvent": {
    "crate": "shamir-query-types",
-   "path": "src/wire/replicated_event.rs",
+   "path": "src/wire/replicated/event.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -15069,7 +15069,7 @@
     {"name":"repo","wire":"repo","type":"String","serde":[]},
     {"name":"commit_version","wire":"commit_version","type":"u64","serde":[]},
     {"name":"tx_id","wire":"tx_id","type":"u64","serde":[]},
-    {"name":"actor","wire":"actor","type":"Actor","serde":[{"name":"with","value":"actor_numeric"}]},
+    {"name":"actor","wire":"actor","type":"Actor","serde":[]},
     {"name":"timestamp_ns","wire":"timestamp_ns","type":"u64","serde":[]},
     {"name":"changes","wire":"changes","type":"Vec<ReplicatedRecordChange>","serde":[]},
     {"name":"field_bindings","wire":"field_bindings","type":"Vec<(u64, String)>","serde":[],"note":"Interner-rule download channel: names bind numeric field ids only."}
@@ -15077,7 +15077,7 @@
   },
   "ReplicatedRecordChange": {
    "crate": "shamir-query-types",
-   "path": "src/wire/replicated_event.rs",
+   "path": "src/wire/replicated/event.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -15092,7 +15092,7 @@
   },
   "ReplicatedChangeOp": {
    "crate": "shamir-query-types",
-   "path": "src/wire/replicated_event.rs",
+   "path": "src/wire/replicated/event.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "indexed",

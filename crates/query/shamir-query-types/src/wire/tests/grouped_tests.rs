@@ -1,0 +1,14 @@
+#[path = "db_message_tests.rs"]
+pub mod db_message_tests;
+#[path = "repl_tests.rs"]
+pub mod repl_tests;
+#[path = "replicated/mod.rs"]
+pub mod replicated;
+#[path = "seed_identity_tests.rs"]
+pub mod seed_identity_tests;
+#[path = "seed_subscription/mod.rs"]
+pub mod seed_subscription;
+#[path = "value_types/mod.rs"]
+pub mod value_types;
+#[path = "wire_dictionary/mod.rs"]
+pub mod wire_dictionary;

@@ -71,14 +71,17 @@ const TABLE: &[(&str, RoundtripFn)] = &[
     ("BatchOp", roundtrip::<BatchOp>),
     ("QueryEntry", roundtrip::<QueryEntry>),
     ("ReplRequest", roundtrip::<ReplRequest>),
-    ("ReplicatedEvent", roundtrip::<crate::wire::ReplicatedEvent>),
+    (
+        "ReplicatedEvent",
+        roundtrip::<crate::wire::replicated::ReplicatedEvent>,
+    ),
     (
         "ReplicatedRecordChange",
-        roundtrip::<crate::wire::ReplicatedRecordChange>,
+        roundtrip::<crate::wire::replicated::ReplicatedRecordChange>,
     ),
     (
         "ReplicatedChangeOp",
-        roundtrip::<crate::wire::ReplicatedChangeOp>,
+        roundtrip::<crate::wire::replicated::ReplicatedChangeOp>,
     ),
     ("ActivityRow", roundtrip::<ActivityRow>),
     ("ResetShapeStatsReq", roundtrip::<ResetShapeStatsReq>),
@@ -445,15 +448,15 @@ const TABLE: &[(&str, RoundtripFn)] = &[
 const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     (
         "ReplicatedEvent",
-        observe_reject::<crate::wire::ReplicatedEvent>,
+        observe_reject::<crate::wire::replicated::ReplicatedEvent>,
     ),
     (
         "ReplicatedRecordChange",
-        observe_reject::<crate::wire::ReplicatedRecordChange>,
+        observe_reject::<crate::wire::replicated::ReplicatedRecordChange>,
     ),
     (
         "ReplicatedChangeOp",
-        observe_reject::<crate::wire::ReplicatedChangeOp>,
+        observe_reject::<crate::wire::replicated::ReplicatedChangeOp>,
     ),
     ("FilterValue", observe_reject::<FilterValue>),
     // Task #242 continuation 2: the nested slice struct with required

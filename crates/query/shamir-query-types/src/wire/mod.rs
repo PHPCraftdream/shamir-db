@@ -1,18 +1,10 @@
-//! Wire-level application DTOs that ride inside the post-handshake
-//! `RequestEnvelope.req` / `ResponseEnvelope.res` payload — i.e. the
-//! "what does the client say to the database?" layer, distinct from
-//! the SCRAM handshake (in `shamir-connect`) and the in-batch query
-//! ops (in `crate::batch`).
-//!
-//! Lives here so that both the server (`shamir-server::db_handler`)
-//! and the client SDK (`shamir-client`) reference the same definitions
-//! without one depending on the other.
-
 pub mod codec;
 pub mod db_message;
 pub mod preflight;
 pub mod repl;
-pub mod replicated_event;
+#[path = "replicated/mod.rs"]
+pub mod replicated;
+#[path = "scalars/mod.rs"]
 pub mod scalars;
 
 #[cfg(test)]
@@ -26,7 +18,6 @@ pub use db_message::{
 };
 pub use repl::{ReplRepoInfo, ReplRequest, ReplResponse};
 
-pub use replicated_event::{ReplicatedChangeOp, ReplicatedEvent, ReplicatedRecordChange};
 pub use scalars::change_password_secrets;
 pub use scalars::change_password_secrets::ChangePasswordSecrets;
 pub use scalars::cursor_id;
