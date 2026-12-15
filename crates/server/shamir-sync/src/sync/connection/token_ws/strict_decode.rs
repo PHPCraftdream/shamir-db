@@ -64,13 +64,3 @@ pub(crate) fn is_resume_init_frame(bytes: &[u8]) -> bool {
         Ok(r) if !r.ticket.is_empty()
     )
 }
-
-/// Token WebSocket dispatch call-site wrapper (reached from
-/// `token_ws::token_loop` as `super::super::strict_decode`): unchanged
-/// error type, so the token loop's existing `invalid_request` refusal is
-/// preserved byte-for-byte.
-pub(super) fn decode_request_strict(
-    req: &[u8],
-) -> Result<shamir_query_types::wire::DbRequest, rmp_serde::decode::Error> {
-    decode_strict(req)
-}

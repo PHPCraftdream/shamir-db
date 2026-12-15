@@ -1,5 +1,5 @@
 //! Lane 4 (report 451) — full-request ack tests: the numeric cohort handoff,
-//! the default-off selector's legacy bytes, the oversize-ack reservation
+//! the numeric-only typed grant bytes, the oversize-ack reservation
 //! cleanup, and the independent mixed write + unsubscribe outcome.
 
 use std::sync::Arc;
@@ -216,7 +216,7 @@ async fn numeric_cohort_request_emits_the_projected_reply_and_keeps_the_slot() {
 }
 
 #[tokio::test]
-async fn default_selector_numeric_request_keeps_the_legacy_named_grant_bytes() {
+async fn default_selector_numeric_request_emits_typed_grant_bytes() {
     let session = admin_session(8);
     let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
     let handler = crate::db_handler::handler::ShamirDbHandler::new(db.clone());
@@ -236,14 +236,22 @@ async fn default_selector_numeric_request_keeps_the_legacy_named_grant_bytes() {
         assert!(
             crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
                 .is_none(),
-            "the default-off selector never projects"
+            "the numeric ack is stashed once"
         );
         let stashed = crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric)
-            .expect("the legacy numeric reply is stashed as measured");
+            .expect("the numeric reply is stashed as measured");
         assert!(
-            stashed.windows(legacy.len()).any(|w| w == legacy),
-            "a Numeric request on the default selector still embeds the legacy named grant bytes"
+            !stashed.windows(legacy.len()).any(|w| w == legacy),
+            "a numeric request never embeds the legacy named grant bytes"
         );
+        let body = walk::projected_envelope_body(&stashed)
+            .expect("the stashed reply is the numeric DB batch envelope");
+        let results = walk::results_field(body).expect("the batch body carries results");
+        let slot = walk::value_slot(walk::alias_result(results, "s").expect("the granted alias"))
+            .expect("the granted alias carries a value");
+        let checked = walk::read_slot("s", slot, ExpectedGrant::Subscribe { sources_count: 1 })
+            .expect("the stashed reply carries the typed grant");
+        assert!(matches!(checked, CheckedGrant::Subscribe(_)));
     }))
     .await;
     assert_eq!(registry.count(), 1);

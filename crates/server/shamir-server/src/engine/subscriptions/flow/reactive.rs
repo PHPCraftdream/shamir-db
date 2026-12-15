@@ -20,7 +20,6 @@ fn encode_reactive_success(
     codec: BodyCodec,
 ) -> Result<Vec<u8>, SubscriptionWireError> {
     if matches!(codec, BodyCodec::Numeric) {
-        // Tagged bare-BatchResponse root (variant 2), no DB wrapper.
         encode_subscription_data(&SubscriptionData::ReactiveSuccess(Box::new(response)))
     } else {
         encode_reply(&response, codec)

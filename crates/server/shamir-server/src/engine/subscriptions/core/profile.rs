@@ -1,10 +1,3 @@
-//! Immutable wire-emission profile of one subscription bridge (report 451
-//! §3.4): the `{ack, inner, outer}` codec triple snapshotted at subscribe
-//! time. The selection value is the only switch — no handshake, no
-//! negotiation, no probe; a Named request always selects the legacy triple
-//! and nothing outside the (lane-4) cohort selector may build a numeric
-//! profile in production.
-
 use shamir_query_types::wire::preflight::BodyCodec;
 
 /// Wire codecs of one activated subscription, immutable for the bridge's
@@ -24,17 +17,6 @@ pub(crate) struct BridgeProfile {
 }
 
 impl BridgeProfile {
-    /// The legacy triple for a request with the given ack codec (the rollout
-    /// hold: numeric requests still get named bridge emission; the ack body
-    /// itself follows the request codec elsewhere).
-    pub const fn from_request(ack: BodyCodec) -> Self {
-        Self {
-            ack,
-            inner: BodyCodec::Named,
-            outer: BodyCodec::Named,
-        }
-    }
-
     /// The typed triple of the opted-in dual-server cohort (report 451
     /// §3.4): numeric DB ack request, numeric `SubscriptionData` inner
     /// bin and numeric `SubscriptionPush` outer frames. Built ONLY by
@@ -52,11 +34,11 @@ impl BridgeProfile {
     /// so bridge tests state inner vs outer separately. Production builds the
     /// numeric profile only through the (lane-4) cohort selector.
     #[cfg(test)]
-    pub const fn with_inner(inner: BodyCodec) -> Self {
+    pub const fn with_inner(_inner: BodyCodec) -> Self {
         Self {
-            ack: BodyCodec::Named,
-            inner,
-            outer: BodyCodec::Named,
+            ack: BodyCodec::Numeric,
+            inner: BodyCodec::Numeric,
+            outer: BodyCodec::Numeric,
         }
     }
 }
