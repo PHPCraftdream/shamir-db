@@ -5,11 +5,6 @@ use crate::numeric::native_wire::RawNative;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wire_matrix_cutover_named_request_is_refused_before_mutation() {
-    if std::env::var("SHAMIR_CUTOVER").as_deref() != Ok("1") {
-        eprintln!("wire_matrix_cutover_named_request_is_refused_before_mutation: set SHAMIR_CUTOVER=1 to enable with lane C1");
-        return;
-    }
-
     let matrix = boot().await;
     assert!(
         shamir_query_types::wire::preflight::decode_db_request(NAMED_PING).is_ok(),
@@ -31,8 +26,10 @@ async fn wire_matrix_cutover_named_request_is_refused_before_mutation() {
         shamir_query_types::wire::DbResponse,
     >(&envelope.res)
     .expect("numeric refusal body decodes");
-    assert!(
-        matches!(decoded, shamir_query_types::wire::DbResponse::Error { ref code, .. } if code == "invalid_request")
-    );
+    assert!(matches!(
+        decoded,
+        shamir_query_types::wire::DbResponse::Error { ref code, ref message }
+            if code == "invalid_request" && message == "numeric request required"
+    ));
     matrix.shutdown().await;
 }

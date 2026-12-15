@@ -1,5 +1,5 @@
-use shamir_connect::common::envelope::ResponseEnvelope;
-use shamir_query_types::subscription_wire::{decode_push, PushKind, SubscriptionPush};
+use shamir_connect::common::envelope::{ResponseEnvelope, ROLE_PUSH};
+use shamir_query_types::subscription_wire::{decode_push, encode_push, PushKind, SubscriptionPush};
 
 use crate::numeric::native_wire::RawNative;
 
@@ -12,8 +12,22 @@ pub(super) enum Frame {
 pub(super) type NumericPush = SubscriptionPush;
 pub(super) type Stash = Vec<(Vec<u8>, Frame)>;
 
+pub(super) fn grant_prefix() -> Vec<u8> {
+    vec![0x81, 0x09]
+}
+
+pub(super) fn count_occurrences(bytes: &[u8], needle: &[u8]) -> usize {
+    assert!(!needle.is_empty(), "occurrence needle must not be empty");
+    bytes
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count()
+}
+
 pub(super) fn numeric_push_frame(push: &SubscriptionPush) -> Vec<u8> {
-    rmp_serde::to_vec(&(3u8, push)).expect("encode numeric push role envelope")
+    let mut frame = vec![0x92, ROLE_PUSH];
+    frame.extend(encode_push(push).expect("encode numeric push payload"));
+    frame
 }
 
 fn classify(payload: &[u8]) -> Result<Frame, String> {
@@ -23,12 +37,11 @@ fn classify(payload: &[u8]) -> Result<Frame, String> {
             res: response.res,
         });
     }
-    let (role, body): (u8, serde_bytes::ByteBuf) =
-        rmp_serde::from_slice(payload).map_err(|error| format!("push envelope decode: {error}"))?;
-    if role != 3 {
-        return Err(format!("unexpected envelope role {role}"));
+    if payload.get(..2) != Some([0x92, ROLE_PUSH].as_slice()) {
+        return Err("unexpected non-response envelope role".to_owned());
     }
-    let push = decode_push(&body).map_err(|error| format!("numeric push decode: {error}"))?;
+    let push =
+        decode_push(&payload[2..]).map_err(|error| format!("numeric push decode: {error}"))?;
     Ok(Frame::Push(push))
 }
 

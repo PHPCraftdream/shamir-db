@@ -55,7 +55,11 @@ fn store_insert_lookup_remove() {
 #[tokio::test]
 async fn dispatch_returns_session_expired_for_unknown_sid() {
     let store = SessionStore::new();
-    let env = RequestEnvelope::new([0u8; 32], Some(7), b"hello".to_vec());
+    let registered_sid = [0x55u8; 32];
+    store.insert(registered_sid, make_session([1u8; 16], 100));
+    let unknown_sid = [0u8; 32];
+    assert_ne!(registered_sid, unknown_sid);
+    let env = RequestEnvelope::new(unknown_sid, Some(7), b"hello".to_vec());
 
     let out = dispatch_request(
         &env,
@@ -73,6 +77,7 @@ async fn dispatch_returns_session_expired_for_unknown_sid() {
         }
         DispatchOutcome::Response(_) => panic!("expected error"),
     }
+    assert!(store.lookup(&registered_sid).is_some());
 }
 
 #[tokio::test]

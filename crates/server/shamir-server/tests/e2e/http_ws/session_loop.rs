@@ -257,7 +257,7 @@ pub(super) async fn assert_token_sid_rejected_over_scram(harness: &Harness, toke
         .await
         .expect("error response timeout")
         .expect("read error response");
-    let error = ErrorEnvelope::from_msgpack(&bytes).expect("decode error envelope");
+    let error = ErrorEnvelope::from_msgpack(&bytes).expect("role-2 error envelope");
     assert_eq!(error.request_id, Some(83));
     assert_eq!(error.error, "session_expired");
     let _ = tokio::time::timeout_at(deadline, w.shutdown()).await;

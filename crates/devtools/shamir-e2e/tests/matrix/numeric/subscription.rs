@@ -10,18 +10,20 @@ use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
 use shamir_client::{BatchRequest, BodyCodec, Client};
 use shamir_connect::common::push_envelope::PushKind as ConnectPushKind;
-use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::batch::BatchResponse;
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::wire::preflight::sniff_root;
 use shamir_query_types::TableRef;
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::value::QueryValue;
 
-use crate::common::{boot, create_db_and_items, options, NAMED_PING, NUM_PING};
+use crate::common::{boot, create_db_and_items, options, NAMED_PING, NUM_PING, NUM_PONG};
 use crate::numeric::native_wire::RawNative;
 
 use super::subscription_frames::{
-    assert_event_frame, assert_numeric_reply, next_frame, next_push, next_reply, Frame, Stash,
+    assert_control_frame, assert_event_frame, assert_numeric_reply, count_occurrences,
+    grant_prefix, next_frame, next_push, next_reply, Frame, Stash,
 };
 
 /// Bound for every await in this module.
@@ -84,9 +86,9 @@ async fn shutdown(matrix: crate::common::Matrix, guard: &FlakeGuard) {
 
 // --- the legs ----------------------------------------------------------------
 
-/// Leg 1 (raw bytes): a named Subscribe with `initial`, a matching
+/// Leg 1 (raw bytes): a numeric Subscribe with `initial`, a matching
 /// mutation, the snapshot/Ready ordering and the Unsubscribe go through
-/// the real server; every frame is checked against the independent named
+/// the real server; every frame is checked against the numeric typed
 /// encoders, with ids and seq numbers captured, never frozen. Early
 /// pushes that legally precede the ack are stashed in order. The
 /// Unsubscribe grant echoes the captured id; an explicit unsubscribe
@@ -94,8 +96,8 @@ async fn shutdown(matrix: crate::common::Matrix, guard: &FlakeGuard) {
 /// Drop aborts the handle), so NO `closed` frame is emitted - the proof
 /// of deactivation is the silence that follows a post-unsub mutation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
-    let guard = FlakeGuard::new("raw native named subscription leg");
+async fn raw_numeric_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
+    let guard = FlakeGuard::new("raw native numeric subscription leg");
     let matrix = boot().await;
     guard.mark("boot done");
     let plain = matrix.plain;
@@ -158,9 +160,11 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
         raw.send_request(2, NAMED_PING).expect("send named request");
         let response_bytes = next_reply(&mut raw, &mut stash, 2).expect("named request response");
         let response = wire_decode::<DbResponse>(&response_bytes).expect("numeric refusal decodes");
-        assert!(
-            matches!(response, DbResponse::Error { ref code, .. } if code == "invalid_request")
-        );
+        assert!(matches!(
+            response,
+            DbResponse::Error { ref code, ref message }
+                if code == "invalid_request" && message == "numeric request required"
+        ));
         // (v) Unsubscribe: the ack echoes the captured id in the legacy
         // slice, exactly once. The registry's removal ABORTS the bridge
         // task (ActiveSubscription::drop), so NO `closed` frame follows.
@@ -192,7 +196,6 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
         let (payload, frame) = next_frame(&mut raw, &mut stash).expect("read after final ping");
         match frame {
             Frame::Reply { rid: 4, res } => {
-                assert_eq!(rid, 4);
                 assert!(matches!(
                     wire_decode::<DbResponse>(&res),
                     Ok(DbResponse::Pong)
@@ -200,7 +203,7 @@ async fn raw_named_subscribe_mutation_ready_and_unsubscribe_bytes_pinned() {
                 assert_numeric_reply(4, &res, &payload);
             }
             Frame::Push(push) => panic!(
-                "subscription emitted {} for sub {} after unsubscribe",
+                "subscription emitted {:?} for sub {} after unsubscribe",
                 push.kind, push.sub
             ),
             Frame::Reply { rid, .. } => panic!("reply rid {rid} before the final ping reply"),
@@ -360,7 +363,7 @@ fn grant_sub_from_value(resp: &shamir_client::BatchResponse, alias: &str) -> u64
     legacy_flat_grant(resp, alias)
 }
 
-fn numeric_grant_sub(response: &shamir_query_types::ops::batch::BatchResponse, alias: &str) -> u64 {
+fn numeric_grant_sub(response: &BatchResponse, alias: &str) -> u64 {
     let result = response.results.get(alias).expect("subscribe result");
     let Some(QueryValue::Map(map)) = &result.value else {
         panic!("subscribe value projection missing: {:?}", result.value);
@@ -381,12 +384,12 @@ fn numeric_grant_sub_from_body(body: &[u8], alias: &str) -> u64 {
     numeric_grant_sub(&response, alias)
 }
 
-/// Leg 2 (numeric-only refusal): a valid Numeric Subscribe gets the
-/// numeric error envelope from the default-OFF server. Its legacy grant
-/// value cannot be embedded as a string-keyed map in a numeric body.
+/// Leg 2 (numeric subscription lifecycle): a valid Numeric Subscribe returns
+/// a typed grant on the numeric endpoint. Its public value projection is
+/// checked only after the strict typed grant-slot validation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn raw_numeric_subscribe_on_default_off_server_is_legacy_named() {
-    let guard = FlakeGuard::new("raw numeric subscribe OFF leg");
+async fn raw_numeric_subscribe_receives_typed_grant() {
+    let guard = FlakeGuard::new("raw numeric subscribe lifecycle");
     let matrix = boot().await;
     guard.mark("boot done");
     let plain = matrix.plain;
@@ -422,7 +425,7 @@ async fn raw_numeric_subscribe_on_default_off_server_is_legacy_named() {
         .await
         .expect("raw numeric OFF leg timeout")
         .expect("raw numeric OFF leg panicked");
-    guard.mark("raw OFF assertions done");
+    guard.mark("raw subscription assertions done");
     shutdown(matrix, &guard).await;
 }
 
@@ -442,7 +445,7 @@ fn legacy_flat_grant(response: &shamir_client::BatchResponse, alias: &str) -> u6
     u64::try_from(*sub).expect("sub id nonnegative")
 }
 
-/// Numeric-only server response: typed grant success is accepted and projected by the public API.
+/// Numeric-only server response: typed grant success is validated by the strict slot reader, then projected by the public API.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn numeric_public_client_accepts_typed_grant_and_projects_it() {
     let guard = FlakeGuard::new("numeric typed grant projection");
@@ -462,8 +465,8 @@ async fn numeric_public_client_accepts_typed_grant_and_projects_it() {
     matrix.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn numeric_public_client_strict_reader_refuses_legacy_grant() {
+#[test]
+fn numeric_grant_wire_fixture_rejects_legacy_map_shape() {
     let legacy_bytes = shamir_query_types::subscription_wire::encode_grant(
         &shamir_query_types::subscription_wire::SubscriptionResultValue::Subscribe(
             shamir_query_types::subscription_wire::SubscribeGrant::granted(1, 7),
@@ -471,37 +474,23 @@ async fn numeric_public_client_strict_reader_refuses_legacy_grant() {
     )
     .expect("typed numeric grant seed");
     assert!(shamir_query_types::subscription_wire::decode_grant(&legacy_bytes).is_ok());
-    let mut legacy_value = shamir_types::types::value::QueryValue::Map(shamir_collections::TMap::default());
-    let shamir_types::types::value::QueryValue::Map(map) = &mut legacy_value else { unreachable!() };
+    let mut legacy_value =
+        shamir_types::types::value::QueryValue::Map(shamir_collections::TMap::default());
+    let shamir_types::types::value::QueryValue::Map(map) = &mut legacy_value else {
+        unreachable!()
+    };
     map.insert("subscription_grant".into(), QueryValue::Bool(true));
     map.insert("sources_count".into(), QueryValue::Int(1));
     map.insert("sub".into(), QueryValue::Int(7));
     let legacy_bytes = shamir_query_types::wire::codec::wire_encode(&legacy_value)
         .expect("legacy string-key grant value fixture");
     assert!(shamir_query_types::subscription_wire::decode_grant(&legacy_bytes).is_err());
-    let guard = FlakeGuard::new("numeric public client strict-reader refusal leg");
-    let matrix = boot().await;
-    let plain = matrix.plain;
-    let client =
-        Client::connect_plain_with_body_codec(options(plain).with_body_codec(BodyCodec::Numeric))
-            .await
-            .expect("numeric client");
-    create_db_and_items(&client, "refuse_native").await;
-    let result = client
-        .execute("refuse_native", subscribe_batch("sub", false))
-        .await;
-    let Err(err) = result else {
-        panic!("legacy named grant accepted as numeric")
-    };
-    assert!(matches!(err, shamir_client::ClientError::Protocol(_)));
-    client.close().await;
-    matrix.shutdown().await;
 }
 
-/// Leg 4: mixed Named/Numeric requests interleaved on ONE connection and
+/// Leg 4: Numeric requests interleaved on ONE connection and
 /// on TWO connections of the same server never change each other's
-/// immutable emission profile — a numeric Ping after a named subscribe
-/// does not reset the bridge, and each connection keeps its own named
+/// immutable emission profile — a numeric Ping after a numeric subscribe
+/// does not reset the bridge, and each connection keeps its own numeric
 /// outer frames and its own sub id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
@@ -540,7 +529,7 @@ async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
         let res = next_reply(&mut raw, &mut stash, 3).expect("numeric ping ack");
         assert_eq!(res, NUM_PONG, "numeric ping after subscribe stays numeric");
 
-        // SECOND connection, same server: its own named subscribe gets its
+        // SECOND connection, same server: its own numeric subscribe gets its
         // own id; the two profiles are independent.
         let mut peer = RawNative::connect_plain(plain).expect("raw peer connect");
         let mut peer_stash: Stash = Vec::new();
@@ -552,7 +541,7 @@ async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
         // the same id: the leg proves ROUTING, not id uniqueness — each
         // connection receives exactly the events of its OWN subscription.
 
-        // One mutation: BOTH bridges emit named events for their own id
+        // One mutation: BOTH bridges emit numeric events for their own id
         // (the peer's own early pushes are stashed, never dropped).
         peer.send_request(2, &numeric_body("mix_native", &first_row))
             .expect("send first mutation");
@@ -575,7 +564,7 @@ async fn raw_mixed_named_and_numeric_profiles_stay_immutable() {
                 assert_numeric_reply(4, &res, &payload);
             }
             Frame::Push(push) => {
-                panic!("unexpected push kind {} before the ping reply", push.kind)
+                panic!("unexpected push kind {:?} before the ping reply", push.kind)
             }
             Frame::Reply { rid, .. } => panic!("reply rid {rid} before the ping reply"),
         }

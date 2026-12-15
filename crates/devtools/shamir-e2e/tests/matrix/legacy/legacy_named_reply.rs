@@ -1,4 +1,6 @@
-//! A captured NAMED control is refused by this numeric-only server. The body is valid in the legacy decoder, but the live request receives the numeric error envelope and invalid_request code.
+//! A captured named request is rejected by this numeric-only server before
+//! any mutation. Its refusal uses the role-1 positional response envelope,
+//! with the numeric DB error `invalid_request` / `numeric request required`.
 
 use std::time::Duration;
 
@@ -39,9 +41,11 @@ async fn captured_named_fixture_is_refused_with_numeric_error_envelope() {
             shamir_query_types::wire::DbResponse,
         >(&envelope.res)
         .expect("numeric refusal body decodes");
-        assert!(
-            matches!(response, shamir_query_types::wire::DbResponse::Error { ref code, .. } if code == "invalid_request")
-        );
+        assert!(matches!(
+            response,
+            shamir_query_types::wire::DbResponse::Error { ref code, ref message }
+                if code == "invalid_request" && message == "numeric request required"
+        ));
         raw.close();
     });
     tokio::time::timeout(AWAIT, run)
