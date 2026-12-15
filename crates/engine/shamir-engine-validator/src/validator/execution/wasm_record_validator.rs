@@ -81,24 +81,37 @@ impl RecordValidator for WasmRecordValidator {
             }
         };
 
-        // 5. Decode the guest's return value.
-        match decode_validation_result(&result) {
+        // 5. Decode the guest's return value. Guest field names resolve
+        // through the repo interner (ctx.resolve_field); guest code strings
+        // carry no numeric mapping, so decoded refusals use the fixed
+        // Validation code (§13/§15 — no stringified or hashed guest codes).
+        match decode_validation_result(&result, ctx.repo, &|name| ctx.resolve_field(name)) {
             Ok(outcome) => Validation {
                 errors: outcome.errors,
                 stop: outcome.stop,
             },
-            Err(e) => wasm_invocation_error(e.to_string()),
+            // Unknown guest field names and malformed answers fail closed
+            // with a code — never an echo of the guest's names or text.
+            Err(crate::validator::ValidatorDecodeError::UnresolvedField) => {
+                wasm_invocation_error(shamir_query_types::wire::WireFaultCode::UnknownFieldId)
+            }
+            Err(e) => {
+                log::warn!("validator guest return undecodable: {e}");
+                wasm_invocation_error(shamir_query_types::wire::WireFaultCode::Validation)
+            }
         }
     }
 }
 
-fn wasm_invocation_error(reason: String) -> Validation {
+/// Stop-rejection fault for invocation failures — a fixed numeric code only.
+/// The engine-side reason stays in structured logs and
+/// `ValidatorFailure::Invocation`, never in the typed fault (§15).
+fn wasm_invocation_error(code: shamir_query_types::wire::WireFaultCode) -> Validation {
     let mut v = Validation::default();
     v.errors
-        .push(shamir_query_types::validator::ValidationError {
-            field: None,
-            code: format!("__wasm_err:{reason}"),
-        });
+        .push(shamir_query_types::validator::ValidationError(
+            shamir_query_types::wire::WireFault::code(code),
+        ));
     v.stop = true;
     v
 }
