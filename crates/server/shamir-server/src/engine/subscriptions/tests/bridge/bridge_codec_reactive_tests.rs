@@ -31,6 +31,7 @@ use shamir_query_types::wire::preflight::BodyCodec;
 use crate::subscriptions::bridge::bridge_task;
 use crate::subscriptions::registry::SubscriptionRegistry;
 use crate::subscriptions::tests::payload::payload_numeric_tests::op_str;
+use crate::subscriptions::BridgeProfile;
 
 #[derive(Debug, serde::Deserialize)]
 struct SnapshotRow {

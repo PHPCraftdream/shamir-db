@@ -34,6 +34,7 @@ use crate::subscriptions::payload::hex_encode;
 use crate::subscriptions::push::try_push_event;
 use crate::subscriptions::registry::SubscriptionRegistry;
 use crate::subscriptions::tests::payload::payload_numeric_tests::op_str;
+use crate::subscriptions::BridgeProfile;
 
 // Controllable source, not an ordering implementation: each response and expected
 // range start is supplied by the test. Engine hooks are cfg(test)/pub(crate) in

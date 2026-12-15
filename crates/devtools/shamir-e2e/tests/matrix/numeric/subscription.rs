@@ -30,7 +30,7 @@ use shamir_client::builder::doc;
 use shamir_client::builder::write::insert;
 use shamir_client::builder::Query;
 use shamir_client::{BatchRequest, BodyCodec, Client, ClientError};
-use shamir_query_types::subscription_wire::PushKind;
+use shamir_connect::common::push_envelope::PushKind as ConnectPushKind;
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_query_types::wire::preflight::{encode_reply, sniff_root};
@@ -291,14 +291,14 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
         .await
         .expect("snapshot push timeout")
         .expect("snapshot push");
-    assert_eq!(snapshot.kind, PushKind::Event);
+    assert_eq!(snapshot.push, ConnectPushKind::Event);
     assert_eq!(snapshot.sub, sub);
     assert_eq!(snapshot.seq, 0);
     let ready = tokio::time::timeout(AWAIT, handle.next())
         .await
         .expect("ready push timeout")
         .expect("ready push");
-    assert_eq!(ready.kind, PushKind::Ready);
+    assert_eq!(ready.push, ConnectPushKind::Ready);
     assert_eq!(ready.sub, sub);
     assert_eq!(ready.seq, 1);
     guard.mark("snapshot then ready observed in order");
@@ -316,7 +316,7 @@ async fn numeric_public_client_subscription_lifecycle_and_lookalike_alias() {
         .await
         .expect("live push timeout")
         .expect("live push");
-    assert_eq!(event.kind, PushKind::Event);
+    assert_eq!(event.push, ConnectPushKind::Event);
     assert_eq!(event.seq, 2);
     guard.mark("live event observed");
 

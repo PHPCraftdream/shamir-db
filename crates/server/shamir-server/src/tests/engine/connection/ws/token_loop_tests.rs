@@ -4,15 +4,15 @@ use std::time::Duration;
 
 use metrics_exporter_prometheus::PrometheusBuilder;
 use serde::Deserialize;
-use shamir_connect::common::envelope::{ROLE_ERROR, RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope, ROLE_ERROR};
 use shamir_connect::common::time::UnixNanos;
-use shamir_connect::server::TokenSessionStore;
 use shamir_connect::server::audit_chain::{
     AuditAppender, AuditChain, AuditChainWriter, AuditEntry,
 };
 use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{OwnerFloors, TokenChannels, TokenId, TokenMode};
 use shamir_connect::server::token_session::TokenSocketCaps;
+use shamir_connect::server::TokenSessionStore;
 use shamir_transport_http::{
     AuthHeader, Endpoint as HttpEndpoint, GateDecision, PeerInfo, TokenGate,
 };
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::connection::token_ws::{
-    TokenLoopContext, encode_prereserved, linger_after_close, run_token_halves,
+    encode_prereserved, linger_after_close, run_token_halves, TokenLoopContext,
 };
 use crate::engine::db_handler::ShamirDbHandler;
 use crate::framer::{FrameReader, FrameWriter, FramerError};
@@ -30,7 +30,7 @@ use crate::http_ws::TokenWsCancelRegistry;
 use crate::security::tokens::{NewToken, TokenService, TokenServiceOptions};
 use shamir_db::ShamirDb;
 use shamir_query_builder::{batch::Batch, ddl};
-use shamir_query_types::wire::{CURRENT_QUERY_LANG_VERSION, DbRequest, DbResponse};
+use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_server_security::config::TokensConfig;
 
 struct Owners;
