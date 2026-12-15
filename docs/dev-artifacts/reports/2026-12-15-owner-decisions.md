@@ -61,3 +61,13 @@ bindings still travel as text today; only literal records (`records_idmsgpack`) 
 results use interner ids, and the Name result encoding is still the default. Removing every
 text key is a separate large program (about nine lanes). See
 `orch/artifacts/report_intern-scope-2210.md`.
+
+## Field-key program: owner answers (2026-12-15)
+
+1. Timing: done together with the current numeric candidate (one flag day, no landing of the
+   candidate before the field-key work is in it).
+2. New field names: the SDK asks the server to register a field the dictionary does not know
+   (the existing touch/registration mechanism). Names travel only in registration, dictionary
+   download/refresh and replication field bindings.
+3. Database, repository and table names stay text. Index field paths are field ids like every
+   other field path (index names as identifiers: text unless a reason is found; to be flagged).
