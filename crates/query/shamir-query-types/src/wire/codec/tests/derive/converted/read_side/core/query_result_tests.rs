@@ -122,9 +122,21 @@ fn tmp_print_hex() {
     let mut map = shamir_types::types::common::TMap::default();
     map.insert(f1, DVal::Int(7));
     let cases: Vec<(&str, QueryResult)> = vec![
-        ("int7", QueryResult::with_value(QueryResultValue::Call(DVal::Int(7)))),
-        ("map", QueryResult::with_value(QueryResultValue::Call(DVal::Map(map)))),
-        ("reflective", QueryResult::with_value(QueryResultValue::Call(DVal::ReflectiveKey { scope: 300, field: f7 }))),
+        (
+            "int7",
+            QueryResult::with_value(QueryResultValue::Call(DVal::Int(7))),
+        ),
+        (
+            "map",
+            QueryResult::with_value(QueryResultValue::Call(DVal::Map(map))),
+        ),
+        (
+            "reflective",
+            QueryResult::with_value(QueryResultValue::Call(DVal::ReflectiveKey {
+                scope: 300,
+                field: f7,
+            })),
+        ),
     ];
     for (name, value) in cases {
         let hex = wire_encode(&value)

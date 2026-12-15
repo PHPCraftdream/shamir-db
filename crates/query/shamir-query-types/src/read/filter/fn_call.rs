@@ -72,25 +72,19 @@ impl FnCall {
             Self::Complex { name, args } => (name.as_str(), args.as_slice()),
         };
         match name.to_ascii_lowercase().as_str() {
-            "pick" | "omit" | "object" => {
-                if args.len() != 1 || !is_key_array(&args[0]) {
-                    return Err("function requires one array of literal keys");
-                }
+            "pick" | "omit" | "object" if args.len() != 1 || !is_key_array(&args[0]) => {
+                return Err("function requires one array of literal keys");
             }
-            "has_key" => {
-                if args.len() != 1 || !is_key(&args[0]) {
-                    return Err("function requires exactly one literal key");
-                }
+            "has_key" if args.len() != 1 || !is_key(&args[0]) => {
+                return Err("function requires exactly one literal key");
             }
-            "value_nav" | "exists" => {
-                if args.len() != 1 || !is_navigation(&args[0]) {
-                    return Err("function requires one navigation operand");
-                }
+            "value_nav" | "exists" if args.len() != 1 || !is_navigation(&args[0]) => {
+                return Err("function requires one navigation operand");
             }
-            "get_path" => {
-                if args.len() != 1 || !(is_key_array(&args[0]) || is_navigation(&args[0])) {
-                    return Err("function requires a key array or one navigation operand");
-                }
+            "get_path"
+                if args.len() != 1 || !(is_key_array(&args[0]) || is_navigation(&args[0])) =>
+            {
+                return Err("function requires a key array or one navigation operand");
             }
             _ => {}
         }

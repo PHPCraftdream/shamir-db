@@ -14,11 +14,11 @@
 //! the wire; `FkAction::Restrict` encodes as unit index 1.
 
 use crate::admin::{CompareDto, ConstraintsDto, FkAction, ForeignKeyDto, NumDto};
-use shamir_types::mpack;
 use crate::filter::FilterValue;
 use crate::ops::write::DVal;
 use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use serde::Serialize;
+use shamir_types::mpack;
 
 fn id_path(value: u64) -> crate::read::IdPath {
     crate::read::IdPath::new(vec![field_id(value)]).unwrap()

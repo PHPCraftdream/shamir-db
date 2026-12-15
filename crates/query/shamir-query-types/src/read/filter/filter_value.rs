@@ -189,8 +189,8 @@ mod wire {
     use serde::{Serialize, Serializer};
 
     use super::super::filter_enum::Row10NavSteps;
-    use super::{validate_literal_document, validate_row10_navigation_step};
     use super::FilterValue;
+    use super::{validate_literal_document, validate_row10_navigation_step};
     use crate::read::BindingSlot;
 
     #[derive(Serialize)]
