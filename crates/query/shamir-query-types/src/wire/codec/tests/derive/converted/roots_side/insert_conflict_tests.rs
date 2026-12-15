@@ -29,9 +29,9 @@ use shamir_types::types::value::QueryValue;
 
 /// The accepted select-form frame (task #2196): `InsertOp { insert_into:
 /// "users", values: [{"qty": 1}], records_idmsgpack: [], select: None,
-/// on_conflict: Some(InsertConflict { target: ["name"], action: Select }) }`.
-/// 27 bytes; recount: [83 header = 1] + [00 + a5"users" = 7] +
-/// [01 + 91 81 a3"qty" 01 = 8] + [04 + 82 00 91 a4"name" 01 00 = 11].
+/// on_conflict: Some(InsertConflict { target: [1], action: Select }) }`.
+/// 24 bytes; recount: [83 header = 1] + [00 + a5"users" = 7] +
+/// [01 + 91 81 a3"qty" 01 = 8] + [04 + 82 00 91 91 01 01 00 = 8].
 const INSERT_ONCONFLICT_SELECT: &[u8] = &[
     0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x91, 0x81, 0xa3, b'q', b't', b'y', 0x01,
     0x04, 0x82, 0x00, 0x91, 0x91, 0x01, 0x01, 0x00,

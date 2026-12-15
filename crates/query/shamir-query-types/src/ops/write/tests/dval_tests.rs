@@ -17,6 +17,13 @@ fn numeric_document_maps_use_exact_canonical_binary_field_keys() {
 }
 
 #[test]
+fn dval_decode_rejects_nesting_over_depth_cap() {
+    let mut bytes = vec![0x91; 65];
+    bytes.push(0xc0);
+    assert!(wire_decode::<DVal>(&bytes).is_err());
+}
+
+#[test]
 fn dval_requires_numeric_wire_mode() {
     assert!(
         rmp_serde::to_vec_named(&DVal::Executable(FilterValue::Param { name: "p".into() }))

@@ -135,7 +135,17 @@ fn decode_field_key(key: &[u8]) -> Result<FieldId, String> {
     Ok(field)
 }
 
+const DVAL_MAX_DECODE_DEPTH: usize = 64;
+
 fn decode_dval(value: rmpv::Value) -> Result<DVal, String> {
+    decode_dval_at_depth(value, 0)
+}
+
+fn decode_dval_at_depth(value: rmpv::Value, depth: usize) -> Result<DVal, String> {
+    if depth > DVAL_MAX_DECODE_DEPTH {
+        return Err("DVal nesting exceeds maximum decode depth".to_owned());
+    }
+
     match value {
         rmpv::Value::Nil => Ok(DVal::Null),
         rmpv::Value::Boolean(value) => Ok(DVal::Bool(value)),
@@ -157,7 +167,7 @@ fn decode_dval(value: rmpv::Value) -> Result<DVal, String> {
             .ok_or_else(|| "MessagePack string is not valid UTF-8".to_owned()),
         rmpv::Value::Array(values) => values
             .into_iter()
-            .map(decode_dval)
+            .map(|value| decode_dval_at_depth(value, depth + 1))
             .collect::<Result<Vec<_>, _>>()
             .map(DVal::Array),
         rmpv::Value::Map(values) => {
@@ -170,7 +180,7 @@ fn decode_dval(value: rmpv::Value) -> Result<DVal, String> {
                 if output.contains_key(&key) {
                     return Err("duplicate document field id".to_owned());
                 }
-                output.insert(key, decode_dval(value)?);
+                output.insert(key, decode_dval_at_depth(value, depth + 1)?);
             }
             Ok(DVal::Map(output))
         }
