@@ -15,7 +15,7 @@ use shamir_collections::TMap;
 use shamir_types::types::value::QueryValue;
 
 use shamir_query_types::batch::{BatchLimits, BatchOp, BatchPlanner, BatchRequest, QueryEntry};
-use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::filter::{FieldId, Filter, FilterValue, IdPath};
 use shamir_query_types::read::ReadQuery;
 
 fn make_batch(n: usize, chain: bool) -> BatchRequest {
@@ -26,7 +26,7 @@ fn make_batch(n: usize, chain: bool) -> BatchRequest {
             let prev = format!("q{}", i - 1);
             let mut rq = ReadQuery::new("t");
             rq.r#where = Some(Filter::Eq {
-                field: vec!["id".to_string()],
+                field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
                 value: FilterValue::QueryRef {
                     alias: prev,
                     path: Some("[0].id".to_string()),

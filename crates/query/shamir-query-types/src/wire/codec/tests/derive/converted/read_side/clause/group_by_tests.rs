@@ -72,10 +72,7 @@ fn group_by_empty_and_nonempty_paths_have_exact_bytes_with_having_absent() {
         fields: vec![vec!["team".into()]],
         having: Some(having.clone()),
     };
-    assert_eq!(
-        wire_encode(&with_having).unwrap(),
-        &GROUP_TEAM_HAVING_EQ[..]
-    );
+    assert_eq!(wire_encode(&with_having).unwrap(), GROUP_TEAM_HAVING_EQ);
     assert_eq!(
         wire_decode::<GroupBy>(GROUP_TEAM_HAVING_EQ).unwrap(),
         with_having
