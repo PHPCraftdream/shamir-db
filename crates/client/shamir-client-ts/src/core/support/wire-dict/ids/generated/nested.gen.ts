@@ -1319,6 +1319,7 @@ export const SLICE_ADAPTERS = Object.freeze({
   'SubBatchOp': Object.freeze({ adapter: 'sub-batch-op', members: 2 }),
   'BatchRequest': Object.freeze({ adapter: 'batch-request', members: 13 }),
   'BatchResponse': Object.freeze({ adapter: 'batch-response', members: 7 }),
+  'SchemaMigrationAdminOp': Object.freeze({ adapter: 'schema-migration-admin-op', members: 0 }),
   'TransactionInfo': Object.freeze({ adapter: 'transaction-info', members: 9 }),
   'InsertedRecord': Object.freeze({ adapter: 'inserted-record', members: 2 }),
   'DeliverMode': Object.freeze({ adapter: 'deliver-mode', members: 0 }),

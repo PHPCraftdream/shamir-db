@@ -22,10 +22,12 @@
  * unknown key leaves the entry untagged and the adapter refuses it, and a
  * known key whose payload type has no rule refuses here.
  *
- * `application_schema` (declaration id 80) stays a TYPED refusal: its
- * payload type (`SchemaMigrationAdminOp`) has no wire-dictionary entry and
- * no numeric vectors, so both its bytes and its server-owned carrier are
- * lanes A1/A3 work. The refusal names the lanes instead of guessing.
+ * `application_schema` (declaration id 80) is lowered as an external enum
+ * using the adapter's `{variant, ...payload}` form. Nested migration payloads
+ * still resolve through their declared generated/adapter types and refuse
+ * unsupported members rather than passing them through.
+ * `list_activity` is different: its marker is routing data only and is
+ * removed before lowering the Rust `ListActivityReq` payload.
  */
 
 import { WireStrictError } from '../../../../primitives/errors.js';
@@ -144,6 +146,42 @@ function payloadTypeOf(wire: string): string {
   return payload;
 }
 
+function lowerSchemaMigrationSubmission(value: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
+  if (!isPlainRecord(value)) shapeError('SchemaMigrationSubmission requires an object');
+  const copy: Record<string, unknown> = { ...value };
+  const checksum = copy['checksum'];
+  if (Array.isArray(checksum) && checksum.length === 32 && checksum.every((byte) => typeof byte === 'number' && Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+    copy['checksum'] = Uint8Array.from(checksum);
+  }
+  return lower('SchemaMigrationSubmission', copy, ctx);
+}
+
+function lowerSchemaMigrationRequest(
+  value: Record<string, unknown>,
+  fields: readonly string[],
+  ctx: BridgeContext,
+  lower: LowerFn,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    if (!fields.includes(key)) shapeError(`SchemaMigrationAdminOp payload has undeclared member "${key}"`);
+  }
+  for (const key of fields) {
+    const raw = value[key];
+    if (raw === undefined) shapeError(`SchemaMigrationAdminOp payload requires "${key}"`);
+    if (key === 'protocol_version') out[key] = checkTerminal('u16', raw, `SchemaMigrationAdminOp.${key}`);
+    else if (key === 'expected_fence_generation') out[key] = checkTerminal('u64', raw, `SchemaMigrationAdminOp.${key}`);
+    else if (key === 'target') out[key] = lower('SchemaMigrationTarget', raw, ctx);
+    else if (key === 'expected_predecessor') out[key] = lower('SchemaMigrationPredecessor', raw, ctx);
+    else if (key === 'migration') out[key] = lowerSchemaMigrationSubmission(raw, ctx, lower);
+    else if (key === 'migrations') {
+      if (!Array.isArray(raw)) shapeError('SchemaMigrationAdminOp migrations must be an array');
+      out[key] = raw.map((item) => lowerSchemaMigrationSubmission(item, ctx, lower));
+    }
+  }
+  return out;
+}
+
 /** Lower one flat BatchOp into the adapter's discriminated object. */
 export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn): Record<string, unknown> {
   if (!isPlainRecord(value)) shapeError('BatchOp requires a "variant"-discriminated object');
@@ -165,18 +203,39 @@ export function lowerBatchOp(value: unknown, ctx: BridgeContext, lower: LowerFn)
   const members: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (key === 'variant') continue;
+    // `list_activity` is a custom marker used to route the named BatchOp
+    // form. Rust's ListActivityReq payload contains only its declared
+    // request fields; the numeric enum variant id carries the operation.
+    if (wire === 'list_activity' && key === wire) continue;
     // The discriminator key IS a payload member for most variants
     // (`from`/`insert_into`/`update`/`delete_from`/`set`/`call`/`batch`/
     // `subscribe`/`for_each`), so it is kept and validated by the payload
     // lowering below.
     members[key] = raw;
   }
+  if (wire === 'application_schema') {
+    const source = isPlainRecord(value['application_schema']) ? value['application_schema'] : value;
+    const operation = source['operation'];
+    const rawPayload = source['payload'];
+    if (typeof operation !== 'string' || !isPlainRecord(rawPayload)) {
+      shapeError('application_schema requires an {operation, payload} value');
+    }
+    let payload: Record<string, unknown>;
+    if (operation === 'application_schema_status') {
+      payload = lower('SchemaMigrationStatusRequest', rawPayload, ctx) as Record<string, unknown>;
+    } else if (operation === 'application_schema_plan') {
+      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'migrations'], ctx, lower);
+    } else if (operation === 'apply_application_schema_migration') {
+      payload = lowerSchemaMigrationRequest(rawPayload, ['protocol_version', 'target', 'expected_predecessor', 'expected_fence_generation', 'migration'], ctx, lower);
+    } else {
+      shapeError(`SchemaMigrationAdminOp has undeclared operation "${operation}"`);
+    }
+    return { variant: wire, [wire]: { variant: operation, ...payload } };
+  }
   const operandSlot = OPERAND_SLOTS[wire] !== undefined;
   const lowered = lower(payloadType, members, operandSlot ? { operandSlot: true } : ctx);
   if (BATCH_OP_ENUM_PAYLOADS.has(payloadType)) {
-    // An ENUM payload keeps its own `{variant, …}` object under the
-    // discriminator key (`adapters/c4m/batch-op.ts`); merging it would
-    // replace the BatchOp discriminator with the inner enum's.
+    // An enum payload remains nested under the BatchOp discriminator.
     return { variant: wire, [wire]: lowered };
   }
   return { variant: wire, ...(lowered as Record<string, unknown>) };

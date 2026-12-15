@@ -67,6 +67,7 @@ export const ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   SchemaMigrationMetadata: 'schema-migration-metadata',
   SchemaMigrationFunctionDependencies: 'schema-migration-function-dependencies',
   SchemaMigrationOp: 'schema-migration-op',
+  SchemaMigrationAdminOp: 'schema-migration-admin-op',
   // Round C4m: the batch request graph adapters (mirror of
   // `C4M_ADAPTER_MODULE_NAMES` in `../../c4l-seeds.ts`; the oracles are
   // cited there — execute_oracle_tests.rs FRAME A/B/C, request_tests.rs
@@ -90,6 +91,7 @@ export const C4L_ADAPTER_MODULES: Readonly<Record<string, string>> = {
   SchemaMigrationMetadata: 'schema-migration-metadata',
   SchemaMigrationFunctionDependencies: 'schema-migration-function-dependencies',
   SchemaMigrationOp: 'schema-migration-op',
+  SchemaMigrationAdminOp: 'schema-migration-admin-op',
 };
 // Round C4m mirror (of `C4M_ADAPTER_IMPL` in `../../c4l-seeds.ts`): the
 // snapshot `impl` each C4m seed must carry (BatchOp/QueryEntry are
