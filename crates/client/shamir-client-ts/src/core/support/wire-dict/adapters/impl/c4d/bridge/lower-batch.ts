@@ -156,6 +156,16 @@ function lowerSchemaMigrationSubmission(value: unknown, ctx: BridgeContext, lowe
   return lower('SchemaMigrationSubmission', copy, ctx);
 }
 
+function normalizePredecessorChecksum(value: unknown, ctx: BridgeContext, lower: LowerFn): unknown {
+  if (!isPlainRecord(value)) shapeError('SchemaMigrationPredecessor requires an object');
+  const copy: Record<string, unknown> = { ...value };
+  const checksum = copy['checksum'];
+  if (Array.isArray(checksum) && checksum.length === 32 && checksum.every((byte) => typeof byte === 'number' && Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+    copy['checksum'] = Uint8Array.from(checksum);
+  }
+  return lower('SchemaMigrationPredecessor', copy, ctx);
+}
+
 function lowerSchemaMigrationRequest(
   value: Record<string, unknown>,
   fields: readonly string[],
@@ -172,7 +182,7 @@ function lowerSchemaMigrationRequest(
     if (key === 'protocol_version') out[key] = checkTerminal('u16', raw, `SchemaMigrationAdminOp.${key}`);
     else if (key === 'expected_fence_generation') out[key] = checkTerminal('u64', raw, `SchemaMigrationAdminOp.${key}`);
     else if (key === 'target') out[key] = lower('SchemaMigrationTarget', raw, ctx);
-    else if (key === 'expected_predecessor') out[key] = lower('SchemaMigrationPredecessor', raw, ctx);
+    else if (key === 'expected_predecessor') out[key] = normalizePredecessorChecksum(raw, ctx, lower);
     else if (key === 'migration') out[key] = lowerSchemaMigrationSubmission(raw, ctx, lower);
     else if (key === 'migrations') {
       if (!Array.isArray(raw)) shapeError('SchemaMigrationAdminOp migrations must be an array');

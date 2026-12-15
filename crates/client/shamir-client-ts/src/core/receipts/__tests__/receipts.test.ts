@@ -3,6 +3,7 @@ import { fixture } from '../../visibility/__tests__/fixture.js';
 import { insert } from '../../builders/index.js';
 import { decodeChangesSince } from '../changes-since.js';
 import { reconcileReceipts } from '../reconcile.js';
+import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 import type { AliasReceipt } from '../types.js';
 
 const BIG = 9007199254740993n; // 2^53 + 1 — first unsafe-integer u64
@@ -403,7 +404,7 @@ describe('typed changesSince (VIS-5b)', () => {
           return_result: true, after: [], abort_on_skip: false,
         } } },
       });
-      f.respondNumeric({
+      f.respondNumeric(encodeDbResponse({
         kind: 'batch',
         response: {
           id: 1,
@@ -411,30 +412,27 @@ describe('typed changesSince (VIS-5b)', () => {
           execution_time_us: 0,
           results: {
             changes_since: {
-              // QueryValue carries Int at most i64::MAX; the server's
-              // `to_qv` serializes a u64 above it as `Big` — the decimal
-              // string (`u64_wire.rs`). Bigints beyond i64::MAX are not a
-              // producible wire form here.
               records: [{
-                changes_since: cursor.toString(),
+                typedReply: 4,
+                changes_since: cursor,
                 gap_at: null,
-                visible_through: MAX_U64.toString(),
+                visible_through: MAX_U64,
                 events: [{
-                  repo: 'archive', commit_version: cursor.toString(), tx_id: 7, actor: { User: 42 },
-                  timestamp_ns: BIG.toString(),
+                  repo: 'archive', commit_version: cursor, tx_id: 7, actor: { User: 42 },
+                  timestamp_ns: BIG,
                   changes: [
                     // bin wire form (framing Uint8Array).
                     { table: 'items', key: new Uint8Array([1, 2]), op: 'Put', value: new Uint8Array([9]) },
                     // array-of-byte-integers wire form (the optional value
                     // adapter of the server emits a fixarray, NOT bin).
-                    { table: 'logs', key: [3, 4], op: 'Delete', value: null },
+                    { table: 'logs', key: new Uint8Array([3, 4]), op: 'Delete', value: null },
                   ],
                 }],
               }],
             },
           },
         },
-      });
+      }));
       const result = await run;
       expect(result.changes_since).toBe(cursor);
       expect(result.gap_at).toBeNull();
