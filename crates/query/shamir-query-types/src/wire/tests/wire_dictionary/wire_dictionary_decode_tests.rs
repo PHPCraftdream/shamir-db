@@ -29,6 +29,14 @@ use rmp::encode::{write_array_len, write_bool, write_map_len, write_nil, write_s
 use shamir_collections::TMap;
 use shamir_types::mpack;
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![field_id(value)]).unwrap()
+}
+
+fn field_id(value: u64) -> crate::read::FieldId {
+    crate::read::FieldId::new(value).unwrap()
+}
+
 use crate::admin::{CreateIndexOp, CreateTableOp};
 use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, IsolationLevel, QueryEntry, ResultEncoding,
@@ -376,7 +384,7 @@ fn ddl_create_table_and_create_index_decode_integer_keyed_directly() {
     let expected = CreateIndexOp {
         create_index: "idx_events_status".to_string(),
         table: "events".to_string(),
-        fields: vec![vec!["status".to_string()]],
+        fields: vec![id_path(1)],
         unique: true,
         sorted: false,            // key 4 absent → default
         repo: "main".to_string(), // key 5 absent → default_repo()
@@ -465,7 +473,7 @@ fn db_request_execute_with_create_table_and_index_roundtrips() {
             op: BatchOp::CreateIndex(CreateIndexOp {
                 create_index: "idx_events_status".to_string(),
                 table: "events".to_string(),
-                fields: vec![vec!["status".to_string()]],
+                fields: vec![id_path(1)],
                 unique: true,
                 sorted: false,
                 repo: "main".to_string(),

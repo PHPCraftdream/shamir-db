@@ -1601,35 +1601,106 @@
     "family": "CheckFunctionOp",
     "type": "CheckFunctionOp",
     "kind": "accept",
-    "hex": "81008400a364623001a364623002a364623003a3646230"
+    "hex": "810080"
+  },
+  {
+    "name": "check-function-op-source-network-refused",
+    "family": "CheckFunctionOp",
+    "type": "CheckFunctionOp",
+    "kind": "reject",
+    "hex": "81008102a178",
+    "error": "decode"
+  },
+  {
+    "name": "check-function-op-wasm-network-refused",
+    "family": "CheckFunctionOp",
+    "type": "CheckFunctionOp",
+    "kind": "reject",
+    "hex": "81008101a178",
+    "error": "decode"
+  },
+  {
+    "name": "check-function-op-metadata-only",
+    "family": "CheckFunctionOp",
+    "type": "CheckFunctionOp",
+    "kind": "accept",
+    "hex": "810080"
   },
   {
     "name": "check-function-spec-canonical",
     "family": "CheckFunctionSpec",
     "type": "CheckFunctionSpec",
     "kind": "accept",
-    "hex": "8400a364623001a364623002a364623003a3646230"
+    "hex": "80"
   },
   {
-    "name": "compare-dto-canonical",
-    "family": "CompareDto",
-    "type": "CompareDto",
+    "name": "check-function-spec-source-network-refused",
+    "family": "CheckFunctionSpec",
+    "type": "CheckFunctionSpec",
+    "kind": "reject",
+    "hex": "8102a178",
+    "error": "decode"
+  },
+  {
+    "name": "check-function-spec-wasm-network-refused",
+    "family": "CheckFunctionSpec",
+    "type": "CheckFunctionSpec",
+    "kind": "reject",
+    "hex": "8101a178",
+    "error": "decode"
+  },
+  {
+    "name": "check-function-spec-metadata-only",
+    "family": "CheckFunctionSpec",
+    "type": "CheckFunctionSpec",
     "kind": "accept",
-    "hex": "820091a364623001a3646230"
+    "hex": "80"
   },
   {
     "name": "create-function-op-canonical",
     "family": "CreateFunctionOp",
     "type": "CreateFunctionOp",
     "kind": "accept",
-    "hex": "8b00a364623001a364623002a364623003c304a364623005a36462300691a36462300791a364623008a364623009a36462300aa3646230"
+    "hex": "8200a16603c2"
+  },
+  {
+    "name": "create-function-source-network-refused",
+    "family": "CreateFunctionOp",
+    "type": "CreateFunctionOp",
+    "kind": "reject",
+    "hex": "8200a16601a178",
+    "error": "decode"
+  },
+  {
+    "name": "create-function-wasm-network-refused",
+    "family": "CreateFunctionOp",
+    "type": "CreateFunctionOp",
+    "kind": "reject",
+    "hex": "8200a16602a178",
+    "error": "decode"
   },
   {
     "name": "create-validator-op-canonical",
     "family": "CreateValidatorOp",
     "type": "CreateValidatorOp",
     "kind": "accept",
-    "hex": "8500a364623001a364623002a364623003c304a3646230"
+    "hex": "8200a17603c2"
+  },
+  {
+    "name": "create-validator-source-network-refused",
+    "family": "CreateValidatorOp",
+    "type": "CreateValidatorOp",
+    "kind": "reject",
+    "hex": "8200a17601a178",
+    "error": "decode"
+  },
+  {
+    "name": "create-validator-wasm-network-refused",
+    "family": "CreateValidatorOp",
+    "type": "CreateValidatorOp",
+    "kind": "reject",
+    "hex": "8200a17602a178",
+    "error": "decode"
   },
   {
     "name": "created-api-token-canonical",
@@ -1658,20 +1729,6 @@
     "type": "DropValidatorOp",
     "kind": "accept",
     "hex": "8300a364623001c302a3646230"
-  },
-  {
-    "name": "foreign-key-dto-canonical",
-    "family": "ForeignKeyDto",
-    "type": "ForeignKeyDto",
-    "kind": "accept",
-    "hex": "8400a364623001a364623002020302"
-  },
-  {
-    "name": "remove-schema-rule-op-canonical",
-    "family": "RemoveSchemaRuleOp",
-    "type": "RemoveSchemaRuleOp",
-    "kind": "accept",
-    "hex": "8300a364623001a36462300291a3646230"
   },
   {
     "name": "rename-function-op-canonical",
@@ -1735,6 +1792,56 @@
     "type": "StatusWal",
     "kind": "accept",
     "hex": "8b00c30103020303030403050306030703080309030a03"
+  },
+  {
+    "name": "typed-reply-schema-get-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "811282000137018400a17401a17202900301"
+  },
+  {
+    "name": "typed-reply-list-indexes-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "810d82000301918200a16901c3"
+  },
+  {
+    "name": "typed-reply-describe-table-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "81198600a17401a1720290030104918200a16901c30590"
+  },
+  {
+    "name": "typed-reply-schema-set-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "8112820034018400a5757365727301a46d61696e02c30303"
+  },
+  {
+    "name": "typed-reply-schema-add-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "8112820035018400a5757365727301a46d61696e02c30303"
+  },
+  {
+    "name": "typed-reply-schema-remove-receipt",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "accept",
+    "hex": "8112820036018500a5757365727301a46d61696e02c30304c3"
+  },
+  {
+    "name": "typed-reply-schema-named-ddl-refused",
+    "family": "TypedReplyDto",
+    "type": "TypedReplyDto",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8112a174"
   },
   {
     "name": "typed-reply-seed-status-empty-envelope",
@@ -4068,28 +4175,103 @@
   {"name": "constraints-dto-array-of", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810aa3696e74"},
   {"name": "constraints-dto-scalar", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810ba173"},
   {"name": "constraints-dto-format", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810ca475756964"},
-  {"name": "constraints-dto-compare", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810d820091a16201a13e"},
-  {"name": "constraints-dto-foreign-key", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810e8300a17401a1630201"},
+  {
+    "name": "constraints-dto-compare",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810d8200910101a13e"
+  },
+  {
+    "name": "compare-dto-numeric-path",
+    "family": "CompareDto",
+    "type": "CompareDto",
+    "kind": "accept",
+    "hex": "8200910101a13e"
+  },
+  {
+    "name": "reject-compare-dto-named-path",
+    "family": "CompareDto",
+    "type": "CompareDto",
+    "kind": "reject",
+    "hex": "820091a17801a13e",
+    "error": "decode"
+  },
+  {
+    "name": "constraints-dto-foreign-key",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "810e8300a1740191030201"
+  },
+  {
+    "name": "foreign-key-dto-numeric-ref-field",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "accept",
+    "hex": "8300a1740191030201"
+  },
+  {
+    "name": "reject-foreign-key-dto-multi-segment-ref-field",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "reject",
+    "hex": "8400a1740192020302020301",
+    "error": "decode"
+  },
+  {
+    "name": "reject-foreign-key-dto-named-ref-field",
+    "family": "ForeignKeyDto",
+    "type": "ForeignKeyDto",
+    "kind": "reject",
+    "hex": "8200a17401a163",
+    "error": "decode"
+  },
   {"name": "constraints-dto-unique", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "810fc3"},
   {"name": "constraints-dto-auto-now", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "8110c3"},
   {"name": "constraints-dto-auto-now-add", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "8111c3"},
-  {"name": "constraints-dto-full", "family": "ConstraintsDto", "type": "ConstraintsDto", "kind": "accept", "hex": "de001200c301c202c30381000504810009050306070701089201a1780981022a0aa3696e740ba1730ca4757569640d820091a16201a13e0e8300a17401a16302010fc310c311c3"},
-  {"name": "create-index-op-minimal", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8600a2697801a174029191a16103c204c205a46d61696e"},
-  {"name": "create-index-op-full", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "de001000a2697801a174029191a16103c304c305a46d61696e06a366747307aa7768697465737061636508a2656e09a56c6f7765720a91030b080ca26c320da37371380e9191a1620fc3"},
-  {"name": "create-index-op-fts-whitespace", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07aa77686974657370616365"},
-  {"name": "create-index-op-fts-unicode", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07a7756e69636f6465"},
-  {"name": "create-index-op-fts-ngram", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07a56e6772616d"},
-  {"name": "create-index-op-fts-ngram3", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07a66e6772616d33"},
-  {"name": "create-index-op-fts-stemmed-en", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "accept", "hex": "8700a2697801a174029191a16103c204c205a46d61696e07aa7374656d6d65645f656e"},
+  {
+    "name": "constraints-dto-full",
+    "family": "ConstraintsDto",
+    "type": "ConstraintsDto",
+    "kind": "accept",
+    "hex": "de001200c301c202c30381000504810009050306070701089201a1780981022a0aa3696e740ba1730ca4757569640d8200910101a13e0e8300a17401910302010fc310c311c3"
+  },
+  {
+    "name": "create-index-op-named-fields-refused",
+    "family": "CreateIndexOp",
+    "type": "CreateIndexOp",
+    "kind": "reject",
+    "hex": "8600a2697801a174029191a16103c204c205a46d61696e",
+    "error": "decode"
+  },
+  {
+    "name": "create-index-op-fields-includes-numeric",
+    "family": "CreateIndexOp",
+    "type": "CreateIndexOp",
+    "kind": "accept",
+    "hex": "8600a2697801a1740291910103c204c205a46d61696e0e9191020fc2"
+  },
   {"name": "reject-create-index-op-unknown-member", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "reject", "hex": "8500a2697801a174029191a16105a46d61696e10c0", "error": "decode"},
   {"name": "reject-create-index-op-unknown-tokenizer", "family": "CreateIndexOp", "type": "CreateIndexOp", "kind": "reject", "hex": "8500a2697801a174029191a16105a46d61696e07a5626f677573", "error": "decode"},
   {"name": "reject-pagination-page-wrong-type-string", "family": "Pagination", "type": "Pagination", "kind": "reject", "hex": "8101a178", "error": "decode"},
-  {"name": "field-rule-minimal", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "820091a16101a3696e74"},
-  {"name": "field-rule-simple", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "840091a46e616d6501a6737472696e6703c30a02"},
-  {"name": "field-rule-keyset-min", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "840091a46e616d6501a6737472696e6702c306810005"},
-  {"name": "field-rule-full", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "accept", "hex": "de00150091a16101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa47575696410820091a16201a13e118300a17401a163020112c313c314c3"},
   {"name": "reject-field-rule-nil", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "reject", "hex": "c0", "error": "decode"},
   {"name": "reject-field-rule-bare-int", "family": "FieldRuleDto", "type": "FieldRuleDto", "kind": "reject", "hex": "00", "error": "decode"},
+  {
+    "name": "field-rule-named-path-refused",
+    "family": "FieldRuleDto",
+    "type": "FieldRuleDto",
+    "kind": "reject",
+    "hex": "8200a17801a3696e74",
+    "error": "decode"
+  },
+  {
+    "name": "field-rule-full-numeric",
+    "family": "FieldRuleDto",
+    "type": "FieldRuleDto",
+    "kind": "accept",
+    "hex": "de001500910101a3696e7402c303c304c205c30681000507810009080309070a010b9201a1780c81022a0da3696e740ea1730fa475756964108200910201a13e118300a1740103020112c313c314c3"
+  },
   {"name": "readquery-smallest", "family": "read", "type": "ReadQuery", "kind": "accept", "hex": "8200a57573657273018200910001c2"},
   {"name": "readquery-nested-cond", "family": "read", "type": "ReadQuery", "kind": "accept", "hex": "8300a57573657273018200910001c2028100820091a673746174757301810b810083008109810091a6616374697665018105a572656164790200"},
   {"name": "readquery-full", "family": "read", "type": "ReadQuery", "kind": "accept", "hex": "8a0092a3686f74a57573657273018200938101820091a2696401a16b810283000101810091a6616d6f756e7404c381058200ad737472696e67732f757070657201918107810091a46e616d6501c3028100820091a6737461747573018102010382009191a6726567696f6e018100820091a6726567696f6e018105a2657504810091830091a2747301010201058101820002013206c3078101810081000908c309c3"},
@@ -4104,15 +4286,55 @@
     "hex": "81008400a174018291810182009211cd012c010202810082009109018101c302810082009182008100000101"
   },
   {"name": "queryresult-full", "family": "read", "type": "QueryResult", "kind": "accept", "hex": "8b0086000901a9636f6d6d69747465640504060507c30800019207a178028400a3696478010a020203030386000401010201030204c305c204a6616e737765720583000301a26933020b06c30792030408918200a17401b03131313131313131313131313131313109b0313131313131313131313131313131310a8101810007"},
-  {"name": "add-schema-rule-full", "family": "admin", "type": "AddSchemaRuleOp", "kind": "accept", "hex": "8300a5757365727301a46d61696e02840091a46e616d6501a6737472696e6703c30a02"},
+  {
+    "name": "add-schema-rule-full",
+    "family": "admin",
+    "type": "AddSchemaRuleOp",
+    "kind": "accept",
+    "hex": "8300a5757365727301a46d61696e028400910101a6737472696e6703c30a02"
+  },
+  {
+    "name": "remove-schema-rule-numeric-path",
+    "family": "RemoveSchemaRuleOp",
+    "type": "RemoveSchemaRuleOp",
+    "kind": "accept",
+    "hex": "8300a17401a46d61696e029101"
+  },
+  {
+    "name": "reject-remove-schema-rule-named-path",
+    "family": "RemoveSchemaRuleOp",
+    "type": "RemoveSchemaRuleOp",
+    "kind": "reject",
+    "hex": "8300a17401a46d61696e0291a178",
+    "error": "decode"
+  },
   {"name": "create-table-minimal", "family": "admin", "type": "CreateTableOp", "kind": "accept", "hex": "8200a17401a46d61696e"},
-  {"name": "create-table-full", "family": "admin", "type": "CreateTableOp", "kind": "accept", "hex": "8500a5757365727301a3686f7402c3038200cd0e1001000491840091a46e616d6501a6737472696e6703c30a02"},
+  {
+    "name": "create-table-full",
+    "family": "admin",
+    "type": "CreateTableOp",
+    "kind": "accept",
+    "hex": "8500a5757365727301a3686f7402c3038200cd0e10010004918400910101a6737472696e6703c30a02"
+  },
   {"name": "set-table-schema-minimal", "family": "admin", "type": "SetTableSchemaOp", "kind": "accept", "hex": "8300a5757365727301a46d61696e0290"},
-  {"name": "set-table-schema-full", "family": "admin", "type": "SetTableSchemaOp", "kind": "accept", "hex": "8400a5757365727301a46d61696e0291840091a46e616d6501a6737472696e6703c30a020303"},
+  {
+    "name": "set-table-schema-full",
+    "family": "admin",
+    "type": "SetTableSchemaOp",
+    "kind": "accept",
+    "hex": "8400a5757365727301a46d61696e02918400910101a6737472696e6703c30a020303"
+  },
   {"name": "create-cursor-root", "family": "root", "type": "DbRequest", "kind": "accept", "hex": "811184000401a3646230028200a57573657273018200910001c20332", "variant": "create_cursor"},
   {"name": "cursor-page-root", "family": "root", "type": "DbResponse", "kind": "accept", "hex": "811683002a0181019002c2", "variant": "cursor_page"},
   {"name": "record-root", "family": "root", "type": "DbResponse", "kind": "accept", "hex": "811b810007", "variant": "record"},
-  {"name": "reject-add-schema-rule-unknown-member-id", "family": "admin", "type": "AddSchemaRuleOp", "kind": "reject", "error": "decode", "hex": "8400a17401a46d61696e02840091a46e616d6501a6737472696e6703c30a0203c0"},
+  {
+    "name": "reject-add-schema-rule-unknown-member-id",
+    "family": "admin",
+    "type": "AddSchemaRuleOp",
+    "kind": "reject",
+    "error": "decode",
+    "hex": "8400a17401a46d61696e028400910101a6737472696e6703c30a0203c0"
+  },
   {"name": "reject-create-table-unknown-member-id", "family": "admin", "type": "CreateTableOp", "kind": "reject", "error": "decode", "hex": "8200a17405c0"},
   {"name": "reject-set-table-schema-unknown-member-id", "family": "admin", "type": "SetTableSchemaOp", "kind": "reject", "error": "decode", "hex": "8400a17401a46d61696e029004c0"},
   {"name": "reject-create-cursor-two-entry-root", "family": "root", "type": "DbRequest", "kind": "reject", "error": "multiple-entries", "hex": "821184000401a3646230028200a57573657273018200910001c2033200c0"},

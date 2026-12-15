@@ -1,11 +1,10 @@
 //! Focused codec tests for the manually-implemented `FieldRuleDto` wire pair.
 //!
 //! The DTO (`crates/query/shamir-query-types/src/admin/types/db/schema_ops.rs`)
-//! branches on wire mode: named mode re-emits the legacy flattened encoding
-//! (`FieldRuleNamed`), wire mode emits a flat numeric dictionary whose ids
-//! follow the `FieldRuleWire` declaration order (0..20). Every golden byte
-//! sequence below is hand-derived from the declarations and serde attrs;
-//! nothing is generated from the encoder.
+//! emits and accepts only the flat numeric dictionary, whose ids follow the
+//! `FieldRuleWire` declaration order (0..20). Named flattened encodings are
+//! refused. Every golden byte sequence below is hand-derived from the
+//! declarations and serde attrs; nothing is generated from the encoder.
 //!
 //! Effective `FieldRuleWire` id order (verified from the definition):
 //! path=0, type=1, keyset_safe=2, required=3, nullable=4, unsigned=5,
@@ -27,13 +26,21 @@ use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 use shamir_types::types::value::QueryValue;
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![field_id(value)]).unwrap()
+}
+
+fn field_id(value: u64) -> crate::read::FieldId {
+    crate::read::FieldId::new(value).unwrap()
+}
+
 // ── shared fixtures ─────────────────────────────────────────────────────────
 
-/// The simple rule whose named bytes are pinned by
-/// `constraints_dto_tests.rs:38-57` (`field_rule_keeps_flat_serialization_bytes`).
+/// Hand-derived named fixture bytes are retained only to assert strict named
+/// refusal; this DTO no longer supports the legacy flattened form.
 fn simple_rule() -> FieldRuleDto {
     FieldRuleDto {
-        path: vec!["name".to_string()],
+        path: id_path(1),
         r#type: "string".to_string(),
         constraints: ConstraintsDto {
             required: Some(true),
@@ -49,7 +56,7 @@ fn simple_rule() -> FieldRuleDto {
 /// (ids 0..20), hence the `map16` header `de 00 15`.
 fn full_rule() -> FieldRuleDto {
     FieldRuleDto {
-        path: vec!["a".to_string()],
+        path: id_path(1),
         r#type: "int".to_string(),
         constraints: ConstraintsDto {
             required: Some(true),
@@ -66,12 +73,12 @@ fn full_rule() -> FieldRuleDto {
             scalar: Some("s".to_string()),
             format: Some("uuid".to_string()),
             compare: Some(CompareDto {
-                other: vec!["b".to_string()],
+                other: id_path(2),
                 op: ">".to_string(),
             }),
             foreign_key: Some(ForeignKeyDto {
                 ref_table: "t".to_string(),
-                ref_field: "c".to_string(),
+                ref_field: id_path(3),
                 on_delete: FkAction::Restrict,
                 on_update: FkAction::NoAction,
             }),
@@ -82,11 +89,6 @@ fn full_rule() -> FieldRuleDto {
         keyset_safe: true,
     }
 }
-
-/// Hand-derived named bytes of [`simple_rule`] — the literal pinned by
-/// `constraints_dto_tests.rs:38-57`, kept verbatim as the named oracle.
-const SIMPLE_NAMED: &[u8] =
-    b"\x84\xa4path\x91\xa4name\xa4type\xa6string\xa8required\xc3\xa7min_len\x02";
 
 /// Hand-derived numeric bytes of [`simple_rule`]: fixmap4 with ids
 /// 0 (path), 1 (type), 3 (required), 10 (min_len). `keyset_safe` (id 2)
@@ -120,13 +122,8 @@ const MINIMAL_NUMERIC: &[u8] = &[
     0x01, 0xa3, 0x69, 0x6e, 0x74, // type: "int"
 ];
 
-/// Hand-derived named bytes of [`full_rule`] (261 bytes). Key order follows
-/// `FieldRuleNamed`: `path`, `type`, the flattened `ConstraintsDto` in its
-/// declaration order, then `keyset_safe`. Every `Some`/`true` field is
-/// present (21 entries → `map16`). Nested named forms: `NumDto` untagged →
-/// bare int; `FilterValue::Int(42)` untagged → `2a`; `QueryValue` dynamic;
-/// `CompareDto`/`ForeignKeyDto` named string-key maps; `FkAction` snake_case
-/// string with `no_action` skipped (`on_update` absent).
+/// Hand-derived named bytes of [`full_rule`] with a numeric one-segment
+/// foreign-key path. Named DTO serialization and decoding are refused.
 const FULL_NAMED: &[u8] = &[
     0xde, 0x00, 0x15, // map16, 21 entries
     // id — named key: value
@@ -151,9 +148,9 @@ const FULL_NAMED: &[u8] = &[
     0xa1, 0x62, 0xa2, 0x6f, 0x70, 0xa1, 0x3e, // "compare": {"other":["b"],"op":">"}
     0xab, 0x66, 0x6f, 0x72, 0x65, 0x69, 0x67, 0x6e, 0x5f, 0x6b, 0x65, 0x79, 0x83, 0xa9, 0x72, 0x65,
     0x66, 0x5f, 0x74, 0x61, 0x62, 0x6c, 0x65, 0xa1, 0x74, 0xa9, 0x72, 0x65, 0x66, 0x5f, 0x66, 0x69,
-    0x65, 0x6c, 0x64, 0xa1, 0x63, 0xa9, 0x6f, 0x6e, 0x5f, 0x64, 0x65, 0x6c, 0x65, 0x74, 0x65, 0xa8,
+    0x65, 0x6c, 0x64, 0x91, 0x03, 0xa9, 0x6f, 0x6e, 0x5f, 0x64, 0x65, 0x6c, 0x65, 0x74, 0x65, 0xa8,
     0x72, 0x65, 0x73, 0x74, 0x72, 0x69, 0x63,
-    0x74, // "foreign_key": {"ref_table":"t","ref_field":"c","on_delete":"restrict"} (on_update: no_action skipped)
+    0x74, // named field keys with a numeric one-segment ref_field path
     0xa6, 0x75, 0x6e, 0x69, 0x71, 0x75, 0x65, 0xc3, // "unique": true
     0xa8, 0x61, 0x75, 0x74, 0x6f, 0x5f, 0x6e, 0x6f, 0x77, 0xc3, // "auto_now": true
     0xac, 0x61, 0x75, 0x74, 0x6f, 0x5f, 0x6e, 0x6f, 0x77, 0x5f, 0x61, 0x64, 0x64,
@@ -169,7 +166,7 @@ const FULL_NAMED: &[u8] = &[
 /// `true`), hence the `map16` header. Nested numeric forms:
 /// `NumDto::Int` → `{0:v}`; `FilterValue::Int(42)` → one-entry payload map
 /// `{2:2a}` (`81 02 2a`); `QueryValue` dynamic; `CompareDto` adapter-indexed
-/// `{0:[other],1:op}`; `ForeignKeyDto` `{0:ref_table,1:ref_field,2:on_delete}`
+/// `{0:[other],1:op}`; `ForeignKeyDto` {0:ref_table,1:ref_field_id,2:on_delete}
 /// with `on_update: NoAction` (unit id 0) skipped; `FkAction::Restrict` unit
 /// id 1 → `01`.
 const FULL_NUMERIC: &[u8] = &[
@@ -191,48 +188,22 @@ const FULL_NUMERIC: &[u8] = &[
     0x0e, 0xa1, 0x73, // 14 scalar: "s"
     0x0f, 0xa4, 0x75, 0x75, 0x69, 0x64, // 15 format: "uuid"
     0x10, 0x82, 0x00, 0x91, 0xa1, 0x62, 0x01, 0xa1, 0x3e, // 16 compare: {0:["b"],1:">"}
-    0x11, 0x83, 0x00, 0xa1, 0x74, 0x01, 0xa1, 0x63, 0x02,
-    0x01, // 17 foreign_key: {0:"t",1:"c",2:Restrict}
+    0x11, 0x83, 0x00, 0xa1, 0x74, 0x01, 0x91, 0x03, 0x02,
+    0x01, // 17 foreign_key: {0:"t",1:[3],2:Restrict}
     0x12, 0xc3, // 18 unique: true
     0x13, 0xc3, // 19 auto_now: true
     0x14, 0xc3, // 20 auto_now_add: true
 ];
 
-// ── A. named exact bytes ────────────────────────────────────────────────────
+// ── A. named refusal ────────────────────────────────────────────────────────
 
-/// The pinned named fixture (`constraints_dto_tests.rs:38-57`), kept
-/// verbatim, round-tripping through the manual pair's named branch.
+/// Named field names with a numeric one-segment FK path are refused.
 #[test]
-fn field_rule_named_fixture_round_trips() {
+fn field_rule_named_fixture_is_refused() {
     let rule = simple_rule();
     let mut failures: Vec<String> = Vec::new();
 
-    match rmp_serde::to_vec_named(&rule) {
-        Ok(named) if named == SIMPLE_NAMED => {}
-        Ok(named) => failures.push(format!(
-            "encode: {named:02x?} != pinned {SIMPLE_NAMED:02x?}"
-        )),
-        Err(error) => failures.push(format!("encode failed: {error:?}")),
-    }
-    match rmp_serde::from_slice::<FieldRuleDto>(SIMPLE_NAMED) {
-        Ok(decoded) if decoded == rule => {}
-        Ok(decoded) => failures.push(format!(
-            "decode of {SIMPLE_NAMED:02x?} gave {decoded:?}, expected {rule:?}"
-        )),
-        Err(error) => failures.push(format!("decode of {SIMPLE_NAMED:02x?} failed: {error:?}")),
-    }
-    match rmp_serde::from_slice::<FieldRuleDto>(SIMPLE_NAMED) {
-        Ok(decoded) => match rmp_serde::to_vec_named(&decoded) {
-            Ok(named) if named == SIMPLE_NAMED => {}
-            Ok(named) => failures.push(format!(
-                "re-encode of decoded gave {named:02x?} != pinned {SIMPLE_NAMED:02x?}"
-            )),
-            Err(error) => failures.push(format!("re-encode of decoded failed: {error:?}")),
-        },
-        Err(error) => failures.push(format!(
-            "re-encode skipped: decode of {SIMPLE_NAMED:02x?} failed: {error:?}"
-        )),
-    }
+    assert!(rmp_serde::to_vec_named(&rule).is_err());
     if is_wire_mode() {
         failures.push("wire mode must be false in named tests".to_string());
     }
@@ -244,45 +215,13 @@ fn field_rule_named_fixture_round_trips() {
     );
 }
 
-/// Fully populated rule against a hand-derived named literal.
+/// Fully populated rule: named serialization and named payload decoding are refused.
 #[test]
-fn field_rule_named_full_literal_round_trips() {
+fn field_rule_named_full_literal_is_refused() {
     let rule = full_rule();
-    let mut failures: Vec<String> = Vec::new();
-
-    match rmp_serde::to_vec_named(&rule) {
-        Ok(named) if named == FULL_NAMED => {}
-        Ok(named) => failures.push(format!("encode: {named:02x?} != golden {FULL_NAMED:02x?}")),
-        Err(error) => failures.push(format!("encode failed: {error:?}")),
-    }
-    match rmp_serde::from_slice::<FieldRuleDto>(FULL_NAMED) {
-        Ok(decoded) if decoded == rule => {}
-        Ok(decoded) => failures.push(format!(
-            "decode of {FULL_NAMED:02x?} gave {decoded:?}, expected {rule:?}"
-        )),
-        Err(error) => failures.push(format!("decode of {FULL_NAMED:02x?} failed: {error:?}")),
-    }
-    match rmp_serde::from_slice::<FieldRuleDto>(FULL_NAMED) {
-        Ok(decoded) => match rmp_serde::to_vec_named(&decoded) {
-            Ok(named) if named == FULL_NAMED => {}
-            Ok(named) => failures.push(format!(
-                "re-encode of decoded gave {named:02x?} != golden {FULL_NAMED:02x?}"
-            )),
-            Err(error) => failures.push(format!("re-encode of decoded failed: {error:?}")),
-        },
-        Err(error) => failures.push(format!(
-            "re-encode skipped: decode of {FULL_NAMED:02x?} failed: {error:?}"
-        )),
-    }
-    if is_wire_mode() {
-        failures.push("wire mode must be false in named tests".to_string());
-    }
-
-    assert!(
-        failures.is_empty(),
-        "named full-literal failures:\n{}",
-        failures.join("\n")
-    );
+    assert!(rmp_serde::to_vec_named(&rule).is_err());
+    assert!(rmp_serde::from_slice::<FieldRuleDto>(FULL_NAMED).is_err());
+    assert!(!is_wire_mode());
 }
 
 // ── B. numeric bytes hand-derived ───────────────────────────────────────────
@@ -317,7 +256,7 @@ fn field_rule_numeric_simple_oracles_round_trip() {
     // A fresh rule (not the simple rule mutated): every other constraint is
     // at its default, so ids 3 and 10 are skipped, matching the golden.
     let rule = FieldRuleDto {
-        path: vec!["name".to_string()],
+        path: id_path(1),
         r#type: "string".to_string(),
         constraints: ConstraintsDto {
             min: Some(NumDto::Int(5)),
@@ -390,7 +329,7 @@ fn field_rule_numeric_full_round_trip_and_absence() {
     // constraint is None and every flag false, and no id in 2..20 was
     // consumed to reach them.
     let minimal_expected = FieldRuleDto {
-        path: vec!["a".to_string()],
+        path: id_path(1),
         r#type: "int".to_string(),
         constraints: ConstraintsDto::default(),
         keyset_safe: false,
@@ -445,63 +384,16 @@ fn field_rule_numeric_full_round_trip_and_absence() {
     );
 }
 
-// ── D. numeric vs named From equivalence ────────────────────────────────────
+// ── D. named forms are refused ─────────────────────────────────────────────
 
-/// Decoding the fully populated numeric bytes and the same rule's named
-/// bytes must yield equal `FieldRuleDto` values (single `From`-shaped
-/// conversion from `FieldRuleWire` feeds both branches).
+/// Numeric decoding yields the expected DTO; decoding the corresponding
+/// named form is refused.
 #[test]
-fn field_rule_numeric_and_named_decode_to_equal_dto() {
+fn field_rule_numeric_decode_succeeds_and_named_decode_is_refused() {
     let rule = full_rule();
-    let mut failures: Vec<String> = Vec::new();
-
-    match rmp_serde::to_vec_named(&rule) {
-        Ok(named) if named == FULL_NAMED => {}
-        Ok(named) => failures.push(format!(
-            "named encode: {named:02x?} != golden {FULL_NAMED:02x?}"
-        )),
-        Err(error) => failures.push(format!("named encode failed: {error:?}")),
-    }
-
-    // Each independent decode runs separately so one failure cannot mask
-    // the other's result.
-    let numeric_outcome = wire_decode::<FieldRuleDto>(FULL_NUMERIC);
-    let named_outcome = rmp_serde::from_slice::<FieldRuleDto>(FULL_NAMED);
-
-    match &numeric_outcome {
-        Ok(from_numeric) if *from_numeric == rule => {}
-        Ok(from_numeric) => failures.push(format!(
-            "numeric decode gave {from_numeric:?}, expected {rule:?}"
-        )),
-        Err(error) => failures.push(format!(
-            "numeric decode of {FULL_NUMERIC:02x?} failed: {error:?}"
-        )),
-    }
-    match &named_outcome {
-        Ok(from_named) if *from_named == rule => {}
-        Ok(from_named) => failures.push(format!(
-            "named decode gave {from_named:?}, expected {rule:?}"
-        )),
-        Err(error) => failures.push(format!(
-            "named decode of {FULL_NAMED:02x?} failed: {error:?}"
-        )),
-    }
-    if let (Ok(from_numeric), Ok(from_named)) = (&numeric_outcome, &named_outcome) {
-        if from_numeric != from_named {
-            failures.push(format!(
-                "numeric decode {from_numeric:?} != named decode {from_named:?}"
-            ));
-        }
-    }
-    if is_wire_mode() {
-        failures.push("wire mode must be false after the equivalence checks".to_string());
-    }
-
-    assert!(
-        failures.is_empty(),
-        "numeric-vs-named equivalence failures:\n{}",
-        failures.join("\n")
-    );
+    assert_eq!(wire_decode::<FieldRuleDto>(FULL_NUMERIC).unwrap(), rule);
+    assert!(rmp_serde::from_slice::<FieldRuleDto>(FULL_NAMED).is_err());
+    assert!(!is_wire_mode());
 }
 
 // ── E. struct-specific malformed wire cases ─────────────────────────────────

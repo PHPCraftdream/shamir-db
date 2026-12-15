@@ -9,6 +9,14 @@ use crate::wire::db_message::{DbRequest, DbResponse};
 use serde::{Serialize, Serializer};
 use shamir_collections::TMap;
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![field_id(value)]).unwrap()
+}
+
+fn field_id(value: u64) -> crate::read::FieldId {
+    crate::read::FieldId::new(value).unwrap()
+}
+
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     let mut serializer = rmp_serde::Serializer::new(Vec::new());
     value.serialize(IndexedKeys(&mut serializer)).unwrap();
@@ -160,7 +168,7 @@ fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
             op: BatchOp::CreateIndex(CreateIndexOp {
                 create_index: "idx_events_status".into(),
                 table: "events".into(),
-                fields: vec![vec!["status".into()]],
+                fields: vec![id_path(1)],
                 unique: true,
                 sorted: false,
                 repo: "main".into(),

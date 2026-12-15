@@ -2,12 +2,20 @@ use crate::admin::{AddSchemaRuleOp, ConstraintsDto, FieldRuleDto};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![field_id(value)]).unwrap()
+}
+
+fn field_id(value: u64) -> crate::read::FieldId {
+    crate::read::FieldId::new(value).unwrap()
+}
+
 fn value() -> AddSchemaRuleOp {
     AddSchemaRuleOp {
         add_schema_rule: "users".into(),
         repo: "main".into(),
         rule: FieldRuleDto {
-            path: vec!["name".into()],
+            path: id_path(1),
             r#type: "string".into(),
             constraints: ConstraintsDto {
                 required: Some(true),
@@ -37,11 +45,8 @@ const NUMERIC: &[u8] = &[
 #[test]
 fn add_schema_rule_exact_named_and_numeric_bytes() {
     let value = value();
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), NAMED);
-    assert_eq!(
-        rmp_serde::from_slice::<AddSchemaRuleOp>(NAMED).unwrap(),
-        value
-    );
+    assert!(rmp_serde::to_vec_named(&value).is_err());
+    assert!(rmp_serde::from_slice::<AddSchemaRuleOp>(NAMED).is_err());
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<AddSchemaRuleOp>(NUMERIC).unwrap(), value);
     assert!(!is_wire_mode());

@@ -2,6 +2,14 @@ use crate::admin::{ConstraintsDto, FieldRuleDto, SetTableSchemaOp};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![field_id(value)]).unwrap()
+}
+
+fn field_id(value: u64) -> crate::read::FieldId {
+    crate::read::FieldId::new(value).unwrap()
+}
+
 fn minimal() -> SetTableSchemaOp {
     SetTableSchemaOp {
         set_table_schema: "users".into(),
@@ -16,7 +24,7 @@ fn full() -> SetTableSchemaOp {
         set_table_schema: "users".into(),
         repo: "main".into(),
         schema: vec![FieldRuleDto {
-            path: vec!["name".into()],
+            path: id_path(1),
             r#type: "string".into(),
             constraints: ConstraintsDto {
                 required: Some(true),
@@ -55,12 +63,9 @@ const FULL_NUMERIC: &[u8] = &[
 #[test]
 fn set_table_schema_minimal_has_exact_named_and_numeric_bytes() {
     let value = minimal();
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), MINIMAL_NAMED);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
     assert_eq!(wire_encode(&value).unwrap(), MINIMAL_NUMERIC);
-    assert_eq!(
-        rmp_serde::from_slice::<SetTableSchemaOp>(MINIMAL_NAMED).unwrap(),
-        value
-    );
+    assert!(rmp_serde::from_slice::<SetTableSchemaOp>(MINIMAL_NAMED).is_err());
     assert_eq!(
         wire_decode::<SetTableSchemaOp>(MINIMAL_NUMERIC).unwrap(),
         value
@@ -71,12 +76,9 @@ fn set_table_schema_minimal_has_exact_named_and_numeric_bytes() {
 #[test]
 fn set_table_schema_fully_populated_has_exact_named_and_numeric_bytes() {
     let value = full();
-    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), FULL_NAMED);
+    assert!(rmp_serde::to_vec_named(&value).is_err());
     assert_eq!(wire_encode(&value).unwrap(), FULL_NUMERIC);
-    assert_eq!(
-        rmp_serde::from_slice::<SetTableSchemaOp>(FULL_NAMED).unwrap(),
-        value
-    );
+    assert!(rmp_serde::from_slice::<SetTableSchemaOp>(FULL_NAMED).is_err());
     assert_eq!(
         wire_decode::<SetTableSchemaOp>(FULL_NUMERIC).unwrap(),
         value

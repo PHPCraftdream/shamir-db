@@ -68,7 +68,7 @@ fn migration_set_requires_contiguous_input_order_unique_ids_and_ordinals() {
 #[test]
 fn nested_schema_expressions_are_rejected_and_server_computed_flags_are_ignored() {
     let schema = vec![crate::admin::types::FieldRuleDto {
-        path: vec!["x".to_owned()],
+        path: crate::read::IdPath::new(vec![crate::read::FieldId::new(1).unwrap()]).unwrap(),
         r#type: "int".to_owned(),
         constraints: crate::admin::types::ConstraintsDto {
             default: Some(crate::filter::FilterValue::field_ref(
@@ -82,7 +82,7 @@ fn nested_schema_expressions_are_rejected_and_server_computed_flags_are_ignored(
     }];
     assert!(validate_schema_rules(&schema).is_err());
     let schema = vec![crate::admin::types::FieldRuleDto {
-        path: vec!["x".to_owned()],
+        path: crate::read::IdPath::new(vec![crate::read::FieldId::new(1).unwrap()]).unwrap(),
         r#type: "int".to_owned(),
         constraints: Default::default(),
         keyset_safe: true,
@@ -168,7 +168,9 @@ fn create_index(
     SchemaMigrationOp::CreateIndex(Box::new(crate::admin::types::CreateIndexOp {
         create_index: "items_by_label".to_owned(),
         table: "items".to_owned(),
-        fields: vec![vec!["label".to_owned()]],
+        fields: vec![
+            crate::read::IdPath::new(vec![crate::read::FieldId::new(1).unwrap()]).unwrap(),
+        ],
         unique: false,
         sorted: false,
         repo: "main".to_owned(),

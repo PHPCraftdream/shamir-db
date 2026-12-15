@@ -20,12 +20,22 @@ impl FieldId {
 
 impl Serialize for FieldId {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !crate::wire::codec::is_wire_mode() {
+            return Err(serde::ser::Error::custom(
+                "FieldId requires numeric wire encoding",
+            ));
+        }
         serializer.serialize_u64(self.0)
     }
 }
 
 impl<'de> Deserialize<'de> for FieldId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !crate::wire::codec::is_wire_mode() {
+            return Err(serde::de::Error::custom(
+                "FieldId requires numeric wire decoding",
+            ));
+        }
         deserializer.deserialize_any(FieldIdVisitor)
     }
 }

@@ -8,16 +8,24 @@
 use crate::admin::{FkAction, ForeignKeyDto};
 use shamir_types::mpack;
 
+fn id_path(value: u64) -> crate::read::IdPath {
+    crate::read::IdPath::new(vec![field_id(value)]).unwrap()
+}
+
+fn field_id(value: u64) -> crate::read::FieldId {
+    crate::read::FieldId::new(value).unwrap()
+}
+
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 fn ser(v: &ForeignKeyDto) -> shamir_types::types::value::QueryValue {
-    let bytes = rmp_serde::to_vec_named(v).expect("serialize");
-    rmp_serde::from_slice(&bytes).expect("QueryValue decode")
+    let bytes = crate::wire::codec::wire_encode(v).expect("numeric serialize");
+    crate::wire::codec::wire_decode(&bytes).expect("QueryValue numeric decode")
 }
 
 fn round_trip(v: &ForeignKeyDto) -> ForeignKeyDto {
-    let bytes = rmp_serde::to_vec_named(v).expect("serialize");
-    rmp_serde::from_slice(&bytes).expect("deserialize")
+    let bytes = crate::wire::codec::wire_encode(v).expect("numeric serialize");
+    crate::wire::codec::wire_decode(&bytes).expect("numeric deserialize")
 }
 
 // ── wire shape per variant ──────────────────────────────────────────────────
@@ -28,21 +36,16 @@ fn round_trip(v: &ForeignKeyDto) -> ForeignKeyDto {
 fn fk_no_action_omitted_from_wire() {
     let fk = ForeignKeyDto {
         ref_table: "parent".to_string(),
-        ref_field: "id".to_string(),
+        ref_field: id_path(1),
         on_delete: FkAction::NoAction,
         on_update: FkAction::NoAction,
     };
     let qv = ser(&fk);
-    assert_eq!(qv.get("ref_table"), Some(&mpack!("parent")));
-    assert_eq!(qv.get("ref_field"), Some(&mpack!("id")));
-    assert!(
-        qv.get("on_delete").is_none(),
-        "NoAction must be omitted from the wire, got: {qv:?}"
-    );
-    assert!(
-        qv.get("on_update").is_none(),
-        "NoAction on_update must be omitted from the wire, got: {qv:?}"
-    );
+    assert_eq!(qv.get("0"), Some(&mpack!("parent")));
+    assert_eq!(qv.get("1"), Some(&mpack!([1])));
+    assert_eq!(fk.ref_field.segments().len(), 1);
+    assert!(qv.get("2").is_none());
+    assert!(qv.get("3").is_none());
     assert_eq!(round_trip(&fk), fk);
 }
 
@@ -50,12 +53,12 @@ fn fk_no_action_omitted_from_wire() {
 fn fk_restrict_wire_shape() {
     let fk = ForeignKeyDto {
         ref_table: "parent".to_string(),
-        ref_field: "id".to_string(),
+        ref_field: id_path(1),
         on_delete: FkAction::Restrict,
         on_update: FkAction::NoAction,
     };
     let qv = ser(&fk);
-    assert_eq!(qv.get("on_delete"), Some(&mpack!("restrict")));
+    assert_eq!(qv.get("2"), Some(&mpack!("restrict")));
     assert_eq!(round_trip(&fk), fk);
 }
 
@@ -63,12 +66,12 @@ fn fk_restrict_wire_shape() {
 fn fk_cascade_wire_shape() {
     let fk = ForeignKeyDto {
         ref_table: "parent".to_string(),
-        ref_field: "id".to_string(),
+        ref_field: id_path(1),
         on_delete: FkAction::Cascade,
         on_update: FkAction::NoAction,
     };
     let qv = ser(&fk);
-    assert_eq!(qv.get("on_delete"), Some(&mpack!("cascade")));
+    assert_eq!(qv.get("2"), Some(&mpack!("cascade")));
     assert_eq!(round_trip(&fk), fk);
 }
 
@@ -76,12 +79,12 @@ fn fk_cascade_wire_shape() {
 fn fk_set_null_wire_shape() {
     let fk = ForeignKeyDto {
         ref_table: "parent".to_string(),
-        ref_field: "id".to_string(),
+        ref_field: id_path(1),
         on_delete: FkAction::SetNull,
         on_update: FkAction::NoAction,
     };
     let qv = ser(&fk);
-    assert_eq!(qv.get("on_delete"), Some(&mpack!("set_null")));
+    assert_eq!(qv.get("2"), Some(&mpack!("set_null")));
     assert_eq!(round_trip(&fk), fk);
 }
 
@@ -92,14 +95,14 @@ fn fk_set_null_wire_shape() {
 fn fk_on_update_cascade_round_trip() {
     let fk = ForeignKeyDto {
         ref_table: "parent".to_string(),
-        ref_field: "id".to_string(),
+        ref_field: id_path(1),
         on_delete: FkAction::NoAction,
         on_update: FkAction::Cascade,
     };
     let qv = ser(&fk);
-    assert_eq!(qv.get("on_update"), Some(&mpack!("cascade")));
+    assert_eq!(qv.get("3"), Some(&mpack!("cascade")));
     // on_delete is NoAction → omitted.
-    assert!(qv.get("on_delete").is_none());
+    assert!(qv.get("2").is_none());
     assert_eq!(round_trip(&fk), fk);
 }
 
@@ -108,44 +111,37 @@ fn fk_on_update_cascade_round_trip() {
 fn fk_both_actions_round_trip() {
     let fk = ForeignKeyDto {
         ref_table: "parent".to_string(),
-        ref_field: "id".to_string(),
+        ref_field: id_path(1),
         on_delete: FkAction::SetNull,
         on_update: FkAction::Cascade,
     };
     let qv = ser(&fk);
-    assert_eq!(qv.get("on_delete"), Some(&mpack!("set_null")));
-    assert_eq!(qv.get("on_update"), Some(&mpack!("cascade")));
+    assert_eq!(qv.get("2"), Some(&mpack!("set_null")));
+    assert_eq!(qv.get("3"), Some(&mpack!("cascade")));
     assert_eq!(round_trip(&fk), fk);
 }
 
 // ── backward-compat: legacy bytes WITHOUT on_delete ────────────────────────
 
-/// The critical backward-compat invariant: a `ForeignKeyDto` stored before
-/// Phase D.0 / ②.2a (no `on_delete` / `on_update` keys in the persisted
-/// bytes) MUST deserialize both actions to `FkAction::NoAction`. This
-/// guarantees reload does not change behavior for existing schemas.
+/// Numeric omitted-actions round-trip defaults to NoAction; named-form bytes are refused.
 #[test]
-fn fk_legacy_bytes_without_on_delete_default_to_no_action() {
-    // Hand-build the legacy msgpack map: { "ref_table": "parent", "ref_field": "id" }
-    // with NO on_delete / on_update keys.
-    let legacy = mpack!({
-        "ref_table": "parent",
-        "ref_field": "id",
-    });
-    let bytes = rmp_serde::to_vec_named(&legacy).expect("serialize legacy");
-    let fk: ForeignKeyDto = rmp_serde::from_slice(&bytes).expect("deserialize legacy");
-    assert_eq!(fk.ref_table, "parent");
-    assert_eq!(fk.ref_field, "id");
-    assert_eq!(
-        fk.on_delete,
-        FkAction::NoAction,
-        "legacy FK without on_delete must default to NoAction"
-    );
-    assert_eq!(
-        fk.on_update,
-        FkAction::NoAction,
-        "legacy FK without on_update must default to NoAction"
-    );
+fn fk_numeric_omitted_actions_round_trip_and_named_form_is_refused() {
+    let fk = ForeignKeyDto {
+        ref_table: "parent".to_string(),
+        ref_field: id_path(1),
+        on_delete: FkAction::NoAction,
+        on_update: FkAction::NoAction,
+    };
+    assert_eq!(fk.ref_field.segments().len(), 1);
+    let bytes = crate::wire::codec::wire_encode(&fk).expect("numeric serialize");
+    let decoded: ForeignKeyDto =
+        crate::wire::codec::wire_decode(&bytes).expect("numeric deserialize");
+    assert_eq!(decoded.on_delete, FkAction::NoAction);
+    assert_eq!(decoded.on_update, FkAction::NoAction);
+
+    let named = mpack!({"ref_table": "parent", "ref_field": [1]});
+    let named_bytes = rmp_serde::to_vec_named(&named).unwrap();
+    assert!(rmp_serde::from_slice::<ForeignKeyDto>(&named_bytes).is_err());
 }
 
 /// `FkAction::default() == NoAction` — the conservative wire default.
