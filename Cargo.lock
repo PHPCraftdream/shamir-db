@@ -1875,9 +1875,9 @@ dependencies = [
 
 [[package]]
 name = "ktav"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "961a8932a06e7f2c02a301b70978c190b746925d615f20035a3e07c584282655"
+checksum = "5ed1219a040fa93ca1071085fd6660c94912fa911de7125ae01e2a1ca8f51257"
 dependencies = [
  "bumpalo",
  "compact_str",
