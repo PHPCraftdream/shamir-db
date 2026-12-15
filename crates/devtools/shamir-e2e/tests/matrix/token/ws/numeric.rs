@@ -494,7 +494,7 @@ async fn token_ws_public_connect_sets_codec_on_the_session() {
         .await
         .expect("fixture boot timeout");
     guard.mark("fixture booted");
-    for (codec, expected, label) in [(BodyCodec::Numeric, NUM_PING, "public-codec-numeric")] {
+    for (codec, _expected, label) in [(BodyCodec::Numeric, NUM_PING, "public-codec-numeric")] {
         let listener = tokio::time::timeout(AWAIT, TcpListener::bind("127.0.0.1:0"))
             .await
             .expect("relay bind timeout")

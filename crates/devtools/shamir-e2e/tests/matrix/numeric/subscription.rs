@@ -448,7 +448,7 @@ fn legacy_flat_grant(response: &shamir_client::BatchResponse, alias: &str) -> u6
 /// Numeric-only server response: typed grant success is validated by the strict slot reader, then projected by the public API.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn numeric_public_client_accepts_typed_grant_and_projects_it() {
-    let guard = FlakeGuard::new("numeric typed grant projection");
+    let _guard = FlakeGuard::new("numeric typed grant projection");
     let matrix = boot().await;
     let client = Client::connect_plain_with_body_codec(
         options(matrix.plain).with_body_codec(BodyCodec::Numeric),
