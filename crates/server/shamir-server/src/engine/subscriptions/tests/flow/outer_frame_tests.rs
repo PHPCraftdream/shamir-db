@@ -34,11 +34,19 @@ fn numeric_event_matches_frozen_vector() {
 
 #[test]
 fn numeric_gap_and_controls_match_frozen_vectors() {
-    let gap_at = encode_outer_frame(ConnectPushKind::Gap, 1, 100, None, Some(50), BodyCodec::Numeric)
-        .expect("numeric gap encode");
+    let gap_at = encode_outer_frame(
+        ConnectPushKind::Gap,
+        1,
+        100,
+        None,
+        Some(50),
+        BodyCodec::Numeric,
+    )
+    .expect("numeric gap encode");
     assert_eq!(hex(&gap_at), "840001010102640432");
-    let gap_unknown = encode_outer_frame(ConnectPushKind::Gap, 1, 100, None, None, BodyCodec::Numeric)
-        .expect("numeric gap encode");
+    let gap_unknown =
+        encode_outer_frame(ConnectPushKind::Gap, 1, 100, None, None, BodyCodec::Numeric)
+            .expect("numeric gap encode");
     assert_eq!(hex(&gap_unknown), "83000101010264");
     for (kind, expected) in [
         (ConnectPushKind::SlowConsumer, "83000201010202"),
@@ -76,9 +84,23 @@ fn repeated_encodes_of_one_frame_are_identical() {
     .expect("numeric event encode");
     assert_eq!(first, second, "accepted-retry bytes must be identical");
     assert_eq!(
-        encode_outer_frame(ConnectPushKind::Closed, 7, 3, None, None, BodyCodec::Numeric)
-            .expect("numeric control encode"),
-        encode_outer_frame(ConnectPushKind::Closed, 7, 3, None, None, BodyCodec::Numeric)
-            .expect("numeric control encode")
+        encode_outer_frame(
+            ConnectPushKind::Closed,
+            7,
+            3,
+            None,
+            None,
+            BodyCodec::Numeric
+        )
+        .expect("numeric control encode"),
+        encode_outer_frame(
+            ConnectPushKind::Closed,
+            7,
+            3,
+            None,
+            None,
+            BodyCodec::Numeric
+        )
+        .expect("numeric control encode")
     );
 }
