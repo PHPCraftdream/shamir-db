@@ -32,10 +32,11 @@ pub type FieldSpeller = dyn Fn(FieldId) -> Option<String> + Send + Sync;
 pub struct NativeValidatorAdapter {
     /// The boxed closure.
     pub validator: Box<NativeValidatorFn>,
-    /// Repo scope slot this adapter serves. The guest ABI's map form has no
-    /// repo field, so the encoder uses this adapter-local channel to verify
-    /// fault repo provenance; the decoder re-stamps it from the caller repo.
-    pub repo: u64,
+    /// Repo scope slot this adapter serves (request-scoped, set only through
+    /// [`NativeValidatorAdapter::new`]). The guest ABI's map form has no repo
+    /// field, so the encoder uses this adapter-local channel to verify fault
+    /// repo provenance; the decoder re-stamps it from the caller repo.
+    repo: u64,
     /// Dictionary speller for the guest ABI's named-map form.
     pub spell: Arc<FieldSpeller>,
 }
@@ -85,6 +86,6 @@ impl ShamirFunction for NativeValidatorAdapter {
             return Ok(QueryValue::Null);
         }
         validation_to_query_value(&result, self.repo, &|id| (self.spell)(id))
-            .map_err(shamir_wasm_host::FunctionError::Compute)
+            .map_err(|e| shamir_wasm_host::FunctionError::Compute(e.to_string()))
     }
 }

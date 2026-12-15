@@ -461,9 +461,13 @@ pub enum RejectClass {
     /// `ValidatorDecodeError::UnresolvedField` — a "field" segment that the
     /// suite dictionary refuses (invalid name shape).
     UnresolvedField,
+    /// `ValidatorDecodeError::UnrepresentableFault` — the guest sent
+    /// `"ambiguous_output"`, a code unrepresentable without its required
+    /// metadata.
+    UnrepresentableFault,
 }
 
-/// Exhaustive variant match over `ValidatorDecodeError` (all six
+/// Exhaustive variant match over `ValidatorDecodeError` (all seven
 /// variants named; no wildcard).
 fn classify_validator_error(e: ValidatorDecodeError) -> RejectClass {
     match e {
@@ -474,6 +478,7 @@ fn classify_validator_error(e: ValidatorDecodeError) -> RejectClass {
         ValidatorDecodeError::BadFieldType => RejectClass::BadFieldType,
         ValidatorDecodeError::BadStopType => RejectClass::BadStopType,
         ValidatorDecodeError::UnresolvedField => RejectClass::UnresolvedField,
+        ValidatorDecodeError::UnrepresentableFault => RejectClass::UnrepresentableFault,
     }
 }
 
@@ -525,7 +530,7 @@ pub fn check_tree_stable(tree: &QueryValue) -> Result<(), String> {
 /// that is stable under decode -> producer encode -> decode. The MessagePack
 /// refusal class is split via `Error::source()` as documented on
 /// [`RejectClass`]; validator refusals are matched exhaustively over all
-/// six `ValidatorDecodeError` variants — no wildcard anywhere.
+/// seven `ValidatorDecodeError` variants — no wildcard anywhere.
 pub fn check_bytes(bytes: &[u8]) -> Result<CheckOutcome, String> {
     let qv = match QueryValue::from_bytes(bytes) {
         Ok(qv) => qv,

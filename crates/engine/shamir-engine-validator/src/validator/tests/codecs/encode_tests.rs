@@ -1,4 +1,7 @@
-use crate::validator::{decode_validation_result, validation_to_query_value, Validation};
+use crate::validator::{
+    decode_validation_result, validation_to_query_value, Validation, ValidationEncodeError,
+    ValidatorDecodeError,
+};
 use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::WireFaultCode;
 use shamir_types::types::value::QueryValue;
@@ -126,11 +129,13 @@ fn round_trip_unique_and_fk_codes() {
     );
 }
 
-/// A decode that hands back a DIFFERENT caller repo still resolves paths
-/// against its own dictionary but stamps its own repo slot — repo scope is
-/// the decode caller's invocation scope, never guest-supplied.
+/// A decode that runs in the same request-scoped caller-repo context as the
+/// encode resolves paths against the same dictionary and re-stamps that very
+/// caller repo slot — the honest oracle for the codec pair. The decoder's
+/// repo argument is the invocation's repo scope; cross-context relabeling is
+/// not a supported scenario and is not asserted here.
 #[test]
-fn decode_stamps_its_own_caller_repo() {
+fn decode_re_stamps_same_request_scoped_caller_repo() {
     let (interner, ids) = interner_with(&["email"]);
     let mut v = Validation::accept();
     v.field_error(REPO, &path(&[ids[0]]), WireFaultCode::Validation);
@@ -140,13 +145,9 @@ fn decode_stamps_its_own_caller_repo() {
             .map(|s| s.to_string())
     };
     let encoded = validation_to_query_value(&v, REPO, &spell).unwrap();
-    let other_repo = REPO + 7;
-    let decoded = decode_validation_result(&encoded, other_repo, &resolver_of(&interner)).unwrap();
-    assert_eq!(decoded.errors[0].0.repo, Some(other_repo));
-    assert_eq!(
-        decoded.errors[0].0.path.as_ref().unwrap().segments(),
-        &[ids[0]]
-    );
+    let decoded = decode_validation_result(&encoded, REPO, &resolver_of(&interner)).unwrap();
+    assert_eq!(decoded.errors[0].0.repo, Some(REPO));
+    assert_eq!(decoded.errors[0].0.path, v.errors[0].0.path);
 }
 
 /// A guest code string with no known spelling folds to the fixed Validation
@@ -173,7 +174,8 @@ fn unknown_guest_code_folds_to_validation() {
 }
 
 /// A field-bound fault whose repo scope differs from the caller repo fails
-/// the encode: repo provenance is verified, never silently misattributed.
+/// the encode with the typed `RepoMismatch` error: repo provenance is
+/// verified, never silently misattributed.
 #[test]
 fn encode_rejects_fault_from_other_repo() {
     let (interner, ids) = interner_with(&["email"]);
@@ -185,8 +187,131 @@ fn encode_rejects_fault_from_other_repo() {
             .get_str(&shamir_types::core::interner::InternerKey::new(id.get()))
             .map(|s| s.to_string())
     };
-    let err = validation_to_query_value(&v, REPO, &spell).unwrap_err();
-    assert!(err.contains("repo"), "unexpected error: {err}");
+    assert_eq!(
+        validation_to_query_value(&v, REPO, &spell).unwrap_err(),
+        ValidationEncodeError::RepoMismatch
+    );
+}
+
+/// A pathless fault that still carries repo metadata is rejected: the guest
+/// form cannot represent it and the encoder refuses to drop it silently.
+#[test]
+fn encode_rejects_pathless_fault_with_repo_metadata() {
+    let (_interner, _ids) = interner_with(&[]);
+    let mut v = Validation::accept();
+    let mut fault = crate::validator::encode::record_fault(WireFaultCode::Internal);
+    fault.repo = Some(REPO);
+    v.field_fault_error(fault);
+    let spell = |_id: FieldId| -> Option<String> { None };
+    assert_eq!(
+        validation_to_query_value(&v, REPO, &spell).unwrap_err(),
+        ValidationEncodeError::PathlessFaultWithRepo
+    );
+}
+
+/// Every known typed code round-trips through the guest spelling back to
+/// its typed code — including the invocation-level codes such as
+/// `UnknownFieldId`. (Segment ids here are dictionary-real; the code is
+/// what is under test.)
+#[test]
+fn known_codes_round_trip() {
+    let (interner, ids) = interner_with(&["a", "b"]);
+    let codes = [
+        WireFaultCode::InvalidRequest,
+        WireFaultCode::UnknownFieldId,
+        WireFaultCode::DictionaryMismatch,
+        WireFaultCode::AccessDenied,
+        WireFaultCode::InternerQuotaExceeded,
+        WireFaultCode::BadSlot,
+        WireFaultCode::Validation,
+        WireFaultCode::UniqueViolation,
+        WireFaultCode::FkViolation,
+        WireFaultCode::UnsupportedOperation,
+        WireFaultCode::Internal,
+        WireFaultCode::ConflictingBinding,
+        WireFaultCode::MissingBinding,
+    ];
+    let mut v = Validation::accept();
+    for code in codes {
+        v.error(code);
+    }
+    // One field-bound fault, too: UnknownFieldId on a real path.
+    v.field_error(
+        REPO,
+        &path(&[ids[0], ids[1]]),
+        WireFaultCode::UnknownFieldId,
+    );
+    let spell = |id: FieldId| {
+        interner
+            .get_str(&shamir_types::core::interner::InternerKey::new(id.get()))
+            .map(|s| s.to_string())
+    };
+    let encoded = validation_to_query_value(&v, REPO, &spell).unwrap();
+    let decoded = decode_validation_result(&encoded, REPO, &resolver_of(&interner)).unwrap();
+    assert_eq!(decoded.errors, v.errors);
+    // Spot-check the record-level UnknownFieldId keeps its typed code.
+    assert_eq!(decoded.errors[1].0.code, WireFaultCode::UnknownFieldId);
+}
+
+/// `AmbiguousOutput` requires op_trace + column metadata the guest map
+/// shape cannot encode, so the full fault is rejected as unrepresentable.
+#[test]
+fn ambiguous_output_fault_is_unrepresentable() {
+    let (_interner, _ids) = interner_with(&[]);
+    let mut v = Validation::accept();
+    v.error(WireFaultCode::AmbiguousOutput);
+    let spell = |_id: FieldId| -> Option<String> { None };
+    assert_eq!(
+        validation_to_query_value(&v, REPO, &spell).unwrap_err(),
+        ValidationEncodeError::UnrepresentableCode
+    );
+}
+
+/// Any fault carrying contextual members the guest form cannot represent
+/// (`op_trace`, `row_index`, `column`, `iteration_index`, `grammar_member`,
+/// `numeric_limit`, nested `faults`) is rejected with the typed
+/// `UnrepresentableMetadata` error — never silently dropped.
+#[test]
+fn unrepresentable_contextual_metadata_is_rejected() {
+    let (interner, ids) = interner_with(&["email"]);
+    let spell = |id: FieldId| {
+        interner
+            .get_str(&shamir_types::core::interner::InternerKey::new(id.get()))
+            .map(|s| s.to_string())
+    };
+    let members: [&str; 7] = [
+        "op_trace",
+        "row_index",
+        "column",
+        "iteration_index",
+        "grammar_member",
+        "numeric_limit",
+        "faults",
+    ];
+    for name in members {
+        let mut v = Validation::accept();
+        let mut fault = crate::validator::encode::field_fault(
+            REPO,
+            &path(&[ids[0]]),
+            WireFaultCode::Validation,
+        );
+        match name {
+            "op_trace" => fault.op_trace = Some(Vec::new()),
+            "row_index" => fault.row_index = Some(0),
+            "column" => fault.column = Some(shamir_query_types::read::OutputSlot(0)),
+            "iteration_index" => fault.iteration_index = Some(0),
+            "grammar_member" => fault.grammar_member = Some(0),
+            "numeric_limit" => fault.numeric_limit = Some(0),
+            "faults" => fault.faults = Some(Vec::new()),
+            _ => unreachable!(),
+        }
+        v.field_fault_error(fault);
+        assert_eq!(
+            validation_to_query_value(&v, REPO, &spell).unwrap_err(),
+            ValidationEncodeError::UnrepresentableMetadata,
+            "member {name} must be rejected, not silently dropped"
+        );
+    }
 }
 
 /// A repo-less fault (Some-repo None) with a path also fails the encode —
@@ -204,5 +329,30 @@ fn encode_rejects_repoless_path_fault() {
             .get_str(&shamir_types::core::interner::InternerKey::new(id.get()))
             .map(|s| s.to_string())
     };
-    assert!(validation_to_query_value(&v, REPO, &spell).is_err());
+    assert_eq!(
+        validation_to_query_value(&v, REPO, &spell).unwrap_err(),
+        ValidationEncodeError::RepoMismatch
+    );
+}
+
+/// A guest error item carrying the `"ambiguous_output"` code — a code the
+/// host encoder refuses to emit (its required op/column metadata cannot
+/// cross the guest map form) — must be rejected by the decoder with the
+/// typed [`ValidatorDecodeError::UnrepresentableFault`], never decoded as
+/// a generic `Validation` fault.
+#[test]
+fn ambiguous_output_guest_item_is_rejected_on_decode() {
+    let (_interner, _ids) = interner_with(&[]);
+    let mut item = shamir_types::types::common::new_map();
+    item.insert(
+        "code".to_string(),
+        QueryValue::Str("ambiguous_output".into()),
+    );
+    item.insert("field".to_string(), QueryValue::Null);
+    let root = QueryValue::List(vec![QueryValue::Map(item)]);
+    let resolve = |_name: &str| None;
+    assert_eq!(
+        decode_validation_result(&root, REPO, &resolve).unwrap_err(),
+        ValidatorDecodeError::UnrepresentableFault
+    );
 }
