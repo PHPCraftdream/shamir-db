@@ -46,7 +46,7 @@ async fn rv_engine_0db9257b_staged_probe_is_not_linear() {
             .build(&scope)
             .unwrap();
         table
-            .execute_insert_tx(&op, &mut tx, false, None, &Actor::System)
+            .execute_insert_tx(&op, &mut tx, false, None, &Actor::System, 0u64)
             .await
             .unwrap();
     }

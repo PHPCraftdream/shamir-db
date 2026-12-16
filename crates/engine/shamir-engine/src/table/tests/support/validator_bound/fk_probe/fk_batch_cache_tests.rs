@@ -107,6 +107,7 @@ async fn fk_batch_cache_amortizes_parent_scans_and_keeps_staged_visibility() {
             true,
             Some(&resolver),
             &shamir_types::access::Actor::System,
+            0u64,
         )
         .await
         .unwrap();
@@ -205,6 +206,7 @@ async fn fk_batch_insert_through_execute_insert_tx_scans_parent_once() {
             true,
             Some(&resolver),
             &shamir_types::access::Actor::System,
+            0u64,
         )
         .await
         .unwrap();

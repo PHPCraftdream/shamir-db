@@ -371,11 +371,12 @@ async fn execute_update_tx_hoisted_token_resolves_ryow_row_among_committed_rows(
         .scoped(scope)
         .build()
         .expect("update lowers through scope");
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     let result = tbl
-        .execute_update_tx(&op, &ctx, &mut tx, None, &Actor::System)
+        .execute_update_tx(&op, &ctx, &mut tx, None, &Actor::System, 0)
         .await
         .unwrap();
     assert_eq!(

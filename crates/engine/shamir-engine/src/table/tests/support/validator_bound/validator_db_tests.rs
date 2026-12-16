@@ -317,6 +317,7 @@ async fn fk_final_staged_state_matrix() {
                             true,
                             None,
                             &shamir_types::access::Actor::System,
+                            0u64,
                         )
                         .await
                         .unwrap();
@@ -376,6 +377,7 @@ async fn fk_final_staged_state_matrix() {
                                 true,
                                 None,
                                 &shamir_types::access::Actor::System,
+                                0u64,
                             )
                             .await
                             .unwrap();
@@ -402,6 +404,7 @@ async fn fk_final_staged_state_matrix() {
                         true,
                         Some(&resolver),
                         &shamir_types::access::Actor::System,
+                        0u64,
                     )
                     .await;
                 if scenario == "delete" || scenario == "update_old" {
@@ -497,6 +500,7 @@ async fn fk_control_missing_parent_is_rejected_through_execute_insert_tx() {
                 true,
                 Some(&resolver),
                 &shamir_types::access::Actor::System,
+                0u64,
             )
             .await;
         let err = result.expect_err(&format!(
@@ -590,6 +594,7 @@ async fn validator_db_no_deadlock_cross_and_self_read() {
             false,
             None,
             &shamir_types::access::Actor::System,
+            0u64,
         )
         .await
         .unwrap();
@@ -619,6 +624,7 @@ async fn validator_db_no_deadlock_cross_and_self_read() {
             false,
             None,
             &shamir_types::access::Actor::System,
+            0u64,
         ),
     )
     .await;
@@ -679,6 +685,7 @@ async fn validator_db_fk_sees_staged_parent_in_same_tx() {
             false,
             None,
             &shamir_types::access::Actor::System,
+            0u64,
         )
         .await
         .unwrap();
@@ -808,6 +815,7 @@ async fn insert_parent_rows(resolver: &TestResolver, rows: &[(i64, &str)]) {
                 false,
                 None,
                 &shamir_types::access::Actor::System,
+                0u64,
             )
             .await
             .unwrap();

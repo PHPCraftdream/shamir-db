@@ -133,7 +133,8 @@ async fn empty_vector_similarity_returns_zero_rows() {
         .unwrap();
 
     let interner = tbl.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     // k=0 → index2 vector lookup returns an empty Ranked set (top-0 = none).
@@ -225,7 +226,8 @@ async fn empty_fts_match_returns_zero_rows() {
     tbl.insert(&InnerValue::Map(m)).await.unwrap();
 
     let interner = tbl.interner().get().await.unwrap();
-    let refs = new_map();
+    let refs: shamir_types::types::common::TMap<u64, shamir_query_types::read::QueryResult> =
+        new_map();
     let ctx = FilterContext::new(interner, &refs);
 
     // Query for a term that does not appear in any document.

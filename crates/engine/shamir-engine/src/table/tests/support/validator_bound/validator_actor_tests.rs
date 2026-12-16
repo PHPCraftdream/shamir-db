@@ -142,7 +142,7 @@ async fn validator_sees_caller_actor_not_system() {
     tx.set_implicit(true);
 
     let result = table
-        .execute_insert_tx(&op, &mut tx, false, None, &Actor::User(42))
+        .execute_insert_tx(&op, &mut tx, false, None, &Actor::User(42), 0u64)
         .await;
     assert!(
         result.is_ok(),
@@ -171,7 +171,7 @@ async fn validator_rejects_when_caller_actor_differs() {
     tx.set_implicit(true);
 
     let result = table
-        .execute_insert_tx(&op, &mut tx, false, None, &Actor::User(7))
+        .execute_insert_tx(&op, &mut tx, false, None, &Actor::User(7), 0u64)
         .await;
     assert!(
         result.is_err(),

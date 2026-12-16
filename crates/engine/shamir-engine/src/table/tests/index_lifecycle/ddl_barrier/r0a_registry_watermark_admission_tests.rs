@@ -191,6 +191,7 @@ async fn create_a_drop_a_stage_create_b_commit_indexes_b() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
