@@ -216,8 +216,7 @@ fn filter_value_uses_shared_typed_error_contract() {
     // FilterValue.
     let malformed_map_form_null: &[u8] = &[0x82, 0x00, 0xc0, 0x01, 0xc0];
     let null_error = wire_decode::<FilterValue>(malformed_map_form_null)
-        .err()
-        .expect("malformed map-form Null decoded");
+        .expect_err("malformed map-form Null decoded");
     assert!(
         typed_error_contract::matches(&null_error, typed_error_contract::Expected::InvalidShape),
         "{malformed_map_form_null:02x?}: {null_error:?}, expected InvalidShape"
@@ -227,9 +226,8 @@ fn filter_value_uses_shared_typed_error_contract() {
         typed_error_contract::Expected::MultipleEntries,
     )];
     for &(bytes, expected) in substituted {
-        let error = wire_decode::<FilterValue>(bytes)
-            .err()
-            .expect("invalid FilterValue frame decoded");
+        let error =
+            wire_decode::<FilterValue>(bytes).expect_err("invalid FilterValue frame decoded");
         assert!(
             typed_error_contract::matches(&error, expected),
             "{bytes:02x?}: {error:?}, expected {expected:?}"
@@ -239,9 +237,8 @@ fn filter_value_uses_shared_typed_error_contract() {
         if bytes == malformed_map_form_null {
             continue;
         }
-        let error = wire_decode::<FilterValue>(bytes)
-            .err()
-            .expect("invalid FilterValue frame decoded");
+        let error =
+            wire_decode::<FilterValue>(bytes).expect_err("invalid FilterValue frame decoded");
         assert!(
             typed_error_contract::matches(&error, expected),
             "FilterValue: {bytes:02x?}: {error:?}, expected {expected:?}"

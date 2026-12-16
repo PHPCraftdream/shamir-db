@@ -411,7 +411,15 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
             "Execute" => execute_legacy_named(),
             "TxExecute" => tx_execute_nested_named(),
             "CreateCursor" => create_cursor_legacy_named(),
-            _ => named.clone().expect("named bytes for non-batch variants"),
+            _ => {
+                let Some(named_bytes) = named.as_deref() else {
+                    failures.push(format!(
+                        "[{name}/strict-refusal] no named bytes (encode failed above)"
+                    ));
+                    continue;
+                };
+                named_bytes.to_vec()
+            }
         };
         match wire_decode::<DbRequest>(&named_refusal_stimulus) {
             Ok(_) => failures.push(format!(
