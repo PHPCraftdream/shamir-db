@@ -62,7 +62,8 @@ use futures::StreamExt;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::batch::BatchError;
 use shamir_query_types::filter::Filter;
-use shamir_types::record_view::{scalar_ref_numeric_eq, RecordRef, ScalarRef};
+use shamir_types::record_view::{scalar_ref_numeric_eq, RecordRef, RecordView, ScalarRef};
+use shamir_types::types::numeric_key::numeric_eq_values;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use super::local_fk_refs::{local_fk_refs_for, LocalFkRef};
@@ -344,10 +345,42 @@ fn extract_ref_field_value(
     bytes: &Bytes,
     path: &[shamir_types::core::interner::InternerKey],
 ) -> shamir_storage::error::DbResult<Option<QueryValue>> {
+    // Numeric-path parity (F-65 twin): `scalar_at` deliberately yields `None`
+    // for `Big`/`Dec` leaves, which silently dropped stored Big parent keys
+    // from the RESTRICT candidate set. `materialize_at` yields an owned
+    // `InnerValue` for exactly those leaves (see `RecordRef::materialize_at`),
+    // so extract through it and convert every supported scalar variant —
+    // including `Big` and `Dec` — to an exact `QueryValue`. The FULL path is
+    // materialized (never truncated to the leading segment), and a corrupt
+    // row still fails closed below.
+    if let Ok(view) = RecordView::new(bytes) {
+        return Ok(view
+            .materialize_at(path)
+            .and_then(|leaf| inner_value_scalar_to_qv(&leaf)));
+    }
     let tree = InnerValue::from_bytes(bytes.clone()).map_err(|e| {
         shamir_storage::error::DbError::Codec(format!("fk_restrict: parent row decode failed: {e}"))
     })?;
-    Ok(tree.scalar_at(path).map(scalar_ref_to_qv))
+    Ok(tree
+        .materialize_at(path)
+        .and_then(|leaf| inner_value_scalar_to_qv(&leaf)))
+}
+
+/// Convert a materialized `InnerValue` scalar leaf (including `Big`/`Dec`,
+/// which `scalar_at` deliberately maps to `None`) to an exact `QueryValue`.
+/// Containers and non-scalar variants return `None`.
+fn inner_value_scalar_to_qv(leaf: &InnerValue) -> Option<QueryValue> {
+    match leaf {
+        InnerValue::Null => Some(QueryValue::Null),
+        InnerValue::Bool(b) => Some(QueryValue::Bool(*b)),
+        InnerValue::Int(i) => Some(QueryValue::Int(*i)),
+        InnerValue::F64(f) => Some(QueryValue::F64(*f)),
+        InnerValue::Str(s) => Some(QueryValue::Str(s.clone())),
+        InnerValue::Bin(b) => Some(QueryValue::Bin(b.clone())),
+        InnerValue::Dec(d) => Some(QueryValue::Dec(*d)),
+        InnerValue::Big(b) => Some(QueryValue::Big(b.clone())),
+        _ => None,
+    }
 }
 
 /// Check whether any row in `child_table` has the field at numeric
@@ -583,9 +616,15 @@ fn record_field_matches_by_id(
     let tree = InnerValue::from_bytes(Bytes::copy_from_slice(record_bytes)).map_err(|e| {
         shamir_storage::error::DbError::Codec(format!("fk_restrict child row decode failed: {e}"))
     })?;
+    if let Some(actual) = tree.scalar_at(path) {
+        return Ok(scalar_ref_matches_qv(&actual, value));
+    }
+    // `Big`/`Dec` leaves: `scalar_at` is `None` by design — materialize the
+    // leaf and apply the ONE-RULE exact equality (`numeric_eq_values`),
+    // preserving `scalar_ref_numeric_eq` semantics for ordinary scalars.
     Ok(tree
-        .scalar_at(path)
-        .is_some_and(|actual| scalar_ref_matches_qv(&actual, value)))
+        .materialize_at(path)
+        .is_some_and(|leaf| materialized_leaf_matches_qv(&leaf, value)))
 }
 
 /// Like [`record_field_matches_by_id`], but tests a SINGLE decoded row
@@ -603,9 +642,23 @@ fn record_field_matches_any_by_id(
     let tree = InnerValue::from_bytes(Bytes::copy_from_slice(record_bytes)).map_err(|e| {
         shamir_storage::error::DbError::Codec(format!("fk_restrict child row decode failed: {e}"))
     })?;
-    Ok(tree
-        .scalar_at(field_path)
-        .is_some_and(|actual| values.iter().any(|v| scalar_ref_matches_qv(&actual, v))))
+    if let Some(actual) = tree.scalar_at(field_path) {
+        return Ok(values.iter().any(|v| scalar_ref_matches_qv(&actual, v)));
+    }
+    // `Big`/`Dec` leaves: see `record_field_matches_by_id`.
+    Ok(tree.materialize_at(field_path).is_some_and(|leaf| {
+        values
+            .iter()
+            .any(|v| materialized_leaf_matches_qv(&leaf, v))
+    }))
+}
+
+/// Exact ONE-RULE equality between a materialized `InnerValue` leaf
+/// (converted to `QueryValue`) and a probe `QueryValue` — the typed twin of
+/// `scalar_ref_numeric_eq` for leaves the borrowed lens cannot represent
+/// (`Big`/`Dec`). Non-scalar leaves never match.
+fn materialized_leaf_matches_qv(leaf: &InnerValue, value: &QueryValue) -> bool {
+    inner_value_scalar_to_qv(leaf).is_some_and(|actual| numeric_eq_values(&actual, value))
 }
 
 pub(crate) fn scalar_ref_matches_qv(actual: &ScalarRef<'_>, value: &QueryValue) -> bool {
@@ -614,15 +667,4 @@ pub(crate) fn scalar_ref_matches_qv(actual: &ScalarRef<'_>, value: &QueryValue) 
     // child FK field stored as `F64(5.0)` (and vice-versa) while Int↔Big stays
     // exact beyond 2^53 and NaN matches nothing.
     scalar_ref_numeric_eq(*actual, value)
-}
-
-fn scalar_ref_to_qv(sr: ScalarRef<'_>) -> QueryValue {
-    match sr {
-        ScalarRef::Null => QueryValue::Null,
-        ScalarRef::Bool(b) => QueryValue::Bool(b),
-        ScalarRef::Int(i) => QueryValue::Int(i),
-        ScalarRef::F64(f) => QueryValue::F64(f),
-        ScalarRef::Str(s) => QueryValue::Str(s.to_owned()),
-        ScalarRef::Bin(b) => QueryValue::Bin(b.to_vec()),
-    }
 }

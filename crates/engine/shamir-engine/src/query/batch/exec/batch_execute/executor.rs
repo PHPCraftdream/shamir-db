@@ -21,7 +21,9 @@ use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::QueryEntry;
 use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, BatchResponse};
 use crate::query::read::QueryResult;
-use shamir_query_types::batch::{RequestDurability, ResultEncoding};
+use shamir_query_types::batch::RequestDurability;
+#[cfg(test)]
+use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
