@@ -519,7 +519,7 @@ fn delete_basic() {
     let shamir_query_types::filter::Filter::Eq { field, value } = &op.where_clause else {
         panic!("expected Eq filter");
     };
-    assert_eq!(field, &path(&["expired"]));
+    assert_eq!(field, &FieldTarget::Source(path(&["expired"])));
     assert_eq!(value, &shamir_query_types::filter::FilterValue::Bool(true));
     wire_round_trip(&op);
 }

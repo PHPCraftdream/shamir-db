@@ -2,7 +2,7 @@
 //! through msgpack.
 
 use shamir_query_types::filter::{Cond, Filter, FilterValue};
-use shamir_query_types::read::{FieldId, IdPath};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 
 use crate::val::*;
 
@@ -17,8 +17,10 @@ fn fid(name: &str) -> FieldId {
     FieldId::new(hash).expect("FNV-1a hash must be nonzero")
 }
 
-fn path(segments: &[&str]) -> IdPath {
-    IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path")
+fn path(segments: &[&str]) -> FieldTarget {
+    FieldTarget::Source(
+        IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path"),
+    )
 }
 
 /// `$cond` payloads embed a `Filter` whose `IdPath` refuses the named

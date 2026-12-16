@@ -124,7 +124,7 @@ fn rv_query_builder_macros_002c0148_raw_table_and_field_names_normalize() {
     assert_eq!(query.from.table, "users");
     assert!(matches!(
         query.r#where,
-        Some(shamir_query_types::filter::Filter::Eq { field, .. }) if field == ip(&["type"])
+        Some(shamir_query_types::filter::Filter::Eq { field, .. }) if field == ft(&["type"])
     ));
 }
 
@@ -328,7 +328,7 @@ fn q_wire_msgpack_snapshot() {
     assert!(matches!(
         got.r#where,
         Some(shamir_query_types::filter::Filter::Gt { field, value })
-            if field == ip(&["age"]) && value == FilterValue::Int(18)
+            if field == ft(&["age"]) && value == FilterValue::Int(18)
     ));
     assert!(matches!(
         got.pagination,

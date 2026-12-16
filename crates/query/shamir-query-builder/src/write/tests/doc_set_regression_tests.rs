@@ -11,7 +11,7 @@
 //!   same `QueryValue`).
 
 use shamir_query_types::filter::{Cond, Filter, FilterValue, FnCall, MAX_FILTER_DEPTH};
-use shamir_query_types::read::{FieldId, IdPath};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_query_types::write::DVal;
 
 use crate::dict::{DictError, FieldResolver};
@@ -238,7 +238,7 @@ fn rv_query_builder_7b79d840_doc_set_expression_marker_matches_round_trip() {
 fn rv_query_builder_20d9732a_cond_condition_counts_toward_total_depth() {
     // A legal-on-its-own `Filter::And` chain, ~5 levels deep.
     let mut condition = Filter::Eq {
-        field: IdPath::new(vec![fid("active")]).expect("nonempty path"),
+        field: FieldTarget::Source(IdPath::new(vec![fid("active")]).expect("nonempty path")),
         value: FilterValue::Bool(true),
     };
     for _ in 0..5 {
