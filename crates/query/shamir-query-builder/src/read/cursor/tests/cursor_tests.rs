@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, ScopeTable};
 use shamir_query_types::wire::{CursorId, DbRequest, CURRENT_QUERY_LANG_VERSION};
 
 use crate::cursor::{cancel_cursor, create_cursor, create_cursor_with_version, fetch_next};
@@ -39,20 +39,31 @@ fn q(table: &str) -> Query {
     Query::from(table).with_scope(scope())
 }
 
+/// Mandatory §B.6 scope fence for cursor requests (v5: must name exactly the
+/// target repo).
+fn scopes() -> Vec<ScopeTable> {
+    vec![ScopeTable {
+        repo: "app".to_owned(),
+        incarnation: vec![0x01; 16],
+    }]
+}
+
 #[test]
 fn create_cursor_builds_expected_request() {
-    let req = create_cursor("app", q("users").build().unwrap(), 50);
+    let req = create_cursor("app", q("users").build().unwrap(), 50, scopes());
     match req {
         DbRequest::CreateCursor {
             query_version,
             db,
             query,
             page_size,
+            ref got_scopes,
         } => {
             assert_eq!(query_version, CURRENT_QUERY_LANG_VERSION);
             assert_eq!(db, "app");
             assert_eq!(page_size, 50);
             assert_eq!(query.from, q("users").build().unwrap().from);
+            assert_eq!(got_scopes, &scopes());
         }
         other => panic!("expected DbRequest::CreateCursor, got {other:?}"),
     }
@@ -60,12 +71,13 @@ fn create_cursor_builds_expected_request() {
 
 #[test]
 fn create_cursor_matches_hand_constructed_request() {
-    let built = create_cursor("app", q("users").build().unwrap(), 50);
+    let built = create_cursor("app", q("users").build().unwrap(), 50, scopes());
     let expected = DbRequest::CreateCursor {
         query_version: CURRENT_QUERY_LANG_VERSION,
         db: "app".to_string(),
         query: q("users").build().unwrap(),
         page_size: 50,
+        scopes: scopes(),
     };
 
     let built_bytes = rmp_serde::to_vec_named(&built).unwrap();
@@ -75,9 +87,16 @@ fn create_cursor_matches_hand_constructed_request() {
 
 #[test]
 fn create_cursor_with_version_pins_explicit_version() {
-    let req = create_cursor_with_version(1, "app", q("users").build().unwrap(), 10);
+    let req = create_cursor_with_version(1, "app", q("users").build().unwrap(), 10, scopes());
     match req {
-        DbRequest::CreateCursor { query_version, .. } => assert_eq!(query_version, 1),
+        DbRequest::CreateCursor {
+            query_version,
+            ref got_scopes,
+            ..
+        } => {
+            assert_eq!(query_version, 1);
+            assert_eq!(got_scopes, &scopes());
+        }
         other => panic!("expected DbRequest::CreateCursor, got {other:?}"),
     }
 }
