@@ -364,25 +364,21 @@ fn typed_sample(variant: &str) -> Option<BatchOp> {
             include: Vec::new(),
             if_not_exists: false,
         }),
-        "AddSchemaRule" => {
-            BatchOp::AddSchemaRule(AddSchemaRuleOp {
-                add_schema_rule: "x".into(),
-                repo: "main".into(),
-                rule: FieldRuleDto {
-                    path: path17(),
-                    r#type: "string".into(),
-                    constraints: ConstraintsDto::default(),
-                    keyset_safe: false,
-                },
-            })
-        }
-        "RemoveSchemaRule" => {
-            BatchOp::RemoveSchemaRule(RemoveSchemaRuleOp {
-                remove_schema_rule: "x".into(),
-                repo: "main".into(),
+        "AddSchemaRule" => BatchOp::AddSchemaRule(AddSchemaRuleOp {
+            add_schema_rule: "x".into(),
+            repo: "main".into(),
+            rule: FieldRuleDto {
                 path: path17(),
-            })
-        }
+                r#type: "string".into(),
+                constraints: ConstraintsDto::default(),
+                keyset_safe: false,
+            },
+        }),
+        "RemoveSchemaRule" => BatchOp::RemoveSchemaRule(RemoveSchemaRuleOp {
+            remove_schema_rule: "x".into(),
+            repo: "main".into(),
+            path: path17(),
+        }),
         "Batch" => BatchOp::Batch(SubBatchOp {
             batch: sample_request(),
             bind: TMap::default(),
