@@ -1,7 +1,7 @@
 //! [`SubBatchOp`] — a nested sub-batch with explicit parameter bindings.
 
 use serde::de::{Deserializer, Error as DeError, MapAccess, Visitor};
-use serde::ser::{Error as SerError, Serializer};
+use serde::ser::{Error as SerError, SerializeMap, Serializer};
 use serde::Deserialize;
 
 use std::fmt;
@@ -70,7 +70,7 @@ impl<'de> Deserialize<'de> for StrictBind {
                 f.write_str("a map of unsigned binding slots to filter values")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut bind = TMap::default();
                 while let Some((slot, value)) = map.next_entry::<BindingSlot, FilterValue>()? {
                     if bind.insert(slot, value).is_some() {
