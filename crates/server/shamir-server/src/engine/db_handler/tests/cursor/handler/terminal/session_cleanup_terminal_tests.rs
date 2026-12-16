@@ -19,9 +19,13 @@ async fn session_cleanup_wins_the_terminal_removal_and_the_fetch_answers_not_fou
         &handler,
         &session,
         create_cursor_req(
-            shamir_query_builder::query::Query::with_repo("main", "items").build(),
+            &handler,
+            shamir_query_builder::query::Query::with_repo("main", "items")
+                .build()
+                .expect("query builder"),
             1,
-        ),
+        )
+        .await,
     )
     .await
     {

@@ -105,7 +105,7 @@ async fn null_order_by_value_asc_is_not_silently_dropped() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -190,7 +190,7 @@ async fn missing_order_by_field_is_not_silently_dropped() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -236,7 +236,7 @@ async fn null_probe_regression_non_null_column_stays_keyset() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -332,7 +332,7 @@ async fn nan_order_by_value_forces_offset_mode_no_loss() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let (cursor_id, mut seqs, mut has_more) = match resp {
         DbResponse::CursorPage {
             cursor_id,

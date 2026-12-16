@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use super::prng::Xorshift;
 use super::support::{
-    execute, execute_bounded, execute_request, fixture, hex_head, inflate_declared_map_count,
-    locate_map_header, mint_rest_token, recording_executor, same_status, shutdown_gate,
-    spliced_nested_execute_request, verified_grant,
+    execute, execute_bounded, execute_request, fixture, fuzz_scope, hex_head,
+    inflate_declared_map_count, locate_map_header, mint_rest_token, recording_executor,
+    same_status, shutdown_gate, spliced_nested_execute_request, verified_grant,
 };
 use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbResponse;
@@ -540,11 +540,13 @@ fn numeric_spliced_nested_execute_request(depth: usize) -> Vec<u8> {
         shamir_query_types::filter::FilterValue::Null,
     ]);
     let mut batch = shamir_query_builder::batch::Batch::new();
-    batch.id("v");
-    batch.query(
-        "all",
-        shamir_query_builder::query::Query::from("items").where_eq("f", filter),
-    );
+    batch.id(1);
+    let query = shamir_query_builder::query::Query::from("items")
+        .with_scope(fuzz_scope())
+        .where_eq("f", filter)
+        .build()
+        .expect("query builder");
+    batch.query("all", query);
     let request = shamir_query_types::wire::DbRequest::Execute {
         query_version: shamir_query_types::wire::CURRENT_QUERY_LANG_VERSION,
         db: String::from("prod"),

@@ -89,7 +89,7 @@ impl Executor {
         let decoded = match wire_decode::<DbRequest>(&body) {
             Ok(decoded) => decoded,
             Err(_) => {
-                let body = encode_reply(&wire_error("invalid_request".into()), BodyCodec::Numeric)
+                let body = encode_reply(&wire_error("invalid_request"), BodyCodec::Numeric)
                     .map(Bytes::from)
                     .unwrap_or_else(|_| Bytes::new());
                 let status = if body.is_empty() {
@@ -206,7 +206,7 @@ async fn exchange_ws(request: &[u8]) -> HttpResponse {
             } else {
                 BodyCodec::Numeric
             };
-            let response = wire_error(code.to_owned());
+            let response = wire_error(code);
             encode_reply(&response, codec)
                 .map(|body| shamir_transport_http::GateDenialResponse {
                     status: StatusCode::FORBIDDEN,
@@ -295,7 +295,7 @@ async fn exchange(gate_mode: GateMode, request: &[u8], force_internal_error: boo
             } else {
                 BodyCodec::Numeric
             };
-            let response = wire_error(code.to_owned());
+            let response = wire_error(code);
             match encode_reply(&response, codec) {
                 Ok(body) => shamir_transport_http::GateDenialResponse {
                     status: StatusCode::FORBIDDEN,
@@ -425,7 +425,7 @@ async fn early_and_revalidation_denials_use_header_then_complete_post_bytes() {
     assert!(early.head.starts_with("HTTP/1.1 403"), "{}", early.head);
     assert_eq!(
         early.body,
-        wire_encode(&wire_error("early_denial".into())).expect("numeric early denial")
+        wire_encode(&wire_error("early_denial")).expect("numeric early denial")
     );
 
     let numeric_ping = wire_encode(&DbRequest::Ping).expect("numeric Ping");
@@ -447,7 +447,7 @@ async fn early_and_revalidation_denials_use_header_then_complete_post_bytes() {
     assert!(late.head.starts_with("HTTP/1.1 403"), "{}", late.head);
     assert_eq!(
         late.body,
-        wire_encode(&wire_error("late_denial".into())).expect("numeric late denial")
+        wire_encode(&wire_error("late_denial")).expect("numeric late denial")
     );
 }
 
@@ -471,7 +471,7 @@ async fn early_denial_on_unknown_ping_like_path_stays_named_despite_numeric_sele
         "{}",
         response.head
     );
-    let expected = wire_error("early_denial".into());
+    let expected = wire_error("early_denial");
     let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named denial specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
@@ -535,7 +535,7 @@ async fn malformed_numeric_request_refuses_with_numeric_bytes_and_no_named_fallb
         "{}",
         response.head
     );
-    let expected = wire_error("invalid_request".into());
+    let expected = wire_error("invalid_request");
     // The classified error mirrors the NUMERIC request codec; it is never
     // re-encoded (no fallback) under the named encoding.
     assert_eq!(
@@ -579,7 +579,7 @@ async fn ws_upgrade_refusal_with_numeric_selector_is_numeric_403() {
         "{}",
         response.head
     );
-    let expected = wire_error("early_denial".into());
+    let expected = wire_error("early_denial");
     let legacy_body = rmp_serde::to_vec_named(&expected).expect("legacy named WS refusal specimen");
     assert!(wire_decode::<DbResponse>(&legacy_body).is_err());
     assert_eq!(
@@ -632,9 +632,9 @@ fn wire_fault_code(code: &str) -> WireFaultCode {
 
 /// Build the flat `WireFault` error response from the legacy string
 /// classification (the fault carries no free-text message on the wire).
-fn wire_error(code: impl Into<String>) -> DbResponse {
+fn wire_error(code: &str) -> DbResponse {
     DbResponse::Error {
-        fault: Box::new(WireFault::code(wire_fault_code(&code.into()))),
+        fault: Box::new(WireFault::code(wire_fault_code(code))),
     }
 }
 

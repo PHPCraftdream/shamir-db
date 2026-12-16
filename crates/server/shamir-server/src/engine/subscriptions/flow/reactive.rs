@@ -6,7 +6,7 @@ use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, SubBatchOp,
 };
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::QueryResult;
+use shamir_query_types::read::{QueryResult, ScopeTable};
 use shamir_query_types::subscription_wire::{
     encode_subscription_data, SubscriptionData, SubscriptionWireError,
 };
@@ -14,6 +14,29 @@ use shamir_query_types::wire::preflight::{encode_reply, BodyCodec};
 use shamir_tx::ChangeOp;
 
 use crate::subscriptions::payload::{hex_encode, make_reactive_error_data};
+
+/// The repo's live dictionary-incarnation scope fence, built the public way
+/// (`shamir-db/tests/rename_repo_e2e/scope_util.rs`): write admission, then
+/// the dictionary fence. `None` means the repo is unknown in this db — the
+/// caller delivers without a fence and the engine refuses the op (never
+/// invent an incarnation here).
+pub(crate) async fn live_scope_fence(
+    db: &ShamirDb,
+    db_name: &str,
+    repo: &str,
+) -> Option<ScopeTable> {
+    let instance = db.get_db(db_name)?;
+    let repo_instance = instance.get_repo(repo)?;
+    let permit = repo_instance.write_domain().admit().await.ok()?;
+    let fence = repo_instance
+        .dictionary_incarnation_admitted(&permit)
+        .await
+        .ok()?;
+    Some(ScopeTable {
+        repo: repo.to_string(),
+        incarnation: fence.incarnation.to_vec(),
+    })
+}
 
 fn encode_reactive_success(
     response: BatchResponse,
@@ -58,6 +81,7 @@ fn inject_event_bindings(
 pub(crate) async fn execute_reactive_batch(
     db: &ShamirDb,
     db_name: &str,
+    repo: &str,
     actor: &Actor,
     sub_batch: &SubBatchOp,
     change: &shamir_tx::changefeed::RecordChange,
@@ -99,12 +123,12 @@ pub(crate) async fn execute_reactive_batch(
         // the subscribing actor and must obey that actor's configured caps.
         limits: query_limits.clone(),
         interner_epochs: Default::default(),
-        // FK1: the retired `result_encoding` member is gone. Reactive
-        // re-queries need the source repo scope fence here; the live
-        // dictionary incarnation is not yet reachable from `ShamirDb`
-        // (engine lane), so the scope table stays empty until that
-        // accessor lands.
-        scopes: Vec::new(),
+        // FK1: the source repo's live dictionary fence — the wrapper batch's
+        // scope table must name the repo its ops reference.
+        scopes: live_scope_fence(db, db_name, repo)
+            .await
+            .map(|scope| vec![scope])
+            .unwrap_or_default(),
     };
 
     match db.execute_as(actor.clone(), db_name, &wrapper).await {
@@ -151,6 +175,7 @@ pub(crate) async fn execute_reactive_batch(
 pub(crate) async fn execute_reactive_call(
     db: &ShamirDb,
     db_name: &str,
+    repo: &str,
     actor: &Actor,
     call_op: &shamir_query_types::call::CallOp,
     change: &shamir_tx::changefeed::RecordChange,
@@ -189,12 +214,11 @@ pub(crate) async fn execute_reactive_call(
         // Finding 2b-ii: operator limits, not the hardcoded default.
         limits: query_limits.clone(),
         interner_epochs: Default::default(),
-        // FK1: the retired `result_encoding` member is gone. Reactive
-        // re-queries need the source repo scope fence here; the live
-        // dictionary incarnation is not yet reachable from `ShamirDb`
-        // (engine lane), so the scope table stays empty until that
-        // accessor lands.
-        scopes: Vec::new(),
+        // FK1: the source repo's live dictionary fence.
+        scopes: live_scope_fence(db, db_name, repo)
+            .await
+            .map(|scope| vec![scope])
+            .unwrap_or_default(),
     };
 
     let mut outer_queries: TMap<String, QueryEntry> = new_map();
@@ -225,12 +249,11 @@ pub(crate) async fn execute_reactive_call(
         // Finding 2b-ii: operator limits, not the hardcoded default.
         limits: query_limits.clone(),
         interner_epochs: Default::default(),
-        // FK1: the retired `result_encoding` member is gone. Reactive
-        // re-queries need the source repo scope fence here; the live
-        // dictionary incarnation is not yet reachable from `ShamirDb`
-        // (engine lane), so the scope table stays empty until that
-        // accessor lands.
-        scopes: Vec::new(),
+        // FK1: the source repo's live dictionary fence.
+        scopes: live_scope_fence(db, db_name, repo)
+            .await
+            .map(|scope| vec![scope])
+            .unwrap_or_default(),
     };
 
     match db.execute_as(actor.clone(), db_name, &wrapper).await {

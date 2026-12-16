@@ -87,6 +87,7 @@ pub(crate) async fn make_deliver_data(
     deliver: &DeliverMode,
     db: &ShamirDb,
     db_name: &str,
+    repo: &str,
     actor: &Actor,
     change: &shamir_tx::changefeed::RecordChange,
     value_qv: Option<&QueryValue>,
@@ -117,6 +118,7 @@ pub(crate) async fn make_deliver_data(
             execute_reactive_batch(
                 db,
                 db_name,
+                repo,
                 actor,
                 sub_batch,
                 change,
@@ -130,6 +132,7 @@ pub(crate) async fn make_deliver_data(
             execute_reactive_call(
                 db,
                 db_name,
+                repo,
                 actor,
                 call_op,
                 change,

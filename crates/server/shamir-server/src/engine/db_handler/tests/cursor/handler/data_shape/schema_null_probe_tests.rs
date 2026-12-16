@@ -107,7 +107,7 @@ async fn schema_typed_nullable_int_composes_with_existing_null_probe() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -203,7 +203,7 @@ async fn mixed_type_order_by_column_no_longer_silently_drops_rows() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id, page, ..
@@ -336,7 +336,7 @@ async fn schema_bound_after_mixed_type_data_still_falls_back_to_offset() {
 
     // Step 4: open a keyset-requesting cursor ordering by `score`.
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id, page, ..
@@ -447,7 +447,7 @@ async fn ddl_schema_on_empty_table_reaches_keyset_mode() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id, page, ..
@@ -541,7 +541,7 @@ async fn upsert_identical_rule_preserves_keyset_safe_proof() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let (cursor_id, mut seqs) = match resp {
         DbResponse::CursorPage {
             cursor_id, page, ..

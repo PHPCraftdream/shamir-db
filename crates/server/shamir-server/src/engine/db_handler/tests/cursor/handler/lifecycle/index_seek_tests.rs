@@ -87,7 +87,7 @@ async fn create_cursor_pins_index_seek_for_eligible_query_not_for_ineligible() {
 
     // Eligible: no WHERE, single indexed ORDER BY column.
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 2).await).await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -114,7 +114,7 @@ async fn create_cursor_pins_index_seek_for_eligible_query_not_for_ineligible() {
         field: shamir_query_types::filter::FieldPath::from(vec!["score".to_string()]),
         value: shamir_query_types::filter::FilterValue::Int(0),
     });
-    let resp = send(&handler, &session, create_cursor_req(query_where, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query_where, 2).await).await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,
         other => panic!("expected CursorPage, got {other:?}"),
@@ -128,7 +128,7 @@ async fn create_cursor_pins_index_seek_for_eligible_query_not_for_ineligible() {
 
     // Ineligible: ORDER BY on a column with no sorted index.
     let query_unindexed = ReadQuery::new("items").order_by(OrderBy::asc("seq"));
-    let resp = send(&handler, &session, create_cursor_req(query_unindexed, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query_unindexed, 2).await).await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,
         other => panic!("expected CursorPage, got {other:?}"),
@@ -156,7 +156,7 @@ async fn create_cursor_pins_index_seek_for_eligible_query_not_for_ineligible() {
             },
         ],
     });
-    let resp = send(&handler, &session, create_cursor_req(query_multi, 2)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query_multi, 2).await).await;
     let cursor_id = match resp {
         DbResponse::CursorPage { cursor_id, .. } => cursor_id,
         other => panic!("expected CursorPage, got {other:?}"),
@@ -187,7 +187,7 @@ async fn index_seek_falls_back_to_offset_on_concurrent_write_and_stays_there() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 10)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 10).await).await;
     let (cursor_id, page1_scores) = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -337,7 +337,7 @@ async fn index_seek_offset_fallback_holds_permanently_across_page_3() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::asc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 5)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 5).await).await;
     let cursor_id = match resp {
         DbResponse::CursorPage {
             cursor_id,
@@ -457,7 +457,7 @@ async fn index_seek_desc_direction_parity() {
     let session = alice_session();
 
     let query = ReadQuery::new("items").order_by(OrderBy::desc("score"));
-    let resp = send(&handler, &session, create_cursor_req(query, 5)).await;
+    let resp = send(&handler, &session, create_cursor_req(&handler, query, 5).await).await;
     let (cursor_id, page1_scores) = match resp {
         DbResponse::CursorPage {
             cursor_id,
