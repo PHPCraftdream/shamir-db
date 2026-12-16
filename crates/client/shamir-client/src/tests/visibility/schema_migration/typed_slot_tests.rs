@@ -18,7 +18,6 @@ use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::preflight::BodyCodec;
 use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 
 use shamir_connect::common::envelope::ResponseEnvelope;
 
@@ -122,7 +121,9 @@ async fn numeric_status_reads_the_typed_record_with_in_doubt_evidence() {
             operation_index: Some(2),
             fence_generation: 7,
             status: String::from("in_doubt"),
-            in_doubt_reason: Some(String::from("fence_lost")),
+            in_doubt_reason: Some(shamir_query_types::wire::WireFault::code(
+                shamir_query_types::wire::WireFaultCode::DictionaryMismatch,
+            )),
         };
         respond_numeric(
             &mut writer,
@@ -142,7 +143,11 @@ async fn numeric_status_reads_the_typed_record_with_in_doubt_evidence() {
         .expect("typed status decodes");
     assert_eq!(status.last_applied_ordinal, 0);
     let flight = status.in_flight.expect("in-flight entry is kept");
-    assert_eq!(flight.in_doubt_reason.as_deref(), Some("fence_lost"));
+    assert_eq!(
+        flight.in_doubt_reason.as_deref(),
+        Some("dictionary_mismatch"),
+        "the typed fault renders through the shared §15 prose renderer"
+    );
     assert_eq!(flight.operation_index, Some(2));
     assert_eq!(flight.fence_generation, 7);
     drain(peer).await.expect("peer task");

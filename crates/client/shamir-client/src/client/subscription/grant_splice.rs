@@ -124,3 +124,8 @@ fn root_payload(body: &[u8]) -> Option<&[u8]> {
         .into_iter()
         .find_map(|root_id| map_member(body, MemberKey::Id(root_id)).ok().flatten())
 }
+
+// Child module so the byte-exactness pins reach the private `named_bytes`.
+#[cfg(test)]
+#[path = "tests/named_bytes_tests.rs"]
+mod named_bytes_tests;
