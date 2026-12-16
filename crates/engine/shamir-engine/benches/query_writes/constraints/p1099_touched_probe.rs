@@ -27,7 +27,7 @@ use shamir_engine::query::batch::{
 use shamir_engine::query::filter::{Filter, FilterValue};
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::write::{InsertOp, UpdateOp};
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
@@ -147,7 +147,7 @@ fn main() {
                 // First, insert N rows (setup, not timed)
                 let mut insert_queries = new_map();
                 insert_queries.insert(
-                    "ins".to_string(),
+                    OpSlot(0),
                     QueryEntry {
                         op: BatchOp::Insert(InsertOp {
                             insert_into: TableRef::new("users"),
@@ -164,7 +164,7 @@ fn main() {
                     },
                 );
                 let insert_request = BatchRequest {
-                    id: QueryValue::Int(1),
+                    id: 1,
                     name: None,
                     transactional: false, // non-tx insert for fast setup
                     isolation: None,
@@ -186,7 +186,7 @@ fn main() {
 
                 let mut update_queries = new_map();
                 update_queries.insert(
-                    "upd".to_string(),
+                    OpSlot(1),
                     QueryEntry {
                         op: BatchOp::Update(UpdateOp {
                             update: TableRef::new("users"),
@@ -207,7 +207,7 @@ fn main() {
                     },
                 );
                 let update_request = BatchRequest {
-                    id: QueryValue::Int(2),
+                    id: 2,
                     name: None,
                     transactional: true, // TRANSACTIONAL UPDATE (the measured path)
                     isolation: None,

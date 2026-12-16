@@ -44,7 +44,7 @@ use shamir_engine::tx::commit_tx;
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::doc;
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::write::InsertOp;
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
@@ -180,7 +180,7 @@ fn main() {
                 move |resolver| {
                     let mut queries = new_map();
                     queries.insert(
-                        "ins".to_string(),
+                        OpSlot(1),
                         QueryEntry {
                             op: BatchOp::Insert(InsertOp {
                                 insert_into: TableRef::new("bench_table"),
@@ -198,7 +198,7 @@ fn main() {
                         },
                     );
                     let request = BatchRequest {
-                        id: QueryValue::Int(1),
+                        id: 1,
                         name: None,
                         transactional,
                         isolation: None,
@@ -238,7 +238,7 @@ fn main() {
                 move |resolver| {
                     let mut queries = new_map();
                     queries.insert(
-                        "ins".to_string(),
+                        OpSlot(1),
                         QueryEntry {
                             op: BatchOp::Insert(InsertOp {
                                 insert_into: TableRef::new("bench_table"),
@@ -256,7 +256,7 @@ fn main() {
                         },
                     );
                     let request = BatchRequest {
-                        id: QueryValue::Int(1),
+                        id: 1,
                         name: None,
                         transactional,
                         isolation: None,
@@ -337,7 +337,7 @@ fn main() {
                 move |(resolver, values)| {
                     let mut queries = new_map();
                     queries.insert(
-                        "ins".to_string(),
+                        OpSlot(1),
                         QueryEntry {
                             op: BatchOp::Insert(InsertOp {
                                 insert_into: TableRef::new("bench_table"),
@@ -353,7 +353,7 @@ fn main() {
                         },
                     );
                     let request = BatchRequest {
-                        id: QueryValue::Int(1),
+                        id: 1,
                         name: None,
                         transactional,
                         isolation: None,
@@ -603,7 +603,7 @@ fn main() {
                     })
                     .collect();
                 queries.insert(
-                    "ins".to_string(),
+                    OpSlot(1),
                     QueryEntry {
                         op: BatchOp::Insert(InsertOp {
                             insert_into: TableRef::new("indexed"),
@@ -620,7 +620,7 @@ fn main() {
                     },
                 );
                 let request = BatchRequest {
-                    id: QueryValue::Int(1),
+                    id: 1,
                     name: None,
                     transactional: true,
                     isolation: None,
@@ -805,7 +805,7 @@ fn main() {
                     })
                     .collect();
                 queries.insert(
-                    "ins".to_string(),
+                    OpSlot(1),
                     QueryEntry {
                         op: BatchOp::Insert(InsertOp {
                             insert_into: TableRef::new("bench_table"),
@@ -822,7 +822,7 @@ fn main() {
                     },
                 );
                 let request = BatchRequest {
-                    id: QueryValue::Int(1),
+                    id: 1,
                     name: None,
                     transactional: false,
                     isolation: None,
@@ -855,7 +855,7 @@ fn main() {
             let req = {
                 let mut queries = new_map();
                 queries.insert(
-                    "r".to_string(),
+                    OpSlot(1),
                     QueryEntry {
                         op: BatchOp::Read(q),
                         return_result: true,
@@ -865,7 +865,7 @@ fn main() {
                     },
                 );
                 BatchRequest {
-                    id: QueryValue::Int(2),
+                    id: 2,
                     name: None,
                     transactional: false,
                     isolation: None,
@@ -904,7 +904,7 @@ fn main() {
             let req = {
                 let mut queries = new_map();
                 queries.insert(
-                    "r".to_string(),
+                    OpSlot(1),
                     QueryEntry {
                         op: BatchOp::Read(q),
                         return_result: true,
@@ -914,7 +914,7 @@ fn main() {
                     },
                 );
                 BatchRequest {
-                    id: QueryValue::Int(3),
+                    id: 3,
                     name: None,
                     transactional: false,
                     isolation: None,
@@ -953,7 +953,7 @@ fn main() {
             let req = {
                 let mut queries = new_map();
                 queries.insert(
-                    "r".to_string(),
+                    OpSlot(1),
                     QueryEntry {
                         op: BatchOp::Read(q),
                         return_result: true,
@@ -963,7 +963,7 @@ fn main() {
                     },
                 );
                 BatchRequest {
-                    id: QueryValue::Int(4),
+                    id: 4,
                     name: None,
                     transactional: false,
                     isolation: None,

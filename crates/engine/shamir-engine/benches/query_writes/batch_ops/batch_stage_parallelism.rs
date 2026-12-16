@@ -43,13 +43,13 @@ use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
 use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::query::Query;
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_query_types::TableRef;
 use shamir_storage::error::DbResult;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::{AccessError, Action, Actor, ResourcePath};
 use shamir_types::types::common::{new_map, new_map_wc};
-use shamir_types::types::value::{InnerValue, QueryValue};
+use shamir_types::types::value::InnerValue;
 
 /// Bench-only always-allow [`AccessGate`] (#1199): this bench measures
 /// execution mechanics, not the authorization seam, so the bypass is an
@@ -159,7 +159,7 @@ fn build_independent_read_batch(n: usize, scope: Rc<dyn FieldResolver>) -> Batch
             .where_eq("city", "Jerusalem")
             .unwrap_build();
         queries.insert(
-            format!("r{i}"),
+            OpSlot(i as u64),
             QueryEntry {
                 op: BatchOp::Read(read_q),
                 return_result: true,
@@ -170,7 +170,7 @@ fn build_independent_read_batch(n: usize, scope: Rc<dyn FieldResolver>) -> Batch
         );
     }
     BatchRequest {
-        id: QueryValue::Int(1),
+        id: 1,
         name: None,
         transactional: false,
         isolation: None,
