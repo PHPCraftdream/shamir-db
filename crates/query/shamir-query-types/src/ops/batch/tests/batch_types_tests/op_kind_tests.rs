@@ -1,558 +1,83 @@
 //! Complete wire-discriminator coverage for batch dispatch.
 
-use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use shamir_collections::TMap;
 
-use super::{op_kind, OpKind, ALL};
 use crate::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
 use crate::admin::{
-    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp,
-    SetTableSchemaOp,
+    AddSchemaRuleOp, ConstraintsDto, FieldRuleDto, RemoveSchemaRuleOp, SetTableSchemaOp,
 };
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp};
-use crate::filter::{FieldId, Filter, FilterValue};
-use crate::read::{BindingSlot, FieldTarget, IdPath, ReadQuery};
+use crate::filter::{FieldId, FilterValue};
+use crate::read::{BindingSlot, IdPath};
 use crate::wire::codec::{wire_decode, wire_encode};
-use crate::write::{DVal, DeleteOp, SetOp, UpdateOp};
-use crate::TableRef;
-
-// Wire-format round-trip test: a query builder would bypass the wire shapes under test.
-fn fixture(kind: OpKind, key: &str) -> Value {
-    let mut fields = match kind {
-        OpKind::Read
-        | OpKind::CreateDb
-        | OpKind::DropDb
-        | OpKind::CreateRepo
-        | OpKind::DropRepo
-        | OpKind::AlterRepo
-        | OpKind::CreateTable
-        | OpKind::DropTable
-        | OpKind::GetBufferConfig
-        | OpKind::CommitMigration
-        | OpKind::RollbackMigration
-        | OpKind::MigrationStatus
-        | OpKind::DropUser
-        | OpKind::CreateGroup
-        | OpKind::DropGroup
-        | OpKind::CreateFunction
-        | OpKind::DropFunction
-        | OpKind::DescribeFunction
-        | OpKind::ExportFunction
-        | OpKind::CreateValidator
-        | OpKind::DropValidator
-        | OpKind::GetTableSchema
-        | OpKind::DescribeTable
-        | OpKind::DescribeRepo
-        | OpKind::InternerDump
-        | OpKind::DropReplicationProfile
-        | OpKind::DropPublication
-        | OpKind::DropSubscription
-        | OpKind::Call
-        | OpKind::AccessTree
-        | OpKind::ListPublications
-        | OpKind::ListSubscriptions
-        | OpKind::ReplicationStatus
-        | OpKind::Subscribe
-        | OpKind::Unsubscribe
-        | OpKind::ChangesSince
-        | OpKind::List
-        | OpKind::Batch => json!({}),
-        OpKind::Insert => json!({}),
-        OpKind::Update => json!({
-            "set": {}
-        }),
-        OpKind::Delete => json!({
-            "where": {
-                "op": "eq",
-                "field": ["name"],
-                "value": "x"
-            }
-        }),
-        OpKind::Set => json!({
-            "key": "key",
-            "value": {}
-        }),
-        OpKind::RenameRepo
-        | OpKind::RenameDb
-        | OpKind::RenameTable
-        | OpKind::RenameFunction
-        | OpKind::RenameValidator
-        | OpKind::RenameGroup => json!({
-            "to": "renamed"
-        }),
-        OpKind::AlterFunction => json!({
-            "optimize": "now"
-        }),
-        OpKind::CheckFunction => json!({}),
-        OpKind::CreateIndex => json!({
-            "table": "users",
-            "fields": [["name"]]
-        }),
-        OpKind::DropIndex => json!({
-            "table": "users"
-        }),
-        OpKind::RenameIndex => json!({
-            "table": "users",
-            "to": "renamed"
-        }),
-        OpKind::SetBufferConfig => json!({
-            "config": {
-                "max_bytes": 100,
-                "max_entries": 10,
-                "flush_interval_ms": 10,
-                "flush_batch_size": 10
-            }
-        }),
-        OpKind::AlterBufferConfig => json!({
-            "patch": {}
-        }),
-        OpKind::StartMigration => json!({
-            "dst_repo": "destination",
-            "dst_engine": "memory"
-        }),
-        OpKind::CreateUser => json!({
-            "password": "password"
-        }),
-        OpKind::GrantRole | OpKind::RevokeRole => json!({
-            "user": "alice"
-        }),
-        OpKind::Chmod => json!({
-            "mode": 448
-        }),
-        OpKind::Chown => json!({
-            "owner": 1
-        }),
-        OpKind::Chgrp => json!({
-            "group": 1
-        }),
-        OpKind::AddGroupMember | OpKind::RemoveGroupMember => json!({
-            "user": 1
-        }),
-        OpKind::BindValidator => json!({
-            "db": "db",
-            "table": "users",
-            "ops": ["insert"],
-            "priority": 1
-        }),
-        OpKind::UnbindValidator => json!({
-            "db": "db",
-            "table": "users"
-        }),
-        OpKind::ListValidators => json!({
-            "db": "db"
-        }),
-        // Schema DDL ops retired the named channel: their payloads nest
-        // `FieldRuleDto` / `IdPath`, both of which refuse the named wire
-        // outright, so they must only ever round-trip through
-        // `numeric_typed_fixture`. There is deliberately NO named positive
-        // here; a named decode attempt fails loudly instead.
-        OpKind::SetTableSchema | OpKind::AddSchemaRule | OpKind::RemoveSchemaRule => {
-            unreachable!("schema DDL ops round-trip via numeric_typed_fixture only")
-        }
-        OpKind::RenameFunctionFolder => json!({
-            "to": ["renamed"]
-        }),
-        OpKind::CreateFunctionFolder => json!({}),
-        OpKind::InternerTouch => json!({
-            "names": ["name"]
-        }),
-        OpKind::PurgeHistory => json!({
-            "scope": {
-                "older_than_age": {
-                    "age_secs": 10
-                }
-            }
-        }),
-        OpKind::SetRetention => json!({
-            "retention": {
-                "max_count": 1
-            }
-        }),
-        OpKind::CreateReplicationProfile => json!({
-            "streams": []
-        }),
-        OpKind::CreatePublication => json!({
-            "scopes": []
-        }),
-        OpKind::CreateSubscription => json!({
-            "upstream": "upstream",
-            "publication": "publication",
-            "profile": "profile"
-        }),
-        OpKind::AlterSubscription => json!({
-            "action": {
-                "set_profile": "profile"
-            }
-        }),
-        OpKind::ForEach => json!({
-            "over": [],
-            "bind_row": "row"
-        }),
-        OpKind::ApplicationSchema => json!({
-            "operation": "application_schema_status",
-            "payload": {
-                "protocol_version": 1,
-                "target": {
-                    "database_identity": shamir_types::types::record_id::RecordId::from_ts_seq(1_700_000_000_000_000, 7).to_string()
-                }
-            }
-        }),
-        OpKind::StartBackup => json!({
-            "to": "/backups/snap-1"
-        }),
-        OpKind::BackupStatus
-        | OpKind::CancelBackup
-        | OpKind::CancelRequest
-        | OpKind::CancelTx
-        | OpKind::CancelCursorAdmin => json!({}),
-        OpKind::ListActivity => json!({
-            "scope": "all",
-            "kind": "all"
-        }),
-        OpKind::StartExport => json!({
-            "database": "appdb"
-        }),
-        OpKind::ExportStatus | OpKind::CancelExport => json!({}),
-        OpKind::ListShapeStats | OpKind::ResetShapeStats => json!({
-            "repo": "main"
-        }),
-    };
-
-    let marker = match kind {
-        OpKind::Chmod | OpKind::Chown | OpKind::Chgrp => json!({
-            "database": "db"
-        }),
-        OpKind::DropGroup
-        | OpKind::RenameGroup
-        | OpKind::AddGroupMember
-        | OpKind::RemoveGroupMember => json!({
-            "name": "group"
-        }),
-        OpKind::CreateFunctionFolder | OpKind::RenameFunctionFolder => json!(["folder"]),
-        OpKind::CheckFunction => json!({}),
-        OpKind::AccessTree
-        | OpKind::ListPublications
-        | OpKind::ListSubscriptions
-        | OpKind::ReplicationStatus
-        | OpKind::StartBackup
-        | OpKind::BackupStatus
-        | OpKind::CancelBackup
-        | OpKind::ListActivity
-        | OpKind::StartExport
-        | OpKind::ExportStatus
-        | OpKind::CancelExport
-        | OpKind::ListShapeStats
-        | OpKind::ResetShapeStats => json!(true),
-        OpKind::ChangesSince
-        | OpKind::Unsubscribe
-        | OpKind::CancelRequest
-        | OpKind::CancelTx
-        | OpKind::CancelCursorAdmin => json!(1),
-        OpKind::Subscribe => json!([]),
-        OpKind::List => json!("databases"),
-        OpKind::Batch | OpKind::ForEach => json!({
-            "id": 1,
-            "queries": {}
-        }),
-        OpKind::Read
-        | OpKind::Insert
-        | OpKind::Update
-        | OpKind::Delete
-        | OpKind::Set
-        | OpKind::CreateDb
-        | OpKind::DropDb
-        | OpKind::CreateRepo
-        | OpKind::DropRepo
-        | OpKind::RenameRepo
-        | OpKind::AlterRepo
-        | OpKind::RenameDb
-        | OpKind::CreateTable
-        | OpKind::DropTable
-        | OpKind::RenameTable
-        | OpKind::CreateIndex
-        | OpKind::DropIndex
-        | OpKind::RenameIndex
-        | OpKind::SetBufferConfig
-        | OpKind::GetBufferConfig
-        | OpKind::AlterBufferConfig
-        | OpKind::StartMigration
-        | OpKind::CommitMigration
-        | OpKind::RollbackMigration
-        | OpKind::MigrationStatus
-        | OpKind::CreateUser
-        | OpKind::DropUser
-        | OpKind::GrantRole
-        | OpKind::RevokeRole
-        | OpKind::CreateGroup
-        | OpKind::CreateFunction
-        | OpKind::DropFunction
-        | OpKind::RenameFunction
-        | OpKind::DescribeFunction
-        | OpKind::ExportFunction
-        | OpKind::AlterFunction
-        | OpKind::CreateValidator
-        | OpKind::DropValidator
-        | OpKind::RenameValidator
-        | OpKind::BindValidator
-        | OpKind::UnbindValidator
-        | OpKind::ListValidators
-        | OpKind::SetTableSchema
-        | OpKind::AddSchemaRule
-        | OpKind::RemoveSchemaRule
-        | OpKind::GetTableSchema
-        | OpKind::DescribeTable
-        | OpKind::DescribeRepo
-        | OpKind::InternerDump
-        | OpKind::InternerTouch
-        | OpKind::PurgeHistory
-        | OpKind::SetRetention
-        | OpKind::CreateReplicationProfile
-        | OpKind::DropReplicationProfile
-        | OpKind::CreatePublication
-        | OpKind::DropPublication
-        | OpKind::CreateSubscription
-        | OpKind::DropSubscription
-        | OpKind::AlterSubscription
-        | OpKind::ApplicationSchema
-        | OpKind::Call => json!("target"),
-    };
-    fields
-        .as_object_mut()
-        .unwrap()
-        .insert(key.to_owned(), marker);
-    fields
-}
-
-fn variant_kind(op: &BatchOp) -> OpKind {
-    match op {
-        BatchOp::Read(_) => OpKind::Read,
-        BatchOp::Insert(_) => OpKind::Insert,
-        BatchOp::Update(_) => OpKind::Update,
-        BatchOp::Delete(_) => OpKind::Delete,
-        BatchOp::CreateDb(_) => OpKind::CreateDb,
-        BatchOp::DropDb(_) => OpKind::DropDb,
-        BatchOp::CreateRepo(_) => OpKind::CreateRepo,
-        BatchOp::DropRepo(_) => OpKind::DropRepo,
-        BatchOp::RenameRepo(_) => OpKind::RenameRepo,
-        BatchOp::AlterRepo(_) => OpKind::AlterRepo,
-        BatchOp::RenameDb(_) => OpKind::RenameDb,
-        BatchOp::CreateTable(_) => OpKind::CreateTable,
-        BatchOp::DropTable(_) => OpKind::DropTable,
-        BatchOp::RenameTable(_) => OpKind::RenameTable,
-        BatchOp::CreateIndex(_) => OpKind::CreateIndex,
-        BatchOp::DropIndex(_) => OpKind::DropIndex,
-        BatchOp::RenameIndex(_) => OpKind::RenameIndex,
-        BatchOp::SetBufferConfig(_) => OpKind::SetBufferConfig,
-        BatchOp::GetBufferConfig(_) => OpKind::GetBufferConfig,
-        BatchOp::AlterBufferConfig(_) => OpKind::AlterBufferConfig,
-        BatchOp::StartMigration(_) => OpKind::StartMigration,
-        BatchOp::CommitMigration(_) => OpKind::CommitMigration,
-        BatchOp::RollbackMigration(_) => OpKind::RollbackMigration,
-        BatchOp::MigrationStatus(_) => OpKind::MigrationStatus,
-        BatchOp::CreateUser(_) => OpKind::CreateUser,
-        BatchOp::DropUser(_) => OpKind::DropUser,
-        BatchOp::GrantRole(_) => OpKind::GrantRole,
-        BatchOp::RevokeRole(_) => OpKind::RevokeRole,
-        BatchOp::List(_) => OpKind::List,
-        BatchOp::Chmod(_) => OpKind::Chmod,
-        BatchOp::Chown(_) => OpKind::Chown,
-        BatchOp::Chgrp(_) => OpKind::Chgrp,
-        BatchOp::CreateGroup(_) => OpKind::CreateGroup,
-        BatchOp::DropGroup(_) => OpKind::DropGroup,
-        BatchOp::RenameGroup(_) => OpKind::RenameGroup,
-        BatchOp::AddGroupMember(_) => OpKind::AddGroupMember,
-        BatchOp::RemoveGroupMember(_) => OpKind::RemoveGroupMember,
-        BatchOp::AccessTree(_) => OpKind::AccessTree,
-        BatchOp::CreateFunction(_) => OpKind::CreateFunction,
-        BatchOp::DropFunction(_) => OpKind::DropFunction,
-        BatchOp::RenameFunction(_) => OpKind::RenameFunction,
-        BatchOp::DescribeFunction(_) => OpKind::DescribeFunction,
-        BatchOp::ExportFunction(_) => OpKind::ExportFunction,
-        BatchOp::CheckFunction(_) => OpKind::CheckFunction,
-        BatchOp::AlterFunction(_) => OpKind::AlterFunction,
-        BatchOp::CreateValidator(_) => OpKind::CreateValidator,
-        BatchOp::DropValidator(_) => OpKind::DropValidator,
-        BatchOp::RenameValidator(_) => OpKind::RenameValidator,
-        BatchOp::BindValidator(_) => OpKind::BindValidator,
-        BatchOp::UnbindValidator(_) => OpKind::UnbindValidator,
-        BatchOp::ListValidators(_) => OpKind::ListValidators,
-        BatchOp::SetTableSchema(_) => OpKind::SetTableSchema,
-        BatchOp::AddSchemaRule(_) => OpKind::AddSchemaRule,
-        BatchOp::RemoveSchemaRule(_) => OpKind::RemoveSchemaRule,
-        BatchOp::GetTableSchema(_) => OpKind::GetTableSchema,
-        BatchOp::DescribeTable(_) => OpKind::DescribeTable,
-        BatchOp::DescribeRepo(_) => OpKind::DescribeRepo,
-        BatchOp::CreateFunctionFolder(_) => OpKind::CreateFunctionFolder,
-        BatchOp::RenameFunctionFolder(_) => OpKind::RenameFunctionFolder,
-        BatchOp::InternerDump(_) => OpKind::InternerDump,
-        BatchOp::InternerTouch(_) => OpKind::InternerTouch,
-        BatchOp::PurgeHistory(_) => OpKind::PurgeHistory,
-        BatchOp::SetRetention(_) => OpKind::SetRetention,
-        BatchOp::ChangesSince(_) => OpKind::ChangesSince,
-        BatchOp::CreateReplicationProfile(_) => OpKind::CreateReplicationProfile,
-        BatchOp::DropReplicationProfile(_) => OpKind::DropReplicationProfile,
-        BatchOp::CreatePublication(_) => OpKind::CreatePublication,
-        BatchOp::DropPublication(_) => OpKind::DropPublication,
-        BatchOp::CreateSubscription(_) => OpKind::CreateSubscription,
-        BatchOp::DropSubscription(_) => OpKind::DropSubscription,
-        BatchOp::AlterSubscription(_) => OpKind::AlterSubscription,
-        BatchOp::ListPublications(_) => OpKind::ListPublications,
-        BatchOp::ListSubscriptions(_) => OpKind::ListSubscriptions,
-        BatchOp::ReplicationStatus(_) => OpKind::ReplicationStatus,
-        BatchOp::ApplicationSchema(_) => OpKind::ApplicationSchema,
-        BatchOp::StartBackup(_) => OpKind::StartBackup,
-        BatchOp::BackupStatus(_) => OpKind::BackupStatus,
-        BatchOp::CancelBackup(_) => OpKind::CancelBackup,
-        BatchOp::ListActivity(_) => OpKind::ListActivity,
-        BatchOp::StartExport(_) => OpKind::StartExport,
-        BatchOp::ExportStatus(_) => OpKind::ExportStatus,
-        BatchOp::CancelExport(_) => OpKind::CancelExport,
-        BatchOp::ListShapeStats(_) => OpKind::ListShapeStats,
-        BatchOp::ResetShapeStats(_) => OpKind::ResetShapeStats,
-        BatchOp::CancelRequest(_) => OpKind::CancelRequest,
-        BatchOp::CancelTx(_) => OpKind::CancelTx,
-        BatchOp::CancelCursorAdmin(_) => OpKind::CancelCursorAdmin,
-        BatchOp::Call(_) => OpKind::Call,
-        BatchOp::ForEach(_) => OpKind::ForEach,
-        BatchOp::Batch(_) => OpKind::Batch,
-        BatchOp::Subscribe(_) => OpKind::Subscribe,
-        BatchOp::Unsubscribe(_) => OpKind::Unsubscribe,
-        BatchOp::Set(_) => OpKind::Set,
-    }
-}
 
 /// Kinds whose payloads retired the named wire channel: their round trip is
 /// asserted on the numeric wire with typed ops instead of a raw named map.
-fn numeric_typed_fixture(kind: OpKind) -> Option<BatchOp> {
-    let id1 = FieldId::new(1).unwrap();
-    let mut value_map = TMap::default();
-    value_map.insert(id1, DVal::Int(1));
-    Some(match kind {
-        OpKind::Insert => BatchOp::Insert(crate::write::InsertOp {
-            insert_into: TableRef::new("x"),
-            records_idmsgpack: Vec::new(),
-            select: None,
-            on_conflict: None,
-        }),
-        OpKind::CreateIndex => BatchOp::CreateIndex(CreateIndexOp {
-            create_index: "idx".into(),
-            table: "users".into(),
-            fields: vec![IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap()],
-            unique: false,
-            sorted: false,
-            repo: String::new(),
-            index_type: None,
-            fts_tokenizer: None,
-            fts_language: None,
-            functional_op: None,
-            functional_args: None,
-            vector_dim: None,
-            vector_metric: None,
-            vector_quantization: None,
-            include: Vec::new(),
-            if_not_exists: false,
-        }),
-        OpKind::Read => BatchOp::Read(ReadQuery::new("x")),
-        OpKind::Update => BatchOp::Update(UpdateOp {
-            update: TableRef::new("x"),
-            where_clause: Some(Filter::Eq {
-                field: FieldTarget::Source(IdPath::new(vec![id1]).unwrap()),
-                value: FilterValue::Int(1),
-            }),
-            set: DVal::Map(value_map),
-            select: None,
-            expected_version: None,
-        }),
-        OpKind::Delete => BatchOp::Delete(DeleteOp {
-            delete_from: TableRef::new("x"),
-            where_clause: Filter::Eq {
-                field: FieldTarget::Source(IdPath::new(vec![id1]).unwrap()),
-                value: FilterValue::Int(1),
-            },
-            select: None,
-            expected_version: None,
-        }),
-        OpKind::Set => BatchOp::Set(SetOp {
-            set: TableRef::new("x"),
-            key: DVal::String("key".into()),
-            value: DVal::Map(value_map),
-        }),
-        OpKind::ForEach => BatchOp::ForEach(ForEachOp {
-            over: FilterValue::Array(vec![]),
-            bind_row: BindingSlot(0),
-            batch: BatchRequest {
-                id: 1,
-                name: None,
-                transactional: false,
-                isolation: None,
-                visibility_wait: None,
-                durability: None,
-                index_visibility: None,
-                queries: TMap::default(),
-                return_all: true,
-                return_only: None,
-                limits: BatchLimits::default(),
-                interner_epochs: TMap::default(),
-                scopes: Vec::new(),
-            },
-        }),
-        OpKind::SetTableSchema => BatchOp::SetTableSchema(SetTableSchemaOp {
-            set_table_schema: "users".into(),
-            repo: "main".into(),
-            schema: vec![FieldRuleDto {
-                path: IdPath::new(vec![id1]).unwrap(),
-                r#type: "string".into(),
-                constraints: ConstraintsDto::default(),
-                keyset_safe: false,
-            }],
-            expected_version: None,
-        }),
-        OpKind::AddSchemaRule => BatchOp::AddSchemaRule(AddSchemaRuleOp {
-            add_schema_rule: "users".into(),
-            repo: "main".into(),
-            rule: FieldRuleDto {
-                path: IdPath::new(vec![id1]).unwrap(),
-                r#type: "string".into(),
-                constraints: ConstraintsDto::default(),
-                keyset_safe: false,
-            },
-        }),
-        OpKind::RemoveSchemaRule => BatchOp::RemoveSchemaRule(RemoveSchemaRuleOp {
-            remove_schema_rule: "users".into(),
-            repo: "main".into(),
-            path: IdPath::new(vec![id1]).unwrap(),
-        }),
-        _ => return None,
+/// The production `OpKind`/`op_kind` lookup surface was removed
+/// (`batch/ops/op_kind.rs` deleted), so each surviving kind here gets a
+/// DIRECT `BatchOp` fixture; the former enum-driven
+/// `every_discriminator_decodes_and_round_trips_its_variant` test (and its
+/// `fixture`/`variant_kind` helpers) existed solely to exercise that
+/// removed surface and was deleted with it. Positive numeric-wire coverage
+/// for the remaining payload kinds lives in the converted corpus under
+/// `wire/codec/tests/derive/converted/`.
+
+/// ForEach fixture: the nested `BatchRequest` carries a local-only `name`.
+fn for_each_fixture() -> BatchOp {
+    BatchOp::ForEach(ForEachOp {
+        over: FilterValue::Array(vec![]),
+        bind_row: BindingSlot(0),
+        batch: BatchRequest {
+            id: 1,
+            name: None,
+            transactional: false,
+            isolation: None,
+            visibility_wait: None,
+            durability: None,
+            index_visibility: None,
+            queries: TMap::default(),
+            return_all: true,
+            return_only: None,
+            limits: BatchLimits::default(),
+            interner_epochs: TMap::default(),
+            scopes: Vec::new(),
+        },
     })
 }
 
-#[test]
-fn every_discriminator_decodes_and_round_trips_its_variant() {
-    for &(key, kind) in ALL {
-        assert_eq!(op_kind(key), Some(kind), "lookup for {key}");
-        let op = if let Some(typed) = numeric_typed_fixture(kind) {
-            let bytes = wire_encode(&typed).unwrap();
-            let decoded: BatchOp = wire_decode(&bytes)
-                .unwrap_or_else(|error| panic!("numeric round-trip {key}: {error}"));
-            assert_eq!(decoded, typed, "numeric round-trip payload {key}");
-            decoded
-        } else {
-            // The named BatchOp surface is removed (batch_op.rs `named_form`
-            // refuses statically, design §§3/§14): a legacy named frame for
-            // these kinds must refuse. Their positive numeric-wire coverage
-            // lives in the converted corpus under
-            // `wire/codec/tests/derive/converted/`; here the retired named
-            // channel is pinned as a refusal control.
-            let wire = fixture(kind, key);
-            let bytes = rmp_serde::to_vec_named(&wire).unwrap();
-            assert!(
-                rmp_serde::from_slice::<BatchOp>(&bytes).is_err(),
-                "the retired named frame must refuse for {key}"
-            );
-        };
-        assert_eq!(variant_kind(&op), kind, "wire discriminator {key}");
+fn schema_rule_field() -> FieldRuleDto {
+    FieldRuleDto {
+        path: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+        r#type: "string".into(),
+        constraints: ConstraintsDto::default(),
+        keyset_safe: false,
     }
+}
+
+fn add_schema_rule_fixture() -> BatchOp {
+    BatchOp::AddSchemaRule(AddSchemaRuleOp {
+        add_schema_rule: "users".into(),
+        repo: "main".into(),
+        rule: schema_rule_field(),
+    })
+}
+
+fn set_table_schema_fixture() -> BatchOp {
+    BatchOp::SetTableSchema(SetTableSchemaOp {
+        set_table_schema: "users".into(),
+        repo: "main".into(),
+        schema: vec![schema_rule_field()],
+        expected_version: None,
+    })
+}
+
+fn remove_schema_rule_fixture() -> BatchOp {
+    BatchOp::RemoveSchemaRule(RemoveSchemaRuleOp {
+        remove_schema_rule: "users".into(),
+        repo: "main".into(),
+        path: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+    })
 }
 
 /// The ForEach positive fixture above carries a nested [`BatchRequest`]
@@ -561,7 +86,7 @@ fn every_discriminator_decodes_and_round_trips_its_variant() {
 /// forbidden wire `name` key and decode back with `name == None`.
 #[test]
 fn for_each_numeric_batch_request_round_trips_without_local_only_name() {
-    let op = numeric_typed_fixture(OpKind::ForEach).unwrap();
+    let op = for_each_fixture();
     let bytes = wire_encode(&op).expect("numeric encoding of ForEach must succeed");
     let decoded: BatchOp = wire_decode(&bytes).expect("numeric decoding of ForEach must succeed");
     let BatchOp::ForEach(loop_op) = decoded else {
@@ -588,7 +113,9 @@ fn numeric_op_frame(tag: u8, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn decode_numeric_frame(bytes: &[u8]) -> Result<BatchOp, crate::wire::codec::StrictIdsError<rmp_serde::decode::Error>> {
+fn decode_numeric_frame(
+    bytes: &[u8],
+) -> Result<BatchOp, crate::wire::codec::StrictIdsError<rmp_serde::decode::Error>> {
     wire_decode(bytes)
 }
 
@@ -603,66 +130,84 @@ fn decode_numeric_frame(bytes: &[u8]) -> Result<BatchOp, crate::wire::codec::Str
 /// success.
 #[test]
 fn add_schema_rule_named_channel_is_refused() {
-    let op = numeric_typed_fixture(OpKind::AddSchemaRule).unwrap();
+    let op = add_schema_rule_fixture();
     let error =
         rmp_serde::to_vec_named(&op).expect_err("named encoding of AddSchemaRule must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
     let error = rmp_serde::from_slice::<BatchOp>(
         &rmp_serde::to_vec_named(&json!({
-        "add_schema_rule": "users",
-        "repo": "main",
-        "rule": { "path": [1], "type": "string" }
-    })))
+            "add_schema_rule": "users",
+            "repo": "main",
+            "rule": { "path": [1], "type": "string" }
+        }))
+        .unwrap(),
+    )
     .expect_err("named decoding of AddSchemaRule must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
 }
 
 #[test]
 fn set_table_schema_named_channel_is_refused() {
-    let op = numeric_typed_fixture(OpKind::SetTableSchema).unwrap();
+    let op = set_table_schema_fixture();
     let error =
         rmp_serde::to_vec_named(&op).expect_err("named encoding of SetTableSchema must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
     let error = rmp_serde::from_slice::<BatchOp>(
         &rmp_serde::to_vec_named(&json!({
-        "set_table_schema": "users",
-        "repo": "main",
-        "schema": [{ "path": [1], "type": "string" }]
-    })))
+            "set_table_schema": "users",
+            "repo": "main",
+            "schema": [{ "path": [1], "type": "string" }]
+        }))
+        .unwrap(),
+    )
     .expect_err("named decoding of SetTableSchema must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
 }
 
 #[test]
 fn remove_schema_rule_named_channel_is_refused() {
-    let op = numeric_typed_fixture(OpKind::RemoveSchemaRule).unwrap();
+    let op = remove_schema_rule_fixture();
     let error = rmp_serde::to_vec_named(&op)
         .expect_err("named encoding of RemoveSchemaRule must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
     let error = rmp_serde::from_slice::<BatchOp>(
         &rmp_serde::to_vec_named(&json!({
-        "remove_schema_rule": "users",
-        "repo": "main",
-        "path": [1]
-    })))
+            "remove_schema_rule": "users",
+            "repo": "main",
+            "path": [1]
+        }))
+        .unwrap(),
+    )
     .expect_err("named decoding of RemoveSchemaRule must be refused");
     assert!(
-        error.to_string().contains("BatchOp requires the numeric wire codec"),
+        error
+            .to_string()
+            .contains("BatchOp requires the numeric wire codec"),
         "unexpected error: {error}"
     );
 }

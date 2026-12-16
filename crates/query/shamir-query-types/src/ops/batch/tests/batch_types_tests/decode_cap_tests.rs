@@ -359,14 +359,19 @@ fn rv_collections_da7d2cd3_queries_over_cap_rejected() {
 #[test]
 fn rv_collections_da7d2cd3_interner_epochs_over_cap_rejected() {
     struct RetiredEpochsBatchWire;
+    /// The nested member-11 payload as a first-class `Serialize` value
+    /// (a `SerializeMap` handle is not itself `Serialize`).
+    struct Epochs<'a>(&'a [(&'static str, u64)]);
+    impl Serialize for Epochs<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_map(self.0.iter().copied())
+        }
+    }
     impl Serialize for RetiredEpochsBatchWire {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let mut epochs = serializer.serialize_map(Some(1))?;
-            epochs.serialize_entry("r0", &0u64)?;
-            epochs.end()?;
             let mut map = serializer.serialize_map(Some(2))?;
             map.serialize_entry(&0u64, &0u64)?;
-            map.serialize_entry(&11u64, &epochs)?;
+            map.serialize_entry(&11u64, &Epochs(&[("r0", 0u64)]))?;
             map.end()
         }
     }

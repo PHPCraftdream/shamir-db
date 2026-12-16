@@ -4,7 +4,10 @@
 //! Keys Delete", "Snapshot Records / Keys", "Reactive success /
 //! failure" and the two-layer Event row, plus §1's `c1` raw-key note.
 
-use shamir_types::types::value::Value;
+use shamir_collections::TMap;
+
+use crate::ops::write::DVal;
+use crate::read::FieldId;
 
 use crate::ops::subscription_wire::{
     decode_subscription_data, encode_subscription_data, ReactiveError, SubscriptionData,
@@ -20,8 +23,8 @@ const RECORDS_NO_VALUE_HEX: &str = "81008500a57573657273010002a16b04030500";
 const RECORDS_PRESENT_NIL_HEX: &str = "81008600a57573657273010002a16b03c004070500";
 /// §2 row "Keys Delete" v9: five-field map, op tag 1, no value id.
 const KEYS_DELETE_HEX: &str = "81018500a57573657273010102a16b03090400";
-/// §2 snapshot Records: value `{"_id": "k"}`, commit_version 0.
-const SNAPSHOT_RECORDS_HEX: &str = "81008600a57573657273010002a16b0381a35f6964a16b04000500";
+/// §2 snapshot Records: value map {BIN key 1 ("_id"): "k"}, version 0.
+const SNAPSHOT_RECORDS_HEX: &str = "81008600a57573657273010002a16b0381c40101a16b04000500";
 /// §2 snapshot Keys: five-field map with version 0.
 const SNAPSHOT_KEYS_HEX: &str = "81018500a57573657273010002a16b03000400";
 /// §2 reactive success: bare BatchResponse `{0:7, 1:{}, 2:[], 4:5}`.
@@ -69,8 +72,8 @@ fn live_records_decode() {
     };
     assert_eq!(record.table, "users");
     assert_eq!(record.op, SubscriptionDataOp::Put);
-    assert_eq!(record.key, Value::Str("k".to_owned()));
-    assert_eq!(record.value, Some(Value::Int(42)));
+    assert_eq!(record.key, DVal::String("k".to_owned()));
+    assert_eq!(record.value, Some(DVal::Int(42)));
     assert_eq!(record.commit_version, 7);
     assert_eq!(record.source_ordinal, 0);
     assert_eq!(
@@ -93,7 +96,7 @@ fn absent_value_stays_absent() {
     );
 }
 
-/// §2 present nil: id 3 present with `c0` decodes to `Value::Null`,
+/// §2 present nil: id 3 present with `c0` decodes to `DVal::Null`,
 /// distinct from the absent member, and the map stays length 5.
 #[test]
 fn present_nil_is_preserved_as_null() {
@@ -101,7 +104,7 @@ fn present_nil_is_preserved_as_null() {
     let SubscriptionData::Records(record) = &data else {
         panic!("expected variant 0");
     };
-    assert_eq!(record.value, Some(Value::Null));
+    assert_eq!(record.value, Some(DVal::Null));
     assert_eq!(
         encode_subscription_data(&data).expect("re-encode"),
         hex(RECORDS_PRESENT_NIL_HEX)
@@ -119,7 +122,7 @@ fn keys_delete_decode() {
     };
     assert_eq!(record.table, "users");
     assert_eq!(record.op, SubscriptionDataOp::Delete);
-    assert_eq!(record.key, Value::Str("k".to_owned()));
+    assert_eq!(record.key, DVal::String("k".to_owned()));
     assert_eq!(record.commit_version, 9);
     assert_eq!(record.source_ordinal, 0);
     assert_eq!(
@@ -128,7 +131,8 @@ fn keys_delete_decode() {
     );
 }
 
-/// §2 snapshot rows: variants 0/1 with literal `{"_id": "k"}` value and
+/// §2 snapshot rows: variants 0/1 with a `{"_id": "k"}` document-map value
+/// (`DVal::Map` keyed by canonical `FieldId` 1, BIN wire key `c4 01 01`) and
 /// commit_version 0.
 #[test]
 fn snapshot_shapes_decode_with_version_zero() {
@@ -136,9 +140,11 @@ fn snapshot_shapes_decode_with_version_zero() {
     let SubscriptionData::Records(record) = &data else {
         panic!("expected variant 0");
     };
-    let mut id_row = shamir_collections::TMap::default();
-    id_row.insert("_id".to_owned(), Value::Str("k".to_owned()));
-    assert_eq!(record.value, Some(Value::Map(id_row)));
+    // DVal document maps are keyed by canonical `FieldId`s (BIN wire
+    // keys); the snapshot row carries the `_id` field (id 1) as "k".
+    let mut id_row = TMap::default();
+    id_row.insert(FieldId::new(1).unwrap(), DVal::String("k".to_owned()));
+    assert_eq!(record.value, Some(DVal::Map(id_row)));
     assert_eq!(record.commit_version, 0);
     assert_eq!(
         encode_subscription_data(&data).expect("re-encode"),
@@ -277,8 +283,8 @@ fn raw_key_rides_as_hex_text() {
     let record = SubscriptionRecord {
         table: "users".to_owned(),
         op: SubscriptionDataOp::Put,
-        key: Value::Str("c1".to_owned()),
-        value: Some(Value::Int(2)),
+        key: DVal::String("c1".to_owned()),
+        value: Some(DVal::Int(2)),
         commit_version: 3,
         source_ordinal: 0,
     };
