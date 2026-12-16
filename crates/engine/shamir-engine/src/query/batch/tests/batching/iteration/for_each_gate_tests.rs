@@ -15,7 +15,6 @@ use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
 use crate::table::{TableConfig, TableManager};
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::OpSlot;
 use shamir_storage::error::DbResult;
 
 /// Wraps a [`TestResolver`]'s `db` and counts every `resolve()` call —
@@ -74,46 +73,49 @@ impl BatchResolver for CountingTxResolver {
 
 /// (b) A `for_each` body referencing a table that does not exist must still
 /// fail validation — and it must do so BEFORE iteration 0 ever dispatches
-/// any op, not mid-loop after some iterations already ran. The request also
-/// carries a VALID earlier literal write (slot 0, a real `users` row) to
-/// prove the rejection is attributable to the loop body's missing target
-/// and not a blanket refusal of the request: the whole batch is rejected
-/// up front with the EXACT `unknown_table` error, and neither the loop's
+/// any op, not mid-loop after some iterations already ran. The loop body
+/// carries a VALID earlier literal write (body slot 0, a real `users` row)
+/// to prove the rejection is attributable to the body's missing target and
+/// not a blanket refusal of the request: the whole batch is rejected up
+/// front with the EXACT `unknown_table` error, and neither the loop's
 /// writes NOR the valid literal write lands (zero rows in BOTH tables,
-/// across an `over` with 3 elements).
+/// across an `over` with 3 elements). The missing table is the body's
+/// slot-1 READ — a missing non-Read target would take the per-slot
+/// `QueryError` shape instead (`batch_validate.rs` maps only an absent
+/// READ under an existing repo to the shared `unknown_table` refusal).
 #[tokio::test]
 async fn for_each_body_table_not_found_fails_before_first_iteration_non_tx() {
     let resolver = setup().await;
-    let orders = order_ids(&resolver.db).await;
     let users = user_ids(&resolver.db).await;
 
-    let mut bad_body = insert_order_and_user_body(&orders, &users);
-    if let Some(orders_entry) = bad_body.queries.get_mut(&OpSlot(0)) {
-        if let BatchOp::Insert(op) = &mut orders_entry.op {
-            op.insert_into = TableRef::new("nonexistent_table");
-        }
-    }
-
-    // The valid earlier literal write: one fully literal `users` row.
-    let early_write =
-        super::support::insert_row_op("users", &[(users.uid, super::support::RowVal::Int(1))]);
-
+    // The loop body: a fully literal, valid `users` insert at body slot 0,
+    // then a READ of a table that does not exist at body slot 1. Because
+    // `validate_tables` recurses into ForEach bodies before ANY slot of
+    // the whole batch dispatches, the body's earlier valid write can never
+    // run — which is exactly what the zero-row read-back below proves.
+    let body = batch_req(
+        102,
+        false,
+        vec![
+            (
+                0,
+                entry(BatchOp::Insert(insert_row_op(
+                    "users",
+                    &[(users.uid, RowVal::Int(1))],
+                ))),
+            ),
+            (1, entry(BatchOp::Read(read_all("nonexistent_table")))),
+        ],
+    );
     let fe = for_each_op(
         FilterValue::Array(vec![
             FilterValue::Int(1),
             FilterValue::Int(2),
             FilterValue::Int(3),
         ]),
-        bad_body,
+        body,
     );
-    let req = batch_req(
-        1,
-        false,
-        vec![
-            (0, entry(BatchOp::Insert(early_write))),
-            (1, entry(BatchOp::ForEach(fe))),
-        ],
-    );
+    let req = wrap_for_each(fe);
 
     // The EXACT wire error: empty alias, the stable `unknown_table` code
     // and the fixed server-owned text — not a generic `Internal` fault.
@@ -127,10 +129,10 @@ async fn for_each_body_table_not_found_fails_before_first_iteration_non_tx() {
     );
 
     // Zero rows in BOTH tables — proves iteration 0 never even ran its
-    // FIRST op, and that the valid earlier literal write did not land
+    // FIRST op, and that the body's valid literal write did not land
     // either: `validate_tables` rejects the whole request up front, before
-    // any op of any slot dispatches (the earlier literal write proves the
-    // rejection is the body's missing target, not a blanket refusal).
+    // any op of any slot dispatches (the valid body write proves the
+    // rejection is the body's missing READ target, not a blanket refusal).
     let read_req = batch_req(
         10,
         false,

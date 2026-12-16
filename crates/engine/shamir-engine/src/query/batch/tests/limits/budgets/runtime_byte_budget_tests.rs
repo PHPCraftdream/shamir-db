@@ -284,14 +284,17 @@ fn estimator_metadata_and_serialized_envelope_presence_are_exact() {
 fn estimator_inserted_records_include_payload_and_synthetic_id() {
     for (fields, id, expected) in [
         (QueryValue::Null, None, 144),
-        (QueryValue::Null, Some(RecordId([0; 16])), 255),
-        (QueryValue::Map(new_map()), Some(RecordId([0; 16])), 193),
+        (QueryValue::Null, Some(RecordId([0; 16])), 249),
+        (QueryValue::Map(new_map()), Some(RecordId([0; 16])), 211),
     ] {
         // 32 result shell + records list shell 40 + record 32 + fields value
         // + empty corrupt-records list shell 24; id adds 43 + base58 length
-        // (22 for all-zero bytes) and, for a non-Map fields value, the
-        // 24+16+6 injected `_id` shell (a Map payload already pays its own
-        // container shell, so no shell is injected).
+        // (16 for all-zero bytes: base58 maps every leading zero byte to
+        // '1', so `RecordId([0;16])` renders as 16 '1' chars) and, for a
+        // non-Map fields value, the 24+16+6 injected `_id` shell (a Map
+        // payload already pays its own container shell, so no shell is
+        // injected). Null case: 144 + 43 + 16 + 46 = 249. Empty-Map case:
+        // 144 + 8 (Map vs Null) + 43 + 16 = 211.
         let result =
             QueryResult::records_only(vec![QueryRecord::Inserted(InsertedRecord { id, fields })]);
         assert_eq!(ResultSize::result(&result), expected);

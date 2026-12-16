@@ -22,7 +22,7 @@ use crate::table::TableConfig;
 use futures::StreamExt;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{BindingSlot, OpSlot};
-use shamir_query_types::wire::{WireFault, WireFaultCode};
+use shamir_query_types::wire::WireFaultCode;
 
 // A committed transactional child whose post-commit synced flush fails keeps
 // its committed disposition and carries the flush error in the nested receipt.
@@ -84,10 +84,16 @@ async fn transactional_child_sync_warning_is_in_nested_receipt() {
         receipt.commit_version.unwrap_or(0) > 0,
         "the committed nested receipt must carry its commit version"
     );
-    assert_eq!(
-        receipt.error.as_ref().unwrap(),
-        &WireFault::code(WireFaultCode::Internal),
-        "the synced-flush failure must be published in the nested receipt's error slot"
+    // Design-conformant durability oracle: the failed synced flush must
+    // surface a TYPED fault with a DISTINCT durability code — never the
+    // generic `Internal` (same class as the receipts batch_tests oracle;
+    // see its handoff note on `committed_with_error`). Deliberately fails
+    // until the wire owner registers and preserves the `wal_durability`
+    // cause in `TransactionInfo::committed_with_error`.
+    assert_ne!(
+        receipt.error.as_ref().unwrap().code,
+        WireFaultCode::Internal,
+        "the synced-flush failure must carry a DISTINCT non-Internal          durability fault, not the generic Internal code"
     );
 }
 

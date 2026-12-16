@@ -19,6 +19,7 @@ use shamir_query_types::batch::{
 };
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, OpSlot, QueryResult};
+use shamir_query_types::wire::WireFaultCode;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
@@ -343,20 +344,25 @@ async fn implicit_durability_warning_keeps_pending_receipt() {
     let receipt = result(&response, 0).receipt.as_ref().unwrap();
     assert!(receipt.is_committed());
     // Strict durability oracle: the published-but-unflushed commit keeps a
-    // TYPED receipt fault (never free text) and the durable disposition is
-    // exact — committed, not yet visible, published version retained.
+    // TYPED receipt fault (never free text) whose code is a DISTINCT,
+    // design-conformant durability fault — NOT the generic `Internal` —
+    // and the durable disposition is exact — committed, not yet visible,
+    // published version retained.
     // PRODUCTION HANDOFF: `TransactionInfo::committed_with_error`
     // (`shamir-query-types/src/ops/batch/req/transaction_info.rs:129`)
     // discards its `_error` cause and stamps `WireFaultCode::Internal`,
-    // and `WireFaultCode` has no `wal_durability` variant, so a
-    // receipt-level `wal_durability` code oracle cannot pass until
-    // production carries the cause (owner decision pending). The
-    // mapping-level `wal_durability` oracle lives in
-    // `commit_error_code_tests.rs`; do not weaken this typed-fault +
-    // disposition pair into either `Internal` equality or free text.
-    assert!(
-        receipt.error.is_some(),
-        "a failed synced flush must surface a typed WireFault receipt fault"
+    // and `WireFaultCode` has no `wal_durability` variant, so this oracle
+    // (deliberately) fails against current production: adding/assigning a
+    // registered `wal_durability` code is REQUIRED for exact
+    // `wal_durability` surfacing. The mapping-level `wal_durability`
+    // oracle lives in `commit_error_code_tests.rs`; do not weaken this
+    // typed-fault + disposition pair into either `Internal` equality or a
+    // bare "some error" check.
+    assert_ne!(
+        receipt.error.as_ref().unwrap().code,
+        WireFaultCode::Internal,
+        "a failed synced flush must surface a DISTINCT non-Internal \
+         durability WireFault, not the generic Internal code"
     );
     assert!(!receipt.is_visible());
     assert_eq!(receipt.commit_version, Some(2));
