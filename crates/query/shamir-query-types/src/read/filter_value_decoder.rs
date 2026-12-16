@@ -345,12 +345,8 @@ mod wire {
                 fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
                     Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
                 }
-                fn visit_i128<E: Error>(self, value: i128) -> Result<Self::Value, E> {
-                    u64::try_from(value)
-                        .ok()
-                        .and_then(ReactiveEventField::from_index)
-                        .map(ReactiveEventFieldWire)
-                        .ok_or_else(|| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                    Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
                 }
                 fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
                     u64::try_from(value)
@@ -379,7 +375,7 @@ mod wire {
                 }
             }
 
-            deserializer.deserialize_u64(ReactiveEventFieldVisitor)
+            deserializer.deserialize_any(ReactiveEventFieldVisitor)
         }
     }
 
@@ -520,8 +516,8 @@ mod wire {
                         .map_err(A::Error::custom)
                 }),
                 16 => map
-                    .next_value::<ReactiveEventFieldWire>()
-                    .map(|ReactiveEventFieldWire(field)| FilterValue::Reactive { field }),
+                    .next_value::<Single<ReactiveEventFieldWire>>()
+                    .map(|Single(ReactiveEventFieldWire(field))| FilterValue::Reactive { field }),
                 _ => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
             }?;
             if map.next_key::<IgnoredAny>()?.is_some() {

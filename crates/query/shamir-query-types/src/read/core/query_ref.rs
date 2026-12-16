@@ -331,11 +331,23 @@ impl<'de> Deserialize<'de> for StrictRefSteps {
             fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
+            fn visit_u64<E: Error>(self, _: u64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_u128<E: Error>(self, _: u128) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
             fn visit_map<A: MapAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
                 Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
         }
-        deserializer.deserialize_seq(StepsVisitor)
+        deserializer.deserialize_any(StepsVisitor)
     }
 }
 

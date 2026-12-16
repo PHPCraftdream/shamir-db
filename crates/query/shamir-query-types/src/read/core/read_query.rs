@@ -175,8 +175,31 @@ fn visible_output_slots(
         if !visible.contains(&alias) {
             visible.push(alias);
         }
-        if let SelectItem::Expression { expr, .. } = item {
-            check_select_expr(expr, Some(&visible))?;
+        // SELECT input expressions are evaluated before projection and must
+        // not see output slots (spec §A.6: projected output slots are only
+        // permitted in HAVING / ORDER BY).
+        match item {
+            SelectItem::All | SelectItem::CountAll { .. } => {}
+            SelectItem::Field { path, .. } => check_target(path, None)?,
+            SelectItem::Aggregate { input, .. } => {
+                if let Some(input) = input {
+                    check_value(input, None)?;
+                }
+            }
+            SelectItem::AggregateFn { input, args, .. } => {
+                if let Some(input) = input {
+                    check_value(input, None)?;
+                }
+                for value in args {
+                    check_value(value, None)?;
+                }
+            }
+            SelectItem::Function { args, .. } => {
+                for value in args {
+                    check_value(value, None)?;
+                }
+            }
+            SelectItem::Expression { expr, .. } => check_select_expr(expr, None)?,
         }
     }
     if let Some(group) = group_by {
@@ -263,7 +286,7 @@ fn check_value(value: &FilterValue, allowed: Option<&[OutputSlot]>) -> Result<()
         | FilterValue::Param { .. }
         | FilterValue::LiteralKey { .. }
         | FilterValue::LiteralDocument { .. }
-        | FilterValue::Reactive => Ok(()),
+        | FilterValue::Reactive { .. } => Ok(()),
         FilterValue::Array(values) => {
             for value in values {
                 check_value(value, allowed)?;
