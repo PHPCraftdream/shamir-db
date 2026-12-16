@@ -12,12 +12,10 @@
 
 use super::fixtures::*;
 use crate::auth::SecretString;
-use crate::batch::{BatchOp, BatchRequest, IsolationLevel, QueryEntry};
-use crate::read::OpSlot;
+use crate::batch::{IsolationLevel, VisibilityWait};
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
-use shamir_collections::TMap;
 use shamir_types::types::record_id::RecordId;
 
 // ---------------------------------------------------------------------------
@@ -303,12 +301,15 @@ fn db_request_numeric_oracle_exhaustive_all_23_variants() {
         // numeric-keyed manual `BatchRequest` grammar, so it is NOT a valid
         // named-form oracle; each of those roots carries its OWN exact legacy
         // named refusal fixture below instead. NO other sample is skipped.
-        let named = match rmp_serde::to_vec_named(&value) {
-            Ok(bytes) if !matches!(name, "Execute" | "TxExecute" | "CreateCursor") => Some(bytes),
-            _ if matches!(name, "Execute" | "TxExecute" | "CreateCursor") => None,
-            Err(error) => {
-                failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
-                None
+        let named = if matches!(name, "Execute" | "TxExecute" | "CreateCursor") {
+            None
+        } else {
+            match rmp_serde::to_vec_named(&value) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => {
+                    failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
+                    None
+                }
             }
         };
 

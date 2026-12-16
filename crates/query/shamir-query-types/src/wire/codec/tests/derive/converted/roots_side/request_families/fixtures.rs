@@ -1,15 +1,13 @@
 //! Shared fixtures for the `DbRequest` root-family oracles: the nested
 //! TxExecute batch frame builders, the legacy named refusal fixtures for
 //! Execute/TxExecute/CreateCursor, and the `GetRecord` design fixture.
-use crate::auth::SecretString;
 use crate::batch::{BatchOp, BatchRequest, ForEachOp, QueryEntry, SubBatchOp};
 use crate::filter::{Filter, FilterValue};
-use crate::read::{BindingSlot, FieldId, FieldTarget, IdPath};
+use crate::read::{BindingSlot, FieldId, IdPath};
 use crate::read::{OpSlot, ReadQuery, ScopeTable, Select};
-use crate::wire::{ChangePasswordSecrets, CursorId, DbRequest, ReplRequest};
+use crate::wire::DbRequest;
 use crate::TableRef;
 use shamir_collections::TMap;
-use shamir_types::types::record_id::RecordId;
 
 pub(crate) fn read_query() -> ReadQuery {
     ReadQuery {

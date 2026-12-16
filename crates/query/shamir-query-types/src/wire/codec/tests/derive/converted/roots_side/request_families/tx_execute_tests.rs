@@ -2,11 +2,11 @@
 //! legacy named refusal fixture, and malformed-body typed refusals.
 
 use super::fixtures::*;
-use crate::batch::{BatchOp, BatchRequest, ForEachOp, SubBatchOp};
+use crate::batch::{BatchOp, ForEachOp, SubBatchOp};
 use crate::filter::FilterValue;
 use crate::read::BindingSlot;
 use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
-use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode, StrictIdsError};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::wire::DbRequest;
 use shamir_collections::TMap;
 
