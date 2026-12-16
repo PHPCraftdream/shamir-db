@@ -33,8 +33,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use shamir_query_builder::doc;
 use shamir_query_builder::write;
+use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::admin::types::CreateIndexOp;
 use shamir_query_types::read::{FieldId, IdPath};

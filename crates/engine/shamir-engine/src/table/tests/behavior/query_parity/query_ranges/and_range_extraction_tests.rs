@@ -191,7 +191,7 @@ async fn and_range_extraction_byte_identical_full_scan() {
             .expect("query lowers through scope");
         let q_ref: ReadQuery = Query::from("data")
             .with_scope(scope_ref.clone())
-            .where_(lower(scope_ref))
+            .where_(lower(scope_ref.clone()))
             .build()
             .expect("query lowers through scope");
 

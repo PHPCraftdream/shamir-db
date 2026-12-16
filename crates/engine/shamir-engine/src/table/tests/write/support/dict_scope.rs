@@ -21,16 +21,20 @@ pub(crate) async fn touch_id(tbl: &TableManager, name: &str) -> Result<u64, Inte
 
 /// Touch every spelling on `tbl`'s interner (registering unknown ones) and
 /// snapshot the resulting ids into an owned builder scope.
+///
+/// NOTE: deliberately does NOT call `interner().persist()` — the fixture
+/// must leave the touched ids above the persisted high-water mark so the
+/// DML commit's WAL interner delta (and any durability assertions built on
+/// it) is exercised. The builder consumes only the returned scope.
 pub(crate) async fn dict_scope(
     tbl: &TableManager,
     names: &[&str],
 ) -> std::rc::Rc<dyn FieldResolver> {
-    let mut dict = LocalFieldDictionary::new();
+    let mut pairs = Vec::with_capacity(names.len());
     for name in names {
         let id = touch_id(tbl, name).await.expect("fixture interner touch");
-        dict.touch(name, FieldId::new(id).expect("nonzero fixture field id"))
-            .expect("fixture dictionary touch");
+        pairs.push((*name, FieldId::new(id).expect("nonzero fixture field id")));
     }
-    tbl.interner().persist().await.unwrap();
+    let dict = LocalFieldDictionary::from_pairs(pairs).expect("fixture dictionary pairs");
     std::rc::Rc::new(dict)
 }

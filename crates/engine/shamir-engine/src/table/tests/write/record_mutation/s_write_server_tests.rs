@@ -41,6 +41,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::InnerValue;
 
 use crate::db_instance::db_instance::DbInstance;
+use crate::query::filter::eval_context::FilterContext;
 use crate::query::read::ReadQuery;
 use crate::repo::RepoConfig;
 use crate::table::record_cow::RecordCow;
@@ -327,7 +328,7 @@ async fn idmsgpack_indexed_insert() {
 
     let interner2 = table2.interner().get().await.unwrap();
     let refs = shamir_types::types::common::new_map();
-    let ctx = crate::query::filter::eval_context::FilterContext::new(interner2, &refs);
+    let ctx = FilterContext::new(interner2, &refs);
     let scope2 = dict_scope(&table2, &["status"]).await;
     let query =
         ReadQuery::new("users").filter(filter::eq(scope2.as_ref(), "status", "active").unwrap());
