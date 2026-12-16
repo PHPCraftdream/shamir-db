@@ -27,12 +27,7 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
-// The name is glob-ambiguous in `schema_management` (both children export
-// it), so the tests bind the defining file directly.
-#[path = "../db/schema_management/schema_rules.rs"]
-mod schema_rules;
-
-use schema_rules::parse_schema;
+use crate::shamir_db::shamir_db::schema_management::parse_schema;
 
 // ── helpers ──────────────────────────────────────────────────────────────
 

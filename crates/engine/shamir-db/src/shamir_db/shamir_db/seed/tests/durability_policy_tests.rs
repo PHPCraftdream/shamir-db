@@ -13,10 +13,7 @@ use crate::engine::table::TableConfig;
 use crate::shamir_db::SystemStoreConfig;
 use crate::ShamirDb;
 
-#[path = "../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 fn synced_policy() -> DurabilityPolicy {
     DurabilityPolicy::new(

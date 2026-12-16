@@ -19,10 +19,7 @@ use crate::shamir_db::system_store::JournalEventKind;
 use shamir_query_types::filter::FilterValue;
 use shamir_test_diag::FlakeGuard;
 
-#[path = "../../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 #[test]
 fn concurrent_apply_of_the_same_ordinal_lets_exactly_one_migration_run() {

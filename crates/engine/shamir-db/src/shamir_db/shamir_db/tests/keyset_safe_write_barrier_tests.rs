@@ -42,10 +42,7 @@ use crate::engine::table::TableConfig;
 use crate::query::batch::BatchRequest;
 use crate::ShamirDb;
 
-#[path = "../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 // ── helpers ──────────────────────────────────────────────────────────────
 

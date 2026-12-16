@@ -20,10 +20,7 @@ use shamir_query_types::admin::CreateRepoOp;
 use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::OpSlot;
 
-#[path = "../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 use crate::shamir_db::SystemStoreConfig;
 use crate::ShamirDb;

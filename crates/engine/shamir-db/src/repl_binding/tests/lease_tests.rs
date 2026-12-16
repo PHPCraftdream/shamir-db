@@ -84,7 +84,7 @@ async fn subscription_row(shamir: &ShamirDb, name: &str) -> QueryValue {
     let interner = table.interner_for_test().get().await.unwrap();
     let refs = crate::types::common::new_map();
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
-    let target = numeric_target(&interner, "name");
+    let target = numeric_target(interner, "name");
     table
         .read(
             &crate::query::read::ReadQuery::new("subscriptions").filter(

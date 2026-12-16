@@ -8,10 +8,7 @@
 //! acquire(1), intent(2), complete(3), applied(4), release(5), and arming
 //! `skip = 2k-2, n = 1` fails the run exactly BEFORE append `k` is written.
 
-#[path = "../../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;

@@ -13,10 +13,7 @@ use crate::types::value::QueryValue;
 use crate::ShamirDb;
 use shamir_query_builder::batch::Batch;
 
-#[path = "../../shamir_db/execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 use shamir_query_builder::ddl::{
     alter_subscription, drop_subscription, repl_scope, replication_profile, subscription,
 };
@@ -289,7 +286,7 @@ async fn pending_protection_survives_another_subscription_resume() {
     let interner = table.interner_for_test().get().await.unwrap();
     let refs = crate::types::common::new_map();
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
-    let target = numeric_target(&interner, "name");
+    let target = numeric_target(interner, "name");
     let mut row = table
         .read(
             &crate::query::read::ReadQuery::new("subscriptions").filter(

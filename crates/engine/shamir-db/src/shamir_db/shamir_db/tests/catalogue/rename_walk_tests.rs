@@ -20,10 +20,7 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
-#[path = "../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 #[tokio::test]
 async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {

@@ -14,10 +14,8 @@ use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
 use shamir_query_types::read::OpSlot;
 
-#[path = "../../core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -203,7 +201,7 @@ async fn clear_subscription(shamir: &ShamirDb, name: &str) {
     let mut row = table
         .read(
             &crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
-                &interner,
+                interner,
                 "name",
                 crate::query::filter::FilterValue::String(name.to_string()),
             )),

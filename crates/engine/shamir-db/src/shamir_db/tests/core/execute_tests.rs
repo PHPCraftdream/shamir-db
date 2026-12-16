@@ -9,13 +9,10 @@ use shamir_query_builder::write::{delete, doc, insert, update, Doc, UpdateReturn
 use shamir_query_builder::Query;
 use shamir_query_types::read::OpSlot;
 
-#[path = "../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
 #[path = "../ddl_contracts/schema_migrations/function_family/migration_execute_tests.rs"]
 mod migration_execute_tests;
 
-use dict_scope::{field_scope, RepoScope};
+use crate::shamir_db::dict_scope::{field_scope, RepoScope};
 
 /// Resolver + wire scope for the fixture repo (FK1 numeric wire).
 async fn repo_scope(shamir: &ShamirDb) -> RepoScope {

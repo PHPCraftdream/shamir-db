@@ -14,10 +14,7 @@ use shamir_types::types::value::QueryValue;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-#[path = "../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 #[tokio::test]
 async fn malformed_later_metadata_prevents_recovery_registration() {

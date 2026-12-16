@@ -13,10 +13,8 @@ use shamir_query_builder::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::read::OpSlot;
 
-#[path = "../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -290,7 +288,7 @@ async fn create_replication_profile_persists_streams() {
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
     let query =
         crate::query::read::ReadQuery::new("replication_profiles").filter(dict_scope::eq_filter(
-            &interner,
+            interner,
             "name",
             crate::query::filter::FilterValue::String("cluster".to_string()),
         ));
@@ -512,7 +510,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
     let row = table
         .read(
             &crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
-                &interner,
+                interner,
                 "name",
                 crate::query::filter::FilterValue::String("sub_a".to_string()),
             )),
@@ -781,7 +779,7 @@ async fn sub_field(shamir: &ShamirDb, name: &str, field: &str) -> Option<String>
     let refs = crate::types::common::new_map();
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
     let query = crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
-        &interner,
+        interner,
         "name",
         crate::query::filter::FilterValue::String(name.to_string()),
     ));
@@ -974,7 +972,7 @@ async fn sub_row(shamir: &ShamirDb, name: &str) -> QueryValue {
     table
         .read(
             &crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
-                &interner,
+                interner,
                 "name",
                 crate::query::filter::FilterValue::String(name.to_string()),
             )),

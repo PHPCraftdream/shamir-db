@@ -28,10 +28,7 @@ use super::helpers::{
 use crate::shamir_db::system_store::{JournalEventKind, SchemaMigrationStep};
 use crate::shamir_db::ShamirDb;
 
-#[path = "../../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 
 async fn create_table(db: &ShamirDb, name: &str) {
     let mut b = Batch::new();

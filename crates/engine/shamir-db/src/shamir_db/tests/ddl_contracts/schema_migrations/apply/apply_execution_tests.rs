@@ -3,10 +3,7 @@
 //! migration, the applied-ordinal retry no-op, and the resumable journal
 //! left behind by a failed postcondition.
 
-#[path = "../../../../execute/core/tests/dict_scope.rs"]
-mod dict_scope;
-
-use dict_scope::field_scope;
+use crate::shamir_db::dict_scope::field_scope;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::SchemaMigration;
