@@ -137,7 +137,7 @@ pub(in crate::wire::preflight) fn read_frame(
             Ok(Frame::Scalar)
         }
         // uint 8/16/32/64 and int 8/16/32/64: payload width = 1 << (m & 3)
-        0xcc..=0xcf | 0xd0..=0xd3 => {
+        0xcc..=0xd3 => {
             cursor.take(1 << (marker & 3))?;
             Ok(Frame::Scalar)
         }

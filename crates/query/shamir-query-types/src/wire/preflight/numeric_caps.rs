@@ -865,6 +865,83 @@ pub fn validate_subscription_push_raw_data(body: &[u8]) -> Result<(), NumericPre
     walk_struct(&mut cursor, 0, &SUBSCRIPTION_PUSH_FIELDS)
 }
 
+/// Minimal raw proof for `decode_push`: true when numeric member 3
+/// (`data`) is either absent or a raw MessagePack BIN marker
+/// (bin8/bin16/bin32). Any structural oddity (duplicate ids, non-unsigned
+/// keys, truncation, trailing bytes) returns true so the typed decoder
+/// keeps producing its established per-cause refusals; only a present
+/// member 3 that is not a raw BIN fails the proof, because rmp-serde
+/// routes an invalid-UTF-8 STR to the same bytes callback as a genuine
+/// BIN. Writes a manual map walk (read_frame + read_unsigned_id +
+/// skip_value_at_depth + the same 0xc4..=0xc6 marker test as
+/// read_bin_any) — do NOT reuse walk_struct, whose aggregate Malformed
+/// cannot attribute the failure to member 3.
+pub fn push_data_is_raw_bin(body: &[u8]) -> bool {
+    let mut cursor = RawCursor::new(body);
+    // Root: the `SubscriptionPush` struct map itself, entered at depth 0
+    // exactly like `walk_struct(cursor, 0, ...)`.
+    let depth = match enter(0) {
+        Ok(depth) => depth,
+        Err(_) => return true,
+    };
+    let entries = match read_frame(&mut cursor) {
+        Ok(Frame::Map(entries)) => entries,
+        _ => return true,
+    };
+    let mut seen = BTreeSet::new();
+    for _ in 0..entries {
+        let id = match read_unsigned_id(&mut cursor) {
+            Ok(id) => id,
+            Err(_) => return true,
+        };
+        if !seen.insert(id) {
+            // Duplicate field id: a structural oddity the typed decoder
+            // already refuses with its own cause.
+            return true;
+        }
+        if id == IDS.subscription_push_data {
+            // Present member 3: its value must be a raw BIN marker
+            // (bin8/bin16/bin32), the same 0xc4..=0xc6 marker test as
+            // read_bin_any, consumed with the same header/len layout.
+            let marker = match cursor.peek_marker() {
+                Ok(marker) => marker,
+                Err(_) => return true,
+            };
+            if !matches!(marker, 0xc4..=0xc6) {
+                return false;
+            }
+            if cursor.take(1).is_err() {
+                return true;
+            }
+            let width = 1usize << (usize::from(marker - 0xc4));
+            let mut header = [0u8; 4];
+            match cursor.take(width) {
+                Ok(prefix) => header[..width].copy_from_slice(prefix),
+                Err(_) => return true,
+            }
+            let len = match width {
+                1 => usize::from(header[0]),
+                2 => usize::from(u16::from_be_bytes([header[0], header[1]])),
+                _ => match usize::try_from(u32::from_be_bytes([
+                    header[0], header[1], header[2], header[3],
+                ])) {
+                    Ok(len) => len,
+                    Err(_) => return true,
+                },
+            };
+            if cursor.take(len).is_err() {
+                return true;
+            }
+        } else {
+            // Any other member: structurally skipped at the struct's depth.
+            if skip_value_at_depth(&mut cursor, depth).is_err() {
+                return true;
+            }
+        }
+    }
+    true
+}
+
 /// Require and consume an exact raw MessagePack BIN marker (bin 8, `0xc4`)
 /// whose payload is exactly 16 bytes. Marker provenance is provable only at
 /// this raw layer; the typed decoder alone would also accept an

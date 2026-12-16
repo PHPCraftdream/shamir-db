@@ -110,6 +110,30 @@ fn e() -> Vec<u8> {
     bytes
 }
 
+/// One whole queries-map entry for numeric operation slot `slot` followed by
+/// [`q`]: the slot key is a positive fixint byte through 127 and a uint8
+/// (`cc`) pair past that, and every slot in a flood must be DISTINCT — the
+/// walker refuses a duplicate slot key before the cap.
+fn slot_entry(slot: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if slot < 0x80 {
+        bytes.push(slot as u8);
+    } else {
+        bytes.extend_from_slice(&[0xcc, slot as u8]);
+    }
+    bytes.extend_from_slice(&q());
+    bytes
+}
+
+/// Distinct-slot whole queries-map entries for slots `0..count`.
+fn distinct_slot_entries(count: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for slot in 0..count {
+        bytes.extend_from_slice(&slot_entry(slot));
+    }
+    bytes
+}
+
 /// The smallest valid numeric `QueryEntry`: `{0: {89: 0}}` — a one-entry
 /// QueryEntry map (`op` field only) whose BatchOp external enum holds
 /// `CancelTx` with a scalar payload. 5 bytes.
@@ -123,11 +147,19 @@ fn minimal_query_entry() -> Vec<u8> {
     ]
 }
 
-/// One minimal whole queries-map entry: operation slot 0 followed by
-/// [`minimal_query_entry`]. 6 bytes.
-fn minimal_entry() -> Vec<u8> {
-    let mut bytes = vec![0x00];
-    bytes.extend_from_slice(&minimal_query_entry());
+/// Distinct-slot minimal whole queries-map entries for slots `0..count`:
+/// each entry is the slot key (fixint, uint8 `cc` pair past 127) followed by
+/// [`minimal_query_entry`].
+fn distinct_minimal_slot_entries(count: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for slot in 0..count {
+        if slot < 0x80 {
+            bytes.push(slot as u8);
+        } else {
+            bytes.extend_from_slice(&[0xcc, slot as u8]);
+        }
+        bytes.extend_from_slice(&minimal_query_entry());
+    }
     bytes
 }
 
@@ -150,19 +182,6 @@ const ARRAY16_1000: [u8; 3] = [0xdc, 0x03, 0xe8];
 
 /// Array16 header for 1001 elements: `dc 03 e9`.
 const ARRAY16_1001: [u8; 3] = [0xdc, 0x03, 0xe9];
-
-/// Hand-built alias string key: fixstr3 with three ASCII decimal digits
-/// (str8 width for the fourth distinct name and beyond).
-fn numbered_key(index: usize) -> Vec<u8> {
-    let digits = format!("{index:03}");
-    let mut bytes = if digits.len() <= 3 {
-        vec![0xa3]
-    } else {
-        vec![0xd9, digits.len() as u8]
-    };
-    bytes.extend_from_slice(digits.as_bytes());
-    bytes
-}
 
 /// Repeat `fragment` exactly `count` times.
 fn repeated(fragment: &[u8], count: usize) -> Vec<u8> {
@@ -328,38 +347,40 @@ fn boundary_counts_and_truncated_flood() {
         &Ok(()),
     );
 
-    // Cap boundary: exactly 1000 repeated numeric operation slots accepted.
+    // Cap boundary: 1000 DISTINCT numeric operation slots (0..=999; uint8
+    // key width past 127) accepted.
     let mut at_cap = root_execute_queries();
     at_cap.extend_from_slice(&MAP16_1000);
-    at_cap.extend(repeated(&e(), 1000));
+    at_cap.extend(distinct_slot_entries(1000));
     expect(
         &mut failures,
-        "1000 aliases accepted",
+        "1000 distinct slots accepted",
         &validate_numeric_request_caps(&at_cap),
         &Ok(()),
     );
 
-    // 1001 repeated numeric operation slots are refused, even when the
-    // map's occurrence count is not reduced by duplicate-key collapse.
+    // 1001 distinct numeric operation slots are refused: the occurrence cap
+    // fires before the 1001st entry's value is read.
     let mut over_cap = root_execute_queries();
     over_cap.extend_from_slice(&MAP16_1001);
-    over_cap.extend(repeated(&e(), 1001));
+    over_cap.extend(distinct_slot_entries(1001));
     expect_cap(
         &mut failures,
-        "1001 repeated slots refused",
+        "1001 distinct slots refused",
         &validate_numeric_request_caps(&over_cap),
         AliasCollection::Queries,
     );
 
-    // Truncated repeated-slot flood: 1000 complete entries, then only the
-    // 1001st numeric key. The cap error must dominate truncation.
+    // Truncated distinct-slot flood: 1000 complete entries, then only the
+    // 1001st key (slot 1001, uint8 width). The cap error must dominate
+    // truncation.
     let mut flood = root_execute_queries();
     flood.extend_from_slice(&MAP16_1001);
-    flood.extend(repeated(&e(), 1000));
-    flood.push(0x00); // 1001st key: numeric operation slot 0
+    flood.extend(distinct_slot_entries(1000));
+    flood.extend_from_slice(&[0xcc, 0xe9]); // 1001st key: slot 1001
     expect_cap(
         &mut failures,
-        "truncated duplicate flood",
+        "truncated distinct-slot flood",
         &validate_numeric_request_caps(&flood),
         AliasCollection::Queries,
     );
@@ -475,53 +496,48 @@ fn tx_execute_batch_field3_followed() {
 }
 
 #[test]
-fn interner_epoch_maps_capped() {
+fn retired_interner_epochs_refused_queries_capped() {
     let mut failures = Vec::new();
 
-    // 1001 distinct repo-name keys.
-    let mut distinct = root_execute_epochs();
-    distinct.extend_from_slice(&MAP16_1001);
-    for index in 0..1001usize {
-        distinct.extend(numbered_key(index));
-        distinct.push(0xc0); // nil epoch value
-    }
-    expect_cap(
+    // Retired interner_epochs tombstone (FK1 §B): an Execute frame whose
+    // batch map carries member 11 — the IDS-table id — is refused outright
+    // as Malformed before its payload (here a minimal one-entry {0: nil}
+    // map) is ever read.
+    let mut retired = root_execute_epochs();
+    retired.extend_from_slice(&[0x81, 0x00, 0xc0]); // {0: nil}
+    expect_error(
         &mut failures,
-        "1001 distinct epoch names refused",
-        &validate_numeric_request_caps(&distinct),
-        AliasCollection::InternerEpochs,
+        "retired interner_epochs refused",
+        &validate_numeric_request_caps(&retired),
+        NumericPreflightError::Malformed,
     );
 
-    // One repeated repo key 1001 times.
-    let mut repeated_key = root_execute_epochs();
-    repeated_key.extend_from_slice(&MAP16_1001);
-    for _ in 0..1001 {
-        repeated_key.extend_from_slice(&[0xa3, 0x64, 0x75, 0x70, 0xc0]);
-    }
-    expect_cap(
-        &mut failures,
-        "1001 repeated epoch name refused",
-        &validate_numeric_request_caps(&repeated_key),
-        AliasCollection::InternerEpochs,
-    );
-
-    // Exactly 1000 distinct repo names accepted.
-    let mut at_cap = root_execute_epochs();
+    // The LIVE queries member: exactly 1000 distinct numeric operation-slot
+    // entries accepted at the cap.
+    let mut at_cap = root_execute_queries();
     at_cap.extend_from_slice(&MAP16_1000);
-    for index in 0..1000usize {
-        at_cap.extend(numbered_key(index));
-        at_cap.push(0xc0);
-    }
+    at_cap.extend(distinct_slot_entries(1000));
     expect(
         &mut failures,
-        "1000 epoch names accepted",
+        "queries 1000 distinct slots accepted",
         &validate_numeric_request_caps(&at_cap),
         &Ok(()),
     );
 
+    // The 1001st distinct slot is refused with AliasCapExceeded(Queries).
+    let mut over_cap = root_execute_queries();
+    over_cap.extend_from_slice(&MAP16_1001);
+    over_cap.extend(distinct_slot_entries(1001));
+    expect_cap(
+        &mut failures,
+        "queries 1001 distinct slots refused",
+        &validate_numeric_request_caps(&over_cap),
+        AliasCollection::Queries,
+    );
+
     assert!(
         failures.is_empty(),
-        "interner epoch failures:\n{}",
+        "retired interner epochs / queries cap failures:\n{}",
         failures.join("\n")
     );
 }
@@ -795,15 +811,17 @@ fn every_strict_prefix_is_typed_error() {
 fn minimal_empty_key_flood_cap_dominates_truncation() {
     let mut failures = Vec::new();
 
-    // Byte recount: root prefix 11 + map16 header 3 + 1000 * 6 = 6014 at the
-    // boundary; the truncated flood adds only numeric operation slot 0
-    // (1 byte) for 6015 bytes total.
+    // Byte recount: root prefix 11 + map16 header 3 + key bytes (128 single
+    // fixint slots 0..=127 + 872 uint8 slots 128..=999 = 1872) + 1000 * 5 =
+    // 6886 at the boundary; the truncated flood adds only the 1001st key
+    // (slot 1001 as the uint8 pair cc e9, 2 bytes) for 6888 bytes total.
     let mut at_cap = root_execute_queries();
     at_cap.extend_from_slice(&MAP16_1000);
-    at_cap.extend(repeated(&minimal_entry(), 1000));
-    assert_eq!(at_cap.len(), 6014);
+    at_cap.extend(distinct_minimal_slot_entries(1000));
+    assert_eq!(at_cap.len(), 6886);
 
-    // Cap boundary: 1000 minimal entries (operation-slot key + the 5-byte QueryEntry) accepted.
+    // Cap boundary: 1000 minimal entries (distinct slot key + the 5-byte
+    // QueryEntry) accepted.
     expect(
         &mut failures,
         "1000 minimal entries accepted",
@@ -811,17 +829,18 @@ fn minimal_empty_key_flood_cap_dominates_truncation() {
         &Ok(()),
     );
 
-    // Minimal empty-key flood: the queries map declares 1001 entries, 1000
-    // complete entries follow, and only the 1001st numeric op slot 0 is
-    // physically present with no value. The 1001 keys are physically
-    // present, so the alias cap must be reported before the missing 1001st
-    // value is requested; the conservative minimum-bytes container check
-    // must not preempt it with Truncated.
+    // Minimal distinct-slot flood: the queries map declares 1001 entries,
+    // 1000 complete entries follow, and only the 1001st key (a DISTINCT
+    // slot — a duplicate slot key would be refused as Malformed before the
+    // cap is consulted) is physically present with no value. The 1001 keys
+    // are physically present, so the alias cap must be reported before the
+    // missing 1001st value is requested; the conservative minimum-bytes
+    // container check must not preempt it with Truncated.
     let mut flood = root_execute_queries();
     flood.extend_from_slice(&MAP16_1001);
-    flood.extend(repeated(&minimal_entry(), 1000));
-    flood.push(0x00); // 1001st key: numeric op slot 0
-    assert_eq!(flood.len(), 6015);
+    flood.extend(distinct_minimal_slot_entries(1000));
+    flood.extend_from_slice(&[0xcc, 0xe9]); // 1001st key: slot 1001
+    assert_eq!(flood.len(), 6888);
     expect_cap(
         &mut failures,
         "minimal empty-key flood",
@@ -840,16 +859,17 @@ fn minimal_empty_key_flood_cap_dominates_truncation() {
 fn alias_cap_stops_cursor_before_1001st_value() {
     let mut failures = Vec::new();
 
-    // 1001 physically complete numeric operation-slot keys with 1000 valid
-    // entries, then the 1001st key followed by a malformed `0xc1` marker and a huge trailing
-    // suffix. The alias pass must stop immediately after the 1001st key and
-    // return AliasCapExceeded(Queries) without reading the value or suffix.
+    // 1001 physically present DISTINCT numeric operation-slot keys with
+    // 1000 valid entries, then the 1001st key followed by a malformed
+    // `0xc1` marker and a huge trailing suffix. The alias pass must stop
+    // immediately after the 1001st key and return AliasCapExceeded(Queries)
+    // without reading the value or suffix.
     let mut stream = root_execute_queries();
     stream.extend_from_slice(&MAP16_1001);
-    stream.extend(repeated(&minimal_entry(), 1000));
-    assert_eq!(stream.len(), 6014);
-    stream.push(0x00); // 1001st key: numeric operation slot 0
-    let key_end = stream.len(); // 6015
+    stream.extend(distinct_minimal_slot_entries(1000));
+    assert_eq!(stream.len(), 6886);
+    stream.extend_from_slice(&[0xcc, 0xe9]); // 1001st key: slot 1001
+    let key_end = stream.len(); // 6888
     stream.push(0xc1); // malformed value marker after the key
     stream.extend(repeated(&[0xcb; 8], 64)); // huge suffix never read
 
@@ -872,7 +892,7 @@ fn alias_cap_stops_cursor_before_1001st_value() {
 
     // The public composed validator must agree: the same malformed suffix
     // must yield the aggregated AliasCapExceeded(Queries) at exactly the
-    // position where the 1001st alias key ends (6015).
+    // position where the 1001st alias key ends (6888).
     let composed = validate_numeric_request_caps(&stream);
     if composed != expected {
         failures.push(format!(
@@ -881,14 +901,14 @@ fn alias_cap_stops_cursor_before_1001st_value() {
             outcome(&composed)
         ));
     }
-    if key_end != 6015 {
-        failures.push(format!("1001st key end: got {key_end}, expected 6015"));
+    if key_end != 6888 {
+        failures.push(format!("1001st key end: got {key_end}, expected 6888"));
     }
-    if stream.len() != 6014 + 1 + 1 + 64 * 8 {
+    if stream.len() != 6886 + 2 + 1 + 64 * 8 {
         failures.push(format!(
             "stream length: got {}, expected {}",
             stream.len(),
-            6014 + 1 + 1 + 64 * 8
+            6886 + 2 + 1 + 64 * 8
         ));
     }
 

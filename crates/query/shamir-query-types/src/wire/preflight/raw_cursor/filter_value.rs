@@ -1,12 +1,13 @@
 //! Numeric `FilterValue` envelope walking: one-entry unsigned-keyed tag
 //! maps with per-tag payload dispatch (element-wise tag 6, executable tags
-//! 8–12 via their strict grammar modules, reactive tag 16, structurally
-//! skipped tags 13–15).
+//! 8–12 via their strict grammar modules, reactive tag 16, field-reference
+//! tag 7 via the strict `FieldTarget` grammar, structurally skipped tags
+//! 13–15).
 use super::cursor::{
     enter_level, is_map_marker, read_frame, read_unsigned_id, skip_value_at_depth, Frame,
     RawCursor, RawCursorError,
 };
-use super::grammar::{walk_cond, walk_filter_expr, walk_fn_call, walk_ref_step};
+use super::grammar::{walk_cond, walk_filter_expr, walk_fn_call, walk_id_path, walk_ref_step};
 
 /// Numeric [`FilterValue`] wire tags (`read/filter/filter_value.rs`, numeric
 /// serde): tag 0 is the bare unsigned `0` scalar; tags 1..=16 are one-entry
@@ -84,6 +85,21 @@ pub(super) fn walk_filter_value_payload(
             walk_filter_value_fd(cursor, array_level, fdepth)?;
         }
         return Ok(());
+    }
+    if tag == 7 {
+        // FieldRef: payload is exactly the one-entry {0: Target} map whose
+        // value is a nonempty IdPath array (field-id-wire.md row 4); the
+        // strict IdPath walk refuses zero field-id segments. Any other key
+        // or payload shape is refused.
+        let inner = enter_level(level)?;
+        match read_frame(cursor)? {
+            Frame::Map(1) => {}
+            _ => return Err(RawCursorError::Malformed),
+        }
+        if read_unsigned_id(cursor)? != 0 {
+            return Err(RawCursorError::Malformed);
+        }
+        return walk_id_path(cursor, inner);
     }
     if tag == 8 {
         // QueryRef: payload is exactly one RefStep map {0: op slot,

@@ -34,7 +34,7 @@ struct __WireCodecDbResponseVisibilityObservedPayload {
 }
 #[derive(serde::Serialize)]
 struct __WireCodecDbResponseAsOfVisibilityTimeoutRef<'__wire_codec> {
-    fault: &'__wire_codec Box<crate::wire::WireFault>,
+    fault: &'__wire_codec crate::wire::WireFault,
     requested: &'__wire_codec u64,
     visible_through: &'__wire_codec u64,
     blocking_version: &'__wire_codec u64,
@@ -173,7 +173,7 @@ struct __WireCodecDbResponseChangePasswordChallengePayload {
 #[derive(serde::Serialize)]
 struct __WireCodecDbResponseCursorPageRef<'__wire_codec> {
     cursor_id: &'__wire_codec CursorId,
-    page: &'__wire_codec Box<QueryResult>,
+    page: &'__wire_codec QueryResult,
     has_more: &'__wire_codec bool,
 }
 #[derive(serde::Deserialize)]

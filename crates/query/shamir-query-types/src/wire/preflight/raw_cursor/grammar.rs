@@ -30,7 +30,7 @@ fn skip_f32(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
 }
 
 /// Walk a nonempty array of unsigned ids (the bare `IdPath` wire form).
-fn walk_id_path(cursor: &mut RawCursor<'_>, level: usize) -> Result<(), RawCursorError> {
+pub(super) fn walk_id_path(cursor: &mut RawCursor<'_>, level: usize) -> Result<(), RawCursorError> {
     let inner = enter_level(level)?;
     let count = match read_frame(cursor)? {
         Frame::Array(count) if count > 0 => count,
@@ -87,7 +87,7 @@ fn walk_struct_fields(
 ) -> Result<(), RawCursorError> {
     let inner = enter_level(level)?;
     let entries = match read_frame(cursor)? {
-        Frame::Map(entries) if u64::try_from(entries).map_or(false, |n| n <= total) => entries,
+        Frame::Map(entries) if u64::try_from(entries).is_ok_and(|n| n <= total) => entries,
         _ => return Err(RawCursorError::Malformed),
     };
     let mut seen = 0u64;
@@ -365,9 +365,10 @@ fn walk_filter(
             },
             _ => Err(RawCursorError::Malformed),
         }),
-        // Fts: {0: Target, 1: query str, 2: mode str (serde default, always
-        // present), 3?: limit u32} — members 0..=2 required, 3 optional.
-        24 => walk_struct_fields(cursor, inner, 4, 0b111, |cursor, inner, key| match key {
+        // Fts: {0: Target, 1: query str, 2?: mode str (serde default:
+        // absent mode uses default_fts_mode), 3?: limit u32} — members 0
+        // (field) and 1 (query) required; 2 and 3 optional.
+        24 => walk_struct_fields(cursor, inner, 4, 0b011, |cursor, inner, key| match key {
             0 => walk_field_target(cursor, inner),
             1 | 2 => skip_str(cursor),
             3 => {
