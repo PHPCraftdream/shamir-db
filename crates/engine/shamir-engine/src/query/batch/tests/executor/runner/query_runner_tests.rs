@@ -1,12 +1,16 @@
 //! Tests for the `QueryRunner` struct (tx: None path).
 
+use std::rc::Rc;
+
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::query::Query;
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::{BatchLimits, EdgeKind, ResultEncoding};
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
 use shamir_types::codecs::interned::record_view_to_query_value;
+use shamir_types::core::interner::TouchInd;
 use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 
@@ -16,6 +20,36 @@ use crate::query::read::{QueryRecord, QueryResult};
 
 use super::super::common::setup_resolver;
 
+/// Field scope built from the REAL `users` table interner: every spelling the
+/// test writes or queries is touched there first, so builder-issued `FieldId`s
+/// match the ids the repo actually registers (persisted for the encode path).
+async fn users_interner_scope(
+    repo: &crate::repo::RepoInstance,
+    names: &[&str],
+) -> Rc<LocalFieldDictionary> {
+    let tbl = repo.get_table("users").await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in names {
+        let id = match interner.touch_ind(name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
+            .expect("valid field id");
+    }
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
+}
+
+fn repo_of(resolver: &super::super::common::TestResolver) -> crate::repo::RepoInstance {
+    resolver.db.get_repo(&resolver.repo).unwrap()
+}
+
+/// A fresh query bound to the interner-sourced dictionary scope.
+fn q(table: &str, scope: Rc<dyn FieldResolver>) -> Query {
+    Query::from(table).with_scope(scope)
+}
+
 // ============================================================================
 // QueryRunner struct — tx: None path
 // ============================================================================
@@ -23,16 +57,20 @@ use super::super::common::setup_resolver;
 #[tokio::test]
 async fn test_query_runner_none_tx_insert_and_read() {
     let resolver = setup_resolver().await;
+    let repo = repo_of(&resolver);
+    let scope = users_interner_scope(&repo, &["name", "age"]).await;
 
     // Insert via QueryRunner with tx: None
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("users").row(doc().set("name", "Eve").unwrap().set("age", 28).unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let insert_req = b.build();
-    let insert_entry = insert_req.queries.get("ins").unwrap().clone();
+    let insert_entry = insert_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params = shamir_types::types::common::new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
@@ -60,9 +98,9 @@ async fn test_query_runner_none_tx_insert_and_read() {
     // Read via QueryRunner with tx: None
     let mut b = Batch::new();
     b.id(2);
-    b.query("q", Query::from("users"));
+    b.try_query("q", q("users", scope.clone())).unwrap();
     let read_req = b.build();
-    let read_entry = read_req.queries.get("q").unwrap().clone();
+    let read_entry = read_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params2 = shamir_types::types::common::new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
@@ -97,11 +135,13 @@ async fn test_query_runner_none_tx_insert_and_read() {
 #[tokio::test]
 async fn insert_returning_id_encoding_yields_id_bytes() {
     let resolver = setup_resolver().await;
+    let repo = repo_of(&resolver);
+    let scope = users_interner_scope(&repo, &["name", "age", "city"]).await;
 
     // --- Id path: INSERT with ResultEncoding::Id ---
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins_id",
         write::insert("users").row(
             doc()
@@ -112,9 +152,11 @@ async fn insert_returning_id_encoding_yields_id_bytes() {
                 .set("city", "NYC")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let insert_req = b.build();
-    let insert_entry = insert_req.queries.get("ins_id").unwrap().clone();
+    let insert_entry = insert_req.queries.get(&OpSlot(0)).unwrap().clone();
     let empty_params = shamir_types::types::common::new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
@@ -183,9 +225,11 @@ async fn insert_returning_id_encoding_yields_id_bytes() {
 async fn insert_returning_id_vs_name_encoding_parity() {
     // --- Name path resolver ---
     let resolver_name = setup_resolver().await;
+    let repo_name = repo_of(&resolver_name);
+    let scope_name = users_interner_scope(&repo_name, &["name", "score"]).await;
     let mut b = Batch::new();
     b.id(10);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("users").row(
             doc()
@@ -194,9 +238,11 @@ async fn insert_returning_id_vs_name_encoding_parity() {
                 .set("score", 99_i64)
                 .unwrap(),
         ),
-    );
+        scope_name.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
-    let entry = req.queries.get("ins").unwrap().clone();
+    let entry = req.queries.get(&OpSlot(0)).unwrap().clone();
     let params = shamir_types::types::common::new_map();
     let mut runner_name = QueryRunner {
         resolver: &resolver_name,
@@ -227,9 +273,11 @@ async fn insert_returning_id_vs_name_encoding_parity() {
 
     // --- Id path resolver (fresh resolver so interner is independent) ---
     let resolver_id = setup_resolver().await;
+    let repo_id = repo_of(&resolver_id);
+    let scope_id = users_interner_scope(&repo_id, &["name", "score"]).await;
     let mut b2 = Batch::new();
     b2.id(11);
-    b2.insert(
+    b2.try_insert(
         "ins",
         write::insert("users").row(
             doc()
@@ -238,9 +286,11 @@ async fn insert_returning_id_vs_name_encoding_parity() {
                 .set("score", 99_i64)
                 .unwrap(),
         ),
-    );
+        scope_id.as_ref(),
+    )
+    .unwrap();
     let req2 = b2.build();
-    let entry2 = req2.queries.get("ins").unwrap().clone();
+    let entry2 = req2.queries.get(&OpSlot(0)).unwrap().clone();
     let params2 = shamir_types::types::common::new_map();
     let mut runner_id = QueryRunner {
         resolver: &resolver_id,

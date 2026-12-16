@@ -32,11 +32,21 @@ use shamir_engine::query::read::{
 };
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_funclib::scalar_resolver::ScalarResolver;
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OutputSlot};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::core::interner::{Interner, TouchInd};
 use shamir_types::types::common::{new_map, new_map_wc};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
+
+fn fid(interner: &Interner, name: &str) -> FieldId {
+    FieldId::new(interner.touch_ind(name).unwrap().into_key().id())
+        .expect("interner ids are nonzero")
+}
+
+fn field(interner: &Interner, name: &str) -> FieldTarget {
+    FieldTarget::Source(IdPath::new(vec![fid(interner, name)]).expect("paths are nonempty"))
+}
 
 fn make_record(interner: &Interner, idx: u32) -> InnerValue {
     let touch = |s: &str| match interner.touch_ind(s).unwrap() {
@@ -115,24 +125,24 @@ fn main() {
     let select_5 = Select {
         items: vec![
             SelectItem::Field {
-                path: vec!["id".to_string()],
-                alias: None,
+                path: field(interner, "id"),
+                alias: OutputSlot(0),
             },
             SelectItem::Field {
-                path: vec!["name".to_string()],
-                alias: None,
+                path: field(interner, "name"),
+                alias: OutputSlot(1),
             },
             SelectItem::Field {
-                path: vec!["age".to_string()],
-                alias: None,
+                path: field(interner, "age"),
+                alias: OutputSlot(2),
             },
             SelectItem::Field {
-                path: vec!["score".to_string()],
-                alias: None,
+                path: field(interner, "score"),
+                alias: OutputSlot(3),
             },
             SelectItem::Field {
-                path: vec!["email".to_string()],
-                alias: None,
+                path: field(interner, "email"),
+                alias: OutputSlot(4),
             },
         ],
         distinct: false,
@@ -185,7 +195,7 @@ fn main() {
     .unwrap();
     let order_by_single = OrderBy {
         items: vec![OrderByItem {
-            field: vec!["age".to_string()],
+            field: field(interner, "age"),
             direction: OrderDirection::Asc,
             nulls: None,
         }],
@@ -193,12 +203,12 @@ fn main() {
     let order_by_two = OrderBy {
         items: vec![
             OrderByItem {
-                field: vec!["age".to_string()],
+                field: field(interner, "age"),
                 direction: OrderDirection::Asc,
                 nulls: None,
             },
             OrderByItem {
-                field: vec!["name".to_string()],
+                field: field(interner, "name"),
                 direction: OrderDirection::Asc,
                 nulls: None,
             },

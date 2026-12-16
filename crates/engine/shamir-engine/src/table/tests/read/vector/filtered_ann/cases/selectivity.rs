@@ -34,6 +34,7 @@ async fn filtered_ann_50pct_selectivity_correct() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
+    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query_vec = vec![1.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let k = 10u32;
@@ -41,8 +42,8 @@ async fn filtered_ann_50pct_selectivity_correct() {
     let result = tbl
         .read(
             &ReadQuery::new("vecs").filter(qf::and(vec![
-                qf::vector_similarity("embedding", query_vec.clone(), k),
-                qf::eq("tag", "red"),
+                qf::vector_similarity(&*scope, "embedding", query_vec.clone(), k).unwrap(),
+                qf::eq(&*scope, "tag", "red").unwrap(),
             ])),
             &ctx,
         )
@@ -129,6 +130,7 @@ async fn filtered_ann_low_selectivity_finds_rare() {
     let interner = tbl.interner().get().await.unwrap();
     let refs = new_map();
     let ctx = FilterContext::new(interner, &refs);
+    let scope = super::super::shared::rows_scope(&tbl, &["embedding", "tag"]).await;
 
     let query_vec = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let k = 3u32;
@@ -136,8 +138,8 @@ async fn filtered_ann_low_selectivity_finds_rare() {
     let result = tbl
         .read(
             &ReadQuery::new("vecs").filter(qf::and(vec![
-                qf::vector_similarity("embedding", query_vec.clone(), k),
-                qf::eq("tag", "rare"),
+                qf::vector_similarity(&*scope, "embedding", query_vec.clone(), k).unwrap(),
+                qf::eq(&*scope, "tag", "rare").unwrap(),
             ])),
             &ctx,
         )

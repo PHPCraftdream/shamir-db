@@ -1,5 +1,6 @@
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::batch::BatchLimits;
+use shamir_query_types::batch::{BatchLimits, TransactionStatus};
+use shamir_query_types::wire::WireFault;
 use shamir_types::types::common::{new_map_wc, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -36,13 +37,18 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
     info: &shamir_query_types::batch::TransactionInfo,
     committed_iterations: Option<usize>,
 ) -> Option<BatchError> {
-    match info.status.as_str() {
-        "aborted" => {
+    let fault_text = |fault: &WireFault| format!("fault code {}", fault.code as u64);
+    match info.status {
+        TransactionStatus::Aborted => {
             let reason = info
                 .reason
-                .as_deref()
-                .unwrap_or("transactional body aborted");
-            let code = info.abort_code.as_deref().unwrap_or("transaction_aborted");
+                .as_ref()
+                .map(fault_text)
+                .unwrap_or_else(|| "transactional body aborted".to_owned());
+            let code = info
+                .abort_code
+                .map(|abort_code| abort_code.to_string())
+                .unwrap_or_else(|| "transaction_aborted".to_owned());
             match committed_iterations {
                 Some(n) if n > 0 => Some(BatchError::query_coded(
                     alias,
@@ -56,10 +62,14 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                     "transaction_aborted",
                     format!("{reason} (abort code {code})"),
                 )),
-                _ => Some(BatchError::query_coded(alias, code, reason)),
+                _ => Some(BatchError::query_coded(
+                    alias,
+                    code.as_str(),
+                    reason.as_str(),
+                )),
             }
         }
-        "indeterminate" => Some(match info.commit_version {
+        TransactionStatus::Indeterminate => Some(match info.commit_version {
             Some(commit_version) => BatchError::WalOutcomeUnknown {
                 alias: alias.to_string(),
                 commit_version,
@@ -68,27 +78,21 @@ pub(in crate::query::batch) fn transactional_body_outcome_error(
                 alias,
                 "wal_requires_reopen",
                 info.reason
-                    .as_deref()
-                    .or(info.error.as_deref())
-                    .unwrap_or("transactional body commit outcome is unknown"),
+                    .as_ref()
+                    .or(info.error.as_ref())
+                    .map(fault_text)
+                    .unwrap_or_else(|| "transactional body commit outcome is unknown".to_owned()),
             ),
         }),
-        "committed" if info.error.is_some() => Some(BatchError::query_coded(
+        TransactionStatus::Committed if info.error.is_some() => Some(BatchError::query_coded(
             alias,
             "wal_durability",
             info.error
-                .as_deref()
-                .unwrap_or("synced flush failed after commit"),
+                .as_ref()
+                .map(fault_text)
+                .unwrap_or_else(|| "synced flush failed after commit".to_owned()),
         )),
-        "committed" => None,
-        _ => Some(BatchError::query_coded(
-            alias,
-            "internal",
-            format!(
-                "transactional body returned unrecognised transaction status '{}'",
-                info.status
-            ),
-        )),
+        TransactionStatus::Committed => None,
     }
 }
 
@@ -118,18 +122,18 @@ pub(crate) fn effective_max_iterations(limits: &BatchLimits) -> usize {
 /// the dependent op's `FilterContext`. Only edges with a real `$query`
 /// reference (`EdgeKind::DataFlow` or `EdgeKind::Both`) resolve to data.
 pub(in crate::query::batch) fn build_resolved_refs(
-    all_results: &TMap<String, QueryResult>,
-    provenance: Option<&TMap<String, shamir_query_types::batch::EdgeKind>>,
-) -> TMap<String, QueryResult> {
+    all_results: &TMap<u64, QueryResult>,
+    provenance: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
+) -> TMap<u64, QueryResult> {
     let cap = provenance.map_or(0, |p| p.len());
     let mut refs = new_map_wc(cap);
     if let Some(provenance) = provenance {
-        for (dep_alias, kind) in provenance {
+        for (dep_slot, kind) in provenance {
             if !kind.is_data_flow() {
                 continue;
             }
-            if let Some(result) = all_results.get(dep_alias) {
-                refs.insert(dep_alias.clone(), result.clone());
+            if let Some(result) = all_results.get(dep_slot) {
+                refs.insert(*dep_slot, result.clone());
             }
         }
     }
@@ -158,14 +162,14 @@ pub(in crate::query::batch) fn skipped_query_result() -> QueryResult {
 /// (a plain `after` edge), `B` running or not running is independent of
 /// whether `A` ran.
 fn has_skipped_data_flow_dep(
-    all_results: &TMap<String, QueryResult>,
-    provenance: Option<&TMap<String, shamir_query_types::batch::EdgeKind>>,
+    all_results: &TMap<u64, QueryResult>,
+    provenance: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
 ) -> bool {
     let Some(provenance) = provenance else {
         return false;
     };
-    provenance.iter().any(|(dep_alias, kind)| {
-        kind.is_data_flow() && all_results.get(dep_alias).is_some_and(|r| r.skipped)
+    provenance.iter().any(|(dep_slot, kind)| {
+        kind.is_data_flow() && all_results.get(dep_slot).is_some_and(|r| r.skipped)
     })
 }
 
@@ -183,10 +187,10 @@ fn has_skipped_data_flow_dep(
 /// or evaluating `entry.when` at all.
 pub(in crate::query::batch) fn resolve_skip(
     entry: &QueryEntry,
-    all_results: &TMap<String, QueryResult>,
-    provenance: Option<&TMap<String, shamir_query_types::batch::EdgeKind>>,
-    resolved_refs: &TMap<String, QueryResult>,
-    params: &TMap<String, QueryValue>,
+    all_results: &TMap<u64, QueryResult>,
+    provenance: Option<&TMap<u64, shamir_query_types::batch::EdgeKind>>,
+    resolved_refs: &TMap<u64, QueryResult>,
+    params: &TMap<u64, QueryValue>,
     scalars: ScalarResolver,
 ) -> bool {
     // Cascade: a genuine (DataFlow/Both) dependency was itself skipped.
