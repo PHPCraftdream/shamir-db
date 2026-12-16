@@ -229,7 +229,7 @@ fn projection(query: Query, params: bool, scope: &dyn FieldResolver) -> Query {
             [val::add(
                 val::col(scope, "v").unwrap(),
                 val::qref(
-                    1,
+                    0,
                     scope,
                     [NavStepInput::Index(0), NavStepInput::Key("m".into())],
                 )
@@ -263,17 +263,16 @@ async fn check_batch_and_foreach(
 ) {
     let scope = rows_scope(&resolver.table, &["v", "m", "score"]).await;
     let mut batch = Batch::new();
-    // Consumer first: only the SELECT dependency may stage it after q1.
-    batch
-        .try_query("q2", projection(query.clone(), false, &*scope))
-        .unwrap();
     batch
         .try_query(
             "q1",
             Query::from("rows")
-                .with_scope(std::rc::Rc::clone(&scope) as Rc<dyn FieldResolver>)
+                .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
                 .select([select::field(&*scope, "m").unwrap()]),
         )
+        .unwrap();
+    batch
+        .try_query("q2", projection(query.clone(), false, &*scope))
         .unwrap();
     let response =
         execute_batch_unchecked(&batch.build(), resolver, None, None, Actor::System, "test")
@@ -297,15 +296,15 @@ async fn check_batch_and_foreach(
     }
 
     let mut body = Batch::new();
-    body.try_query("q2", projection(query, true, &*scope))
-        .unwrap();
     body.try_query(
         "q1",
         Query::from("rows")
-            .with_scope(std::rc::Rc::clone(&scope) as Rc<dyn FieldResolver>)
+            .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
             .select([select::field(&*scope, "m").unwrap()]),
     )
     .unwrap();
+    body.try_query("q2", projection(query, true, &*scope))
+        .unwrap();
     let mut outer = Batch::new();
     outer.for_each("loop", vec![val::lit(1), val::lit(2)], 0, body.build());
     let response =

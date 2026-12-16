@@ -21,22 +21,37 @@ use shamir_types::types::common::new_map;
 use std::rc::Rc;
 
 async fn rows_scope(table: &crate::table::TableManager) -> Rc<LocalFieldDictionary> {
+    // Row fields plus every nav-key spelling used by qref steps below.
+    let fields = [
+        "name",
+        "status",
+        "age",
+        "score",
+        "min_score",
+        "min_age",
+        "cutoff",
+        "score_threshold",
+        "max_age",
+        "min",
+        "max",
+        "allowed",
+        "threshold",
+        "val",
+        "n",
+        "s",
+    ];
     let interner = table.interner().get().await.unwrap();
-    let pairs: Vec<(&str, FieldId)> = ["name", "status", "age", "score"]
+    let pairs: Vec<(&str, FieldId)> = fields
         .iter()
         .map(|name| {
             (
                 *name,
-                FieldId::new(
-                    interner
-                        .get_ind(name)
-                        .unwrap_or_else(|| panic!("field {name:?} not interned for test query"))
-                        .id(),
-                )
-                .expect("nonzero field id"),
+                FieldId::new(interner.touch_ind(name).unwrap().into_key().id())
+                    .expect("nonzero field id"),
             )
         })
         .collect();
+    table.interner().persist().await.unwrap();
     Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
 }
 
