@@ -46,6 +46,7 @@ use shamir_types::core::interner::{InternerKey, TouchInd};
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
+use crate::index2::backend::{IndexQuery, IndexResult};
 use crate::repo::repo_instance::RepoInstance;
 use crate::repo::repo_types::BoxRepo;
 use crate::table::TableConfig;
@@ -146,7 +147,6 @@ async fn dropped_tx_vector_index_leaves_no_postings() {
     // Non-tx search for the staged vector. Pre-fix, the HNSW graph
     // would surface the rolled-back rid; post-fix, only `anchor_rid`
     // should appear because the staged vector lives in per-tx state.
-    use crate::index2::backend::{IndexQuery, IndexResult};
     let result = backend
         .lookup(IndexQuery::Vector {
             vec: vec![1.0, 0.0, 0.0],
