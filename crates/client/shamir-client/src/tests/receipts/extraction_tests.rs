@@ -7,16 +7,18 @@ use std::collections::BTreeMap;
 use shamir_collections::TMap;
 use shamir_query_types::batch::{
     BatchOp, BatchRequest, BatchResponse, ForEachOp, QueryEntry, ResultEncoding, TransactionInfo,
-    VisibilityPendingReason, VisibilityState,
+    TransactionStatus, VisibilityPendingReason, VisibilityState,
 };
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{OpSlot, QueryResultValue};
-use shamir_types::types::value::QueryValue;
+use shamir_query_types::read::BindingSlot;
+use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::query_result::QueryResultValue;
+
+use shamir_query_types::write::DVal;
 
 use crate::builder::batch::Batch;
-use crate::builder::write::insert;
-use crate::builder::write::Insert;
-use crate::{extract_receipts, ClientError};
+use crate::builder::write::{Insert, doc, insert};
+use crate::{ClientError, extract_receipts};
 
 const BIG: u64 = 9_007_199_254_740_993; // 2^53 + 1
 
@@ -28,13 +30,43 @@ fn pending(visible_through: u64, reason: VisibilityPendingReason) -> VisibilityS
     }
 }
 
+/// Always-resolving dictionary scope (FNV-1a of the spelling, mirroring the
+/// query-builder test dictionary): these inserts are structural fixtures,
+/// not dictionary-semantics probes.
+struct FixtureDict;
+
+impl shamir_query_builder::dict::FieldResolver for FixtureDict {
+    fn field(
+        &self,
+        name: &str,
+    ) -> Result<shamir_query_types::read::FieldId, shamir_query_builder::dict::DictError> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in name.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        shamir_query_types::read::FieldId::new(hash)
+            .ok_or(shamir_query_builder::dict::DictError::InvalidFieldId(hash))
+    }
+}
+
 fn two_write_batch() -> BatchRequest {
     let mut batch = Batch::new();
-    batch.insert("w1", insert("items").row(QueryValue::Null));
-    batch.insert(
-        "w2",
-        Insert::with_repo("hot", "sessions").row(QueryValue::Null),
-    );
+    let scope = FixtureDict;
+    batch
+        .try_insert(
+            "w1",
+            insert("items").row(doc().set_dval("f", DVal::Null)),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
+    batch
+        .try_insert(
+            "w2",
+            Insert::with_repo("hot", "sessions").row(doc().set_dval("f", DVal::Null)),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
     batch.build()
 }
 
@@ -146,7 +178,7 @@ fn aborted_receipts_stay_typed_outcomes() {
     let Err(ClientError::TransactionOutcome(info)) = result else {
         panic!("expected typed outcome: {result:?}");
     };
-    assert_eq!(info.status, "aborted");
+    assert_eq!(info.status, TransactionStatus::Aborted);
 }
 
 /// The typed nested result shape: a row-less `QueryResult` shell carrying
@@ -166,7 +198,13 @@ fn nested_shell(
 
 fn inner_batch_with(alias: &str) -> shamir_query_types::batch::BatchRequest {
     let mut batch = Batch::new();
-    batch.insert(alias, insert("items").row(QueryValue::Null));
+    batch
+        .try_insert(
+            alias,
+            insert("items").row(doc().set_dval("f", DVal::Null)),
+            &FixtureDict,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
     batch.build()
 }
 
@@ -264,7 +302,7 @@ fn for_each_nested_receipts_surface_with_iteration_paths_and_no_repo() {
         OpSlot(0),
         entry(BatchOp::ForEach(ForEachOp {
             over: FilterValue::Array(vec![FilterValue::Int(1), FilterValue::Int(2)]),
-            bind_row: "row".into(),
+            bind_row: BindingSlot(0),
             batch: inner_batch_with("w"),
         })),
     );
@@ -307,8 +345,21 @@ fn nested_positions_above_i64_max_decode_from_decimal_strings() {
     // QueryValue::Big — a decimal string on the wire. The tolerant nested
     // decoder must accept them (u64::MAX and 2^53+1).
     let mut inner = Batch::new();
-    inner.insert("max", insert("items").row(QueryValue::Null));
-    inner.insert("big", insert("items").row(QueryValue::Null));
+    let scope = FixtureDict;
+    inner
+        .try_insert(
+            "max",
+            insert("items").row(doc().set_dval("f", DVal::Null)),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
+    inner
+        .try_insert(
+            "big",
+            insert("items").row(doc().set_dval("f", DVal::Null)),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
     let mut queries = TMap::default();
     queries.insert(
         OpSlot(0),
@@ -353,7 +404,7 @@ fn application_value_maps_are_never_treated_as_receipts() {
     // yield NOTHING (descent only happens under container request ops).
     // Non-container READ entry (a real query op through the builder).
     let mut batch = Batch::new();
-    batch.query("w1", crate::builder::Query::from("items"));
+    batch.query("w1", crate::builder::Query::from("items").unwrap_build());
     let request = batch.build();
     // Application data shaped like the old walker's target: an unresolved
     // value MAP whose MEMBER carries its own valid-looking receipt.

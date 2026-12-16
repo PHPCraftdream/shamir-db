@@ -13,15 +13,37 @@ use futures::poll;
 use shamir_collections::new_map;
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::write::doc;
 use shamir_query_types::batch::{BatchOp, BatchResponse};
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse};
+use shamir_query_types::write::DVal;
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 use shamir_types::mpack;
 use shamir_types::types::value::Value;
 use tokio::io::{duplex, split};
 use tokio::sync::oneshot;
+
+/// Always-resolving dictionary scope (FNV-1a of the spelling, mirroring the
+/// query-builder test dictionary): rows are lowered through the fixture
+/// scope explicitly, as the typed builder contract requires.
+struct FixtureDict;
+
+impl shamir_query_builder::dict::FieldResolver for FixtureDict {
+    fn field(
+        &self,
+        name: &str,
+    ) -> Result<shamir_query_types::read::FieldId, shamir_query_builder::dict::DictError> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in name.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        shamir_query_types::read::FieldId::new(hash)
+            .ok_or(shamir_query_builder::dict::DictError::InvalidFieldId(hash))
+    }
+}
 
 use crate::client::LifecycleHooks;
 use crate::Client;
@@ -284,14 +306,23 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
         write_frame(&mut s2c_server, &bytes).await.unwrap();
     });
     let mut batch = Batch::new();
-    batch.insert(
-        "a",
-        shamir_query_builder::write::Insert::with_repo("repo_a", "items").row(mpack!({"alpha": 1})),
-    );
-    batch.insert(
-        "b",
-        shamir_query_builder::write::Insert::with_repo("repo_b", "items").row(mpack!({"beta": 2})),
-    );
+    let scope = FixtureDict;
+    batch
+        .try_insert(
+            "a",
+            shamir_query_builder::write::Insert::with_repo("repo_a", "items")
+                .row(doc().set_dval("alpha", DVal::Int(1))),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
+    batch
+        .try_insert(
+            "b",
+            shamir_query_builder::write::Insert::with_repo("repo_b", "items")
+                .row(doc().set_dval("beta", DVal::Int(2))),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
     let response = client
         .execute_with_touch("ic", batch.build())
         .await
@@ -379,12 +410,17 @@ async fn rv_client_2f6c51ab_real_execute_with_touch_onconflict_no_touch_no_id_en
         panic!("expected an insert Execute frame");
     });
     let mut batch = Batch::new();
-    batch.insert(
-        "a",
-        shamir_query_builder::write::Insert::with_repo("main", "items")
-            .row(mpack!({ "sku": "x" }))
-            .on_conflict_select(["sku"]),
-    );
+    let scope = FixtureDict;
+    batch
+        .try_insert(
+            "a",
+            shamir_query_builder::write::Insert::with_repo("main", "items")
+                .row(doc().set_dval("sku", DVal::String("x".to_owned())))
+                .on_conflict_select(&scope, ["sku"])
+                .expect("conflict target resolves through the fixture dictionary"),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
     let response = client
         .execute_with_touch("ic", batch.build())
         .await
@@ -453,12 +489,17 @@ async fn rv_client_caller_id_onconflict_preserves_encoding_without_touch() {
     });
 
     let mut batch = Batch::new();
-    batch.insert(
-        "a",
-        shamir_query_builder::write::Insert::with_repo("main", "items")
-            .row(mpack!({ "sku": "x" }))
-            .on_conflict_select(["sku"]),
-    );
+    let scope = FixtureDict;
+    batch
+        .try_insert(
+            "a",
+            shamir_query_builder::write::Insert::with_repo("main", "items")
+                .row(doc().set_dval("sku", DVal::String("x".to_owned())))
+                .on_conflict_select(&scope, ["sku"])
+                .expect("conflict target resolves through the fixture dictionary"),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
     let mut batch = batch.build();
     batch.result_encoding = shamir_query_types::batch::ResultEncoding::Id;
     client.execute_with_touch("ic", batch).await.unwrap();

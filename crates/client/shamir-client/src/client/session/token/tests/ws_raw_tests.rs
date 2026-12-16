@@ -392,7 +392,7 @@ async fn named_batch_frame_bytes_pin() {
     assert_eq!(message, expected);
 
     let batch_response = shamir_query_types::batch::BatchResponse {
-        id: shamir_types::types::value::QueryValue::Null,
+        id: 0,
         results: TMap::default(),
         execution_plan: Vec::new(),
         edge_provenance: TMap::default(),

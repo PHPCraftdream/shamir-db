@@ -7,7 +7,7 @@
 //! id). Ordinary slots stay on the generic decode untouched; a lookalike
 //! value at a non-designated slot stays data.
 
-use shamir_query_types::read::QueryResultValue;
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::subscription_wire::{CheckedGrant, SubscriptionResultValue};
 use shamir_query_types::wire::DbResponse;
 

@@ -45,7 +45,7 @@ async fn rust_migration_lost_apply_response_queries_status_without_replay() {
             .expect("peer reads the preflight status request");
         let (slot, op) = single_admin_op(&request);
         assert!(is_status(&op), "preflight is the typed status operation");
-        seen.push(op);
+        seen.push(op.clone());
         respond_admin_payload(&mut server_writer, rid, slot, &op, empty_journal_value()).await;
         // 2. The single apply send: receive it, then deterministically DROP
         //    the response side without answering.
@@ -127,7 +127,7 @@ async fn rust_migration_lost_apply_response_queries_status_without_replay() {
             .expect("resolver peer reads the status query");
         let (slot, op) = single_admin_op(&request);
         assert!(is_status(&op), "resolution is a read-only status query");
-        seen.push(op);
+        seen.push(op.clone());
         respond_admin_payload(&mut resolve_writer, rid, slot, &op, later_applied).await;
         (seen, resolve_reader)
     });
@@ -281,7 +281,7 @@ async fn rust_migration_resolver_reports_in_doubt_with_reason_for_matching_in_fl
             .expect("resolver peer reads the status query");
         let (slot, op) = single_admin_op(&request);
         assert!(is_status(&op), "resolution is a read-only status query");
-        seen.push(op);
+        seen.push(op.clone());
         respond_admin_payload(&mut resolve_writer, rid, slot, &op, in_doubt_head).await;
         seen
     });

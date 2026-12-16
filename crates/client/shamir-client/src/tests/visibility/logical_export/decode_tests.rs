@@ -175,7 +175,7 @@ async fn start_export_sends_typed_op_and_decodes_receipt() {
         let (envelope_db, slot, op) = export_op(&request);
         assert_eq!(envelope_db, ENVELOPE_DB, "envelope db is the placeholder");
         assert_eq!(slot, OpSlot(0), "the single op is assigned slot 0");
-        let BatchOp::StartExport(start) = op else {
+        let BatchOp::StartExport(start) = &op else {
             panic!("expected a typed StartExport op");
         };
         assert_eq!(start.database, "live-db");

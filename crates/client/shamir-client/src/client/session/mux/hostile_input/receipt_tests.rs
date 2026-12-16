@@ -13,24 +13,28 @@
 use std::collections::BTreeMap;
 
 use shamir_collections::TMap;
+use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_types::batch::{
-    BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding, SubBatchOp,
+    BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding, SubBatchOp, TransactionStatus,
 };
-use shamir_query_types::read::{OpSlot, QueryResultValue};
-use shamir_types::types::value::QueryValue;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::FieldId;
+use shamir_query_types::read::OpSlot;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
+use shamir_query_types::write::DVal;
 
 use crate::builder::batch::Batch;
-use crate::builder::write::insert;
+use crate::builder::write::{doc, insert};
 use crate::visibility::{TransactionInfo, VisibilityPendingReason, VisibilityState};
 use crate::{extract_receipts, ClientError};
 
 fn wire_receipt() -> TransactionInfo {
     TransactionInfo {
         tx_id: 9,
-        status: "committed".to_owned(),
+        status: TransactionStatus::Committed,
         reason: None,
-        abort_code: Some("conflict".to_owned()),
-        error: Some("row conflict".to_owned()),
+        abort_code: Some(WireFaultCode::ConflictingBinding as u64),
+        error: Some(WireFault::code(WireFaultCode::UniqueViolation)),
         snapshot_version: Some(4),
         commit_version: Some(5),
         materialized: true,
@@ -45,10 +49,10 @@ fn wire_receipt() -> TransactionInfo {
 fn expected() -> TransactionInfo {
     TransactionInfo {
         tx_id: 9,
-        status: "committed".to_owned(),
+        status: TransactionStatus::Committed,
         reason: None,
-        abort_code: Some("conflict".to_owned()),
-        error: Some("row conflict".to_owned()),
+        abort_code: Some(WireFaultCode::ConflictingBinding as u64),
+        error: Some(WireFault::code(WireFaultCode::UniqueViolation)),
         snapshot_version: Some(4),
         commit_version: Some(5),
         materialized: true,
@@ -69,9 +73,31 @@ fn nested_shell(receipt: TransactionInfo) -> shamir_query_types::read::QueryResu
     }
 }
 
+/// Always-resolving dictionary scope (FNV-1a of the spelling, mirroring the
+/// query-builder test dictionary): the nested insert here is a structural
+/// fixture, not a dictionary-semantics probe.
+struct FixtureDict;
+
+impl FieldResolver for FixtureDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in name.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        FieldId::new(hash).ok_or(DictError::InvalidFieldId(hash))
+    }
+}
+
 fn sub_batch_request() -> BatchRequest {
     let mut inner = Batch::new();
-    inner.insert("n", insert("items").row(QueryValue::Null));
+    inner
+        .try_insert(
+            "n",
+            insert("items").row(doc().set_dval("f", DVal::Null)),
+            &FixtureDict,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
     let mut queries = TMap::default();
     queries.insert(
         OpSlot(0),

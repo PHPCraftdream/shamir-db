@@ -534,9 +534,26 @@ pub(crate) fn predecessor_value(
 /// One valid version-1 body built from the typed DDL builders (an admitted
 /// `create_index` operation).
 pub(crate) fn body(id: &str, ordinal: u64) -> SchemaMigrationBody {
+    // Local lowering scope: the migration body builder is pure, so field
+    // spellings resolve against a deterministic in-test dictionary
+    // (each name maps to a distinct nonzero id derived from its length).
+    struct LenScope;
+    impl shamir_query_builder::dict::FieldResolver for LenScope {
+        fn field(
+            &self,
+            name: &str,
+        ) -> Result<shamir_query_types::read::FieldId, shamir_query_builder::dict::DictError>
+        {
+            let id = name.len() as u64 + 1;
+            shamir_query_types::read::FieldId::new(id)
+                .ok_or(shamir_query_builder::dict::DictError::InvalidFieldId(id))
+        }
+    }
     SchemaMigration::new(id, ordinal, format!("migration {ordinal}"))
-        .op(ddl::create_index(format!("ix_{id}"), "t").build())
-        .expect("create_index is an admitted migration operation")
+        .op(ddl::create_index(format!("ix_{id}"), "t")
+            .build(&LenScope)
+            .expect("create_index is an admitted migration operation"))
+        .expect("typed body validates")
         .build()
         .expect("typed body validates")
 }

@@ -3,7 +3,8 @@
 //! containers.
 
 use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry};
-use shamir_query_types::read::{OpSlot, QueryResult, QueryResultValue};
+use shamir_query_types::read::query_result::{QueryResult, QueryResultValue};
+use shamir_query_types::read::OpSlot;
 
 use super::alias_receipt::AliasReceipt;
 use crate::visibility::CommitResult;

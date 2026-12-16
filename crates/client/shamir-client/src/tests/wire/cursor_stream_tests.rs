@@ -17,7 +17,7 @@ async fn empty_first_page_publishes_cursor_before_fetch_completes() {
     let (client_io, mut server_io) = tokio::io::duplex(65536);
     let (reader, writer) = tokio::io::split(client_io);
     let client = Client::for_test(reader, writer, crate::client::LifecycleHooks::default());
-    let mut stream = client.stream_cursor("db", Query::from("items").build(), 2);
+    let mut stream = client.stream_cursor("db", Query::from("items").unwrap_build(), 2);
     {
         let server = async {
             let frame = read_frame(&mut server_io, MAX_FRAME_SIZE_DEFAULT)

@@ -7,10 +7,12 @@
 //! named projection.
 
 use shamir_query_builder::batch::{Batch, Subscribe};
-use shamir_query_types::read::{OpSlot, QueryResultValue};
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::OpSlot;
 use shamir_query_types::subscription_wire::{
     SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
 };
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 
 use crate::client::api::decode_db_response_checked;
 use crate::client::subscription::expected_slots;
@@ -29,9 +31,10 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The §2 active-grant value bytes (sub 7), from the shared wire oracle.
 const GRANTED_VALUE: &str = "81098300c301010207";
-/// The §2 per-alias cap-refusal value bytes (sources 1, error text) —
-/// shared vector `subresultvalue-grant-cap-refusal`.
-const REFUSAL_VALUE: &str = "81098300c3010103d92d737562736372697074696f6e206c696d697420726561636865642028312070657220636f6e6e656374696f6e29";
+/// The §2 per-alias cap-refusal value bytes (sources 1, typed fault) —
+/// shared vector `subresultvalue-grant-cap-refusal` (numeric-only fault
+/// contract: code 10, no diagnostic string).
+const REFUSAL_VALUE: &str = "81098300c30101038100";
 /// The §2 unsubscribe-echo value bytes (u64::MAX).
 const UNSUB_MAX_VALUE: &str = "810a8200c301cfffffffffffffffff";
 
@@ -80,7 +83,7 @@ fn decode(
 
 /// Granted + cap refusal in one batch: both CHECKED slots are projected
 /// into the named values (granted carries `sub`; the refusal carries the
-/// error text and no sub), and the exact ids come from the checked
+/// typed fault and no sub), and the exact ids come from the checked
 /// grants.
 #[test]
 fn granted_and_refusal_project_the_typed_values() {
@@ -109,12 +112,9 @@ fn granted_and_refusal_project_the_typed_values() {
     assert_eq!(
         response.results[&OpSlot(1)].value,
         Some(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(
-            SubscribeGrant::refused(
-                1,
-                "subscription limit reached (1 per connection)".to_owned()
-            )
+            SubscribeGrant::refused(1, WireFault::code(WireFaultCode::Internal))
         ))),
-        "cap refusal projects error text and no sub"
+        "cap refusal projects the typed fault and no sub"
     );
 }
 

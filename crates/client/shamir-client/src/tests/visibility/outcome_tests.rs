@@ -125,7 +125,7 @@ fn rv_wal_3b29232e_indeterminate_keeps_error_classification() {
     let Err(ClientError::TransactionOutcome(outcome)) = result else {
         panic!("expected indeterminate outcome error: {result:?}");
     };
-    assert_eq!(outcome.status, "indeterminate");
+    assert_eq!(outcome.status, TransactionStatus::Indeterminate);
     assert_eq!(outcome.commit_version, Some(9));
 
     let bytes = rmp_serde::to_vec_named(&DbResponse::TxCommitted {

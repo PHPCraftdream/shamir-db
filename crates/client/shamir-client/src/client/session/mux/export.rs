@@ -144,7 +144,7 @@ impl Client {
         let batch = batch
             .try_build()
             .map_err(crate::error::client_batch_error)?;
-        let (response, codec) = self
+        let (response, _codec) = self
             .roundtrip_with_codec(&DbRequest::Execute {
                 query_version: CURRENT_QUERY_LANG_VERSION,
                 db: db.to_string(),
@@ -199,6 +199,14 @@ fn export_receipt<T: DeserializeOwned + ExportReceiptDto>(
         QueryRecord::IdBytes(_) | QueryRecord::Inserted(_) => Err(ClientError::Protocol(format!(
             "{alias} payload is not a typed receipt record"
         ))),
+        // Numeric row tags 22/23/25 carry application rows, never a
+        // receipt DTO — the typed record-slot envelope is the only
+        // sanctioned carrier, so refuse these without guessing.
+        QueryRecord::Full(..) | QueryRecord::Projection(..) | QueryRecord::Result(..) => {
+            Err(ClientError::Protocol(format!(
+                "{alias} numeric row record is not a typed receipt record"
+            )))
+        }
     }
 }
 

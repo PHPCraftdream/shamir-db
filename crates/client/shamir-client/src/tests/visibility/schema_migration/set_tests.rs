@@ -10,6 +10,7 @@ use shamir_query_builder::wire::schema_migration::SchemaMigration;
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationBody, SchemaMigrationError, SchemaMigrationOp,
 };
+use shamir_query_types::read::{FieldId, IdPath};
 use shamir_types::types::value::QueryValue;
 
 use crate::schema_migration::{ApplicationMigrationSet, MigrationError};
@@ -90,6 +91,21 @@ fn rust_migration_set_rejects_gap_order_and_duplicate_before_any_send() {
     assert_eq!(migration_set(&["a", "b"]).len(), 2);
 }
 
+/// Deterministic in-test dictionary: each spelling maps to a distinct
+/// nonzero id derived from its length (typed `field()` lowering contract).
+struct LenScope;
+
+impl shamir_query_builder::dict::FieldResolver for LenScope {
+    fn field(
+        &self,
+        name: &str,
+    ) -> Result<shamir_query_types::read::FieldId, shamir_query_builder::dict::DictError> {
+        let id = name.len() as u64 + 1;
+        shamir_query_types::read::FieldId::new(id)
+            .ok_or(shamir_query_builder::dict::DictError::InvalidFieldId(id))
+    }
+}
+
 /// The admitted functional-index subset (`lower`, `upper`, `trim`,
 /// `length`, NO arguments — the only forms the server demonstrably builds
 /// and serves lookups with) passes the LOCAL typed set construction:
@@ -97,11 +113,16 @@ fn rust_migration_set_rejects_gap_order_and_duplicate_before_any_send() {
 /// holds the body before any client or connection exists.
 #[test]
 fn rust_migration_set_accepts_built_in_functional_index_without_args() {
+    // Lowering scope: "email" resolves to id 6 (deterministic in-test
+    // dictionary; the emitted DTO keeps the lowered single-step IdPath).
+    let lowered_email =
+        IdPath::new(vec![FieldId::new(u64::from("email".len()) + 1).unwrap()]).unwrap();
     for functional_op in ["lower", "upper", "trim", "length"] {
+        let op = ddl::create_index("ix_email", "users")
+            .functional(&LenScope, vec![String::from("email")], functional_op)
+            .expect("typed functional constructor builds");
         let body = SchemaMigration::new("mig_func", 1, "functional index")
-            .op(ddl::create_index("ix_email", "users")
-                .functional(vec![String::from("email")], functional_op)
-                .expect("typed functional constructor builds"))
+            .op(op)
             .expect("create_index is an admitted migration operation")
             .build()
             .unwrap_or_else(|error| panic!("{functional_op} must be admitted, got {error:?}"));
@@ -110,7 +131,7 @@ fn rust_migration_set_accepts_built_in_functional_index_without_args() {
             panic!("expected a typed create_index operation")
         };
         assert_eq!(create_index.functional_op.as_deref(), Some(functional_op));
-        assert_eq!(create_index.fields, vec![vec![String::from("email")]]);
+        assert_eq!(create_index.fields, vec![lowered_email.clone()]);
         let set = ApplicationMigrationSet::new(vec![body])
             .unwrap_or_else(|error| panic!("{functional_op} set must construct, got {error:?}"));
         assert_eq!(set.len(), 1);
@@ -122,10 +143,11 @@ fn rust_migration_set_accepts_built_in_functional_index_without_args() {
 /// constructor cannot carry the refused forms, and normalizes an empty
 /// argument list to absent, which would hide the `[]` case).
 fn mutated_body(functional_op: &str, args: Option<Vec<QueryValue>>) -> SchemaMigrationBody {
+    let op = ddl::create_index("ix_email", "users")
+        .functional(&LenScope, vec![String::from("email")], "lower")
+        .expect("typed functional constructor builds");
     let mut body = SchemaMigration::new("mig_func", 1, "functional index")
-        .op(ddl::create_index("ix_email", "users")
-            .functional(vec![String::from("email")], "lower")
-            .expect("typed functional constructor builds"))
+        .op(op)
         .expect("create_index is an admitted migration operation")
         .build()
         .expect("the unmutated body validates");

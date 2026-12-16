@@ -9,7 +9,10 @@
 //! (`CommitResult::from_transaction`).
 
 use serde::Deserialize;
-use shamir_query_types::batch::{TransactionInfo, VisibilityPendingReason, VisibilityState};
+use shamir_query_types::batch::{
+    TransactionInfo, TransactionStatus, VisibilityPendingReason, VisibilityState,
+};
+use shamir_query_types::wire::WireFault;
 use shamir_types::types::value::QueryValue;
 
 use crate::ClientError;
@@ -75,17 +78,20 @@ enum NestedVisibilityWire {
 }
 
 /// TransactionInfo mirror tolerant to `Big` decimal-string positions.
+/// Status, `reason` and `error` reuse the typed numeric contracts
+/// (`TransactionStatus` / `WireFault`); `abort_code` is numeric with the
+/// same decimal-string tolerance.
 #[derive(Deserialize)]
 struct NestedTransactionWire {
     #[serde(deserialize_with = "u64_flex::deserialize")]
     tx_id: u64,
-    status: String,
+    status: TransactionStatus,
     #[serde(default)]
-    reason: Option<String>,
+    reason: Option<WireFault>,
+    #[serde(default, deserialize_with = "u64_flex::deserialize_option")]
+    abort_code: Option<u64>,
     #[serde(default)]
-    abort_code: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
+    error: Option<WireFault>,
     #[serde(default, deserialize_with = "u64_flex::deserialize_option")]
     snapshot_version: Option<u64>,
     #[serde(default, deserialize_with = "u64_flex::deserialize_option")]

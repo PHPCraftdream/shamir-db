@@ -13,16 +13,15 @@ use shamir_query_types::batch::{
 };
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_types::types::common::TMap;
-use shamir_types::types::value::QueryValue;
 use tokio::sync::oneshot;
 
 use crate::builder::batch::Batch;
-use crate::builder::write::insert;
-use crate::builder::write::Insert;
+use crate::builder::write::{doc, insert, Insert};
 use crate::client::{await_pending_response, Lifecycle};
 use crate::interner_cache::InternerCacheRegistry;
 use crate::receipts::{changes_since_via, execute_with_receipts_via, wait_for_visibility_via};
 use crate::{ClientError, DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+use shamir_query_types::write::DVal;
 
 const BIG: u64 = 9_007_199_254_740_993; // 2^53 + 1
 
@@ -41,13 +40,43 @@ fn shell(receipt: TransactionInfo) -> shamir_query_types::read::QueryResult {
     }
 }
 
+/// Always-resolving dictionary scope (FNV-1a of the spelling, mirroring the
+/// query-builder test dictionary): these inserts are structural fixtures,
+/// not dictionary-semantics probes.
+struct FixtureDict;
+
+impl shamir_query_builder::dict::FieldResolver for FixtureDict {
+    fn field(
+        &self,
+        name: &str,
+    ) -> Result<shamir_query_types::read::FieldId, shamir_query_builder::dict::DictError> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in name.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        shamir_query_types::read::FieldId::new(hash)
+            .ok_or(shamir_query_builder::dict::DictError::InvalidFieldId(hash))
+    }
+}
+
 fn two_write_batch() -> BatchRequest {
     let mut batch = Batch::new();
-    batch.insert("w1", insert("items").row(QueryValue::Null));
-    batch.insert(
-        "w2",
-        Insert::with_repo("hot", "sessions").row(QueryValue::Null),
-    );
+    let scope = FixtureDict;
+    batch
+        .try_insert(
+            "w1",
+            insert("items").row(doc().set_dval("f", DVal::Null)),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
+    batch
+        .try_insert(
+            "w2",
+            Insert::with_repo("hot", "sessions").row(doc().set_dval("f", DVal::Null)),
+            &scope,
+        )
+        .expect("literal fixture insert lowers through the fixture dictionary");
     batch.build()
 }
 

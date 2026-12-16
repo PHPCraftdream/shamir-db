@@ -21,12 +21,12 @@ fn field(field_id: u64) -> FieldTarget {
     FieldTarget::Source(IdPath::new(vec![FieldId::new(field_id).unwrap()]).unwrap())
 }
 
-fn read_op(field: u64, value: FilterValue) -> BatchOp {
+fn read_op(field_id: u64, value: FilterValue) -> BatchOp {
     BatchOp::Read(ReadQuery {
         from: TableRef::new("t"),
         select: Select::all(),
         r#where: Some(Filter::Eq {
-            field: field(field),
+            field: field(field_id),
             value,
         }),
         group_by: None,
@@ -266,7 +266,7 @@ fn rv_client_5212ed16_when_guard_and_foreach_are_scanned() {
                 steps: Vec::new(),
             },
         },
-        bind_row: "row".to_string(),
+        bind_row: BindingSlot(0),
         batch: body,
     });
     assert!(

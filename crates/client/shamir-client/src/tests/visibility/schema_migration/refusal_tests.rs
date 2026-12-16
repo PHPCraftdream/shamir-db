@@ -505,6 +505,7 @@ async fn rust_migration_distinct_typed_fault_codes_render_distinctly() {
 /// and the peer's drained buffer proves NO replay was ever sent.
 #[tokio::test]
 async fn rust_migration_result_too_large_after_apply_is_unknown_outcome_without_replay() {
+    use shamir_query_types::wire::WireFaultCode;
     let set = migration_set(&["mig_items"]);
     let checksums: Vec<[u8; 32]> = set.checksums().to_vec();
     let target = super::harness::target();
