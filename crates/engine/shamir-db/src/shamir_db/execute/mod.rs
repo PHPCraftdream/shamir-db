@@ -44,7 +44,6 @@ mod admin_interner;
 #[path = "admin_ddl/admin_schema.rs"]
 mod admin_schema;
 
-
 #[path = "admin_ddl/schema_codec.rs"]
 mod schema_codec;
 

@@ -51,8 +51,8 @@ use super::schema_codec::{
 mod admission;
 #[path = "admin_schema_keyset.rs"]
 mod keyset;
-use keyset::stamp_keyset_safe;
 use admission::{begin_schema_activation_barrier, err_code, schema_lock_key, schema_repo_permit};
+use keyset::stamp_keyset_safe;
 
 fn err_access(e: shamir_types::access::AccessError) -> BatchError {
     err_code("access_denied", e.to_string())
