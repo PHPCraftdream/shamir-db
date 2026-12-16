@@ -268,6 +268,10 @@ fn variant_tag(e: &CreateIndexBuildError) -> &'static str {
         }
         CreateIndexBuildError::IncludeUnsupportedForType { .. } => "IncludeUnsupportedForType",
         CreateIndexBuildError::ConflictingBuilderState { .. } => "ConflictingBuilderState",
+        // Dictionary lookup failures are impossible for the all-accepting test
+        // dictionary used here, but the pattern must stay exhaustive; tag it
+        // so an unexpected Dictionary error would surface as an uncovered tag.
+        CreateIndexBuildError::Dictionary(_) => "Dictionary",
     }
 }
 
@@ -333,7 +337,8 @@ fn build_remains_permissive_for_invalid_combos() {
         .field("email")
         .unique()
         .sorted()
-        .build(sc());
+        .build(sc())
+        .expect("build() must remain permissive (infallible happy path)");
     assert!(
         matches!(op, BatchOp::CreateIndex(_)),
         "build() must remain permissive (not reject unique+sorted)"

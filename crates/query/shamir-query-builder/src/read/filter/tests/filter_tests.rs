@@ -370,7 +370,10 @@ fn test_value_gte_with_query_ref() {
 #[test]
 fn test_in() {
     assert_wire(
-        in_("role", ["admin", "mod"]),
+        in_(
+            "role",
+            ["admin", "mod"].map(|s| FilterValue::String(s.to_owned())),
+        ),
         Filter::In {
             field: path(&["role"]),
             values: vec![
@@ -384,7 +387,10 @@ fn test_in() {
 #[test]
 fn test_not_in() {
     assert_wire(
-        not_in("status", ["deleted", "banned"]),
+        not_in(
+            "status",
+            ["deleted", "banned"].map(|s| FilterValue::String(s.to_owned())),
+        ),
         Filter::NotIn {
             field: path(&["status"]),
             values: vec![
@@ -488,7 +494,10 @@ fn test_contains() {
 #[test]
 fn test_contains_any() {
     assert_wire(
-        contains_any("tags", ["rust", "go"]),
+        contains_any(
+            "tags",
+            ["rust", "go"].map(|s| FilterValue::String(s.to_owned())),
+        ),
         Filter::ContainsAny {
             field: path(&["tags"]),
             values: vec![
@@ -502,7 +511,10 @@ fn test_contains_any() {
 #[test]
 fn test_contains_all() {
     assert_wire(
-        contains_all("tags", ["db", "fast"]),
+        contains_all(
+            "tags",
+            ["db", "fast"].map(|s| FilterValue::String(s.to_owned())),
+        ),
         Filter::ContainsAll {
             field: path(&["tags"]),
             values: vec![

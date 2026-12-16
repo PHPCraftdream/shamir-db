@@ -3,8 +3,8 @@
 //! FK1: `filter!` / `q!` take `scope; body`; textual field spellings lower
 //! through a deterministic test dictionary (FNV-1a → stable nonzero id).
 
+use qb::shamir_query_types::read::{FieldId, IdPath};
 use qb::{filter, query::Query, select};
-use shamir_query_types::read::{FieldId, IdPath};
 use std::rc::Rc;
 
 /// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
@@ -36,7 +36,7 @@ fn ip(names: &[&str]) -> IdPath {
 
 #[test]
 fn renamed_dependency_expands_filter_and_repo_query() {
-    let actual = qb::filter!(sc().as_ref(); profile.age >= 18 && status == "active")
+    let actual = qb::filter!(sc(); profile.age >= 18 && status == "active")
         .expect("fields resolve in test scope");
     let expected = filter::and([
         filter::gte(sc().as_ref(), ["profile", "age"], 18).expect("field resolves"),
@@ -58,6 +58,6 @@ fn renamed_dependency_expands_filter_and_repo_query() {
     // Dotted paths lower to numeric ids through the scope.
     assert!(matches!(
         actual.r#where,
-        Some(shamir_query_types::filter::Filter::Gte { field, .. }) if field == ip(&["profile", "age"])
+        Some(qb::shamir_query_types::filter::Filter::Gte { field, .. }) if field == ip(&["profile", "age"])
     ));
 }

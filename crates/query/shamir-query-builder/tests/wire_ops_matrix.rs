@@ -124,7 +124,9 @@ fn rust_op(name: &str) -> Option<BatchOp> {
             .unwrap(),
         "rename_table" => ddl::rename_table("users", "people").build(),
         "get_schema" => ddl::get_table_schema("users").build(),
-        "remove_schema_rule" => ddl::remove_schema_rule("users", ["name"]).build(),
+        "remove_schema_rule" => ddl::remove_schema_rule("users", ["name"])
+            .build(sc())
+            .expect("field resolved"),
         "add_schema_rule" => ddl::add_schema_rule("users")
             .rule(ddl::field(["email"]).string().required().max_len(255))
             .build(sc())
@@ -163,10 +165,10 @@ fn rust_op(name: &str) -> Option<BatchOp> {
             let mut inner = Batch::new();
             inner.id(1);
             let mut bind = shamir_query_builder::shamir_collections::new_map::<
-                String,
+                shamir_query_types::read::BindingSlot,
                 shamir_query_types::filter::FilterValue,
             >();
-            bind.insert("0".to_owned(), 1.into());
+            bind.insert(shamir_query_types::read::BindingSlot(0), 1.into());
             let mut outer = Batch::new();
             outer.sub_batch("nested", inner.build(), bind);
             outer.build().queries[&OpSlot(0)].op.clone()
@@ -181,7 +183,7 @@ fn rust_op(name: &str) -> Option<BatchOp> {
                     shamir_query_builder::val::lit(1),
                     shamir_query_builder::val::lit(2),
                 ],
-                "row",
+                0, // BindingSlot(0) carries the loop row
                 inner.build(),
             );
             outer.build().queries[&OpSlot(0)].op.clone()
@@ -198,7 +200,7 @@ fn rust_op(name: &str) -> Option<BatchOp> {
     Some(op)
 }
 
-fn rust_request() -> Value {
+fn rust_request() -> BatchRequest {
     let mut batch = Batch::new();
     batch.id(1);
     let first = batch.insert(
@@ -224,10 +226,10 @@ fn rust_request() -> Value {
         ..Default::default()
     };
     batch.limits(limits);
-    serde_json::to_value(batch.build()).unwrap()
+    batch.build()
 }
 
-fn rust_atomic_abort_request() -> Value {
+fn rust_atomic_abort_request() -> BatchRequest {
     let mut batch = Batch::new();
     batch.id(1).transactional();
     let guarded = batch.insert(
@@ -240,7 +242,7 @@ fn rust_atomic_abort_request() -> Value {
     batch
         .when(&guarded, filter::value_eq(1, 1))
         .abort_on_skip(&guarded);
-    serde_json::to_value(batch.build()).unwrap()
+    batch.build()
 }
 
 fn decoded(wire: &Value, request: bool) -> (Value, Value) {

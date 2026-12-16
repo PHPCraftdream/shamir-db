@@ -54,7 +54,8 @@ fn typed_constructors_produce_byte_identical_output() {
     // .hash() vs .fields(...).build(sc())
     let stringly_op = create_index("idx_regular", "users")
         .fields(vec![vec!["email".to_string()]])
-        .build(sc());
+        .build(sc())
+        .expect("stringly build");
     let typed_op = create_index("idx_regular", "users")
         .hash(sc(), vec![vec!["email".to_string()]])
         .unwrap();
@@ -64,7 +65,8 @@ fn typed_constructors_produce_byte_identical_output() {
     let stringly_op = create_index("idx_unique", "users")
         .fields(vec![vec!["email".to_string()]])
         .unique()
-        .build(sc());
+        .build(sc())
+        .expect("stringly build");
     let typed_op = create_index("idx_unique", "users")
         .unique_index(sc(), vec![vec!["email".to_string()]])
         .unwrap();
@@ -74,7 +76,8 @@ fn typed_constructors_produce_byte_identical_output() {
     let stringly_op = create_index("idx_age", "users")
         .field("age")
         .sorted()
-        .build(sc());
+        .build(sc())
+        .expect("stringly build");
     let typed_op = create_index("idx_age", "users")
         .sorted_index(sc(), vec!["age".to_string()])
         .unwrap();
@@ -85,7 +88,8 @@ fn typed_constructors_produce_byte_identical_output() {
         .field("age")
         .sorted()
         .include(vec![vec!["email".to_string()]])
-        .build(sc());
+        .build(sc())
+        .expect("stringly build");
     let typed_op = create_index("idx_sorted_inc", "users")
         .sorted_with_include(
             sc(),
@@ -100,7 +104,8 @@ fn typed_constructors_produce_byte_identical_output() {
         .field("body")
         .index_type("fts")
         .fts_tokenizer("whitespace")
-        .build(sc());
+        .build(sc())
+        .expect("stringly build");
     let typed_op = create_index("idx_fts", "posts")
         .fts(sc(), vec!["body".to_string()], Tokenizer::Whitespace)
         .unwrap();
@@ -112,7 +117,8 @@ fn typed_constructors_produce_byte_identical_output() {
         .index_type("fts")
         .fts_tokenizer("unicode")
         .fts_language("en")
-        .build(sc());
+        .build(sc())
+        .expect("stringly build");
     let typed_op = create_index("idx_fts_lang", "posts")
         .fts_with_language(
             sc(),
@@ -128,7 +134,8 @@ fn typed_constructors_produce_byte_identical_output() {
         .field("email")
         .index_type("functional")
         .functional_op("lower")
-        .build(sc());
+        .build(sc())
+        .expect("stringly build");
     let typed_op = create_index("idx_func", "users")
         .functional(sc(), vec!["email".to_string()], "lower")
         .unwrap();
@@ -141,7 +148,8 @@ fn typed_constructors_produce_byte_identical_output() {
         .index_type("vector")
         .vector_dim(384)
         .vector_metric("cosine")
-        .build(sc());
+        .build(sc())
+        .expect("stringly build");
     let typed_op = create_index("idx_vector", "docs")
         .vector(
             sc(),
@@ -161,7 +169,8 @@ fn typed_constructors_produce_byte_identical_output() {
         .vector_dim(256)
         .vector_metric("cosine")
         .vector_quantization("sq8")
-        .build(sc());
+        .build(sc())
+        .expect("stringly build");
     let typed_op = create_index("idx_vec_sq8", "docs")
         .vector(
             sc(),
@@ -559,7 +568,7 @@ fn functional_rejects_stale_state() {
 
     // .functional_args() is stale.
     let err = create_index("idx", "users")
-        .functional_args(vec![shamir_types::types::value::QueryValue::from("arg")])
+        .functional_args(vec![shamir_query_types::write::DVal::String("arg".into())])
         .functional(sc(), vec!["email".to_string()], "lower")
         .expect_err("must reject");
     assert!(
@@ -784,6 +793,6 @@ fn typed_constructors_reject_empty_fields() {
 
 /// Helper: serialize a `BatchOp` to msgpack and return the hex string.
 fn msgpack_hex(op: &BatchOp) -> String {
-    let bytes = rmp_serde::to_vec_named(op).expect("msgpack encode");
+    let bytes = shamir_query_types::wire::codec::wire_encode(op).expect("wire encode");
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
