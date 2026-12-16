@@ -178,7 +178,13 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
     b.id(2);
     b.try_insert(
         "ins_child1",
-        write::insert("child").row(doc().set("parent_id", 1.0_f64).unwrap().set("label", "x").unwrap()),
+        write::insert("child").row(
+            doc()
+                .set("parent_id", 1.0_f64)
+                .unwrap()
+                .set("label", "x")
+                .unwrap(),
+        ),
         child_scope.as_ref(),
     )
     .unwrap();
@@ -215,7 +221,13 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
     b.id(4);
     b.try_insert(
         "ins_parent",
-        write::insert("parent").row(doc().set("id", parent_key).unwrap().set("name", "P").unwrap()),
+        write::insert("parent").row(
+            doc()
+                .set("id", parent_key)
+                .unwrap()
+                .set("name", "P")
+                .unwrap(),
+        ),
         parent_scope.as_ref(),
     )
     .unwrap();
