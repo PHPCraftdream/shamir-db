@@ -485,7 +485,7 @@ pub(super) async fn run_admin_op(
     b.op(alias, op);
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute(session, &request).await?;
-    Ok(reply_value(&response.results[alias].records[0]))
+    Ok(reply_value(&response.results[&OpSlot(0)].records[0]))
 }
 
 /// Project a reply record into its payload `QueryValue` view. Typed

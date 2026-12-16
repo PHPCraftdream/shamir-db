@@ -2,7 +2,6 @@
 //! against an in-memory `ShamirDb`. Queries are built ONLY through the
 //! `shamir_query_builder::ddl::replication::*` builders (builder-only rule).
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
     alter_subscription, drop_publication, drop_replication_profile, drop_subscription,
@@ -12,6 +11,12 @@ use shamir_query_builder::ddl::{
 use shamir_query_builder::doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
+use shamir_query_types::read::OpSlot;
+
+#[path = "../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::eq_filter;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -29,8 +34,10 @@ async fn setup() -> ShamirDb {
 }
 
 /// Extract the single admin-result record value for `alias`.
-fn result_value(resp: &crate::query::batch::BatchResponse, alias: &str) -> QueryValue {
-    resp.results[alias].records[0].as_value().into_owned()
+fn result_value(resp: &crate::query::batch::BatchResponse, alias: &str, slot: u64) -> QueryValue {
+    resp.results[&shamir_query_types::read::OpSlot(slot)].records[0]
+        .as_value()
+        .into_owned()
 }
 
 #[tokio::test]
@@ -56,7 +63,7 @@ async fn create_publication_then_list_contains_it() {
         .await
         .unwrap();
 
-    let val = result_value(&resp, "lp");
+    let val = result_value(&resp, "lp", 0);
     let pubs = val.get("publications").and_then(|v| v.as_array()).unwrap();
     assert_eq!(pubs.len(), 1);
     assert_eq!(pubs[0].get("name").and_then(|v| v.as_str()), Some("pub_a"));
@@ -95,7 +102,7 @@ async fn create_subscription_stores_fields_and_lists() {
         .await
         .unwrap();
 
-    let val = result_value(&resp, "ls");
+    let val = result_value(&resp, "ls", 0);
     let subs = val.get("subscriptions").and_then(|v| v.as_array()).unwrap();
     assert_eq!(subs.len(), 1);
     let s = &subs[0];
@@ -239,13 +246,13 @@ async fn drop_publication_and_subscription_remove_from_list() {
         .await
         .unwrap();
 
-    let pubs = result_value(&resp, "lp");
+    let pubs = result_value(&resp, "lp", 0);
     assert!(pubs
         .get("publications")
         .and_then(|v| v.as_array())
         .unwrap()
         .is_empty());
-    let subs = result_value(&resp, "ls");
+    let subs = result_value(&resp, "ls", 1);
     assert!(subs
         .get("subscriptions")
         .and_then(|v| v.as_array())
@@ -281,12 +288,12 @@ async fn create_replication_profile_persists_streams() {
     let interner = table.interner_for_test().get().await.unwrap();
     let refs = crate::types::common::new_map();
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
-    let query = crate::query::read::ReadQuery::new("replication_profiles").filter(
-        crate::query::filter::Filter::Eq {
-            field: vec!["name".to_string()],
-            value: crate::query::filter::FilterValue::String("cluster".to_string()),
-        },
-    );
+    let query =
+        crate::query::read::ReadQuery::new("replication_profiles").filter(dict_scope::eq_filter(
+            &interner,
+            "name",
+            crate::query::filter::FilterValue::String("cluster".to_string()),
+        ));
     let result = table.read(&query, &ctx).await.unwrap();
     assert_eq!(result.records.len(), 1);
     let rec = result.records[0].as_value();
@@ -345,7 +352,7 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    let subs = result_value(&resp, "ls");
+    let subs = result_value(&resp, "ls", 0);
     let subs = subs
         .get("subscriptions")
         .and_then(|v| v.as_array())
@@ -364,7 +371,7 @@ async fn resync_required_round_trips_through_status_and_list_then_refuses_recove
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    let status = result_value(&resp, "rs");
+    let status = result_value(&resp, "rs", 0);
     let entries = status
         .get("subscriptions")
         .and_then(|v| v.as_array())
@@ -504,12 +511,11 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
     let row = table
         .read(
-            &crate::query::read::ReadQuery::new("subscriptions").filter(
-                crate::query::filter::Filter::Eq {
-                    field: vec!["name".to_string()],
-                    value: crate::query::filter::FilterValue::String("sub_a".to_string()),
-                },
-            ),
+            &crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
+                &interner,
+                "name",
+                crate::query::filter::FilterValue::String("sub_a".to_string()),
+            )),
             &ctx,
         )
         .await
@@ -579,7 +585,7 @@ async fn resync_marking_keeps_bound_destinations_blocked_without_profile() {
         .await
         .unwrap();
     for alias in ["ls", "rs"] {
-        let value = result_value(&resp, alias);
+        let value = result_value(&resp, alias, if alias == "ls" { 0 } else { 1 });
         let entry = &value
             .get("subscriptions")
             .and_then(|v| v.as_array())
@@ -650,7 +656,7 @@ async fn publication_over_ephemeral_backend_requires_completed_reseed() {
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    let pubs = result_value(&resp, "lp");
+    let pubs = result_value(&resp, "lp", 0);
     assert!(pubs
         .get("publications")
         .and_then(|v| v.as_array())
@@ -690,7 +696,7 @@ async fn publication_over_ephemeral_backend_requires_completed_reseed() {
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    let pubs = result_value(&resp, "lp")
+    let pubs = result_value(&resp, "lp", 0)
         .get("publications")
         .and_then(|v| v.as_array())
         .unwrap()
@@ -765,12 +771,11 @@ async fn sub_field(shamir: &ShamirDb, name: &str, field: &str) -> Option<String>
     let interner = table.interner_for_test().get().await.unwrap();
     let refs = crate::types::common::new_map();
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
-    let query = crate::query::read::ReadQuery::new("subscriptions").filter(
-        crate::query::filter::Filter::Eq {
-            field: vec!["name".to_string()],
-            value: crate::query::filter::FilterValue::String(name.to_string()),
-        },
-    );
+    let query = crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
+        &interner,
+        "name",
+        crate::query::filter::FilterValue::String(name.to_string()),
+    ));
     let result = table.read(&query, &ctx).await.unwrap();
     result.records.first().and_then(|r| {
         r.as_value()
@@ -950,12 +955,11 @@ async fn sub_row(shamir: &ShamirDb, name: &str) -> QueryValue {
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
     table
         .read(
-            &crate::query::read::ReadQuery::new("subscriptions").filter(
-                crate::query::filter::Filter::Eq {
-                    field: vec!["name".to_string()],
-                    value: crate::query::filter::FilterValue::String(name.to_string()),
-                },
-            ),
+            &crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
+                &interner,
+                "name",
+                crate::query::filter::FilterValue::String(name.to_string()),
+            )),
             &ctx,
         )
         .await

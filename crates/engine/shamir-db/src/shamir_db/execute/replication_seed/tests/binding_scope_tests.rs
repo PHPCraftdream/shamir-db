@@ -4,7 +4,6 @@
 //! destination keeps serving its actual data, and overlapping quarantines
 //! clear independently.
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 #[cfg(unix)]
 use shamir_query_builder::ddl::alter_subscription;
@@ -13,6 +12,12 @@ use shamir_query_builder::doc;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::{ReplDirection, ReplMode};
 use shamir_query_types::batch::{BatchError, BatchResponse};
+use shamir_query_types::read::OpSlot;
+
+#[path = "../../core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::eq_filter;
 
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -190,12 +195,11 @@ async fn clear_subscription(shamir: &ShamirDb, name: &str) {
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
     let mut row = table
         .read(
-            &crate::query::read::ReadQuery::new("subscriptions").filter(
-                crate::query::filter::Filter::Eq {
-                    field: vec!["name".to_string()],
-                    value: crate::query::filter::FilterValue::String(name.to_string()),
-                },
-            ),
+            &crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
+                &interner,
+                "name",
+                crate::query::filter::FilterValue::String(name.to_string()),
+            )),
             &ctx,
         )
         .await

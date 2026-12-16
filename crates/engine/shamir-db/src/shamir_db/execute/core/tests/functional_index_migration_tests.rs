@@ -17,7 +17,6 @@
 //! VALID body at the trust boundary (the builder refuses these forms at
 //! `build()`; the server independently re-validates and refuses them).
 
-use shamir_query_types::read::OpSlot;
 use crate::access::Actor;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::query::batch::{BatchError, BatchResponse};
@@ -34,8 +33,10 @@ use shamir_query_types::admin::types::schema_migration::{
 };
 use shamir_query_types::admin::CreateIndexOp;
 use shamir_query_types::batch::BatchOp;
+use shamir_query_types::read::OpSlot;
 
 use super::super::admin_dispatch::ShamirAdminExecutor;
+use super::dict_scope::{field_scope, RepoScope};
 
 /// Hard cap on every await in these tests (nextest's own kill is 180s; a
 /// handler that never settles fails the test well before that).
@@ -292,27 +293,34 @@ async fn migration_history(db: &ShamirDb) -> crate::shamir_db::system_store::Mig
 
 /// Preinsert the mixed string rows through the NORMAL typed batch write path
 /// (data DML is never admitted inside a migration body).
-async fn preinsert_rows(db: &ShamirDb) {
+async fn preinsert_rows(db: &ShamirDb, scope: &RepoScope) {
     let mut b = Batch::new();
     b.id(1);
     b.insert(
         "w1",
-        insert("posts").row(doc! {
-            "name" => "Alice@FOO.com",
-            "loud" => "école",
-            "pad" => "  hi  ",
-            "label" => "héllo",
-        }),
+        insert("posts")
+            .row(doc! {
+                "name" => "Alice@FOO.com",
+                "loud" => "école",
+                "pad" => "  hi  ",
+                "label" => "héllo",
+            })
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     b.insert(
         "w2",
-        insert("posts").row(doc! {
-            "name" => "BOB@bar.org",
-            "loud" => "quiet",
-            "pad" => "padded",
-            "label" => "xyz",
-        }),
+        insert("posts")
+            .row(doc! {
+                "name" => "BOB@bar.org",
+                "loud" => "quiet",
+                "pad" => "padded",
+                "label" => "xyz",
+            })
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
+    b.scopes([scope.scope.clone()]);
     let request = b.to_request_via_msgpack().expect("batch request encoding");
     bounded(db.execute_as(Actor::System, "testdb", &request))
         .await
@@ -322,11 +330,13 @@ async fn preinsert_rows(db: &ShamirDb) {
 /// One computed-equality query on the normal typed read path.
 async fn query_computed(
     db: &ShamirDb,
+    scope: &RepoScope,
     expr_op: &str,
     field: &str,
     value: FilterValue,
 ) -> BatchResponse {
-    let query = Query::from("posts").where_(computed(expr_op, field, "eq", value));
+    let query = Query::from("posts")
+        .where_(computed(scope.resolver.as_ref(), expr_op, field, "eq", value).unwrap());
     let mut b = Batch::new();
     b.id(2);
     b.query("q", query);
@@ -385,7 +395,8 @@ fn migration_applies_all_four_admitted_ops_and_serves_lookups() {
         let (_dir, db) = persistent_db().await;
         let exec = executor(&db);
         let target = target_of(&db).await;
-        preinsert_rows(&db).await;
+        let scope = field_scope(&db, "testdb", "main", &["name", "loud", "pad", "label"]).await;
+        preinsert_rows(&db, &scope).await;
 
         // Four create_index ops, distinct field per kind so each (kind,
         // path) lease is unique on the shared `posts` table.
@@ -401,7 +412,8 @@ fn migration_applies_all_four_admitted_ops_and_serves_lookups() {
                 .field(field)
                 .index_type("functional")
                 .functional_op(kind)
-                .build()
+                .build(scope.resolver.as_ref())
+                .unwrap()
         })
         .collect::<Vec<BatchOp>>();
         let body = {
@@ -434,22 +446,22 @@ fn migration_applies_all_four_admitted_ops_and_serves_lookups() {
 
         // `length` counts UTF-8 bytes: "héllo" is 6 bytes (é = 2), "xyz" 3.
         assert_served_by_functional_index(
-            &query_computed(&db, "lower", "name", "alice@foo.com".into()).await,
+            &query_computed(&db, &scope, "lower", "name", "alice@foo.com".into()).await,
             "name",
             "Alice@FOO.com",
         );
         assert_served_by_functional_index(
-            &query_computed(&db, "upper", "loud", "ÉCOLE".into()).await,
+            &query_computed(&db, &scope, "upper", "loud", "ÉCOLE".into()).await,
             "loud",
             "école",
         );
         assert_served_by_functional_index(
-            &query_computed(&db, "trim", "pad", "hi".into()).await,
+            &query_computed(&db, &scope, "trim", "pad", "hi".into()).await,
             "pad",
             "  hi  ",
         );
         assert_served_by_functional_index(
-            &query_computed(&db, "length", "label", 6_i64.into()).await,
+            &query_computed(&db, &scope, "length", "label", 6_i64.into()).await,
             "label",
             "héllo",
         );
@@ -465,6 +477,7 @@ fn every_refused_form_is_refused_before_checksum_and_before_journaling() {
         let (_dir, db) = persistent_db().await;
         let exec = executor(&db);
         let target = target_of(&db).await;
+        let scope = field_scope(&db, "testdb", "main", &["name"]).await;
 
         // Valid baseline: builder-built functional `lower` index body.
         let valid = index_body(
@@ -474,7 +487,8 @@ fn every_refused_form_is_refused_before_checksum_and_before_journaling() {
                 .field("name")
                 .index_type("functional")
                 .functional_op("lower")
-                .build(),
+                .build(scope.resolver.as_ref())
+                .unwrap(),
         );
         // Positive control: the valid body passes the model validation the
         // handlers call (the builder already proved the same thing).

@@ -11,7 +11,6 @@
 //! established wire-created-repo-restart shape (same `reinit_with_retry`
 //! pattern, same `SystemStoreConfig::Fjall` durable home).
 
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
@@ -19,6 +18,12 @@ use shamir_query_builder::write;
 use shamir_query_builder::Query;
 use shamir_query_types::admin::CreateRepoOp;
 use shamir_query_types::batch::BatchOp;
+use shamir_query_types::read::OpSlot;
+
+#[path = "../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::field_scope;
 
 use crate::shamir_db::SystemStoreConfig;
 use crate::ShamirDb;
@@ -80,14 +85,18 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
         );
 
         // Index on "name" (table config -> __info__ mirror, durable).
+        let scope = field_scope(&shamir, "appdb", "hyrepo", &["name"]).await;
         let mut b = Batch::new();
         b.id(2);
         b.create_index(
             "idx",
             ddl::create_index("name_idx", "items")
                 .repo("hyrepo")
-                .field("name"),
+                .field("name")
+                .build(scope.resolver.as_ref())
+                .unwrap(),
         );
+        b.scopes([scope.scope.clone()]);
         shamir
             .execute(
                 "appdb",
@@ -156,7 +165,10 @@ async fn hybrid_repo_config_survives_restart_but_data_is_ephemeral() {
         )
         .await
         .unwrap();
-    let d = resp.results[&OpSlot(4)].records[0].as_value().as_ref().clone();
+    let d = resp.results[&OpSlot(4)].records[0]
+        .as_value()
+        .as_ref()
+        .clone();
 
     let indexes = d
         .get("indexes")
@@ -429,14 +441,18 @@ async fn hybrid_repo_index_genuinely_usable_post_restart() {
             .await
             .unwrap();
 
+        let scope = field_scope(&shamir, "appdb", "hyrepo", &["name"]).await;
         let mut b = Batch::new();
         b.id(2);
         b.create_index(
             "idx",
             ddl::create_index("name_idx", "items")
                 .repo("hyrepo")
-                .field("name"),
+                .field("name")
+                .build(scope.resolver.as_ref())
+                .unwrap(),
         );
+        b.scopes([scope.scope.clone()]);
         shamir
             .execute(
                 "appdb",
@@ -583,14 +599,18 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
             .await
             .unwrap();
 
+        let scope = field_scope(&shamir, "appdb", "hyrepo", &["name"]).await;
         let mut b = Batch::new();
         b.id(2);
         b.create_index(
             "idx",
             ddl::create_index("name_idx", "items")
                 .repo("hyrepo")
-                .field("name"),
+                .field("name")
+                .build(scope.resolver.as_ref())
+                .unwrap(),
         );
+        b.scopes([scope.scope.clone()]);
         shamir
             .execute(
                 "appdb",
@@ -692,7 +712,10 @@ async fn hybrid_repo_index_stays_usable_across_two_restarts() {
         )
         .await
         .unwrap();
-    let d = resp.results[&OpSlot(6)].records[0].as_value().as_ref().clone();
+    let d = resp.results[&OpSlot(6)].records[0]
+        .as_value()
+        .as_ref()
+        .clone();
     let indexes = d
         .get("indexes")
         .and_then(|v| v.as_array())
