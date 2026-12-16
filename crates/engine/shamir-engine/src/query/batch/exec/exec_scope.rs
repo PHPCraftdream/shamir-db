@@ -43,6 +43,13 @@ impl<'a> ScopeRowMeter<'a> {
             })
             .saturating_sub(80),
             QueryRecord::TypedReply(reply) => ResultSize::typed_reply(reply),
+            QueryRecord::Full(_, _) | QueryRecord::Projection(_, _) | QueryRecord::Result(_, _) => {
+                ResultSize::result(&QueryResult {
+                    records: vec![record.clone()],
+                    ..QueryResult::default()
+                })
+                .saturating_sub(80)
+            }
         }
     }
 

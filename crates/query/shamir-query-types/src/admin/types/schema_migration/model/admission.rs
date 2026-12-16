@@ -87,7 +87,8 @@ fn validate_filter_value(
         | FilterValue::Param { .. }
         | FilterValue::LiteralKey { .. }
         | FilterValue::Navigation { .. }
-        | FilterValue::LiteralDocument { .. } => Err(SchemaMigrationError::UnsafeOperation(
+        | FilterValue::LiteralDocument { .. }
+        | FilterValue::Reactive { .. } => Err(SchemaMigrationError::UnsafeOperation(
             "schema defaults must be literal values; dynamic expressions are not admitted",
         )),
     }

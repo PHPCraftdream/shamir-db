@@ -1,4 +1,5 @@
 use shamir_query_types::batch::ResultEncoding;
+use shamir_query_types::read::OpSlot;
 
 use shamir_types::access::Actor;
 use shamir_types::types::common::TMap;
@@ -47,7 +48,7 @@ use crate::query::read::QueryResult;
 /// give the async state machine a statically known size.
 type NestedTxBodyFuture<'a> = std::pin::Pin<
     Box<
-        dyn std::future::Future<Output = Result<TMap<String, QueryResult>, BatchError>> + Send + 'a,
+        dyn std::future::Future<Output = Result<TMap<OpSlot, QueryResult>, BatchError>> + Send + 'a,
     >,
 >;
 
@@ -62,7 +63,7 @@ pub(super) fn run_nested_body_in_outer_tx<'a>(
     db_name: &'a str,
     tx: &'a mut shamir_tx::TxContext,
     depth: usize,
-    params: &'a TMap<String, QueryValue>,
+    params: &'a TMap<u64, QueryValue>,
     result_encoding: ResultEncoding,
     scope: &'a ExecScope,
 ) -> NestedTxBodyFuture<'a> {

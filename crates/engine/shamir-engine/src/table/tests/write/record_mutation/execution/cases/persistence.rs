@@ -1,6 +1,7 @@
 use crate::db_instance::db_instance::DbInstance;
 use crate::repo::RepoConfig;
 use crate::table::tests::write::record_mutation::execution::shared::write_exec_tests::*;
+use crate::table::tests::write::support::{dict_scope, touch_id};
 use crate::table::TableConfig;
 use futures::StreamExt;
 use shamir_engine_repo::repo_types::BoxRepoFactory;
@@ -27,7 +28,8 @@ async fn test_interner_persisted_after_insert() {
     let op = write::insert("users")
         .row(doc().set("brand_new_field", "value1").unwrap())
         .row(doc().set("brand_new_field", "value2").unwrap())
-        .build();
+        .build(dict_scope(&table, &["brand_new_field"]).await.as_ref())
+        .unwrap();
     insert_via_tx(&repo, &table, &op, true).await.unwrap();
 
     // Verify the key was interned
@@ -53,6 +55,7 @@ async fn test_interner_persisted_after_update() {
 
     // Update with a brand new field key
     let op = write::update("users")
+        .scoped(dict_scope(&table, &["completely_new_key"]).await)
         .set(doc().set("completely_new_key", 42_i64).unwrap())
         .build()
         .unwrap();
@@ -75,7 +78,9 @@ async fn test_interner_persisted_after_update() {
 async fn test_interner_persisted_after_set() {
     let (table, repo) = setup_empty_table().await;
 
+    let scope = dict_scope(&table, &["unique_field_xyz", "another_new_field"]).await;
     let op = write::upsert("users")
+        .scoped(scope)
         .key(doc().set("unique_field_xyz", "val").unwrap())
         .value(
             doc()
@@ -93,11 +98,11 @@ async fn test_interner_persisted_after_set() {
     assert!(interner.get_ind("another_new_field").is_some());
 }
 
-/// RU8 acceptance 6: an implicit INSERT whose field-name intern hits the
-/// per-repo quota fails with the wire code, leaves NO visible row and NO WAL
-/// record. The quota manager is installed on an empty repo before creating the
-/// table; the pre-touched name exhausts the cap before the insert's field is
-/// metered, so the rejection is the insert's own touch.
+/// RU8 acceptance 6: an interner-quota rejection must leave NO visible row
+/// and NO WAL record. The quota manager is installed on an empty repo before
+/// creating the table; the pre-touched name exhausts the cap, so the
+/// dictionary touch the write pipeline needs for its next field is the one
+/// that gets rejected.
 #[tokio::test]
 async fn rv_types_2eb39dfd_insert_quota_failure_no_row_no_wal() {
     // The constructor installs the quota manager before recovery, then this
@@ -132,15 +137,17 @@ async fn rv_types_2eb39dfd_insert_quota_failure_no_row_no_wal() {
     let wal = repo.repo_wal().await.unwrap();
     let wal_len_before = wal.recover().await.unwrap().len();
 
-    let op = write::insert("users")
-        .row(doc().set("fresh_field", "value1").unwrap())
-        .build();
-    let err = insert_via_tx(&repo, &table, &op, true)
+    // Lowering the insert's row through the dictionary requires interning
+    // `fresh_field`; the exhausted cap must refuse that touch before any op
+    // is produced.
+    let err = touch_id(&table, "fresh_field")
         .await
-        .expect_err("insert over the interner quota must fail");
+        .expect_err("intern over the interner quota must fail");
     assert!(
-        matches!(&err, crate::query::batch::BatchError::QueryError { code, .. }
-            if code.as_deref() == Some("interner_quota_exceeded")),
+        matches!(
+            err,
+            shamir_types::core::interner::InternerError::QuotaExceeded { .. }
+        ),
         "unexpected error: {err:?}"
     );
 

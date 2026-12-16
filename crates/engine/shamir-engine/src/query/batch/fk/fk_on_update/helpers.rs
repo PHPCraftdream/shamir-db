@@ -6,6 +6,7 @@ use bytes::Bytes;
 use std::collections::BTreeSet;
 
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::write::DVal;
 use shamir_types::record_view::{scalar_ref_numeric_eq, RecordRef, RecordView, ScalarRef};
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -225,6 +226,23 @@ pub(super) async fn index_candidate_ids(
         all.extend(ids.iter().copied());
     }
     Ok(Some(all.into_iter().collect()))
+}
+
+/// Convert a wire `set` assignment (`DVal`) to a literal-scalar `QueryValue`
+/// for ON UPDATE propagation planning. Returns `None` for anything that is
+/// not a literal scalar — including `DVal::Executable` / `ReflectiveKey`
+/// (computed values) — so the caller can reject them loudly instead of
+/// silently skipping the FK action.
+pub(super) fn dval_scalar_to_qv(value: &DVal) -> Option<QueryValue> {
+    match value {
+        DVal::Null => Some(QueryValue::Null),
+        DVal::Bool(b) => Some(QueryValue::Bool(*b)),
+        DVal::Int(i) => Some(QueryValue::Int(*i)),
+        DVal::Float(f) => Some(QueryValue::F64(*f)),
+        DVal::String(s) => Some(QueryValue::Str(s.clone())),
+        DVal::Binary(b) => Some(QueryValue::Bin(b.clone())),
+        _ => None,
+    }
 }
 
 pub(super) fn scalar_ref_to_qv(sr: ScalarRef<'_>) -> QueryValue {
