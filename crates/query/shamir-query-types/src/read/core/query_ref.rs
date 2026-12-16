@@ -7,6 +7,9 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::read::core::field_path::{FieldId, OpSlot, OutputSlot};
+use crate::wire::codec::external_enum::{
+    EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
+};
 
 /// One typed navigation step in a query reference.
 ///
@@ -71,19 +74,25 @@ impl<'de> Visitor<'de> for NavStepVisitor {
             2 => Ok(NavStep::All),
             3 => Ok(NavStep::Count),
             5 => Ok(NavStep::Identity),
-            _ => Err(E::custom("navigation tag requires a payload or is unknown")),
+            _ => Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
         }
     }
     fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
         u64::try_from(value)
-            .map_err(|_| E::custom("navigation tag must fit an unsigned 64-bit integer"))
+            .map_err(|_| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             .and_then(|value| self.visit_u64(value))
+    }
+    fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+    }
+    fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let tag = map
             .next_key::<Unsigned>()?
-            .ok_or_else(|| A::Error::custom("empty navigation tag"))?
+            .ok_or_else(|| A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))?
             .0;
         let step = match tag {
             0 => NavStep::Field(map.next_value::<FieldId>()?),
@@ -91,39 +100,35 @@ impl<'de> Visitor<'de> for NavStepVisitor {
             4 => NavStep::ProjectedColumn(OutputSlot(map.next_value::<Unsigned>()?.0)),
             6 => NavStep::NestedResult(OpSlot(map.next_value::<Unsigned>()?.0)),
             _ => {
-                return Err(A::Error::custom(
-                    "unknown or unit navigation tag has map payload",
-                ));
+                return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER));
             }
         };
         if map.next_key::<Unsigned>()?.is_some() {
-            return Err(A::Error::custom(
-                "navigation tag must contain exactly one entry",
-            ));
+            return Err(A::Error::custom(EXTERNAL_ENUM_MULTIPLE_ENTRIES));
         }
         Ok(step)
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
-        Err(A::Error::custom("navigation step must not be positional"))
+        Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
     }
     fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
-        Err(E::custom("navigation tag must be unsigned"))
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
     }
     fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
-        Err(E::custom("navigation tag must be unsigned"))
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
     }
     fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
-        Err(E::custom("navigation tag must be unsigned"))
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
     }
     fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
-        Err(E::custom("navigation tag must be unsigned"))
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
     }
     fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
-        Err(E::custom("navigation tag must be unsigned"))
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
     }
     fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
-        Err(E::custom("navigation tag must be unsigned"))
+        Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
     }
 }
 
@@ -155,18 +160,27 @@ impl<'de> Deserialize<'de> for RowIndex {
                 Ok(RowIndex::Unsigned(value))
             }
             fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
-                if value < 0 {
-                    Ok(RowIndex::Negative(value))
-                } else {
-                    Ok(RowIndex::Unsigned(u64::try_from(value).map_err(|_| {
-                        E::custom("navigation index must fit an unsigned 64-bit integer")
-                    })?))
-                }
+                Self::from_signed(value)
             }
-            fn visit_i128<E: Error>(self, value: i128) -> Result<Self::Value, E> {
+            fn visit_i8<E: Error>(self, value: i8) -> Result<Self::Value, E> {
+                Self::from_signed(i64::from(value))
+            }
+            fn visit_i16<E: Error>(self, value: i16) -> Result<Self::Value, E> {
+                Self::from_signed(i64::from(value))
+            }
+            fn visit_i32<E: Error>(self, value: i32) -> Result<Self::Value, E> {
+                Self::from_signed(i64::from(value))
+            }
+            fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
                 let value = i64::try_from(value)
                     .map_err(|_| E::custom("navigation index must fit a signed 64-bit integer"))?;
                 self.visit_i64(value)
+            }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom("navigation index must be an integer"))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom("navigation index must be an integer"))
             }
             fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
                 Err(E::custom("navigation index must be an integer"))
@@ -182,6 +196,18 @@ impl<'de> Deserialize<'de> for RowIndex {
             }
         }
         deserializer.deserialize_any(RowIndexVisitor)
+    }
+}
+
+impl RowIndex {
+    fn from_signed<E: Error>(value: i64) -> Result<Self, E> {
+        if value < 0 {
+            Ok(RowIndex::Negative(value))
+        } else {
+            Ok(RowIndex::Unsigned(u64::try_from(value).map_err(|_| {
+                Error::custom("navigation index must be an integer")
+            })?))
+        }
     }
 }
 
@@ -287,6 +313,27 @@ impl<'de> Deserialize<'de> for StrictRefSteps {
                 }
                 Ok(StrictRefSteps(steps))
             }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
         }
         deserializer.deserialize_seq(StepsVisitor)
     }
@@ -316,13 +363,24 @@ impl<'de> Deserialize<'de> for StrictRefStep {
                     2 => Ok(StrictRefStep(NavStep::All)),
                     3 => Ok(StrictRefStep(NavStep::Count)),
                     5 => Ok(StrictRefStep(NavStep::Identity)),
-                    _ => Err(E::custom("navigation tag requires a payload or is unknown")),
+                    _ => Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
                 }
+            }
+            fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
+                u64::try_from(value)
+                    .map_err(|_| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                    .and_then(|value| self.visit_u64(value))
+            }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let tag = map
                     .next_key::<Unsigned>()?
-                    .ok_or_else(|| A::Error::custom("empty navigation tag"))?
+                    .ok_or_else(|| A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))?
                     .0;
                 let step = match tag {
                     0 => NavStep::Field(map.next_value::<FieldId>()?),
@@ -330,35 +388,34 @@ impl<'de> Deserialize<'de> for StrictRefStep {
                     4 => NavStep::ProjectedColumn(OutputSlot(map.next_value::<Unsigned>()?.0)),
                     6 => NavStep::NestedResult(OpSlot(map.next_value::<Unsigned>()?.0)),
                     _ => {
-                        return Err(A::Error::custom(
-                            "unknown or unit navigation tag has map payload",
-                        ));
+                        return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER));
                     }
                 };
                 if map.next_key::<Unsigned>()?.is_some() {
-                    return Err(A::Error::custom(
-                        "navigation tag must contain exactly one entry",
-                    ));
+                    return Err(A::Error::custom(EXTERNAL_ENUM_MULTIPLE_ENTRIES));
                 }
                 Ok(StrictRefStep(step))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
-                Err(A::Error::custom("navigation step must not be positional"))
+                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
             fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
-                Err(E::custom("navigation tag must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
-                Err(E::custom("navigation tag must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
-                Err(E::custom("navigation tag must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
-                Err(E::custom("navigation tag must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
-                Err(E::custom("navigation tag must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
         }
         deserializer.deserialize_any(StepVisitor)
@@ -390,28 +447,40 @@ impl<'de> Deserialize<'de> for Unsigned {
             fn visit_u128<E: Error>(self, v: u128) -> Result<Self::Value, E> {
                 u64::try_from(v)
                     .map(Unsigned)
-                    .map_err(|_| E::custom("identifier exceeds unsigned 64-bit range"))
+                    .map_err(|_| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_i8<E: Error>(self, _: i8) -> Result<Self::Value, E> {
-                Err(E::custom("identifier must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_i16<E: Error>(self, _: i16) -> Result<Self::Value, E> {
-                Err(E::custom("identifier must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_i32<E: Error>(self, _: i32) -> Result<Self::Value, E> {
-                Err(E::custom("identifier must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
-                Err(E::custom("identifier must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
-                Err(E::custom("identifier must be unsigned"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
-                Err(E::custom("identifier must be numeric"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
-                Err(E::custom("identifier must be numeric"))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
         }
         deserializer.deserialize_any(UVisitor)

@@ -214,7 +214,7 @@ impl<'de> Deserialize<'de> for OrderByItem {
                                 return Err(A::Error::custom("duplicate OrderByItem member 2"));
                             }
                             nulls_seen = true;
-                            nulls = map.next_value::<Option<NullsOrder>>()?;
+                            nulls = Some(map.next_value::<NullsOrder>()?);
                         }
                         _ => return Err(A::Error::custom("unknown OrderByItem member identifier")),
                     }

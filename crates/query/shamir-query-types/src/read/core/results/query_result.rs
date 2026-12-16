@@ -46,7 +46,68 @@ pub enum QueryResultValue {
     Grant(SubscriptionResultValue),
 }
 
+/// Field-level deserializer for `QueryResult::value`.
+///
+/// Only invoked when the key is present, so absence still yields `None` via
+/// `#[serde(default)]`. A present nil becomes `Some(Unresolved(Nil))` instead
+/// of conflating with absence.
+fn nil_preserving_query_result_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<QueryResultValue>, D::Error> {
+    struct NilPreservingVisitor;
+
+    impl<'de> Visitor<'de> for NilPreservingVisitor {
+        type Value = Option<QueryResultValue>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a query result value or nil")
+        }
+
+        fn visit_unit<E: DeError>(self) -> Result<Self::Value, E> {
+            Ok(Some(QueryResultValue::Unresolved(rmpv::Value::Nil)))
+        }
+
+        fn visit_none<E: DeError>(self) -> Result<Self::Value, E> {
+            Ok(Some(QueryResultValue::Unresolved(rmpv::Value::Nil)))
+        }
+
+        fn visit_some<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            QueryResultValue::deserialize(deserializer).map(Some)
+        }
+    }
+
+    deserializer.deserialize_option(NilPreservingVisitor)
+}
+
 impl QueryResultValue {
+    /// Resolve nested `SubBatch` / `Loop` children with caller-supplied
+    /// context, invoked once per child together with its operation slot.
+    /// Non-nested values resolve trivially.
+    pub fn resolve_nested<F>(&mut self, mut resolver: F) -> Result<(), String>
+    where
+        F: FnMut(OpSlot, &mut QueryResult) -> Result<(), String>,
+    {
+        match self {
+            Self::SubBatch(children) => {
+                for (slot, child) in children.iter_mut() {
+                    resolver(*slot, child)?;
+                }
+            }
+            Self::Loop(batches) => {
+                for batch in batches {
+                    for (slot, child) in batch.iter_mut() {
+                        resolver(*slot, child)?;
+                    }
+                }
+            }
+            Self::Unresolved(_) | Self::Call(_) | Self::Grant(_) => {}
+        }
+        Ok(())
+    }
+
     /// Resolve a generic value with the result role supplied by its request.
     pub fn resolve(self, expected: QueryResultValueKind) -> Result<Self, String> {
         let raw = match self {
@@ -333,8 +394,14 @@ pub struct QueryResult {
     pub pagination: Option<PaginationInfo>,
     /// Typed result value. Generic deserialization preserves raw MessagePack
     /// until the caller supplies the request-directed value kind.
-    /// `None` and `Some(Unresolved(Nil))` remain distinct.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` and `Some(Unresolved(Nil))` remain distinct: a present nil is
+    /// decoded as `Some(Unresolved(Nil))` (absence stays `None`), while
+    /// serialization keeps its skip-none behaviour.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nil_preserving_query_result_value"
+    )]
     pub value: Option<QueryResultValue>,
     /// EXPLAIN plan preview (present only when `ReadQuery::explain == true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

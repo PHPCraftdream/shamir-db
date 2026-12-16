@@ -61,6 +61,51 @@ pub enum FilterValue {
     LiteralDocument {
         value: Box<DVal>,
     },
+    /// Reactive builtin event field (wire tag 16): `16: {0: U}` where the
+    /// unsigned member `U` in `0..=3` selects the built-in event member.
+    /// A distinct variant from [`FilterValue::Param`]: it is never a user
+    /// binding slot.
+    Reactive {
+        field: ReactiveEventField,
+    },
+}
+
+/// Built-in event member selector for [`FilterValue::Reactive`].
+///
+/// Wire indices: `0` = table, `1` = op, `2` = key, `3` = commit_version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReactiveEventField {
+    /// Event member index 0.
+    Table,
+    /// Event member index 1.
+    Op,
+    /// Event member index 2.
+    Key,
+    /// Event member index 3.
+    CommitVersion,
+}
+
+impl ReactiveEventField {
+    /// Wire member index for this field.
+    pub fn index(self) -> u64 {
+        match self {
+            ReactiveEventField::Table => 0,
+            ReactiveEventField::Op => 1,
+            ReactiveEventField::Key => 2,
+            ReactiveEventField::CommitVersion => 3,
+        }
+    }
+
+    /// Strict, range-checked conversion from a wire member index.
+    pub fn from_index(value: u64) -> Option<Self> {
+        match value {
+            0 => Some(ReactiveEventField::Table),
+            1 => Some(ReactiveEventField::Op),
+            2 => Some(ReactiveEventField::Key),
+            3 => Some(ReactiveEventField::CommitVersion),
+            _ => None,
+        }
+    }
 }
 
 fn is_wire_mode() -> bool {
@@ -80,6 +125,7 @@ impl Serialize for FilterValue {
                     | FilterValue::LiteralKey { .. }
                     | FilterValue::Navigation { .. }
                     | FilterValue::LiteralDocument { .. }
+                    | FilterValue::Reactive { .. }
             ) {
                 return Err(serde::ser::Error::custom(
                     "numeric filter value requires numeric wire encoding",
@@ -179,6 +225,11 @@ mod named {
                     "navigation requires numeric wire encoding",
                 ));
             }
+            FilterValue::Reactive { .. } => {
+                return Err(serde::ser::Error::custom(
+                    "reactive event fields require numeric wire encoding",
+                ));
+            }
         };
         value.serialize(serializer)
     }
@@ -262,6 +313,13 @@ mod wire {
                 validate_literal_document(value).map_err(serde::ser::Error::custom)?;
                 serialize_payload(serializer, 15, &SingleField { value })
             }
+            FilterValue::Reactive { field } => serialize_payload(
+                serializer,
+                16,
+                &SingleField {
+                    value: &field.index(),
+                },
+            ),
         }
     }
 }

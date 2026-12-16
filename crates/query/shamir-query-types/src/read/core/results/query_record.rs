@@ -44,6 +44,11 @@ pub enum QueryRecord {
     Projection(TMap<OutputSlot, DVal>, Option<RecordId>),
     /// Numeric non-map result.
     Result(DVal, Option<RecordId>),
+    /// Numeric DML output row: an ID-keyed `DVal` map produced by the write
+    /// engine (the producer must convert an `InsertedRecord` into this
+    /// ID-keyed carrier; name-keyed `QueryValue` fields are never converted).
+    /// Wire encoding is identical to `Full` (tag 22 BIN `DVal` map + id).
+    Dml(DVal, Option<RecordId>),
 }
 
 impl Clone for QueryRecord {
@@ -56,6 +61,7 @@ impl Clone for QueryRecord {
             QueryRecord::Full(value, id) => Self::Full(value.clone(), *id),
             QueryRecord::Projection(values, id) => Self::Projection(values.clone(), *id),
             QueryRecord::Result(value, id) => Self::Result(value.clone(), *id),
+            QueryRecord::Dml(value, id) => Self::Dml(value.clone(), *id),
         }
     }
 }
@@ -95,6 +101,20 @@ impl Serialize for QueryRecord {
                 let encoded = BinaryDValMapRef(value);
                 serialize_numeric_record(serializer, 22, &encoded, id.as_ref())
             }
+            QueryRecord::Dml(value, id) if is_wire_mode() => {
+                if !valid_row_dval(value) {
+                    return Err(serde::ser::Error::custom(
+                        "write operand is not valid in a row value",
+                    ));
+                }
+                if !matches!(value, DVal::Map(_)) {
+                    return Err(serde::ser::Error::custom(
+                        "tag 22 row must contain a DVal map",
+                    ));
+                }
+                let encoded = BinaryDValMapRef(value);
+                serialize_numeric_record(serializer, 22, &encoded, id.as_ref())
+            }
             QueryRecord::Projection(values, id) if is_wire_mode() => {
                 if values.values().any(|value| !valid_row_dval(value)) {
                     return Err(serde::ser::Error::custom(
@@ -116,9 +136,9 @@ impl Serialize for QueryRecord {
                 }
                 serialize_numeric_record(serializer, 24, value, id.as_ref())
             }
-            QueryRecord::Full(value, _) | QueryRecord::Result(value, _) => {
-                value.serialize(serializer)
-            }
+            QueryRecord::Full(value, _)
+            | QueryRecord::Result(value, _)
+            | QueryRecord::Dml(value, _) => value.serialize(serializer),
             QueryRecord::Projection(values, _) => values.serialize(serializer),
         }
     }
@@ -708,13 +728,29 @@ impl From<InsertedRecord> for QueryRecord {
 }
 
 impl QueryRecord {
+    /// Build a numeric DML output row from an ID-keyed `DVal` map and the
+    /// original record id, if any.
+    ///
+    /// The engine producer must convert write results into this ID-keyed
+    /// carrier (tag 22 BIN `DVal` map + id on the wire). Name-keyed
+    /// `QueryValue` payloads are deliberately not converted here — they lack
+    /// a safe id-keyed mapping.
+    pub fn dml_output(map: DVal, id: Option<RecordId>) -> Result<Self, String> {
+        if !matches!(map, DVal::Map(_)) {
+            return Err("DML output row requires a DVal map".to_owned());
+        }
+        Ok(Self::Dml(map, id))
+    }
+
     /// View this row as a `QueryValue`. Typed replies and opaque id bytes
     /// return `Null`, since they have no generic named-field view.
     pub fn as_value(&self) -> Cow<'_, QueryValue> {
         match self {
             QueryRecord::Direct(value) => Cow::Borrowed(value),
             QueryRecord::Inserted(record) => Cow::Owned(record.fields.clone()),
-            QueryRecord::Full(_, _) | QueryRecord::Result(_, _) => Cow::Owned(QueryValue::Null),
+            QueryRecord::Full(_, _) | QueryRecord::Result(_, _) | QueryRecord::Dml(_, _) => {
+                Cow::Owned(QueryValue::Null)
+            }
             QueryRecord::Projection(_, _)
             | QueryRecord::TypedReply(_)
             | QueryRecord::IdBytes(_) => Cow::Owned(QueryValue::Null),
@@ -730,7 +766,8 @@ impl QueryRecord {
             | QueryRecord::TypedReply(_)
             | QueryRecord::Full(_, _)
             | QueryRecord::Projection(_, _)
-            | QueryRecord::Result(_, _) => None,
+            | QueryRecord::Result(_, _)
+            | QueryRecord::Dml(_, _) => None,
         }
     }
 
@@ -743,7 +780,8 @@ impl QueryRecord {
             | QueryRecord::TypedReply(_)
             | QueryRecord::Full(_, _)
             | QueryRecord::Projection(_, _)
-            | QueryRecord::Result(_, _) => None,
+            | QueryRecord::Result(_, _)
+            | QueryRecord::Dml(_, _) => None,
         }
     }
 
@@ -756,7 +794,8 @@ impl QueryRecord {
             | QueryRecord::TypedReply(_)
             | QueryRecord::Full(_, _)
             | QueryRecord::Projection(_, _)
-            | QueryRecord::Result(_, _) => None,
+            | QueryRecord::Result(_, _)
+            | QueryRecord::Dml(_, _) => None,
         }
     }
 
@@ -769,7 +808,8 @@ impl QueryRecord {
             | QueryRecord::TypedReply(_)
             | QueryRecord::Full(_, _)
             | QueryRecord::Projection(_, _)
-            | QueryRecord::Result(_, _) => None,
+            | QueryRecord::Result(_, _)
+            | QueryRecord::Dml(_, _) => None,
         }
     }
 
@@ -782,7 +822,8 @@ impl QueryRecord {
             | QueryRecord::TypedReply(_)
             | QueryRecord::Full(_, _)
             | QueryRecord::Projection(_, _)
-            | QueryRecord::Result(_, _) => None,
+            | QueryRecord::Result(_, _)
+            | QueryRecord::Dml(_, _) => None,
         }
     }
 
@@ -795,9 +836,72 @@ impl QueryRecord {
             | QueryRecord::TypedReply(_)
             | QueryRecord::Full(_, _)
             | QueryRecord::Projection(_, _)
-            | QueryRecord::Result(_, _) => None,
+            | QueryRecord::Result(_, _)
+            | QueryRecord::Dml(_, _) => None,
         }
     }
+
+    /// Decode a numeric row envelope against the producer-side role that the
+    /// row's request context declares.
+    ///
+    /// Generic `Deserialize` stays context-free (tag 22 yields `Full`, tag 23
+    /// `Projection`, tag 24 `Result`); this additive API instead validates the
+    /// decoded tag/shape strictly against [`ProducerRole`] and converts a
+    /// tag-22 map row into the [`QueryRecord::Dml`] carrier when the producer
+    /// declared [`ProducerRole::Dml`].
+    pub fn decode_for_producer(bytes: &[u8], role: ProducerRole) -> Result<Self, String> {
+        if !is_wire_mode() {
+            return Err("producer decode requires numeric wire mode".to_owned());
+        }
+        let record = wire_decode::<QueryRecord>(bytes).map_err(|error| error.to_string())?;
+        match (&record, role) {
+            (QueryRecord::Full(value, _), ProducerRole::Full) => {
+                if matches!(value, DVal::Map(_)) {
+                    Ok(record)
+                } else {
+                    Err("tag 22 row must contain a DVal map".to_owned())
+                }
+            }
+            (QueryRecord::Full(value, id), ProducerRole::Dml) => {
+                if matches!(value, DVal::Map(_)) {
+                    Ok(Self::Dml(value.clone(), *id))
+                } else {
+                    Err("tag 22 row must contain a DVal map".to_owned())
+                }
+            }
+            (QueryRecord::Projection(_, _), ProducerRole::Projection) => Ok(record),
+            (QueryRecord::Result(value, _), ProducerRole::Scalar) => {
+                if matches!(value, DVal::Map(_)) {
+                    Err("tag 24 row must contain a non-map DVal".to_owned())
+                } else {
+                    Ok(record)
+                }
+            }
+            (QueryRecord::TypedReply(_), ProducerRole::TypedReply) => Ok(record),
+            _ => Err(format!(
+                "row does not match expected producer role {role:?}"
+            )),
+        }
+    }
+}
+
+/// Producer-side decode context for numeric row envelopes.
+///
+/// The request determines which row shape is valid, so decoding with
+/// [`QueryRecord::decode_for_producer`] validates the wire tag strictly
+/// against the expected role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProducerRole {
+    /// Tag 22 full row carrying a `DVal` map.
+    Full,
+    /// Tag 23 projection row.
+    Projection,
+    /// Tag 24 non-map scalar row.
+    Scalar,
+    /// Tag 22 row interpreted as a DML output (ID-keyed `DVal` map).
+    Dml,
+    /// Typed reply envelope (tags 0..=8, 13, 18, 25).
+    TypedReply,
 }
 
 impl PartialEq for QueryRecord {
@@ -809,12 +913,14 @@ impl PartialEq for QueryRecord {
             (QueryRecord::Projection(a, aid), QueryRecord::Projection(b, bid)) => {
                 a == b && aid == bid
             }
+            (QueryRecord::Dml(a, aid), QueryRecord::Dml(b, bid)) => a == b && aid == bid,
             (QueryRecord::IdBytes(_), _) | (_, QueryRecord::IdBytes(_)) => false,
             (QueryRecord::TypedReply(left), QueryRecord::TypedReply(right)) => left == right,
             (QueryRecord::TypedReply(_), _) | (_, QueryRecord::TypedReply(_)) => false,
             (QueryRecord::Full(_, _), _) | (_, QueryRecord::Full(_, _)) => false,
             (QueryRecord::Projection(_, _), _) | (_, QueryRecord::Projection(_, _)) => false,
             (QueryRecord::Result(_, _), _) | (_, QueryRecord::Result(_, _)) => false,
+            (QueryRecord::Dml(_, _), _) | (_, QueryRecord::Dml(_, _)) => false,
             _ => self.as_value() == other.as_value(),
         }
     }

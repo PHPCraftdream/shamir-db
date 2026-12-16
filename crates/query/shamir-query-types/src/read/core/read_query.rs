@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 use crate::admin::types::db_ops::is_false;
 use crate::filter::{Cond, Filter, FilterExpr, FilterValue, FnCall};
 use crate::read::{
-    FieldTarget, GroupBy, OrderBy, OutputSlot, Pagination, Select, SelectItem, Temporal,
+    FieldTarget, GroupBy, OrderBy, OutputSlot, Pagination, Select, SelectExpr, SelectItem, Temporal,
 };
 use crate::TableRef;
 
 /// Complete read query definition
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ReadQuery {
     /// Table to query (optionally qualified with repo)
@@ -51,6 +51,22 @@ pub struct ReadQuery {
 
 fn default_select() -> Select {
     Select::all()
+}
+
+/// `skip_serializing_if` helper for referenced `Option` fields (serde passes
+/// `&&Option<T>`).
+fn opt_is_none<T>(value: &&Option<T>) -> bool {
+    value.is_none()
+}
+
+/// `skip_serializing_if` helper for referenced `Pagination` fields.
+fn pagination_is_none(value: &&Pagination) -> bool {
+    value.is_none()
+}
+
+/// `skip_serializing_if` helper for referenced `Temporal` fields.
+fn temporal_is_latest(value: &&Temporal) -> bool {
+    value.is_latest()
 }
 
 impl<'de> Deserialize<'de> for ReadQuery {
@@ -96,6 +112,51 @@ impl<'de> Deserialize<'de> for ReadQuery {
     }
 }
 
+/// Borrowing mirror of [`ReadQuery`] used by its hand-written `Serialize`
+/// impl so the same output-slot validation runs on the serialize path.
+#[derive(Serialize)]
+#[serde(deny_unknown_fields)]
+struct SerializeRepr<'a> {
+    from: &'a TableRef,
+    #[serde(default = "default_select")]
+    select: &'a Select,
+    #[serde(default, skip_serializing_if = "opt_is_none")]
+    r#where: &'a Option<Filter>,
+    #[serde(default, skip_serializing_if = "opt_is_none")]
+    group_by: &'a Option<GroupBy>,
+    #[serde(default, skip_serializing_if = "opt_is_none")]
+    order_by: &'a Option<OrderBy>,
+    #[serde(default, skip_serializing_if = "pagination_is_none")]
+    pagination: &'a Pagination,
+    #[serde(default, skip_serializing_if = "is_false")]
+    count_total: bool,
+    #[serde(default, skip_serializing_if = "temporal_is_latest")]
+    temporal: &'a Temporal,
+    #[serde(default, skip_serializing_if = "is_false")]
+    with_version: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    explain: bool,
+}
+
+impl Serialize for ReadQuery {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        validate_output_slots(self).map_err(serde::ser::Error::custom)?;
+        let repr = SerializeRepr {
+            from: &self.from,
+            select: &self.select,
+            r#where: &self.r#where,
+            group_by: &self.group_by,
+            order_by: &self.order_by,
+            pagination: &self.pagination,
+            count_total: self.count_total,
+            temporal: &self.temporal,
+            with_version: self.with_version,
+            explain: self.explain,
+        };
+        repr.serialize(serializer)
+    }
+}
+
 fn visible_output_slots(
     select: &Select,
     group_by: Option<&GroupBy>,
@@ -114,42 +175,68 @@ fn visible_output_slots(
         if !visible.contains(&alias) {
             visible.push(alias);
         }
+        if let SelectItem::Expression { expr, .. } = item {
+            check_select_expr(expr, Some(&visible))?;
+        }
     }
     if let Some(group) = group_by {
-        // Expected group output slots: in field order, each grouped field
-        // reuses the alias of a matching selected `Field` item with an equal
-        // `FieldTarget::Source(path)`, or a fresh slot allocated after the
-        // select items. Group slots are visible to HAVING/ORDER BY but do not
-        // themselves require a preexisting select slot.
-        let mut expected: Vec<OutputSlot> = Vec::with_capacity(group.fields.len());
+        // Validate received group output slots in field order. For each
+        // grouped field, a matching selected `Field` item with an equal
+        // `FieldTarget::Source(path)` may either reuse that item's alias or
+        // take a fresh slot allocated after the select items (the wire DTO
+        // cannot know whether the public alias was explicit); a field with
+        // no matching source must take the next fresh slot. The fresh
+        // counter advances only when a slot is actually freshly allocated.
+        // Group slots are visible to HAVING/ORDER BY.
+        if group.output_slots.len() != group.fields.len() {
+            return Err("GroupBy output_slots length does not match grouped fields");
+        }
         let mut next = select.items.len() as u64;
-        for field in &group.fields {
-            let slot = select
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    SelectItem::Field { path, alias }
-                        if matches!(path, FieldTarget::Source(p) if p == field) =>
-                    {
-                        Some(*alias)
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| {
-                    let slot = OutputSlot(next);
-                    next += 1;
-                    slot
-                });
-            expected.push(slot);
+        for (field, &slot) in group.fields.iter().zip(group.output_slots.iter()) {
+            let reuse_alias = select.items.iter().find_map(|item| match item {
+                SelectItem::Field { path, alias }
+                    if matches!(path, FieldTarget::Source(p) if p == field) =>
+                {
+                    Some(*alias)
+                }
+                _ => None,
+            });
+            let accepted = match reuse_alias {
+                Some(alias) => slot == alias || slot == OutputSlot(next),
+                None => slot == OutputSlot(next),
+            };
+            if !accepted {
+                return Err("GroupBy output_slots do not match the expected slot assignment");
+            }
+            if reuse_alias != Some(slot) {
+                next += 1;
+            }
             if !visible.contains(&slot) {
                 visible.push(slot);
             }
         }
-        if group.output_slots != expected {
-            return Err("GroupBy output_slots do not match the expected slot assignment");
-        }
     }
     Ok(visible)
+}
+
+/// Recursively validate a `SelectExpr` tree: field operands' targets are
+/// checked against the clause's visible output slots (`None` forbids output
+/// slot references); literals are always fine.
+fn check_select_expr(
+    expr: &SelectExpr,
+    allowed: Option<&[OutputSlot]>,
+) -> Result<(), &'static str> {
+    match expr {
+        SelectExpr::Add { left, right }
+        | SelectExpr::Sub { left, right }
+        | SelectExpr::Mul { left, right }
+        | SelectExpr::Div { left, right } => {
+            check_select_expr(left, allowed)?;
+            check_select_expr(right, allowed)
+        }
+        SelectExpr::Field { path } => check_target(path, allowed),
+        SelectExpr::Literal { .. } => Ok(()),
+    }
 }
 
 fn check_target(target: &FieldTarget, allowed: Option<&[OutputSlot]>) -> Result<(), &'static str> {
@@ -175,7 +262,8 @@ fn check_value(value: &FilterValue, allowed: Option<&[OutputSlot]>) -> Result<()
         | FilterValue::String(_)
         | FilterValue::Param { .. }
         | FilterValue::LiteralKey { .. }
-        | FilterValue::LiteralDocument { .. } => Ok(()),
+        | FilterValue::LiteralDocument { .. }
+        | FilterValue::Reactive => Ok(()),
         FilterValue::Array(values) => {
             for value in values {
                 check_value(value, allowed)?;
@@ -238,14 +326,19 @@ fn check_filter(filter: &Filter, allowed: Option<&[OutputSlot]>) -> Result<(), &
         | Filter::NotExists { field }
         | Filter::Fts { field, .. }
         | Filter::VectorSimilarity { field, .. } => check_target(field, allowed),
-        Filter::Computed { field, expr_args } => {
+        Filter::Computed {
+            field,
+            expr_args,
+            value,
+            ..
+        } => {
             check_target(field, allowed)?;
             if let Some(args) = expr_args {
                 for value in args {
                     check_value(value, allowed)?;
                 }
             }
-            Ok(())
+            check_value(value, allowed)
         }
         Filter::In { field, values }
         | Filter::NotIn { field, values }
