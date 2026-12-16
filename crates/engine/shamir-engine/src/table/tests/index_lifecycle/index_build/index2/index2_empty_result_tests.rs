@@ -30,8 +30,8 @@ use crate::table::TableManager;
 use shamir_engine_repo::repo_types::BoxRepo;
 
 /// One-segment `IdPath` over an interned field id (FK1).
-fn single_path(id: u64) -> IdPath {
-    IdPath::new(vec![FieldId::new(id).expect("nonzero id")]).expect("nonempty path")
+fn single_path(id: FieldId) -> IdPath {
+    IdPath::new(vec![id]).expect("nonempty path")
 }
 
 /// Builder scope over the given fixture field names, resolved from the
@@ -193,7 +193,7 @@ async fn empty_fts_match_returns_zero_rows() {
     tbl.create_index_v2(&CreateIndexOp {
         create_index: "body_fts".into(),
         table: "docs".into(),
-        fields: vec![single_path(body_id)],
+        fields: vec![single_path(FieldId::new(body_id).unwrap())],
         unique: false,
         sorted: false,
         repo: "main".into(),

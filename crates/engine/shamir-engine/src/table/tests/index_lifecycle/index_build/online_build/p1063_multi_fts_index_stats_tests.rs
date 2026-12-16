@@ -47,9 +47,12 @@ async fn key_id(tbl: &TableManager, name: &str) -> u64 {
 
 /// Builder scope over the fixture dictionary (`title`, `body`), resolved
 /// from the table's actual interner ids (FK1).
-async fn scope(tbl: &TableManager) -> std::rc::Rc<dyn FieldResolver> {
+async fn docs_scope(tbl: &TableManager) -> std::rc::Rc<dyn FieldResolver> {
     let title = key_id(tbl, "title").await;
     let body = key_id(tbl, "body").await;
+    // key_id may introduce brand-new interner entries (`TouchInd::New`);
+    // persist the actual interner so the ids survive publication.
+    tbl.interner().persist().await.unwrap();
     let pairs = [
         (
             "title",
@@ -156,7 +159,7 @@ async fn two_fts_indexes_different_fields_one_insert_doc_count_and_sum_doc_len_c
 
     // Insert ONE document with BOTH fields populated, different lengths.
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-    let scope = scope(&tbl).await;
+    let scope = docs_scope(&tbl).await;
     let op = write::insert("docs")
         .rows([doc()
             .set("title", "quick")
@@ -248,7 +251,7 @@ async fn two_fts_indexes_update_one_field_only_owner_stats_change() {
 
     // Insert ONE document with BOTH fields populated, different lengths.
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-    let scope = scope(&tbl).await;
+    let scope = docs_scope(&tbl).await;
     let op = write::insert("docs")
         .rows([doc()
             .set("title", "quick")
@@ -295,7 +298,7 @@ async fn two_fts_indexes_update_one_field_only_owner_stats_change() {
     let ctx = FilterContext::new(interner, &refs);
 
     let (mut tx2, _guard2) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-    let scope = scope(&tbl).await;
+    let scope = docs_scope(&tbl).await;
     let op2 = write::update("docs")
         .set(doc().set("title", "hello world").unwrap()) // 2 tokens, doc_len = 2
         .scoped(scope)
@@ -445,7 +448,7 @@ async fn two_fts_indexes_delete_row_correct_backend_only_decremented() {
 
     // Insert ONE document with BOTH fields populated, different lengths.
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-    let scope = scope(&tbl).await;
+    let scope = docs_scope(&tbl).await;
     let op = write::insert("docs")
         .rows([doc()
             .set("title", "quick")
@@ -597,7 +600,7 @@ async fn two_fts_indexes_abort_staged_tx_neither_backend_stats_change() {
 
     // Stage an insert, then ABORT it.
     let (mut tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
-    let scope = scope(&tbl).await;
+    let scope = docs_scope(&tbl).await;
     let op = write::insert("docs")
         .rows([doc()
             .set("title", "quick")
