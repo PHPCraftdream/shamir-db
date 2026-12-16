@@ -15,6 +15,11 @@ use shamir_query_types::batch::{BatchError, BatchResponse};
 use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 
+#[path = "../../core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::eq_filter;
+
 use crate::access::Actor;
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -115,12 +120,11 @@ async fn subscription_row(shamir: &ShamirDb, name: &str) -> QueryValue {
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
     table
         .read(
-            &crate::query::read::ReadQuery::new("subscriptions").filter(
-                crate::query::filter::Filter::Eq {
-                    field: vec!["name".to_string()],
-                    value: crate::query::filter::FilterValue::String(name.to_string()),
-                },
-            ),
+            &crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
+                &interner,
+                "name",
+                crate::query::filter::FilterValue::String(name.to_string()),
+            )),
             &ctx,
         )
         .await
@@ -721,12 +725,11 @@ pub(super) async fn subscription_row_opt(shamir: &ShamirDb, name: &str) -> Optio
     let ctx = crate::query::filter::FilterContext::new(interner, &refs);
     let mut records = table
         .read(
-            &crate::query::read::ReadQuery::new("subscriptions").filter(
-                crate::query::filter::Filter::Eq {
-                    field: vec!["name".to_string()],
-                    value: crate::query::filter::FilterValue::String(name.to_string()),
-                },
-            ),
+            &crate::query::read::ReadQuery::new("subscriptions").filter(dict_scope::eq_filter(
+                &interner,
+                "name",
+                crate::query::filter::FilterValue::String(name.to_string()),
+            )),
             &ctx,
         )
         .await

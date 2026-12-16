@@ -21,9 +21,9 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::SchemaMigration;
 use shamir_query_builder::{filter, write};
 use shamir_query_types::admin::types::schema_migration::{
-    SchemaMigrationApplyRequest, SchemaMigrationBody, SchemaMigrationOp,
-    SchemaMigrationPlanRequest, SchemaMigrationPredecessor, SchemaMigrationStatusRequest,
-    SchemaMigrationSubmission, SchemaMigrationTarget,
+    protocol::SchemaMigrationOperationKind, SchemaMigrationApplyRequest, SchemaMigrationBody,
+    SchemaMigrationOp, SchemaMigrationPlanRequest, SchemaMigrationPredecessor,
+    SchemaMigrationStatusRequest, SchemaMigrationSubmission, SchemaMigrationTarget,
 };
 use shamir_query_types::WriteOp;
 use shamir_types::access::{Actor, ResourceMeta, ResourcePath};
@@ -243,7 +243,11 @@ async fn plan_returns_the_typed_plan_for_the_next_migration() {
     };
     assert_eq!(operations.len(), 1);
     let operation = &operations[0];
-    assert_eq!(str_field(operation, "operation_kind"), "create_table");
+    assert_eq!(
+        field(operation, "operation_kind").as_i64(),
+        Some(SchemaMigrationOperationKind::CreateTable as i64),
+        "operation_kind is the numeric wire code (1 = create_table)"
+    );
     assert_eq!(str_field(operation, "target"), "items_2");
     assert_eq!(field(operation, "operation_index").as_i64(), Some(0));
     let warnings = match field(&value, "warnings") {

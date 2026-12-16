@@ -59,7 +59,7 @@ async fn schema_handlers_take_namespace_before_repository_admission() {
         drop(operation);
         drop(namespace_guard);
         let response = db.execute("testdb", &request).await.unwrap();
-        assert!(response.results.contains_key("schema"));
+        assert!(response.results.contains_key(&OpSlot(0)));
     }
 }
 

@@ -1,6 +1,11 @@
 use shamir_query_types::read::OpSlot;
 use std::time::Duration;
 
+#[path = "../../../execute/core/tests/dict_scope.rs"]
+mod dict_scope;
+
+use dict_scope::field_scope;
+
 use crate::engine::query::batch::BatchError;
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -140,14 +145,18 @@ async fn list_indexes_unreadable_existing_and_missing_are_distinguishable() {
 #[tokio::test]
 async fn list_indexes_owner_sees_seeded_index() {
     let db = setup().await;
+    let scope = field_scope(&db, DB, REPO, &["id"]).await;
     let mut seed = Batch::new();
     seed.id(0);
     seed.op(
         "create",
         ddl::create_index("oracle_idx", TABLE)
             .field("id")
-            .repo(REPO),
+            .repo(REPO)
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
+    seed.scopes([scope.scope.clone()]);
     let req = seed.to_request_via_msgpack().unwrap();
     tokio::time::timeout(Duration::from_secs(10), db.execute(DB, &req))
         .await
