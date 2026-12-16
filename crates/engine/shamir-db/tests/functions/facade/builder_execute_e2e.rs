@@ -434,7 +434,7 @@ async fn db_gateway_execute_refuses_call_buried_in_batch_before_write_dispatch()
     let mut read = Batch::new();
     read.id(4);
     let scope = items_scope(&shamir).await;
-    read.scopes([scope.scope.clone()]);
+    read.scopes([scope.1.clone()]);
     read.query("rows", Query::from("items").unwrap_build());
     let response = shamir
         .execute(
@@ -549,7 +549,7 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
     let mut main_read = Batch::new();
     main_read.id(5);
     let main_scope = items_scope(&shamir).await;
-    main_read.scopes([main_scope.scope.clone()]);
+    main_read.scopes([main_scope.1.clone()]);
     main_read.query("rows", Query::from("items").unwrap_build());
     let main_response = shamir
         .execute(
@@ -568,7 +568,7 @@ async fn db_gateway_execute_refuses_transactional_cross_repo_before_any_write() 
     let mut hot_read = Batch::new();
     hot_read.id(6);
     let hot_scope = hot_items_scope(&shamir).await;
-    hot_read.scopes([hot_scope.scope.clone()]);
+    hot_read.scopes([hot_scope.1.clone()]);
     hot_read.query("rows", Query::with_repo("hot", "items").unwrap_build());
     let hot_response = shamir
         .execute(
@@ -619,11 +619,11 @@ async fn db_gateway_execute_returns_correct_batch_response() {
     let mut seed = Batch::new();
     seed.id(8);
     let scope = items_scope(&shamir).await;
-    seed.scopes([scope.scope.clone()]);
+    seed.scopes([scope.1.clone()]);
     seed.try_insert(
         "ins",
         insert("items").rows([doc! { "n" => 1 }, doc! { "n" => 2 }, doc! { "n" => 3 }]),
-        scope.resolver.as_ref(),
+        &scope.0,
     )
     .unwrap();
     shamir
@@ -641,7 +641,7 @@ async fn db_gateway_execute_returns_correct_batch_response() {
     // scope's resolver (re-resolve each published field by name).
     let mut dict = LocalFieldDictionary::new();
     for name in ["n"] {
-        let id = scope.resolver.field(name).unwrap();
+        let id = scope.0.field(name).unwrap();
         dict.touch(name, id).unwrap();
     }
     register_native_fn(
@@ -649,7 +649,7 @@ async fn db_gateway_execute_returns_correct_batch_response() {
         "run_batch",
         Arc::new(RunBatchProc {
             dict,
-            scope: scope.scope.clone(),
+            scope: scope.1.clone(),
         }),
     )
     .await;

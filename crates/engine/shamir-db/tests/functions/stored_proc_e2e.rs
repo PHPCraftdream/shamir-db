@@ -21,6 +21,7 @@
 //! - A Call with a `$query` param referencing an unknown alias fails
 //!   at planning time with `UnknownAlias`.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -275,7 +276,7 @@ async fn call_returns_array() {
             FilterValue::from(true),
         ],
     );
-    let _resp = shamir
+    let resp = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -305,7 +306,7 @@ async fn call_returns_scalar() {
     b.id(2);
     // Exercises the q!(call ...) macro on the e2e path (scalar return).
     b.call("result", "forty_two", [] as [FilterValue; 0]);
-    let _resp = shamir
+    let resp = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -330,7 +331,7 @@ async fn call_returns_null() {
     let mut b = Batch::new();
     b.id(3);
     b.call("result", "null_fn", [] as [FilterValue; 0]);
-    let _resp = shamir
+    let resp = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -451,7 +452,7 @@ async fn setuid_call_lets_stranger_read_via_owner() {
     let mut b = Batch::new();
     b.id(6);
     b.call("result", "read_secrets", [] as [FilterValue; 0]);
-    let _resp = shamir
+    let resp = shamir
         .execute_as(
             user_b.clone(),
             "testdb",
@@ -492,7 +493,7 @@ async fn without_setuid_call_is_denied() {
     let mut b = Batch::new();
     b.id(7);
     b.call("result", "read_secrets", [] as [FilterValue; 0]);
-    let _resp = shamir
+    let resp = shamir
         .execute_as(
             user_b.clone(),
             "testdb",
@@ -648,7 +649,7 @@ async fn phase2_params_from_read_ref() {
         )
         .unwrap()],
     );
-    let _resp = shamir
+    let resp = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -718,7 +719,7 @@ async fn phase2_params_from_call_ref() {
         "echo_first",
         [qref(0, scope.resolver.as_ref(), [NavStepInput::Index(0)]).unwrap()],
     );
-    let _resp = shamir
+    let resp = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -817,7 +818,7 @@ async fn phase2_call_result_as_read_filter_ref() {
             ),
     )
     .unwrap();
-    let _resp = shamir
+    let resp = shamir
         .execute(
             "testdb",
             &b.to_request_via_msgpack().expect("batch request encoding"),

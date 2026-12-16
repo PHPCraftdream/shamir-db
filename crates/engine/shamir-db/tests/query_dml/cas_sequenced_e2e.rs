@@ -253,7 +253,7 @@ async fn cas_accepts_fresh_then_rejects_stale_replay() {
 
     // v2: update with _prev_hash = hash(v1) → ACCEPTED.
     let upd_v2 = update_request(
-        "upd_v2",
+        2,
         "doc1",
         mpack!({ "body": "v2", "_prev_hash": @(QueryValue::Str(hash_v1.clone())) }),
         &scope,
@@ -275,7 +275,7 @@ async fn cas_accepts_fresh_then_rejects_stale_replay() {
     // Stale replay: another writer still holds hash(v1) and tries to update
     // AFTER the row already advanced to v2 → REJECTED with `stale`.
     let stale = update_request(
-        "upd_stale",
+        3,
         "doc1",
         mpack!({ "body": "v2_conflict", "_prev_hash": @(QueryValue::Str(hash_v1.clone())) }),
         &scope,
@@ -327,7 +327,7 @@ async fn cas_correct_chain_passes_each_step() {
     db.execute(
         "testdb",
         &update_request(
-            "upd_v2",
+            2,
             "chain",
             mpack!({ "body": "v2", "_prev_hash": @(QueryValue::Str(hash_v1.clone())) }),
             &scope,
@@ -342,7 +342,7 @@ async fn cas_correct_chain_passes_each_step() {
     db.execute(
         "testdb",
         &update_request(
-            "upd_v3",
+            3,
             "chain",
             mpack!({ "body": "v3", "_prev_hash": @(QueryValue::Str(hash_v2.clone())) }),
             &scope,

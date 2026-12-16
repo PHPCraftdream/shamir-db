@@ -21,7 +21,8 @@ use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 
-use crate::scope_util::{field_scope, record_doc, record_field_names};
+use crate::record_util::{record_doc, record_field_names};
+use crate::scope_util::field_scope;
 use shamir_query_builder::ddl;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{insert, update};
@@ -250,8 +251,7 @@ async fn auto_now_timestamps_not_restamped_on_durable_reopen() {
          (AutoNowAdd must NOT re-stamp on replay): was {created_at_s1}, got {created_at_s2}"
     );
     assert_eq!(
-        updated_at_s2,
-        updated_at_s1,
+        updated_at_s2, updated_at_s1,
         "updated_at must be bit-identical after durable reopen \
          (AutoNow must NOT re-stamp on replay): was {updated_at_s1}, got {updated_at_s2}",
     );

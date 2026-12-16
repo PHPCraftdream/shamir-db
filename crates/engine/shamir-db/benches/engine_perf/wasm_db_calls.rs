@@ -166,10 +166,13 @@ fn main() {
     );
     let shamir = run(&rt, fresh_db());
 
-    let scope = run(
-        &rt,
-        bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]),
-    );
+    let scope = {
+        let shamir = shamir.clone();
+        run(
+            &rt,
+            bench_scope::acquire(&shamir, DB, REPO, &["id", "name", "age"]),
+        )
+    };
     let key = key_map(TARGET_ID).to_bytes().expect("key bytes").to_vec();
     let doc = person(ROWS + 1).to_bytes().expect("doc bytes").to_vec();
     let read_request = {
