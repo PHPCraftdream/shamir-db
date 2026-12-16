@@ -6,7 +6,6 @@ use std::fmt;
 
 use crate::filter::Filter;
 use crate::read::{IdPath, OutputSlot};
-use crate::wire::codec::strict_ids::StrictIds;
 use crate::wire::codec::{is_wire_mode, IndexedKeys};
 
 /// GROUP BY clause
@@ -150,7 +149,7 @@ impl<'de> Visitor<'de> for GroupByVisitor {
 
 impl<'de> Deserialize<'de> for GroupBy {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        StrictIds::new(deserializer).deserialize_struct(
+        deserializer.deserialize_struct(
             "GroupBy",
             &["fields", "having", "output_slots"],
             GroupByVisitor,

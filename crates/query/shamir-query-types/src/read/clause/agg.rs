@@ -8,7 +8,6 @@ use crate::read::IdPath;
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
 };
-use crate::wire::codec::strict_ids::StrictIds;
 use crate::wire::codec::{is_wire_mode, IndexedKeys};
 
 /// Aggregation functions
@@ -181,6 +180,6 @@ impl<'de> Visitor<'de> for AggregateFieldVisitor {
 
 impl<'de> Deserialize<'de> for AggregateField {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        StrictIds::new(deserializer).deserialize_any(AggregateFieldVisitor)
+        deserializer.deserialize_any(AggregateFieldVisitor)
     }
 }

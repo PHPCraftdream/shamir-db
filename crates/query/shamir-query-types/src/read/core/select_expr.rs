@@ -6,7 +6,6 @@ use std::fmt;
 
 use crate::read::filter::{FilterExpr, FilterExprOp, FilterValue};
 use crate::read::FieldTarget;
-use crate::wire::codec::strict_ids::StrictIds;
 use crate::wire::codec::{is_wire_mode, IndexedKeys, WireCodec};
 
 /// Simple expressions (for future expansion)
@@ -201,7 +200,7 @@ impl<'de> Visitor<'de> for SelectExprVisitor {
 }
 impl<'de> Deserialize<'de> for SelectExpr {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        StrictIds::new(deserializer).deserialize_any(SelectExprVisitor)
+        deserializer.deserialize_any(SelectExprVisitor)
     }
 }
 

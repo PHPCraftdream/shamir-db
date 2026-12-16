@@ -6,7 +6,6 @@ use std::fmt;
 
 use crate::filter::FilterValue;
 use crate::read::{AggFunc, AggregateField, FieldTarget, OutputSlot, SelectExpr};
-use crate::wire::codec::strict_ids::StrictIds;
 use crate::wire::codec::{is_wire_mode, IndexedKeys};
 
 /// Called only for a present field; absent input remains None.
@@ -329,7 +328,7 @@ impl<'de> Visitor<'de> for SelectItemVisitor {
 }
 impl<'de> Deserialize<'de> for SelectItem {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        StrictIds::new(deserializer).deserialize_any(SelectItemVisitor)
+        deserializer.deserialize_any(SelectItemVisitor)
     }
 }
 
@@ -377,7 +376,7 @@ impl<'de> Deserialize<'de> for Select {
             #[serde(default)]
             distinct: bool,
         }
-        let repr = Repr::deserialize(StrictIds::new(deserializer))?;
+        let repr = Repr::deserialize(deserializer)?;
         validate_select_items(&repr.items).map_err(serde::de::Error::custom)?;
         Ok(Select {
             items: repr.items,
