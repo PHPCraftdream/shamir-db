@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::{FieldId, IdPath};
 
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::fk_on_update::discover_on_update_refs;
@@ -189,8 +190,8 @@ async fn get_or_build_does_not_publish_on_build_error() {
         parent_table: "parent".to_string(),
         entry: ReverseFkEntry {
             child_table: "child".to_string(),
-            child_field: "parent_id".to_string(),
-            parent_ref_field: "id".to_string(),
+            child_field: IdPath::new(vec![FieldId::new(1).unwrap()]).unwrap(),
+            parent_ref_field: FieldId::new(2).unwrap(),
             on_delete: FkAction::NoAction,
             on_update: FkAction::NoAction,
         },

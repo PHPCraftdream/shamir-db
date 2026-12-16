@@ -93,8 +93,8 @@ async fn transactional_child_sync_warning_is_in_nested_receipt() {
     assert_ne!(
         receipt.error.as_ref().unwrap().code,
         WireFaultCode::Internal,
-        "the synced-flush failure must carry a DISTINCT non-Internal durability ",
-        "fault, not the generic Internal code"
+        "the synced-flush failure must carry a DISTINCT non-Internal durability fault, \
+         not the generic Internal code"
     );
 }
 

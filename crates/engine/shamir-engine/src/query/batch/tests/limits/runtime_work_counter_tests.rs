@@ -327,7 +327,6 @@ async fn exhausted_scope_is_rejected_before_closed_transaction_commit() {
             "test",
             0,
             &new_map(),
-            ResultEncoding::default(),
             &scope,
         )
         .await
