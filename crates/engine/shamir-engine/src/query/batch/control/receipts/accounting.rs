@@ -65,7 +65,7 @@ pub(in crate::query::batch) fn reserve(
 
 pub(in crate::query::batch) fn receipt_size(receipt: &TransactionInfo) -> u64 {
     512u64
-        .saturating_add(receipt.status.len() as u64)
-        .saturating_add(receipt.error.as_ref().map_or(0, |s| s.len() as u64))
-        .saturating_add(receipt.reason.as_ref().map_or(0, |s| s.len() as u64))
+        .saturating_add(8)
+        .saturating_add(receipt.error.as_ref().map_or(0, |_| 16))
+        .saturating_add(receipt.reason.as_ref().map_or(0, |_| 16))
 }

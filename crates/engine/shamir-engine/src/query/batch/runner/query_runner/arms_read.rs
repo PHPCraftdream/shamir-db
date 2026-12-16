@@ -1,3 +1,8 @@
+use std::collections::BTreeMap;
+
+use shamir_query_types::batch::TransactionStatus;
+use shamir_query_types::read::query_result::QueryResultValue;
+use shamir_query_types::read::{OpSlot, RefStep};
 use shamir_types::access::{trace_access, Action};
 
 use super::runner::{DataArm, QueryRunner};
@@ -15,7 +20,7 @@ use crate::query::batch::batch_execute::{
 use crate::query::batch::result_size::ResultSize;
 use crate::query::batch::{BatchError, BatchOp, QueryEntry};
 use crate::query::filter::read_budget::ReadByteMeter;
-use crate::query::filter::FilterContext;
+use crate::query::filter::{FilterContext, FilterValue, is_column_query_ref, resolve_query_ref_column};
 use crate::query::read::QueryResult;
 
 impl<'a> QueryRunner<'a> {
@@ -23,7 +28,7 @@ impl<'a> QueryRunner<'a> {
         &mut self,
         alias: &str,
         entry: &QueryEntry,
-        resolved_refs: &TMap<String, QueryResult>,
+        resolved_refs: &TMap<u64, QueryResult>,
         _wait: Option<shamir_query_types::batch::VisibilityWait>,
     ) -> Result<QueryResult, BatchError> {
         let BatchOp::Batch(sub) = &entry.op else {
@@ -53,20 +58,23 @@ impl<'a> QueryRunner<'a> {
         let bind_ctx = FilterContext::new(&scratch, resolved_refs)
             .with_scalars(self.resolver.scalar_resolver())
             .with_params(self.params);
-        let mut resolved_params: TMap<String, QueryValue> = new_map();
-        for (key, fv) in &sub.bind {
+        let mut resolved_params: TMap<u64, QueryValue> = new_map();
+        for (slot, fv) in &sub.bind {
             match fv {
-                crate::query::filter::FilterValue::Param { name } => {
+                FilterValue::Param { slot: param_slot } => {
                     // $param in a bind value means look up from the
                     // current (outer) scope's params — propagation.
-                    let v = self.params.get(name.as_str()).ok_or_else(|| {
+                    let v = self.params.get(&param_slot.0).ok_or_else(|| {
                         BatchError::query_coded(
                             alias,
                             "unbound_param",
-                            format!("$param '{}' is not bound in the current scope", name),
+                            format!(
+                                "$param slot {} is not bound in the current scope",
+                                param_slot.0
+                            ),
                         )
                     })?;
-                    resolved_params.insert(key.clone(), v.clone());
+                    resolved_params.insert(slot.0, v.clone());
                 }
                 other => {
                     let v = crate::query::filter::eval::resolve_filter_query(
@@ -78,11 +86,11 @@ impl<'a> QueryRunner<'a> {
                         alias: alias.to_string(),
                         message: format!(
                             "bind key '{}': cannot resolve filter value {:?}",
-                            key, fv
+                            slot.0, fv
                         ),
                         code: None,
                     })?;
-                    resolved_params.insert(key.clone(), v);
+                    resolved_params.insert(slot.0, v);
                 }
             }
         }
@@ -177,7 +185,7 @@ impl<'a> QueryRunner<'a> {
                 if let Some(info) = response
                     .transaction
                     .as_ref()
-                    .filter(|info| info.status != "committed")
+                    .filter(|info| info.status != TransactionStatus::Committed)
                 {
                     if let Some(e) = transactional_body_outcome_error(alias, info, None) {
                         return Err(e);
@@ -207,22 +215,12 @@ impl<'a> QueryRunner<'a> {
                     .saturating_add(ResultSize::assembled(&inner_results)),
             )?;
         }
-        let value = crate::query::batch::query_value_serializer::to_query_value(&inner_results)
-            .map_err(|error| BatchError::QueryError {
-                alias: alias.to_string(),
-                message: format!("sub-batch result conversion failed: {error}"),
-                code: None,
-            })?;
+        let mut sub_batch = BTreeMap::new();
+        for (slot, result) in &inner_results {
+            sub_batch.insert(OpSlot(*slot), result.clone());
+        }
         Ok(QueryResult {
-            records: Vec::new(),
-            stats: None,
-            pagination: None,
-            value: Some(value),
-            explain: None,
-            skipped: false,
-            versions: None,
-            corrupt_records: Vec::new(),
-            op_id: None,
+            value: Some(QueryResultValue::SubBatch(sub_batch)),
             ..QueryResult::default()
         })
     }
@@ -231,7 +229,7 @@ impl<'a> QueryRunner<'a> {
         &mut self,
         alias: &str,
         entry: &QueryEntry,
-        resolved_refs: &TMap<String, QueryResult>,
+        resolved_refs: &TMap<u64, QueryResult>,
         _wait: Option<shamir_query_types::batch::VisibilityWait>,
     ) -> Result<QueryResult, BatchError> {
         let BatchOp::ForEach(_fe) = &entry.op else {
@@ -273,20 +271,17 @@ impl<'a> QueryRunner<'a> {
             // array, `$param`, nested `$cond`/`$expr`) resolves through the
             // normal scalar path and is expected to yield a
             // `QueryValue::List`.
-            let elements: Vec<QueryValue> = if let crate::query::filter::FilterValue::QueryRef {
-                alias: over_alias,
-                path,
-            } = &fe.over
-            {
-                if crate::query::filter::is_column_query_ref(&fe.over) {
-                    let key = over_alias.strip_prefix('@').unwrap_or(over_alias.as_str());
-                    match resolved_refs.get(key) {
-                        Some(qr) => {
-                            crate::query::filter::resolve_query_ref_column(qr, path.as_deref())
+            let elements: Vec<QueryValue> =
+                if let FilterValue::QueryRef {
+                    reference: RefStep { op, steps },
+                } = &fe.over
+                {
+                    if is_column_query_ref(&fe.over) {
+                        match resolved_refs.get(&op.0) {
+                            Some(qr) => resolve_query_ref_column(qr, steps, &scratch),
+                            None => Vec::new(),
                         }
-                        None => Vec::new(),
-                    }
-                } else {
+                    } else {
                     match crate::query::filter::eval::resolve_filter_query(
                         &fe.over,
                         &dummy_record,
@@ -407,7 +402,7 @@ impl<'a> QueryRunner<'a> {
                     ResultSize::result(&QueryResult::default()).saturating_add(ResultSize::SHELL),
                 )?;
             }
-            let mut iterations: Vec<QueryValue> = Vec::with_capacity(elements.len());
+            let mut iterations: Vec<BTreeMap<OpSlot, QueryResult>> = Vec::with_capacity(elements.len());
             for element in elements {
                 // #666 checkpoint: once per iteration, BEFORE recursing into
                 // the loop body — the canonical "many cheap iterations
@@ -418,8 +413,8 @@ impl<'a> QueryRunner<'a> {
                 // failure.
                 self.scope.check()?;
 
-                let mut resolved_params: TMap<String, QueryValue> = new_map();
-                resolved_params.insert(fe.bind_row.clone(), element);
+                let mut resolved_params: TMap<u64, QueryValue> = new_map();
+                resolved_params.insert(fe.bind_row.0, element);
 
                 // Recurse into the loop body — same seam as BatchOp::Batch,
                 // invoked in a loop instead of once (ADR Decision 1).
@@ -535,17 +530,14 @@ impl<'a> QueryRunner<'a> {
                         ResultSize::ENTRY.saturating_add(ResultSize::assembled(&inner_results)),
                     )?;
                 }
-                let value =
-                    crate::query::batch::query_value_serializer::to_query_value(&inner_results)
-                        .map_err(|error| BatchError::QueryError {
-                            alias: alias.to_string(),
-                            message: format!("for_each result conversion failed: {error}"),
-                            code: None,
-                        })?;
-                iterations.push(value);
+                let mut iteration = BTreeMap::new();
+                for (slot, result) in &inner_results {
+                    iteration.insert(OpSlot(*slot), result.clone());
+                }
+                iterations.push(iteration);
             }
 
-            return Ok(QueryResult::with_value(QueryValue::List(iterations)));
+            return Ok(QueryResult::with_value(QueryResultValue::Loop(iterations)));
         }
         unreachable!("op was matched as ForEach above");
     }
