@@ -631,7 +631,7 @@ async fn read_tx_resolves_interactive_overlay_projection_and_order_path() {
         .build(&*scope)
         .unwrap();
     table
-        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System)
+        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System, 0)
         .await
         .unwrap();
     let interner = table.interner().get().await.unwrap();
@@ -669,7 +669,7 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
         .build(&*scope)
         .unwrap();
     table
-        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System)
+        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System, 0)
         .await
         .unwrap();
     let interner = table.interner().get().await.unwrap();
@@ -738,7 +738,7 @@ async fn read_tx_snapshot_keyset_filter_resolves_overlay_field() {
         .build(&*scope)
         .unwrap();
     table
-        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System)
+        .execute_insert_tx(&write, &mut tx, false, None, &Actor::System, 0)
         .await
         .unwrap();
     let interner = table.interner().get().await.unwrap();

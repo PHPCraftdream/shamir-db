@@ -32,7 +32,6 @@ use shamir_query_types::read::{
 };
 use shamir_types::access::Actor;
 use shamir_types::codecs::interned::record_view_to_query_value;
-use shamir_types::mpack;
 use shamir_types::record_view::RecordView;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
@@ -48,7 +47,7 @@ async fn field_scope(table: &crate::table::TableManager, names: &[&str]) -> Loca
     let mut pairs = Vec::new();
     for name in names {
         let key = interner.touch_ind(name).unwrap().into_key();
-        pairs.push((name, FieldId::new(key.id()).expect("nonzero field id")));
+        pairs.push((*name, FieldId::new(key.id()).expect("nonzero field id")));
     }
     table.interner().persist().await.unwrap();
     LocalFieldDictionary::from_pairs(pairs).unwrap()
@@ -60,7 +59,15 @@ async fn insert_alice_and_get_bytes(
 ) -> bytes::Bytes {
     let scope = field_scope(table, &["name", "age", "city"]).await;
     let op = write::insert("users")
-        .row(mpack!({ "name": "Alice", "age": 30, "city": "NYC" }))
+        .row(
+            write::doc()
+                .set("name", "Alice")
+                .unwrap()
+                .set("age", 30)
+                .unwrap()
+                .set("city", "NYC")
+                .unwrap(),
+        )
         .build(&scope)
         .unwrap();
 
@@ -69,7 +76,7 @@ async fn insert_alice_and_get_bytes(
     repo.run_implicit_batch_tx(Actor::System, "test_insert_alice", move |tx| {
         Box::pin(async move {
             owned_table
-                .execute_insert_tx(&owned_op, tx, false, None, &Actor::System)
+                .execute_insert_tx(&owned_op, tx, false, None, &Actor::System, 0)
                 .await
         })
     })
@@ -292,8 +299,20 @@ async fn s_read_aggregate_falls_back_to_name() {
     // Insert two records so the aggregate is non-trivial.
     let scope = field_scope(&table, &["name", "age"]).await;
     let op = write::insert("users")
-        .row(mpack!({ "name": "Alice", "age": 30 }))
-        .row(mpack!({ "name": "Bob", "age": 25 }))
+        .row(
+            write::doc()
+                .set("name", "Alice")
+                .unwrap()
+                .set("age", 30)
+                .unwrap(),
+        )
+        .row(
+            write::doc()
+                .set("name", "Bob")
+                .unwrap()
+                .set("age", 25)
+                .unwrap(),
+        )
         .build(&scope)
         .unwrap();
     let owned_op = op.clone();
@@ -301,7 +320,7 @@ async fn s_read_aggregate_falls_back_to_name() {
     repo.run_implicit_batch_tx(Actor::System, "test_insert_two", move |tx| {
         Box::pin(async move {
             owned_table
-                .execute_insert_tx(&owned_op, tx, false, None, &Actor::System)
+                .execute_insert_tx(&owned_op, tx, false, None, &Actor::System, 0)
                 .await
         })
     })

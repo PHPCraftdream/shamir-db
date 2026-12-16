@@ -93,7 +93,11 @@ fn legacy_select_rejects_nested_external_bindings() {
                 val::lit(0),
                 binding.clone(),
             ),
-            val::cond(filter::eq(&*scope, "v", binding), val::lit(1), val::lit(0)),
+            val::cond(
+                filter::eq(&*scope, "v", binding).unwrap(),
+                val::lit(1),
+                val::lit(0),
+            ),
         ];
         for argument in arguments {
             let query = Query::from("rows")
