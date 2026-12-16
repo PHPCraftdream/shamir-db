@@ -680,6 +680,13 @@ const REJECT_TABLE: &[(&str, ObserveFn)] = &[
     // inside the Complex payload map is the serde `duplicate field` Decode.
     ("FnCall", observe_reject::<FnCall>),
     ("CompareDto", observe_reject::<CompareDto>),
+    // `ConstraintsDto` is closed via `deny_unknown_fields`; its reject
+    // vectors (duplicate known member, unknown member) decode in this
+    // harness.
+    (
+        "ConstraintsDto",
+        observe_reject::<ConstraintsDto>,
+    ),
     ("RemoveSchemaRuleOp", observe_reject::<RemoveSchemaRuleOp>),
     // Round C4k remainder: `QueryRecord` refuses the three non-finite
     // top-level f64 frames as Decode (`query_record.rs` visit_f64

@@ -437,7 +437,7 @@ fn decode_message(error: &StrictIdsError<rmp_serde::decode::Error>) -> Option<St
 /// each otherwise satisfies the required fields, so the failure comes only
 /// from the added entry.
 const VALID_PATH_TYPE_PREFIX: &[u8] = &[
-    0x00, 0x91, 0xa1, 0x61, // path: ["a"]
+    0x00, 0x91, 0x01, // path: [1]
     0x01, 0xa3, 0x69, 0x6e, 0x74, // type: "int"
 ];
 
