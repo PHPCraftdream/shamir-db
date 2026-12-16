@@ -32,16 +32,8 @@ pub(crate) async fn apply_fk_update_plan(
                 field_label,
                 new_value,
             } => {
-                update_child_field(
-                    &table,
-                    id,
-                    &child_path,
-                    &field_label,
-                    &new_value,
-                    tx,
-                    alias,
-                )
-                .await?;
+                update_child_field(&table, id, &child_path, &field_label, &new_value, tx, alias)
+                    .await?;
             }
             PendingMutation::SetNull {
                 table,

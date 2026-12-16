@@ -11,8 +11,8 @@ use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{
     BindingSlot, FieldId, FieldTarget, IdPath, NavStep, OpSlot, QueryRecord, QueryResult, ReadQuery,
 };
-use shamir_query_types::write::DVal;
 use shamir_query_types::wire::codec::wire_encode;
+use shamir_query_types::write::DVal;
 use shamir_query_types::write::InsertOp;
 use shamir_storage::error::DbResult;
 use shamir_types::types::value::QueryValue;
@@ -481,10 +481,12 @@ pub(super) fn map_field<'a>(row: &'a rmpv::Value, id: FieldId) -> Option<&'a rmp
         return None;
     };
     let key = field_key_bin(id);
-    entries.iter().find_map(|(entry_key, value)| match entry_key {
-        rmpv::Value::Binary(bytes) if bytes.as_slice() == key.as_slice() => Some(value),
-        _ => None,
-    })
+    entries
+        .iter()
+        .find_map(|(entry_key, value)| match entry_key {
+            rmpv::Value::Binary(bytes) if bytes.as_slice() == key.as_slice() => Some(value),
+            _ => None,
+        })
 }
 
 /// Decode one numeric cell from a stored id-keyed row — the `IdBytes`

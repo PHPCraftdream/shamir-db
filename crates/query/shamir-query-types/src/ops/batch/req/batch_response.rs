@@ -239,7 +239,6 @@ impl<'de> Visitor<'de> for ResponseVisitor {
                     edge_provenance = Some(
                         map.next_value::<SlotMap<SlotMap<EdgeKind>>>()?
                             .0
-                             .0
                             .into_iter()
                             .map(|(k, SlotMap(inner))| (k, inner))
                             .collect(),
