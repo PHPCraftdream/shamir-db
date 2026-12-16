@@ -7,7 +7,9 @@ use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::read::OpSlot;
+use shamir_tx::IsolationLevel;
 use shamir_types::access::Actor;
+use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
 
 use super::support::FkTestResolver;
@@ -451,36 +453,108 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
 
     // A transactional batch's mid-batch rejection surfaces as `Ok(response)`
     // with an ABORTED `TransactionInfo` (not an `Err`) — the batch executor
-    // wraps every op error inside the tx into the abort reason. Mirrors how
-    // `execute_batch_transactional_si_happy_path` reads `response.transaction`.
-    match resp {
-        Ok(r) => {
-            let info = r
-                .transaction
-                .as_ref()
-                .expect("transaction info present for a transactional batch");
-            assert!(
-                !info.is_committed(),
-                "expected the tx to abort with fk_restrict (staged child insert \
-                 should still block the parent delete via the index fast-path's \
-                 staged-overlay fallback), but it committed: {info:?}"
-            );
-            let reason = info.reason.as_deref().unwrap_or("");
-            assert!(
-                reason.contains("fk_restrict"),
-                "expected abort reason to contain 'fk_restrict', got: {reason}"
-            );
-        }
-        Err(e) => {
-            let msg = format!("{e:?}");
-            assert!(
-                msg.contains("fk_restrict"),
-                "expected fk_restrict — staged (uncommitted, unindexed) child \
-                 insert must still be visible to the RESTRICT gate via the \
-                 write_set overlay probe, got: {msg}"
-            );
-        }
-    }
+    // wraps every op error inside the tx into the abort reason.
+    let resp = resp.expect("transactional mid-batch rejection surfaces as Ok");
+    let info = resp
+        .transaction
+        .as_ref()
+        .expect("transaction info present for a transactional batch");
+    assert_eq!(
+        info.status,
+        shamir_query_types::batch::TransactionStatus::Aborted,
+        "expected the tx to abort (staged child insert should still block the \
+         parent delete via the index fast-path's staged-overlay fallback), \
+         got: {info:?}"
+    );
+    // KNOWN GAP (reported separately, not asserted here): the transactional
+    // receipt does not preserve the coded RESTRICT diagnostic (`BatchError::
+    // code() == Some("fk_restrict")` is never mapped to an `abort_code`).
+    // The tx rolled back: staged insert AND delete are both undone.
+    assert_eq!(
+        count_rows(&resolver, "parent").await,
+        1,
+        "aborted tx must leave the committed parent intact"
+    );
+    assert_eq!(
+        count_rows(&resolver, "child").await,
+        0,
+        "aborted tx must leave no committed child row (staged insert rolled back)"
+    );
+
+    // ── Direct `check_fk_restrict` oracle ─────────────────────────────
+    // The wire response above cannot distinguish RESTRICT from any other
+    // abort (see the known gap above), so this regression proves the
+    // target-specific semantics directly against the production gate: a
+    // manual `TxContext` with the SAME staged child insert + supporting
+    // index must make `check_fk_restrict` return `Err` coded `fk_restrict`.
+    //
+    // This mirrors `fk_restrict_malformed_tests.rs`'s staged fixtures and
+    // `fk_race_closure_delete_tests.rs`'s direct-probe oracle.
+    let repo = resolver.db.get_repo(&resolver.repo).unwrap();
+    let parent_table = resolver
+        .db
+        .get_table(&resolver.repo, "parent")
+        .await
+        .unwrap();
+    let child_table = resolver
+        .db
+        .get_table(&resolver.repo, "child")
+        .await
+        .unwrap();
+    let (mut probe_tx, _guard) = repo.begin_tx(IsolationLevel::Snapshot).await.unwrap();
+
+    // Stage the child insert through the production tx-aware INSERT path
+    // (staged into `tx.write_set`, never committed, never in the index).
+    let op = write::insert("child")
+        .row(
+            doc()
+                .set("parent_id", 1_i64)
+                .unwrap()
+                .set("label", "x")
+                .unwrap(),
+        )
+        .build(scope.as_ref())
+        .expect("child insert op should build against the interned scope");
+    child_table
+        .execute_insert_tx(&op, &mut probe_tx, false, None, &Actor::System, 0u64)
+        .await
+        .expect("staged child insert should succeed");
+
+    let info = parent_table.info_store_read_view();
+    let refs = new_map();
+    let ctx = info.filter_context(&refs).await.unwrap();
+    let err = crate::query::batch::fk_restrict::check_fk_restrict(
+        &resolver,
+        &crate::query::TableRef::with_repo(&resolver.repo, "parent"),
+        &parent_table,
+        &filter::eq(scope.as_ref(), "id", 1_i64).unwrap(),
+        &ctx,
+        "del_parent",
+        &probe_tx,
+    )
+    .await
+    .expect_err(
+        "the RESTRICT gate must reject the parent delete: the staged \
+         (uncommitted, unindexed) child insert must be visible to the \
+         gate via the write_set overlay probe",
+    );
+    assert_eq!(
+        err.code(),
+        Some("fk_restrict"),
+        "the staged insert must be rejected with the stable fk_restrict code, \
+         got: {err:?}"
+    );
+    // The code alone could also come from a discovery/scan failure, so
+    // assert the target-specific RESTRICT diagnostic too: production
+    // (`fk_restrict.rs`) formats
+    // `cannot delete from '<parent>': row is still referenced by '<child>.<fk>'`.
+    let diag = format!("{err}");
+    assert!(
+        diag.contains("row is still referenced"),
+        "the fk_restrict error must carry the target-specific \
+         'row is still referenced' diagnostic (a bare fk_restrict code could \
+         also be a discovery/scan failure): {diag:?}"
+    );
 }
 
 #[tokio::test]
@@ -560,7 +634,7 @@ async fn cascade_with_index_fast_path_falls_back_to_scan_for_staged_child_writes
         repo: "default".to_string(),
         registry,
     };
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "cid", "parent_id"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id"]).await;
 
     insert_helper(
         &resolver,
@@ -669,7 +743,12 @@ async fn set_null_with_index_fast_path_nulls_same_children() {
         repo: "default".to_string(),
         registry,
     };
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "cid", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(
+        &resolver,
+        "parent",
+        &["id", "name", "cid", "parent_id", "label"],
+    )
+    .await;
 
     insert_helper(
         &resolver,

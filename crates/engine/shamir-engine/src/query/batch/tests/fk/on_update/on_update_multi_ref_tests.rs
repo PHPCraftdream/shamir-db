@@ -356,10 +356,11 @@ async fn on_update_restrict_fires_even_when_sharing_ref_field_with_cascade() {
 
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
+            let diag = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "expected fk_restrict error, got: {msg}"
+                e.code() == Some("fk_restrict") && diag.contains("value still referenced"),
+                "expected fk_restrict rejection with the UPDATE-specific \
+                 'value still referenced' diagnostic, got: {diag}"
             );
         }
         Ok(_) => panic!(

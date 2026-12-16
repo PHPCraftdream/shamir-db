@@ -568,11 +568,12 @@ async fn on_update_restrict_blocks_on_middle_value_among_several_deduped_parents
 
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
+            let diag = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "expected fk_restrict error for the still-referenced middle \
-                 value, got: {msg}"
+                e.code() == Some("fk_restrict") && diag.contains("value still referenced"),
+                "expected fk_restrict rejection for the still-referenced middle \
+                 value with the UPDATE-specific 'value still referenced' \
+                 diagnostic, got: {diag}"
             );
         }
         Ok(_) => panic!(
@@ -759,7 +760,7 @@ async fn on_update_noop_after_cache_warm_skips_child_table_resolve() {
     // cache warm, NONE of these may resolve `child` again.
     for i in 0..5u32 {
         let mut b = Batch::new();
-        b.id(2 + i);
+        b.id(u64::from(2_u32 + i));
         b.try_update(
             "noop",
             write::update("parent")

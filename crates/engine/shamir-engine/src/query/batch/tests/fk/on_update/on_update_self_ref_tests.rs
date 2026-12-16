@@ -6,12 +6,13 @@ use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::IdPath;
 use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 use smallvec::smallvec;
 
-use super::support::{insert_row, make_scope, read_field_all, FkTestResolver};
+use super::support::{insert_row, intern_field_ids, make_scope, read_field_all, FkTestResolver};
 use crate::db_instance::db_instance::DbInstance;
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 use crate::repo::repo_types::BoxRepoFactory;
@@ -34,11 +35,16 @@ fn bind_self_ref_on_update(
     validator_name: &str,
     on_update: FkAction,
 ) {
+    let ids = intern_field_ids(db, "employees", &["manager_id", "id"]);
     let schema = SchemaValidator::new(vec![FieldRule {
-        path: vec!["manager_id".to_string()],
+        path: IdPath::new(vec![ids[0]]).expect("nonempty field path"),
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_update("employees", "id", on_update)),
+            foreign_key: Some(ForeignKeyRef::with_on_update(
+                "employees",
+                ids[1],
+                on_update,
+            )),
             required: false,
             nullable: true,
             ..Default::default()
@@ -236,10 +242,11 @@ async fn self_ref_on_update_restrict_blocks_rekey() {
 
     match resp {
         Err(e) => {
-            let msg = format!("{e:?}");
+            let diag = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "self-ref on_update restrict should block, got: {msg}"
+                e.code() == Some("fk_restrict") && diag.contains("value still referenced"),
+                "expected fk_restrict rejection with the UPDATE-specific \
+                 'value still referenced' diagnostic, got: {diag}"
             );
         }
         Ok(_) => panic!("Expected fk_restrict on self-ref rekey with subordinate"),
