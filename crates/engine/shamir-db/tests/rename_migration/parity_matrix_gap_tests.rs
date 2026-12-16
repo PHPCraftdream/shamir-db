@@ -126,14 +126,28 @@ async fn setup_db() -> ShamirDb {
     db
 }
 
-fn insert_request(id: &str, record: QueryValue) -> BatchRequest {
+async fn insert_request(db: &ShamirDb, id: u64, record: QueryValue) -> BatchRequest {
+    let scope = crate::scope_util::field_scope(db, "testdb", "main", &["name", "age"]).await;
     let mut b = Batch::new();
     b.id(id);
-    b.insert("ins", insert("users").row(record));
+    b.scopes([scope.scope.clone()]);
+    let mut d = shamir_query_builder::doc();
+    if let QueryValue::Map(fields) = &record {
+        for (k, v) in fields {
+            d = d.set(k.clone(), v.clone()).expect("fixture doc set");
+        }
+    }
+    b.insert(
+        "ins",
+        insert("users")
+            .row(d)
+            .build(scope.resolver.as_ref())
+            .unwrap(),
+    );
     b.to_request_via_msgpack().expect("batch request encoding")
 }
 
-fn read_all_request(id: &str) -> BatchRequest {
+fn read_all_request(id: u64) -> BatchRequest {
     let mut b = Batch::new();
     b.id(id);
     b.query("all", Query::from("users"));
@@ -196,7 +210,10 @@ async fn mixed_native_and_wasm_validators_both_fire_and_accumulate() {
 
     // Write — both validators fire (neither has stop), both errors surface.
     let resp = db
-        .execute("testdb", &insert_request("test", mpack!({"name": "X"})))
+        .execute(
+            "testdb",
+            &insert_request(&db, 1, mpack!({"name": "X"})).await,
+        )
         .await;
     assert!(resp.is_err(), "write should be rejected");
     let err = resp.unwrap_err().to_string();
@@ -210,12 +227,9 @@ async fn mixed_native_and_wasm_validators_both_fire_and_accumulate() {
     );
 
     // Row must NOT be persisted.
-    let read_resp = db
-        .execute("testdb", &read_all_request("verify"))
-        .await
-        .unwrap();
+    let read_resp = db.execute("testdb", &read_all_request(2)).await.unwrap();
     assert!(
-        read_resp.results["all"].records.is_empty(),
+        read_resp.results[&OpSlot(0)].records.is_empty(),
         "rejected row must not be persisted"
     );
 }
@@ -268,7 +282,10 @@ async fn mixed_validators_native_stop_halts_wasm() {
     .unwrap();
 
     let resp = db
-        .execute("testdb", &insert_request("test2", mpack!({"name": "Y"})))
+        .execute(
+            "testdb",
+            &insert_request(&db, 1, mpack!({"name": "Y"})).await,
+        )
         .await;
     assert!(resp.is_err());
     let err = resp.unwrap_err().to_string();
@@ -330,7 +347,10 @@ async fn mixed_validators_wasm_stop_halts_native() {
     .unwrap();
 
     let resp = db
-        .execute("testdb", &insert_request("test3", mpack!({"name": "Z"})))
+        .execute(
+            "testdb",
+            &insert_request(&db, 1, mpack!({"name": "Z"})).await,
+        )
         .await;
     assert!(resp.is_err());
     let err = resp.unwrap_err().to_string();
@@ -441,7 +461,10 @@ async fn parity_native_and_wasm_validator_same_rule() {
         .unwrap();
 
         let resp = db
-            .execute("testdb", &insert_request("ok", mpack!({"name": "Alice"})))
+            .execute(
+                "testdb",
+                &insert_request(&db, 1, mpack!({"name": "Alice"})).await,
+            )
             .await;
         assert!(
             resp.is_ok(),
@@ -478,7 +501,10 @@ async fn parity_native_and_wasm_validator_same_rule() {
         .unwrap();
 
         let native_resp = db
-            .execute("testdb", &insert_request("n", mpack!({"name": "X"})))
+            .execute(
+                "testdb",
+                &insert_request(&db, 1, mpack!({"name": "X"})).await,
+            )
             .await;
         assert!(native_resp.is_err(), "native reject must block");
         assert!(native_resp.unwrap_err().to_string().contains("same_rule"));
@@ -506,7 +532,10 @@ async fn parity_native_and_wasm_validator_same_rule() {
         .unwrap();
 
         let wasm_resp = db
-            .execute("testdb", &insert_request("w", mpack!({"name": "Y"})))
+            .execute(
+                "testdb",
+                &insert_request(&db, 1, mpack!({"name": "Y"})).await,
+            )
             .await;
         assert!(wasm_resp.is_err(), "wasm reject must block");
         assert!(
@@ -595,14 +624,14 @@ async fn three_planes_native_function_validator_scalar_independent() {
     let resp = db
         .execute(
             "testdb",
-            &insert_request("ins_ok", mpack!({"name": "alice", "age": 30})),
+            &insert_request(&db, 1, mpack!({"name": "alice", "age": 30})).await,
         )
         .await;
     assert!(resp.is_ok(), "validator should accept named record");
 
     // Plane 2 (validator): write WITHOUT name → rejected.
     let resp = db
-        .execute("testdb", &insert_request("ins_bad", mpack!({"age": 99})))
+        .execute("testdb", &insert_request(&db, 1, mpack!({"age": 99})).await)
         .await;
     assert!(resp.is_err(), "validator should reject unnamed record");
     assert!(resp.unwrap_err().to_string().contains("missing_name"));
@@ -619,9 +648,13 @@ async fn three_planes_native_function_validator_scalar_independent() {
     // dispatched through the user scalar layer without error.
     use shamir_query_builder::filter::eq;
     use shamir_query_builder::val::{func, lit};
-    let query = Query::from("users").where_(eq("name", func("my_len", [lit("alice")])));
+    let scope = crate::scope_util::field_scope(&db, "testdb", "main", &["name"]).await;
+    let query = Query::from("users")
+        .with_scope(std::rc::Rc::clone(&scope.resolver))
+        .where_(eq("name", func("my_len", [lit("alice")])));
     let mut b = Batch::new();
-    b.id("q");
+    b.id(1);
+    b.scopes([scope.scope.clone()]);
     b.query("result", query);
     let resp = db
         .execute(
@@ -634,17 +667,14 @@ async fn three_planes_native_function_validator_scalar_independent() {
     // user scalar layer without error. Zero matches is expected (no record
     // has name == "5").
     assert!(
-        resp.results["result"].records.is_empty(),
+        resp.results[&OpSlot(0)].records.is_empty(),
         "scalar filter executed correctly, expected 0 matches"
     );
 
     // Verify the one valid record was persisted.
-    let read_resp = db
-        .execute("testdb", &read_all_request("verify"))
-        .await
-        .unwrap();
+    let read_resp = db.execute("testdb", &read_all_request(2)).await.unwrap();
     assert_eq!(
-        read_resp.results["all"].records.len(),
+        read_resp.results[&OpSlot(0)].records.len(),
         1,
         "only the accepted record should be persisted"
     );
@@ -776,6 +806,7 @@ async fn mixed_kind_list_reports_correct_kind_and_count() {
 
 #[cfg(feature = "fjall")]
 use shamir_db::shamir_db::SystemStoreConfig;
+use shamir_query_types::read::OpSlot;
 
 /// Re-open the system store, retrying briefly while the previous session's
 /// fjall file lock is released.

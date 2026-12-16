@@ -26,7 +26,7 @@ async fn setup_memory() -> ShamirDb {
 
 async fn describe_repo(db: &ShamirDb, name: &str) -> QueryValue {
     let mut batch = Batch::new();
-    batch.id("describe_repo");
+    batch.id(0);
     batch.describe_repo("describe", ddl::describe_repo(name).repo("testdb"));
     let response = db
         .execute(
