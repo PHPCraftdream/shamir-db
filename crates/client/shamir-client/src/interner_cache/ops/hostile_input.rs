@@ -43,6 +43,7 @@ fn encode_seed(value: &QueryValue, fields: &FieldMap) -> Vec<u8> {
             .ok_or_else(|| shamir_types::codecs::CodecError::Encode("unexpected key".into()))
     })
     .expect("producer encode")
+    .to_vec()
 }
 
 fn hex(bytes: &[u8]) -> String {

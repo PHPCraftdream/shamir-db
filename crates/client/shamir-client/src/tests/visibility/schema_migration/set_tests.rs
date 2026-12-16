@@ -11,7 +11,7 @@ use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationBody, SchemaMigrationError, SchemaMigrationOp,
 };
 use shamir_query_types::read::{FieldId, IdPath};
-use shamir_types::types::value::QueryValue;
+use shamir_query_types::write::DVal;
 
 use crate::schema_migration::{ApplicationMigrationSet, MigrationError};
 
@@ -116,7 +116,7 @@ fn rust_migration_set_accepts_built_in_functional_index_without_args() {
     // Lowering scope: "email" resolves to id 6 (deterministic in-test
     // dictionary; the emitted DTO keeps the lowered single-step IdPath).
     let lowered_email =
-        IdPath::new(vec![FieldId::new(u64::from("email".len()) + 1).unwrap()]).unwrap();
+        IdPath::new(vec![FieldId::new(u64::try_from("email".len()).unwrap() + 1).unwrap()]).unwrap();
     for functional_op in ["lower", "upper", "trim", "length"] {
         let op = ddl::create_index("ix_email", "users")
             .functional(&LenScope, vec![String::from("email")], functional_op)
@@ -142,7 +142,7 @@ fn rust_migration_set_accepts_built_in_functional_index_without_args() {
 /// narrowly mutated to the operation/arguments under test (the typed
 /// constructor cannot carry the refused forms, and normalizes an empty
 /// argument list to absent, which would hide the `[]` case).
-fn mutated_body(functional_op: &str, args: Option<Vec<QueryValue>>) -> SchemaMigrationBody {
+fn mutated_body(functional_op: &str, args: Option<Vec<DVal>>) -> SchemaMigrationBody {
     let op = ddl::create_index("ix_email", "users")
         .functional(&LenScope, vec![String::from("email")], "lower")
         .expect("typed functional constructor builds");
@@ -172,7 +172,7 @@ fn rust_migration_set_refuses_unbuildable_functional_forms_at_construction() {
         "functional_args are not admitted because functional indexes do not use them";
 
     for functional_op in ["substring", "mod", "coalesce", "concat"] {
-        for args in [None, Some(vec![QueryValue::from("arg")])] {
+        for args in [None, Some(vec![DVal::String("arg".to_string())])] {
             let error = ApplicationMigrationSet::new(vec![mutated_body(functional_op, args)])
                 .expect_err("an unbuildable functional name must be refused");
             let MigrationError::InvalidSet(SchemaMigrationError::UnsafeOperation(reason)) = &error
@@ -183,7 +183,7 @@ fn rust_migration_set_refuses_unbuildable_functional_forms_at_construction() {
         }
     }
     for functional_op in ["lower", "upper", "trim", "length"] {
-        for args in [Some(vec![QueryValue::from("arg")]), Some(Vec::new())] {
+        for args in [Some(vec![DVal::String("arg".to_string())]), Some(Vec::new())] {
             let error = ApplicationMigrationSet::new(vec![mutated_body(functional_op, args)])
                 .expect_err("functional_args on an admitted op must be refused");
             let MigrationError::InvalidSet(SchemaMigrationError::UnsafeOperation(reason)) = &error

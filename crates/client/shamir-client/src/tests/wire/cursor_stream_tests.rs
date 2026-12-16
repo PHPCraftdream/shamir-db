@@ -26,7 +26,7 @@ async fn empty_first_page_publishes_cursor_before_fetch_completes() {
             let req = RequestEnvelope::from_msgpack(&frame).expect("envelope");
             let page = DbResponse::CursorPage {
                 cursor_id: CursorId(19),
-                page: QueryResult::records_only(vec![]),
+                page: Box::new(QueryResult::records_only(vec![])),
                 has_more: true,
             };
             let payload = wire_encode(&page).expect("page");

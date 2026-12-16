@@ -10,15 +10,15 @@ use shamir_query_types::batch::{
     TransactionStatus, VisibilityPendingReason, VisibilityState,
 };
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::BindingSlot;
 use shamir_query_types::read::OpSlot;
-use shamir_query_types::read::query_result::QueryResultValue;
 
 use shamir_query_types::write::DVal;
 
 use crate::builder::batch::Batch;
-use crate::builder::write::{Insert, doc, insert};
-use crate::{ClientError, extract_receipts};
+use crate::builder::write::{doc, insert, Insert};
+use crate::{extract_receipts, ClientError};
 
 const BIG: u64 = 9_007_199_254_740_993; // 2^53 + 1
 

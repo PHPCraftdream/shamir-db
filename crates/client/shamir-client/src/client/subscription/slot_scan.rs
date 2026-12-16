@@ -44,8 +44,6 @@ pub(crate) enum RootClass {
 /// Which member key to look up inside a raw map span.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MemberKey<'k> {
-    /// A string key (named codec fields, dynamic aliases).
-    Str(&'k str),
     /// An unsigned field id (numeric codec fields, DB root variant ids).
     Id(u64),
 }
@@ -120,27 +118,7 @@ fn be_uint(bytes: &[u8], skip: usize, width: usize) -> u64 {
 /// non-unsigned keys never match and are simply skipped by the caller.
 fn key_matches(key: &[u8], wanted: MemberKey<'_>) -> bool {
     match wanted {
-        MemberKey::Str(wanted) => key_string(key).is_some_and(|s| s == wanted.as_bytes()),
         MemberKey::Id(wanted) => key_uint(key) == Some(wanted),
-    }
-}
-
-fn key_string(key: &[u8]) -> Option<&[u8]> {
-    match key.first() {
-        Some(0xa0..=0xbf) => key.get(1..1 + usize::from(key[0] & 0x1f)),
-        Some(0xd9) => {
-            let len = usize::from(*key.get(1)?);
-            key.get(2..2 + len)
-        }
-        Some(0xda) => {
-            let len = usize::try_from(be_uint(key, 1, 2)).ok()?;
-            key.get(3..3 + len)
-        }
-        Some(0xdb) => {
-            let len = usize::try_from(be_uint(key, 1, 4)).ok()?;
-            key.get(5..5 + len)
-        }
-        _ => None,
     }
 }
 
