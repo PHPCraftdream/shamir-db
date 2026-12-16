@@ -454,8 +454,6 @@ async fn asof_seek_gate_fallback_on_concurrent_update() {
         let interner = tbl.interner().get().await.unwrap();
         interner.touch_ind("score").unwrap().key().id()
     };
-    let interner = tbl.interner().get().await.unwrap();
-
     // UPDATE the score-30 row to score-35 AFTER the pin (moves its posting
     // from the 30 position to the 35 position).
     let row30 = find_row_with_score(&mvcc, &ids, 30, pinned, score_id).await;
@@ -631,12 +629,11 @@ async fn f58_post_check_catches_mid_scan_delete() {
     // score order. The read enters `read_as_of_keyset_seek`, passes the
     // entry gate, and parks at the F-58 seam before the loop.
     let tbl_r = tbl.clone();
-    let interner = tbl.interner().get().await.unwrap();
-    let read_interner = interner.clone();
     let read_handle = tokio::spawn(async move {
-        let q = seek_query_asc(&read_interner, i64::MIN, 3, pinned, None);
+        let interner = tbl_r.interner().get().await.unwrap();
+        let q = seek_query_asc(&interner, i64::MIN, 3, pinned, None);
         let refs = new_map();
-        let ctx = FilterContext::new(&read_interner, &refs);
+        let ctx = FilterContext::new(interner, &refs);
         tbl_r.read(&q, &ctx).await.unwrap()
     });
 

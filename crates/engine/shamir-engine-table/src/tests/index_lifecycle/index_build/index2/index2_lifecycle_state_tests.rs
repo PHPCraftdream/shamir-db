@@ -17,7 +17,7 @@ use shamir_engine_query::query::filter::{Filter, FilterValue};
 use std::sync::Arc;
 
 use shamir_query_types::admin::types::CreateIndexOp;
-use shamir_query_types::read::FieldId;
+use shamir_query_types::read::{FieldId, IdPath};
 use shamir_types::core::interner::{InternerKey, TouchInd};
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
@@ -60,7 +60,7 @@ fn functional_lower_op(name: &str, table: &str, field: Vec<FieldId>) -> CreateIn
     CreateIndexOp {
         create_index: name.into(),
         table: table.into(),
-        fields: vec![field],
+        fields: vec![IdPath::new(field).expect("functional field path")],
         unique: false,
         sorted: false,
         repo: "main".into(),

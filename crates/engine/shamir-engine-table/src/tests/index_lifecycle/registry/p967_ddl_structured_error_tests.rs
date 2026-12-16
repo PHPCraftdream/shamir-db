@@ -171,7 +171,14 @@ async fn rv_index_2ba3b945_injected_io_survives_index_to_engine() {
     let op = shamir_query_builder::ddl::create_index("search", "rows")
         .field("body")
         .index_type("fts")
-        .build();
+        .build(
+            &shamir_query_builder::write::field_dictionary::LocalFieldDictionary::from_pairs([(
+                "body",
+                shamir_query_types::read::FieldId::new(key.id()).unwrap(),
+            )])
+            .unwrap(),
+        )
+        .unwrap();
     let shamir_query_types::batch::BatchOp::CreateIndex(op) = op else {
         panic!("expected create index");
     };
@@ -209,16 +216,25 @@ async fn rv_index_2ba3b945_functional_planner_propagates_scan_io() {
     let interner = mgr.interner().get().await.unwrap();
     interner.touch_ind("email").unwrap();
     mgr.interner().persist().await.unwrap();
+    let scope =
+        shamir_query_builder::write::field_dictionary::LocalFieldDictionary::from_pairs([(
+            "email",
+            shamir_query_types::read::FieldId::new(interner.get_ind("email").unwrap().id())
+                .unwrap(),
+        )])
+        .unwrap();
     let op = shamir_query_builder::ddl::create_index("email_lower", "rows")
         .field("email")
         .index_type("functional")
         .functional_op("lower")
-        .build();
+        .build(&scope)
+        .unwrap();
     let shamir_query_types::batch::BatchOp::CreateIndex(op) = op else {
         panic!("expected create index");
     };
     mgr.create_index_v2(&op).await.unwrap();
-    let filter = shamir_query_builder::filter::computed("lower", "email", "eq", "alice");
+    let filter =
+        shamir_query_builder::filter::computed(&scope, "lower", "email", "eq", "alice").unwrap();
     let interner = mgr.interner().get().await.unwrap();
     assert!(mgr
         .try_plan_index2(&filter, &interner)

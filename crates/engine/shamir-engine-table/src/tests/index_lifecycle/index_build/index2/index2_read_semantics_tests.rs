@@ -106,8 +106,9 @@ async fn read(table: &TableManager, query: Query, filter: Filter) -> QueryResult
 fn dict_rc(
     d: &LocalFieldDictionary,
 ) -> std::rc::Rc<dyn shamir_query_builder::write::field_dictionary::FieldResolver> {
-    std::rc::Rc::new(d.clone())
-        as std::rc::Rc<dyn shamir_query_builder::write::field_dictionary::FieldResolver>
+    let scope: std::rc::Rc<dyn shamir_query_builder::write::field_dictionary::FieldResolver> =
+        std::rc::Rc::new(d.clone());
+    scope
 }
 
 fn values(result: &QueryResult) -> Vec<QueryValue> {
@@ -130,7 +131,9 @@ async fn differential(
     let scope = rows_scope(&indexed).await;
     let (query, filter) = mk(&scope);
     let actual = read(&indexed, query.clone(), filter.clone()).await;
-    let expected = read(&unindexed, query, filter).await;
+    let unindexed_scope = rows_scope(&unindexed).await;
+    let (unindexed_query, unindexed_filter) = mk(&unindexed_scope);
+    let expected = read(&unindexed, unindexed_query, unindexed_filter).await;
     let mut a = values(&actual);
     let mut b = values(&expected);
     if !ordered {
@@ -196,7 +199,7 @@ async fn fts_count_and_sum() {
                 let item = if alias == "count" {
                     select::count_all(0)
                 } else {
-                    select::sum(d, "amount", 0).unwrap()
+                    select::sum(&*d, "amount", 0).unwrap()
                 };
                 (
                     Query::from("rows").with_scope(dict_rc(d)).select([item]),
@@ -209,13 +212,15 @@ async fn fts_count_and_sum() {
         .await;
         let v = values(&r);
         assert_eq!(v.len(), 1);
-        let QueryValue::Map(map) = &v[0] else {
-            panic!("expected map")
-        };
-        assert_eq!(
-            map[&shamir_query_types::read::OutputSlot(0)],
-            QueryValue::Int(expected)
-        );
+        match &r.records[0] {
+            shamir_engine_query::query::read::QueryRecord::Projection(map, _) => {
+                assert_eq!(
+                    map[&shamir_query_types::read::OutputSlot(0)],
+                    shamir_query_types::write::DVal::Int(expected)
+                );
+            }
+            other => panic!("expected projection, got {other:?}"),
+        }
     }
 }
 
@@ -260,14 +265,14 @@ async fn fts_order_limit_offset() {
         (
             Query::from("rows")
                 .with_scope(dict_rc(&scope))
-                .order_by_desc(["amount"]),
+                .order_by_desc("amount"),
             10,
         )
     } else {
         (
             Query::from("rows")
                 .with_scope(dict_rc(&scope))
-                .order_by_asc(["amount"]),
+                .order_by_asc("amount"),
             30,
         )
     };
@@ -319,13 +324,15 @@ async fn empty_fts_count() {
     .await;
     let v = values(&r);
     assert_eq!(v.len(), 1);
-    let QueryValue::Map(map) = &v[0] else {
-        panic!("expected map")
-    };
-    assert_eq!(
-        map[&shamir_query_types::read::OutputSlot(0)],
-        QueryValue::Int(0)
-    );
+    match &r.records[0] {
+        shamir_engine_query::query::read::QueryRecord::Projection(map, _) => {
+            assert_eq!(
+                map[&shamir_query_types::read::OutputSlot(0)],
+                shamir_query_types::write::DVal::Int(0)
+            );
+        }
+        other => panic!("expected projection, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -521,7 +528,7 @@ async fn vector_explicit_order() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .order_by_asc(["amount"])
+                    .order_by_asc("amount")
                     .limit(2),
                 vector(d, false),
             )
@@ -568,7 +575,7 @@ async fn filtered_vector_count_distinct_and_page() {
             (
                 Query::from("rows")
                     .with_scope(dict_rc(d))
-                    .order_by_asc(["amount"])
+                    .order_by_asc("amount")
                     .offset(1)
                     .limit(1),
                 vector(d, true),
@@ -625,7 +632,9 @@ async fn vector_lease_error_is_typed() {
             .with_scope(dict_rc(&scope))
             .build()
             .unwrap();
-        let result = table.read(&query.filter(vector(filtered)), &ctx).await;
+        let result = table
+            .read(&query.filter(vector(&*scope, filtered)), &ctx)
+            .await;
         drop(drain);
         assert!(
             matches!(&result, Err(DbError::IndexDrainInProgress(_))),
