@@ -127,7 +127,7 @@ async fn rv_client_5212ed16_refbearing_read_batch_is_sent_unchanged() {
             .expect("execute frame");
         let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
         let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
-        let DbRequest::Execute { .. } = &req else {
+        let DbRequest::Execute { batch, .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");
         };
         assert!(
@@ -174,7 +174,7 @@ async fn rv_client_5212ed16_id_encoding_without_refs_is_sent_unchanged() {
             .expect("execute frame");
         let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
         let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
-        let DbRequest::Execute { batch, .. } = &req else {
+        let DbRequest::Execute { .. } = &req else {
             panic!("emulated server: unexpected request {req:?}");
         };
         let response = empty_batch_response(OpSlot(0));

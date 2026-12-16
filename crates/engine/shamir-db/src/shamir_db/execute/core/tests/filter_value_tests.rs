@@ -135,7 +135,10 @@ fn fn_call_collapses_to_null() {
 fn array_with_nested_dynamic_marker_collapses_element_to_null() {
     // Recursion edge case: a dynamic marker nested inside an Array collapses
     // to Null element-wise — the surrounding list is still built.
-    let arr = FilterValue::Array(vec![FilterValue::Int(1), FilterValue::field_ref(test_field_target())]);
+    let arr = FilterValue::Array(vec![
+        FilterValue::Int(1),
+        FilterValue::field_ref(test_field_target()),
+    ]);
     let refs = TMap::default();
     let qv = filter_value_to_query_value(&arr, &refs);
     assert_eq!(

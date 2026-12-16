@@ -38,7 +38,10 @@
 
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
+use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
+use shamir_query_types::read::OpSlot;
 use shamir_types::types::value::QueryValue;
 
 // ── helpers ──────────────────────────────────────────────────────────────
@@ -93,7 +96,10 @@ async fn read_schema(db: &ShamirDb, db_name: &str, table: &str) -> QueryValue {
         )
         .await
         .expect("get_table_schema should succeed");
-    resp.results["gs"].records[0].as_value().as_ref().clone()
+    resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone()
 }
 
 async fn setup(db: &ShamirDb) {

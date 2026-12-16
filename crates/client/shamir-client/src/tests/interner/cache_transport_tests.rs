@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use futures::future::join_all;
-use shamir_query_builder::write::FieldResolver;
 use futures::poll;
 use shamir_collections::{new_map, TMap};
 use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::doc;
+use shamir_query_builder::write::FieldResolver;
 use shamir_query_types::batch::{BatchOp, BatchResponse};
 use shamir_query_types::read::{OpSlot, QueryRecord, QueryResult};
 use shamir_query_types::wire::codec::{wire_decode, wire_encode};
@@ -91,7 +91,7 @@ async fn rv_client_4beb304c_real_dump_retry_after_protocol_error() {
                 .unwrap();
             let env = RequestEnvelope::from_msgpack(&frame).unwrap();
             let req: DbRequest = wire_decode(&env.req).unwrap();
-            let DbRequest::Execute { .. } = req else {
+            let DbRequest::Execute { batch, .. } = req else {
                 panic!("expected Execute")
             };
             let alias = *batch.queries.keys().next().unwrap();
@@ -302,7 +302,7 @@ async fn rv_client_f2bd01c0_real_execute_with_touch_deinterns_by_repo() {
             .unwrap();
         let env = RequestEnvelope::from_msgpack(&frame).unwrap();
         let req: DbRequest = wire_decode(&env.req).unwrap();
-        let DbRequest::Execute { batch, .. } = req else {
+        let DbRequest::Execute { .. } = req else {
             panic!("expected Execute")
         };
         let mut results = new_map();

@@ -20,10 +20,15 @@ use serde::Deserialize;
 use shamir_collections::{TFxMap, TMap};
 use shamir_query_builder::batch::{Batch, Handle};
 use shamir_query_builder::ddl;
-use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, QueryEntry};
+use shamir_query_types::batch::{BatchRequest, BatchResponse};
+#[cfg(test)]
+use shamir_query_types::batch::{BatchOp, QueryEntry};
+#[cfg(test)]
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{FieldId, OpSlot, QueryRecord, QueryResult};
-use shamir_query_types::write::{DVal, DeleteOp, UpdateOp};
+use shamir_query_types::write::DVal;
+#[cfg(test)]
+use shamir_query_types::write::{DeleteOp, UpdateOp};
 use shamir_types::codecs::interned::record_view_deintern_with;
 use shamir_types::record_view::{RecordValue, RecordView};
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -441,27 +446,9 @@ impl Client {
 /// (`QueryRecord::IdBytes`) intermediates are opaque to path resolution.
 ///
 /// Mirrors the TS client's `batchHasRefs`.
+#[cfg(test)]
 pub(crate) fn batch_has_refs(batch: &BatchRequest) -> bool {
     batch.queries.values().any(query_entry_has_refs)
-}
-
-/// #2196: `true` if any insert in the batch (recursing into nested
-/// sub-batches and ForEach bodies) carries an `on_conflict` clause. Such
-/// batches used to skip the Id request — see [`Client::execute_with_touch`].
-/// [`Client::execute_with_touch`].
-pub(crate) fn batch_has_conflict_insert(batch: &BatchRequest) -> bool {
-    batch.queries.values().any(query_entry_has_conflict_insert)
-}
-
-/// `true` if a single [`QueryEntry`] targets an `on_conflict` insert,
-/// recursing into sub-batches and ForEach bodies.
-fn query_entry_has_conflict_insert(entry: &QueryEntry) -> bool {
-    match &entry.op {
-        BatchOp::Insert(op) => op.on_conflict.is_some(),
-        BatchOp::Batch(sub) => batch_has_conflict_insert(&sub.batch),
-        BatchOp::ForEach(fe) => batch_has_conflict_insert(&fe.batch),
-        _ => false,
-    }
 }
 
 /// `true` if a single [`QueryEntry`] carries a `$query`/`$param` ref —
@@ -469,12 +456,14 @@ fn query_entry_has_conflict_insert(entry: &QueryEntry) -> bool {
 /// evaluated against an empty synthetic record and can legally hold a
 /// `$query` ref to an earlier alias's result. A ref-bearing guard resolves
 /// missing data if that result was encoded as opaque IdBytes.
+#[cfg(test)]
 fn query_entry_has_refs(entry: &QueryEntry) -> bool {
     entry.when.as_ref().is_some_and(filter_has_refs) || op_has_refs(&entry.op)
 }
 
 /// `true` if a single [`BatchOp`] carries a `$query`/`$param` ref or a
 /// sub-batch. Recurses into nested sub-batches.
+#[cfg(test)]
 fn op_has_refs(op: &BatchOp) -> bool {
     match op {
         BatchOp::Read(q) => q.r#where.as_ref().is_some_and(filter_has_refs),
@@ -497,6 +486,7 @@ fn op_has_refs(op: &BatchOp) -> bool {
 }
 
 /// `true` if a filter tree contains a `$query`/`$param` [`FilterValue`].
+#[cfg(test)]
 fn filter_has_refs(f: &Filter) -> bool {
     match f {
         Filter::Eq { value, .. }
@@ -545,6 +535,7 @@ fn filter_has_refs(f: &Filter) -> bool {
 /// recursing) check would silently reintroduce the finding-1.4 bug for that
 /// shape. Mirrors the TS client's `hasQueryRef`, which recurses into every
 /// nested object.
+#[cfg(test)]
 fn fv_has_refs(fv: &FilterValue) -> bool {
     match fv {
         FilterValue::QueryRef { .. } | FilterValue::Param { .. } => true,

@@ -115,7 +115,8 @@ async fn user_scalar_in_where_filter() {
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
-    b.query("result", query);
+    b.try_query("result", query.with_scope(scope.resolver.clone()))
+        .expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(
@@ -208,7 +209,8 @@ async fn trusted_pure_scalar_backs_functional_index() {
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
-    b.query("result", query);
+    b.try_query("result", query.with_scope(scope.resolver.clone()))
+        .expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(
@@ -343,7 +345,8 @@ async fn builtin_functional_index_survives_reopen() {
     let mut b = Batch::new();
     b.id(4);
     b.scopes([scope.scope.clone()]);
-    b.query("result", query);
+    b.try_query("result", query.with_scope(scope.resolver.clone()))
+        .expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(
@@ -550,7 +553,8 @@ async fn user_scalar_index_works_after_re_register() {
     let mut b = Batch::new();
     b.id(4);
     b.scopes([scope.scope.clone()]);
-    b.query("result", query);
+    b.try_query("result", query.with_scope(scope.resolver.clone()))
+        .expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(
@@ -650,7 +654,8 @@ async fn builtin_scalar_resolves_with_empty_user_layer() {
     let mut b = Batch::new();
     b.id(1);
     b.scopes([scope.scope.clone()]);
-    b.query("result", query);
+    b.try_query("result", query.with_scope(scope.resolver.clone()))
+        .expect("query build");
     let resp = run(&shamir, b).await;
 
     assert_eq!(

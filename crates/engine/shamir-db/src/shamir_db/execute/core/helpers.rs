@@ -7,9 +7,9 @@ use crate::query::FilterValue;
 use crate::types::common::TMap;
 use crate::types::value::QueryValue;
 use shamir_engine::index2::kind::IndexKind;
-use shamir_query_types::write::DVal;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{NavStep, OpSlot};
+use shamir_query_types::write::DVal;
 use shamir_types::types::record_id::RecordId;
 
 /// Kind label and uniqueness of an index2-registry index (DESCRIBE / LIST).

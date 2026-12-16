@@ -174,7 +174,11 @@ async fn test_migration_lifecycle_in_memory() {
     let mut b = Batch::new();
     b.id(4);
     b.scopes([scope.scope.clone()]);
-    b.query("r", Query::with_repo("cold", "users"));
+    b.try_query(
+        "r",
+        Query::with_repo("cold", "users").with_scope(scope.resolver.clone()),
+    )
+    .expect("query build");
     let read_req = b.to_request_via_msgpack().unwrap();
     let read_resp = shamir.execute("testdb", &read_req).await.unwrap();
     assert_eq!(read_resp.results[&OpSlot(3)].records.len(), 3);

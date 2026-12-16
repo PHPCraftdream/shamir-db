@@ -3,7 +3,7 @@ use shamir_types::types::value::QueryValue;
 
 use crate::DbResult;
 
-use super::store::{dval_map1, dval_from_qv, TABLE_FUNCTION_FOLDERS, TABLE_VALIDATORS};
+use super::store::{dval_from_qv, dval_map1, TABLE_FUNCTION_FOLDERS, TABLE_VALIDATORS};
 use super::SystemStore;
 
 impl SystemStore {

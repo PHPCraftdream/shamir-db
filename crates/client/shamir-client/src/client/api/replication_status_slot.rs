@@ -106,16 +106,13 @@ pub(crate) fn decode_replication_status(
             "{alias} result carries exactly one payload record"
         )));
     };
-    match record {
-        QueryRecord::TypedReply(reply) => {
-            if let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**reply {
-                return Ok(envelope.clone());
-            }
-            return Err(ClientError::Protocol(
-                "replication_status numeric payload is not the expected typed reply record".into(),
-            ));
+    if let QueryRecord::TypedReply(reply) = record {
+        if let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**reply {
+            return Ok(envelope.clone());
         }
-        _ => {}
+        return Err(ClientError::Protocol(
+            "replication_status numeric payload is not the expected typed reply record".into(),
+        ));
     }
     if codec == BodyCodec::Numeric {
         return Err(ClientError::Protocol(

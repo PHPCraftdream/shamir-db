@@ -263,7 +263,15 @@ async fn single_segment_transforms_still_accepted_and_functional() {
     let mut b = Batch::new();
     b.id(2);
     b.transactional();
-    b.insert("ins", insert("users").row(mpack!({ "name": "Alice" })));
+    let rec = mpack!({ "name": "Alice" });
+    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert("users").row(record_doc(&rec)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     let resp = db
         .execute(
             "testdb",

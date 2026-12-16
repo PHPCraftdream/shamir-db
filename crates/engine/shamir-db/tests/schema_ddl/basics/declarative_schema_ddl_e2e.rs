@@ -15,9 +15,12 @@
 use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
+use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_builder::write::insert;
 use shamir_query_types::filter::FilterValue;
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::value::QueryValue;
 
@@ -95,7 +98,14 @@ async fn try_insert(
 ) -> Result<(), String> {
     let mut b = Batch::new();
     b.id(1);
-    b.insert("ins", insert(table).row(record));
+    let ins_scope = field_scope(db, db_name, "main", &record_field_names(&record)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert(table).row(record_doc(&record)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     db.execute(
         db_name,
         &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -363,7 +373,10 @@ async fn ddl_add_remove_get_schema() {
         )
         .await
         .unwrap();
-    let result = resp.results["ar"].records[0].as_value().as_ref().clone();
+    let result = resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone();
     assert_eq!(r_bool(&result, "ok"), Some(true));
     assert_eq!(r_int(&result, "schema_version"), Some(2));
 
@@ -395,7 +408,10 @@ async fn ddl_add_remove_get_schema() {
         )
         .await
         .unwrap();
-    let result = resp.results["rr"].records[0].as_value().as_ref().clone();
+    let result = resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone();
     assert_eq!(r_bool(&result, "ok"), Some(true));
     assert_eq!(r_bool(&result, "removed"), Some(true));
 
@@ -426,7 +442,10 @@ async fn ddl_add_remove_get_schema() {
         )
         .await
         .unwrap();
-    let result = resp.results["gs"].records[0].as_value().as_ref().clone();
+    let result = resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone();
     let schema = result.get("schema").and_then(|v| v.as_array()).unwrap();
     // Should have exactly 1 rule (email), age was removed.
     let path_has = |r: &QueryValue, name: &str| {
@@ -643,7 +662,10 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
         )
         .await
         .unwrap();
-    let result = resp.results["gs"].records[0].as_value().as_ref().clone();
+    let result = resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone();
     assert_eq!(
         result.get("get_table_schema"),
         Some(&QueryValue::Str("users".to_string()))

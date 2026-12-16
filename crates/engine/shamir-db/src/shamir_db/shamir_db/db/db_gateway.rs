@@ -440,26 +440,19 @@ impl DbGateway for FacadeDbGateway {
         table: &str,
         filter: Option<QueryValue>,
     ) -> Result<Vec<QueryValue>, DbGatewayError> {
-        // Same non-`Send` `Rc` scoping as in `get`: drop the resolver before
-        // any `.await` so the future stays `Send`.
-        let filter = {
-            let scope = self
-                .field_resolver(
-                    repo,
-                    &filter
-                        .as_ref()
-                        .map(Self::filter_fields)
-                        .unwrap_or_default(),
-                )
-                .await
-                .map_err(DbGatewayError::Execution)?;
-            filter
-                .as_ref()
-                .map(|key| Self::key_to_filter(&scope, key))
-                .transpose()
-                .map_err(DbGatewayError::Execution)?
-                .flatten()
-        };
+        let scope = self
+            .field_resolver(
+                repo,
+                &filter.as_ref().map(Self::filter_fields).unwrap_or_default(),
+            )
+            .await
+            .map_err(DbGatewayError::Execution)?;
+        let filter = filter
+            .as_ref()
+            .map(|key| Self::key_to_filter(&scope, key))
+            .transpose()
+            .map_err(DbGatewayError::Execution)?
+            .flatten();
         let query = Self::read_query(repo, table, filter).map_err(DbGatewayError::Execution)?;
         let request = self
             .request(repo, "q", BatchOp::Read(query))

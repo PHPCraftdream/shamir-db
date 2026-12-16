@@ -18,7 +18,7 @@ use shamir_types::mpack;
 #[path = "../../core/tests/dict_scope.rs"]
 mod dict_scope;
 
-use dict_scope::eq_filter;
+use dict_scope::{eq_filter, field_scope};
 
 use crate::access::Actor;
 use crate::engine::repo::repo_types::BoxRepoFactory;
@@ -55,11 +55,15 @@ pub(super) async fn setup() -> ShamirDb {
 pub(super) async fn seed_row(shamir: &ShamirDb, repo: &str) {
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    let rs = field_scope(shamir, "testdb", repo, &["name", "age"]).await;
+    b.scopes([rs.scope]);
+    b.try_insert(
         "ins",
         shamir_query_builder::write::Insert::with_repo(repo, "users")
             .row(doc! { "name" => "Alice", "age" => 30 }),
-    );
+        &*rs.resolver,
+    )
+    .expect("fixture insert build");
     shamir
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
@@ -70,7 +74,10 @@ pub(super) async fn seed_row(shamir: &ShamirDb, repo: &str) {
 async fn read_users(shamir: &ShamirDb, db: &str, repo: &str) -> Result<BatchResponse, BatchError> {
     let mut b = Batch::new();
     b.id(9);
-    b.query("r", Query::with_repo(repo, "users"));
+    let rs = field_scope(shamir, db, repo, &["name", "age"]).await;
+    b.scopes([rs.scope]);
+    b.try_query("r", Query::with_repo(repo, "users").with_scope(rs.resolver))
+        .expect("fixture query build");
     shamir
         .execute(db, &b.to_request_via_msgpack().unwrap())
         .await

@@ -206,11 +206,7 @@ pub(crate) async fn dval_from_qv(table: &TableManager, v: &QueryValue) -> DbResu
 }
 
 /// Id-keyed single-entry `DVal` key document (system-table primary keys).
-pub(crate) async fn dval_map1(
-    table: &TableManager,
-    k1: &str,
-    v1: QueryValue,
-) -> DbResult<DVal> {
+pub(crate) async fn dval_map1(table: &TableManager, k1: &str, v1: QueryValue) -> DbResult<DVal> {
     let interner = table.interner().get().await?;
     let mut m = shamir_collections::TMap::default();
     m.insert(system_field_id(interner, k1)?, dval_in(interner, &v1)?);

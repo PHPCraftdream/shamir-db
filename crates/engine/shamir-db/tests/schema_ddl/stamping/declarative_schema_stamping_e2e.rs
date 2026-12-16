@@ -15,10 +15,13 @@
 
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
+
+use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{insert, update};
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::QueryValue;
@@ -59,7 +62,14 @@ async fn exec_set_schema(db: &ShamirDb, rules: Vec<ddl::FieldBuilder>) -> Result
 async fn try_insert_autocommit(db: &ShamirDb, record: QueryValue) -> Result<(), String> {
     let mut b = Batch::new();
     b.id(1);
-    b.insert("ins", insert("events").row(record));
+    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&record)).await;
+    b.scopes([ins_scope.scope.clone()]);
+    b.try_insert(
+        "ins",
+        insert("events").row(record_doc(&record)),
+        ins_scope.resolver.as_ref(),
+    )
+    .unwrap();
     db.execute(
         "testdb",
         &b.to_request_via_msgpack().expect("batch request encoding"),
@@ -96,7 +106,9 @@ async fn try_update_autocommit(
 async fn read_all(db: &ShamirDb) -> Vec<QueryValue> {
     let mut b = Batch::new();
     b.id(1);
-    b.query("all", Query::from("events"));
+    let rd_scope = field_scope(db, "testdb", "main", &[]).await;
+    b.scopes([rd_scope.scope.clone()]);
+    b.query("all", Query::from("events").unwrap_build());
     let resp = db
         .execute(
             "testdb",
@@ -105,7 +117,7 @@ async fn read_all(db: &ShamirDb) -> Vec<QueryValue> {
         .await
         .map_err(|e| e.to_string())
         .unwrap();
-    resp.results["all"]
+    resp.results[&OpSlot(0)]
         .records
         .iter()
         .map(|r| r.as_value().into_owned())
