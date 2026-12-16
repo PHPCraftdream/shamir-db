@@ -4,11 +4,11 @@
 //! Shared fixtures (`users_scope`, `target`) and imports come from the
 //! parent module via `use super::*;`.
 
+use super::*;
 use futures::StreamExt;
 use shamir_query_types::batch::{BatchOp, BatchRequest};
 use shamir_query_types::ops::batch::TransactionStatus;
 use shamir_query_types::ops::write::InsertOp;
-use super::*;
 
 // ============================================================================
 // `when` execution / skip basics
@@ -343,13 +343,8 @@ async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit()
     let interner = table.interner().get().await.unwrap();
     let mut dict = LocalFieldDictionary::new();
     for name in ["name", "status", "never_present"] {
-        interner
-            .touch_ind(name)
-            .expect("interner touch succeeds");
-        let id = interner
-            .get_ind(name)
-            .expect("field was interned")
-            .id();
+        interner.touch_ind(name).expect("interner touch succeeds");
+        let id = interner.get_ind(name).expect("field was interned").id();
         dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
             .expect("valid field id");
     }
@@ -375,7 +370,11 @@ async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit()
         .unwrap();
 
     let info = resp.transaction.expect("transaction info present");
-    assert_eq!(info.status, TransactionStatus::Committed, "commit must succeed cleanly");
+    assert_eq!(
+        info.status,
+        TransactionStatus::Committed,
+        "commit must succeed cleanly"
+    );
     assert!(
         resp.results[&OpSlot(guarded.slot())].skipped,
         "the guarded insert must be marked skipped"
@@ -579,9 +578,7 @@ async fn after_edge_from_skipped_alias_combined_with_own_independent_when() {
 /// Helper: rebuilds the same after+own-when scenario as the test above but
 /// with `b_op`'s own `when` forced FALSE, to show `b_op` skips purely on
 /// its own guard (not merely "because a was skipped").
-async fn seed_req_for_after_own_when_false(
-    resolver: &TestResolver,
-) -> BatchRequest {
+async fn seed_req_for_after_own_when_false(resolver: &TestResolver) -> BatchRequest {
     let scope = users_scope(&resolver.db).await;
     let mut b = Batch::new();
     b.id(3);

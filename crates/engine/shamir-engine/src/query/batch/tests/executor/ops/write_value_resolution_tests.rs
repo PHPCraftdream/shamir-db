@@ -23,10 +23,10 @@ use std::rc::Rc;
 use serde_bytes::ByteBuf;
 use shamir_collections::new_map;
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::val::{self, add, col, cond, func, param, NavStepInput};
-use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{BindingSlot, FieldId, OpSlot, QueryRecord};
@@ -87,9 +87,7 @@ fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
         QueryRecord::IdBytes(bytes) => {
             RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack")
         }
-        other => panic!(
-            "ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"
-        ),
+        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
     }
 }
 

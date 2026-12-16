@@ -28,7 +28,6 @@ use shamir_types::core::interner::TouchInd;
 /// a call can never hang the suite.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-
 struct TestResolver {
     db: DbInstance,
     repo: String,
@@ -157,7 +156,6 @@ async fn interner_scope(db: &DbInstance, fields: &[&str]) -> Rc<LocalFieldDictio
     Rc::new(dict)
 }
 
-
 fn skipped_nested_source_request(
     scope: &Rc<LocalFieldDictionary>,
     table: &str,
@@ -170,8 +168,7 @@ fn skipped_nested_source_request(
         .expect("inner read lowered");
     child.when(
         &source,
-        filter::is_not_null(scope.as_ref(), "never_present")
-            .expect("field resolved"),
+        filter::is_not_null(scope.as_ref(), "never_present").expect("field resolved"),
     );
 
     let mut outer = Batch::new();

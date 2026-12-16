@@ -7,9 +7,7 @@ use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::filter::Filter;
-use shamir_query_types::read::{
-    FieldId, FieldTarget, IdPath, OpSlot, QueryRecord,
-};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, QueryRecord};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::{InternerKey, TouchInd};
@@ -17,8 +15,8 @@ use shamir_types::record_view::RecordView;
 use std::sync::Arc;
 
 use crate::query::batch::{
-    BatchError, commit_interactive_tx, execute_batch_unchecked as execute_batch,
-    execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx,
+    commit_interactive_tx, execute_batch_unchecked as execute_batch,
+    execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, BatchError,
 };
 
 use super::super::common::TxTestResolver;
@@ -47,9 +45,7 @@ fn id_view(record: &QueryRecord) -> RecordView<'_> {
         QueryRecord::IdBytes(bytes) => {
             RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack")
         }
-        other => panic!(
-            "ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"
-        ),
+        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
     }
 }
 
@@ -58,7 +54,9 @@ fn id_row_str(record: &QueryRecord, scope: &InternerScope, field: &str) -> Optio
         .field(field)
         .expect("spelling registered in fixture scope")
         .get();
-    id_view(record).get_str(InternerKey::new(id)).map(str::to_owned)
+    id_view(record)
+        .get_str(InternerKey::new(id))
+        .map(str::to_owned)
 }
 
 fn id_row_i64(record: &QueryRecord, scope: &InternerScope, field: &str) -> Option<i64> {

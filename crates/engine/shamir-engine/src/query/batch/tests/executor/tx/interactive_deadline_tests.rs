@@ -78,9 +78,7 @@ fn id_row_name(record: &QueryRecord, scope: &LocalFieldDictionary) -> Option<Str
             let view = RecordView::new(bytes).expect("IdBytes row must be valid id-keyed msgpack");
             view.get_str(InternerKey::new(name_id)).map(str::to_owned)
         }
-        other => panic!(
-            "ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"
-        ),
+        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
     }
 }
 
@@ -145,10 +143,7 @@ async fn fast_interactive_batch_keeps_tx_usable_and_rollback_discards_writes() {
     assert!(response.transaction.is_none(), "the same tx stays open");
     assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        id_row_name(
-            &response.results[&OpSlot(rows.slot())].records[0],
-            &scope
-        ),
+        id_row_name(&response.results[&OpSlot(rows.slot())].records[0], &scope),
         Some("alice".to_owned())
     );
 
@@ -291,10 +286,7 @@ async fn expired_interactive_deadline_returns_timeout_and_allows_caller_rollback
     assert!(response.transaction.is_none());
     assert_eq!(response.results[&OpSlot(rows.slot())].records.len(), 1);
     assert_eq!(
-        id_row_name(
-            &response.results[&OpSlot(rows.slot())].records[0],
-            &scope
-        ),
+        id_row_name(&response.results[&OpSlot(rows.slot())].records[0], &scope),
         Some("alice".to_owned())
     );
     drop(tx);

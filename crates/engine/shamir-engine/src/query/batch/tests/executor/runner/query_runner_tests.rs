@@ -41,9 +41,7 @@ async fn users_interner_scope(
     Rc::new(dict)
 }
 
-fn repo_of(
-    resolver: &super::super::common::TestResolver,
-) -> crate::repo::RepoInstance {
+fn repo_of(resolver: &super::super::common::TestResolver) -> crate::repo::RepoInstance {
     resolver.db.get_repo(&resolver.repo).unwrap()
 }
 

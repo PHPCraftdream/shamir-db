@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
 use shamir_query_builder::batch::Batch;
+use shamir_query_builder::dict::FieldResolver;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::select;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
-use shamir_query_builder::dict::FieldResolver;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_types::access::Actor;
@@ -25,7 +25,11 @@ async fn users_scope(
     resolver: &super::common::MetricsResolver,
     fields: &[&str],
 ) -> Rc<dyn FieldResolver> {
-    let table = resolver.db.get_table(&resolver.repo, "users").await.unwrap();
+    let table = resolver
+        .db
+        .get_table(&resolver.repo, "users")
+        .await
+        .unwrap();
     let interner = table.interner().get().await.unwrap();
     let mut dict = write::LocalFieldDictionary::new();
     for name in fields {
@@ -51,7 +55,10 @@ fn aggregate_read(scope: &Rc<dyn FieldResolver>, active: bool) -> Query {
         .expect("age must resolve in the interner-backed scope");
     let age_path = IdPath::new(vec![age]).expect("single segment is nonempty");
     q("users", scope)
-        .select([select::sum_of(FilterValue::field_ref(FieldTarget::Source(age_path)), 0)])
+        .select([select::sum_of(
+            FilterValue::field_ref(FieldTarget::Source(age_path)),
+            0,
+        )])
         .where_eq("active", active)
 }
 
@@ -81,9 +88,7 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
 
     let mut reads = Batch::new();
     reads.id(2);
-    reads
-        .try_query("on", aggregate_read(&scope, true))
-        .unwrap();
+    reads.try_query("on", aggregate_read(&scope, true)).unwrap();
     reads
         .try_query("off", aggregate_read(&scope, false))
         .unwrap();
@@ -130,7 +135,9 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
 
     let mut failing = Batch::new();
     failing.id(4);
-    failing.try_query("on", aggregate_read(&scope, true)).unwrap();
+    failing
+        .try_query("on", aggregate_read(&scope, true))
+        .unwrap();
     assert!(execute_batch(
         &failing.build(),
         &resolver,
