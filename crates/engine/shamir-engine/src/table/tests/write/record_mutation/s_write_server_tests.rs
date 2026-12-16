@@ -28,6 +28,7 @@ use shamir_query_types::write::InsertOp;
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
 use shamir_tx::{IsolationLevel, TxContext, TxId};
+use shamir_query_types::read::FieldId;
 use shamir_types::codecs::interned::{query_value_to_storage_bytes, record_view_to_query_value};
 use shamir_types::core::interner::InternerKey;
 use shamir_types::record_view::RecordView;
@@ -59,8 +60,9 @@ use shamir_types::record_view::ScalarRef;
 
 /// A validator that rejects records whose "score" field is negative.
 ///
-/// Reads `score` via `new.scalar(&["score"])` using the by-name interface.
-struct RejectNegativeScore;
+/// Reads `score` via `new.scalar(&[score_id])` using the compiled field-id
+/// interface (§C wire `FieldId`).
+struct RejectNegativeScore(FieldId);
 
 #[async_trait]
 impl RecordValidator for RejectNegativeScore {
@@ -70,7 +72,7 @@ impl RecordValidator for RejectNegativeScore {
         _old: Option<&dyn RecordFields>,
         _ctx: &ValidatorCtx<'_>,
     ) -> Validation {
-        let score = new.and_then(|f| f.scalar(&["score"])).and_then(|s| {
+        let score = new.and_then(|f| f.scalar(&[self.0])).and_then(|s| {
             if let ScalarRef::Int(i) = s {
                 Some(i)
             } else {
@@ -391,12 +393,23 @@ async fn idmsgpack_security_unresolved_key_rejected() {
 /// Rejection happens BEFORE `insert_tx_many_bytes` so the staging is aborted.
 #[tokio::test]
 async fn idmsgpack_validator_rejects_violating_record() {
+    let tbl = make_table().await;
+    let interner = tbl.interner().get().await.unwrap();
+
+    // Intern field names FIRST: the validator probes `score` by its compiled
+    // wire `FieldId` (§C), which must be the id this table's interner assigns
+    // — the same ids the id-keyed bytes below are pre-encoded with.
+    let name_k = interner.touch_ind("name").unwrap().into_key();
+    let score_k = interner.touch_ind("score").unwrap().into_key();
+    tbl.interner().persist().await.unwrap();
+    let score_id = FieldId::new(score_k.id()).unwrap();
+
     let val_id = RecordId::system("reject_negative_score");
     let reg = Arc::new(ValidatorRegistry::new());
     reg.register(
         val_id,
         "reject_negative_score",
-        Arc::new(RejectNegativeScore) as Arc<dyn RecordValidator>,
+        Arc::new(RejectNegativeScore(score_id)) as Arc<dyn RecordValidator>,
     )
     .unwrap();
 
@@ -405,14 +418,8 @@ async fn idmsgpack_validator_rejects_violating_record() {
         ops: smallvec![WriteOp::Insert],
         priority: 1000,
     }];
-
-    let tbl = make_table_with_validator(bindings, reg).await;
-    let interner = tbl.interner().get().await.unwrap();
-
-    // Intern field names so the id-keyed bytes have valid, resolvable key ids.
-    let name_k = interner.touch_ind("name").unwrap().into_key();
-    let score_k = interner.touch_ind("score").unwrap().into_key();
-    tbl.interner().persist().await.unwrap();
+    tbl.set_validator_registry(Arc::clone(&reg));
+    tbl.add_validator_binding(bindings[0].clone()).await.unwrap();
 
     // ── Valid record (score = 10): must be accepted ───────────────────────
     let mut m_ok = new_map();
