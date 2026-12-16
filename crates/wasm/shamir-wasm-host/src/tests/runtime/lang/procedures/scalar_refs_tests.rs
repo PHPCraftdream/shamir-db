@@ -141,7 +141,9 @@ async fn run_reference_source(source: &str) -> Arc<RecordingDb> {
 }
 
 fn test_scope() -> LocalFieldDictionary {
-    let entry = |name: &str, id: u64| (name, FieldId::new(id).expect("valid field id"));
+    fn entry(name: &str, id: u64) -> (&str, FieldId) {
+        (name, FieldId::new(id).expect("valid field id"))
+    }
     LocalFieldDictionary::from_pairs([
         entry("bool_value", 1),
         entry("bytes_value", 2),
@@ -184,7 +186,7 @@ fn typed_reference_guard(scope: &dyn FieldResolver) -> Filter {
 }
 
 fn read_to_read_batch() -> Batch {
-    let scope = Rc::new(test_scope());
+    let scope: Rc<dyn FieldResolver> = Rc::new(test_scope());
     let mut batch = Batch::new();
     batch
         .try_query(
@@ -217,7 +219,7 @@ fn read_to_read_batch() -> Batch {
 }
 
 fn read_to_insert_batch() -> Batch {
-    let scope = Rc::new(test_scope());
+    let scope: Rc<dyn FieldResolver> = Rc::new(test_scope());
     let mut batch = Batch::new();
     batch
         .try_query(
@@ -294,7 +296,7 @@ async fn string_reference_insert_matches_native_single_atom_when_bytes() {
 }"#;
     let db = run_reference_source(source).await;
 
-    let scope = Rc::new(test_scope());
+    let scope: Rc<dyn FieldResolver> = Rc::new(test_scope());
     let mut native = Batch::new();
     native
         .try_query(
@@ -331,7 +333,7 @@ async fn i32_reference_insert_matches_native_three_atom_and_when_bytes() {
 }"#;
     let db = run_reference_source(source).await;
 
-    let scope = Rc::new(test_scope());
+    let scope: Rc<dyn FieldResolver> = Rc::new(test_scope());
     let mut native = Batch::new();
     native
         .try_query(

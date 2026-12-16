@@ -181,7 +181,7 @@ fn reference_guard(scope: &dyn FieldResolver, op: u64) -> Filter {
 }
 
 fn native_tx_reference_plan() -> Batch {
-    let scope = Rc::new(test_scope());
+    let scope: Rc<dyn FieldResolver> = Rc::new(test_scope());
     let mut batch = Batch::new();
     batch.transactional();
     batch
@@ -487,7 +487,7 @@ async fn nontransactional_execute_in_tx_using_module_accepts_missing_transaction
 
     let requests = db.requests.lock().expect("requests lock");
     assert_eq!(requests.len(), 2);
-    let scope = Rc::new(test_scope());
+    let scope: Rc<dyn FieldResolver> = Rc::new(test_scope());
     let mut native_tx = Batch::new();
     native_tx.transactional();
     native_tx
