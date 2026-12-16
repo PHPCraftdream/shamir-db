@@ -667,7 +667,7 @@ async fn ddl_legacy_rule_projection_survives_reopen() {
                 ddl::field(["created_by"])
                     .string()
                     .default(FilterValue::Param {
-                        slot: BindingSlot("actor".to_string()),
+                        slot: BindingSlot(0),
                     }),
             ],
             None,

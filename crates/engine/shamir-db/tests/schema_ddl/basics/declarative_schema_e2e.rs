@@ -567,14 +567,18 @@ async fn schema_and_native_validator_coexist() {
     let schema = SchemaValidator::new(rules);
     register_and_bind_schema(&db, "users_schema", "testdb", "main", "users", schema).await;
 
+    // Resolve "age" up front: the native-validator closure must be
+    // `Send + Sync`, so it may not capture the scope helper's `Rc` resolver.
+    let age_id = fid("age");
+
     // Native validator: age must be >= 18.
     db.register_native_validator(
         "check_age",
         false,
-        |new: Option<&dyn RecordFields>,
-         _prev: Option<&dyn RecordFields>,
-         _ctx: &ValidatorCtx<'_>| {
-            let age = new.and_then(|f| f.scalar(&[fid("age")])).and_then(|s| {
+        move |new: Option<&dyn RecordFields>,
+              _prev: Option<&dyn RecordFields>,
+              _ctx: &ValidatorCtx<'_>| {
+            let age = new.and_then(|f| f.scalar(&[age_id])).and_then(|s| {
                 if let ScalarRef::Int(i) = s {
                     Some(i)
                 } else {
@@ -586,7 +590,7 @@ async fn schema_and_native_validator_coexist() {
                     let mut v = Validation::accept();
                     v.field_error(
                         0,
-                        &IdPath::new(vec![fid("age")]).unwrap(),
+                        &IdPath::new(vec![age_id]).unwrap(),
                         WireFaultCode::Validation,
                     );
                     v

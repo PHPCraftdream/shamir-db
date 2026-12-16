@@ -134,7 +134,7 @@ async fn unique_violation_rolls_back_prior_transactional_insert() {
     let mut verify = Batch::new();
     verify.id(4);
     let scope =
-        crate::scope_util::field_scope(db, super::support::DB_NAME, "main", &["id", "code"]).await;
+        crate::scope_util::field_scope(&db, super::support::DB_NAME, "main", &["id", "code"]).await;
     verify.scopes([scope.scope.clone()]);
     verify
         .try_query(
@@ -194,7 +194,7 @@ async fn successful_transactional_execute_commits_every_insert() {
     let mut verify = Batch::new();
     verify.id(5);
     let scope =
-        crate::scope_util::field_scope(db, super::support::DB_NAME, "main", &["id", "code"]).await;
+        crate::scope_util::field_scope(&db, super::support::DB_NAME, "main", &["id", "code"]).await;
     verify.scopes([scope.scope.clone()]);
     verify
         .try_query(
