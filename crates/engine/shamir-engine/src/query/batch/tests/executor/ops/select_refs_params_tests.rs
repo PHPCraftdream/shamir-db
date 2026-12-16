@@ -72,10 +72,7 @@ fn qref_row0_field(
     val::qref(
         op,
         scope,
-        [
-            NavStepInput::Index(0),
-            NavStepInput::Key(field.to_string()),
-        ],
+        [NavStepInput::Index(0), NavStepInput::Key(field.to_string())],
     )
     .expect("field must resolve in the interner-backed scope")
 }
@@ -88,9 +85,7 @@ fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
         QueryRecord::IdBytes(bytes) => {
             RecordView::new(bytes.as_ref()).expect("IdBytes row must be valid id-keyed msgpack")
         }
-        other => panic!(
-            "ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"
-        ),
+        other => panic!("ResultEncoding::Id rows must be QueryRecord::IdBytes, got {other:?}"),
     }
 }
 
@@ -139,13 +134,7 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
     seed.insert(
         "seed",
         write::insert("rows")
-            .row(
-                write::doc()
-                    .set("v", 3)
-                    .unwrap()
-                    .set("m", 7)
-                    .unwrap(),
-            )
+            .row(write::doc().set("v", 3).unwrap().set("m", 7).unwrap())
             .build(&*scope)
             .unwrap(),
     );
@@ -171,7 +160,10 @@ async fn select_arithmetic_ref_is_staged_and_resolved() {
             "q2",
             q("rows", &scope).select([select::func(
                 "math/max",
-                [val::add(colf(&*scope, "v"), qref_row0_field(1, &*scope, "m"))],
+                [val::add(
+                    colf(&*scope, "v"),
+                    qref_row0_field(1, &*scope, "m"),
+                )],
                 0,
             )]),
         )

@@ -60,18 +60,11 @@ fn colf(scope: &dyn FieldResolver, name: &str) -> FilterValue {
 
 /// Op-slot reference to row 0's field, resolved through the scope
 /// (the textual `"[0].m"` form's numeric-slot equivalent).
-fn qref_row0_field(
-    slot: u64,
-    scope: &dyn FieldResolver,
-    field: &str,
-) -> FilterValue {
+fn qref_row0_field(slot: u64, scope: &dyn FieldResolver, field: &str) -> FilterValue {
     val::qref(
         slot,
         scope,
-        [
-            NavStepInput::Index(0),
-            NavStepInput::Key(field.to_string()),
-        ],
+        [NavStepInput::Index(0), NavStepInput::Key(field.to_string())],
     )
     .expect("field must resolve in the interner-backed scope")
 }
@@ -127,13 +120,7 @@ async fn setup() -> (Resolver, Rc<dyn FieldResolver>) {
     seed.insert(
         "seed",
         write::insert("rows")
-            .row(
-                write::doc()
-                    .set("v", 3)
-                    .unwrap()
-                    .set("m", 7)
-                    .unwrap(),
-            )
+            .row(write::doc().set("v", 3).unwrap().set("m", 7).unwrap())
             .build(&*scope)
             .unwrap(),
     );
@@ -348,8 +335,7 @@ async fn funclib_input_is_separate_from_factory_args() {
             .unwrap();
     assert_eq!(response.results[&OpSlot(q2.slot())].records.len(), 1);
     assert_eq!(
-        name_row(&response.results[&OpSlot(q2.slot())].records[0])
-            .get_value_owned("percentile"),
+        name_row(&response.results[&OpSlot(q2.slot())].records[0]).get_value_owned("percentile"),
         Some(QueryValue::Int(21)),
     );
 }
@@ -393,7 +379,11 @@ async fn min_max_expression_overrides_indexed_field_and_explain_shortcut() {
             field_result.records[0].get_value_i64(label),
             Some(field_extreme),
         );
-        let field_explain = q("rows", &scope).select([item.clone()]).explain().build().unwrap();
+        let field_explain = q("rows", &scope)
+            .select([item.clone()])
+            .explain()
+            .build()
+            .unwrap();
         let field_plan = table.read(&field_explain, &ctx).await.unwrap();
         assert_eq!(
             field_plan.explain.as_ref().unwrap().plan_type,

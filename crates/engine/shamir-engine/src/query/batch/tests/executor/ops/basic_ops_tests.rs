@@ -66,10 +66,7 @@ async fn test_single_read_query() {
     let resp = execute_batch(&insert_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
-    assert_eq!(
-        resp.results[&OpSlot(insert.slot())].records.len(),
-        2
-    );
+    assert_eq!(resp.results[&OpSlot(insert.slot())].records.len(), 2);
 
     // Now read
     let mut b = Batch::new();

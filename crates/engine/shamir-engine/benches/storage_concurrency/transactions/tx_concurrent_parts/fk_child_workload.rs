@@ -15,7 +15,9 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::{FieldId, IdPath};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
 use smallvec::smallvec;
 
@@ -52,8 +54,20 @@ pub(in super::super) fn run(h: &mut Harness) {
         // (which `require_footprint_if_fk_child` consults) is keyed on the
         // constraint existing, not on which action it declares.
         let registry = Arc::new(ValidatorRegistry::new());
+        let mut child_table = db
+            .get_table("default", "bench_child")
+            .await
+            .expect("get_table bench_child");
+        let interner = child_table
+            .interner_for_test()
+            .get()
+            .await
+            .expect("interner");
+        let k_parent_id = match interner.touch_ind("parent_id").expect("touch parent_id") {
+            TouchInd::Exists(k) | TouchInd::New(k) => k,
+        };
         let child_schema = SchemaValidator::new(vec![FieldRule {
-            path: vec!["parent_id".to_string()],
+            path: IdPath::new(vec![FieldId::new(k_parent_id.id()).unwrap()]).unwrap(),
             ty: TypeTag::Int,
             constraints: Constraints {
                 foreign_key: Some(ForeignKeyRef::with_on_delete(
@@ -79,10 +93,6 @@ pub(in super::super) fn run(h: &mut Harness) {
             ops: smallvec![WriteOp::Delete],
             priority: 1000,
         };
-        let mut child_table = db
-            .get_table("default", "bench_child")
-            .await
-            .expect("get_table bench_child");
         child_table.set_validator_registry(Arc::clone(&registry));
         child_table
             .add_validator_binding(binding)

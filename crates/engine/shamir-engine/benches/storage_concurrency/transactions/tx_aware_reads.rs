@@ -15,9 +15,10 @@ use shamir_engine::query::filter::FilterContext;
 use shamir_engine::query::read::QueryResult;
 use shamir_engine::repo::{BoxRepo, RepoInstance};
 use shamir_engine::table::{TableConfig, TableManager};
+use shamir_query_builder::dict::{FieldResolver as _, LocalFieldDictionary};
 use shamir_query_builder::{ddl, filter, select, Query};
 use shamir_query_types::batch::BatchOp;
-use shamir_query_types::read::ReadQuery;
+use shamir_query_types::read::{FieldId, ReadQuery};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::{IsolationLevel, TxContext};
 use shamir_types::types::common::new_map;
@@ -50,6 +51,16 @@ async fn row(table: &TableManager, id: usize, distance: Option<usize>) -> InnerV
     InnerValue::Map(map)
 }
 
+async fn dict_scope(table: &TableManager, names: &[&str]) -> LocalFieldDictionary {
+    let interner = table.interner_for_test().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in names {
+        let key = interner.touch_ind(name).unwrap().into_key();
+        dict.touch(name, FieldId::new(key.id()).unwrap()).unwrap();
+    }
+    dict
+}
+
 async fn fixture(n: usize, vector: bool) -> (RepoInstance, TableManager) {
     let repo = RepoInstance::new(
         "bench".into(),
@@ -58,12 +69,14 @@ async fn fixture(n: usize, vector: bool) -> (RepoInstance, TableManager) {
     );
     let table = repo.get_table("items").await.unwrap();
     if vector {
+        let scope = dict_scope(&table, &["embedding"]).await;
         let BatchOp::CreateIndex(op) = ddl::create_index("vec", "items")
             .field("embedding")
             .index_type("vector")
             .vector_dim(32)
             .vector_metric("l2")
-            .build()
+            .build(&scope)
+            .expect("bench fixture requires CREATE INDEX")
         else {
             panic!("bench fixture requires CREATE INDEX");
         };
@@ -108,32 +121,60 @@ fn main() {
                     &["point", "range", "count"]
                 };
                 for &class in classes {
-                    let query = match class {
-                        "point" => Query::from("items")
-                            .select(["ordinal", "physical_id"])
-                            .build()
-                            .filter(filter::eq("ordinal", i64::try_from(n).unwrap())),
-                        "range" => Query::from("items")
-                            .select(["ordinal", "physical_id"])
-                            .build()
-                            .filter(filter::gte("ordinal", i64::try_from(n / 2).unwrap())),
-                        "count" => Query::from("items")
-                            .select([select::count_all("answer")])
-                            .build(),
-                        _ => Query::from("items")
-                            .select(["ordinal", "physical_id"])
-                            .build()
-                            .filter(filter::and([
-                                filter::vector_similarity("embedding", vec![0.0; 32], 10),
-                                filter::gte("ordinal", 0),
-                            ])),
-                    };
                     h.bench_batched_async(
                         &format!("tx_aware_reads/{label}/{class}/n_{n}/overlay_1pct"),
                         move || {
-                            let query = query.clone();
                             async move {
                                 let (repo, table) = fixture(n, vector).await;
+                                let scope = dict_scope(
+                                    &table,
+                                    if vector {
+                                        &["ordinal", "embedding"]
+                                    } else {
+                                        &["ordinal"]
+                                    },
+                                )
+                                .await;
+                                let query = match class {
+                                    "point" => Query::from("items")
+                                        .select(["ordinal", "physical_id"])
+                                        .build()
+                                        .filter(
+                                            filter::eq(
+                                                &scope,
+                                                "ordinal",
+                                                i64::try_from(n).unwrap(),
+                                            )
+                                            .unwrap(),
+                                        ),
+                                    "range" => Query::from("items")
+                                        .select(["ordinal", "physical_id"])
+                                        .build()
+                                        .filter(
+                                            filter::gte(
+                                                &scope,
+                                                "ordinal",
+                                                i64::try_from(n / 2).unwrap(),
+                                            )
+                                            .unwrap(),
+                                        ),
+                                    "count" => Query::from("items")
+                                        .select([select::count_all("answer")])
+                                        .build(),
+                                    _ => Query::from("items")
+                                        .select(["ordinal", "physical_id"])
+                                        .build()
+                                        .filter(filter::and([
+                                            filter::vector_similarity(
+                                                &scope,
+                                                "embedding",
+                                                vec![0.0; 32],
+                                                10,
+                                            )
+                                            .unwrap(),
+                                            filter::gte(&scope, "ordinal", 0).unwrap(),
+                                        ])),
+                                };
                                 let (mut tx, guard) = repo.begin_tx(isolation).await.unwrap();
                                 let mut staged_ids: Vec<RecordId> = Vec::with_capacity(n / 100);
                                 for i in 0..n / 100 {
