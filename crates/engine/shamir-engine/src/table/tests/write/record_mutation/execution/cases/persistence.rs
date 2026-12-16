@@ -1,13 +1,57 @@
 use crate::db_instance::db_instance::DbInstance;
-use crate::repo::RepoConfig;
+use crate::repo::{RepoConfig, RepoInstance};
+use crate::table::interner_manager::InternerManager;
 use crate::table::tests::write::record_mutation::execution::shared::write_exec_tests::*;
-use crate::table::tests::write::support::{dict_scope, touch_id};
-use crate::table::TableConfig;
+use crate::table::tests::write::support::touch_id;
+use crate::table::{TableConfig, TableManager};
 use futures::StreamExt;
 use shamir_engine_repo::repo_types::BoxRepoFactory;
+use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::write::{self, doc};
-use shamir_types::core::interner::InternerQuota;
+use shamir_query_types::read::FieldId;
+use shamir_storage::types::Repo;
+use shamir_types::core::interner::{InternerQuota, TouchInd};
 use shamir_types::types::common::new_map;
+use std::rc::Rc;
+
+/// Touch `names` on `tbl`'s LIVE interner strictly in memory — no persist,
+/// no `dict_scope` — and snapshot the returned ids into an owned builder
+/// scope. Returns the scope plus each name's assigned id so the restart
+/// assertion can check the exact mapping that survived, not just presence.
+async fn touch_scope_memory_only(
+    tbl: &TableManager,
+    names: &[&str],
+) -> (Rc<dyn FieldResolver>, Vec<(String, u64)>) {
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    let mut ids = Vec::with_capacity(names.len());
+    for name in names {
+        let id = match interner.touch_ind(name).expect("live interner touch") {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        dict.touch(name, FieldId::new(id).expect("nonzero fixture field id"))
+            .expect("fixture dictionary touch");
+        ids.push((name.to_string(), id));
+    }
+    (Rc::new(dict), ids)
+}
+
+/// Build a FRESH `InternerManager` over the repo's backing `__interner__`
+/// store — a restart simulation. First runs the graceful-shutdown flush
+/// (`flush_buffers`), because the auto interner checkpoint only fires every
+/// `INTERNER_CHECKPOINT_INTERVAL` commits fire-and-forget; shutdown is the
+/// deterministic durability point for the repo interner. The fresh manager
+/// shares no in-memory state with the live manager; its lazy `get()` loads
+/// only what was durably persisted.
+async fn reloaded_interner(repo: &RepoInstance) -> InternerManager {
+    repo.flush_buffers().await.expect("graceful-shutdown flush");
+    let store = repo
+        .seed_backing_repo()
+        .store_get("__interner__")
+        .await
+        .expect("backing __interner__ store");
+    InternerManager::new(store)
+}
 
 /// This test verifies that new interned keys are persisted after insert.
 /// Without auto-persist, a "restart" (new InternerManager on same storage)
@@ -24,26 +68,34 @@ async fn test_interner_persisted_after_insert() {
     let table = db.get_table("default", "users").await.unwrap();
     let repo = db.get_repo("default").unwrap();
 
-    // Insert records with new field keys ("brand_new_field" never seen before)
+    // Insert records with new field keys ("brand_new_field" never seen
+    // before). The names are touched in memory only — nothing is persisted
+    // before the DML runs.
+    let (scope, ids) = touch_scope_memory_only(&table, &["brand_new_field"]).await;
     let op = write::insert("users")
         .row(doc().set("brand_new_field", "value1").unwrap())
         .row(doc().set("brand_new_field", "value2").unwrap())
-        .build(dict_scope(&table, &["brand_new_field"]).await.as_ref())
+        .build(scope.as_ref())
         .unwrap();
     insert_via_tx(&repo, &table, &op, true).await.unwrap();
 
-    // Verify the key was interned
-    let interner = table.interner().get().await.unwrap();
-    assert!(interner.get_ind("brand_new_field").is_some());
-
-    // Simulate "restart": create a new InternerManager on the same storage
-    // The key test: do the persisted entries contain "brand_new_field"?
-    let entries = interner.all_entries();
-    assert!(
-        entries
-            .iter()
-            .any(|(_, user_key)| user_key.as_str() == "brand_new_field"),
-        "brand_new_field should be in interner entries after persist"
+    // Restart proof: a FRESH interner over the same backing store must know
+    // the mapping. Pre-persist this would be empty; the committed insert's
+    // interner delta must have been written durably.
+    let reloaded = reloaded_interner(&repo).await;
+    let fresh = reloaded.get().await.unwrap();
+    let expected_id = ids
+        .iter()
+        .find(|(name, _)| name == "brand_new_field")
+        .map(|(_, id)| *id)
+        .unwrap();
+    let key = fresh
+        .get_ind("brand_new_field")
+        .expect("brand_new_field must survive a restart after insert");
+    assert_eq!(
+        key.id(),
+        expected_id,
+        "restarted interner must resolve brand_new_field to the original id"
     );
 }
 
@@ -53,23 +105,32 @@ async fn test_interner_persisted_after_update() {
     let (table, repo) = setup_table_with_users().await;
     let refs = new_map();
 
-    // Update with a brand new field key
+    // Update with a brand new field key, touched in memory only — the
+    // seeded users ("name"/"age"/"status") never interned it, and nothing
+    // is persisted before the DML.
+    let (scope, ids) = touch_scope_memory_only(&table, &["completely_new_key"]).await;
     let op = write::update("users")
-        .scoped(dict_scope(&table, &["completely_new_key"]).await)
+        .scoped(scope)
         .set(doc().set("completely_new_key", 42_i64).unwrap())
         .build()
         .unwrap();
     update_via_tx(&repo, &table, &op, &refs).await.unwrap();
 
-    // The new key should be persisted
-    let interner = table.interner().get().await.unwrap();
-    assert!(interner.get_ind("completely_new_key").is_some());
-    let entries = interner.all_entries();
-    assert!(
-        entries
-            .iter()
-            .any(|(_, uk)| uk.as_str() == "completely_new_key"),
-        "completely_new_key should be persisted"
+    // Restart proof: the fresh interner over the backing store must know it.
+    let reloaded = reloaded_interner(&repo).await;
+    let fresh = reloaded.get().await.unwrap();
+    let expected_id = ids
+        .iter()
+        .find(|(name, _)| name == "completely_new_key")
+        .map(|(_, id)| *id)
+        .unwrap();
+    let key = fresh
+        .get_ind("completely_new_key")
+        .expect("completely_new_key must survive a restart after update");
+    assert_eq!(
+        key.id(),
+        expected_id,
+        "restarted interner must resolve completely_new_key to the original id"
     );
 }
 
@@ -78,7 +139,8 @@ async fn test_interner_persisted_after_update() {
 async fn test_interner_persisted_after_set() {
     let (table, repo) = setup_empty_table().await;
 
-    let scope = dict_scope(&table, &["unique_field_xyz", "another_new_field"]).await;
+    let (scope, ids) =
+        touch_scope_memory_only(&table, &["unique_field_xyz", "another_new_field"]).await;
     let op = write::upsert("users")
         .scoped(scope)
         .key(doc().set("unique_field_xyz", "val").unwrap())
@@ -93,9 +155,16 @@ async fn test_interner_persisted_after_set() {
         .unwrap();
     set_via_tx(&repo, &table, &op).await.unwrap();
 
-    let interner = table.interner().get().await.unwrap();
-    assert!(interner.get_ind("unique_field_xyz").is_some());
-    assert!(interner.get_ind("another_new_field").is_some());
+    // Restart proof: BOTH names must be readable from a fresh interner
+    // loaded off the backing store, at their original ids.
+    let reloaded = reloaded_interner(&repo).await;
+    let fresh = reloaded.get().await.unwrap();
+    for (name, expected_id) in &ids {
+        let key = fresh
+            .get_ind(name)
+            .unwrap_or_else(|| panic!("{name} must survive a restart after set"));
+        assert_eq!(key.id(), *expected_id, "{name} must keep its original id");
+    }
 }
 
 /// RU8 acceptance 6: an interner-quota rejection must leave NO visible row

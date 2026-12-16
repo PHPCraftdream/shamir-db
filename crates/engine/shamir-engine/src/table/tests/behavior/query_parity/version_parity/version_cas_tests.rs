@@ -20,8 +20,9 @@ use shamir_types::types::value::InnerValue;
 use std::sync::Arc;
 
 use serial_test::serial;
+use shamir_query_builder::write::doc;
 use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
-use shamir_query_builder::{doc, filter, write, Query};
+use shamir_query_builder::{filter, write, Query};
 use shamir_query_types::read::FieldId;
 use shamir_storage::error::DbError;
 use shamir_storage::storage_in_memory::InMemoryRepo;

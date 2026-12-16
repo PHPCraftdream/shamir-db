@@ -26,7 +26,7 @@ use shamir_storage::error::{DbError, DbResult};
 use shamir_storage::types::RecordKey;
 use shamir_tx::IsolationLevel;
 use shamir_types::core::interner::TouchInd;
-use shamir_types::record_view::ScalarRef;
+use shamir_types::record_view::{RecordRef, ScalarRef};
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
