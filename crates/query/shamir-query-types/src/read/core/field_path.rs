@@ -120,6 +120,33 @@ impl<'de> Deserialize<'de> for IdPath {
                 IdPath::new(segments)
                     .ok_or_else(|| serde::de::Error::custom("field path must not be empty"))
             }
+
+            // Fixed generic identifier errors: no visitor callback may
+            // interpolate the observed (attacker-supplied) content into the
+            // diagnostic — serde's default string callbacks would echo it.
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(serde::de::Error::custom(
+                    "field path must be an array of unsigned field identifiers",
+                ))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(serde::de::Error::custom(
+                    "field path must be an array of unsigned field identifiers",
+                ))
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(serde::de::Error::custom(
+                    "field path must be an array of unsigned field identifiers",
+                ))
+            }
+
+            fn visit_byte_buf<E: serde::de::Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(serde::de::Error::custom(
+                    "field path must be an array of unsigned field identifiers",
+                ))
+            }
         }
         deserializer.deserialize_any(PathVisitor)
     }
@@ -422,6 +449,32 @@ impl<'de> Deserialize<'de> for FieldTarget {
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                 IdPath::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
                     .map(FieldTarget::Source)
+            }
+
+            // Fixed generic identifier errors: never echo the observed
+            // content (serde's default string callbacks would interpolate it).
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(serde::de::Error::custom(
+                    "field target must be a field path array or a one-entry numeric map",
+                ))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(serde::de::Error::custom(
+                    "field target must be a field path array or a one-entry numeric map",
+                ))
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(serde::de::Error::custom(
+                    "field target must be a field path array or a one-entry numeric map",
+                ))
+            }
+
+            fn visit_byte_buf<E: serde::de::Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(serde::de::Error::custom(
+                    "field target must be a field path array or a one-entry numeric map",
+                ))
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {

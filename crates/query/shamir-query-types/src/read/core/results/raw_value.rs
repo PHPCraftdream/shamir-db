@@ -49,9 +49,22 @@ use serde::de::{Deserializer, Error as DeError, MapAccess, Visitor};
 /// unsigned identifiers. The chain is depth- and container-limited (only
 /// valid numeric-key-18 GET receipt payloads arm it), non-55 op tags and
 /// unrelated members stay generic, and legitimate signed scalar data
-/// elsewhere is untouched. LIST INDEXES payloads carry no field paths
-/// (`SchemaIndexEntry` is name/unique/kind only), and schema mutations
-/// carry none either, so no other receipt shape needs marking.
+/// elsewhere is untouched. The same narrow marking extends to the
+/// path-bearing members of the rule records (numeric ids confirmed in
+/// `admin/types/db/schema_ops.rs`): member 16 `compare: {0: other IdPath,
+/// 1: op}` marks member 0, and member 17 `foreign_key: {0: ref_table,
+/// 1: ref_field IdPath, ...}` marks member 1; a `FieldRuleWire` member 0
+/// path, a compare `other` path, and an FK `ref_field` path all refuse
+/// signed markers as direct scalars and mark their array elements as
+/// strict unsigned identifiers. DESCRIBE TABLE (record tag 25) carries the
+/// same `Vec<FieldRuleDto>` schema at member 2 of its payload, so a
+/// numeric-key-25 record map in a generic value position arms a
+/// `DescribeReceiptPayload` context whose member 2 enters the same rule
+/// chain — never a blanket rule on ordinary values. The tag-13 LIST
+/// INDEXES payload's member 0 (target) is a strict unsigned identifier
+/// (`UnsignedU8` at the typed layer). LIST INDEXES payloads carry no field
+/// paths (`SchemaIndexEntry` is name/unique/kind only), and schema
+/// mutations carry none either, so no other receipt shape needs marking.
 pub(super) struct RawQueryResultValueVisitor {
     /// `true` while deserializing a map-key subtree: signed integer
     /// callbacks are rejected before conversion.
@@ -72,6 +85,9 @@ pub(super) enum ValueContext {
     /// Value under numeric key 13 in a generic map: a one-level
     /// LIST INDEXES payload map whose member 0 is the target.
     ListIndexesPayload,
+    /// Value under numeric key 25 in a generic map: a one-level DESCRIBE
+    /// TABLE payload map whose member 2 is the `Vec<FieldRuleDto>` schema.
+    DescribeReceiptPayload,
     /// Direct scalar in a typed-receipt identifier member (payload member
     /// 0): signed markers refused. Containers downgrade back to
     /// [`ValueContext::Generic`] — the strictness applies only to that
@@ -83,13 +99,19 @@ pub(super) enum ValueContext {
     /// Value under `SchemaGetReceipt` member 2: the `Vec<FieldRuleDto>`
     /// array; its sequence elements are `FieldRuleWire` records.
     SchemaGetSchemaArray,
-    /// One `FieldRuleWire` record map inside a GET receipt schema array.
+    /// One `FieldRuleWire` record map inside a GET/DESCRIBE schema array.
     SchemaGetRuleRecord,
-    /// Value under a `FieldRuleWire` record's member 0 (`path: IdPath`):
-    /// direct scalars refuse signed markers; arrays mark each element as
-    /// [`ValueContext::StrictUnsignedIdentifier`]; other containers
-    /// downgrade to [`ValueContext::Generic`].
+    /// Value under a rule record's member 0 (`path: IdPath`) or member 16
+    /// compare `other` path, or an FK payload's member 1 (`ref_field:
+    /// IdPath`): direct scalars refuse signed markers; arrays mark each
+    /// element as [`ValueContext::StrictUnsignedIdentifier`]; other
+    /// containers downgrade to [`ValueContext::Generic`].
     SchemaGetFieldPath,
+    /// Value under a rule record's member 16 (`compare: {0: other, 1: op}`).
+    SchemaGetCompareMap,
+    /// Value under a rule record's member 17
+    /// (`foreign_key: {0: ref_table, 1: ref_field, ...}`).
+    SchemaGetFkPayload,
 }
 
 impl RawQueryResultValueVisitor {
@@ -133,6 +155,15 @@ impl RawQueryResultValueVisitor {
             ValueContext::Generic => match key.as_u64() {
                 Some(18) => ValueContext::SchemaReceiptPayload,
                 Some(13) => ValueContext::ListIndexesPayload,
+                Some(25) => ValueContext::DescribeReceiptPayload,
+                _ => ValueContext::Generic,
+            },
+            ValueContext::ListIndexesPayload => match key.as_u64() {
+                Some(0) => ValueContext::StrictUnsignedIdentifier,
+                _ => ValueContext::Generic,
+            },
+            ValueContext::DescribeReceiptPayload => match key.as_u64() {
+                Some(2) => ValueContext::SchemaGetSchemaArray,
                 _ => ValueContext::Generic,
             },
             ValueContext::SchemaReceiptPayload => match key.as_u64() {
@@ -146,6 +177,16 @@ impl RawQueryResultValueVisitor {
             },
             ValueContext::SchemaGetRuleRecord => match key.as_u64() {
                 Some(0) => ValueContext::SchemaGetFieldPath,
+                Some(16) => ValueContext::SchemaGetCompareMap,
+                Some(17) => ValueContext::SchemaGetFkPayload,
+                _ => ValueContext::Generic,
+            },
+            ValueContext::SchemaGetCompareMap => match key.as_u64() {
+                Some(0) => ValueContext::SchemaGetFieldPath,
+                _ => ValueContext::Generic,
+            },
+            ValueContext::SchemaGetFkPayload => match key.as_u64() {
+                Some(1) => ValueContext::SchemaGetFieldPath,
                 _ => ValueContext::Generic,
             },
             _ => ValueContext::Generic,
