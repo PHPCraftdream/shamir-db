@@ -551,7 +551,7 @@ async fn rv_client_47644b74_concurrent_cold_dump_single_fetch() {
             let mut dump_alias = None;
             for (alias, entry) in &batch.queries {
                 if matches!(entry.op, BatchOp::InternerDump(_)) {
-                    dump_alias = Some(alias);
+                    dump_alias = Some(*alias);
                 }
             }
             let Some(alias) = dump_alias else {
