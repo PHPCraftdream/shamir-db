@@ -640,10 +640,8 @@ async fn db_gateway_execute_returns_correct_batch_response() {
     // Materialise the Send+Sync dictionary for RunBatchProc from the
     // scope's resolver (re-resolve each published field by name).
     let mut dict = LocalFieldDictionary::new();
-    for name in ["n"] {
-        let id = scope.0.field(name).unwrap();
-        dict.touch(name, id).unwrap();
-    }
+    let id = scope.0.field("n").unwrap();
+    dict.touch("n", id).unwrap();
     register_native_fn(
         &shamir,
         "run_batch",

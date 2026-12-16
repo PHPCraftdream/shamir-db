@@ -13,7 +13,8 @@
 //! with `nested_path_transform_not_supported`, while single-segment rules
 //! (the working case) continue to be accepted and function exactly as before.
 
-use crate::record_util::{record_doc, record_field_names};
+use crate::record_names::record_field_names;
+use crate::record_util::record_doc;
 use crate::scope_util::field_scope;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;

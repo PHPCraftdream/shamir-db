@@ -14,7 +14,7 @@ pub mod shamir_db;
 /// `crate::shamir_db::dict_scope`) — a `#[path]` include per test file
 /// compiles one dead-code-checking copy per include site.
 #[cfg(test)]
-pub(crate) use execute::tests::dict_scope;
+pub(crate) use execute::dict_scope;
 
 pub use gateway::curl_gateway;
 pub use gateway::curl_gateway::CurlNetGateway;

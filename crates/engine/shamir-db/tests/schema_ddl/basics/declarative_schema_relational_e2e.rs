@@ -13,7 +13,8 @@ use shamir_db::shamir_db::SystemStoreConfig;
 use shamir_db::ShamirDb;
 use shamir_query_builder::batch::Batch;
 
-use crate::record_util::{record_doc, record_field_names};
+use crate::record_names::record_field_names;
+use crate::record_util::record_doc;
 use crate::scope_util::{field_scope, RepoScope};
 use shamir_query_builder::ddl;
 use shamir_query_builder::filter::eq;
@@ -92,27 +93,26 @@ async fn try_insert_tx(
     table: &str,
     record: QueryValue,
 ) -> Result<(), String> {
-    let mut b = Batch::new();
-    b.id(1);
-    b.transactional();
-    let ins_scope = field_scope(db, db_name, "main", &record_field_names(&record)).await;
-    let scope_wire = ins_scope.scope.clone();
-    b.scopes([scope_wire]);
-    b.try_insert(
-        "ins",
-        insert(table).row(record_doc(&record)),
-        ins_scope.resolver.as_ref(),
-    )
-    .unwrap();
-    // Drop the `Rc` resolver before the `.await` below: the spawned
-    // concurrent-tx test needs this future `Send`, and the scope helper's
-    // resolver is single-threaded by design.
-    drop(ins_scope);
-    let resp = db
-        .execute(
-            db_name,
-            &b.to_request_via_msgpack().expect("batch request encoding"),
+    // The `Rc` resolver of the scope helper is single-threaded by design and
+    // the spawned concurrent-tx test needs this future `Send`: confine it to a
+    // block that ends before the `.await` that sends the request.
+    let request = {
+        let mut b = Batch::new();
+        b.id(1);
+        b.transactional();
+        let ins_scope = field_scope(db, db_name, "main", &record_field_names(&record)).await;
+        let scope_wire = ins_scope.scope.clone();
+        b.scopes([scope_wire]);
+        b.try_insert(
+            "ins",
+            insert(table).row(record_doc(&record)),
+            ins_scope.resolver.as_ref(),
         )
+        .unwrap();
+        b.to_request_via_msgpack().expect("batch request encoding")
+    };
+    let resp = db
+        .execute(db_name, &request)
         .await
         .map_err(|e| e.to_string())?;
 

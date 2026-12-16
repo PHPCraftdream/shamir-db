@@ -10,5 +10,8 @@ mod stamping;
 #[path = "../query_dml/changefeeds/scope_util.rs"]
 mod scope_util;
 
+#[path = "fk/record_names.rs"]
+mod record_names;
+
 #[path = "../query_dml/changefeeds/record_util.rs"]
 mod record_util;

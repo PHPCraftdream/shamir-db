@@ -32,7 +32,8 @@ use shamir_engine::validator::schema::SchemaValidator;
 use shamir_engine::validator::{RecordFields, Validation, ValidatorCtx};
 use shamir_query_builder::batch::Batch;
 
-use crate::record_util::{record_doc, record_field_names};
+use crate::record_names::record_field_names;
+use crate::record_util::record_doc;
 use crate::scope_util::field_scope;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;

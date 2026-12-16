@@ -464,7 +464,11 @@ fn unsupported_transaction_and_cursor_requests_precede_database_denial() {
             query_version: 1,
             db: "outside".into(),
             tx_handle: 1,
-            batch: batch_with(shamir_query_builder::query::Query::from("t")),
+            batch: batch_with(
+                shamir_query_builder::query::Query::from("t")
+                    .build()
+                    .expect("read query"),
+            ),
         },
         DbRequest::TxCommit {
             query_version: 1,

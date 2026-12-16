@@ -264,7 +264,7 @@ async fn selected(db: &ShamirDb, wire: &Wire, name: &str) -> Result<BatchRespons
     execute(db, &select_by_name(wire, name)).await
 }
 
-fn records<'a>(response: &'a BatchResponse, slot: OpSlot) -> &'a [QueryRecord] {
+fn records(response: &BatchResponse, slot: OpSlot) -> &[QueryRecord] {
     response
         .results
         .get(&slot)

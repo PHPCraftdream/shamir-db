@@ -130,6 +130,8 @@ pub(crate) mod replication_seed;
 #[cfg(test)]
 #[path = "core/tests/mod.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::dict_scope;
 
 #[cfg(test)]
 pub(crate) use quarantine_cache::SKIP_READ_QUARANTINE_FOR_TEST;
