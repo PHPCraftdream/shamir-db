@@ -2,11 +2,14 @@ use shamir_query_types::batch::{BatchOp, TransactionStatus};
 use shamir_types::access::Actor;
 
 use super::support::{
-    batch_req, entry, for_each_op, insert_order_and_user_body, loop_iterations, order_ids,
-    order_ids_repo, read_all, result, setup, user_ids, user_ids_repo, wrap_for_each,
+    batch_req, entry, for_each_op, insert_order_and_user_body, insert_row_op, loop_iterations,
+    order_ids, order_ids_repo, read_all, result, setup, user_ids, user_ids_repo, wrap_for_each,
+    RowVal,
 };
 use crate::db_instance::db_instance::DbInstance;
-use crate::query::batch::{execute_batch_unchecked as execute_batch, BatchResolver, TableResolver};
+use crate::query::batch::{
+    execute_batch_unchecked as execute_batch, BatchError, BatchResolver, TableResolver,
+};
 use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
@@ -71,9 +74,13 @@ impl BatchResolver for CountingTxResolver {
 
 /// (b) A `for_each` body referencing a table that does not exist must still
 /// fail validation — and it must do so BEFORE iteration 0 ever dispatches
-/// any op, not mid-loop after some iterations already ran (proven by
-/// asserting zero rows in EITHER table the body touches, across an `over`
-/// with 3 elements).
+/// any op, not mid-loop after some iterations already ran. The request also
+/// carries a VALID earlier literal write (slot 0, a real `users` row) to
+/// prove the rejection is attributable to the loop body's missing target
+/// and not a blanket refusal of the request: the whole batch is rejected
+/// up front with the EXACT `unknown_table` error, and neither the loop's
+/// writes NOR the valid literal write lands (zero rows in BOTH tables,
+/// across an `over` with 3 elements).
 #[tokio::test]
 async fn for_each_body_table_not_found_fails_before_first_iteration_non_tx() {
     let resolver = setup().await;
@@ -87,6 +94,10 @@ async fn for_each_body_table_not_found_fails_before_first_iteration_non_tx() {
         }
     }
 
+    // The valid earlier literal write: one fully literal `users` row.
+    let early_write =
+        super::support::insert_row_op("users", &[(users.uid, super::support::RowVal::Int(1))]);
+
     let fe = for_each_op(
         FilterValue::Array(vec![
             FilterValue::Int(1),
@@ -95,21 +106,38 @@ async fn for_each_body_table_not_found_fails_before_first_iteration_non_tx() {
         ]),
         bad_body,
     );
-    let req = wrap_for_each(fe);
+    let req = batch_req(
+        1,
+        false,
+        vec![
+            (0, entry(BatchOp::Insert(early_write))),
+            (1, entry(BatchOp::ForEach(fe))),
+        ],
+    );
 
-    execute_batch(&req, &resolver, None, None, Actor::System, "test")
-        .await
-        .expect_err("a for_each body referencing a nonexistent table must fail validation");
+    // The EXACT wire error: empty alias, the stable `unknown_table` code
+    // and the fixed server-owned text — not a generic `Internal` fault.
+    assert_eq!(
+        execute_batch(&req, &resolver, None, None, Actor::System, "test")
+            .await
+            .expect_err("a for_each body referencing a nonexistent table must fail validation"),
+        BatchError::query_coded("", "unknown_table", "table is unavailable"),
+        "validation must reject the missing loop-body table with the exact \
+         typed error",
+    );
 
-    // Zero rows in `users` — proves iteration 0 never even ran its FIRST
-    // op (`ins_order` runs before `ins_user` isn't guaranteed by stage
-    // order, but neither alias has an `after` edge onto the other, so both
-    // are in the SAME stage — what matters is validation rejected the
-    // whole body before either op of any iteration dispatched).
+    // Zero rows in BOTH tables — proves iteration 0 never even ran its
+    // FIRST op, and that the valid earlier literal write did not land
+    // either: `validate_tables` rejects the whole request up front, before
+    // any op of any slot dispatches (the earlier literal write proves the
+    // rejection is the body's missing target, not a blanket refusal).
     let read_req = batch_req(
         10,
         false,
-        vec![(0, entry(BatchOp::Read(read_all("users"))))],
+        vec![
+            (0, entry(BatchOp::Read(read_all("users")))),
+            (1, entry(BatchOp::Read(read_all("orders")))),
+        ],
     );
     let read_resp = execute_batch(&read_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -117,8 +145,14 @@ async fn for_each_body_table_not_found_fails_before_first_iteration_non_tx() {
     assert_eq!(
         result(&read_resp, 0).records.len(),
         0,
-        "no iteration must have written anything -- validation must reject \
-         the body before the loop starts iterating, not mid-loop"
+        "no iteration must have written anything and the valid literal \
+         write must not land -- validation must reject the body before the \
+         loop starts iterating, not mid-loop"
+    );
+    assert_eq!(
+        result(&read_resp, 1).records.len(),
+        0,
+        "no order row may exist after the up-front validation rejection"
     );
 }
 

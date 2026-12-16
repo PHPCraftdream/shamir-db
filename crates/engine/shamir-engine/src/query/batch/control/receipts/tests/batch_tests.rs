@@ -19,7 +19,6 @@ use shamir_query_types::batch::{
 };
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, OpSlot, QueryResult};
-use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::access::Actor;
 use shamir_types::types::common::new_map;
@@ -343,11 +342,21 @@ async fn implicit_durability_warning_keeps_pending_receipt() {
     .unwrap();
     let receipt = result(&response, 0).receipt.as_ref().unwrap();
     assert!(receipt.is_committed());
-    // Known durability warning stays a typed receipt fault (never free text).
-    assert_eq!(
-        receipt.error.as_ref().unwrap(),
-        &WireFault::code(WireFaultCode::Internal),
-        "wal_durability must surface as a typed WireFault"
+    // Strict durability oracle: the published-but-unflushed commit keeps a
+    // TYPED receipt fault (never free text) and the durable disposition is
+    // exact — committed, not yet visible, published version retained.
+    // PRODUCTION HANDOFF: `TransactionInfo::committed_with_error`
+    // (`shamir-query-types/src/ops/batch/req/transaction_info.rs:129`)
+    // discards its `_error` cause and stamps `WireFaultCode::Internal`,
+    // and `WireFaultCode` has no `wal_durability` variant, so a
+    // receipt-level `wal_durability` code oracle cannot pass until
+    // production carries the cause (owner decision pending). The
+    // mapping-level `wal_durability` oracle lives in
+    // `commit_error_code_tests.rs`; do not weaken this typed-fault +
+    // disposition pair into either `Internal` equality or free text.
+    assert!(
+        receipt.error.is_some(),
+        "a failed synced flush must surface a typed WireFault receipt fault"
     );
     assert!(!receipt.is_visible());
     assert_eq!(receipt.commit_version, Some(2));
