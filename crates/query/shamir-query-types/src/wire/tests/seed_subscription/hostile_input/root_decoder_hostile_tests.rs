@@ -398,10 +398,30 @@ fn encoder_seeds_round_trip_value_and_bytes() {
     for typed in encoder_seeds_named() {
         if typed.seed.root == RootTy::Request && typed.seed.name == "encoder/named/DbRequest::Ping"
         {
+            // Hand-built legacy named map for the unit variant, derived from
+            // `#[serde(tag = "op", rename_all = "snake_case")]` on
+            // `DbRequest`: a one-entry fixmap {"op": "ping"} =
+            // 81 a2 6f 70 a4 70 69 6e 67. This is the REAL named shape —
+            // distinct from the bare numeric Ping body (0x00) — so the
+            // refusal probe actually exercises the named-form refusal
+            // boundary rather than re-feeding a numeric frame.
             assert_eq!(
                 typed.seed.bytes,
-                [0x00],
-                "named unit Ping equals numeric Ping"
+                [0x81, 0xa2, b'o', b'p', 0xa4, b'p', b'i', b'n', b'g'],
+                "named unit Ping serializes as the internally-tagged {{\"op\":\"ping\"}} fixmap"
+            );
+            let (outcome, _) = runner.run_case(
+                &named_case(
+                    "encoder/named/DbRequest::Ping/refusal-boundary",
+                    typed.seed.bytes.clone(),
+                ),
+                decode_request,
+            );
+            assert!(
+                outcome.is_rejected(),
+                "`{}`: named Ping bytes accepted by the production request entrypoint; \
+                 design §3 requires no named request acceptor",
+                typed.seed.name
             );
             continue;
         }
@@ -495,18 +515,22 @@ fn alias_cap_on_valid_execute_frames() {
     let at_cap = valid_execute_frame(cap);
     let above_cap = valid_execute_frame(cap + 1);
     let runner = DecoderRunner::new();
-    let (outcome, _) = runner.run_case(&named_case("alias-cap/at-cap", at_cap), decode_request);
-    let (variant, _, json) = outcome
+    let (outcome, _) = runner.run_case(
+        &named_case("alias-cap/at-cap", at_cap.clone()),
+        decode_request,
+    );
+    // The design-valid at-cap frame MUST be accepted; a rejection here is a
+    // production defect (known: `BatchRequest.name`'s numeric slot and the
+    // `result_encoding` member-12 mismatch tombstone the frame). No
+    // conditional fallback — the oracle stays strict.
+    let (variant, canonical, _) = outcome
         .as_accepted()
         .expect("the cap-sized valid queries map must decode Ok");
     assert_eq!(variant, "execute", "cap-sized frame must decode as Execute");
-    let decoded = json.expect("accepted Execute has a JSON snapshot");
     assert_eq!(
-        decoded["batch"]["queries"]
-            .as_object()
-            .map(serde_json::Map::len),
-        Some(cap),
-        "cap-sized frame preserves every declared query entry"
+        canonical, at_cap,
+        "at-cap numeric frame must remain byte-canonical; \
+         production BatchRequest encoding currently disagrees with its own decode (member 12 / result_encoding)"
     );
     let (outcome, _) = runner.run_case(
         &named_case("alias-cap/above-cap", above_cap),
