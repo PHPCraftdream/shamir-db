@@ -12,7 +12,6 @@ use shamir_engine_query::query::read::{
     exec, CorruptRecordRef, QueryRecord, QueryResult, QueryStats, ReadQuery,
 };
 
-use shamir_query_types::batch::ResultEncoding;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
@@ -20,6 +19,7 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::read::dispatch::explain::apply_select_value_bytes;
 use crate::read::execution::dispatch::collect_versions;
+use crate::read::numeric_row::RowContract;
 use shamir_query_types::write::DVal;
 
 use crate::read::planning::read_planner::{encode_dval_for_sort, encode_query_value_for_sort};
@@ -32,7 +32,7 @@ impl TableManager {
         ctx: &FilterContext<'_>,
         interner: &Interner,
         tx: Option<&shamir_tx::TxContext>,
-        encoding: ResultEncoding,
+        contract: RowContract,
         batch_size: usize,
         start: Instant,
     ) -> DbResult<QueryResult> {
@@ -52,7 +52,6 @@ impl TableManager {
         if needs_full_collect {
             // S-read fallback: ORDER BY / GROUP BY / DISTINCT / aggregates
             // require in-memory collection and QueryValue-based post-processing.
-            // Id encoding is not applicable here — fall back to Name.
             self.read_collecting(
                 query,
                 ctx,
@@ -74,6 +73,7 @@ impl TableManager {
                 batch_size,
                 start,
                 tx,
+                contract,
             )
             .await
         } else {
@@ -86,7 +86,7 @@ impl TableManager {
                 batch_size,
                 start,
                 tx,
-                encoding,
+                contract,
             )
             .await
         }
@@ -278,17 +278,13 @@ impl TableManager {
             &mut corrupt,
         )?;
         let ids: Vec<_> = page.iter().map(|(id, _)| *id).collect();
-        let records: Vec<_> = ids
-            .iter()
-            .copied()
-            .zip(values)
-            .map(|(id, fields)| {
-                QueryRecord::Inserted(shamir_query_types::write::InsertedRecord {
-                    id: Some(id),
-                    fields,
-                })
-            })
-            .collect();
+        // SELECT identity is a read row, not a write-result row: carry the
+        // projected fields as an id-keyed `DVal` map with the record id kept
+        // in the row carrier (never `Inserted`).
+        let mut records: Vec<QueryRecord> = Vec::with_capacity(ids.len());
+        for (id, fields) in ids.iter().copied().zip(values) {
+            records.push(crate::read::numeric_row::keyed_row(&fields, id, interner)?);
+        }
         let returned = records.len() as u64;
         Ok(QueryResult::with_stats(
             records,
