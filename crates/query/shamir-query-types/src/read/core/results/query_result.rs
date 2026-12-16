@@ -5,7 +5,7 @@ use crate::ops::write::operand::DVal;
 use crate::read::core::field_path::OpSlot;
 use crate::read::ddl::DdlOpState;
 use crate::wire::codec::is_wire_mode;
-use serde::de::{Deserializer, Error as DeError, MapAccess, Visitor};
+use serde::de::{Deserializer, Error as DeError, Visitor};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use shamir_types::types::record_id::RecordId;
@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use super::query_record::QueryRecord;
+use super::raw_scan;
 use super::raw_value::RawQueryResultValueVisitor;
 use crate::read::PaginationInfo;
 
@@ -32,11 +33,30 @@ pub enum QueryResultValueKind {
     Grant,
 }
 
+/// Wire index of the `QueryResult::value` field in the indexed-keys wire map
+/// (declaration order: receipt=0, records=1, stats=2, pagination=3, value=4).
+const VALUE_WIRE_SLOT: u64 = 4;
+
 /// Typed value carried in the row-14 `QueryResult.value` slot.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QueryResultValue {
     /// Raw MessagePack value awaiting request-directed interpretation.
     Unresolved(rmpv::Value),
+    /// Byte-preserving unresolved value: the EXACT MessagePack bytes of the
+    /// original wire payload, retained unmodified from decode time.
+    /// Produced ONLY by the raw-byte entry points
+    /// ([`QueryResult::decode_preserving_value`] and the raw sub-batch / loop
+    /// decode inside [`QueryResultValue::decode`]); generic
+    /// `wire_decode::<QueryResult>` still yields [`QueryResultValue::Unresolved`]
+    /// (lossy rmpv buffering) so existing ingress and tests are unchanged.
+    /// [`QueryResultValue::resolve`] dispatches these exact bytes to
+    /// [`QueryResultValue::decode`] — no re-encoding, so signed-positive
+    /// markers reach the strict typed decoders with their original
+    /// provenance and are refused there where identifiers require unsigned
+    /// markers (§A), closing the laundering vector the contextual guards
+    /// (e.g. rule member 12 `default: FilterValue::FieldRef` field paths,
+    /// which the generic visitor does not arm) leave open.
+    UnresolvedRaw(Vec<u8>),
     /// CALL result: dynamic values and reflective keys, never executable operands.
     Call(DVal),
     /// Child operation results, keyed by request-local operation slots.
@@ -104,7 +124,7 @@ impl QueryResultValue {
                     }
                 }
             }
-            Self::Unresolved(_) | Self::Call(_) | Self::Grant(_) => {}
+            Self::Unresolved(_) | Self::UnresolvedRaw(_) | Self::Call(_) | Self::Grant(_) => {}
         }
         Ok(())
     }
@@ -113,6 +133,12 @@ impl QueryResultValue {
     pub fn resolve(self, expected: QueryResultValueKind) -> Result<Self, String> {
         let raw = match self {
             Self::Unresolved(value) => value,
+            Self::UnresolvedRaw(bytes) => {
+                // Byte-preserving carrier: the ORIGINAL wire bytes are
+                // dispatched to the strict typed decoder unchanged — no
+                // re-encoding, so marker provenance is exact.
+                return Self::decode(&bytes, expected);
+            }
             other => {
                 let matches = matches!(
                     (&other, expected),
@@ -164,13 +190,7 @@ impl QueryResultValue {
                 Ok(Self::Call(value))
             }
             QueryResultValueKind::SubBatch => decode_slot_map(bytes).map(Self::SubBatch),
-            QueryResultValueKind::Loop => {
-                let values: Vec<SlotMap> =
-                    crate::wire::codec::wire_decode(bytes).map_err(|error| error.to_string())?;
-                Ok(Self::Loop(
-                    values.into_iter().map(|value| value.0).collect(),
-                ))
-            }
+            QueryResultValueKind::Loop => decode_loop(bytes).map(Self::Loop),
             QueryResultValueKind::Grant => crate::wire::codec::wire_decode(bytes)
                 .map(Self::Grant)
                 .map_err(|error| error.to_string()),
@@ -195,64 +215,32 @@ fn contains_executable(value: &DVal) -> bool {
 }
 
 fn decode_slot_map(bytes: &[u8]) -> Result<BTreeMap<OpSlot, QueryResult>, String> {
-    crate::wire::codec::wire_decode::<SlotMap>(bytes)
-        .map(|value| value.0)
-        .map_err(|error| error.to_string())
+    // Raw slot-map decode: each child QueryResult is decoded from its OWN
+    // original bytes via `decode_preserving_value`, so nested children
+    // preserve their value payload bytes too (no re-encoding anywhere in
+    // the chain). Duplicate slots are refused, matching the previous typed
+    // `SlotMap` visitor.
+    raw_scan::scan_toplevel(bytes).map_err(|error| error.to_string())?;
+    let entries = raw_scan::map_entries(bytes, 0).map_err(|error| error.to_string())?;
+    let mut values = BTreeMap::new();
+    for entry in entries {
+        let child = QueryResult::decode_preserving_value(&bytes[entry.value_start..entry.value_end])?;
+        if values.insert(OpSlot(entry.key_value), child).is_some() {
+            return Err("duplicate operation slot".to_owned());
+        }
+    }
+    Ok(values)
 }
 
-struct SlotMap(BTreeMap<OpSlot, QueryResult>);
-
-impl<'de> Deserialize<'de> for SlotMap {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct SlotMapVisitor;
-        impl<'de> Visitor<'de> for SlotMapVisitor {
-            type Value = SlotMap;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a map with unique unsigned operation slots")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut values = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry::<UnsignedSlot, QueryResult>()? {
-                    if values.insert(key.0, value).is_some() {
-                        return Err(A::Error::custom("duplicate operation slot"));
-                    }
-                }
-                Ok(SlotMap(values))
-            }
-        }
-        deserializer.deserialize_map(SlotMapVisitor)
-    }
-}
-
-struct UnsignedSlot(OpSlot);
-
-impl<'de> Deserialize<'de> for UnsignedSlot {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct UnsignedSlotVisitor;
-        impl Visitor<'_> for UnsignedSlotVisitor {
-            type Value = UnsignedSlot;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("an unsigned integer operation slot")
-            }
-
-            fn visit_u8<E: DeError>(self, value: u8) -> Result<Self::Value, E> {
-                Ok(UnsignedSlot(OpSlot(u64::from(value))))
-            }
-            fn visit_u16<E: DeError>(self, value: u16) -> Result<Self::Value, E> {
-                Ok(UnsignedSlot(OpSlot(u64::from(value))))
-            }
-            fn visit_u32<E: DeError>(self, value: u32) -> Result<Self::Value, E> {
-                Ok(UnsignedSlot(OpSlot(u64::from(value))))
-            }
-            fn visit_u64<E: DeError>(self, value: u64) -> Result<Self::Value, E> {
-                Ok(UnsignedSlot(OpSlot(value)))
-            }
-        }
-        deserializer.deserialize_u64(UnsignedSlotVisitor)
-    }
+fn decode_loop(bytes: &[u8]) -> Result<Vec<BTreeMap<OpSlot, QueryResult>>, String> {
+    // Raw array-of-slot-maps decode; every iteration's children preserve
+    // their own value bytes via `decode_slot_map`.
+    raw_scan::scan_toplevel(bytes).map_err(|error| error.to_string())?;
+    let elements = raw_scan::array_elements(bytes, 0).map_err(|error| error.to_string())?;
+    elements
+        .into_iter()
+        .map(|(start, end)| decode_slot_map(&bytes[start..end]))
+        .collect()
 }
 
 impl Serialize for QueryResultValue {
@@ -264,7 +252,7 @@ impl Serialize for QueryResultValue {
         }
 
         match self {
-            Self::Unresolved(_) => Err(serde::ser::Error::custom(
+            Self::Unresolved(_) | Self::UnresolvedRaw(_) => Err(serde::ser::Error::custom(
                 "unresolved query result values must be resolved before serialization",
             )),
             Self::Call(value) => {
@@ -500,6 +488,44 @@ pub struct QueryResult {
 }
 
 impl QueryResult {
+    /// Raw-byte decode entrypoint: decodes a `QueryResult` from the ORIGINAL
+    /// wire bytes and preserves the exact bytes of the `value` payload in
+    /// [`QueryResultValue::UnresolvedRaw`] instead of buffering them into
+    /// `rmpv::Value`.
+    ///
+    /// Pipeline (no mutation before validation):
+    /// 1. a bounded raw scanner ([`raw_scan`]) validates the ENTIRE buffer:
+    ///    well-formedness, depth cap (1024), strict wire keys (unsigned
+    ///    integer / string / BIN markers only), and absence of trailing
+    ///    bytes;
+    /// 2. the generic typed decode runs on the same ORIGINAL bytes (strict
+    ///    identifiers, marker-provenance value guards);
+    /// 3. only then is the value slot overwritten with the exact payload
+    ///    bytes located at wire slot 4 in the top-level indexed map (the
+    ///    slot is located by scanning unsigned keys; duplicates and
+    ///    non-unsigned keys are refused).
+    ///
+    /// Nested `SubBatch` / `Loop` children preserve their own value bytes:
+    /// [`QueryResultValue::decode`] decodes each child from its own original
+    /// span with this same entrypoint. Resolve afterwards with
+    /// [`QueryResult::resolve_value`] / [`QueryResultValue::resolve`], which
+    /// dispatch the preserved bytes to [`QueryResultValue::decode`] directly
+    /// — the request supplies the kind exactly as before.
+    pub fn decode_preserving_value(bytes: &[u8]) -> Result<Self, String> {
+        raw_scan::scan_toplevel(bytes).map_err(|error| error.to_string())?;
+        let entries = raw_scan::map_entries(bytes, 0).map_err(|error| error.to_string())?;
+        let value_payload = entries
+            .iter()
+            .find(|entry| entry.key_value == VALUE_WIRE_SLOT)
+            .map(|entry| &bytes[entry.value_start..entry.value_end]);
+        let mut result: QueryResult =
+            crate::wire::codec::wire_decode(bytes).map_err(|error| error.to_string())?;
+        if let Some(payload) = value_payload {
+            result.value = Some(QueryResultValue::UnresolvedRaw(payload.to_vec()));
+        }
+        Ok(result)
+    }
+
     /// Resolve the value using the result role supplied by its request.
     ///
     /// If resolution fails, the original value is retained unchanged.
