@@ -138,40 +138,24 @@ async fn test_dependent_query_ref() {
 // Finding 1.4 — $query ref resolution under ResultEncoding::Id
 // ============================================================================
 //
-// This settles the Rust-vs-TS divergence in `execute_with_touch`:
-//
-//   - Rust ALWAYS set `result_encoding = Id` on v2.
-//   - TS SKIPPED id-encoding whenever a batch contained $query/$param refs or
-//     a sub-batch (with a comment: those "rely on server-side intermediate
-//     results staying name-keyed").
-//
-// The server encodes a read result's records into `QueryRecord::IdBytes`
-// (opaque id-keyed msgpack) when `result_encoding == Id`. `IdBytes.as_value()`
-// returns `QueryValue::Null` and its field accessors return `None` — so a
-// downstream query that resolves a numeric `QueryRef` (OpSlot + NavSteps)
-// against an IdBytes intermediate gets Null, silently breaking path
-// resolution.
-//
-// Conclusion (settled by this test): the ENGINE does NOT resolve $query refs
-// against IdBytes intermediates. Under `ResultEncoding::Id` the slot-0 read
-// is encoded to `QueryRecord::IdBytes` (opaque, `as_value() == Null`), so
-// slot 1's ref resolves to Null and the dependent query returns 0 rows.
-//
-// Therefore RUST's client had the latent bug (it ALWAYS set Id on v2) and TS
-// was correct to skip Id-encoding when a batch carries $query/$param/sub-batch
-// references. The client-side fix (Rust `execute_with_touch` now matches TS)
-// keeps such batches name-keyed. This test PINS the engine constraint that
-// makes that client rule necessary — if the engine is ever taught to resolve
-// refs through IdBytes, flip this assertion.
+// Design contract (`docs/dev-artifacts/design/field-id-wire.md:128`):
+// dependency evaluation must retain navigable ID-native rows until all
+// references are evaluated. `Batch::build` always negotiates
+// `ResultEncoding::Id` (FK1 §B: the numeric grammar is id-keyed), so the
+// engine keeps the slot-0 intermediate in a navigable ID-native form for
+// dependency resolution; only the final, client-facing slot results are
+// `QueryRecord::IdBytes`. Both client batches therefore still pass and
+// produce the same rows as the name-keyed (Name encoding) case — see the
+// positive companion `test_dependent_query_ref`.
 
-/// Characterises the Finding-1.4 engine constraint: a $query-ref batch run
-/// with `ResultEncoding::Id` does NOT resolve its ref (the IdBytes intermediate
-/// is opaque), so the dependent query yields 0 rows. This is why both clients
-/// must keep ref-bearing batches name-keyed. The companion positive case is
-/// `test_dependent_query_ref`, which resolves correctly under the default
-/// (Name) encoding.
+/// Characterises the Finding-1.4 design contract: a $query-ref batch run
+/// with `ResultEncoding::Id` still resolves its ref (the engine retains
+/// navigable ID-native rows for dependency evaluation), so the dependent
+/// query returns the same single row as under the default (Name) encoding.
+///
+/// The positive companion is `test_dependent_query_ref`.
 #[tokio::test]
-async fn query_ref_does_not_resolve_under_id_encoding() {
+async fn query_ref_resolves_under_id_encoding() {
     let resolver = setup_resolver().await;
     let scope = users_scope(&resolver).await;
 
@@ -235,14 +219,14 @@ async fn query_ref_does_not_resolve_under_id_encoding() {
         .await
         .unwrap();
 
-    // The IdBytes intermediate is opaque → the ref resolves to Null → 0 rows.
-    // This is the constraint that forces clients to keep ref-bearing batches
-    // name-keyed (see Rust `Client::execute_with_touch` / TS `batchHasRefs`).
+    // The engine retains navigable ID-native rows until all references are
+    // evaluated (field-id-wire.md:128), so the ref resolves and slot 1
+    // returns exactly Alice's row — same behavior as the Name-encoded case.
     assert_eq!(
         resp.results[&OpSlot(1)].records.len(),
-        0,
-        "under ResultEncoding::Id the $query ref cannot resolve (IdBytes is opaque) — \
-         clients MUST keep ref-bearing batches name-keyed (Finding 1.4)"
+        1,
+        "under ResultEncoding::Id the $query ref must resolve (engine keeps \
+         navigable ID-native rows for dependency evaluation, field-id-wire.md:128)"
     );
 }
 

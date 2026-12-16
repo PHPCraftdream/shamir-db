@@ -2,6 +2,7 @@
 //! depth guard, split out of `tx/interactive_tx_tests.rs` to keep it under
 //! the 1000-line layout limit while staying nested in its test scope.
 
+use super::filter_depth_overflow::deeply_nested_not_filter;
 use super::*;
 
 /// Regression pairing: the SAME shape over the plain `execute_batch` path

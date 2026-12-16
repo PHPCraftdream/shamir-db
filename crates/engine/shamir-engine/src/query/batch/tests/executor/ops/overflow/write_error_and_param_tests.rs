@@ -18,7 +18,7 @@ use super::*;
 #[tokio::test]
 async fn insert_value_with_query_ref_to_unknown_alias_fails_at_plan_time() {
     let resolver = setup_resolver().await;
-    let orders_scope = table_scope(&resolver, "orders", &["total", "owner"]).await;
+    let orders_scope = table_scope(&resolver, "orders", &["total", "owner", "name"]).await;
 
     let mut b = Batch::new();
     b.id(1);
@@ -491,7 +491,7 @@ fn resolve_write_value_marker_inside_list_element() {
 #[tokio::test]
 async fn insert_value_with_nested_query_ref_inside_fn_arg_unknown_alias_fails() {
     let resolver = setup_resolver().await;
-    let orders_scope = table_scope(&resolver, "orders", &["owner"]).await;
+    let orders_scope = table_scope(&resolver, "orders", &["owner", "name"]).await;
 
     let mut b = Batch::new();
     b.id(1);

@@ -463,6 +463,19 @@ async fn run_true_when_case(flag_abort: bool) -> (BatchResponse, Rc<dyn FieldRes
                         fields.shift_remove("_id");
                     }
                 }
+                // Numeric-row variants carry no `_id` field in their map
+                // payloads (`DVal` maps are `FieldId`-keyed); only the
+                // per-run `RecordId` needs clearing to keep flagged and
+                // unflagged responses comparable.
+                QueryRecord::Full(_, id) => {
+                    *id = None;
+                }
+                QueryRecord::Projection(_, id) => {
+                    *id = None;
+                }
+                QueryRecord::Result(_, id) => {
+                    *id = None;
+                }
                 QueryRecord::Direct(_) | QueryRecord::IdBytes(_) | QueryRecord::TypedReply(_) => {}
             }
         }

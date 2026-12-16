@@ -214,7 +214,8 @@ async fn insert_returning_id_encoding_yields_id_bytes() {
 /// `ResultEncoding::Id` must yield the same logical record after decoding.
 ///
 /// 1. Insert the same record twice via two separate resolvers.
-/// 2. Name path → `Inserted` or `Direct` with name-keyed fields.
+/// 2. Name path → `Inserted` (the runner's local Name encoding maps each
+///    write-record row straight through `QueryRecord::from(InsertedRecord)`).
 /// 3. Id path   → `IdBytes`; de-intern → same `QueryValue`.
 #[tokio::test]
 async fn insert_returning_id_vs_name_encoding_parity() {
@@ -259,6 +260,8 @@ async fn insert_returning_id_vs_name_encoding_parity() {
         .unwrap();
 
     assert_eq!(result_name.records.len(), 1);
+    // Local runner + ResultEncoding::Name: the row is the write-record shape.
+    assert_matches_variant_inserted(&result_name.records[0]);
     // Extract name-keyed fields from the Name-path record.
     let name_qv = result_name.records[0].as_value().into_owned();
     assert_eq!(
@@ -336,6 +339,14 @@ async fn insert_returning_id_vs_name_encoding_parity() {
 // ============================================================================
 // build_resolved_refs — edge provenance (task #628 — Epic01/A)
 // ============================================================================
+
+/// Assert the record is the local-mode write-row shape (`Inserted`).
+fn assert_matches_variant_inserted(record: &QueryRecord) {
+    match record {
+        QueryRecord::Inserted(_) => {}
+        other => panic!("local write with ResultEncoding::Name must yield Inserted, got {other:?}"),
+    }
+}
 
 /// An `Explicit`-only edge (pure `after`, no `$query`) must NOT contribute
 /// its alias's result to `resolved_refs` — `after` is ordering only, never
