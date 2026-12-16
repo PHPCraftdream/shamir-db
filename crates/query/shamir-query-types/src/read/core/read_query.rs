@@ -13,39 +13,29 @@ use crate::TableRef;
 
 /// Complete read query definition
 #[derive(Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct ReadQuery {
     /// Table to query (optionally qualified with repo)
     pub from: TableRef,
     /// What to select (fields, aggregations)
-    #[serde(default = "default_select")]
     pub select: Select,
     /// WHERE filter
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#where: Option<Filter>,
     /// GROUP BY clause
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_by: Option<GroupBy>,
     /// ORDER BY clause
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order_by: Option<OrderBy>,
     /// Pagination (LIMIT/OFFSET or page-based)
-    #[serde(default, skip_serializing_if = "Pagination::is_none")]
     pub pagination: Pagination,
     /// Whether to compute and return total count (expensive)
-    #[serde(default, skip_serializing_if = "is_false")]
     pub count_total: bool,
     /// Temporal selector — defaults to `Latest` (today's read).
-    #[serde(default, skip_serializing_if = "Temporal::is_latest")]
     pub temporal: Temporal,
     /// Opt-in: include each record's version in the result (for as_of
     /// cursors / optimistic CAS). The result-side wiring is a later
     /// slice; this is just the request flag.
-    #[serde(default, skip_serializing_if = "is_false")]
     pub with_version: bool,
     /// EXPLAIN / dry-run: run only the planner (index selection, plan
     /// type) and return a plan preview WITHOUT materialising any rows.
-    #[serde(default, skip_serializing_if = "is_false")]
     pub explain: bool,
 }
 

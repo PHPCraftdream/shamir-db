@@ -340,7 +340,25 @@ struct CanonicalRecordId(RecordId);
 
 impl<'de> Deserialize<'de> for CanonicalRecordId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
+        struct StrictStringVisitor;
+
+        impl<'de> Visitor<'de> for StrictStringVisitor {
+            type Value = String;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a UTF-8 string RecordId")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(value.to_owned())
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(value)
+            }
+        }
+
+        let value = deserializer.deserialize_any(StrictStringVisitor)?;
         let id = RecordId::from_str(&value).map_err(de::Error::custom)?;
         if id.to_string() != value {
             return Err(de::Error::custom("non-canonical RecordId"));

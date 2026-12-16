@@ -129,6 +129,7 @@ impl QueryResultValue {
                 };
             }
         };
+        reject_signed_map_keys(&raw)?;
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &raw).map_err(|error| error.to_string())?;
         Self::decode(&bytes, expected)
@@ -158,6 +159,38 @@ impl QueryResultValue {
                 .map_err(|error| error.to_string()),
         }
     }
+}
+
+/// Strict recursive validator over a raw buffered `rmpv::Value`.
+///
+/// Rejects any map whose key carries a MessagePack signed integer marker
+/// (`Integer` that is not `is_u64`), even where the numeric value would be
+/// representable unsigned; re-encoding would otherwise normalize such keys
+/// and silently change the wire shape. Recurses through arrays, map keys and
+/// map values. Never echoes raw bytes.
+fn reject_signed_map_keys(value: &rmpv::Value) -> Result<(), String> {
+    match value {
+        rmpv::Value::Array(items) => {
+            for item in items {
+                reject_signed_map_keys(item)?;
+            }
+        }
+        rmpv::Value::Map(entries) => {
+            for (key, entry_value) in entries {
+                if let rmpv::Value::Integer(integer) = key {
+                    if !integer.is_u64() {
+                        return Err(
+                            "map keys must use unsigned integer MessagePack markers".to_owned()
+                        );
+                    }
+                }
+                reject_signed_map_keys(key)?;
+                reject_signed_map_keys(entry_value)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn contains_executable(value: &DVal) -> bool {

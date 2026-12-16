@@ -130,8 +130,14 @@ impl<'de> Deserialize<'de> for Row10NavStepsOwned {
                 }
                 Ok(Row10NavStepsOwned(steps))
             }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
         }
-        deserializer.deserialize_seq(StepsVisitor)
+        deserializer.deserialize_any(StepsVisitor)
     }
 }
 
@@ -191,31 +197,31 @@ impl<'de> Deserialize<'de> for Row10NavStepDe {
                 Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
             fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
-                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
-                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
             }
             fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
-                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
             fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
-                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
             fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
-                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
             fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
-                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
             fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
-                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
             fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
-                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
             fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
-                Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
         }
         deserializer.deserialize_any(StepVisitor)

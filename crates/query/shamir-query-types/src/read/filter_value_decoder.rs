@@ -414,7 +414,7 @@ mod wire {
         fn unit<E: Error>(self, id: u64) -> Result<FilterValue, E> {
             if id == 0 {
                 Ok(FilterValue::Null)
-            } else if id <= 15 {
+            } else if id <= 16 {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             } else {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
@@ -446,7 +446,7 @@ mod wire {
             self.unit(id)
         }
         fn visit_u128<E: Error>(self, id: u128) -> Result<Self::Value, E> {
-            if id <= 15 {
+            if id <= 16 {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             } else {
                 Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
