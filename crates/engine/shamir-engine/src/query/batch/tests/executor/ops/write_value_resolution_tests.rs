@@ -29,10 +29,10 @@ use shamir_query_builder::val::{self, add, col, func, param, NavStepInput};
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{BindingSlot, FieldId, OpSlot};
+use shamir_query_types::write::DVal;
 use shamir_types::access::Actor;
 use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
-use shamir_query_types::write::DVal;
 use shamir_types::types::value::InnerValue;
 use shamir_types::types::value::QueryValue;
 
@@ -169,13 +169,7 @@ async fn update_set_value_with_query_ref_resolves_to_real_value() {
                     .set("tag", "source")
                     .unwrap(),
             )
-            .row(
-                doc()
-                    .set("name", "")
-                    .unwrap()
-                    .set("tag", "target")
-                    .unwrap(),
-            ),
+            .row(doc().set("name", "").unwrap().set("tag", "target").unwrap()),
         &users_scope,
     )
     .unwrap();
@@ -580,13 +574,7 @@ async fn insert_value_with_cond_resolves_true_branch() {
     let band = cond(filter::value_gte(100_i64, 50_i64), "high", "low");
     b.try_insert(
         "make_row",
-        write::insert("orders").row(
-            doc()
-                .set("total", 100)
-                .unwrap()
-                .set("band", band)
-                .unwrap(),
-        ),
+        write::insert("orders").row(doc().set("total", 100).unwrap().set("band", band).unwrap()),
         &orders_scope,
     )
     .unwrap();
@@ -622,13 +610,7 @@ async fn insert_value_with_cond_resolves_false_branch() {
     let band = cond(filter::value_gte(10_i64, 50_i64), "high", "low");
     b.try_insert(
         "make_row",
-        write::insert("orders").row(
-            doc()
-                .set("total", 10)
-                .unwrap()
-                .set("band", band)
-                .unwrap(),
-        ),
+        write::insert("orders").row(doc().set("total", 10).unwrap().set("band", band).unwrap()),
         &orders_scope,
     )
     .unwrap();
@@ -713,7 +695,11 @@ async fn insert_value_with_malformed_fn_marker_errors_clearly() {
     // Craft the malformed `{"$fn": 123}` marker directly as a pre-lowered
     // `DVal` map keyed by the table interner's ID for the "$fn" spelling, so
     // the decoded row carries the name-keyed marker map the resolver sees.
-    let orders = resolver.db.get_table(&resolver.repo, "orders").await.unwrap();
+    let orders = resolver
+        .db
+        .get_table(&resolver.repo, "orders")
+        .await
+        .unwrap();
     let interner = orders.interner().get().await.unwrap();
     let fn_key = interner.touch_ind("$fn").unwrap().into_key();
     let fn_id = FieldId::new(fn_key.id()).expect("nonzero field id");
@@ -836,20 +822,8 @@ async fn insert_plain_literal_values_unaffected() {
     b.try_insert(
         "make_row",
         write::insert("users")
-            .row(
-                doc()
-                    .set("name", "Grace")
-                    .unwrap()
-                    .set("age", 41)
-                    .unwrap(),
-            )
-            .row(
-                doc()
-                    .set("name", "Heidi")
-                    .unwrap()
-                    .set("age", 29)
-                    .unwrap(),
-            ),
+            .row(doc().set("name", "Grace").unwrap().set("age", 41).unwrap())
+            .row(doc().set("name", "Heidi").unwrap().set("age", 29).unwrap()),
         &users_scope,
     )
     .unwrap();
@@ -1207,7 +1181,11 @@ async fn insert_with_param_preserves_idmsgpack_channel() {
     // transports but cannot encode these bytes (`row_idmsgpack` docs).
     // `table_scope` above already interned + persisted "total" on this
     // interner, so the touched key and the dictionary agree.
-    let orders = resolver.db.get_table(&resolver.repo, "orders").await.unwrap();
+    let orders = resolver
+        .db
+        .get_table(&resolver.repo, "orders")
+        .await
+        .unwrap();
     let interner = orders.interner().get().await.unwrap();
     let total_k = interner.touch_ind("total").unwrap().into_key();
     let mut id_keyed = new_map();

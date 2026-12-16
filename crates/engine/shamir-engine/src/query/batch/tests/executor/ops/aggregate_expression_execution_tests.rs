@@ -65,10 +65,7 @@ fn qref_row0_field(slot: u64, field: &str) -> FilterValue {
     val::qref(
         slot,
         scope().as_ref(),
-        [
-            NavStepInput::Index(0),
-            NavStepInput::Key(field.to_string()),
-        ],
+        [NavStepInput::Index(0), NavStepInput::Key(field.to_string())],
     )
     .expect("field must resolve")
 }
@@ -107,13 +104,7 @@ async fn setup() -> Resolver {
     seed.insert(
         "seed",
         write::insert("rows")
-            .row(
-                write::doc()
-                    .set("v", 3)
-                    .unwrap()
-                    .set("m", 7)
-                    .unwrap(),
-            )
+            .row(write::doc().set("v", 3).unwrap().set("m", 7).unwrap())
             .build(&TestDict)
             .unwrap(),
     );
@@ -142,7 +133,10 @@ async fn sum_input_query_ref_is_ordered_and_resolved_grouped_and_ungrouped() {
         }
         let q2 = batch.try_query("q2", query).unwrap();
         let q1 = batch
-            .try_query("q1", q("rows").select([select::field(&TestDict, "m").unwrap()]))
+            .try_query(
+                "q1",
+                q("rows").select([select::field(&TestDict, "m").unwrap()]),
+            )
             .unwrap();
         assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
         let request = batch.build();
@@ -309,7 +303,10 @@ async fn funclib_input_is_separate_from_factory_args() {
         )
         .unwrap();
     let q1 = batch
-        .try_query("q1", q("rows").select([select::field(&TestDict, "m").unwrap()]))
+        .try_query(
+            "q1",
+            q("rows").select([select::field(&TestDict, "m").unwrap()]),
+        )
         .unwrap();
     assert_eq!(q1.slot(), 1, "q1 must occupy the slot the q2 ref targets");
     let response =

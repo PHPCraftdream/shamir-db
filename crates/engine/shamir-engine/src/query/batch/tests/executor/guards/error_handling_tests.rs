@@ -82,8 +82,13 @@ async fn test_circular_dependency_error() {
         ],
     )
     .expect("field must resolve");
-    b.try_query("a", Query::from("users").with_scope(scope()).where_eq("id", ref_to_b))
-        .unwrap();
+    b.try_query(
+        "a",
+        Query::from("users")
+            .with_scope(scope())
+            .where_eq("id", ref_to_b),
+    )
+    .unwrap();
     let ref_to_a = val::qref(
         0,
         scope().as_ref(),
@@ -93,8 +98,13 @@ async fn test_circular_dependency_error() {
         ],
     )
     .expect("field must resolve");
-    b.try_query("b", Query::from("users").with_scope(scope()).where_eq("id", ref_to_a))
-        .unwrap();
+    b.try_query(
+        "b",
+        Query::from("users")
+            .with_scope(scope())
+            .where_eq("id", ref_to_a),
+    )
+    .unwrap();
     let req = b.build();
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -122,7 +132,8 @@ async fn test_unknown_table_fails_early() {
         &TestDict,
     )
     .unwrap();
-    b.try_query("bad", Query::from("nonexistent_table")).unwrap();
+    b.try_query("bad", Query::from("nonexistent_table"))
+        .unwrap();
     let req = b.build();
 
     let err = execute_batch(&req, &resolver, None, None, Actor::System, "test")
@@ -201,7 +212,8 @@ impl AccessGate for ClosedTableGate {
 fn single_read_batch(alias: &str, table: &str) -> BatchRequest {
     let mut b = Batch::new();
     b.id(1);
-    b.try_query(alias, Query::with_repo("default", table)).unwrap();
+    b.try_query(alias, Query::with_repo("default", table))
+        .unwrap();
     b.build()
 }
 

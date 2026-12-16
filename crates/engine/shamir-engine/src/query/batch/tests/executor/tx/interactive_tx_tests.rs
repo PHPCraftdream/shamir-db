@@ -29,10 +29,7 @@ struct InternerScope {
 }
 
 impl InternerScope {
-    async fn from_table(
-        table: &crate::table::TableManager,
-        spellings: &[&str],
-    ) -> Self {
+    async fn from_table(table: &crate::table::TableManager, spellings: &[&str]) -> Self {
         let interner = table.interner().get().await.unwrap();
         let mut fields = Vec::new();
         for spelling in spellings {
@@ -290,10 +287,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
             "conditional_sum",
             Query::from("users")
                 .with_scope(scope.clone())
-                .select([shamir_query_builder::select::sum_of(
-                    conditional,
-                    0,
-                )]),
+                .select([shamir_query_builder::select::sum_of(conditional, 0)]),
         )
         .unwrap();
     let response = execute_in_open_tx(
@@ -332,8 +326,7 @@ async fn interactive_tx_read_resolves_overlay_interned_field_names() {
         ]
     );
     assert_eq!(
-        response.results[&OpSlot(conditional_sum.slot())].records[0]
-            .get_value_i64("sum"),
+        response.results[&OpSlot(conditional_sum.slot())].records[0].get_value_i64("sum"),
         Some(1)
     );
 
@@ -593,9 +586,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     b.try_update(
         "w",
         write::update("users")
-            .where_(
-                shamir_query_builder::filter::eq(scope.as_ref(), "name", "alice").unwrap(),
-            )
+            .where_(shamir_query_builder::filter::eq(scope.as_ref(), "name", "alice").unwrap())
             .set(doc().set("val", "a2").unwrap()),
     )
     .unwrap();
@@ -606,9 +597,7 @@ async fn interactive_ssi_write_skew_across_calls_one_aborts() {
     b.try_update(
         "w",
         write::update("users")
-            .where_(
-                shamir_query_builder::filter::eq(scope.as_ref(), "name", "bob").unwrap(),
-            )
+            .where_(shamir_query_builder::filter::eq(scope.as_ref(), "name", "bob").unwrap())
             .set(doc().set("val", "b2").unwrap()),
     )
     .unwrap();

@@ -66,10 +66,7 @@ async fn rows_viewed_and_returned_follow_actual_read_work() {
         .try_query("page", q("users").count_total(true).limit(1))
         .unwrap();
     reads
-        .try_query(
-            "count",
-            q("users").select([select::count_all("n")]),
-        )
+        .try_query("count", q("users").select([select::count_all("n")]))
         .unwrap();
     let response = execute_batch(&reads.build(), &resolver, None, None, Actor::System, "test")
         .await

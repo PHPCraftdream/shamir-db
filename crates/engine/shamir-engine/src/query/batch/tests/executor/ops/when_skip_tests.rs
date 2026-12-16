@@ -23,7 +23,9 @@ use shamir_types::access::Actor;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
-use super::super::common::{setup_resolver, setup_resolver_with_scalars, TestResolver, TxTestResolver};
+use super::super::common::{
+    setup_resolver, setup_resolver_with_scalars, TestResolver, TxTestResolver,
+};
 
 /// Interner-backed dictionary for the `users` table: reads the real
 /// `FieldId`s the engine's interner assigned to the seeded record fields
@@ -238,14 +240,12 @@ async fn cascade_skip_propagates_through_dataflow_edge() {
     let b_dep = b
         .try_query(
             "b_dep",
-            Query::from("users")
-                .with_scope(Rc::clone(&scope))
-                .where_eq(
-                    "name",
-                    a.first()
-                        .field(&*scope, [NavStepInput::Key("name".to_string())])
-                        .expect("reference resolves in test scope"),
-                ),
+            Query::from("users").with_scope(Rc::clone(&scope)).where_eq(
+                "name",
+                a.first()
+                    .field(&*scope, [NavStepInput::Key("name".to_string())])
+                    .expect("reference resolves in test scope"),
+            ),
         )
         .expect("b_dep lowers in interner-backed test scope");
     // Force `a` to be skipped.
@@ -261,7 +261,10 @@ async fn cascade_skip_propagates_through_dataflow_edge() {
         .await
         .unwrap();
 
-    assert!(resp.results[&OpSlot(a.slot())].skipped, "a's own when must skip it");
+    assert!(
+        resp.results[&OpSlot(a.slot())].skipped,
+        "a's own when must skip it"
+    );
     assert!(
         resp.results[&OpSlot(b_dep.slot())].skipped,
         "b_dep depends on skipped 'a' via a real $query (DataFlow) ref — \
@@ -331,7 +334,10 @@ async fn after_only_dependency_on_skipped_alias_does_not_cascade() {
         .await
         .unwrap();
 
-    assert!(resp.results[&OpSlot(a.slot())].skipped, "a's own when must skip it");
+    assert!(
+        resp.results[&OpSlot(a.slot())].skipped,
+        "a's own when must skip it"
+    );
     assert!(
         !resp.results[&OpSlot(marker.slot())].skipped,
         "marker's only edge onto 'a' is Explicit (after-only) — it must \
@@ -372,8 +378,13 @@ async fn skipped_write_inside_transactional_batch_has_no_side_effect_on_commit()
     // empty synthetic record).
     let table = repo.get_table("users").await.unwrap();
     let interner = table.interner().get().await.unwrap();
-    interner.touch_ind("never_present").expect("interner touch succeeds");
-    let guard_id = interner.get_ind("never_present").expect("field was interned").id();
+    interner
+        .touch_ind("never_present")
+        .expect("interner touch succeeds");
+    let guard_id = interner
+        .get_ind("never_present")
+        .expect("field was interned")
+        .id();
     let dict = LocalFieldDictionary::new();
     dict.touch(
         "never_present",
@@ -575,7 +586,10 @@ async fn after_edge_from_skipped_alias_combined_with_own_independent_when() {
         .await
         .unwrap();
 
-    assert!(resp.results[&OpSlot(a.slot())].skipped, "a's own when must skip it");
+    assert!(
+        resp.results[&OpSlot(a.slot())].skipped,
+        "a's own when must skip it"
+    );
     assert!(
         !resp.results[&OpSlot(b_op.slot())].skipped,
         "b_op must run per its OWN when (true), independent of the \
@@ -690,27 +704,23 @@ async fn cascade_skip_propagates_through_three_level_dataflow_chain() {
     let bb = b
         .try_query(
             "b",
-            Query::from("users")
-                .with_scope(Rc::clone(&scope))
-                .where_eq(
-                    "name",
-                    a.first()
-                        .field(&*scope, [NavStepInput::Key("name".to_string())])
-                        .expect("reference resolves in test scope"),
-                ),
+            Query::from("users").with_scope(Rc::clone(&scope)).where_eq(
+                "name",
+                a.first()
+                    .field(&*scope, [NavStepInput::Key("name".to_string())])
+                    .expect("reference resolves in test scope"),
+            ),
         )
         .expect("b lowers in interner-backed test scope");
     let c = b
         .try_query(
             "c",
-            Query::from("users")
-                .with_scope(Rc::clone(&scope))
-                .where_eq(
-                    "name",
-                    bb.first()
-                        .field(&*scope, [NavStepInput::Key("name".to_string())])
-                        .expect("reference resolves in test scope"),
-                ),
+            Query::from("users").with_scope(Rc::clone(&scope)).where_eq(
+                "name",
+                bb.first()
+                    .field(&*scope, [NavStepInput::Key("name".to_string())])
+                    .expect("reference resolves in test scope"),
+            ),
         )
         .expect("c lowers in interner-backed test scope");
 
@@ -727,7 +737,10 @@ async fn cascade_skip_propagates_through_three_level_dataflow_chain() {
         .await
         .unwrap();
 
-    assert!(resp.results[&OpSlot(a.slot())].skipped, "a's own when must skip it");
+    assert!(
+        resp.results[&OpSlot(a.slot())].skipped,
+        "a's own when must skip it"
+    );
     assert!(
         resp.results[&OpSlot(bb.slot())].skipped,
         "b (direct DataFlow dependent of skipped a) must cascade-skip"

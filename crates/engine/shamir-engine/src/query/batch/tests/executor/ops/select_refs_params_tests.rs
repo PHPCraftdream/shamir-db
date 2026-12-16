@@ -62,10 +62,7 @@ fn qref_row0_field(op: u64, field: &str) -> shamir_query_types::filter::FilterVa
     val::qref(
         op,
         scope().as_ref(),
-        [
-            NavStepInput::Index(0),
-            NavStepInput::Key(field.to_string()),
-        ],
+        [NavStepInput::Index(0), NavStepInput::Key(field.to_string())],
     )
     .expect("field must resolve")
 }
@@ -104,13 +101,7 @@ async fn setup() -> Resolver {
     seed.insert(
         "seed",
         write::insert("rows")
-            .row(
-                write::doc()
-                    .set("v", 3)
-                    .unwrap()
-                    .set("m", 7)
-                    .unwrap(),
-            )
+            .row(write::doc().set("v", 3).unwrap().set("m", 7).unwrap())
             .build(&TestDict)
             .unwrap(),
     );
@@ -181,7 +172,10 @@ async fn repeated_batch_select_query_ref_uses_current_execution() {
                     [val::qref(
                         1,
                         scope().as_ref(),
-                        [NavStepInput::Index(0), NavStepInput::Key("value".to_string())],
+                        [
+                            NavStepInput::Index(0),
+                            NavStepInput::Key("value".to_string()),
+                        ],
                     )
                     .unwrap()],
                     0,

@@ -163,8 +163,7 @@ fn skipped_nested_source_request(table: &str) -> shamir_query_types::batch::Batc
         .expect("inner read lowered against the test dictionary");
     child.when(
         &source,
-        filter::is_not_null(scope().as_ref(), "never_present")
-            .expect("field resolved"),
+        filter::is_not_null(scope().as_ref(), "never_present").expect("field resolved"),
     );
 
     let mut outer = Batch::new();

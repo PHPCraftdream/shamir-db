@@ -32,7 +32,9 @@ impl RowInternerDict {
         let interned = |spelling: &str| -> FieldId {
             let id = interner
                 .get_ind(spelling)
-                .unwrap_or_else(|| panic!("field '{spelling}' must be interned by the seed inserts"))
+                .unwrap_or_else(|| {
+                    panic!("field '{spelling}' must be interned by the seed inserts")
+                })
                 .id();
             FieldId::new(id).expect("interner ids are nonzero")
         };
@@ -132,18 +134,21 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
     .unwrap();
 
     let mut having = Batch::new();
-    having.try_query(
-        "having_kept",
-        Query::from("users")
-            .with_scope(scope.clone())
-            .select([
-                select::field(&*scope, "overlay_group").unwrap(),
-                select::sum(&*scope, "qty", 1).unwrap(),
-            ])
-            .group_by("overlay_group")
-            .having(shamir_query_builder::filter::eq(&*scope, "overlay_group", "shared").unwrap()),
-    )
-    .unwrap();
+    having
+        .try_query(
+            "having_kept",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select([
+                    select::field(&*scope, "overlay_group").unwrap(),
+                    select::sum(&*scope, "qty", 1).unwrap(),
+                ])
+                .group_by("overlay_group")
+                .having(
+                    shamir_query_builder::filter::eq(&*scope, "overlay_group", "shared").unwrap(),
+                ),
+        )
+        .unwrap();
     let response = execute_in_open_tx(
         &having.build(),
         &resolver,
@@ -162,33 +167,36 @@ async fn interactive_overlay_having_then_projection_filter_and_totals() {
     assert_eq!(kept[0].get_value_i64("sum_qty"), Some(19));
 
     let mut reads = Batch::new();
-    reads.try_query(
-        "projected",
-        Query::from("users")
-            .with_scope(scope.clone())
-            .select(["name", "qty", "overlay_group"]),
-    )
-    .unwrap();
-    reads.try_query(
-        "filtered",
-        Query::from("users")
-            .with_scope(scope.clone())
-            .select(["name", "qty"])
-            .where_eq("overlay_group", "shared"),
-    )
-    .unwrap();
-    reads.try_query(
-        "totals",
-        Query::from("users")
-            .with_scope(scope.clone())
-            .select([
-                select::field(&*scope, "overlay_group").unwrap(),
-                select::count_all(1),
-                select::sum(&*scope, "qty", 2).unwrap(),
-            ])
-            .group_by("overlay_group"),
-    )
-    .unwrap();
+    reads
+        .try_query(
+            "projected",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select(["name", "qty", "overlay_group"]),
+        )
+        .unwrap();
+    reads
+        .try_query(
+            "filtered",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select(["name", "qty"])
+                .where_eq("overlay_group", "shared"),
+        )
+        .unwrap();
+    reads
+        .try_query(
+            "totals",
+            Query::from("users")
+                .with_scope(scope.clone())
+                .select([
+                    select::field(&*scope, "overlay_group").unwrap(),
+                    select::count_all(1),
+                    select::sum(&*scope, "qty", 2).unwrap(),
+                ])
+                .group_by("overlay_group"),
+        )
+        .unwrap();
     let response = execute_in_open_tx(
         &reads.build(),
         &resolver,

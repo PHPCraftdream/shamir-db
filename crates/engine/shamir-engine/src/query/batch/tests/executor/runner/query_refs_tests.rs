@@ -35,7 +35,10 @@ async fn users_scope(resolver: &super::super::common::TestResolver) -> Rc<dyn Fi
     let mut dict = LocalFieldDictionary::new();
     for name in ["name", "status"] {
         interner.touch_ind(name).expect("interner touch succeeds");
-        let id = interner.get_ind(name).expect("field was interned by seed").id();
+        let id = interner
+            .get_ind(name)
+            .expect("field was interned by seed")
+            .id();
         dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
             .expect("valid field id");
     }
@@ -44,7 +47,11 @@ async fn users_scope(resolver: &super::super::common::TestResolver) -> Rc<dyn Fi
 
 /// `QueryRef` to op `slot`, first record, field `field` — the numeric
 /// equivalent of the legacy `handle.first().field("name")` alias/path form.
-fn first_row_field(op: u64, scope: &dyn FieldResolver, field: &str) -> shamir_query_types::filter::FilterValue {
+fn first_row_field(
+    op: u64,
+    scope: &dyn FieldResolver,
+    field: &str,
+) -> shamir_query_types::filter::FilterValue {
     qref(
         op,
         scope,

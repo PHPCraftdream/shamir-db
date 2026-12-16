@@ -187,14 +187,12 @@ async fn ssi_write_skew_detected_through_execute_batch() {
         .expect("r query lowers in interner-backed test scope");
     rb.try_query(
         "g",
-        Query::from("gate")
-            .with_scope(Rc::clone(&gate))
-            .where_eq(
-                "probe",
-                r.first()
-                    .field(&users, [NavStepInput::Key("name".to_string())])
-                    .expect("reference resolves in interner-backed test scope"),
-            ),
+        Query::from("gate").with_scope(Rc::clone(&gate)).where_eq(
+            "probe",
+            r.first()
+                .field(&users, [NavStepInput::Key("name".to_string())])
+                .expect("reference resolves in interner-backed test scope"),
+        ),
     )
     .expect("g query lowers in interner-backed test scope");
     let reader_req = rb.build();

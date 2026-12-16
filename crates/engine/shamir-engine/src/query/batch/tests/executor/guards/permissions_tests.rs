@@ -61,8 +61,7 @@ async fn r2_actor_flows_through_filter_context() {
     b.id(1);
     b.try_insert(
         "ins",
-        write::insert("users")
-            .row(doc().set("name", "Alice").unwrap().set("age", 30).unwrap()),
+        write::insert("users").row(doc().set("name", "Alice").unwrap().set("age", 30).unwrap()),
         &TestDict,
     )
     .unwrap();
@@ -253,9 +252,8 @@ async fn rls_delete_only_removes_matching_rows() {
     b.id(2);
     b.try_delete(
         "del",
-        write::delete("users").where_(
-            filter::eq(&TestDict, "status", "active").expect("field must resolve"),
-        ),
+        write::delete("users")
+            .where_(filter::eq(&TestDict, "status", "active").expect("field must resolve")),
     )
     .unwrap();
     let delete_req = b.build();
@@ -418,7 +416,8 @@ async fn rls_update_only_affects_matching_rows() {
     // Verify Bob was NOT updated.
     let mut b = Batch::new();
     b.id(3);
-    b.try_query("check", q("users").where_eq("name", "Bob")).unwrap();
+    b.try_query("check", q("users").where_eq("name", "Bob"))
+        .unwrap();
     let verify_req = b.build();
     let verify_resp = execute_batch(&verify_req, &resolver, None, None, Actor::System, "test")
         .await

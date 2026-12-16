@@ -17,13 +17,13 @@
 use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, TransactionStatus,
 };
-use shamir_query_types::wire::{WireFault, WireFaultCode};
-use shamir_query_types::read::OpSlot;
-use shamir_types::types::common::TMap;
 use shamir_query_types::call::CallOp;
+use shamir_query_types::read::OpSlot;
+use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
 use shamir_types::mpack;
 use shamir_types::types::common::new_map;
+use shamir_types::types::common::TMap;
 
 use crate::query::batch::{
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, ExecScope, QueryRunner,
@@ -524,11 +524,7 @@ async fn query_runner_call_with_tx_none_passes_guard() {
         pending_shape: None,
     };
     let result = runner
-        .run(
-            "c",
-            &entry,
-            &shamir_types::types::common::new_map(),
-        )
+        .run("c", &entry, &shamir_types::types::common::new_map())
         .await;
 
     let err = result.expect_err("Call with no invoker should error (pre-existing behavior)");

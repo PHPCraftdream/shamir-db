@@ -49,7 +49,10 @@ fn q(table: &str) -> Query {
 fn aggregate_read(active: bool) -> Query {
     let age = IdPath::new(vec![fid("age")]).expect("single segment is nonempty");
     q("users")
-        .select([select::sum_of(FilterValue::field_ref(FieldTarget::Source(age)), 0)])
+        .select([select::sum_of(
+            FilterValue::field_ref(FieldTarget::Source(age)),
+            0,
+        )])
         .where_eq("active", active)
 }
 
@@ -76,12 +79,8 @@ async fn executions_errors_and_time_are_accounted_by_shape() {
 
     let mut reads = Batch::new();
     reads.id(2);
-    reads
-        .try_query("on", aggregate_read(true))
-        .unwrap();
-    reads
-        .try_query("off", aggregate_read(false))
-        .unwrap();
+    reads.try_query("on", aggregate_read(true)).unwrap();
+    reads.try_query("off", aggregate_read(false)).unwrap();
     execute_batch(&reads.build(), &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
