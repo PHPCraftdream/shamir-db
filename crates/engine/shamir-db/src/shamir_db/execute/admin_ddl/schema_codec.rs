@@ -460,7 +460,7 @@ fn foreign_key_dto_from_qv(v: &QueryValue, interner: &Interner) -> Option<Foreig
     let ref_table = m.get("ref_table")?.as_str()?.to_string();
     let ref_field_name = m.get("ref_field")?.as_str()?;
     let ref_key = interner.get_ind(ref_field_name)?;
-    let ref_field = IdPath::new(vec![FieldId::new(ref_key.id())?]);
+    let ref_field = IdPath::new(vec![FieldId::new(ref_key.id())?])?;
     // Legacy catalogue rows written before on_delete exist — default to
     // NoAction (the serde/wire default) so they round-trip unchanged.
     let on_delete = match m.get("on_delete").and_then(|v| v.as_str()) {

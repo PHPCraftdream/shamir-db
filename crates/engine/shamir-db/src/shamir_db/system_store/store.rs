@@ -15,6 +15,7 @@ use shamir_types::access::Actor;
 use shamir_types::codecs::interned::query_value_to_storage_bytes;
 use shamir_types::codecs::CodecError;
 use shamir_types::core::interner::Interner;
+use shamir_types::types::value::QueryValue;
 
 use crate::engine::db_instance::db_instance::DbInstance;
 use crate::engine::repo::repo_types::BoxRepoFactory;

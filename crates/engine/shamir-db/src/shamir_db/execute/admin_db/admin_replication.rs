@@ -141,8 +141,10 @@ impl ShamirAdminExecutor {
                 "name",
                 QueryValue::Str(name.clone()),
             )
+            .await
             .map_err(|e| err(e.to_string()))?,
             value: crate::shamir_db::system_store::dval_from_qv(&table, &record)
+                .await
                 .map_err(|e| err(e.to_string()))?,
         };
         self.shamir
@@ -270,8 +272,10 @@ impl ShamirAdminExecutor {
                 "name",
                 QueryValue::Str(name.clone()),
             )
+            .await
             .map_err(|e| err(e.to_string()))?,
             value: crate::shamir_db::system_store::dval_from_qv(&table, &record)
+                .await
                 .map_err(|e| err(e.to_string()))?,
         };
         self.shamir
