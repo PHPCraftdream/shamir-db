@@ -114,19 +114,19 @@ const BATCH_REQUEST_SLOTS: &[(&str, u64)] = &[
 /// arrives. Declaration slots come from `BATCH_REQUEST_SLOTS` for
 /// `BatchRequest` (whose skipped `name` field never reaches `skip_field`);
 /// other structs fall back to sequential numbering advanced by `skip_field`.
-pub struct IndexedStruct<S: Serializer> {
-    map: S::SerializeMap,
+pub struct IndexedStruct<M> {
+    map: M,
     slots: Option<&'static [(&'static str, u64)]>,
     next: u64,
 }
-impl<S: Serializer> SerializeStruct for IndexedStruct<S> {
-    type Ok = S::Ok;
-    type Error = S::Error;
+impl<M: SerializeMap> SerializeStruct for IndexedStruct<M> {
+    type Ok = M::Ok;
+    type Error = M::Error;
     fn serialize_field<T: Serialize + ?Sized>(
         &mut self,
         name: &'static str,
         value: &T,
-    ) -> Result<(), S::Error> {
+    ) -> Result<(), M::Error> {
         let index = match self.slots.and_then(|slots| {
             slots
                 .iter()
@@ -134,19 +134,25 @@ impl<S: Serializer> SerializeStruct for IndexedStruct<S> {
                 .map(|(_, slot)| *slot)
         }) {
             Some(slot) => slot,
-            None => {
+            None if self.slots.is_none() => {
                 let index = self.next;
                 self.next += 1;
                 index
             }
+            None => {
+                return Err(ser::Error::custom(format_args!(
+                    "unknown field `{}` for `BatchRequest` indexed slot table",
+                    name
+                )));
+            }
         };
         self.map.serialize_entry(&index, &IndexedValue(value))
     }
-    fn skip_field(&mut self, _: &'static str) -> Result<(), S::Error> {
+    fn skip_field(&mut self, _: &'static str) -> Result<(), M::Error> {
         self.next += 1;
         Ok(())
     }
-    fn end(self) -> Result<S::Ok, S::Error> {
+    fn end(self) -> Result<M::Ok, M::Error> {
         self.map.end()
     }
 }
@@ -237,7 +243,7 @@ impl<S: Serializer> Serializer for IndexedKeys<S> {
     type SerializeTupleStruct = IndexedTupleStruct<S::SerializeTupleStruct>;
     type SerializeTupleVariant = TupleVariant<S>;
     type SerializeMap = IndexedMap<S::SerializeMap>;
-    type SerializeStruct = IndexedStruct<S>;
+    type SerializeStruct = IndexedStruct<S::SerializeMap>;
     type SerializeStructVariant = IndexedStructVariant<S>;
     fn serialize_bool(self, v: bool) -> Result<S::Ok, S::Error> {
         self.0.serialize_bool(v)

@@ -70,6 +70,17 @@ pub fn decode_db_response(body: &[u8]) -> Result<(DbResponse, BodyCodec), ReplyD
         BodyCodec::Named => Err(ReplyDecodeError::NamedKindTag),
         BodyCodec::Numeric => wire_decode::<DbResponse>(body)
             .map(|response| (response, codec))
-            .map_err(ReplyDecodeError::NumericDecode),
+            .map_err(|error| {
+                ReplyDecodeError::NumericDecode(match error {
+                    // Replace parser text from untrusted bytes with a fixed
+                    // generic diagnostic; typed variants carry no body text.
+                    StrictIdsError::Decode(_) => StrictIdsError::Decode(
+                        rmp_serde::decode::Error::Syntax(
+                            "numeric reply decode failed".to_owned(),
+                        ),
+                    ),
+                    typed => typed,
+                })
+            }),
     }
 }

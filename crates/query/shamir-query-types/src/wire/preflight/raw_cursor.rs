@@ -618,9 +618,12 @@ fn enter_level(parent_depth: usize) -> Result<usize, RawCursorError> {
 /// the ext-type byte must be exactly `+1`, and the payload must be exactly
 /// one numeric executable `FilterValue` (top-level tag 8..=12; `$ref` tag 7
 /// is legal only in an admitted nested context). The payload must be fully
-/// consumed by the operand walk (no trailing bytes). The payload walk runs
-/// on its own sub-cursor ledger bounded by [`MAX_RAW_WIRE_DEPTH`].
-fn walk_ext_operand(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
+/// consumed by the operand walk (no trailing bytes). The embedded payload
+/// bytes are bounded by the declared ext length and are walked on a
+/// sub-cursor over that fixed slice; the depth ledger is inherited: the
+/// operand's containers ledger from the caller's `parent_depth` under the
+/// shared [`MAX_RAW_WIRE_DEPTH`] bound, not from a fresh local zero.
+fn walk_ext_operand(cursor: &mut RawCursor<'_>, parent_depth: usize) -> Result<(), RawCursorError> {
     let marker = cursor.peek_marker()?;
     cursor.take(1)?;
     let len = match marker {
@@ -637,7 +640,7 @@ fn walk_ext_operand(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
     }
     let payload = cursor.take(len)?;
     let mut sub = RawCursor::new(payload);
-    walk_executable_filter_value(&mut sub)?;
+    walk_executable_filter_value(&mut sub, parent_depth)?;
     if sub.pos != len {
         // Trailing bytes inside the declared operand payload.
         return Err(RawCursorError::Malformed);
@@ -648,11 +651,16 @@ fn walk_ext_operand(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
 /// Walk one top-level numeric executable `FilterValue`: a one-entry map
 /// envelope whose tag is one of the executable operand tags 8..=12
 /// (`$query`/`$fn`/`$expr`/`$cond`/`$param`); the literal `$ref` tag 7 is
-/// NOT admitted at the top level of an EXT+1 operand.
-fn walk_executable_filter_value(cursor: &mut RawCursor<'_>) -> Result<(), RawCursorError> {
+/// NOT admitted at the top level of an EXT+1 operand. `parent_depth` is the
+/// owning parent level; the envelope map occupies `parent_depth + 1`.
+fn walk_executable_filter_value(
+    cursor: &mut RawCursor<'_>,
+    parent_depth: usize,
+) -> Result<(), RawCursorError> {
     if !is_map_marker(cursor.peek_marker()?) {
         return Err(RawCursorError::Malformed);
     }
+    let level = enter_level(parent_depth)?;
     match read_frame(cursor)? {
         Frame::Map(1) => {}
         _ => return Err(RawCursorError::Malformed),
@@ -661,17 +669,22 @@ fn walk_executable_filter_value(cursor: &mut RawCursor<'_>) -> Result<(), RawCur
     if !(8..=12).contains(&tag) {
         return Err(RawCursorError::Malformed);
     }
-    walk_filter_value_payload(cursor, 0, tag)
+    walk_filter_value_payload(cursor, level, tag)
 }
 
 /// Read one storage/template value frame at a VALUE position of the template
 /// walk: non-ext markers classify as usual, fixext markers are rejected, and
 /// an ext8/16/32 marker is accepted ONLY as a legal EXT+1 executable operand
-/// ([`walk_ext_operand`], which consumes the whole ext value).
-fn read_template_storage_frame(cursor: &mut RawCursor<'_>) -> Result<Frame, RawCursorError> {
+/// ([`walk_ext_operand`], which consumes the whole ext value). `parent_depth`
+/// is the level of the owner of the value being read, so nested EXT payload
+/// containers ledger from that shared base instead of restarting at 0.
+fn read_template_storage_frame(
+    cursor: &mut RawCursor<'_>,
+    parent_depth: usize,
+) -> Result<Frame, RawCursorError> {
     match cursor.peek_marker()? {
         0xc7..=0xc9 => {
-            walk_ext_operand(cursor)?;
+            walk_ext_operand(cursor, parent_depth)?;
             Ok(Frame::Scalar)
         }
         0xd4..=0xd8 => Err(RawCursorError::Malformed),
@@ -691,7 +704,7 @@ fn read_template_storage_frame(cursor: &mut RawCursor<'_>) -> Result<Frame, RawC
 /// illegal nested shapes are all [`RawCursorError::Malformed`].
 pub(crate) fn walk_template_storage_value(body: &[u8]) -> Result<(), RawCursorError> {
     let mut cursor = RawCursor::new(body);
-    let first = read_template_storage_frame(&mut cursor)?;
+    let first = read_template_storage_frame(&mut cursor, 0)?;
     let mut stack: Vec<StorageFrame> = Vec::new();
     push_storage_frame(&mut stack, first)?;
     loop {
@@ -716,7 +729,7 @@ pub(crate) fn walk_template_storage_value(body: &[u8]) -> Result<(), RawCursorEr
             continue;
         }
         frame.remaining -= 1;
-        let next = read_template_storage_frame(&mut cursor)?;
+        let next = read_template_storage_frame(&mut cursor, stack.len())?;
         push_storage_frame(&mut stack, next)?;
     }
 }

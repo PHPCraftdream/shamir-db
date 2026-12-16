@@ -60,13 +60,17 @@ where
             deserializer: D,
         ) -> Result<Self::Value, D::Error> {
             // FW-3: format-independent shape guard. Decode through
-            // `deserialize_seq` with a visitor that only accepts an actual
-            // sequence marker (`visit_seq`). MessagePack BIN (bytes), strings,
-            // maps, and other non-sequence shapes reach the visitor's default
-            // `visit_bytes` / `visit_str` / `visit_map` forwarding and are
-            // rejected as invalid types instead of being silently interpreted
-            // as a sequence of byte elements.
-            let values = deserializer.deserialize_seq(NonNullLiteralDValSeq)?;
+            // `deserialize_any` with a visitor that only implements
+            // `visit_seq`. Under rmp-serde, `deserialize_any` uses
+            // `allow_bytes=true`, so an actual array routes to `visit_seq`,
+            // while MessagePack BIN (bytes), strings, maps, and scalars
+            // route to the visitor's default (rejected) methods such as
+            // `visit_bytes` / `visit_str` / `visit_map` instead of being
+            // silently interpreted as a sequence of byte elements
+            // (pinned rmp-serde 1.3.1 routes BIN-as-sequence through
+            // `deserialize_seq` via `any_inner`, so `deserialize_seq` is
+            // not sufficient).
+            let values = deserializer.deserialize_any(NonNullLiteralDValSeq)?;
             Ok(Some(values))
         }
     }
