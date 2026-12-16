@@ -126,7 +126,7 @@ async fn losing_terminal_fetch_discards_the_stashed_page_on_the_wire() {
         },
     );
     match fetch_result {
-        DbResponse::Error { code, .. } => assert_eq!(code, "cursor_not_found"),
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "cursor_not_found") },
         other => panic!("lost terminal fetch must return cursor_not_found: {other:?}"),
     }
     let guard = guard.expect("page response budget guard was stashed in scope");

@@ -909,4 +909,11 @@ fn scopes_default_empty_and_settable() {
     assert_eq!(req.scopes.len(), 1);
     assert_eq!(req.scopes[0].repo, "users");
     assert!(req.interner_epochs.is_empty());
+
+    // Member-13 wire roundtrip: the scope fence must survive the numeric
+    // wire codec unchanged.
+    let bytes = shamir_query_types::wire::codec::wire_encode(&req).expect("wire encode");
+    let back: shamir_query_types::batch::BatchRequest =
+        shamir_query_types::wire::codec::wire_decode(&bytes).expect("wire decode");
+    assert_eq!(back.scopes, req.scopes);
 }

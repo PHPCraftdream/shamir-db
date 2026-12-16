@@ -228,7 +228,7 @@ async fn cancel_request_authorizes_by_user_before_refusing_or_cancelling() {
             for id in [live.id(), protected.id()] {
                 assert!(matches!(
                     Box::pin(handler.cancel_request(&outsider, id)).await,
-                    DbResponse::Error { code, .. } if code == "permission_denied"
+                    DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "permission_denied"
                 ));
             }
             assert_eq!(live.cancel_handle().state(), CancelState::Running);

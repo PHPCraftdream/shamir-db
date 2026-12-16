@@ -203,8 +203,10 @@ fn scan_refusal(_: SlotScanError) -> ClientError {
 
 /// Navigate a numeric reply body to the raw `results` map span: root map
 /// `{3|16: payload}` → the one-entry field wrapper `{0: BatchResponse}` →
-/// `BatchResponse.results`.
-fn batch_results_span(body: &[u8]) -> Option<&[u8]> {
+/// `BatchResponse.results`. Also shared with the codec's producer-directed
+/// row validation, which re-decodes each op's records strictly against the
+/// producer role the request declares.
+pub(crate) fn batch_results_span(body: &[u8]) -> Option<&[u8]> {
     if classify_root(body) != RootClass::NumericMap {
         return None;
     }

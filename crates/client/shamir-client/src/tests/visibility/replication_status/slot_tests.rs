@@ -99,11 +99,9 @@ fn named_payload() -> shamir_types::types::value::QueryValue {
 fn numeric_slot_requires_typed_reply_id_8() {
     let typed = batch_response(vec![(
         OpSlot(0),
-        vec![QueryRecord::TypedReply(
-            TypedReplyDto::SeedRepositoryStatusLive(envelope(vec![SeedStatusRow::Repository(
-                Box::new(ordinary_row()),
-            )])),
-        )],
+        vec![QueryRecord::TypedReply(Box::new(TypedReplyDto::SeedRepositoryStatusLive(
+            envelope(vec![SeedStatusRow::Repository(Box::new(ordinary_row()))]),
+        )))],
     )]);
     let decoded = decode_replication_status(&typed, BodyCodec::Numeric, OpSlot(0), ALIAS)
         .expect("typed slot decodes");
@@ -124,14 +122,14 @@ fn numeric_slot_refuses_a_direct_substitute_and_other_typed_ids() {
     );
     let wrong_id = batch_response(vec![(
         OpSlot(0),
-        vec![QueryRecord::TypedReply(
+        vec![QueryRecord::TypedReply(Box::new(
             TypedReplyDto::ChangesSinceResponse(shamir_query_types::admin::ChangesSinceResponse {
                 changes_since: 41,
                 events: Vec::new(),
                 gap_at: None,
                 visible_through: None,
             }),
-        )],
+        ))],
     )]);
     let result = decode_replication_status(&wrong_id, BodyCodec::Numeric, OpSlot(0), ALIAS);
     assert!(
@@ -227,9 +225,9 @@ fn mixed_generic_data_in_other_aliases_is_untouched() {
     let response = batch_response(vec![
         (
             OpSlot(0),
-            vec![QueryRecord::TypedReply(
+            vec![QueryRecord::TypedReply(Box::new(
                 TypedReplyDto::SeedRepositoryStatusLive(envelope(Vec::new())),
-            )],
+            ))],
         ),
         (OpSlot(1), vec![direct_payload(user_data.clone())]),
     ]);
@@ -257,9 +255,9 @@ async fn via_builds_the_builder_op_and_correlates_the_alias() {
     let typed = envelope(vec![SeedStatusRow::Repository(Box::new(ordinary_row()))]);
     let response = batch_response(vec![(
         OpSlot(0),
-        vec![QueryRecord::TypedReply(
-            TypedReplyDto::SeedRepositoryStatusLive(typed.clone()),
-        )],
+        vec![QueryRecord::TypedReply(Box::new(TypedReplyDto::SeedRepositoryStatusLive(
+            typed.clone(),
+        )))],
     )]);
     let (observed_request, decoded) = {
         let observed = std::sync::Arc::new(std::sync::Mutex::new(None));

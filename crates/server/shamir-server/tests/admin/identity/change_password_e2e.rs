@@ -440,7 +440,7 @@ async fn change_password_wrong_old_proof_rejected_and_changes_nothing() {
     )
     .await;
     match verify_resp {
-        DbResponse::Error { code, .. } => assert_eq!(code, "auth_failed"),
+        DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); assert_eq!(code, "auth_failed") },
         other => panic!("expected auth_failed error, got {:?}", other),
     }
 

@@ -24,7 +24,7 @@
 use std::sync::Arc;
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
-use shamir_query_types::read::FieldTarget;
+use shamir_query_types::read::{FieldTarget, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::{InnerValue, QueryValue};
@@ -37,7 +37,7 @@ use crate::query::read::select_projection::SelectProjection;
 use crate::query::read::{QueryResult, Select, SelectItem};
 
 use crate::query::filter::tests::eval_tests::shared::helpers::{fv_field_ref, id_path};
-fn empty_refs() -> TMap<u64, QueryResult> {
+fn empty_refs() -> TMap<OpSlot, QueryResult> {
     new_map()
 }
 

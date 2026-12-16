@@ -14,7 +14,7 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::{compile_filter_with_context, FilterContext};
 use crate::query::read::{GroupBy, QueryResult, Select, SelectItem};
-use shamir_query_types::read::{FieldTarget, IdPath};
+use shamir_query_types::read::{FieldTarget, IdPath, OpSlot};
 
 use super::accumulator::{
     aggregate_field_keys, group_key_item_complex, group_key_item_scalar, GroupKeyItem,
@@ -342,7 +342,7 @@ pub fn apply_aggregate_all(
     interner: &Interner,
     scalars: ScalarResolver,
 ) -> DbResult<Vec<QueryValue>> {
-    let empty_refs: TMap<u64, QueryResult> = new_map_wc(0);
+    let empty_refs: TMap<OpSlot, QueryResult> = new_map_wc(0);
     let ctx = FilterContext::new(interner, &empty_refs).with_scalars(scalars);
     apply_aggregate_all_with_context(records, select, interner, &ctx)
 }

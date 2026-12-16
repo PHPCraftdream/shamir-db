@@ -59,7 +59,7 @@ async fn invalid_msgpack_returns_protocol_err() {
         .await
         .expect("invalid request must be a structured response");
     match decode(&bytes) {
-        DbResponse::Error { code, .. } => assert_eq!(code, "invalid_request"),
+        DbResponse::Error { fault } => { let (code, message) = shamir_server::db_handler::db_fault_parts(&fault); assert_eq!(code, "invalid_request") },
         other => panic!("expected invalid_request Error, got {:?}", other),
     }
 }
@@ -89,7 +89,8 @@ async fn unknown_db_returns_typed_error() {
             .unwrap(),
     );
     match res {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "unknown_db");
             assert!(message.contains("not found"), "got {:?}", message);
         }

@@ -58,7 +58,8 @@ fn assert_agree(interner: &Interner, record: &InnerValue, filter: &Filter) {
     let bytes = encode(record);
     let compiled = compile_filter(filter, interner);
 
-    let empty_refs: shamir_types::types::common::TMap<u64, _> = new_map_wc(0);
+    let empty_refs: shamir_types::types::common::TMap<shamir_query_types::read::OpSlot, _> =
+        new_map_wc(0);
     let ctx = FilterContext::new(interner, &empty_refs);
 
     let normal_result = compiled.matches(record, &ctx);
@@ -332,7 +333,8 @@ fn test_regex_returns_none_fallback() {
         "Regex should return None from bytes-eval (fall through to full decode)"
     );
     // But the normal filter agrees it's a match.
-    let empty_refs: shamir_types::types::common::TMap<u64, _> = new_map_wc(0);
+    let empty_refs: shamir_types::types::common::TMap<shamir_query_types::read::OpSlot, _> =
+        new_map_wc(0);
     let ctx = FilterContext::new(&i, &empty_refs);
     assert!(compiled.matches(&rec, &ctx));
 }

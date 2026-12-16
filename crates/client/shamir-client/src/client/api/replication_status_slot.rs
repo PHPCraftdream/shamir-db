@@ -107,10 +107,10 @@ pub(crate) fn decode_replication_status(
         )));
     };
     match record {
-        QueryRecord::TypedReply(TypedReplyDto::SeedRepositoryStatusLive(envelope)) => {
-            return Ok(envelope.clone());
-        }
-        QueryRecord::TypedReply(_) => {
+        QueryRecord::TypedReply(reply) => {
+            if let TypedReplyDto::SeedRepositoryStatusLive(envelope) = &**reply {
+                return Ok(envelope.clone());
+            }
             return Err(ClientError::Protocol(
                 "replication_status numeric payload is not the expected typed reply record".into(),
             ));

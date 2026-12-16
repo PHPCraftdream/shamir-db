@@ -87,6 +87,9 @@ fn tx_and_cursor_requests_are_not_supported() {
             db: "db".into(),
             query: Query::from("users").unwrap_build(),
             page_size: 10,
+            // §B.6 scope fence; this request is refused before the scope
+            // table is consulted, so the empty fence is a valid fixture.
+            scopes: Vec::new(),
         },
         DbRequest::FetchNext {
             cursor_id: CursorId(1),

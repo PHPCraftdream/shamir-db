@@ -44,9 +44,9 @@ fn typed_batch_with(slot: OpSlot, payload: QueryValue) -> DbResponse {
     results.insert(
         slot,
         QueryResult {
-            records: vec![QueryRecord::TypedReply(
+            records: vec![QueryRecord::TypedReply(Box::new(
                 TypedReplyDto::SchemaMigrationStatusResult(status),
-            )],
+            ))],
             ..QueryResult::default()
         },
     );

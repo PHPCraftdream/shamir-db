@@ -15,7 +15,7 @@ use shamir_db::types::common::new_map;
 use shamir_db::types::value::QueryValue;
 use shamir_db::ShamirDb;
 use shamir_query_types::batch::{
-    BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding,
+    BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry,
 };
 use shamir_query_types::read::QueryResult;
 use shamir_query_types::subscribe::{DeliverMode, SubscribeOp, SubscriptionSource, UnsubscribeOp};
@@ -562,8 +562,7 @@ async fn activation_revalidates_source(cap: Option<usize>, nested_vanish: bool) 
     let response: DbResponse = wire_decode(&bytes).expect("decode response");
     assert!(matches!(
         response,
-        DbResponse::Error { ref code, ref message }
-            if code == "unknown_table" && message == "table is unavailable"
+        DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table" && crate::db_handler::db_fault_parts(&fault).1 == "table is unavailable"
     ));
     assert!(
         sink.frames.lock().expect("push mutex").is_empty(),

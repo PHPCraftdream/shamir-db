@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use shamir_collections::TMap;
 use shamir_query_types::batch::{
-    BatchOp, BatchRequest, BatchResponse, ForEachOp, QueryEntry, ResultEncoding, TransactionInfo,
+    BatchOp, BatchRequest, BatchResponse, ForEachOp, QueryEntry, TransactionInfo,
     TransactionStatus, VisibilityPendingReason, VisibilityState,
 };
 use shamir_query_types::filter::FilterValue;
@@ -223,6 +223,7 @@ fn request_with(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
         limits: Default::default(),
         scopes: Vec::new(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     }
 }
 

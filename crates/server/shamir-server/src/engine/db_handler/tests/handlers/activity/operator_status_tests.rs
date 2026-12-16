@@ -129,7 +129,7 @@ async fn send(handler: &ShamirDbHandler, session: &Session, req: DbRequest) -> D
 
 fn expect_error(resp: DbResponse, code: &str, context: &str) {
     match resp {
-        DbResponse::Error { code: got, .. } => assert_eq!(got, code, "{context}"),
+        DbResponse::Error { ref fault } => assert_eq!(crate::db_handler::db_fault_label(&fault), code, "{context}"),
         other => panic!("{context}: expected error code '{code}', got {other:?}"),
     }
 }
@@ -241,7 +241,7 @@ async fn status_refuses_when_the_result_cap_is_exceeded() {
 
     let resp = send(&handler, &session, DbRequest::Status).await;
     match resp {
-        DbResponse::Error { code, .. } => assert_eq!(code, "result_too_large"),
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "result_too_large") },
         other => panic!("expected result_too_large, got {other:?}"),
     }
 }

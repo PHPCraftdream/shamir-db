@@ -654,12 +654,11 @@ impl TableManager {
             .map(|(id, _)| *id)
             .zip(result_qv)
             .map(|(id, fields)| {
-                QueryRecord::Inserted(shamir_query_types::write::InsertedRecord {
-                    id: Some(id),
-                    fields,
-                })
+                // SELECT identity is a read row: the record id stays in the
+                // row carrier, never a write-result row (`Inserted`).
+                crate::read::numeric_row::keyed_row(&fields, id, interner)
             })
-            .collect();
+            .collect::<shamir_storage::error::DbResult<Vec<_>>>()?;
 
         Ok(QueryResult::with_stats(
             result,

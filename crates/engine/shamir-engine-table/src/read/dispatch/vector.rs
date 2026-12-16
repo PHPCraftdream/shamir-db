@@ -23,6 +23,7 @@ use shamir_types::types::record_id::RecordId;
 
 use crate::read::execution::candidate_set::index2_shortcut_eligible;
 use crate::read::execution::dispatch::DynBatchStream;
+use crate::read::numeric_row::RowContract;
 use crate::read::vector::filtered_vector::{resolve_oversample, FilteredVectorQuery};
 
 impl TableManager {
@@ -566,6 +567,7 @@ impl TableManager {
                 batch_size,
                 start,
                 tx,
+                RowContract::LocalDirect,
             )
             .await
         } else {
@@ -578,7 +580,7 @@ impl TableManager {
                 batch_size,
                 start,
                 tx,
-                ResultEncoding::Id,
+                RowContract::Numeric(ResultEncoding::Id),
             )
             .await
         }

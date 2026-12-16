@@ -152,9 +152,9 @@ async fn enrolled_mutation_refused_during_authorization_answers_the_real_refusal
     .await
     .expect("the refused batch must return while the worker finishes (bounded)");
     let response: DbResponse = wire_decode(&wire).unwrap();
-    let DbResponse::Error { code, message } = response else {
+    let DbResponse::Error { fault } = response else {
         panic!("an unauthorized write must be refused, got: {response:?}");
-    };
+    }; let (code, message) = crate::db_handler::db_fault_parts(&fault);
     // Mutant: an armed drop after the join answers the cancelled code.
     assert_ne!(
         code,

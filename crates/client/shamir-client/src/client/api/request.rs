@@ -394,13 +394,20 @@ impl Client {
     /// [`crate::cursor_stream::CursorStream`] for the full contract
     /// (pagination, error propagation, and the cleanup tradeoff around
     /// dropping the stream without calling `close()`).
+    /// `scopes` is the mandatory §B.6 scope fence (repo name + the
+    /// server-issued 16-byte dictionary incarnation). OWNER DECISION
+    /// pending: the client has no plumbing to learn the incarnation from
+    /// the dictionary-dump reply, so — consistently with
+    /// [`crate::cursor_stream::CursorStream`] — the caller supplies the
+    /// scope table explicitly.
     pub fn stream_cursor<'a>(
         &'a self,
         db: &str,
         query: shamir_query_types::read::ReadQuery,
         page_size: u32,
+        scopes: Vec<shamir_query_types::read::ScopeTable>,
     ) -> crate::cursor_stream::CursorStream<'a> {
-        crate::cursor_stream::CursorStream::new(self, db, query, page_size)
+        crate::cursor_stream::CursorStream::new(self, db, query, page_size, scopes)
     }
 
     /// Poll a DDL operation's status by its operation ID.
@@ -672,6 +679,9 @@ impl Client {
             let removed = self.state.pending.map.remove_sync(&rid).map(|(_, tx)| tx);
             if removed.is_none() {
                 let payload = await_pending_response(rx, None, &self.state, rid).await?;
+                if let DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } = req {
+                    crate::client::api::validate_records_for_ops(&payload, batch)?;
+                }
                 let (response, codec, grants) =
                     decode_db_response_checked(&payload, &expected_slots)?;
                 return Ok((crate::visibility::map_response(response)?, codec, grants));
@@ -686,6 +696,9 @@ impl Client {
         let payload = await_pending_response(rx, self.request_timeout, &self.state, rid).await?;
 
         drop(registration_guard);
+        if let DbRequest::Execute { batch, .. } | DbRequest::TxExecute { batch, .. } = req {
+            crate::client::api::validate_records_for_ops(&payload, batch)?;
+        }
         let (response, codec, grants) = decode_db_response_checked(&payload, &expected_slots)?;
         Ok((crate::visibility::map_response(response)?, codec, grants))
     }

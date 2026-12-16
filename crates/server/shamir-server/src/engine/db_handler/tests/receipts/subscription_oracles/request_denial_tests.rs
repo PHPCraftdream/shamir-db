@@ -95,8 +95,7 @@ async fn whole_request_denial(denied_first: bool) {
     assert!(
         matches!(
             &response,
-            DbResponse::Error { code, message }
-                if code == "unknown_table" && message == "table is unavailable"
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "unknown_table" && crate::db_handler::db_fault_parts(&fault).1 == "table is unavailable"
         ),
         "the whole request is denied by the fixed refusal, in either alias order"
     );

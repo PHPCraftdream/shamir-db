@@ -123,8 +123,11 @@ fn navigate_result_value(
             )),
             _ => None,
         },
-        // Unresolved raw msgpack and subscription grants are not navigable.
-        V::Unresolved(_) | V::Grant(_) => None,
+        // Unresolved raw msgpack (FW-2 raw-preserved nested results and
+        // buffered unresolved payloads alike) and subscription grants are
+        // not navigable: a reference cannot navigate into an unresolved
+        // nested value — typed refusal.
+        V::Unresolved(_) | V::UnresolvedRaw(_) | V::Grant(_) => None,
     }
 }
 

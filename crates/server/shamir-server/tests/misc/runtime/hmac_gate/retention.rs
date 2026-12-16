@@ -359,7 +359,8 @@ async fn purge_history_with_correct_hmac_accepted() {
     // Accepted (not an hmac_* rejection) — the op's own semantics (empty
     // table, nothing to purge) are irrelevant to the HMAC gate under test.
     match res {
-        DbResponse::Error { code, .. } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = shamir_server::db_handler::db_fault_parts(&fault);
             assert_ne!(code, "hmac_required");
             assert_ne!(code, "hmac_mismatch");
         }

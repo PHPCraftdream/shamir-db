@@ -65,6 +65,7 @@ fn batch_with(op: BatchOp) -> BatchRequest {
         limits: Default::default(),
         scopes: Vec::new(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     }
 }
 
@@ -249,6 +250,7 @@ fn rv_client_5212ed16_when_guard_and_foreach_are_scanned() {
         limits: Default::default(),
         scopes: Vec::new(),
         interner_epochs: TMap::default(),
+        scopes: Vec::new(),
     };
     assert!(
         batch_has_refs(&guarded),

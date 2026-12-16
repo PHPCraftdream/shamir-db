@@ -76,7 +76,7 @@ fn typed_batch_with(slot: shamir_query_types::read::OpSlot, reply: TypedReplyDto
     results.insert(
         slot,
         QueryResult {
-            records: vec![QueryRecord::TypedReply(reply)],
+            records: vec![QueryRecord::TypedReply(Box::new(reply))],
             ..QueryResult::default()
         },
     );
@@ -180,7 +180,7 @@ async fn valid_receipt_is_accepted() {
 #[tokio::test]
 async fn missing_alias_is_exact_static_refusal() {
     let valid_reply =
-        QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
+        QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
             export_id: "job-1".into(),
             phase: ExportPhase::Exporting,
             sections: 2,
@@ -188,7 +188,7 @@ async fn missing_alias_is_exact_static_refusal() {
             bytes: 4096,
             artifact_name: None,
             failure: None,
-        }));
+        })));
     let err = scripted_status(batch_with(SLOT_OTHER, valid_reply))
         .await
         .expect_err("missing slot must refuse");
@@ -207,15 +207,17 @@ async fn missing_alias_is_exact_static_refusal() {
 async fn extra_result_alias_is_exact_static_refusal() {
     let mut reply = batch_with(
         SLOT,
-        QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
-            export_id: "job-1".into(),
-            phase: ExportPhase::Exporting,
-            sections: 2,
-            items: 40,
-            bytes: 4096,
-            artifact_name: None,
-            failure: None,
-        })),
+        QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(
+            ExportStatusReceipt {
+                export_id: "job-1".into(),
+                phase: ExportPhase::Exporting,
+                sections: 2,
+                items: 40,
+                bytes: 4096,
+                artifact_name: None,
+                failure: None,
+            },
+        ))),
     );
     let DbResponse::Batch { response } = &mut reply else {
         panic!("fixture is a batch")
@@ -241,15 +243,17 @@ async fn extra_result_alias_is_exact_static_refusal() {
 async fn two_records_are_exact_static_refusal() {
     let mut reply = batch_with(
         SLOT,
-        QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
-            export_id: "job-1".into(),
-            phase: ExportPhase::Exporting,
-            sections: 2,
-            items: 40,
-            bytes: 4096,
-            artifact_name: None,
-            failure: None,
-        })),
+        QueryRecord::TypedReply(Box::new(TypedReplyDto::ExportStatusReceipt(
+            ExportStatusReceipt {
+                export_id: "job-1".into(),
+                phase: ExportPhase::Exporting,
+                sections: 2,
+                items: 40,
+                bytes: 4096,
+                artifact_name: None,
+                failure: None,
+            },
+        ))),
     );
     let DbResponse::Batch { response } = &mut reply else {
         panic!("fixture is a batch")
@@ -260,8 +264,8 @@ async fn two_records_are_exact_static_refusal() {
         .expect("seeded result");
     result
         .records
-        .push(QueryRecord::TypedReply(TypedReplyDto::ExportStatusReceipt(
-            ExportStatusReceipt {
+        .push(QueryRecord::TypedReply(Box::new(
+            TypedReplyDto::ExportStatusReceipt(ExportStatusReceipt {
                 export_id: "job-1".into(),
                 phase: ExportPhase::Exporting,
                 sections: 2,
@@ -270,7 +274,7 @@ async fn two_records_are_exact_static_refusal() {
                 artifact_name: None,
                 failure: None,
             },
-        )));
+        )))));
     let err = scripted_status(reply)
         .await
         .expect_err("two records must refuse");

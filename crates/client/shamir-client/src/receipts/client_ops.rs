@@ -217,8 +217,10 @@ pub(crate) fn decode_changes_since(
             "changes_since result carries no payload record".into(),
         ));
     };
-    if let QueryRecord::TypedReply(TypedReplyDto::ChangesSinceResponse(value)) = record {
-        return Ok(value.clone());
+    if let QueryRecord::TypedReply(reply) = record {
+        if let TypedReplyDto::ChangesSinceResponse(value) = &**reply {
+            return Ok(value.clone());
+        }
     }
     if codec == BodyCodec::Numeric {
         return Err(ClientError::Protocol(

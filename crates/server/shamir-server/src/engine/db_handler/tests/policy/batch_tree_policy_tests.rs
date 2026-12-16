@@ -132,7 +132,8 @@ async fn execute(handler: &ShamirDbHandler, session: &Session, batch: BatchReque
 
 fn error(response: DbResponse, expected: &str, alias: &str) {
     match response {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, expected, "{message}");
             // Quoted, so a container message that merely says "is a write" cannot match.
             assert!(

@@ -10,13 +10,14 @@
 //!   round-trip produced (for converter-supported values, both produce the
 //!   same `QueryValue`).
 
+use shamir_query_types::filter::filter_value::ReactiveEventField;
 use shamir_query_types::filter::{Cond, Filter, FilterValue, FnCall, MAX_FILTER_DEPTH};
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
 use shamir_query_types::write::DVal;
 
 use crate::dict::{DictError, FieldResolver};
 use crate::val::col;
-use crate::write::{doc, filter_value_to_dval};
+use crate::write::{doc, filter_value_to_dval, BuilderError};
 
 // ── dictionary scope ────────────────────────────────────────────────
 
@@ -265,5 +266,84 @@ fn rv_query_builder_20d9732a_cond_condition_counts_toward_total_depth() {
             e.to_string().contains("MAX_FILTER_DEPTH"),
             "unexpected error: {e}"
         ),
+    }
+}
+
+/// A top-level reactive value is a refusal, not a stored literal
+/// (field-ID wire row 4: Reactive is a guard/event builtin, never a
+/// stored document value).
+///
+/// Failing-on-old mechanism: the old `Doc::set` matched `Reactive` only
+/// at the top level of the value — the nested tests below fail against
+/// the old top-level-only check, and this one pins the refusal kind.
+#[test]
+fn doc_set_reactive_top_level_is_refused() {
+    let fv = FilterValue::Reactive {
+        field: ReactiveEventField::Key,
+    };
+    match doc().set("f", fv) {
+        Ok(_) => panic!("a reactive value must be refused"),
+        Err(BuilderError::FieldValueCodec(_)) => {}
+        Err(e) => panic!("unexpected error kind: {e}"),
+    }
+}
+
+/// A reactive value nested inside an array must also be refused — the
+/// refusal is recursive over the whole value tree.
+#[test]
+fn doc_set_reactive_nested_in_array_is_refused() {
+    let fv = FilterValue::Array(vec![
+        FilterValue::Int(1),
+        FilterValue::Reactive {
+            field: ReactiveEventField::Op,
+        },
+    ]);
+    match doc().set("f", fv) {
+        Ok(_) => panic!("a reactively nested value must be refused"),
+        Err(BuilderError::FieldValueCodec(_)) => {}
+        Err(e) => panic!("unexpected error kind: {e}"),
+    }
+}
+
+/// A reactive value hidden behind a `$cond` branch or a `$fn` argument
+/// must also be refused: the recursive walk covers the embedded
+/// condition tree and expression arguments.
+#[test]
+fn doc_set_reactive_nested_in_cond_and_fncall_is_refused() {
+    let cond = FilterValue::Cond {
+        cond: Box::new(Cond::new(
+            Filter::Eq {
+                field: FieldTarget::Source(
+                    IdPath::new(vec![fid("active")]).expect("nonempty path"),
+                ),
+                value: FilterValue::Bool(true),
+            },
+            FilterValue::Reactive {
+                field: ReactiveEventField::Table,
+            },
+            FilterValue::String("f".to_string()),
+        )),
+    };
+    match doc().set("f", cond) {
+        Ok(_) => panic!("a reactive `then` branch must be refused"),
+        Err(BuilderError::FieldValueCodec(_)) => {}
+        Err(e) => panic!("unexpected error kind: {e}"),
+    }
+
+    let fncall = FilterValue::FnCall {
+        call: FnCall::complex(
+            "COALESCE",
+            vec![
+                FilterValue::Int(1),
+                FilterValue::Reactive {
+                    field: ReactiveEventField::CommitVersion,
+                },
+            ],
+        ),
+    };
+    match doc().set("g", fncall) {
+        Ok(_) => panic!("a reactive `$fn` argument must be refused"),
+        Err(BuilderError::FieldValueCodec(_)) => {}
+        Err(e) => panic!("unexpected error kind: {e}"),
     }
 }

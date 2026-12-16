@@ -28,7 +28,8 @@ async fn create_cursor_rejects_page_size_zero() {
     let resp = send(&handler, &session, create_cursor_req(query, 0)).await;
 
     match resp {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_page_size");
             assert!(
                 message.contains('0'),
@@ -72,7 +73,7 @@ async fn fetch_next_rejects_page_size_zero_and_cursor_survives() {
     // A bad FetchNext(page_size=0) is a clean error...
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 0)).await;
     match resp {
-        DbResponse::Error { code, .. } => assert_eq!(code, "invalid_page_size"),
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "invalid_page_size") },
         other => panic!("expected invalid_page_size, got {other:?}"),
     }
 
@@ -112,7 +113,8 @@ async fn create_cursor_rejects_page_size_above_configured_max() {
     let resp = send(&handler, &session, create_cursor_req(query, 11)).await;
 
     match resp {
-        DbResponse::Error { code, message } => {
+        DbResponse::Error { fault } => {
+        let (code, message) = crate::db_handler::db_fault_parts(&fault);
             assert_eq!(code, "invalid_page_size");
             assert!(
                 message.contains("10"),
@@ -154,7 +156,7 @@ async fn fetch_next_rejects_page_size_above_configured_max() {
 
     let resp = send(&handler, &session, fetch_next_req(cursor_id, 11)).await;
     match resp {
-        DbResponse::Error { code, .. } => assert_eq!(code, "invalid_page_size"),
+        DbResponse::Error { fault } => { let (code, message) = crate::db_handler::db_fault_parts(&fault); assert_eq!(code, "invalid_page_size") },
         other => panic!("expected invalid_page_size, got {other:?}"),
     }
 
@@ -487,7 +489,7 @@ async fn keyset_tie_run_exceeding_ceiling_does_not_livelock() {
                      livelock signature (stuck at the keyset ceiling with zero progress)"
                 );
             }
-            DbResponse::Error { code, .. } if code == "cursor_tie_run_too_large" => {
+            DbResponse::Error { ref fault } if crate::db_handler::db_fault_label(&fault) == "cursor_tie_run_too_large" => {
                 // Acceptable minimum per the brief: a distinct, actionable
                 // error instead of a silent infinite loop.
                 hit_tie_run_error = true;
