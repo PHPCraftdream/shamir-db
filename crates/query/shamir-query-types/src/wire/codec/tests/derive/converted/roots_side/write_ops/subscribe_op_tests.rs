@@ -24,14 +24,12 @@ const SOURCE_ALL: &[u8] = &[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02
 const SOURCE_PUT: &[u8] = &[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x01];
 const SOURCE_DELETE: &[u8] = &[0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x02];
 
-/// The optional `filter` at member 4: {0 table, 2 events, 4 filter: the byte-for-byte copy of the 22-byte
-/// Filter Eq golden (`read_side/filter/filter_tests.rs`, also pinned inside
-/// execute FRAME B of `roots_side/execute_oracle_tests.rs`).
-/// 33 bytes; recount 1: 1 header + 7 (id0) + 2 (id2) + 23 (id4 + golden) = 33.
+/// The optional `filter` at member 4: {0 table, 2 events, 4 filter: a numeric
+/// Filter Eq golden with Source path [FieldId(2)].
+/// 27 bytes; recount 1: 1 header + 7 (id0) + 2 (id2) + 17 (id4 + golden) = 27.
 const SOURCE_FILTER: &[u8] = &[
     0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x02, 0x00, 0x04, 0x81, 0x00, 0x82, 0x00, 0x91,
-    0xa6, b's', b't', b'a', b't', b'u', b's', 0x01, 0x81, 0x05, 0xa6, b'a', b'c', b't', b'i', b'v',
-    b'e',
+    0x02, 0x01, 0x81, 0x05, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
 ];
 
 fn source() -> SubscriptionSource {
@@ -129,7 +127,7 @@ fn subscribe_op_exact_numeric_bytes_cover_defaults_and_holes() {
         ..source()
     };
     assert_eq!(wire_encode(&filtered).unwrap(), SOURCE_FILTER);
-    assert_eq!(SOURCE_FILTER.len(), 33);
+    assert_eq!(SOURCE_FILTER.len(), 27);
     assert_eq!(
         wire_decode::<SubscriptionSource>(SOURCE_FILTER).unwrap(),
         filtered

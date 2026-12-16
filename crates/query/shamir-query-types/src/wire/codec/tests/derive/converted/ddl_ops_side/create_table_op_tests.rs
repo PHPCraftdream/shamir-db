@@ -60,18 +60,16 @@ const FULL_NAMED: &[u8] = &[
     b'e', b'n', b't', b'i', b'o', b'n', 0x82, 0xac, b'm', b'a', b'x', b'_', b'a', b'g', b'e', b'_',
     b's', b'e', b'c', b's', 0xcd, 0x0e, 0x10, 0xa9, b'm', b'a', b'x', b'_', b'c', b'o', b'u', b'n',
     b't', 0x00, 0xa6, b's', b'c', b'h', b'e', b'm', b'a', 0x91, 0x84, 0xa4, b'p', b'a', b't', b'h',
-    0x91, 0xa4, b'n', b'a', b'm', b'e', 0xa4, b't', b'y', b'p', b'e', 0xa6, b's', b't', b'r', b'i',
-    b'n', b'g', 0xa8, b'r', b'e', b'q', b'u', b'i', b'r', b'e', b'd', 0xc3, 0xa7, b'm', b'i', b'n',
-    b'_', b'l', b'e', b'n', 0x02,
+    0x91, 0x01, 0x01, 0xa6, b's', b't', b'r', b'i', b'n', b'g',
 ];
 const FULL_NUMERIC: &[u8] = &[
     0x85, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0xa3, b'h', b'o', b't', 0x02, 0xc3, 0x03,
-    0x82, 0x00, 0xcd, 0x0e, 0x10, 0x01, 0x00, 0x04, 0x91, 0x84, 0x00, 0x91, 0xa4, b'n', b'a', b'm',
-    b'e', 0x01, 0xa6, b's', b't', b'r', b'i', b'n', b'g', 0x03, 0xc3, 0x0a, 0x02,
+    0x82, 0x00, 0xcd, 0x0e, 0x10, 0x01, 0x00, 0x04, 0x91, 0x84, 0x00, 0x91, 0x01, 0x01, 0xa6, b's',
+    b't', b'r', b'i', b'n', b'g', 0x03, 0xc3, 0x0a, 0x02,
 ];
 
 #[test]
-fn create_table_op_minimal_has_exact_numeric_and_named_bytes() {
+fn create_table_op_minimal_has_exact_numeric_bytes_and_named_refusal() {
     let value = minimal();
     assert_eq!(wire_encode(&value).unwrap(), MINIMAL_NUMERIC);
     assert!(rmp_serde::to_vec_named(&value).is_err());
@@ -84,7 +82,7 @@ fn create_table_op_minimal_has_exact_numeric_and_named_bytes() {
 }
 
 #[test]
-fn create_table_op_fully_populated_has_exact_numeric_and_named_bytes() {
+fn create_table_op_fully_populated_has_exact_numeric_bytes_and_named_refusal() {
     let value = full();
     assert_eq!(wire_encode(&value).unwrap(), FULL_NUMERIC);
     assert!(rmp_serde::to_vec_named(&value).is_err());

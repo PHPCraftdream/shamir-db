@@ -137,7 +137,7 @@ fn foreign_key() -> ForeignKeyDto {
 /// 70 bytes; recount: map16 header (3)
 /// + [00+c3=2][01+c2=2][02+c3=2][03+81 00 05=4][04+81 00 09=4][05+03=2]
 /// + [06+07=2][07+01=2][08+92 01 a1"x"=5][09+81 02 2a=4][0a+a3"int"=5]
-/// + [0b+a1"s"=3][0c+a4"uuid"=6][0d+82 00 91 01 01 a1">"=8]
+/// + [0b+a1"s"=3][0c+a4"uuid"=6][0d+82 00 91 02 01 a1">"=8]
 /// + [0e+83 00 a1"t" 01 91 03 02 01=10][0f+c3=2][10+c3=2][11+c3=2].
 const FULL_NUMERIC: &[u8] = &[
     0xde, 0x00, 0x12, //
@@ -154,7 +154,7 @@ const FULL_NUMERIC: &[u8] = &[
     0x0a, 0xa3, b'i', b'n', b't', // array_of: "int"
     0x0b, 0xa1, b's', // scalar: "s"
     0x0c, 0xa4, b'u', b'u', b'i', b'd', // format: "uuid"
-    0x0d, 0x82, 0x00, 0x91, 0x01, 0x01, 0xa1, b'>', // compare (one-segment IdPath)
+    0x0d, 0x82, 0x00, 0x91, 0x02, 0x01, 0xa1, b'>', // compare other field id 2
     0x0e, 0x83, 0x00, 0xa1, b't', 0x01, 0x91, 0x03, 0x02,
     0x01, // foreign_key (one-segment ref path)
     0x0f, 0xc3, // unique: true
@@ -177,8 +177,9 @@ fn full_constraints() -> ConstraintsDto {
         value.array_of = Some("int".to_string());
         value.scalar = Some("s".to_string());
         value.format = Some("uuid".to_string());
+        let other = id_path(2);
         value.compare = Some(CompareDto {
-            other: id_path(2),
+            other,
             op: ">".to_string(),
         });
         value.foreign_key = Some(foreign_key());
@@ -262,7 +263,7 @@ fn single_member_cases() -> Vec<(ConstraintsDto, &'static [u8])> {
                     op: ">".to_string(),
                 })
             }),
-            &[0x81, 0x0d, 0x82, 0x00, 0x91, 0x01, 0x01, 0xa1, b'>'],
+            &[0x81, 0x0d, 0x82, 0x00, 0x91, 0x02, 0x01, 0xa1, b'>'],
         ),
         // 14 foreign_key: 1 + [0e + 83 00 a1"t" 01 91 03 02 01] = 11 bytes
         // (on_delete Restrict = index 1; on_update NoAction skipped).
@@ -333,7 +334,7 @@ fn constraints_dto_named_matches_twin_for_every_member_and_full() {
             let legacy_named = if value.compare.is_some() {
                 &[
                     0x81, 0xa7, b'c', b'o', b'm', b'p', b'a', b'r', b'e', 0x82, 0xa5, b'o', b't',
-                    b'h', b'e', b'r', 0x91, 0xa1, b'b', 0xa2, b'o', b'p', 0xa1, b'>',
+                    b'h', b'e', b'r', 0x91, 0xa1, b'x', 0xa2, b'o', b'p', 0xa1, b'>',
                 ][..]
             } else {
                 &[

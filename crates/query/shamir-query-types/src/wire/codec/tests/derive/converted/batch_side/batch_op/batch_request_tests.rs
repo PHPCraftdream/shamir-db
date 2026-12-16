@@ -50,25 +50,24 @@ fn batch_request_numeric_operation_slots_round_trip() {
 }
 
 #[test]
+fn batch_request_refuses_local_name_on_wire() {
+    let mut request = request_with(TMap::default());
+    request.name = Some("debug-only".into());
+    let named = rmp_serde::to_vec_named(&request).unwrap();
+    assert!(!named.windows(10).any(|window| window == b"debug-only"));
+    let with_local_name = [0x83, 0x00, 0x00, 0x01, 0xa1, b'x', 0x07, 0x80];
+    assert!(wire_decode::<BatchRequest>(&with_local_name).is_err());
+    assert!(!is_wire_mode());
+}
+#[test]
 fn batch_request_numeric_rejects_unknown_container_field_ids() {
-    // {0: nil, 13: nil}: id 13 is outside the 13 declared BatchRequest fields
-    // and the container has deny_unknown_fields.
+    // {0: nil, 13: nil}: id 13 is outside the 13 declared fields.
     let unknown_field = [0x82, 0x00, 0xc0, 0x0d, 0xc0];
     assert!(matches!(
         wire_decode::<BatchRequest>(&unknown_field),
         Err(StrictIdsError::Decode(_))
     ));
-    // {0: 0, 1: "x", 7: {}}: a complete BatchRequest with required id and
-    // queries, but the local-only name member is forbidden on the wire.
-    let skipped_name = [0x83, 0x00, 0x00, 0x01, 0xa1, b'x', 0x07, 0x80];
-    assert!(matches!(
-        wire_decode::<BatchRequest>(&skipped_name),
-        Err(StrictIdsError::Decode(_))
-    ));
-    assert!(
-        !is_wire_mode(),
-        "wire mode must be restored after the error"
-    );
+    assert!(!is_wire_mode());
 }
 
 #[test]

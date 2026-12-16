@@ -442,16 +442,26 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
             "{variant}: numeric form must start with the map marker and declaration id"
         );
         let named = rmp_serde::to_vec_named(value);
-        if *variant != "Insert" {
-            let named = named.unwrap();
+        let named_only_refusal = matches!(
+            *variant,
+            "Read"
+                | "Update"
+                | "Set"
+                | "Delete"
+                | "CreateIndex"
+                | "CreateTable"
+                | "SetTableSchema"
+                | "Batch"
+                | "ForEach"
+        );
+        if named_only_refusal || *variant == "Insert" {
+            assert!(named.is_err(), "{variant}: named form must be refused");
+        } else {
+            let named = named.expect("non-numeric-only BatchOp named form");
             assert_eq!(
                 rmp_serde::from_slice::<crate::batch::BatchOp>(&named).unwrap(),
-                *value,
-                "{variant}: named bytes must keep decoding"
+                *value
             );
-        } else {
-            // BatchOp requires numeric wire encoding for Insert.
-            assert!(named.is_err(), "Insert named serialization must be refused");
         }
         match blocked_type(variant) {
             // Blocked variant: only the id prefix and the named bytes above are

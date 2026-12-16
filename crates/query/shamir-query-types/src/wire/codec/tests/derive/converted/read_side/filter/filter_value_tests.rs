@@ -96,13 +96,37 @@ fn cases() -> Vec<(FilterValue, u8, &'static [u8], &'static [u8])> {
             &[0x81, 0x0c, 0x81, 0x00, 0x01],
             &[],
         ),
+        (
+            FilterValue::LiteralKey {
+                key: FieldId::new(17).unwrap(),
+            },
+            13,
+            &[0x81, 0x0d, 0x81, 0x00, 0x11],
+            &[],
+        ),
+        (
+            FilterValue::Navigation {
+                steps: vec![crate::read::NavStep::Field(FieldId::new(17).unwrap())],
+            },
+            14,
+            &[0x81, 0x0e, 0x81, 0x00, 0x91, 0x81, 0x00, 0x11],
+            &[],
+        ),
+        (
+            FilterValue::LiteralDocument {
+                value: Box::new(crate::ops::write::DVal::Int(1)),
+            },
+            15,
+            &[0x81, 0x0f, 0x81, 0x00, 0x01],
+            &[],
+        ),
     ]
 }
 
 #[test]
 fn all_filter_value_ids_round_trip_and_preserve_numeric_bytes() {
     let cases = cases();
-    assert_eq!(cases.len(), 11);
+    assert_eq!(cases.len(), 15);
     for (value, id, numeric_golden, named_golden) in cases {
         let numeric = wire_encode(&value).unwrap();
         assert_eq!(numeric, numeric_golden, "FilterValue id {id}");
@@ -113,7 +137,7 @@ fn all_filter_value_ids_round_trip_and_preserve_numeric_bytes() {
         }
         assert_eq!(wire_decode::<FilterValue>(numeric_golden).unwrap(), value);
         let named = rmp_serde::to_vec_named(&value);
-        if id == 11 || id == 8 || id == 12 {
+        if matches!(id, 8 | 11 | 12 | 13 | 14 | 15) {
             assert!(
                 named.is_err(),
                 "wire-only FilterValue variant must refuse named codec"
@@ -156,10 +180,8 @@ fn filter_value_field_ref_uses_numeric_tag_seven_and_refuses_named_codec() {
     assert_eq!(wire_encode(&value).unwrap(), NUMERIC);
     assert_eq!(wire_decode::<FilterValue>(NUMERIC).unwrap(), value);
     assert!(rmp_serde::to_vec_named(&value).is_err());
-    assert!(rmp_serde::from_slice::<FilterValue>(&[
-        0x81, 0xa4, b'$', b'r', b'e', b'f', 0x91, 0x11
-    ])
-    .is_err());
+    let named_path = &[0x91, 0xa1, b'x'];
+    assert!(wire_decode::<FilterValue>(named_path).is_err());
     assert!(!crate::wire::codec::is_wire_mode());
 }
 
@@ -183,7 +205,7 @@ fn filter_value_uses_shared_typed_error_contract() {
 fn every_filter_value_marker_has_complete_numeric_bytes() {
     for (value, id, bytes, _) in cases()
         .into_iter()
-        .filter(|(_, id, _, _)| *id >= 7 && *id <= 12)
+        .filter(|(_, id, _, _)| *id >= 7 && *id <= 15)
     {
         assert_eq!(wire_encode(&value).unwrap(), bytes, "marker id {id}");
         assert_eq!(wire_decode::<FilterValue>(bytes).unwrap(), value);

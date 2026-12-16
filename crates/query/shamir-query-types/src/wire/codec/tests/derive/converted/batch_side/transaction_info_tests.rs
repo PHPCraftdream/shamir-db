@@ -129,7 +129,7 @@ fn transaction_info_numeric_decoder_rejects_malformed_fields_and_validation() {
     assert!(!is_wire_mode());
 
     // Committed without visibility, and the indeterminate reason and version rules.
-    let committed_without_visibility = [0x82, 0x00, 0x01, 0x01, 0x00];
+    let committed_without_visibility = [0x84, 0x00, 0x01, 0x01, 0x00, 0x07, 0xc3];
     let indeterminate_with_reason = [0x83, 0x00, 0x01, 0x01, 0x02, 0x02, 0x81, 0x00, 0x06];
     let indeterminate_without_commit_version = [0x82, 0x00, 0x01, 0x01, 0x02];
     let unknown_status = [0x82, 0x00, 0x01, 0x01, 0x03];
@@ -194,23 +194,18 @@ fn transaction_info_numeric_visibility_field_keeps_id_eight() {
         visibility: Some(VisibilityState::Visible),
     };
     let visible_numeric = [0x84, 0x00, 0x02, 0x01, 0x00, 0x07, 0xc3, 0x08, 0x00];
+    // Named status aliases are retired; numeric status values are 0, 1, 2.
     let visible_named = [
-        0x84, 0xa5, b't', b'x', b'_', b'i', b'd', 0x02, 0xa6, b's', b't', b'a', b't', b'u', b's',
-        0xa9, b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd', 0xac, b'm', b'a', b't', b'e',
-        b'r', b'i', b'a', b'l', b'i', b'z', b'e', b'd', 0xc3, 0xaa, b'v', b'i', b's', b'i', b'b',
-        b'i', b'l', b'i', b't', b'y', 0x81, 0xa5, b's', b't', b'a', b't', b'e', 0xa7, b'v', b'i',
-        b's', b'i', b'b', b'l', b'e',
+        0x84, 0x00, 0x02, 0x01, 0xa9, b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd',
     ];
+    assert!(wire_decode::<TransactionInfo>(&visible_named).is_err());
+
     assert_eq!(wire_encode(&visible).unwrap(), visible_numeric);
     assert_eq!(
         wire_decode::<TransactionInfo>(&visible_numeric).unwrap(),
         visible
     );
-    assert_eq!(rmp_serde::to_vec_named(&visible).unwrap(), visible_named);
-    assert_eq!(
-        rmp_serde::from_slice::<TransactionInfo>(&visible_named).unwrap(),
-        visible
-    );
+    assert!(rmp_serde::to_vec_named(&visible).is_err());
 
     // Pending: variant 1 of VisibilityState, payload ids visible_through=0, blocking_version=1,
     // reason=2 (Timeout is unit variant 0 of the reason enum).

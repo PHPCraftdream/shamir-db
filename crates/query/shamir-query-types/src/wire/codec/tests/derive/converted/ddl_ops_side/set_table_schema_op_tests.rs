@@ -49,15 +49,14 @@ const FULL_NAMED: &[u8] = &[
     0x84, 0xb0, b's', b'e', b't', b'_', b't', b'a', b'b', b'l', b'e', b'_', b's', b'c', b'h', b'e',
     b'm', b'a', 0xa5, b'u', b's', b'e', b'r', b's', 0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm', b'a',
     b'i', b'n', 0xa6, b's', b'c', b'h', b'e', b'm', b'a', 0x91, 0x84, 0xa4, b'p', b'a', b't', b'h',
-    0x91, 0xa4, b'n', b'a', b'm', b'e', 0xa4, b't', b'y', b'p', b'e', 0xa6, b's', b't', b'r', b'i',
-    b'n', b'g', 0xa8, b'r', b'e', b'q', b'u', b'i', b'r', b'e', b'd', 0xc3, 0xa7, b'm', b'i', b'n',
-    b'_', b'l', b'e', b'n', 0x02, 0xb0, b'e', b'x', b'p', b'e', b'c', b't', b'e', b'd', b'_', b'v',
-    b'e', b'r', b's', b'i', b'o', b'n', 0x03,
+    0x91, 0x01, 0xa6, b's', b't', b'r', b'i', b'n', b'g', 0xa8, b'r', b'e', b'q', b'u', b'i', b'r',
+    b'e', b'd', 0xc3, 0xa7, b'm', b'i', b'n', b'_', b'l', b'e', b'n', 0x02, 0xb0, b'e', b'x', b'p',
+    b'e', b'c', b't', b'e', b'd', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n', 0x03,
 ];
 const FULL_NUMERIC: &[u8] = &[
     0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0xa4, b'm', b'a', b'i', b'n', 0x02, 0x91,
-    0x84, 0x00, 0x91, 0xa4, b'n', b'a', b'm', b'e', 0x01, 0xa6, b's', b't', b'r', b'i', b'n', b'g',
-    0x03, 0xc3, 0x0a, 0x02, 0x03, 0x03,
+    0x84, 0x00, 0x91, 0x01, 0x01, 0xa6, b's', b't', b'r', b'i', b'n', b'g', 0x03, 0xc3, 0x0a, 0x02,
+    0x03, 0x03,
 ];
 
 #[test]

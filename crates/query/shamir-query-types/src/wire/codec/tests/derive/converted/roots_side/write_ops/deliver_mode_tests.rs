@@ -10,46 +10,30 @@ use shamir_collections::TMap;
 /// The BatchRequest subframe copied BYTE-FOR-BYTE from the existing numeric
 /// execute golden: `roots_side/execute_oracle_tests.rs` fn `frame_c_numeric`
 /// (lines 589-611), `frame_c_numeric()[11..]` — the full `DbRequest::Execute`
-/// FRAME C batch (89 bytes; the root + Execute payload prefix is 11 bytes:
-/// 81 02 | 83 00 04 | 01 a3"db0" | 02). The subframe composes the existing
-/// goldens READ_QUERY_PLAIN_NUMERIC (lines 298-300),
-/// FILTER_IS_NULL_NUMERIC (lines 304-306) and LIMITS_NUMERIC (lines 207-219)
-/// exactly as the oracle file assembles them.
-/// 89 bytes; recount 1: 86 | 00 c0 | 02 c2 | 07 | 81 a1"w" | 83 00 81 00
-/// with READ_QUERY_PLAIN(15), then 01 c3, 03, FILTER_IS_NULL(12), 08 c2 0a,
-/// LIMITS(41) and 0c 00: 1+2+2+1+3+4+15+2+1+12+3+41+2 = 89; recount 2:
-/// the copied list holds 89 entries, and `wire_encode` of the reconstructed
-/// value below must reproduce it exactly.
+/// FRAME C batch (81 bytes; root and Execute prefix are 11 bytes). Numeric field IDs and slot 0.
 const EXECUTE_FRAME_C_BATCH: &[u8] = &[
     0x86, //
     0x00, 0xc0, //
     0x02, 0xc2, //
     0x07, //
-    0x81, 0xa1, b'w', //
+    0x81, 0x00, // numeric query slot 0 per §7
     0x83, 0x00, 0x81, 0x00, //
     0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01,
     0xc2, //
     0x01, 0xc3, //
     0x03, //
-    0x81, 0x09, 0x81, 0x00, 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e', //
+    0x81, 0x09, 0x81, 0x00, 0x91, 0x15, // FieldId(21)
     0x08, 0xc2, 0x0a, //
     0x8a, 0x00, 0x32, 0x01, 0x0a, 0x02, 0x1e, 0x03, 0xce, 0x00, 0xa0, 0x00, 0x00, 0x04, 0x04, 0x05,
     0xcd, 0x03, 0xe8, 0x06, 0xcd, 0x27, 0x10, 0x07, 0xce, 0x00, 0x0f, 0x42, 0x40, 0x08, 0xce, 0x00,
     0x01, 0x86, 0xa0, 0x09, 0xce, 0x00, 0x0f, 0x42, 0x40, //
     0x0c, 0x00,
 ];
-
-/// The BatchRequest value the copied subframe decodes to, reconstructed from
-/// the EXISTING sample shape of `execute_oracle_tests.rs`: its `batch()`
-/// helper (lines 150-166) with the single `when_entry()` alias "w"
-/// (lines 123-130 + 113-121). `ReadQuery::new("users")` is the sample whose
-/// numeric bytes the oracle pins as READ_QUERY_PLAIN_NUMERIC, and the batch
-/// helper fixes id Null, transactional false, return_all false, default
-/// limits, result_encoding Name — the six written ids {0, 2, 7, 8, 10, 12}.
+/// The BatchRequest value uses a sole read query at numeric OpSlot 0 per §7.
 fn frame_c_batch_value() -> BatchRequest {
     let mut queries = TMap::default();
     queries.insert(
-        crate::read::OpSlot(2),
+        crate::read::OpSlot(0),
         QueryEntry {
             op: BatchOp::Read(ReadQuery::new("users")),
             return_result: true,
@@ -94,16 +78,12 @@ fn deliver_mode_variants_have_exact_numeric_bytes() {
         DeliverMode::Keys
     );
 
-    // Newtype Batch: the payload is the EXISTING execute FRAME C batch
-    // subframe (copied byte-for-byte above, reconstructed from the same
-    // sample shape): {2: {0: <EXECUTE_FRAME_C_BATCH>}}.
-    // 93 bytes; recount 1: 2 + (1 + 1 + 89) = 93; recount 2: [81 02] + [81 00]
-    // + [89].
+    // Newtype Batch: {2: {0: <EXECUTE_FRAME_C_BATCH>}}; 82 bytes total.
     let batch = frame_c_batch_value();
     // The copy is proven byte-for-byte: encoding the reconstructed value
     // reproduces the copied subframe exactly.
     assert_eq!(wire_encode(&batch).unwrap(), EXECUTE_FRAME_C_BATCH);
-    assert_eq!(EXECUTE_FRAME_C_BATCH.len(), 89);
+    assert_eq!(EXECUTE_FRAME_C_BATCH.len(), 82);
     assert_eq!(
         wire_decode::<BatchRequest>(EXECUTE_FRAME_C_BATCH).unwrap(),
         batch
@@ -122,7 +102,7 @@ fn deliver_mode_variants_have_exact_numeric_bytes() {
         ]
         .concat()
     );
-    assert_eq!(batch_frame.len(), 93, "2 + 2 + 89");
+    assert_eq!(batch_frame.len(), 86, "2 + 2 + 82");
     assert_eq!(
         wire_decode::<DeliverMode>(&batch_frame).unwrap(),
         DeliverMode::Batch(sub)
@@ -181,7 +161,7 @@ fn deliver_mode_enum_rejects_frames_with_derived_decode_classes() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn deliver_mode_call_has_exact_numeric_and_named_bytes() {
+fn deliver_mode_call_numeric_bytes_and_named_refusal() {
     // Plain call, empty params (id-1 hole), default repo written explicitly:
     // CALL_NUMERIC.len() = 13. Recount (1): 81 03 | 82 | 00 a2"fn" | 02
     // a4"main" = 2+1+4+6 = 13. Recount (2): root map + variant id 3 +
@@ -216,29 +196,13 @@ fn deliver_mode_call_has_exact_numeric_and_named_bytes() {
     assert_eq!(decoded, DeliverMode::Call(call.clone()));
     assert_eq!(wire_encode(&decoded).unwrap(), CALL_NUMERIC);
 
-    // Named bytes for the same value: {"call": {"call": "fn", "repo":
-    // "main"}} — CALL_NAMED.len() = 25. Recount (1): 81 a4"call" | 82 |
-    // a4"call" a2"fn" | a4"repo" a4"main" = 6+1+8+10 = 25. Recount (2):
-    // outer 1+5 + inner 1 + 4+3 + 5+6 = 25 bytes for const CALL_NAMED.
-    const CALL_NAMED_LEN: usize = 25;
     const CALL_NAMED: &[u8] = &[
         0x81, 0xa4, b'c', b'a', b'l', b'l', 0x82, 0xa4, b'c', b'a', b'l', b'l', 0xa2, b'f', b'n',
         0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm', b'a', b'i', b'n',
     ];
-    assert_eq!(
-        rmp_serde::to_vec_named(&DeliverMode::Call(call.clone())).unwrap(),
-        CALL_NAMED
-    );
-    assert_eq!(CALL_NAMED.len(), CALL_NAMED_LEN);
-    assert_eq!(
-        rmp_serde::from_slice::<DeliverMode>(CALL_NAMED).unwrap(),
-        DeliverMode::Call(call.clone())
-    );
-    // The strict codec still refuses the named bytes.
-    assert!(matches!(
-        wire_decode::<DeliverMode>(CALL_NAMED),
-        Err(e) if typed_error_contract::matches(&e, Expected::InvalidIdentifier)
-    ));
+    // Named DeliverMode frames are retired; preserve numeric positive coverage.
+    assert!(rmp_serde::to_vec_named(&DeliverMode::Call(call.clone())).is_err());
+    assert!(rmp_serde::from_slice::<DeliverMode>(CALL_NAMED).is_err());
 
     // Call WITH one positional parameter (FilterValue::Int(7) -> {2: 7}):
     // params id 1 is filled; CALL_PARAMS_NUMERIC.len() = 18. Recount (1):
@@ -264,22 +228,14 @@ fn deliver_mode_call_has_exact_numeric_and_named_bytes() {
         DeliverMode::Call(call_params.clone())
     );
 
-    // Named bytes with the parameter (named FilterValue::Int is the bare
-    // 0x07): CALL_PARAMS_NAMED.len() = 34. Recount (1): 81 a4"call" | 83 |
-    // a4"call" a2"fn" | a6"params" 91 07 | a4"repo" a4"main" =
-    // 6+1+8+9+10 = 34. Recount (2): 1+5 + 1 + 5+3 + 7+2 + 5+5 = 34 bytes
-    // for const CALL_PARAMS_NAMED.
-    const CALL_PARAMS_NAMED_LEN: usize = 34;
+    // Named DeliverMode encoding is retired even when the CallOp is populated.
+    assert!(rmp_serde::to_vec_named(&DeliverMode::Call(call_params)).is_err());
     const CALL_PARAMS_NAMED: &[u8] = &[
         0x81, 0xa4, b'c', b'a', b'l', b'l', 0x83, 0xa4, b'c', b'a', b'l', b'l', 0xa2, b'f', b'n',
         0xa6, b'p', b'a', b'r', b'a', b'm', b's', 0x91, 0x07, 0xa4, b'r', b'e', b'p', b'o', 0xa4,
         b'm', b'a', b'i', b'n',
     ];
-    assert_eq!(
-        rmp_serde::to_vec_named(&DeliverMode::Call(call_params)).unwrap(),
-        CALL_PARAMS_NAMED
-    );
-    assert_eq!(CALL_PARAMS_NAMED.len(), CALL_PARAMS_NAMED_LEN);
+    assert!(rmp_serde::from_slice::<DeliverMode>(CALL_PARAMS_NAMED).is_err());
     assert!(!is_wire_mode());
 }
 

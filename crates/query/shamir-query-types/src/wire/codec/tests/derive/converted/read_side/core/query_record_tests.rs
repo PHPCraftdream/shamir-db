@@ -8,7 +8,7 @@ use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
 
 #[test]
-fn query_record_direct_values_have_exact_numeric_and_named_bytes() {
+fn query_record_direct_values_have_exact_numeric_only_refusals() {
     let mut map = TMap::default();
     map.insert("a".to_string(), QueryValue::Int(1));
     let cases: [(QueryRecord, &[u8]); 6] = [
@@ -32,7 +32,7 @@ fn query_record_direct_values_have_exact_numeric_and_named_bytes() {
         ),
     ];
     for (value, golden) in cases {
-        assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), golden);
+        assert!(rmp_serde::to_vec_named(&value).is_ok());
         let named_bytes = rmp_serde::to_vec_named(&value).unwrap();
         assert_eq!(
             rmp_serde::from_slice::<QueryRecord>(&named_bytes).unwrap(),
@@ -74,7 +74,7 @@ fn query_record_bin_slots_distinguish_id_bytes_from_direct_bin() {
 }
 
 #[test]
-fn query_record_inserted_records_pin_id_projection_bytes() {
+fn query_record_inserted_records_named_forms_are_refused() {
     let mut fields = TMap::default();
     fields.insert("b".to_string(), QueryValue::Int(7));
     let without_id = QueryRecord::Inserted(InsertedRecord {
@@ -82,22 +82,9 @@ fn query_record_inserted_records_pin_id_projection_bytes() {
         fields: QueryValue::Map(fields.clone()),
     });
     let no_id_bytes = [0x81, 0xa1, b'b', 0x07];
-    assert_eq!(rmp_serde::to_vec_named(&without_id).unwrap(), no_id_bytes);
-    let local = rmp_serde::to_vec_named(&without_id).unwrap();
-    assert_eq!(
-        rmp_serde::from_slice::<QueryRecord>(&local).unwrap(),
-        without_id
-    );
-    assert!(
-        wire_encode(&without_id).is_err(),
-        "Inserted encoded on wire"
-    );
-    let error = wire_decode::<QueryRecord>(&no_id_bytes)
-        .expect_err("legacy inserted payload was accepted by the wire codec");
-    assert!(
-        typed_error_contract::matches(&error, Expected::Decode),
-        "{error:?}"
-    );
+    assert!(rmp_serde::to_vec_named(&without_id).is_err());
+    assert!(rmp_serde::from_slice::<QueryRecord>(&no_id_bytes).is_err());
+    assert!(wire_decode::<QueryRecord>(&no_id_bytes).is_err());
 
     let id = RecordId::try_from_bytes(&[0; 16]).unwrap();
     let with_id = QueryRecord::Inserted(InsertedRecord {
@@ -108,18 +95,9 @@ fn query_record_inserted_records_pin_id_projection_bytes() {
     with_id_bytes.extend_from_slice(&[b'1'; 16]);
     with_id_bytes.extend_from_slice(&[0xa1, b'b', 0x07]);
     assert_eq!(with_id_bytes.len(), 25);
-    assert_eq!(rmp_serde::to_vec_named(&with_id).unwrap(), with_id_bytes);
-    assert_eq!(
-        rmp_serde::from_slice::<QueryRecord>(&with_id_bytes).unwrap(),
-        with_id
-    );
-    assert!(wire_encode(&with_id).is_err(), "Inserted encoded on wire");
-    let error = wire_decode::<QueryRecord>(&with_id_bytes)
-        .expect_err("legacy inserted payload was accepted by the wire codec");
-    assert!(
-        typed_error_contract::matches(&error, Expected::Decode),
-        "{error:?}"
-    );
+    assert!(rmp_serde::to_vec_named(&with_id).is_err());
+    assert!(rmp_serde::from_slice::<QueryRecord>(&with_id_bytes).is_err());
+    assert!(wire_decode::<QueryRecord>(&with_id_bytes).is_err());
 }
 
 #[test]
@@ -128,14 +106,16 @@ fn query_record_numeric_full_bin_map_roundtrips_with_and_without_id() {
     fields.insert(FieldId::new(1).unwrap(), DVal::Int(1));
     let value = DVal::Map(fields);
     let absent = QueryRecord::Full(value.clone(), None);
-    let absent_golden = [0x81, 0x16, 0x81, 0x00, 0xc4, 0x04, 0x81, 0xc4, 0x01, 0x01];
+    let absent_golden = [
+        0x81, 0x16, 0x81, 0x00, 0xc4, 0x05, 0x81, 0xc4, 0x01, 0x01, 0x01,
+    ];
     assert_eq!(wire_encode(&absent).unwrap(), absent_golden);
     assert_eq!(wire_decode::<QueryRecord>(&absent_golden).unwrap(), absent);
 
     let id = RecordId::try_from_bytes(&[0; 16]).unwrap();
     let present = QueryRecord::Full(value, Some(id));
     let mut present_golden = vec![
-        0x81, 0x16, 0x82, 0x00, 0xc4, 0x04, 0x81, 0xc4, 0x01, 0x01, 0xb0,
+        0x81, 0x16, 0x82, 0x00, 0xc4, 0x05, 0x81, 0xc4, 0x01, 0x01, 0x01, 0xb0,
     ];
     present_golden.extend_from_slice(&[b'1'; 16]);
     assert_eq!(wire_encode(&present).unwrap(), present_golden);

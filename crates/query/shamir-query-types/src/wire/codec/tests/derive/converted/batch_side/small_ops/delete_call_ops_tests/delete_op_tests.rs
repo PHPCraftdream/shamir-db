@@ -5,12 +5,13 @@ use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 use crate::write::{DeleteOp, DeleteSelect};
 use shamir_types::mpack;
 
-// Reused golden bytes: Filter::Eq {field: ["x"], value: "y"} from
-// converted/read_side/filter/filter_tests.rs (12 bytes); TableRef::new("users")
+// Reused golden bytes: Filter::Eq {field: [17], value: "y"} — numeric source
+// path hand-derived per field-id-wire.md §4 (the literal "y" stays text);
+// TableRef::new("users")
 // from converted/batch_side/table_ref_tests.rs (6 bytes).
 pub(super) const TABLE: &[u8] = &[0xa5, b'u', b's', b'e', b'r', b's'];
 pub(super) const FILTER_EQ: &[u8] = &[
-    0x81, 0x00, 0x82, 0x00, 0x91, 0xa1, b'x', 0x01, 0x81, 0x05, 0xa1, b'y',
+    0x81, 0x00, 0x82, 0x00, 0x91, 0x11, 0x01, 0x81, 0x05, 0xa1, b'y',
 ];
 
 // ---------------------------------------------------------------------------
@@ -18,11 +19,11 @@ pub(super) const FILTER_EQ: &[u8] = &[
 // 3 expected_version (skip).
 // ---------------------------------------------------------------------------
 
-// 31 bytes; recount 1: 1 header + 7 (key + table) + 13 (key + filter) + 8
-// (key + select) + 2 (key + version); recount 2: 31 tokens from the literal.
+// 30 bytes; recount 1: 1 header + 7 (key + table) + 12 (key + filter) + 8
+// (key + select) + 2 (key + version); recount 2: 30 tokens from the literal.
 const DELETE_FULL: &[u8] = &[
-    0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1, b'x',
-    0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0x91, 0x01, 0x03, 0x07,
+    0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x11, 0x01,
+    0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0x91, 0x01, 0x03, 0x07,
 ];
 
 #[test]
@@ -130,10 +131,10 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     // Both optional members skipped: serde_derive 1.0.229 counts only the
     // two emitted fields (ser.rs:348-360 conditional length), so the encoder
     // writes the CORRECT two-entry map; it decodes and re-encodes identically.
-    // 21 bytes; recount 1: 1 + 7 + 13; recount 2: token count.
+    // 20 bytes; recount 1: 1 + 7 + 12; recount 2: token count.
     let both_skipped_bytes = [
-        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1,
-        b'x', 0x01, 0x81, 0x05, 0xa1, b'y',
+        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x11,
+        0x01, 0x81, 0x05, 0xa1, b'y',
     ];
     assert_eq!(wire_encode(&value).unwrap(), &both_skipped_bytes[..]);
     let decoded = wire_decode::<DeleteOp>(&both_skipped_bytes).unwrap();
@@ -142,10 +143,10 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     assert_eq!(decoded.expected_version, None);
     assert_eq!(wire_encode(&decoded).unwrap(), &both_skipped_bytes[..]);
     // Hand frame {0: table, 1: filter, 3: version}: select defaults to None.
-    // 23 bytes; recount 1: 1 + 7 + 13 + 2; recount 2: token count.
+    // 22 bytes; recount 1: 1 + 7 + 12 + 2; recount 2: token count.
     let no_select = [
-        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1,
-        b'x', 0x01, 0x81, 0x05, 0xa1, b'y', 0x03, 0x07,
+        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x11,
+        0x01, 0x81, 0x05, 0xa1, b'y', 0x03, 0x07,
     ];
     let decoded = wire_decode::<DeleteOp>(&no_select).unwrap();
     assert!(decoded.select.is_none());
@@ -153,10 +154,10 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     // expected_version ABSENT while select present: correctly-sized
     // three-member map {0: table, 1: filter, 2: select} decodes with
     // expected_version defaulting to None.
-    // 29 bytes; recount 1: 1 + 7 + 13 + 8; recount 2: token count.
+    // 28 bytes; recount 1: 1 + 7 + 12 + 8; recount 2: token count.
     let no_version = [
-        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1,
-        b'x', 0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0x91, 0x01,
+        0x83, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x11,
+        0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0x91, 0x01,
     ];
     let decoded = wire_decode::<DeleteOp>(&no_version).unwrap();
     assert_eq!(decoded.expected_version, None);
@@ -170,10 +171,10 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     );
     // BOTH optional members absent: correctly-sized two-member map
     // {0: table, 1: filter} decodes with select None, expected_version None.
-    // 21 bytes; recount 1: 1 + 7 + 13; recount 2: token count.
+    // 20 bytes; recount 1: 1 + 7 + 12; recount 2: token count.
     let both_absent = [
-        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1,
-        b'x', 0x01, 0x81, 0x05, 0xa1, b'y',
+        0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x11,
+        0x01, 0x81, 0x05, 0xa1, b'y',
     ];
     let decoded = wire_decode::<DeleteOp>(&both_absent).unwrap();
     assert!(decoded.select.is_none());
@@ -182,8 +183,8 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     // gives the nested struct a conditional length of 0 (ser.rs:348-360), so
     // the nested value is the EMPTY map 0x80. wire_encode of
     // select = Some(fields: None), expected_version = Some(7) is these exact
-    // 25 bytes, decodes and re-encodes identically (canonical).
-    // 25 bytes; recount 1: 1 header + 7 (table entry) + 13 (filter entry)
+    // 24 bytes, decodes and re-encodes identically (canonical).
+    // 24 bytes; recount 1: 1 header + 7 (table entry) + 12 (filter entry)
     // + 2 (select key + 0x80) + 2 (version key + 07); recount 2: tokens.
     let fields_none = DeleteOp {
         delete_from: crate::TableRef::new("users"),
@@ -197,8 +198,8 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
         expected_version: Some(7),
     };
     let fields_none_bytes = [
-        0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1,
-        b'x', 0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x80, 0x03, 0x07,
+        0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x11,
+        0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x80, 0x03, 0x07,
     ];
     assert_eq!(wire_encode(&fields_none).unwrap(), &fields_none_bytes[..]);
     let decoded = wire_decode::<DeleteOp>(&fields_none_bytes).unwrap();
@@ -208,11 +209,11 @@ fn delete_op_skip_holes_encode_correctly_sized_maps_and_round_trip() {
     // 0x80 decodes to select = Some(DeleteSelect { fields: None }) with
     // expected_version present; it is byte-identical to the encoder frame
     // above (checked by the two asserts before this block).
-    // 25 bytes; recount 1: 1 header + 7 (table entry) + 13 (filter entry)
+    // 24 bytes; recount 1: 1 header + 7 (table entry) + 12 (filter entry)
     // + 2 (select key + 0x80) + 2 (version key + 07); recount 2: tokens.
     let select_empty_map = [
-        0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1,
-        b'x', 0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x80, 0x03, 0x07,
+        0x84, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x11,
+        0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x80, 0x03, 0x07,
     ];
     let decoded = wire_decode::<DeleteOp>(&select_empty_map).unwrap();
     assert_eq!(decoded.select, Some(DeleteSelect { fields: None }));
@@ -232,8 +233,8 @@ fn delete_op_reject_frames_derive_their_classes_from_the_real_paths() {
     reject::<DeleteOp>(
         &[
             0x85, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x81, 0x00, 0x82, 0x00, 0x91,
-            0xa1, b'x', 0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0xa1, b'a', 0x03,
-            0x07, 0x05, 0x00,
+            0x11, 0x01, 0x81, 0x05, 0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0x01, 0x03, 0x07, 0x05,
+            0x00,
         ],
         Expected::Decode,
     );
@@ -244,8 +245,8 @@ fn delete_op_reject_frames_derive_their_classes_from_the_real_paths() {
     // StrictIdsError::InvalidShape (wire/codec/entry.rs:90-95).
     reject::<DeleteOp>(
         &[
-            0x84, 0x00, 0xc0, 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1, b'x', 0x01, 0x81, 0x05,
-            0xa1, b'y', 0x02, 0x81, 0x00, 0x91, 0xa1, b'a', 0x03, 0x07,
+            0x84, 0x00, 0xc0, 0x01, 0x81, 0x00, 0x82, 0x00, 0x91, 0x11, 0x01, 0x81, 0x05, 0xa1,
+            b'y', 0x02, 0x81, 0x00, 0x91, 0x01, 0x03, 0x07,
         ],
         Expected::InvalidShape,
     );
@@ -255,8 +256,8 @@ fn delete_op_reject_frames_derive_their_classes_from_the_real_paths() {
     reject::<DeleteOp>(&[0x01], Expected::Decode);
     // Positional array -> PositionalStruct.
     let error = crate::wire::codec::wire_decode::<DeleteOp>(&[
-        0x94, 0xa5, b'u', b's', b'e', b'r', b's', 0x81, 0x00, 0x82, 0x00, 0x91, 0xa1, b'x', 0x01,
-        0x81, 0x05, 0xa1, b'y', 0x80, 0xc0,
+        0x94, 0xa5, b'u', b's', b'e', b'r', b's', 0x81, 0x00, 0x82, 0x00, 0x91, 0x11, 0x01, 0x81,
+        0x05, 0xa1, b'y', 0x80, 0xc0,
     ])
     .expect_err("positional decoded");
     assert!(matches!(error, StrictIdsError::PositionalStruct));

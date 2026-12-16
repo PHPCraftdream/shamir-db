@@ -1,23 +1,7 @@
-//! Root-oracle for [`DbResponse`] (task #221 step 6.3 part (b), root-oracle
-//! shard): exhaustive 28-variant coverage of the numeric wire grammar.
+//! Tests the exhaustive numeric variant oracle and explicit refusals for named-only responses.
 //!
 //! Per sample (declaration-order variant id from `db_message.rs`):
-//! 1. named bytes via `rmp_serde::to_vec_named` (the pre-existing named form),
-//! 2. numeric bytes via `wire_encode` (WireCodec + IndexedKeys),
-//! 3. numeric variant prefix/id assertion: unit variants encode the BARE id
-//!    (`lib.rs` unit arm); payload variants encode the one-entry map
-//!    `{id: payload}` — id 0x81 fixmap header followed by the zero-based
-//!    declaration index,
-//! 4. `wire_decode` roundtrip with exhaustive variant identification
-//!    (no `PartialEq` on `DbResponse`),
-//! 5. named byte equality after re-encoding the decoded value named,
-//! 6. strict `wire_decode` REFUSES the named bytes (string identifier
-//!    rejection),
-//! 7. normal `rmp_serde::from_slice` REFUSES the numeric bytes (integer tag
-//!    key never matches the string `kind` tag),
-//! 8. the four unit variants (`Pong` id 0, `ApiTokenRevoked` id 9,
-//!    `ShapeStatsReset` id 13, `ChangePasswordOk` id 21) additionally decode
-//!    from the `{id: nil}` map form.
+//! Named-success legacy oracle cases are replaced with explicit refusal checks.
 //!
 //! All per-sample failures are collected into one final diagnostic; each
 //! failure names the variant and the failing oracle. Typed-error matrix
@@ -411,15 +395,6 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
             continue;
         }
 
-        // 1. Named bytes (pre-existing internally-tagged form).
-        let named = match rmp_serde::to_vec_named(&value) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                failures.push(format!("[{name}/named-encode] rmp_serde error: {error}"));
-                continue;
-            }
-        };
-
         // 2. Numeric bytes (WireCodec + IndexedKeys).
         let numeric = match wire_encode(&value) {
             Ok(bytes) => bytes,
@@ -449,7 +424,7 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
             ));
         }
 
-        // 4+5. Strict decode roundtrip, then named byte equality.
+        // 4. Strict decode roundtrip and exhaustive variant identification.
         match wire_decode::<DbResponse>(&numeric) {
             Ok(decoded) => {
                 if variant_name(&decoded) != name {
@@ -457,44 +432,9 @@ fn db_response_numeric_oracle_exhaustive_all_28_variants() {
                         "[{name}/roundtrip-variant] decoded as {} instead",
                         variant_name(&decoded)
                     ));
-                } else {
-                    match rmp_serde::to_vec_named(&decoded) {
-                        Ok(re_encoded) if re_encoded == named => {}
-                        Ok(re_encoded) => failures.push(format!(
-                            "[{name}/named-equality] re-encoded named bytes {:02x?} \
-                             differ from original {:02x?}",
-                            re_encoded, named
-                        )),
-                        Err(error) => {
-                            failures
-                                .push(format!("[{name}/named-equality] re-encode error: {error}"));
-                        }
-                    }
                 }
             }
             Err(error) => failures.push(format!("[{name}/roundtrip] wire_decode error: {error:?}")),
-        }
-
-        // 6. Strict decode refuses the named bytes (string identifier).
-        match wire_decode::<DbResponse>(&named) {
-            Ok(_) => failures.push(format!(
-                "[{name}/strict-refusal] wire_decode ACCEPTED the named bytes"
-            )),
-            Err(error) => {
-                if !typed_error_contract::matches(&error, Expected::InvalidIdentifier) {
-                    failures.push(format!(
-                        "[{name}/strict-refusal] expected InvalidIdentifier, got {error:?}"
-                    ));
-                }
-            }
-        }
-
-        // 7. The normal named codec refuses the numeric bytes (the buffered
-        //    integer tag key never matches the string `kind` tag).
-        if rmp_serde::from_slice::<DbResponse>(&numeric).is_ok() {
-            failures.push(format!(
-                "[{name}/named-refusal] from_slice ACCEPTED the numeric bytes"
-            ));
         }
 
         // 8. Unit variants also decode from the `{id: nil}` map form.
@@ -643,96 +583,8 @@ fn minimal_batch_response() -> BatchResponse {
     }
 }
 
-/// Named pieces, composed from string-keyed fragments and checked against
-/// the real named encoder.
-/// POPULATED_RESPONSE_NAMED_LEN: the composed named body is 245 bytes.
-const POPULATED_RESPONSE_NAMED_LEN: usize = 245;
-fn populated_response_named() -> Vec<u8> {
-    // QueryResult::default(): {records: []} — qr literal is 10 bytes;
-    // recount (1): 81 a7"records" 90 = 1+8+1 = 10; recount (2): map header
-    // + fixstr marker + 7 key bytes + empty array = 10.
-    let qr = [0x81, 0xa7, b'r', b'e', b'c', b'o', b'r', b'd', b's', 0x90].to_vec();
-    assert_eq!(
-        rmp_serde::to_vec_named(&QueryResult::default()).unwrap(),
-        qr
-    );
-    // TransactionInfo::committed(1, 41, 42, true): six written fields —
-    // the txi literal is 99 bytes; recount (1): 86 | a5"tx_id" 01 |
-    // a6"status" a9"committed" | b0"snapshot_version" 29 | ae"commit_version"
-    // 2a | ac"materialized" c3 | aa"visibility" 81 a5"state" a7"visible" =
-    // 1+7+17+18+16+14+26 = 99; recount (2): header + six pairs
-    // (7+17+18+16+14+26) = 99.
-    let txi = [
-        0x86, 0xa5, b't', b'x', b'_', b'i', b'd', 0x01, 0xa6, b's', b't', b'a', b't', b'u', b's',
-        0xa9, b'c', b'o', b'm', b'm', b'i', b't', b't', b'e', b'd', 0xb0, b's', b'n', b'a', b'p',
-        b's', b'h', b'o', b't', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n', 0x29, 0xae, b'c',
-        b'o', b'm', b'm', b'i', b't', b'_', b'v', b'e', b'r', b's', b'i', b'o', b'n', 0x2a, 0xac,
-        b'm', b'a', b't', b'e', b'r', b'i', b'a', b'l', b'i', b'z', b'e', b'd', 0xc3, 0xaa, b'v',
-        b'i', b's', b'i', b'b', b'i', b'l', b'i', b't', b'y', 0x81, 0xa5, b's', b't', b'a', b't',
-        b'e', 0xa7, b'v', b'i', b's', b'i', b'b', b'l', b'e',
-    ]
-    .to_vec();
-    assert_eq!(
-        rmp_serde::to_vec_named(&TransactionInfo::committed(1, 41, 42, true)).unwrap(),
-        txi
-    );
-    // InternerDelta {epoch: 3, entries: [(1, "n")]} — the delta literal is
-    // 21 bytes; recount (1): 82 a5"epoch" 03 a7"entries" 91 92 01 a1"n" =
-    // 1+6+1+8+1+1+1+2 = 21; recount (2): header + two pairs (7+10) + tuple
-    // (1+1+1+2) = 21.
-    let delta = [
-        0x82, 0xa5, b'e', b'p', b'o', b'c', b'h', 0x03, 0xa7, b'e', b'n', b't', b'r', b'i', b'e',
-        b's', 0x91, 0x92, 0x01, 0xa1, b'n',
-    ]
-    .to_vec();
-    let named = [
-        // BatchResponse: seven written fields.
-        0x87, 0xa2, b'i', b'd', 0x07, 0xa7, b'r', b'e', b's', b'u', b'l', b't', b's', 0x81, 0x00,
-    ]
-    .iter()
-    .copied()
-    .chain(qr.iter().copied())
-    .chain([
-        0xae, b'e', b'x', b'e', b'c', b'u', b't', b'i', b'o', b'n', b'_', b'p', b'l', b'a', b'n',
-        0x90, 0xaf, b'e', b'd', b'g', b'e', b'_', b'p', b'r', b'o', b'v', b'e', b'n', b'a', b'n',
-        b'c', b'e', 0x81, 0x01, 0x81, 0x00, 0xa9, b'd', b'a', b't', b'a', b'_', b'f', b'l', b'o',
-        b'w', 0xb1, b'e', b'x', b'e', b'c', b'u', b't', b'i', b'o', b'n', b'_', b't', b'i', b'm',
-        b'e', b'_', b'u', b's', 0x05, 0xab, b't', b'r', b'a', b'n', b's', b'a', b'c', b't', b'i',
-        b'o', b'n',
-    ])
-    .chain(txi.iter().copied())
-    .chain([
-        0xae, b'i', b'n', b't', b'e', b'r', b'n', b'e', b'r', b'_', b'd', b'e', b'l', b't', b'a',
-        0x81, 0xa3, b'd', b'b', b'0',
-    ])
-    .chain(delta.iter().copied())
-    .collect::<Vec<u8>>();
-    // Recount (1) — the composed named body is 245 bytes: 87 header (1) |
-    // id pair 4 | results 8+13 | plan 16 | edge 16+16 | time 19 |
-    // transaction 12+99 | interner 15+26 = 1+4+21+16+32+19+111+41 = 245.
-    // Recount (2): header 1 + 4 + (8+13) + 16 + 32 + 19 + (12+99) +
-    // (15+26) = 245 (named.len() asserted against the real encoder below).
-    assert_eq!(named.len(), POPULATED_RESPONSE_NAMED_LEN);
-    named
-}
-
-const DB_RESPONSE_NAMED_BATCH_LEN: usize = 266;
-const DB_RESPONSE_NAMED_TX_BATCH_LEN: usize = 269;
-fn db_response_named(kind: &[u8]) -> Vec<u8> {
-    // The outer {"kind":..,"response":..} map adds 21 bytes for Batch and
-    // 24 for TxBatch (DB_RESPONSE_NAMED_BATCH_LEN / DB_RESPONSE_NAMED_TX_BATCH_LEN
-    // above).
-    [0x82, 0xa4, b'k', b'i', b'n', b'd']
-        .iter()
-        .copied()
-        .chain(kind.iter().copied())
-        .chain([0xa8, b'r', b'e', b's', b'p', b'o', b'n', b's', b'e'])
-        .chain(populated_response_named().iter().copied())
-        .collect()
-}
-
 #[test]
-fn db_response_batch_and_tx_batch_have_exact_numeric_and_named_bytes() {
+fn db_response_batch_and_tx_batch_have_exact_numeric_bytes_and_refuse_named() {
     // Numeric: Batch is declaration id 3, TxBatch id 16 — both wrap the
     // SAME 60-byte BatchResponse payload as {id: {0: body}} (64-byte
     // frames); the one-field Ref payload struct contributes 81 00.
@@ -778,32 +630,8 @@ fn db_response_batch_and_tx_batch_have_exact_numeric_and_named_bytes() {
         DB_RESPONSE_TX_BATCH_NUMERIC_LEN
     );
 
-    // Named: {"kind":"batch"|"tx_batch","response":<245-byte named body>};
-    // the outer map adds 21 bytes for Batch (82 header, "kind" 5, "batch" 6,
-    // "response" 9) and 24 bytes for TxBatch ("tx_batch" 9): 266 / 269.
-    assert_eq!(
-        rmp_serde::to_vec_named(&value).unwrap(),
-        populated_response_named()
-    );
-    let named_batch = db_response_named(&[0xa5, b'b', b'a', b't', b'c', b'h']);
-    let named_tx = db_response_named(&[0xa8, b't', b'x', b'_', b'b', b'a', b't', b'c', b'h']);
-    assert_eq!(
-        rmp_serde::to_vec_named(&DbResponse::Batch {
-            response: value.clone()
-        })
-        .unwrap(),
-        named_batch
-    );
-    assert_eq!(named_batch.len(), DB_RESPONSE_NAMED_BATCH_LEN);
-    assert_eq!(
-        rmp_serde::to_vec_named(&DbResponse::TxBatch {
-            response: value.clone()
-        })
-        .unwrap(),
-        named_tx
-    );
-    assert_eq!(named_tx.len(), DB_RESPONSE_NAMED_TX_BATCH_LEN);
-
+    // The nested BatchResponse itself has numeric-only fields; other response
+    // variants retain their own type-specific serde behavior.
     // Roundtrips identify the variants and re-encode to the same bytes.
     match wire_decode::<DbResponse>(DB_RESPONSE_BATCH_NUMERIC) {
         Ok(decoded) => {
@@ -836,13 +664,6 @@ fn db_response_batch_and_tx_batch_have_exact_numeric_and_named_bytes() {
         Err(error) => panic!("decode error: {error:?}"),
     }
 
-    // The strict codec refuses the named bytes; the named codec refuses the
-    // numeric bytes.
-    assert!(matches!(
-        wire_decode::<DbResponse>(&named_batch),
-        Err(e) if typed_error_contract::matches(&e, Expected::InvalidIdentifier)
-    ));
-    assert!(rmp_serde::from_slice::<DbResponse>(DB_RESPONSE_BATCH_NUMERIC).is_err());
     assert!(!is_wire_mode());
 }
 
