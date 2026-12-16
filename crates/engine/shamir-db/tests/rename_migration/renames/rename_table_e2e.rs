@@ -23,6 +23,7 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_builder::Query;
+use shamir_query_types::read::OpSlot;
 
 /// Boot an in-memory ShamirDb with an empty `main` repo. Tables are
 /// created via DDL inside each test so the catalogue row is written
@@ -64,6 +65,7 @@ async fn exec_err(shamir: &ShamirDb, req: BatchRequest) -> BatchError {
 #[tokio::test]
 async fn rename_table_migrates_empty_table() {
     let shamir = setup_shamir().await;
+    let scope = crate::scope_util::field_scope(&shamir, "testdb", "main", &["name"]).await;
     create_table(&shamir, "users").await;
 
     // Rename users → people.
@@ -76,18 +78,25 @@ async fn rename_table_migrates_empty_table() {
     )
     .await;
     assert_eq!(
-        resp.results["rn"].records[0].get_value_str("renamed_table"),
+        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_table"),
         Some("users")
     );
     assert_eq!(
-        resp.results["rn"].records[0].get_value_str("to"),
+        resp.results[&OpSlot(0)].records[0].get_value_str("to"),
         Some("people")
     );
 
     // Old name is gone: insert into `users` must fail.
     let mut b = Batch::new();
     b.id(2);
-    b.insert("ins", insert("users").row(doc! { "name" => "Carol" }));
+    b.scopes([scope.scope.clone()]);
+    b.insert(
+        "ins",
+        insert("users")
+            .row(doc! { "name" => "Carol" })
+            .build(scope.resolver.as_ref())
+            .unwrap(),
+    );
     let err = exec_err(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),
@@ -102,7 +111,14 @@ async fn rename_table_migrates_empty_table() {
     // New name resolves — a fresh row can be inserted and read back.
     let mut b = Batch::new();
     b.id(3);
-    b.insert("ins", insert("people").row(doc! { "name" => "Dave" }));
+    b.scopes([scope.scope.clone()]);
+    b.insert(
+        "ins",
+        insert("people")
+            .row(doc! { "name" => "Dave" })
+            .build(scope.resolver.as_ref())
+            .unwrap(),
+    );
     let _ = exec(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),
@@ -117,7 +133,7 @@ async fn rename_table_migrates_empty_table() {
         b.to_request_via_msgpack().expect("batch request encoding"),
     )
     .await;
-    let records = &resp.results["all"].records;
+    let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].get_value_str("name"), Some("Dave"));
 
@@ -130,7 +146,7 @@ async fn rename_table_migrates_empty_table() {
         b.to_request_via_msgpack().expect("batch request encoding"),
     )
     .await;
-    let rec = resp.results["tables"].records[0].as_value().into_owned();
+    let rec = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     let tables = rec["tables"].as_array().unwrap();
     assert!(tables.iter().any(|v| v == "people"));
     assert!(!tables.iter().any(|v| v == "users"));
@@ -224,13 +240,21 @@ async fn rename_table_refuses_schema_bearing() {
 #[tokio::test]
 async fn rename_table_migrates_populated() {
     let shamir = setup_shamir().await;
+    let scope = crate::scope_util::field_scope(&shamir, "testdb", "main", &["name"]).await;
     create_table(&shamir, "users").await;
 
     // Insert 3 rows so the MVCC overlay is non-empty.
     for name in ["Alice", "Bob", "Carol"] {
         let mut b = Batch::new();
         b.id(1);
-        b.insert("ins", insert("users").row(doc! { "name" => name }));
+        b.scopes([scope.scope.clone()]);
+        b.insert(
+            "ins",
+            insert("users")
+                .row(doc! { "name" => name })
+                .build(scope.resolver.as_ref())
+                .unwrap(),
+        );
         let _ = exec(
             &shamir,
             b.to_request_via_msgpack().expect("batch request encoding"),
@@ -248,14 +272,21 @@ async fn rename_table_migrates_populated() {
     )
     .await;
     assert_eq!(
-        resp.results["rn"].records[0].get_value_str("renamed_table"),
+        resp.results[&OpSlot(0)].records[0].get_value_str("renamed_table"),
         Some("users")
     );
 
     // Old name no longer resolves — insert into `users` must fail.
     let mut b = Batch::new();
     b.id(3);
-    b.insert("ins", insert("users").row(doc! { "name" => "Ghost" }));
+    b.scopes([scope.scope.clone()]);
+    b.insert(
+        "ins",
+        insert("users")
+            .row(doc! { "name" => "Ghost" })
+            .build(scope.resolver.as_ref())
+            .unwrap(),
+    );
     let err = exec_err(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),
@@ -276,7 +307,7 @@ async fn rename_table_migrates_populated() {
         b.to_request_via_msgpack().expect("batch request encoding"),
     )
     .await;
-    let records = &resp.results["all"].records;
+    let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
         records.len(),
         3,
@@ -293,7 +324,14 @@ async fn rename_table_migrates_populated() {
     // Append a new row into the renamed table — new MvccStore overlay is live.
     let mut b = Batch::new();
     b.id(5);
-    b.insert("ins", insert("people").row(doc! { "name" => "Dave" }));
+    b.scopes([scope.scope.clone()]);
+    b.insert(
+        "ins",
+        insert("people")
+            .row(doc! { "name" => "Dave" })
+            .build(scope.resolver.as_ref())
+            .unwrap(),
+    );
     let _ = exec(
         &shamir,
         b.to_request_via_msgpack().expect("batch request encoding"),
@@ -308,7 +346,7 @@ async fn rename_table_migrates_populated() {
         b.to_request_via_msgpack().expect("batch request encoding"),
     )
     .await;
-    let records = &resp.results["all2"].records;
+    let records = &resp.results[&OpSlot(0)].records;
     assert_eq!(
         records.len(),
         4,

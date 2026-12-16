@@ -9,6 +9,7 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::ddl::WriteOp;
 
 use crate::helpers::*;
+use shamir_query_types::read::OpSlot;
 
 // ═══════════════════════════════════════════════════════════════════════
 // Phase 1a: create_table + insert in one non-tx batch via `after`
@@ -28,17 +29,20 @@ async fn create_table_then_insert_via_after_non_tx() {
     db.create_db("testdb").await.expect("create_db");
     let repo_config = RepoConfig::new("main", BoxRepoFactory::in_memory());
     db.add_repo("testdb", repo_config).await.unwrap();
+    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["name", "qty"]).await;
 
     // One batch: create_table("items") + insert into "items", with
     // `after: ["mk"]` on the insert.
     let mut b = Batch::new();
-    b.id("phase1a");
+    b.id(1);
     let mk = b.create_table("mk", ddl::create_table("items").repo("main"));
     let rows = b.insert(
         "rows",
         shamir_query_builder::write::insert("items")
             .row(shamir_query_builder::doc! { "name" => "Widget", "qty" => 10 })
-            .row(shamir_query_builder::doc! { "name" => "Gadget", "qty" => 5 }),
+            .row(shamir_query_builder::doc! { "name" => "Gadget", "qty" => 5 })
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     b.after(&rows, &mk);
     let req = b.to_request_via_msgpack().expect("batch request encoding");
@@ -55,16 +59,17 @@ async fn create_table_then_insert_via_after_non_tx() {
         "expected 2 stages (DDL then DML), got: {:?}",
         resp.execution_plan
     );
-    assert_eq!(resp.execution_plan[0], vec!["mk"]);
-    assert_eq!(resp.execution_plan[1], vec!["rows"]);
+    assert_eq!(resp.execution_plan[0], vec![OpSlot(0)]);
+    assert_eq!(resp.execution_plan[1], vec![OpSlot(1)]);
 
     // Verify insert actually landed: read back the rows.
     let mut b = Batch::new();
-    b.id("verify");
-    b.query("q", shamir_query_builder::q!(from items));
+    b.id(2);
+    b.try_query("q", shamir_query_builder::Query::from("items"))
+        .unwrap();
     let read_req = b.to_request_via_msgpack().expect("batch request encoding");
     let read_resp = db.execute("testdb", &read_req).await.unwrap();
-    let records = &read_resp.results["q"].records;
+    let records = &read_resp.results[&OpSlot(0)].records;
     assert_eq!(records.len(), 2, "should have 2 inserted records");
 }
 
@@ -78,16 +83,16 @@ async fn create_table_duplicate_without_if_not_exists_fails() {
 
     // First create succeeds
     let mut b = Batch::new();
-    b.id("ct1");
+    b.id(3);
     b.create_table("op", ddl::create_table("orders").repo("main"));
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("created"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
         Some(true)
     );
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false)
     );
 
@@ -106,7 +111,7 @@ async fn create_table_with_if_not_exists_idempotent() {
 
     // First create
     let mut b = Batch::new();
-    b.id("ct");
+    b.id(4);
     b.create_table(
         "op",
         ddl::create_table("orders").repo("main").if_not_exists(),
@@ -114,22 +119,22 @@ async fn create_table_with_if_not_exists_idempotent() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("created"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
         Some(true)
     );
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false)
     );
 
     // Second create with if_not_exists -> OK, no error
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("created"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
         Some(false)
     );
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true)
     );
 }
@@ -140,27 +145,27 @@ async fn create_db_with_if_not_exists_idempotent() {
     shamir.create_db("bootstrap").await.expect("create_db");
 
     let mut b = Batch::new();
-    b.id("cd");
+    b.id(5);
     b.create_db("op", ddl::create_db("newdb").if_not_exists());
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("bootstrap", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("created"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
         Some(true)
     );
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false)
     );
 
     // Second create with if_not_exists -> OK, existed=true
     let resp = shamir.execute("bootstrap", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("created"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
         Some(false)
     );
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true)
     );
 }
@@ -171,7 +176,7 @@ async fn create_repo_with_if_not_exists_idempotent() {
     shamir.create_db("testdb").await.expect("create_db");
 
     let mut b = Batch::new();
-    b.id("cr");
+    b.id(6);
     b.create_repo(
         "op",
         ddl::create_repo("archive")
@@ -181,22 +186,22 @@ async fn create_repo_with_if_not_exists_idempotent() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("created"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
         Some(true)
     );
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false)
     );
 
     // Second create -> OK
     let resp = shamir.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("created"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
         Some(false)
     );
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true)
     );
 }
@@ -211,7 +216,7 @@ async fn drop_db_with_repos_no_cascade_fails() {
 
     // testdb has "main" repo -> drop without cascade should fail
     let mut b = Batch::new();
-    b.id("dd");
+    b.id(7);
     b.drop_db("op", ddl::drop_db("testdb").hmac("dummy").build().unwrap());
     let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
     let err = db.execute("testdb", &drop_req).await.unwrap_err();
@@ -233,7 +238,7 @@ async fn drop_db_with_cascade_succeeds() {
 
     // Drop with cascade
     let mut b = Batch::new();
-    b.id("dd");
+    b.id(7);
     b.drop_db(
         "op",
         ddl::drop_db("target_db")
@@ -245,7 +250,7 @@ async fn drop_db_with_cascade_succeeds() {
     let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("bootstrap", &drop_req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true)
     );
 
@@ -259,7 +264,7 @@ async fn drop_repo_with_tables_no_cascade_fails() {
 
     // "main" repo has "users" table -> drop without cascade should fail
     let mut b = Batch::new();
-    b.id("dr");
+    b.id(8);
     b.drop_repo("op", ddl::drop_repo("main").hmac("dummy").build().unwrap());
     let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
     let err = db.execute("testdb", &drop_req).await.unwrap_err();
@@ -276,7 +281,7 @@ async fn drop_repo_with_cascade_succeeds() {
 
     // Drop "main" with cascade (it has "users" table)
     let mut b = Batch::new();
-    b.id("dr");
+    b.id(8);
     b.drop_repo(
         "op",
         ddl::drop_repo("main")
@@ -288,7 +293,7 @@ async fn drop_repo_with_cascade_succeeds() {
     let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true)
     );
 
@@ -308,7 +313,7 @@ async fn drop_table_cleans_validator_bound_in() {
     // Step 1: create a validator and bind it to "users"
     let wasm = accept_wasm();
     let mut b = Batch::new();
-    b.id("cv");
+    b.id(9);
     b.create_validator(
         "op",
         ddl::create_validator("v_cleanup")
@@ -321,7 +326,7 @@ async fn drop_table_cleans_validator_bound_in() {
     db.execute("testdb", &create_req).await.unwrap();
 
     let mut b = Batch::new();
-    b.id("bv");
+    b.id(10);
     b.bind_validator(
         "op",
         ddl::bind_validator("v_cleanup", "users")
@@ -334,7 +339,7 @@ async fn drop_table_cleans_validator_bound_in() {
 
     // Step 2: drop the table -> should clean bound_in
     let mut b = Batch::new();
-    b.id("dt");
+    b.id(11);
     b.drop_table(
         "op",
         ddl::drop_table("users")
@@ -346,13 +351,13 @@ async fn drop_table_cleans_validator_bound_in() {
     let drop_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true)
     );
 
     // Step 3: now drop_validator should succeed (bound_in was cleaned)
     let mut b = Batch::new();
-    b.id("dv");
+    b.id(12);
     b.drop_validator(
         "op",
         ddl::drop_validator("v_cleanup")
@@ -363,7 +368,7 @@ async fn drop_table_cleans_validator_bound_in() {
     let drop_val_req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &drop_val_req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true),
         "validator should have existed and been dropped after bound_in cleanup"
     );
@@ -378,13 +383,18 @@ async fn drop_table_cleans_validator_bound_in() {
 #[tokio::test]
 async fn drop_table_cascade_cleans_index_validator_schema() {
     let db = setup_db().await;
+    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["name"]).await;
 
     // 1. Create an index on "users".
     let mut b = Batch::new();
-    b.id("ci");
+    b.id(13);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "op",
-        ddl::create_index("idx_name", "users").fields([vec!["name".to_string()]]),
+        ddl::create_index("idx_name", "users")
+            .fields([vec!["name".to_string()]])
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
@@ -392,7 +402,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
     // 2. Create a validator and bind it to "users".
     let wasm = accept_wasm();
     let mut b = Batch::new();
-    b.id("cv");
+    b.id(9);
     b.create_validator(
         "op",
         ddl::create_validator("v_cascade")
@@ -405,7 +415,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
     db.execute("testdb", &req).await.unwrap();
 
     let mut b = Batch::new();
-    b.id("bv");
+    b.id(10);
     b.bind_validator(
         "op",
         ddl::bind_validator("v_cascade", "users")
@@ -418,7 +428,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
 
     // 3. Set a schema on "users".
     let mut b = Batch::new();
-    b.id("ss");
+    b.id(14);
     b.set_table_schema(
         "op",
         ddl::set_table_schema("users").rules([ddl::field(["email"]).string().required().build()]),
@@ -428,7 +438,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
 
     // 4. Drop with cascade — should succeed and clean everything.
     let mut b = Batch::new();
-    b.id("dt");
+    b.id(11);
     b.drop_table(
         "op",
         ddl::drop_table("users")
@@ -441,7 +451,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true),
     );
 
@@ -455,7 +465,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
 
     // 6. Verify the validator binding was cleaned (drop_validator succeeds).
     let mut b = Batch::new();
-    b.id("dv");
+    b.id(12);
     b.drop_validator(
         "op",
         ddl::drop_validator("v_cascade")
@@ -466,7 +476,7 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true),
         "validator should have existed and been droppable after cascade cleanup"
     );
@@ -477,20 +487,25 @@ async fn drop_table_cascade_cleans_index_validator_schema() {
 #[tokio::test]
 async fn drop_table_without_cascade_still_works() {
     let db = setup_db().await;
+    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["name"]).await;
 
     // Create an index on "users".
     let mut b = Batch::new();
-    b.id("ci");
+    b.id(13);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "op",
-        ddl::create_index("idx_name", "users").fields([vec!["name".to_string()]]),
+        ddl::create_index("idx_name", "users")
+            .fields([vec!["name".to_string()]])
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
 
     // Drop without cascade — should succeed (current behavior).
     let mut b = Batch::new();
-    b.id("dt");
+    b.id(11);
     b.drop_table(
         "op",
         ddl::drop_table("users")
@@ -502,7 +517,7 @@ async fn drop_table_without_cascade_still_works() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true),
     );
 
@@ -546,7 +561,7 @@ async fn drop_table_if_exists_nonexistent_is_noop() {
     let db = setup_db().await;
 
     let mut b = Batch::new();
-    b.id("dt");
+    b.id(11);
     b.drop_table(
         "op",
         ddl::drop_table("no_such_table")
@@ -558,7 +573,7 @@ async fn drop_table_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false),
     );
 }
@@ -568,7 +583,7 @@ async fn drop_table_without_if_exists_existing_succeeds() {
     let db = setup_db().await;
 
     let mut b = Batch::new();
-    b.id("dt");
+    b.id(11);
     b.drop_table(
         "op",
         ddl::drop_table("users")
@@ -581,7 +596,7 @@ async fn drop_table_without_if_exists_existing_succeeds() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true),
     );
 }
@@ -591,7 +606,7 @@ async fn drop_index_if_exists_nonexistent_is_noop() {
     let db = setup_db().await;
 
     let mut b = Batch::new();
-    b.id("di");
+    b.id(15);
     b.drop_index(
         "op",
         ddl::drop_index("no_such_idx", "users")
@@ -603,7 +618,7 @@ async fn drop_index_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false),
     );
 }
@@ -613,7 +628,7 @@ async fn drop_index_if_exists_missing_table_is_noop() {
     let db = setup_db().await;
 
     let mut b = Batch::new();
-    b.id("di");
+    b.id(15);
     b.drop_index(
         "op",
         ddl::drop_index("some_idx", "no_such_table")
@@ -625,7 +640,7 @@ async fn drop_index_if_exists_missing_table_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false),
     );
 }
@@ -636,7 +651,7 @@ async fn drop_db_if_exists_nonexistent_is_noop() {
     shamir.create_db("bootstrap").await.expect("create_db");
 
     let mut b = Batch::new();
-    b.id("dd");
+    b.id(7);
     b.drop_db(
         "op",
         ddl::drop_db("no_such_db")
@@ -648,7 +663,7 @@ async fn drop_db_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("bootstrap", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false),
     );
 }
@@ -658,7 +673,7 @@ async fn drop_repo_if_exists_nonexistent_is_noop() {
     let db = setup_db().await;
 
     let mut b = Batch::new();
-    b.id("dr");
+    b.id(8);
     b.drop_repo(
         "op",
         ddl::drop_repo("no_such_repo")
@@ -670,7 +685,7 @@ async fn drop_repo_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false),
     );
 }
@@ -680,7 +695,7 @@ async fn drop_function_if_exists_nonexistent_is_noop() {
     let db = setup_db().await;
 
     let mut b = Batch::new();
-    b.id("df");
+    b.id(16);
     b.drop_function(
         "op",
         ddl::drop_function("no_such_fn")
@@ -692,7 +707,7 @@ async fn drop_function_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false),
     );
 }
@@ -702,7 +717,7 @@ async fn drop_validator_if_exists_nonexistent_is_noop() {
     let db = setup_db().await;
 
     let mut b = Batch::new();
-    b.id("dv");
+    b.id(12);
     b.drop_validator(
         "op",
         ddl::drop_validator("no_such_val")
@@ -714,7 +729,7 @@ async fn drop_validator_if_exists_nonexistent_is_noop() {
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db.execute("testdb", &req).await.unwrap();
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(false),
     );
 }
@@ -739,13 +754,19 @@ async fn drop_validator_if_exists_nonexistent_is_noop() {
 #[tokio::test]
 async fn create_sorted_index_with_if_not_exists_idempotent() {
     let db = setup_db().await;
+    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["age"]).await;
 
     // First CREATE SORTED INDEX succeeds.
     let mut b = Batch::new();
-    b.id("ci1");
+    b.id(17);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "op",
-        ddl::create_index("idx_age", "users").field("age").sorted(),
+        ddl::create_index("idx_age", "users")
+            .field("age")
+            .sorted()
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
@@ -753,13 +774,16 @@ async fn create_sorted_index_with_if_not_exists_idempotent() {
     // Second CREATE SORTED INDEX with IF NOT EXISTS on the same name
     // must be a no-op, not the cross-family preflight error.
     let mut b = Batch::new();
-    b.id("ci2");
+    b.id(18);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "op",
         ddl::create_index("idx_age", "users")
             .field("age")
             .sorted()
-            .if_not_exists(),
+            .if_not_exists()
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db
@@ -767,11 +791,11 @@ async fn create_sorted_index_with_if_not_exists_idempotent() {
         .await
         .expect("IF NOT EXISTS on an existing sorted index must no-op, not error");
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("created"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
         Some(false)
     );
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true)
     );
 }
@@ -779,15 +803,19 @@ async fn create_sorted_index_with_if_not_exists_idempotent() {
 #[tokio::test]
 async fn create_fts_index_with_if_not_exists_idempotent() {
     let db = setup_db().await;
+    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["name"]).await;
 
     // First CREATE INDEX (fts) succeeds.
     let mut b = Batch::new();
-    b.id("ci1");
+    b.id(17);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "op",
         ddl::create_index("idx_body_fts", "users")
             .field("name")
-            .index_type("fts"),
+            .index_type("fts")
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
@@ -795,13 +823,16 @@ async fn create_fts_index_with_if_not_exists_idempotent() {
     // Second CREATE INDEX (fts) with IF NOT EXISTS on the same name
     // must be a no-op, not the cross-family preflight error.
     let mut b = Batch::new();
-    b.id("ci2");
+    b.id(18);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "op",
         ddl::create_index("idx_body_fts", "users")
             .field("name")
             .index_type("fts")
-            .if_not_exists(),
+            .if_not_exists()
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = db
@@ -809,11 +840,11 @@ async fn create_fts_index_with_if_not_exists_idempotent() {
         .await
         .expect("IF NOT EXISTS on an existing fts index must no-op, not error");
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("created"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("created"),
         Some(false)
     );
     assert_eq!(
-        resp.results["op"].records[0].get_value_bool("existed"),
+        resp.results[&OpSlot(0)].records[0].get_value_bool("existed"),
         Some(true)
     );
 }
@@ -833,13 +864,19 @@ async fn create_fts_index_with_if_not_exists_idempotent() {
 #[tokio::test]
 async fn create_sorted_index_duplicate_without_if_not_exists_now_errors() {
     let db = setup_db().await;
+    let scope = crate::helpers::field_scope(&db, "testdb", "main", &["age"]).await;
 
     // First CREATE SORTED INDEX succeeds.
     let mut b = Batch::new();
-    b.id("ci1");
+    b.id(17);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "op",
-        ddl::create_index("idx_age2", "users").field("age").sorted(),
+        ddl::create_index("idx_age2", "users")
+            .field("age")
+            .sorted()
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     db.execute("testdb", &req).await.unwrap();
@@ -847,10 +884,15 @@ async fn create_sorted_index_duplicate_without_if_not_exists_now_errors() {
     // Second CREATE SORTED INDEX on the same name WITHOUT if_not_exists
     // must error (not silently replace the definition).
     let mut b = Batch::new();
-    b.id("ci2");
+    b.id(18);
+    b.scopes([scope.scope.clone()]);
     b.create_index(
         "op",
-        ddl::create_index("idx_age2", "users").field("age").sorted(),
+        ddl::create_index("idx_age2", "users")
+            .field("age")
+            .sorted()
+            .build(scope.resolver.as_ref())
+            .unwrap(),
     );
     let req = b.to_request_via_msgpack().expect("batch request encoding");
     let err = db.execute("testdb", &req).await.unwrap_err();
