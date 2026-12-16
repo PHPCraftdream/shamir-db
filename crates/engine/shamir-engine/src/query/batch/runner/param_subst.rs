@@ -42,6 +42,7 @@
 //! established and that OQL relies on throughout (WHERE, `when`, `for_each`'s
 //! `over`).
 
+use serde_bytes::ByteBuf;
 use shamir_query_types::write::DVal;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
@@ -203,6 +204,95 @@ pub(in crate::query::batch) fn resolve_write_value(
         return Ok(value.clone());
     }
     resolve_write_value_inner(value, ctx)
+}
+
+fn dval_contains_executable(value: &DVal) -> bool {
+    match value {
+        DVal::Executable(_) => true,
+        DVal::Map(map) => map.values().any(dval_contains_executable),
+        DVal::Array(values) => values.iter().any(dval_contains_executable),
+        _ => false,
+    }
+}
+
+fn resolve_insert_dval(value: &DVal, ctx: &FilterContext) -> Result<DVal, WriteValueError> {
+    match value {
+        DVal::Map(map) => {
+            let mut new_map = shamir_types::types::common::new_map();
+            for (k, v) in map {
+                new_map.insert(*k, resolve_insert_dval(v, ctx)?);
+            }
+            Ok(DVal::Map(new_map))
+        }
+        DVal::Array(values) => values
+            .iter()
+            .map(|v| resolve_insert_dval(v, ctx))
+            .collect::<Result<Vec<_>, _>>()
+            .map(DVal::Array),
+        DVal::Executable(fv) => {
+            validate_marker_guards(fv, value)?;
+            resolve_filter_query(fv, &DUMMY_RECORD, ctx)
+                .ok_or_else(|| {
+                    WriteValueError::MalformedMarker(format!(
+                        "insert record operand {value:?} failed to resolve (unknown \
+                         alias/function, or a nested reference that itself did not resolve)"
+                    ))
+                })
+                .and_then(|qv| query_value_to_dval(&qv))
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+/// Resolve INSERT record templates (wire §8–§9) BEFORE staging.
+///
+/// Each element of `InsertOp::records_idmsgpack` is one BIN holding one
+/// record. A record that contains any EXT +1 executable operand (a
+/// "template") must be resolved against the current scope's
+/// [`FilterContext`] and re-encoded as a literal id-keyed row: the table
+/// layer's INSERT preflight admits only literal storage rows and refuses
+/// executable operands. Literal records keep their original bytes verbatim
+/// (§8: stage literal bytes only when validation/transforms leave the row
+/// unchanged).
+///
+/// Resolution reuses the exact marker machinery of
+/// [`resolve_write_value`]: a strict numeric `DVal` decode (canonical BIN
+/// field keys, unsigned-integer strictness), per-marker
+/// `resolve_filter_query` evaluation against the dummy record (no per-row
+/// context exists before staging), and a canonical re-encode. Errors are
+/// HARD failures — an unresolvable operand can never be staged.
+///
+/// Returns `None` when NO record is a template (the overwhelming common
+/// case): callers keep the original op untouched. `Some(records)` carries
+/// the row sequence in the original declaration order with only the
+/// template rows replaced — never partitioned or reordered (§8).
+pub(in crate::query::batch) fn resolve_insert_records(
+    records: &[ByteBuf],
+    ctx: &FilterContext,
+) -> Result<Option<Vec<ByteBuf>>, WriteValueError> {
+    let mut resolved: Option<Vec<ByteBuf>> = None;
+    for (index, record) in records.iter().enumerate() {
+        // Literal fast path: a record that is not a strict numeric DVal
+        // (or carries no EXT +1 operand) cannot be a template — keep the
+        // original bytes verbatim; the table layer's own preflight
+        // validates them.
+        let Ok(dval) = shamir_query_types::wire::codec::wire_decode::<DVal>(record.as_slice())
+        else {
+            continue;
+        };
+        if !dval_contains_executable(&dval) {
+            continue;
+        }
+        let resolved_record = resolve_insert_dval(&dval, ctx)?;
+        let bytes =
+            shamir_query_types::wire::codec::wire_encode(&resolved_record).map_err(|error| {
+                WriteValueError::MalformedMarker(format!(
+                    "resolved insert record {index} failed to re-encode: {error}"
+                ))
+            })?;
+        resolved.get_or_insert_with(|| records.to_vec())[index] = ByteBuf::from(bytes);
+    }
+    Ok(resolved)
 }
 
 fn validate_marker_guards(marker: &FilterValue, original: &DVal) -> Result<(), WriteValueError> {

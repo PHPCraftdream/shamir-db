@@ -1,7 +1,5 @@
 use std::time::Instant;
 
-#[cfg(test)]
-use crate::query::batch::QueryEntry;
 use crate::query::batch::authorized::Authorized;
 use crate::query::batch::batch_validate::{
     validate_abort_on_skip_scope, validate_executable_guards, validate_tables,
@@ -12,24 +10,22 @@ use crate::query::batch::execution_deadline::warn_if_op_slow;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 #[cfg(test)]
 use crate::query::batch::op_watchdog::register_op_watchdog;
-use crate::query::batch::query_runner::QueryRunner;
 #[cfg(test)]
 use crate::query::batch::query_runner::execute_single_impl;
+use crate::query::batch::query_runner::QueryRunner;
 #[cfg(test)]
 use crate::query::batch::query_runner::{build_resolved_refs, resolve_skip, skipped_query_result};
 #[cfg(test)]
 use crate::query::batch::result_size::ResultSize;
+#[cfg(test)]
+use crate::query::batch::QueryEntry;
 use crate::query::batch::{BatchError, BatchOp, BatchPlan, BatchRequest, BatchResponse};
 use crate::query::read::QueryResult;
-use shamir_query_types::batch::RequestDurability;
-#[cfg(test)]
-use shamir_query_types::batch::ResultEncoding;
+use shamir_query_types::batch::{RequestDurability, ResultEncoding};
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
-#[cfg(test)]
-use shamir_types::types::common::new_map_wc;
-use shamir_types::types::common::{TMap, new_map};
+use shamir_types::types::common::{new_map, new_map_wc, TMap};
 use shamir_types::types::value::QueryValue;
 
 use super::execute_transactional_impl;
@@ -340,7 +336,7 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
                 db_name,
                 depth,
                 params,
-                request.result_encoding,
+                ResultEncoding::Id,
                 scope,
             )
             .await?
@@ -355,7 +351,7 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
                 db_name,
                 depth,
                 params,
-                request.result_encoding,
+                ResultEncoding::Id,
                 scope,
                 request.visibility_wait,
             )
@@ -470,7 +466,7 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
                 db_name,
                 depth,
                 params,
-                request.result_encoding,
+                ResultEncoding::Id,
                 scope,
             )
             .await?
@@ -485,7 +481,7 @@ pub(in crate::query::batch) fn execute_planned_batch_impl<'a>(
                 db_name,
                 depth,
                 params,
-                request.result_encoding,
+                ResultEncoding::Id,
                 scope,
                 request.visibility_wait,
             )

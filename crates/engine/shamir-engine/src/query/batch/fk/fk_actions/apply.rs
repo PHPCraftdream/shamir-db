@@ -33,8 +33,13 @@ pub(crate) async fn apply_cascade_plan(
                     }
                 })?;
             }
-            PendingMutation::SetNull { table, id, field } => {
-                set_child_field_null(&table, id, &field, tx, alias).await?;
+            PendingMutation::SetNull {
+                table,
+                id,
+                field_id,
+                field_label,
+            } => {
+                set_child_field_null(&table, id, field_id, &field_label, tx, alias).await?;
             }
         }
     }
@@ -44,12 +49,15 @@ pub(crate) async fn apply_cascade_plan(
 
 /// Set a child row's field to Null via an in-tx update.
 ///
-/// Reads the current row bytes, replaces the field value with Null, and stages
-/// the update via `update_tx_bytes` (the byte-level merge path).
+/// `field_id` is the schema-authoritative numeric id carried by the plan
+/// (from the child's own FK declaration) — no name→id interner lookup;
+/// `field_label` is the reverse-cache's best-effort display name (may be
+/// empty for a never-interned child field), used only in error messages.
 async fn set_child_field_null(
     table: &TableManager,
     id: RecordId,
-    field: &str,
+    field_id: u64,
+    _field_label: &str,
     tx: &mut shamir_tx::TxContext,
     alias: &str,
 ) -> Result<(), BatchError> {
@@ -70,23 +78,6 @@ async fn set_child_field_null(
             alias: alias.to_string(),
             message: format!("fk_actions: set_null row {:?} not found", id),
             code: Some("fk_actions".to_string()),
-        })?;
-
-    let field_id = table
-        .info_store_read_view()
-        .interned_field_id(field)
-        .await
-        .map_err(|e| BatchError::QueryError {
-            alias: alias.to_string(),
-            message: format!("fk_actions: set_null interner: {e}"),
-            code: Some("fk_actions".to_string()),
-        })?
-        .ok_or_else(|| {
-            BatchError::query_coded(
-                alias,
-                "fk_actions",
-                format!("set_null: unknown field '{}'", field),
-            )
         })?;
 
     let new_bytes = null_out_field(&old_bytes, field_id).map_err(|e| BatchError::QueryError {

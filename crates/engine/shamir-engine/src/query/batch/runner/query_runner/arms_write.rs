@@ -1,6 +1,7 @@
 use shamir_types::access::{trace_access, Action};
 
 use super::nested::write_value_error_to_batch_error;
+use super::param_subst::resolve_insert_records;
 use super::runner::{DataArm, QueryRunner};
 use crate::query::batch::param_subst::resolve_write_value;
 
@@ -25,12 +26,32 @@ impl<'a> QueryRunner<'a> {
             resource,
             table,
             interner,
-            ctx: _,
+            ctx,
             wait,
         } = arm;
         let BatchOp::Insert(op) = &entry.op else {
             unreachable!()
         };
+        // #641/§8: resolve reserved markers AND EXT +1 insert-record
+        // templates ($param/$query/$fn/$cond/$expr) against this scope's
+        // FilterContext BEFORE the tx begins or anything is staged — the
+        // table layer's INSERT preflight admits only literal rows.
+        let subst_records;
+        let op: &shamir_query_types::write::InsertOp =
+            match resolve_insert_records(&op.records_idmsgpack, &ctx)
+                .map_err(|e| write_value_error_to_batch_error(alias, e))?
+            {
+                Some(records) => {
+                    subst_records = shamir_query_types::write::InsertOp {
+                        insert_into: op.insert_into.clone(),
+                        records_idmsgpack: records,
+                        select: op.select.clone(),
+                        on_conflict: op.on_conflict.clone(),
+                    };
+                    &subst_records
+                }
+                None => op,
+            };
         // Observability trace only — see `trace_access`'s doc
         // comment. Real enforcement already ran in execute_as /
         // tx_execute_as before this runner was reached.
@@ -41,6 +62,18 @@ impl<'a> QueryRunner<'a> {
                 code: None,
             }
         })?;
+        // FK1 §A: resolve the request scope slot (R) for this table's
+        // repo BEFORE any table DML (explicit tx or implicit retry
+        // closure). Unknown scope fails closed — no slot is ever
+        // synthesized. Nested bodies share this `ExecScope`, so no
+        // extra propagation is needed.
+        let repo_scope = self.scope.repo_scope_slot(&table_ref.repo).ok_or_else(|| {
+            BatchError::query_coded(
+                alias,
+                "unknown_repo_scope",
+                "repo scope is not present in the request scope table".to_string(),
+            )
+        })?;
         let wr = match self.tx.as_deref_mut() {
             Some(tx) => {
                 // F-28 Step 5 (S3-C): child-side hook — if this table
@@ -50,7 +83,6 @@ impl<'a> QueryRunner<'a> {
                 // something to conflict against.
                 require_footprint_if_fk_child(self.resolver, table_ref, table.table_token(), tx)
                     .await;
-                let repo_scope = tx.repo_id;
                 table
                     .execute_insert_tx(
                         op,
@@ -140,7 +172,6 @@ impl<'a> QueryRunner<'a> {
                         &mut tx,
                     )
                     .await;
-                    let repo_scope = tx.repo_id;
                     let wr = table
                         .execute_insert_tx(
                             op,
@@ -258,6 +289,16 @@ impl<'a> QueryRunner<'a> {
             };
             &subst_op
         };
+        // FK1 §A: request scope slot (R) resolved before any table DML
+        // (explicit tx or implicit retry closure); unknown scope fails
+        // closed. See the identical comment in `run_insert_arm`.
+        let repo_scope = self.scope.repo_scope_slot(&table_ref.repo).ok_or_else(|| {
+            BatchError::query_coded(
+                alias,
+                "unknown_repo_scope",
+                "repo scope is not present in the request scope table".to_string(),
+            )
+        })?;
         let wr = match self.tx.as_deref_mut() {
             Some(tx) => {
                 // F-28 Step 5 (S3-C): child-side hook — if this table
@@ -284,7 +325,6 @@ impl<'a> QueryRunner<'a> {
                 // re-keying them first keeps the tx consistent.
                 crate::query::batch::fk_on_update::apply_fk_update_plan(fk_update_plan, tx, alias)
                     .await?;
-                let repo_scope = tx.repo_id;
                 table
                     .execute_update_tx(op, &ctx, tx, Some(self.resolver), &self.actor, repo_scope)
                     .await
@@ -379,7 +419,6 @@ impl<'a> QueryRunner<'a> {
                         alias,
                     )
                     .await?;
-                    let repo_scope = tx.repo_id;
                     let wr = table
                         .execute_update_tx(
                             op,
@@ -469,6 +508,16 @@ impl<'a> QueryRunner<'a> {
         // TOCTOU caveat: see fk_restrict.rs / fk_actions.rs docs —
         // the in-tx RYOW gap (D1) is closed; the cross-transaction
         // race remains open (F-28 Step 3/4/5).
+        // FK1 §A: request scope slot (R) resolved before any
+        // table DML (explicit tx or implicit retry closure);
+        // unknown scope fails closed. See `run_insert_arm`.
+        let repo_scope = self.scope.repo_scope_slot(&table_ref.repo).ok_or_else(|| {
+            BatchError::query_coded(
+                alias,
+                "unknown_repo_scope",
+                "repo scope is not present in the request scope table".to_string(),
+            )
+        })?;
         let wr = match self.tx.as_deref_mut() {
             Some(tx) => {
                 crate::query::batch::fk_restrict::check_fk_restrict(
@@ -497,7 +546,6 @@ impl<'a> QueryRunner<'a> {
                 // is cleaner this way).
                 crate::query::batch::fk_actions::apply_cascade_plan(cascade_plan, tx, alias)
                     .await?;
-                let repo_scope = tx.repo_id;
                 table
                     .execute_delete_tx(op, &ctx, tx, Some(self.resolver), &self.actor, repo_scope)
                     .await
@@ -589,7 +637,6 @@ impl<'a> QueryRunner<'a> {
                         alias,
                     )
                     .await?;
-                    let repo_scope = tx.repo_id;
                     let wr = table
                         .execute_delete_tx(
                             op,
@@ -682,13 +729,22 @@ impl<'a> QueryRunner<'a> {
                 };
                 &subst_op
             };
+        // FK1 §A: request scope slot (R) resolved before any table DML
+        // (explicit tx or implicit retry closure); unknown scope fails
+        // closed. See the identical comment in `run_insert_arm`.
+        let repo_scope = self.scope.repo_scope_slot(&table_ref.repo).ok_or_else(|| {
+            BatchError::query_coded(
+                alias,
+                "unknown_repo_scope",
+                "repo scope is not present in the request scope table".to_string(),
+            )
+        })?;
         let wr = match self.tx.as_deref_mut() {
             Some(tx) => {
                 // F-28 Step 5 (S3-C): child-side hook — see the
                 // identical comment on the Insert/Update arms above.
                 require_footprint_if_fk_child(self.resolver, table_ref, table.table_token(), tx)
                     .await;
-                let repo_scope = tx.repo_id;
                 table
                     .execute_set_tx(op, tx, Some(self.resolver), &self.actor, repo_scope)
                     .await
@@ -786,7 +842,6 @@ impl<'a> QueryRunner<'a> {
                             &mut tx,
                         )
                         .await;
-                        let repo_scope = tx.repo_id;
                         let stage_result = table
                             .execute_set_tx(
                                 op,

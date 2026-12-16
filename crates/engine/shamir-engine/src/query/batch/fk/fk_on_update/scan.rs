@@ -8,6 +8,7 @@ use shamir_query_types::filter::Filter;
 use shamir_types::record_view::{RecordRef, RecordView};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
+use crate::query::batch::fk::local_fk_refs::local_fk_refs_for;
 use crate::query::batch::fk::reverse_fk_scan::build_reverse_fk_entries;
 use crate::query::batch::BatchResolver;
 use crate::query::filter::{compile_filter, FilterContext, FilterNode};
@@ -37,26 +38,23 @@ use super::helpers::{
 ///
 /// The set-fields membership check (`set_field_ids.contains`) is applied as
 /// the FIRST predicate in the filter chain, before the `on_update` check and
-/// before allocating an owned [`OnUpdateRef`] (three `String` clones) — for
+/// before allocating an owned [`OnUpdateRef`] — for
 /// the common no-op update (touching no FK-referenced field), every cached
-/// entry is rejected by this cheap local-set lookup alone. Each cached
-/// entry's named `parent_ref_field` is resolved to its numeric id through
-/// the parent table's tx-layered interner (`resolve_field_id_layered`), so
-/// membership is tested against the wire `set` document's `FieldId` keys.
+/// entry is rejected by this cheap local-set lookup alone.
 ///
-/// FAIL CLOSED: a cache entry whose `parent_ref_field` name resolves to NO id
-/// (neither base nor this tx's overlay) is a stale/corrupt cache entry, not an
-/// ignorable dependent. Reverse-cache entries are built from BASE schema ids,
-/// so the name must resolve via the base interner; an overlay-only name can
-/// never appear here. Silently `continue`-ing on `None` would drop a real
-/// dependent from the fan-out entirely and let the parent UPDATE publish with
-/// a dangling child reference, so an unresolvable ref_field aborts the plan.
+/// NUMERIC IDS (Finding 2): the cached entry supplies ONLY membership
+/// (child table + `on_update` action); the numeric parent `ref_field` id and
+/// child field id are re-derived from the resolved child table's own schema
+/// via [`local_fk_refs_for`]. The cache's name strings are never resolved
+/// through the interner here, so a never-interned child/ref `FieldId` (cached
+/// as the `""` marker) is neither rejected nor dropped — it flows into the
+/// RI scan/barrier downstream by its schema-authoritative numeric id.
 pub(crate) async fn discover_on_update_refs(
     resolver: &dyn BatchResolver,
     parent_table_ref: &TableRef,
     parent_table: &TableManager,
     set_field_ids: &shamir_collections::TFxSet<u64>,
-    tx: &shamir_tx::TxContext,
+    _tx: &shamir_tx::TxContext,
 ) -> Result<Vec<OnUpdateRef>, BatchError> {
     let repo = resolver
         .resolve_repo(&parent_table_ref.repo)
@@ -85,50 +83,40 @@ pub(crate) async fn discover_on_update_refs(
         })?
         .by_parent(&parent_table_ref.table);
 
-    let interner = parent_table
-        .interner()
-        .get()
-        .await
-        .map_err(|e| BatchError::QueryError {
-            alias: String::new(),
-            message: format!(
-                "fk_on_update: parent interner({}): {e}",
-                parent_table_ref.table
-            ),
-            code: Some("fk_on_update".to_string()),
-        })?;
-
     let mut refs = Vec::new();
     for e in all_for_parent
         .iter()
         .filter(|e| e.on_update != FkAction::NoAction)
     {
-        let Some(parent_ref_field_id) =
-            resolve_field_id_layered(interner, tx, &e.parent_ref_field).await
-        else {
-            // Fail closed — see this function's doc. A cached dependent whose
-            // ref_field id cannot be resolved must abort the plan, never be
-            // silently skipped (dangling-ref hazard on publish).
-            return Err(BatchError::query_coded(
+        // Resolve the cached child table and re-derive its numeric FK
+        // declarations against this parent (see this function's doc).
+        let child_name = e.child_table.clone();
+        let child_table_ref = TableRef::with_repo(&parent_table_ref.repo, &child_name);
+        let child_table = resolver.resolve(&child_table_ref).await.map_err(|err| {
+            BatchError::query_coded(
                 String::new(),
-                "fk_on_update_stale_cache",
-                format!(
-                    "fk_on_update: reverse-FK cache entry '{}.{}' references parent field '{}' \
-                     that is not interned in this repo (stale cache); refusing the update",
-                    e.child_table, e.child_field, e.parent_ref_field,
-                ),
-            ));
-        };
-        if !set_field_ids.contains(&parent_ref_field_id) {
-            continue;
+                "fk_on_update",
+                format!("fk_on_update: cannot resolve child table '{child_name}': {err}"),
+            )
+        })?;
+        for l in local_fk_refs_for(&child_table, &parent_table_ref.table) {
+            if l.on_update == FkAction::NoAction {
+                continue;
+            }
+            if !set_field_ids.contains(&l.parent_ref_field) {
+                continue;
+            }
+            refs.push(OnUpdateRef {
+                child_table: e.child_table.clone(),
+                child_field: e.child_field.clone(),
+                // Flat FK model (§11): the leading path segment is the
+                // probe id; the schema path is never empty, but fall back
+                // to the (also-flat) parent ref id rather than panicking.
+                child_field_id: l.child_path.first().copied().unwrap_or(l.parent_ref_field),
+                parent_ref_field_id: l.parent_ref_field,
+                action: l.on_update,
+            });
         }
-        refs.push(OnUpdateRef {
-            child_table: e.child_table.clone(),
-            child_field: e.child_field.clone(),
-            parent_ref_field: e.parent_ref_field.clone(),
-            parent_ref_field_id,
-            action: e.on_update,
-        });
     }
     Ok(refs)
 }
@@ -141,19 +129,23 @@ pub(crate) async fn discover_on_update_refs(
 /// `None` for `where_clause` means match-all (mirrors `execute_update_tx`'s
 /// treatment of an absent WHERE).
 ///
-/// Returns a map: `field_name -> TFxSet<QueryValue>` — deduped, so that many
+/// Returns a map: `ref_field_id -> TFxSet<QueryValue>` — deduped, so that many
 /// matched parent rows sharing the same ref_field value collapse to one
 /// downstream probe instead of one per row (previously this pushed every
 /// matched row's value into a `Vec`, including duplicates, despite the doc
 /// claiming "distinct values").
+///
+/// The ids come straight from the child schema's FK declarations
+/// (`local_fk_refs_for`) — no name→id interner resolution is performed here,
+/// so a never-interned schema id is still extracted by its numeric key.
 pub(super) async fn collect_parent_values(
     table: &TableManager,
     where_clause: Option<&Filter>,
     ctx: &FilterContext<'_>,
-    ref_fields: &[&str],
+    ref_field_ids: &[u64],
     tx: &shamir_tx::TxContext,
 ) -> shamir_storage::error::DbResult<
-    shamir_collections::TFxMap<String, shamir_collections::TFxSet<QueryValue>>,
+    shamir_collections::TFxMap<u64, shamir_collections::TFxSet<QueryValue>>,
 > {
     let interner = table.interner().get().await?;
     let callback = where_clause
@@ -161,23 +153,10 @@ pub(super) async fn collect_parent_values(
         .unwrap_or(FilterNode::True);
     let batch_size = 1000;
 
-    let mut result: shamir_collections::TFxMap<String, shamir_collections::TFxSet<QueryValue>> =
+    let mut result: shamir_collections::TFxMap<u64, shamir_collections::TFxSet<QueryValue>> =
         shamir_collections::TFxMap::default();
-    for &field in ref_fields {
-        result.insert(field.to_string(), shamir_collections::TFxSet::default());
-    }
-
-    // F-28 Step 2: resolve each ref_field's id through the tx-layered
-    // interner (base, then this tx's `interner_overlay`) once, up front —
-    // a ref_field touched for the first time earlier in this SAME tx only
-    // exists in the overlay until commit; a base-only lookup would silently
-    // drop it from every matched row's extracted values.
-    let mut field_ids: shamir_collections::TFxMap<&str, u64> =
-        shamir_collections::TFxMap::default();
-    for &field in ref_fields {
-        if let Some(id) = resolve_field_id_layered(interner, tx, field).await {
-            field_ids.insert(field, id);
-        }
+    for &field_id in ref_field_ids {
+        result.insert(field_id, shamir_collections::TFxSet::default());
     }
 
     // F-28 Step 2: tx-aware scan — overlays this tx's own staged writes so an
@@ -194,22 +173,20 @@ pub(super) async fn collect_parent_values(
                 continue;
             }
 
-            for &field in ref_fields {
-                if let Some(&field_id) = field_ids.get(field) {
-                    let key = shamir_types::core::interner::InternerKey::new(field_id);
-                    let path = std::slice::from_ref(&key);
-                    // Decode-corrupt row: fail closed instead of silently
-                    // dropping this row's value from the RESTRICT/CASCADE/
-                    // SET NULL candidate set (decode-error twin of the
-                    // F-65/#891 read-error fix — see
-                    // `extract_ref_field_value`'s doc).
-                    if let Some(qv) = extract_ref_field_value(&bytes, path)? {
-                        #[expect(
-                            clippy::unwrap_used,
-                            reason = "guard: result entry is pre-populated for every field in ref_fields"
-                        )]
-                        result.get_mut(field).unwrap().insert(qv);
-                    }
+            for &field_id in ref_field_ids {
+                let key = shamir_types::core::interner::InternerKey::new(field_id);
+                let path = std::slice::from_ref(&key);
+                // Decode-corrupt row: fail closed instead of silently
+                // dropping this row's value from the RESTRICT/CASCADE/
+                // SET NULL candidate set (decode-error twin of the
+                // F-65/#891 read-error fix — see
+                // `extract_ref_field_value`'s doc).
+                if let Some(qv) = extract_ref_field_value(&bytes, path)? {
+                    #[expect(
+                        clippy::unwrap_used,
+                        reason = "guard: result entry is pre-populated for every field in ref_field_ids"
+                    )]
+                    result.get_mut(&field_id).unwrap().insert(qv);
                 }
             }
         }
@@ -268,7 +245,7 @@ fn extract_ref_field_value(
 /// reflected in the index (indexing happens at commit).
 pub(super) async fn any_child_references(
     table: &TableManager,
-    field: &str,
+    field_id: u64,
     values: &[&QueryValue],
     tx: &shamir_tx::TxContext,
 ) -> shamir_storage::error::DbResult<bool> {
@@ -282,62 +259,53 @@ pub(super) async fn any_child_references(
     // below.
     tx.record_ri_barrier(table.table_token());
 
-    let interner = table.interner().get().await?;
+    // F-28 Step 2 note: the probe id comes from the child schema's FK
+    // declaration (`local_fk_refs_for`), not from a name lookup, so the old
+    // layered base+overlay interner resolution is unnecessary here — a
+    // schema `FieldId` is valid regardless of when (or whether) its name was
+    // interned.
+    let key = shamir_types::core::interner::InternerKey::new(field_id);
 
-    // F-28 Step 2: resolve the field id through the tx-layered interner
-    // (base, then this tx's `interner_overlay`) — a field first interned
-    // EARLIER IN THE SAME tx only exists in the overlay until commit; a
-    // base-only lookup would silently miss it. Mirrors
-    // `fk_restrict::any_child_references`.
-    let field_id = resolve_field_id_layered(interner, tx, field).await;
-
-    // Fast path: one `lookup_by_index` call per value (only meaningful for a
-    // base id). Falls through to the single full-scan fallback below the
-    // moment ANY value can't be resolved via the index — matching the old
-    // per-value function's per-call behavior exactly.
-    if let Some(base_field_id) = interner.get_ind(field) {
-        let field_path = [base_field_id.id()];
-        if let Some(idx_name) = table.find_single_field_index(&field_path) {
-            let mut index_conclusive = true;
-            for &value in values {
-                let Some(inner_value) = qv_scalar_to_inner(value) else {
-                    index_conclusive = false;
-                    break;
-                };
-                // P0-3a (#1011): `None` = DROP in its drain→sweep window — the
-                // index is momentarily unusable, so fall through to the full
-                // scan below instead of treating it as "no match" (which would
-                // wrongly let a FK-referencing child row pass the check).
-                match table
-                    .index_manager_ref()
-                    .lookup_by_index(idx_name, std::slice::from_ref(&inner_value))
-                    .await?
-                {
-                    Some(ids) => {
-                        if !ids.is_empty() {
-                            return Ok(true);
-                        }
-                        // Index says no match — authoritative for the COMMITTED
-                        // store, but cannot rule out a same-tx staged insert/update.
-                        if let Some(field_id) = field_id {
-                            let key = shamir_types::core::interner::InternerKey::new(field_id);
-                            if staged_field_matches(tx, table.table_token(), &key, value) {
-                                return Ok(true);
-                            }
-                        }
+    // Fast path: one `lookup_by_index` call per value (schema id → single-
+    // field index coverage). Falls through to the single full-scan fallback
+    // below the moment ANY value can't be resolved via the index.
+    if let Some(idx_name) = table.find_single_field_index(&[key.id()]) {
+        let mut index_conclusive = true;
+        for &value in values {
+            let Some(inner_value) = qv_scalar_to_inner(value) else {
+                index_conclusive = false;
+                break;
+            };
+            // P0-3a (#1011): `None` = DROP in its drain→sweep window — the
+            // index is momentarily unusable, so fall through to the full
+            // scan below instead of treating it as "no match" (which would
+            // wrongly let a FK-referencing child row pass the check).
+            match table
+                .index_manager_ref()
+                .lookup_by_index(idx_name, std::slice::from_ref(&inner_value))
+                .await?
+            {
+                Some(ids) => {
+                    if !ids.is_empty() {
+                        return Ok(true);
                     }
-                    None => {
-                        index_conclusive = false;
-                        break;
+                    // Index says no match — authoritative for the COMMITTED
+                    // store, but cannot rule out a same-tx staged insert/update.
+                    if staged_field_matches(tx, table.table_token(), &key, value) {
+                        return Ok(true);
                     }
                 }
+                None => {
+                    index_conclusive = false;
+                    break;
+                }
             }
-            if index_conclusive {
-                return Ok(false);
-            }
-            // else: fall through to the full scan for correctness (it
-            // harmlessly re-checks any value already ruled out via index).
         }
+        if index_conclusive {
+            return Ok(false);
+        }
+        // else: fall through to the full scan for correctness (it
+        // harmlessly re-checks any value already ruled out via index).
     }
 
     // Fallback: ONE full scan with field match against the WHOLE `values`
@@ -347,15 +315,11 @@ pub(super) async fn any_child_references(
     //
     // F-28 Step 5 (memo §2.4): construct `list_stream_tx` UNCONDITIONALLY —
     // it records the Serializable `TableScan` predicate synchronously at
-    // construction time (before this line returns), regardless of whether
-    // `field_id` resolved. See the identical fix + rationale in
-    // `fk_restrict.rs::any_child_references`.
+    // construction time (before this line returns). The schema id above is
+    // always available (never-interned or not), so the scan runs and only
+    // the numeric match decides the result.
     let batch_size = 1000;
     let stream = table.list_stream_tx(Some(tx), batch_size);
-    let Some(field_id) = field_id else {
-        return Ok(false);
-    };
-    let key = shamir_types::core::interner::InternerKey::new(field_id);
     futures::pin_mut!(stream);
     while let Some(batch_result) = stream.next().await {
         let batch = batch_result?;
@@ -367,22 +331,6 @@ pub(super) async fn any_child_references(
         }
     }
     Ok(false)
-}
-
-/// F-28 Step 2: resolve `field` to its interner id, checking `base` first
-/// and then this tx's `interner_overlay`. See the identical helper + doc
-/// comment in `fk_actions.rs` / `fk_restrict.rs` for the full rationale.
-pub(super) async fn resolve_field_id_layered(
-    base: &shamir_types::core::interner::Interner,
-    tx: &shamir_tx::TxContext,
-    field: &str,
-) -> Option<u64> {
-    let layered = shamir_tx::LayeredInterner::Layered {
-        base,
-        overlay: &tx.interner_overlay,
-        next_overlay_id: &tx.next_overlay_id,
-    };
-    layered.get_id(field).await
 }
 
 /// F-28 Step 2: does this tx's own staged (uncommitted) write_set for

@@ -1,8 +1,8 @@
 use std::time::Instant;
 
+use super::executor::scoped_results_u64;
 use crate::query::batch::exec_scope::ExecScope;
 use crate::query::batch::execution_deadline::warn_if_op_slow;
-use super::executor::scoped_results_u64;
 use crate::query::batch::executor_traits::{AdminExecutor, BatchResolver, FunctionInvoker};
 use crate::query::batch::op_watchdog::register_op_watchdog;
 use crate::query::batch::query_runner::{
@@ -16,6 +16,7 @@ use shamir_query_types::batch::{
     IndexVisibility, IsolationLevel as WireIsolationLevel, ResultEncoding,
 };
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::wire::WireFaultCode;
 use shamir_tx::CommitVisibility;
 use shamir_types::access::Actor;
 use shamir_types::types::common::{new_map, new_map_wc, TMap};
@@ -55,7 +56,7 @@ pub(in crate::query::batch) async fn execute_plan_tx(
         tx,
         0,
         &new_map(),
-        ResultEncoding::Name,
+        ResultEncoding::Id,
         scope,
     )
     .await
@@ -308,8 +309,11 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
                 return Err(plan_err);
             }
 
-            let info =
+            let mut info =
                 shamir_query_types::batch::TransactionInfo::aborted(tx_id, abort_reason(&plan_err));
+            if plan_err.code().as_deref() == Some("fk_restrict") {
+                info = info.with_abort_code(WireFaultCode::FkViolation as u64);
+            }
             Ok((new_map(), Some(info)))
         }
         Ok(results) => {

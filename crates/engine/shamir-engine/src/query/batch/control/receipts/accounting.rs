@@ -3,7 +3,6 @@ use crate::query::read::{QueryRecord, QueryResult, QueryStats};
 use crate::query::write::WriteResult;
 use shamir_query_types::batch::{ResultEncoding, TransactionInfo};
 use shamir_query_types::read::{FieldId, OpSlot};
-use shamir_query_types::wire::codec::is_wire_mode;
 use shamir_query_types::write::DVal;
 use shamir_types::core::interner::Interner;
 use shamir_types::types::common::TMap;
@@ -52,26 +51,29 @@ pub(in crate::query::batch) fn write_result_to_query_result_with_encoding(
     _encoding: ResultEncoding,
     interner: &Interner,
 ) -> Result<QueryResult, BatchError> {
-    let records = if is_wire_mode() && !wr.records.is_empty() {
-        wr.records
-            .into_iter()
-            .map(|rec| {
-                let dval = dval_from_query_value(rec.fields, interner).map_err(|message| {
+    let records = wr
+        .records
+        .into_iter()
+        .map(|rec| {
+            let dval = dval_from_query_value(rec.fields, interner).map_err(|message| {
+                BatchError::QueryError {
+                    alias: "write_result_to_query_result_with_encoding".to_string(),
+                    message,
+                    code: None,
+                }
+            })?;
+            Ok(match dval {
+                dv @ DVal::Map(_) => QueryRecord::dml_output(dv, rec.id).map_err(|message| {
                     BatchError::QueryError {
                         alias: "write_result_to_query_result_with_encoding".to_string(),
                         message,
                         code: None,
                     }
-                })?;
-                Ok(match dval {
-                    dv @ DVal::Map(_) => QueryRecord::Full(dv, rec.id),
-                    dv => QueryRecord::Result(dv, rec.id),
-                })
+                })?,
+                dv => QueryRecord::Result(dv, rec.id),
             })
-            .collect::<Result<Vec<_>, BatchError>>()?
-    } else {
-        wr.records.into_iter().map(QueryRecord::from).collect()
-    };
+        })
+        .collect::<Result<Vec<_>, BatchError>>()?;
     Ok(QueryResult::with_stats(
         records,
         QueryStats {

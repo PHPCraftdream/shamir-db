@@ -28,13 +28,20 @@ pub(crate) async fn apply_fk_update_plan(
             PendingMutation::UpdateField {
                 table,
                 id,
-                field,
+                field_id,
+                field_label,
                 new_value,
             } => {
-                update_child_field(&table, id, &field, &new_value, tx, alias).await?;
+                update_child_field(&table, id, field_id, &field_label, &new_value, tx, alias)
+                    .await?;
             }
-            PendingMutation::SetNull { table, id, field } => {
-                set_child_field_null(&table, id, &field, tx, alias).await?;
+            PendingMutation::SetNull {
+                table,
+                id,
+                field_id,
+                field_label,
+            } => {
+                set_child_field_null(&table, id, field_id, &field_label, tx, alias).await?;
             }
         }
     }
@@ -52,7 +59,8 @@ pub(crate) async fn apply_fk_update_plan(
 async fn update_child_field(
     table: &TableManager,
     id: RecordId,
-    field: &str,
+    field_id: u64,
+    _field_label: &str,
     new_value: &QueryValue,
     tx: &mut shamir_tx::TxContext,
     alias: &str,
@@ -74,19 +82,6 @@ async fn update_child_field(
             alias: alias.to_string(),
             message: format!("fk_on_update: row {:?} not found", id),
             code: Some("fk_on_update".to_string()),
-        })?;
-
-    let field_id = table
-        .info_store_read_view()
-        .interned_field_id(field)
-        .await
-        .map_err(|e| BatchError::QueryError {
-            alias: alias.to_string(),
-            message: format!("fk_on_update: interner: {e}"),
-            code: Some("fk_on_update".to_string()),
-        })?
-        .ok_or_else(|| {
-            BatchError::query_coded(alias, "fk_on_update", format!("unknown field '{}'", field))
         })?;
 
     let new_inner = qv_to_inner_scalar(new_value);
@@ -125,7 +120,8 @@ async fn update_child_field(
 async fn set_child_field_null(
     table: &TableManager,
     id: RecordId,
-    field: &str,
+    field_id: u64,
+    _field_label: &str,
     tx: &mut shamir_tx::TxContext,
     alias: &str,
 ) -> Result<(), BatchError> {
@@ -146,23 +142,6 @@ async fn set_child_field_null(
             alias: alias.to_string(),
             message: format!("fk_on_update: set_null row {:?} not found", id),
             code: Some("fk_on_update".to_string()),
-        })?;
-
-    let field_id = table
-        .info_store_read_view()
-        .interned_field_id(field)
-        .await
-        .map_err(|e| BatchError::QueryError {
-            alias: alias.to_string(),
-            message: format!("fk_on_update: set_null interner: {e}"),
-            code: Some("fk_on_update".to_string()),
-        })?
-        .ok_or_else(|| {
-            BatchError::query_coded(
-                alias,
-                "fk_on_update",
-                format!("set_null: unknown field '{}'", field),
-            )
         })?;
 
     let new_bytes = replace_field(&old_bytes, field_id, InnerValue::Null).map_err(|e| {
@@ -213,16 +192,8 @@ fn replace_field(
     })
 }
 
-pub(super) async fn field_is_nullable(table: &TableManager, field: &str) -> bool {
-    let view = match table.info_store_read_view().interner_read_view().await {
-        Ok(v) => v,
-        Err(_) => return false,
-    };
-    let field_id = match view.get_ind(field) {
-        Some(key) => FieldId::new(key.id()),
-        None => None,
-    };
-    let Some(field_id) = field_id else {
+pub(super) async fn field_is_nullable(table: &TableManager, field_id: u64) -> bool {
+    let Some(field_id) = FieldId::new(field_id) else {
         return false;
     };
     let bindings = table.validator_bindings();
