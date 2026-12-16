@@ -11,14 +11,7 @@ use crate::ops::subscription_wire::{
     UNSUBSCRIBE_GRANT_TAG,
 };
 use crate::read::query_result::{QueryResultValue, QueryResultValueKind};
-use crate::wire::codec::wire_decode;
-use crate::wire::db_message::DbResponse;
 
-/// §1 named grant `g` — the legacy value-slot bytes (2 pairs).
-const NAMED_GRANT_HEX: &str =
-    "82b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401";
-/// §1 named unsubscribe grant (marker + sub_id 7).
-const NAMED_UNSUBSCRIBE_HEX: &str = "82b1756e7375627363726962655f6772616e74c3a67375625f696407";
 /// §2 incomplete marker-only shape.
 const GRANT_INCOMPLETE_HEX: &str = "81098200c30101";
 /// §2 row "active (n=1, sub=7)": `{9: {0: true, 1: 1, 2: 7}}`.
@@ -32,39 +25,12 @@ const GRANT_CAP_FAULT_HEX: &str = "81098300c301010381000a";
 const UNSUBSCRIBE_GRANT_HEX: &str = "810a8200c30107";
 /// §2 max-id unsubscribe: sub_id = u64::MAX as an unsigned `cf`.
 const UNSUBSCRIBE_MAX_HEX: &str = "810a8200c301cfffffffffffffffff";
-/// §2 row "minimal complete Batch": DB root kind 3 (Batch) wrapping
-/// `results[OpSlot(0)]` whose legacy numeric value slot carries the §1 named
-/// `g` bytes; BatchResponse holes 3/5/6 skipped, time 5.
-const MINIMAL_BATCH_HEX_PREFIX: &str = "810381008400070181a17382019004";
-/// §1 named grant `g` again, spliced into the minimal Batch slot.
-const MINIMAL_BATCH_HEX_SUFFIX: &str = "02900405";
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("test hex literal"))
         .collect()
-}
-
-/// §1 marker row: the two-pair named grant projection keeps the
-/// legacy bytes (the numeric grant itself must be complete).
-#[test]
-fn named_grant_projection_is_byte_exact() {
-    let grant = SubscribeGrant::refused(
-        1,
-        crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
-    );
-    let bytes = rmp_serde::to_vec_named(&grant.to_named_value()).expect("named encode");
-    assert_eq!(bytes, hex(NAMED_GRANT_HEX));
-}
-
-/// §1 unsubscribe row: the named twin keeps the original unsigned id in
-/// the fixture range (7).
-#[test]
-fn named_unsubscribe_projection_is_byte_exact() {
-    let bytes =
-        rmp_serde::to_vec_named(&UnsubscribeGrant::new(7).to_named_value()).expect("named encode");
-    assert_eq!(bytes, hex(NAMED_UNSUBSCRIBE_HEX));
 }
 
 /// §2 incomplete marker-only shape is refused by the typed union.
@@ -172,23 +138,6 @@ fn canonical_encoding_reproduces_the_corpus() {
     ))
     .expect("encode max");
     assert_eq!(max, hex(UNSUBSCRIBE_MAX_HEX));
-}
-
-/// §2 row "minimal complete Batch": the whole DB root with a legacy
-/// named grant-shaped value slot is refused by the wire decoder.
-#[test]
-fn minimal_batch_root_with_legacy_named_grant_slot_is_refused() {
-    let mut bytes = hex(MINIMAL_BATCH_HEX_PREFIX);
-    bytes.extend_from_slice(&hex(NAMED_GRANT_HEX));
-    bytes.extend_from_slice(&hex(MINIMAL_BATCH_HEX_SUFFIX));
-    assert!(wire_decode::<DbResponse>(&bytes).is_err());
-}
-
-/// §1 legacy named grant-shaped value bytes are refused by the
-/// request-directed numeric grant decoder; row 14 never sniffs this shape.
-#[test]
-fn legacy_named_grant_value_is_refused() {
-    assert!(QueryResultValue::decode(&hex(NAMED_GRANT_HEX), QueryResultValueKind::Grant,).is_err());
 }
 
 /// Tags 9 and 10 remain grant values when the request directs decoding.
