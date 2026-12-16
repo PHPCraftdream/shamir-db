@@ -4,12 +4,18 @@
 //! admits 8..=12 only) and one refusal
 //! per strict grammar rule — `{0: ...}` payload wrappers on tags 9–11, the
 //! numeric `FnCall` discriminant, required members on RefStep / FnCall /
-//! FilterExpr / Cond, single nonzero field id nav steps, EXT type byte and
-//! trailing-byte checks, and the §9 top-level executable-tag closure
-//! (8..=12 only, which pins a refusal for the reactive tag 16). Every case calls the production API directly and
-//! asserts the exact result.
+//! FilterExpr / Cond, single nonzero field id nav steps (scalar only — the
+//! old IdPath-array step form is refused), EXT type byte and trailing-byte
+//! checks, the §9 top-level executable-tag closure (8..=12 only — the
+//! reactive tag 16 is refused as a top-level EXT+1 tag, but is legal inside
+//! a nested `FilterValue` grammar context, covered against the production
+//! numeric `walk_filter_value` entry point), and the shared
+//! `MAX_RAW_WIRE_DEPTH` physical-depth ledger. Every case calls the
+//! production API directly and asserts the exact result.
 
-use crate::wire::preflight::raw_cursor::{walk_template_storage_value, RawCursorError};
+use crate::wire::preflight::raw_cursor::{
+    RawCursor, RawCursorError, walk_filter_value, walk_template_storage_value,
+};
 
 /// Field id 17 as a canonical bin8 storage key (`K(F)`).
 const KEY17: &[u8] = &[0xc4, 0x01, 0x11];
@@ -28,9 +34,23 @@ fn template(value: &[u8]) -> Vec<u8> {
 
 #[test]
 fn tag8_query_ref_template_is_accepted() {
-    // $query: {8: {0: op slot 0, 1: []}} — empty steps, both members present.
-    let value = &[0x81, 0x08, 0x82, 0x00, 0x00, 0x01, 0x90];
+    // $query: {8: {0: op slot 0, 1: [{0: field id 17}]}} — a reference
+    // navigation step is ONE nonzero scalar field id, both members present.
+    let value = &[0x81, 0x08, 0x82, 0x00, 0x00, 0x01, 0x91, 0x81, 0x00, 0x11];
     assert_eq!(walk_template_storage_value(&template(value)), Ok(()));
+}
+
+#[test]
+fn nav_step_rejects_id_path_array_form() {
+    // The old array step form {0: [17]} is refused: a reference navigation
+    // step names ONE nonzero scalar field id, never an IdPath array.
+    let value = &[
+        0x81, 0x08, 0x82, 0x00, 0x00, 0x01, 0x91, 0x81, 0x00, 0x91, 0x11,
+    ];
+    assert_eq!(
+        walk_template_storage_value(&template(value)),
+        Err(RawCursorError::Malformed)
+    );
 }
 
 #[test]
@@ -77,6 +97,60 @@ fn tag16_top_level_reactive_operand_is_refused() {
     assert_eq!(
         walk_template_storage_value(&template(value)),
         Err(RawCursorError::Malformed)
+    );
+}
+
+#[test]
+fn tag16_reactive_nested_filter_value_is_accepted() {
+    // The reactive tag 16 is a legal FilterValue in a nested grammar
+    // context: {6: [{16: {0: event 0}}]} — a tag-6 array element wrapping
+    // the reactive payload (event selector index 0..=3) — walked through
+    // the production numeric entry point, consuming the whole body.
+    let body = &[0x81, 0x06, 0x91, 0x81, 0x10, 0x81, 0x00, 0x00];
+    let mut cursor = RawCursor::new(body);
+    assert_eq!(walk_filter_value(&mut cursor, 0), Ok(()));
+    assert_eq!(cursor.position(), body.len());
+}
+
+#[test]
+fn tag16_nested_filter_value_rejects_event_selector_out_of_range() {
+    // The reactive payload {0: event} admits selector indexes 0..=3 only;
+    // the same nested shape with selector 4 is refused.
+    let body = &[0x81, 0x06, 0x91, 0x81, 0x10, 0x81, 0x00, 0x04];
+    let mut cursor = RawCursor::new(body);
+    assert_eq!(
+        walk_filter_value(&mut cursor, 0),
+        Err(RawCursorError::Malformed)
+    );
+}
+
+#[test]
+fn nested_filter_value_rejects_nesting_past_max_raw_wire_depth() {
+    // Physical depth ledger at the raw `FilterValue` root: a value built as
+    // N nested {6: [...]} element-wise FilterValues ending in the reactive
+    // leaf {16: {0: 0}} occupies 2N container levels for the tag-6
+    // envelopes/arrays plus 2 for the tag-16 envelope and its payload map.
+    // At N = 127 that is exactly MAX_RAW_WIRE_DEPTH (= 256): accepted with
+    // the whole body consumed; at N = 128 the walk must fail with
+    // DepthExceeded. No EXT envelope is involved.
+    let deep = |wrappers: usize| -> Vec<u8> {
+        let mut body = Vec::new();
+        for _ in 0..wrappers {
+            body.extend_from_slice(&[0x81, 0x06, 0x91]); // {6: [ ... ]}
+        }
+        // innermost leaf: the allowed nested reactive value {16: {0: 0}}
+        body.extend_from_slice(&[0x81, 0x10, 0x81, 0x00, 0x00]);
+        body
+    };
+    // 127 wrappers x 2 levels + tag-16 envelope + payload map = 256.
+    let mut cursor = RawCursor::new(&deep(127));
+    assert_eq!(walk_filter_value(&mut cursor, 0), Ok(()));
+    assert_eq!(cursor.position(), deep(127).len());
+    // 128 wrappers push the leaf payload map past the bound: DepthExceeded.
+    let mut cursor = RawCursor::new(&deep(128));
+    assert_eq!(
+        walk_filter_value(&mut cursor, 0),
+        Err(RawCursorError::DepthExceeded)
     );
 }
 

@@ -41,7 +41,7 @@ fn id_table_matches_wire_dictionary_declaration_positions() {
 
     // (type, list key, declared name, pinned constant) — each constant must
     // equal the declaration-position array index of the matching name.
-    let list_pins: [(&str, &str, &str, u64); 33] = [
+    let list_pins: [(&str, &str, &str, u64); 35] = [
         ("DbRequest", "variants", "Ping", IDS.db_request_ping),
         ("DbRequest", "variants", "Execute", IDS.db_request_execute),
         (
@@ -148,6 +148,18 @@ fn id_table_matches_wire_dictionary_declaration_positions() {
             "fields",
             "values",
             IDS.insert_op_values_tombstone,
+        ),
+        (
+            "InsertOp",
+            "fields",
+            "records_idmsgpack",
+            IDS.insert_op_records_idmsgpack,
+        ),
+        (
+            "SubscriptionPush",
+            "fields",
+            "data",
+            IDS.subscription_push_data,
         ),
         ("FilterValue", "variants", "Int", IDS.filter_value_int),
     ];

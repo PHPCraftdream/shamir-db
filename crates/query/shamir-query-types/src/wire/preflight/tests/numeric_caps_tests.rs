@@ -239,10 +239,9 @@ fn nested_batch(queries_header: &[u8], entries: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// Outer `QueryEntry` for the record-data negative control:
-/// `{0: {1: {0: "t", 1: [data_map]}}, 1: true}` — `Insert` is an
-/// unknown BatchOp variant to the walker, so the whole `InsertOp` payload
-/// (including the 1001-key record data map) is structurally skipped.
+/// Outer `QueryEntry` for the record-data negative control: the `InsertOp`
+/// carries one `records_idmsgpack` row (raw BIN, contents opaque to the raw
+/// preflight) holding the 1001-key record data map.
 fn insert_record_query_entry(data_map: &[u8]) -> Vec<u8> {
     let mut bytes = vec![
         0x82,                   // QueryEntry map2
@@ -252,10 +251,18 @@ fn insert_record_query_entry(data_map: &[u8]) -> Vec<u8> {
         0x82,                    // InsertOp map2
         id(IDS.insert_op_insert_into),
         0xa1,
-        0x74,                               // insert_into = "t"
-        id(IDS.insert_op_values_tombstone), // tombstoned member 1
-        0x91,                               // fixarray1
+        0x74, // insert_into = "t"
+        id(IDS.insert_op_records_idmsgpack),
+        0x91, // records: fixarray1
+        0xc5, // row: bin16
+        0x00, // length high byte
+        0x00, // length low byte placeholder
     ];
+    // Patch the bin16 length with the data map length (big-endian, as
+    // MessagePack bin16 requires).
+    let len = data_map.len();
+    bytes[bytes.len() - 2] = ((len >> 8) & 0xff) as u8;
+    bytes[bytes.len() - 1] = (len & 0xff) as u8;
     bytes.extend_from_slice(data_map);
     bytes.extend_from_slice(&[
         id(IDS.query_entry_return_result),
