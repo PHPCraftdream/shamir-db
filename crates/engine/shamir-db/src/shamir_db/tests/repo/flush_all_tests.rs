@@ -1,6 +1,7 @@
 //! Tests for ShamirDb::flush_all — draining repo MemBuffers on graceful
 //! shutdown so buffered commits survive a drop-and-reopen cycle.
 
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::doc;
 use shamir_query_builder::write;
@@ -64,7 +65,7 @@ async fn buffered_commit_survives_graceful_flush_all() {
         );
         let insert = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("appdb", &insert).await.unwrap();
-        assert_eq!(resp.results["ins"].records.len(), 1);
+        assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
         // Flush all buffers to durable backing — the shutdown drain path.
         shamir.flush_all_for_test().await.unwrap();
@@ -83,7 +84,7 @@ async fn buffered_commit_survives_graceful_flush_all() {
     b.query("r", Query::with_repo("data", "items"));
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
-    let records = &resp.results["r"].records;
+    let records = &resp.results[&OpSlot(1)].records;
     assert_eq!(
         records.len(),
         1,
@@ -116,7 +117,7 @@ async fn flush_all_is_safe_on_in_memory_home() {
     );
     let insert = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("testdb", &insert).await.unwrap();
-    assert_eq!(resp.results["ins"].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
     // flush_all must succeed — no panic, no error.
     shamir.flush_all_for_test().await.unwrap();

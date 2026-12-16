@@ -128,8 +128,8 @@ async fn numeric_status_reads_the_typed_record_with_in_doubt_evidence() {
             rid,
             &typed_status_batch(
                 slot,
-                QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(status_result(
-                    Some(flight),
+                QueryRecord::TypedReply(Box::new(TypedReplyDto::SchemaMigrationStatusResult(
+                    status_result(Some(flight)),
                 ))),
             ),
         )
@@ -210,7 +210,7 @@ async fn numeric_status_refuses_a_wrong_typed_reply_id() {
         respond_numeric(
             &mut writer,
             rid,
-            &typed_status_batch(slot, QueryRecord::TypedReply(apply)),
+            &typed_status_batch(slot, QueryRecord::TypedReply(Box::new(apply))),
         )
         .await;
     });
@@ -251,8 +251,8 @@ async fn numeric_status_refuses_a_result_at_a_wrong_op_slot() {
             rid,
             &typed_status_batch(
                 wrong_slot,
-                QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(status_result(
-                    None,
+                QueryRecord::TypedReply(Box::new(TypedReplyDto::SchemaMigrationStatusResult(
+                    status_result(None),
                 ))),
             ),
         )

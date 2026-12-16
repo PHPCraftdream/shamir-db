@@ -17,6 +17,7 @@
 //! VALID body at the trust boundary (the builder refuses these forms at
 //! `build()`; the server independently re-validates and refuses them).
 
+use shamir_query_types::read::OpSlot;
 use crate::access::Actor;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::query::batch::{BatchError, BatchResponse};
@@ -336,7 +337,7 @@ async fn query_computed(
 }
 
 fn assert_served_by_functional_index(response: &BatchResponse, field: &str, expected: &str) {
-    let result = &response.results["q"];
+    let result = &response.results[&OpSlot(0)];
     let records = &result.records;
     assert_eq!(records.len(), 1, "expected exactly one row for {field}");
     assert_eq!(

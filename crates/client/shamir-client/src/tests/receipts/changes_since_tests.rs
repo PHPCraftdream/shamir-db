@@ -231,6 +231,6 @@ fn fail_closed_bounded_rejections_map_to_their_typed_variants() {
     }
 }
 
-// `ResultEncoding` import guard: the batch builder default encoding must
-// remain name-based for the admin payload path.
-const _: ResultEncoding = ResultEncoding::Name;
+// `ResultEncoding` import guard: the encoding marker's sole remaining
+// variant is `Id` (§14 pinned the wire; the `Name` selector is removed).
+const _: ResultEncoding = ResultEncoding::Id;

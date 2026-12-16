@@ -453,11 +453,11 @@ impl FilterNode {
                                     // fans out over the referenced result's
                                     // rows; the remaining steps apply per
                                     // row. No alias string, no path parsing.
-                                    if let Some(qr) = ctx.resolved_refs.get(&reference.op.0) {
+                                    if let Some(qr) = ctx.resolved_refs.get(&reference.op) {
                                         let column = resolve_query_ref_column(
                                             qr,
                                             &reference.steps,
-                                            ctx.interner,
+                                            ctx.producer_interner.unwrap_or(ctx.interner),
                                         );
                                         return Some(Arc::new(column.into_iter().collect()));
                                     }

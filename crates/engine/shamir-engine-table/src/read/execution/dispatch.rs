@@ -18,10 +18,10 @@ use shamir_engine_query::query::read::{
 
 use shamir_query_types::batch::ResultEncoding;
 use shamir_storage::error::{DbError, DbResult};
-use shamir_types::core::interner::InternerKey;
-use shamir_types::types::common::new_map_wc;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
+
+use crate::read::numeric_row::{aggregate_slot_row_qv, RowContract};
 
 /// Boxed, `Send`-able stream of decoded record batches used by the three scan
 /// execution paths (`read_collecting`, `read_counting`, `read_streaming`).
@@ -178,44 +178,12 @@ pub(crate) fn is_select_all(select: &Select) -> bool {
     select.items.is_empty() || select.items.iter().any(|i| matches!(i, SelectItem::All))
 }
 
-/// Top-level `FieldId` of each plain `SelectItem::Field` item, returned as
-/// the stored-record lens-key list. Called only when `is_select_simple` is
-/// true and `is_select_all` is false.
-///
-/// Returns `None` unless EVERY item is a one-segment `FieldTarget::Source`:
-/// output-slot / record-identity targets and nested paths require
-/// hierarchical projection which `record_view_to_id_msgpack` does not
-/// support → fall back, preserving behaviour parity.
-pub(crate) fn intern_simple_projection_ids_with_context(
-    select: &Select,
-    _ctx: &FilterContext<'_>,
-) -> Option<Vec<InternerKey>> {
-    let mut ids = Vec::with_capacity(select.items.len());
-    for item in &select.items {
-        // For a simple one-segment path the stored id is the TOP-LEVEL key;
-        // nested fields are reached through the map hierarchy in the stored
-        // bytes — the projection copies the whole top-level value.
-        let SelectItem::Field {
-            path: shamir_query_types::read::FieldTarget::Source(path),
-            ..
-        } = item
-        else {
-            return None;
-        };
-        if path.segments().len() != 1 {
-            return None;
-        }
-        ids.push(InternerKey::new(path.segments()[0].get()));
-    }
-    Some(ids)
-}
-
 impl TableManager {
     // ============================================================================
     // Read query execution
     // ============================================================================
 
-    /// Execute a read query pipeline (Name encoding — server de-interns rows).
+    /// Execute a read query pipeline under the local Direct row contract.
     ///
     /// Tries index scan first if a suitable index exists for the WHERE clause.
     /// Falls back to streaming scan otherwise.
@@ -225,24 +193,24 @@ impl TableManager {
     /// 2. **Counting** — count_total without ORDER BY, memory ~ page_size
     /// 3. **Collecting** — ORDER BY / GROUP BY / DISTINCT / aggregates
     pub async fn read(&self, query: &ReadQuery, ctx: &FilterContext<'_>) -> DbResult<QueryResult> {
-        self.read_impl(query, ctx, None, ResultEncoding::Id).await
+        self.read_impl(query, ctx, None, RowContract::LocalDirect)
+            .await
     }
 
     /// Like `read` but honours a client-requested [`ResultEncoding`].
     ///
-    /// When `encoding == Id` and the query is "simple" (SELECT * or plain
-    /// field projection — aliases are OutputSlots, not renames — no GROUP
-    /// BY / aggregates / computed), rows
-    /// are returned as [`QueryRecord::IdBytes`](shamir_engine_query::query::read::QueryRecord::IdBytes) — raw id-keyed storage msgpack,
-    /// no server de-interning.  For everything else falls back to the R5
-    /// server de-intern path (fully intact).
+    /// `encoding == Id` and a "simple" query (SELECT * or plain field
+    /// projection, no GROUP BY / aggregates / computed) emit typed numeric
+    /// rows (see [`crate::read::numeric_row`]); everything else keeps the
+    /// local Direct row contract.
     pub async fn read_with_encoding(
         &self,
         query: &ReadQuery,
         ctx: &FilterContext<'_>,
         encoding: ResultEncoding,
     ) -> DbResult<QueryResult> {
-        self.read_impl(query, ctx, None, encoding).await
+        self.read_impl(query, ctx, None, RowContract::Numeric(encoding))
+            .await
     }
 
     /// tx-aware variant of `read` used by `read_tx` to fuse the SSI
@@ -257,7 +225,8 @@ impl TableManager {
         ctx: &FilterContext<'_>,
         tx: Option<&shamir_tx::TxContext>,
     ) -> DbResult<QueryResult> {
-        self.read_impl(query, ctx, tx, ResultEncoding::Id).await
+        self.read_impl(query, ctx, tx, RowContract::LocalDirect)
+            .await
     }
 
     /// Like `read_for_tx` but honours a client-requested [`ResultEncoding`].
@@ -268,7 +237,8 @@ impl TableManager {
         tx: Option<&shamir_tx::TxContext>,
         encoding: ResultEncoding,
     ) -> DbResult<QueryResult> {
-        self.read_impl(query, ctx, tx, encoding).await
+        self.read_impl(query, ctx, tx, RowContract::Numeric(encoding))
+            .await
     }
 
     async fn read_impl(
@@ -276,7 +246,7 @@ impl TableManager {
         query: &ReadQuery,
         ctx: &FilterContext<'_>,
         tx: Option<&shamir_tx::TxContext>,
-        encoding: ResultEncoding,
+        contract: RowContract,
     ) -> DbResult<QueryResult> {
         // Attach the interactive-tx overlay snapshot unless the caller already
         // did. Selected inline: no extra async layer on the read path.
@@ -382,7 +352,7 @@ impl TableManager {
                         .await;
                 }
                 return self
-                    .read_scan(query, ctx, interner, tx, encoding, batch_size, start)
+                    .read_scan(query, ctx, interner, tx, contract, batch_size, start)
                     .await;
             }
         }
@@ -411,7 +381,7 @@ impl TableManager {
                 func: shamir_query_types::read::AggFunc::Min,
                 field: shamir_query_types::read::AggregateField::Field(path),
                 input: None,
-                alias: _,
+                alias,
                 ..
             } = &query.select.items[0]
             {
@@ -442,24 +412,12 @@ impl TableManager {
                                 }
                                 None => QueryValue::Null,
                             };
-                            // §6: default aggregate label is the last path
-                            // segment, spelled via the repo dictionary
-                            // (local display adapter only).
-                            let key = path
-                                .segments()
-                                .last()
-                                .and_then(|id| {
-                                    interner
-                                        .get_str(&InternerKey::new(id.get()))
-                                        .map(|s| s.to_string())
-                                })
-                                .unwrap_or_else(|| "min".to_string());
-                            let mut obj = new_map_wc(1);
-                            obj.insert(key, qv_val);
+                            // §6: the row carries the item's output slot; the
+                            // default aggregate label (last path segment) is a
+                            // client-side display concern only.
+                            let row = aggregate_slot_row_qv(*alias, &qv_val, interner)?;
                             return Ok(QueryResult::with_stats(
-                                vec![shamir_engine_query::query::read::QueryRecord::Direct(
-                                    QueryValue::Map(obj),
-                                )],
+                                vec![row],
                                 QueryStats {
                                     index_used: Some(format!(
                                         "sorted_idx_{}_min",
@@ -483,15 +441,11 @@ impl TableManager {
                 }
             }
 
-            if let SelectItem::CountAll { alias: _ } = &query.select.items[0] {
+            if let SelectItem::CountAll { alias } = &query.select.items[0] {
                 let count: u64 = self.counter().get().await?;
-                let key = "count".to_string();
-                let mut obj = new_map_wc(1);
-                obj.insert(key, QueryValue::Int(count as i64));
+                let row = aggregate_slot_row_qv(*alias, &QueryValue::Int(count as i64), interner)?;
                 return Ok(QueryResult::with_stats(
-                    vec![shamir_engine_query::query::read::QueryRecord::Direct(
-                        QueryValue::Map(obj),
-                    )],
+                    vec![row],
                     QueryStats {
                         index_used: Some("__record_counter__".to_string()),
                         records_scanned: 0,
@@ -603,13 +557,16 @@ impl TableManager {
                             // call below (it would observe the same `None`): the
                             // DROP-window result must come from a full scan.
                         } else {
-                            let key = "count".to_string();
-                            let mut obj = new_map_wc(1);
-                            obj.insert(key, QueryValue::Int(total as i64));
+                            let SelectItem::CountAll { alias } = &query.select.items[0] else {
+                                unreachable!("count shortcut guards a single CountAll item");
+                            };
+                            let row = aggregate_slot_row_qv(
+                                *alias,
+                                &QueryValue::Int(total as i64),
+                                interner,
+                            )?;
                             return Ok(QueryResult::with_stats(
-                                vec![shamir_engine_query::query::read::QueryRecord::Direct(
-                                    QueryValue::Map(obj),
-                                )],
+                                vec![row],
                                 QueryStats {
                                     index_used: Some(format!("idx_{idx_name}")),
                                     records_scanned: total,
@@ -661,7 +618,7 @@ impl TableManager {
                 func: shamir_query_types::read::AggFunc::Max,
                 field: shamir_query_types::read::AggregateField::Field(path),
                 input: None,
-                alias: _,
+                alias,
                 ..
             } = &query.select.items[0]
             {
@@ -688,26 +645,11 @@ impl TableManager {
                                 }
                                 None => QueryValue::Null,
                             };
-                            // §6: default aggregate label is the last path
-                            // segment, spelled via the repo dictionary
-                            // (local display adapter only).
-                            let key = path
-                                .segments()
-                                .last()
-                                .and_then(|id| {
-                                    interner
-                                        .get_str(&InternerKey::new(id.get()))
-                                        .map(|s| s.to_string())
-                                })
-                                .unwrap_or_else(|| "max".to_string());
-                            let mut obj = new_map_wc(1);
-                            obj.insert(key, qv_val);
+                            // §6: slot-keyed aggregate row (label is client-side
+                            // display only).
+                            let row = aggregate_slot_row_qv(*alias, &qv_val, interner)?;
                             return Ok(QueryResult {
-                                records: vec![
-                                    shamir_engine_query::query::read::QueryRecord::Direct(
-                                        QueryValue::Map(obj),
-                                    ),
-                                ],
+                                records: vec![row],
                                 stats: Some(QueryStats {
                                     index_used: Some(format!(
                                         "sorted_idx_{}_max",
@@ -869,7 +811,7 @@ impl TableManager {
             }
         }
 
-        self.read_scan(query, ctx, interner, tx, encoding, batch_size, start)
+        self.read_scan(query, ctx, interner, tx, contract, batch_size, start)
             .await
     }
 }

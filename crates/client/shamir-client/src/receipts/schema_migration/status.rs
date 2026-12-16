@@ -183,7 +183,12 @@ pub(super) fn decode_status(
             ClientError::Protocol(format!("{STATUS_ALIAS} result carries no payload record"))
         })?;
     match record {
-        QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationStatusResult(raw)) => {
+        QueryRecord::TypedReply(reply)
+            if matches!(**reply, TypedReplyDto::SchemaMigrationStatusResult(_)) =>
+        {
+            let TypedReplyDto::SchemaMigrationStatusResult(raw) = &**reply else {
+                unreachable!("guarded by matches! above");
+            };
             // A typed numeric reply always carries the additive step-3a
             // fields in the DTO itself: the evidence key moved into
             // `in_flight.in_doubt_reason` (O2), and presence probing on the

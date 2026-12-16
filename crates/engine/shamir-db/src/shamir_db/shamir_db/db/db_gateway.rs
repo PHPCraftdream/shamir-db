@@ -1,14 +1,17 @@
 #[cfg(test)]
 use crate::engine::function::NetGateway;
 use crate::engine::function::{DbGateway, DbGatewayError};
-use crate::engine::query::batch::{BatchError, BatchLimits, BatchOp, BatchRequest, ResultEncoding};
+use crate::engine::query::batch::{BatchError, BatchLimits, BatchOp, BatchRequest};
 use crate::engine::query::read::ReadQuery;
 use crate::engine::query::write::InsertOp;
 use crate::engine::query::{Filter, FilterValue, TableRef};
 use crate::types::value::QueryValue;
 use crate::{access::Actor, shamir_db::shamir_db::ShamirDb, DbError};
 use async_trait::async_trait;
+use shamir_query_builder::dict::{FieldResolver, LocalFieldDictionary};
 use shamir_query_types::batch::BatchTreeVisitor;
+use shamir_query_types::read::{FieldId, OpSlot};
+use std::rc::Rc;
 #[cfg(test)]
 use std::sync::Arc;
 
@@ -122,7 +125,54 @@ impl FacadeDbGateway {
     /// Returns `None` for an empty map (match-all / no filter).
     /// WASM-bridge exception: guest msgpack `Value` key -> typed `Filter`; use
     /// `Db::execute` (feature `query-builder`) for builder queries.
-    fn key_to_filter(key: &QueryValue) -> Result<Option<Filter>, String> {
+    /// Build a [`FieldResolver`] scope for the given textual spellings by
+    /// looking them up in the repo's published dictionary (the repo
+    /// interner). Lookup-only: an unknown spelling is a refusal — the
+    /// gateway never mints field ids on guest-supplied names.
+    async fn field_resolver(
+        &self,
+        repo: &str,
+        fields: &[&str],
+    ) -> Result<Rc<dyn FieldResolver>, String> {
+        let db = self
+            .shamir
+            .get_db(&self.db_name)
+            .ok_or_else(|| format!("Database '{}' not found", self.db_name))?;
+        let repo_instance = db
+            .get_repo(repo)
+            .ok_or_else(|| format!("Repository '{}.{}' not found", self.db_name, repo))?;
+        let mgr = repo_instance
+            .repo_interner()
+            .await
+            .map_err(|e| e.to_string())?;
+        let interner = mgr.get().await.map_err(|e| e.to_string())?;
+        let mut dict = LocalFieldDictionary::new();
+        for field in fields {
+            let key = interner
+                .get_ind(field)
+                .ok_or_else(|| format!("unknown field spelling {field:?}"))?;
+            let id = FieldId::new(key.id())
+                .ok_or_else(|| format!("interned id for {field:?} is zero"))?;
+            dict.touch(field, id)
+                .map_err(|e| format!("field dictionary touch failed for {field:?}: {e}"))?;
+        }
+        Ok(Rc::new(dict))
+    }
+
+    /// Convert a `QueryValue` key into a [`Filter`] suitable for a `ReadQuery`.
+    ///
+    /// Key convention:
+    /// - `QueryValue::Map` → conjunction of `Eq` filters on each entry.
+    /// - Scalar `QueryValue` (e.g. `Int`, `Str`) → `Eq` on the `"id"` field.
+    ///
+    /// Returns `None` for an empty map (match-all / no filter). Field
+    /// spellings are lowered to `FieldTarget`s through the caller's
+    /// dictionary `scope` — the numeric wire (FK1) carries ids only, so a
+    /// textual spelling absent from the repo dictionary is a refusal.
+    fn key_to_filter(
+        scope: &dyn FieldResolver,
+        key: &QueryValue,
+    ) -> Result<Option<Filter>, String> {
         match key {
             QueryValue::Map(entries) => {
                 if entries.is_empty() {
@@ -131,10 +181,12 @@ impl FacadeDbGateway {
                 let filters: Vec<_> = entries
                     .iter()
                     .map(|(field, value)| {
-                        Ok(shamir_query_builder::filter::eq(
+                        shamir_query_builder::filter::eq(
+                            scope,
                             vec![field.clone()],
                             Self::qv_to_filter_value(value, field)?,
-                        ))
+                        )
+                        .map_err(|e| e.to_string())
                     })
                     .collect::<Result<_, String>>()?;
                 Ok(Some(if filters.len() == 1 {
@@ -143,10 +195,28 @@ impl FacadeDbGateway {
                     shamir_query_builder::filter::and(filters)
                 }))
             }
-            value => Ok(Some(shamir_query_builder::filter::eq(
-                "id",
-                Self::qv_to_filter_value(value, "id")?,
-            ))),
+            value => {
+                let filter = shamir_query_builder::filter::eq(
+                    scope,
+                    "id",
+                    Self::qv_to_filter_value(value, "id")?,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(Some(filter))
+            }
+        }
+    }
+
+    /// Collect every textual field spelling a guest key needs lowered:
+    /// the `"id"` convention target plus each `QueryValue::Map` key.
+    fn filter_fields(key: &QueryValue) -> Vec<String> {
+        match key {
+            QueryValue::Map(entries) => {
+                let mut names: Vec<String> = entries.keys().cloned().collect();
+                names.push("id".to_owned());
+                names
+            }
+            _ => vec!["id".to_owned()],
         }
     }
 
@@ -159,7 +229,7 @@ impl FacadeDbGateway {
     }
 
     /// Construct a read through the query builder, preserving today's defaults.
-    fn read_query(repo: &str, table: &str, filter: Option<Filter>) -> ReadQuery {
+    fn read_query(repo: &str, table: &str, filter: Option<Filter>) -> Result<ReadQuery, String> {
         let query = if repo == "main" {
             shamir_query_builder::Query::from(table)
         } else {
@@ -169,15 +239,15 @@ impl FacadeDbGateway {
             Some(filter) => query.where_(filter),
             None => query,
         };
-        query.build()
+        query.build().map_err(|e| e.to_string())
     }
 
     /// Assemble the one-operation request with EVERY batch field set to
     /// today's value explicitly (RV-DB-C2DCAC96): via builder setters where
     /// they exist, else by overriding the built [`BatchRequest`] fields.
-    fn request(alias: &str, id: &str, op: BatchOp) -> BatchRequest {
+    fn request(alias: &str, op: BatchOp) -> BatchRequest {
         let mut batch = shamir_query_builder::batch::Batch::new();
-        batch.id(QueryValue::Str(id.to_string()));
+        batch.id(0);
         batch.return_only([alias]);
         match op {
             BatchOp::Read(query) => {
@@ -200,8 +270,6 @@ impl FacadeDbGateway {
         request.index_visibility = None;
         request.return_all = false;
         request.limits = BatchLimits::default();
-        request.interner_epochs = Default::default();
-        request.result_encoding = ResultEncoding::default();
         request
     }
 }
@@ -249,9 +317,13 @@ impl DbGateway for FacadeDbGateway {
         table: &str,
         key: QueryValue,
     ) -> Result<Option<QueryValue>, DbGatewayError> {
-        let filter = Self::key_to_filter(&key).map_err(DbGatewayError::Execution)?;
-        let query = Self::read_query(repo, table, filter);
-        let request = Self::request("r", "db_get", BatchOp::Read(query));
+        let scope = self
+            .field_resolver(repo, &Self::filter_fields(&key))
+            .await
+            .map_err(DbGatewayError::Execution)?;
+        let filter = Self::key_to_filter(&scope, &key).map_err(DbGatewayError::Execution)?;
+        let query = Self::read_query(repo, table, filter).map_err(DbGatewayError::Execution)?;
+        let request = Self::request("r", BatchOp::Read(query));
         let response = self
             .shamir
             .execute_as(self.actor.clone(), &self.db_name, &request)
@@ -259,7 +331,7 @@ impl DbGateway for FacadeDbGateway {
             .map_err(classify_batch_error)?;
         Ok(response
             .results
-            .get("r")
+            .get(&OpSlot(0))
             .and_then(|r| r.records.first())
             .map(|r| r.as_value().into_owned()))
     }
@@ -278,13 +350,13 @@ impl DbGateway for FacadeDbGateway {
 
             on_conflict: None,
         };
-        let request = Self::request("i", "db_insert", BatchOp::Insert(insert));
+        let request = Self::request("i", BatchOp::Insert(insert));
         let response = self
             .shamir
             .execute_as(self.actor.clone(), &self.db_name, &request)
             .await
             .map_err(classify_batch_error)?;
-        let result = match response.results.get("i") {
+        let result = match response.results.get(&OpSlot(0)) {
             Some(r) => r,
             None => {
                 return Err(DbGatewayError::Execution(
@@ -306,14 +378,24 @@ impl DbGateway for FacadeDbGateway {
         table: &str,
         filter: Option<QueryValue>,
     ) -> Result<Vec<QueryValue>, DbGatewayError> {
+        let scope = self
+            .field_resolver(
+                repo,
+                &filter
+                    .as_ref()
+                    .map(Self::filter_fields)
+                    .unwrap_or_default(),
+            )
+            .await
+            .map_err(DbGatewayError::Execution)?;
         let filter = filter
             .as_ref()
-            .map(Self::key_to_filter)
+            .map(|key| Self::key_to_filter(&scope, key))
             .transpose()
             .map_err(DbGatewayError::Execution)?
             .flatten();
-        let query = Self::read_query(repo, table, filter);
-        let request = Self::request("q", "db_query", BatchOp::Read(query));
+        let query = Self::read_query(repo, table, filter).map_err(DbGatewayError::Execution)?;
+        let request = Self::request("q", BatchOp::Read(query));
         let response = self
             .shamir
             .execute_as(self.actor.clone(), &self.db_name, &request)
@@ -321,7 +403,7 @@ impl DbGateway for FacadeDbGateway {
             .map_err(classify_batch_error)?;
         Ok(response
             .results
-            .get("q")
+            .get(&OpSlot(0))
             .map(|r| {
                 r.records
                     .iter()

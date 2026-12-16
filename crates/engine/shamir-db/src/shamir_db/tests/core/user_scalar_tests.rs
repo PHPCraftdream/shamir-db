@@ -10,6 +10,7 @@
 //!    (clear error, not a silent wrong index).
 //! 4. A built-in scalar still resolves unchanged (user layer empty → builtin).
 
+use shamir_query_types::read::OpSlot;
 use shamir_funclib::registry::{arg_str, v_str, FnEntry};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::create_index;
@@ -85,7 +86,7 @@ async fn user_scalar_in_where_filter() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results["result"].records.len(),
+        resp.results[&OpSlot(1)].records.len(),
         1,
         "expected 1 record: my_reverse('ecila')='alice' matches name='alice'"
     );
@@ -136,7 +137,7 @@ async fn trusted_pure_scalar_backs_functional_index() {
     let resp = run(&shamir, b).await;
     // Admin ops return a result — check it didn't error.
     assert!(
-        !resp.results["cix"].records.is_empty() || resp.results.contains_key("cix"),
+        !resp.results[&OpSlot(1)].records.is_empty() || resp.results.contains_key("cix"),
         "functional index creation with trusted_pure scalar should succeed"
     );
 
@@ -165,13 +166,13 @@ async fn trusted_pure_scalar_backs_functional_index() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results["result"].records.len(),
+        resp.results[&OpSlot(2)].records.len(),
         1,
         "expected 1 record where my_upper(name) == 'ALICE'"
     );
     // Verify it's the right record.
     assert_eq!(
-        resp.results["result"].records[0].get_value_str("name"),
+        resp.results[&OpSlot(2)].records[0].get_value_str("name"),
         Some("alice"),
         "the matching record should have name='alice'"
     );
@@ -286,12 +287,12 @@ async fn builtin_functional_index_survives_reopen() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results["result"].records.len(),
+        resp.results[&OpSlot(2)].records.len(),
         1,
         "builtin functional index should find 'Alice' after reopen"
     );
     assert_eq!(
-        resp.results["result"].records[0].get_value_str("name"),
+        resp.results[&OpSlot(2)].records[0].get_value_str("name"),
         Some("Alice"),
     );
 }
@@ -466,12 +467,12 @@ async fn user_scalar_index_works_after_re_register() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results["result"].records.len(),
+        resp.results[&OpSlot(2)].records.len(),
         1,
         "user-scalar functional index should find 'alice' after re-register"
     );
     assert_eq!(
-        resp.results["result"].records[0].get_value_str("name"),
+        resp.results[&OpSlot(2)].records[0].get_value_str("name"),
         Some("alice"),
     );
 } // ============================================================================
@@ -550,12 +551,12 @@ async fn builtin_scalar_resolves_with_empty_user_layer() {
     let resp = run(&shamir, b).await;
 
     assert_eq!(
-        resp.results["result"].records.len(),
+        resp.results[&OpSlot(1)].records.len(),
         1,
         "built-in strings/lower should resolve: lower('ALICE')='alice' matches only name='alice'"
     );
     assert_eq!(
-        resp.results["result"].records[0].get_value_str("name"),
+        resp.results[&OpSlot(1)].records[0].get_value_str("name"),
         Some("alice"),
         "the matching record should have name='alice'"
     );

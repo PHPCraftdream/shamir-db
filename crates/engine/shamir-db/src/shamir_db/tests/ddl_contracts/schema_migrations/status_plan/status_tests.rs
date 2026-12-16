@@ -6,6 +6,7 @@
 //! (`application_schema_status`) and executed through the normal batch
 //! entry point (`execute_as` / `to_request_via_msgpack`).
 
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationStatusRequest, SchemaMigrationTarget,
@@ -81,7 +82,7 @@ async fn run_status(db: &ShamirDb, identity: DatabaseIdentity) -> QueryValue {
     b.op("status", status_op(identity));
     let request = b.to_request_via_msgpack().unwrap();
     let response = db.execute("testdb", &request).await.unwrap();
-    super::super::helpers::reply_value(&response.results["status"].records[0])
+    super::super::helpers::reply_value(&response.results[&OpSlot(0)].records[0])
 }
 
 /// The journal needs a persistent system store; the directory must outlive the db.
@@ -344,6 +345,6 @@ async fn status_requires_database_read() {
         .execute_as(Actor::User(7), "testdb", &request)
         .await
         .expect("the database owner holds Read");
-    let value = super::super::helpers::reply_value(&allowed.results["status"].records[0]);
+    let value = super::super::helpers::reply_value(&allowed.results[&OpSlot(0)].records[0]);
     assert_eq!(field(&value, "last_applied_ordinal").as_i64(), Some(0));
 }

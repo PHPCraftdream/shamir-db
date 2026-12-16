@@ -533,7 +533,7 @@ pub(super) fn id_row_str(record: &QueryRecord, id: FieldId) -> Option<String> {
 
 /// The RAW cell of a stored row at `FieldId`, with NO scalar-shape
 /// restriction: a nested `Doc` map is returned as an rmpv map so callers
-/// can walk deeper levels with [`map_field`] (a `` inside a nested
+/// can walk deeper levels with [`map_field`] (a `$param` inside a nested
 /// document is invisible to the scalar-only [`id_row_field`]).
 pub(super) fn id_row_raw_cell(record: &QueryRecord, id: FieldId) -> Option<rmpv::Value> {
     match record {
@@ -557,6 +557,7 @@ fn dval_to_rmpv(value: &DVal) -> Option<rmpv::Value> {
         DVal::Null => rmpv::Value::Nil,
         DVal::Bool(flag) => rmpv::Value::Boolean(*flag),
         DVal::Int(number) => rmpv::Value::from(*number),
+        DVal::Uint(number) => rmpv::Value::from(*number),
         DVal::Float(number) => rmpv::Value::from(*number),
         DVal::Binary(bytes) => rmpv::Value::Binary(bytes.clone()),
         DVal::String(text) => rmpv::Value::from(text.as_str()),

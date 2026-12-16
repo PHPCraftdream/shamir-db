@@ -54,7 +54,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::val::{col, func, param, qref, NavStepInput};
 use shamir_query_builder::write::{Doc, Insert};
-use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse, ResultEncoding};
+use shamir_query_types::batch::{BatchOp, BatchRequest, BatchResponse};
 use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{
     FieldId, FieldTarget, IdPath, OpSlot, QueryRecord, QueryResult, ReadQuery, Select, Temporal,
@@ -510,11 +510,13 @@ async fn unknown_field_spelling_is_a_typed_build_refusal() {
 }
 
 /// REF-BEARING BATCH: a write row carrying a `$query` op-slot reference to a
-/// DECLARED earlier read keeps the caller-supplied Name result encoding on
-/// the wire (`batch_has_refs` gate) AND keeps its executability: the
-/// referenced slot and its navigation steps decode back from the record BIN.
+/// DECLARED earlier read is sent unchanged AND keeps its executability: the
+/// referenced slot and its navigation steps decode back from the record
+/// BIN. (The old caller-supplied Name encoding knob is removed — §14 pins
+/// the wire to Id encoding — so there is no encoding to preserve anymore;
+/// the test now guards that the ref-bearing batch still lowers intact.)
 #[tokio::test]
-async fn rv_client_1c94bb52_refbearing_batch_keeps_name_and_executable_row() {
+async fn rv_client_1c94bb52_refbearing_batch_is_sent_executable() {
     let harness = harness(&[("sku", 1)]).await;
     let fm = harness.client.interner_cache().get_or_create(DB, REPO);
     let scope = DictScope(Arc::clone(&fm));
@@ -540,9 +542,7 @@ async fn rv_client_1c94bb52_refbearing_batch_keeps_name_and_executable_row() {
             &scope,
         )
         .expect("ref-bearing row lowers");
-    // Caller-supplied Name encoding: the ref-bearing batch must keep it.
-    let mut request = batch.build();
-    request.result_encoding = ResultEncoding::Name;
+    let request = batch.build();
 
     let _response = harness
         .client
@@ -555,11 +555,6 @@ async fn rv_client_1c94bb52_refbearing_batch_keeps_name_and_executable_row() {
     drop(harness.server_write);
     harness.server.await.expect("emulated server task panicked");
 
-    assert_eq!(
-        sent.result_encoding,
-        ResultEncoding::Name,
-        "refs in the batch must keep the outgoing request Name-encoded"
-    );
     assert!(
         sent.queries.contains_key(&OpSlot(0)),
         "preceding read op slot must be present in the outgoing batch"
@@ -585,13 +580,14 @@ async fn rv_client_1c94bb52_refbearing_batch_keeps_name_and_executable_row() {
     }
 }
 
-/// A ref-bearing batch under the builder's default Id encoding is typed-
-/// refused BEFORE the send by `execute_with_touch` — the executable ref can
-/// never silently travel as opaque data (the closest current equivalent of
-/// the old "refs must stay resolvable" goal; full guard coverage lives in
-/// `tests/receipts/id_encoding_guard_tests.rs`).
+/// A ref-bearing read batch under the (now pinned) Id encoding is SENT
+/// unchanged: the `IdEncodingWithRefs` preflight guard was removed with the
+/// caller-supplied encoding knob (§14), so the executable `$query` ref
+/// travels as data and the emulated server observes the Execute frame and
+/// answers a minimal valid `BatchResponse` (rewritten, not deleted: the
+/// removed named API — the guard — no longer exists).
 #[tokio::test]
-async fn rv_client_5212ed16_read_refbearing_default_id_batch_is_refused() {
+async fn rv_client_5212ed16_read_refbearing_batch_is_sent_unchanged() {
     let (client_to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
     let (server_writer, client_reader) = tokio::io::duplex(64 * 1024);
     let (client_reader, _server_write) = split(client_reader);
@@ -602,15 +598,36 @@ async fn rv_client_5212ed16_read_refbearing_default_id_batch_is_refused() {
     let scope = DictScope(Arc::clone(&fm));
 
     let peer = tokio::spawn(async move {
-        let mut rest = Vec::new();
-        tokio::io::AsyncReadExt::read_to_end(&mut server_reader, &mut rest)
+        let frame = read_frame(&mut server_reader, MAX_FRAME_SIZE_DEFAULT)
             .await
-            .expect("read to eof");
+            .expect("execute frame");
+        let env = RequestEnvelope::from_msgpack(&frame).expect("request envelope");
+        let req: DbRequest = wire_decode(&env.req).expect("decode DbRequest");
+        let DbRequest::Execute { batch, .. } = &req else {
+            panic!("emulated server: unexpected request {req:?}");
+        };
+        // The ref-bearing read must still be present at its op slot.
         assert!(
-            rest.is_empty(),
-            "server must receive ZERO bytes, got {rest:?}"
+            batch.queries.contains_key(&OpSlot(1)),
+            "ref-bearing read op must be sent"
         );
-        drop(server_writer);
+        let mut results = new_map();
+        results.insert(OpSlot(0), QueryResult::default());
+        results.insert(OpSlot(1), QueryResult::default());
+        let response = BatchResponse {
+            id: 0,
+            results,
+            execution_plan: Vec::new(),
+            edge_provenance: new_map(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: new_map(),
+        };
+        let payload = wire_encode(&DbResponse::Batch { response }).expect("encode response");
+        let bytes = ResponseEnvelope::ok(env.request_id, payload)
+            .to_msgpack()
+            .expect("encode envelope");
+        write_frame(&mut server_writer, &bytes).await.expect("write reply");
     });
 
     let mut batch = Batch::new();
@@ -618,9 +635,6 @@ async fn rv_client_5212ed16_read_refbearing_default_id_batch_is_refused() {
         "previous",
         read_query(FieldId::new(1).unwrap(), FilterValue::Bool(true)),
     );
-    // Ref-bearing READ: the `$query` ref lives in a where clause, which the
-    // `batch_has_refs` gate scans (write-row refs are NOT scanned — see the
-    // module header note on that unrepresented old semantic).
     let _probe = batch.query(
         "probe",
         read_query(
@@ -628,22 +642,13 @@ async fn rv_client_5212ed16_read_refbearing_default_id_batch_is_refused() {
             qref(previous.slot(), &scope, Vec::new()).expect("slot-only ref resolves"),
         ),
     );
-    let sent = tokio::time::timeout(
+    tokio::time::timeout(
         std::time::Duration::from_secs(30),
         client.execute_with_touch(DB, batch.build()),
     )
     .await
     .expect("execute_with_touch must not hang")
-    .expect_err("ref-bearing Id-encoded batch must be rejected preflight");
-    match sent {
-        ClientError::IdEncodingWithRefs { alias } => {
-            assert!(
-                alias.contains("op slot 1"),
-                "error must name the ref-bearing slot, got {alias}"
-            );
-        }
-        other => panic!("expected IdEncodingWithRefs, got {other:?}"),
-    }
+    .expect("ref-bearing batch must be sent and succeed");
     drop(client);
     drop(scope);
     drop(fm);

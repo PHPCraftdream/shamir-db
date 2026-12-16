@@ -36,7 +36,7 @@ async fn ordinary_empty_batch_response_never_contains_dictionary_entries() {
         .unwrap();
 
     let mut batch = Batch::new();
-    batch.id("empty");
+    batch.id(0);
     let mut request = batch
         .to_request_via_msgpack()
         .expect("batch request encoding");

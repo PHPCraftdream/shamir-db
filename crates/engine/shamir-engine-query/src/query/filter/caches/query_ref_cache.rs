@@ -6,7 +6,7 @@
 //! `Map`/`List` structure on EVERY record — even though `path` (an
 //! `Option<String>`) is static per query and the resolved target is invariant
 //! across every row of one scan (`ctx.resolved_refs` is a fixed
-//! `&'a TMap<String, QueryResult>` reference for the whole scan).
+//! `&'a TMap<OpSlot, QueryResult>` reference for the whole scan).
 //!
 //! This is the same family of redundancy F1 (`FieldPathCache`) and #643
 //! (`CondCache`) already removed for `FieldRef`/`Cond`, BUT the mechanism is

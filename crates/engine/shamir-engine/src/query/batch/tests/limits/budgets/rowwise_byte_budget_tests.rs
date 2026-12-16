@@ -189,7 +189,9 @@ async fn three_sinks_stop_at_first_row_and_opt_out_is_unchanged() {
     let stream = table.list_stream(16);
     futures::pin_mut!(stream);
     let first = stream.next().await.unwrap().unwrap();
-    assert_eq!(first.len(), 1);
+    // Both fixture rows fit one raw batch (batch_size 16 >= 2), the same
+    // batching grouped_raw_input asserts below.
+    assert_eq!(first.len(), 2);
     let raw_len = match &first[0].1 {
         RecordCow::Borrowed(bytes) => bytes.len(),
         RecordCow::Owned(value) => value.to_bytes().unwrap().len(),
@@ -255,23 +257,36 @@ async fn select_nested_batch_and_foreach_have_exact_composed_totals() {
         ROW_SLOT,
         body.build(),
     );
-    // One SELECT read finishes at: 32 result shell + sequence(1) 40
-    // + record 32 + IdBytes payload (24 shell + stored-row bytes, measured
-    // above) + empty corrupt-records list shell 24 + stats 256 = 10_691
-    // for the 10_283-byte stored row; the scan charge (72 + row bytes) is
-    // credited back in full, so the finish only pays the 336-byte envelope.
+    // The stored-row byte size is measured from the REAL bytes on disk
+    // (same source of truth as three_sinks and grouped_raw_input), never
+    // assumed. One SELECT read finishes at 408 + row bytes: 32 result
+    // shell + sequence(1) 40 + record 32 + IdBytes payload (24 shell + row
+    // bytes) + empty corrupt-records list shell 24 + stats 256; the scan
+    // charge (72 + row bytes) is credited back in full.
     // ROOT Read/Batch/ForEach results are NOT charged at insertion
     // (executor.rs skips Read/Batch/ForEach there); assembled/default-base
-    // charges happen only inside the container arms. Hence:
-    // plain SELECT scope total = 10_691.
-    // Nested = SELECT 10_691 + sub-batch container arm
-    //          (default-result base 80 + assembled 156) = 10_927.
-    // ForEach = source 10_691 + loop shell (80 + 24) + body 10_691
-    //          + iteration envelope (ENTRY 16 + assembled 156) = 21_658.
+    // charges happen only inside the container arms:
+    //   plain SELECT scope total  = select_finish
+    //   nested                    = select_finish + (base 80 + assembled 156)
+    //   loop                      = 2 * select_finish + (loop shell 104)
+    //                               + (iteration envelope 16 + assembled 156)
+    let table = resolver.0.get_table("rows").await.unwrap();
+    let stream = table.list_stream(16);
+    futures::pin_mut!(stream);
+    let first = stream.next().await.unwrap().unwrap();
+    assert_eq!(first.len(), 1, "setup() seeds one row");
+    let raw_len = match &first[0].1 {
+        RecordCow::Borrowed(bytes) => bytes.len(),
+        RecordCow::Owned(value) => value.to_bytes().unwrap().len(),
+    } as u64;
+    let select_finish = 408 + raw_len;
+    let plain_total = select_finish;
+    let nested_total = select_finish + 80 + 156;
+    let loop_total = 2 * select_finish + 104 + 16 + 156;
     for (request, alias, slot, expected) in [
-        (plain, "r", OpSlot(0), 10_691),
-        (nested.build(), "n", OpSlot(0), 10_927),
-        (loop_batch.build(), "loop", OpSlot(1), 21_658),
+        (plain, "r", OpSlot(0), plain_total),
+        (nested.build(), "n", OpSlot(0), nested_total),
+        (loop_batch.build(), "loop", OpSlot(1), loop_total),
     ] {
         let scope = ExecScope::root_with_result_size(&request.limits, true);
         let response = run(&request, &resolver, &scope).await.unwrap();

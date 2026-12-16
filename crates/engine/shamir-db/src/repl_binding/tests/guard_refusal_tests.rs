@@ -2,6 +2,7 @@
 //! coded guard errors), through the ADMIN DISPATCH surface
 //! (`shamir.execute(...)` + `err.code()`).
 
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
     drop_db, drop_repo, drop_subscription, rename_repo, repl_scope, replication_profile,
@@ -145,7 +146,7 @@ async fn drop_db_cascade_from_session_db_spares_session_db() {
         "the session database must survive"
     );
     let resp = read_users(&shamir, "sessdb", "main").await.unwrap();
-    let served = resp.results["r"].records[0].as_value().into_owned();
+    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     assert_eq!(
         served.get("name").and_then(|v| v.as_str()),
         Some("Alice"),
@@ -355,7 +356,7 @@ async fn prepublished_quarantine_cache_blocks_destination_lifecycle() {
 
     // The populated unrelated repo is untouched and readable.
     let resp = read_users(&shamir, "otherdb", "main").await.unwrap();
-    let served = resp.results["r"].records[0].as_value().into_owned();
+    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Carol"));
 
     drop(fault);

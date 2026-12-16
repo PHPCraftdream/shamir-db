@@ -2,6 +2,7 @@
 //! replication destination fail closed; status/DESCRIBE stay readable;
 //! healthy and non-replicated repos are unaffected.
 
+use shamir_query_types::read::OpSlot;
 use super::validation::assert_absent_quarantined;
 use crate::engine::repo::repo_types::BoxRepoFactory;
 use crate::engine::repo::RepoConfig;
@@ -166,7 +167,7 @@ async fn t3_describe_and_status_stay_readable() {
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    let val = resp.results["ls"].records[0].as_value().into_owned();
+    let val = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     let subs = val.get("subscriptions").and_then(|v| v.as_array()).unwrap();
     assert_eq!(subs.len(), 1);
     let row = &subs[0];
@@ -346,7 +347,7 @@ async fn t7_negative_control_seam_serves_stale_reads() {
     SKIP_READ_QUARANTINE_FOR_TEST
         .scope(true, async {
             let resp = read_users(&shamir, "main").await.unwrap();
-            assert_eq!(resp.results["r"].records.len(), 1);
+            assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
         })
         .await;
 }
@@ -776,8 +777,8 @@ async fn t13_replacement_seed_rebinds_quarantined_row_then_resume() {
     shamir.set_replication_resume_probe(recovery::probe());
     resume_subscription(&shamir, 6, "sub").await.unwrap();
     let resp = read_users(&shamir, "main").await.unwrap();
-    assert_eq!(resp.results["r"].records.len(), 1);
-    let served = resp.results["r"].records[0].as_value().into_owned();
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
+    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     assert_eq!(
         served.get("name").and_then(|v| v.as_str()),
         Some("replacement")

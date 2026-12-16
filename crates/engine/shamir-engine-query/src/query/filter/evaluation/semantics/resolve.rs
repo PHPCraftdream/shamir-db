@@ -326,6 +326,14 @@ pub fn resolve_filter_query(
         FilterValue::QueryRef {
             reference: RefStep { op, steps },
         } => {
+            // Document refs resolve through the PRODUCER repo's dictionary
+            // (the `FieldId` keys in the referenced rows belong to the
+            // producer's scope, §C), falling back to the consumer interner
+            // when producer == consumer (same-repo, the default). The
+            // string-keyed `QueryValue` presentation — keyed by equal
+            // registered spellings — is the validated destination mapping;
+            // foreign IDs are never copied or re-interned here.
+            let ref_interner = ctx.producer_interner.unwrap_or(ctx.interner);
             // F2: check the lazy per-scan cache first (slot RESERVED once by
             // `prescan_query_ref_cache`, e.g. `SelectProjection::new`; VALUE
             // filled lazily on the first row that hits this node via
@@ -343,7 +351,7 @@ pub fn resolve_filter_query(
             // shape `In`'s `ref_column_sets` (`filter_node.rs`) already uses.
             //
             // The cache key is the CONTENT of THIS `QueryRef` node (its
-            // `alias`/`path`, via `query_ref_key`) — see
+            // typed `RefStep`, via `query_ref_key`) — see
             // `query_ref_cache.rs`'s doc comment. When
             // `ctx.query_ref_cache` is `None` (every caller that hasn't
             // opted in: WHERE, `when`, `for_each`'s `over`, write-value
@@ -360,13 +368,13 @@ pub fn resolve_filter_query(
                 return cell
                     .get_or_init(|| {
                         ctx.resolved_refs
-                            .get(&op.0)
-                            .and_then(|qr| resolve_query_ref_value(qr, steps, ctx.interner))
+                            .get(op)
+                            .and_then(|qr| resolve_query_ref_value(qr, steps, ref_interner))
                     })
                     .clone();
             }
-            let qr = ctx.resolved_refs.get(&op.0)?;
-            resolve_query_ref_value(qr, steps, ctx.interner)
+            let qr = ctx.resolved_refs.get(op)?;
+            resolve_query_ref_value(qr, steps, ref_interner)
         }
         FilterValue::FnCall { call } => {
             // Args are QueryValue → straight to funclib. Result is QueryValue

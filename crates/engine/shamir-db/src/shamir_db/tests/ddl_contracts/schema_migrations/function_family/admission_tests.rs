@@ -1,3 +1,4 @@
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::{batch::Batch, ddl, write::Insert, SchemaMigration};
 use shamir_query_types::admin::types::schema_migration::SchemaMigrationFunctionDependencies;
 use shamir_types::types::{common::new_map, record_id::RecordId};
@@ -219,7 +220,7 @@ async fn bind_on_a_populated_table_is_deferred_without_binding_or_history_change
         Insert::with_repo(REPO, "items").row(QueryValue::Map(row)),
     );
     let inserted = run_batch(&db, batch).await.unwrap();
-    assert_eq!(inserted.results["seed"].records.len(), 1);
+    assert_eq!(inserted.results[&OpSlot(2)].records.len(), 1);
     assert!(bounded(
         "verify validator bindings remain absent",
         db.list_validator_bindings(DB, REPO, "items")

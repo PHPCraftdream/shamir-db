@@ -30,21 +30,27 @@ pub fn status() -> DbRequest {
 /// typed-key size cap and the existing result-size and in-flight
 /// response controls. `key` is a `RecordId` (fixed 16-byte msgpack
 /// `bin` on the wire); a malformed key or a missing record is a typed
-/// refusal, not a panic and not a scan. `scopes` is the mandatory §B.6
-/// scope fence — it must name exactly `repo`. The reply is
+/// refusal, not a panic and not a scan. The §B.6 scope fence is
+/// derived locally from `(repo, incarnation)` and names exactly `repo` —
+/// the caller supplies only the 16-byte Inc; the repo comes from the
+/// `repo` parameter. The reply is
 /// [`DbResponse::Record`] or a typed `not_found`.
 pub fn get_record(
     db: impl Into<String>,
     repo: impl Into<String>,
     table: impl Into<String>,
     key: RecordId,
-    scopes: impl IntoIterator<Item = ScopeTable>,
+    incarnation: [u8; 16],
 ) -> DbRequest {
+    let repo = repo.into();
     DbRequest::GetRecord {
         db: db.into(),
-        repo: repo.into(),
+        repo: repo.clone(),
         table: table.into(),
         key,
-        scopes: scopes.into_iter().collect(),
+        scopes: vec![ScopeTable {
+            repo,
+            incarnation: incarnation.to_vec(),
+        }],
     }
 }

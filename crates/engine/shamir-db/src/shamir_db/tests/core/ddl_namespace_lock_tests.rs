@@ -1,3 +1,4 @@
+use shamir_query_types::read::OpSlot;
 use crate::access::ResourceMeta;
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;
@@ -134,12 +135,12 @@ async fn concurrent_create_table_serializes_duplicate_and_if_not_exists() {
     drop(namespace_guard);
     let ignored = create.await.unwrap();
     assert_eq!(
-        ignored.results["create"].records[0].get_value_owned("created"),
+        ignored.results[&OpSlot(0)].records[0].get_value_owned("created"),
         Some(QueryValue::Bool(false))
     );
     let already_exists = db.execute("testdb", &request).await.unwrap();
     assert_eq!(
-        already_exists.results["create"].records[0].get_value_owned("created"),
+        already_exists.results[&OpSlot(0)].records[0].get_value_owned("created"),
         Some(QueryValue::Bool(false))
     );
 }

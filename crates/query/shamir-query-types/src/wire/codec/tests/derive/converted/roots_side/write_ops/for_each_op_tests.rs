@@ -14,9 +14,9 @@ use shamir_collections::TMap;
 /// it (§B.6; the production `deserialize_nested` decoder refuses any member
 /// 13 presence). The IsNull filter carries the NUMERIC IdPath [21] = 91 15,
 /// never the old string key "active".
-/// 80 bytes; recount: header(1) + id(2) + tx(2) + queries key(1) + slot(1)
-/// + entry header(1) + op(2) + ReadQuery(15) + return_result(2) + when
-/// key(1) + filter(6) + return_all(2) + limits key(1) + limits(41) = 80.
+/// 80 bytes; recount: header(1) + id(2) + tx(2) + queries key(1) + slot(1) +
+/// entry header(1) + op(2) + ReadQuery(15) + return_result(2) + when key(1) +
+/// filter(6) + return_all(2) + limits key(1) + limits(41) = 80.
 const EXECUTE_FRAME_C_BATCH: &[u8] = &[
     0x85, //
     0x00, 0x00, // id = 0 (U)
