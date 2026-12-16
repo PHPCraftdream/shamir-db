@@ -138,8 +138,9 @@ pub fn apply_select_value_with_context(
     interner: &Interner,
     ctx: &FilterContext<'_>,
 ) -> DbResult<Vec<QueryValue>> {
-    let proj = SelectProjection::new_with_context(select, interner, ctx.scalars.clone(), Some(ctx))?
-        .with_context(ctx);
+    let proj =
+        SelectProjection::new_with_context(select, interner, ctx.scalars.clone(), Some(ctx))?
+            .with_context(ctx);
     records
         .iter()
         .map(|(_, record)| {

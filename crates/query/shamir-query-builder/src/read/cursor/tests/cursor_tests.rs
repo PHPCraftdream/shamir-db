@@ -57,7 +57,7 @@ fn create_cursor_builds_expected_request() {
             db,
             query,
             page_size,
-            ref got_scopes,
+            scopes: ref got_scopes,
         } => {
             assert_eq!(query_version, CURRENT_QUERY_LANG_VERSION);
             assert_eq!(db, "app");
@@ -98,7 +98,7 @@ fn create_cursor_with_version_pins_explicit_version() {
     match req {
         DbRequest::CreateCursor {
             query_version,
-            ref got_scopes,
+            scopes: ref got_scopes,
             ..
         } => {
             assert_eq!(query_version, 1);

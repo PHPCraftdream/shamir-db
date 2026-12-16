@@ -120,11 +120,9 @@ fn contains_reactive(fv: &FilterValue) -> bool {
     while let Some(current) = stack.pop() {
         match current {
             FilterValue::Array(items) => stack.extend(items.iter()),
-            FilterValue::FnCall { call } => {
-                if let shamir_query_types::filter::FnCall::Complex { args, .. } = call {
-                    stack.extend(args.iter());
-                }
-            }
+            FilterValue::FnCall {
+                call: shamir_query_types::filter::FnCall::Complex { args, .. },
+            } => stack.extend(args.iter()),
             FilterValue::Expr { expr } => stack.extend(expr.args.iter()),
             FilterValue::Cond { cond } => {
                 if filter_contains_reactive(&cond.condition) {
@@ -133,10 +131,8 @@ fn contains_reactive(fv: &FilterValue) -> bool {
                 stack.push(&cond.then);
                 stack.push(&cond.or_else);
             }
-            FilterValue::LiteralDocument { value } => {
-                if dval_contains_reactive(value) {
-                    return true;
-                }
+            FilterValue::LiteralDocument { value } if dval_contains_reactive(value) => {
+                return true;
             }
             FilterValue::Reactive { .. } => return true,
             _ => {}

@@ -399,6 +399,7 @@ impl SelectProjection {
     /// default label (e.g. two unaliased expressions) both keep their own
     /// value here, and ORDER BY / HAVING slot resolution consumes slot keys
     /// directly rather than searching row labels.
+    #[cfg(test)]
     pub(in crate::query::read) fn project_slots(
         &self,
         record: &(impl RecordRef + ?Sized),
