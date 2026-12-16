@@ -600,11 +600,7 @@ fn try_build_finds_query_ref_inside_select_function_args() {
     let _users = b.try_query("users", q("users")).unwrap();
     b.try_query(
         "orders",
-        q("orders").select([crate::select::func(
-            "strings/upper",
-            [qref_all(9)],
-            0,
-        )]),
+        q("orders").select([crate::select::func("strings/upper", [qref_all(9)], 0)]),
     )
     .unwrap();
     let result = b.try_build();

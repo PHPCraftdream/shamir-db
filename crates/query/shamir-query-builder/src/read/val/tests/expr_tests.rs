@@ -2,7 +2,7 @@
 //! verified against exact wire shape and round-tripped through msgpack.
 
 use shamir_query_types::filter::{FilterExpr, FilterExprOp, FilterValue};
-use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
+use shamir_query_types::read::{FieldId, IdPath};
 
 use crate::dict::{DictError, FieldResolver};
 use crate::val::*;

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use shamir_query_types::read::{FieldId, ReadQuery};
+use shamir_query_types::read::FieldId;
 use shamir_query_types::wire::{CursorId, DbRequest, CURRENT_QUERY_LANG_VERSION};
 
 use crate::cursor::{cancel_cursor, create_cursor, create_cursor_with_version, fetch_next};
@@ -52,10 +52,7 @@ fn create_cursor_builds_expected_request() {
             assert_eq!(query_version, CURRENT_QUERY_LANG_VERSION);
             assert_eq!(db, "app");
             assert_eq!(page_size, 50);
-            assert_eq!(
-                query.from,
-                q("users").build().unwrap().from
-            );
+            assert_eq!(query.from, q("users").build().unwrap().from);
         }
         other => panic!("expected DbRequest::CreateCursor, got {other:?}"),
     }

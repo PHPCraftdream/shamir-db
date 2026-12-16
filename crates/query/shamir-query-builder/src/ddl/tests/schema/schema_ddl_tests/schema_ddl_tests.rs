@@ -611,14 +611,10 @@ fn create_db_if_not_exists_wire() {
 #[test]
 fn field_one_of_wire() {
     let op = ddl::add_schema_rule("users")
-        .rule(
-            ddl::field(["status"])
-                .string()
-                .one_of(vec![
-                    shamir_query_types::write::DVal::String("active".to_string()),
-                    shamir_query_types::write::DVal::String("archived".to_string()),
-                ]),
-        )
+        .rule(ddl::field(["status"]).string().one_of(vec![
+            shamir_query_types::write::DVal::String("active".to_string()),
+            shamir_query_types::write::DVal::String("archived".to_string()),
+        ]))
         .build(scope().as_ref())
         .unwrap();
     let back = unwrap_add_schema_rule(wire_roundtrip(&op));

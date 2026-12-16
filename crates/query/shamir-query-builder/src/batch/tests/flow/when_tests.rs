@@ -8,8 +8,8 @@ use shamir_query_types::filter::{Filter, FilterValue};
 use shamir_query_types::read::{FieldId, IdPath, OpSlot, RefStep};
 
 use crate::batch::{Batch, BuildError, Handle};
-use crate::dict::{DictError, FieldResolver};
 use crate::ddl;
+use crate::dict::{DictError, FieldResolver};
 use crate::filter;
 use crate::query::Query;
 use crate::write::{self, doc};

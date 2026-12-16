@@ -11,14 +11,12 @@
 
 use std::rc::Rc;
 
-use shamir_query_types::batch::BatchOp;
 use shamir_query_types::read::OpSlot;
 
 use crate::batch::Batch;
 use crate::ddl;
 use crate::dict::{DictError, FieldResolver};
 use crate::filter;
-use crate::wire::ToWire;
 use crate::write::{self, doc, BuilderError};
 
 // ── dictionary scope ────────────────────────────────────────────────

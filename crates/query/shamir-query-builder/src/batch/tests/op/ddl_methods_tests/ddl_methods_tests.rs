@@ -7,7 +7,6 @@ use crate::batch::Batch;
 use crate::ddl;
 use crate::dict::{DictError, FieldResolver};
 use crate::query::Query;
-use crate::wire::ToWire;
 
 // ── dictionary scope ────────────────────────────────────────────────
 

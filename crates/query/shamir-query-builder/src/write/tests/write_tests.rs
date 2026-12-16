@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
-use shamir_query_types::write::{DVal, DeleteOp, InsertOp, SetOp, UpdateOp};
+use shamir_query_types::write::{DVal, InsertOp};
 
 use crate::dict::{DictError, FieldResolver};
 use crate::filter;
@@ -516,9 +516,7 @@ fn delete_basic() {
         .build()
         .unwrap();
     assert_eq!(op.delete_from.table, "sessions");
-    let shamir_query_types::filter::Filter::Eq { field, value } =
-        &op.where_clause
-    else {
+    let shamir_query_types::filter::Filter::Eq { field, value } = &op.where_clause else {
         panic!("expected Eq filter");
     };
     assert_eq!(field, &path(&["expired"]));
@@ -544,9 +542,7 @@ fn delete_complex_where() {
     let op = delete("users").where_(f).build().unwrap();
     assert_eq!(op.delete_from.table, "users");
     // The where clause is an And with two children.
-    let shamir_query_types::filter::Filter::And { filters } =
-        &op.where_clause
-    else {
+    let shamir_query_types::filter::Filter::And { filters } = &op.where_clause else {
         panic!("expected And filter");
     };
     assert_eq!(filters.len(), 2);

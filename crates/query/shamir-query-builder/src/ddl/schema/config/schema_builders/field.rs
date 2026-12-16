@@ -357,8 +357,8 @@ impl FieldBuilder {
             constraints.foreign_key = Some(ForeignKeyDto {
                 ref_table: ref_table.clone(),
                 ref_field: dict::single_segment(scope, ref_field.clone())?,
-                on_delete: on_delete.clone(),
-                on_update: on_update.clone(),
+                on_delete: *on_delete,
+                on_update: *on_update,
             });
         }
         Ok(FieldRuleDto {

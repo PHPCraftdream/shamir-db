@@ -39,8 +39,12 @@ fn col_v() -> shamir_query_types::filter::FilterValue {
 fn expression_builders_keep_input_separate_from_factory_args() {
     let input = mul(
         col_v(),
-        qref(0, scope().as_ref(), [crate::val::NavStepInput::Key("[0].m".to_string())])
-            .expect("field resolved"),
+        qref(
+            0,
+            scope().as_ref(),
+            [crate::val::NavStepInput::Key("[0].m".to_string())],
+        )
+        .expect("field resolved"),
     );
     let items = [
         select::sum_of(input.clone(), 0),
