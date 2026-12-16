@@ -121,9 +121,7 @@ fn reflective_key_call_value_matches_ext_plus2_wire_shape() {
     let bytes = wire_encode(&value).unwrap();
     assert_eq!(
         bytes,
-        [
-            0x82, 0x01, 0x90, 0x04, 0xc7, 0x05, 0x02, 0x92, 0xcd, 0x01, 0x2c, 0x07,
-        ]
+        [0x82, 0x01, 0x90, 0x04, 0xc7, 0x05, 0x02, 0x92, 0xcd, 0x01, 0x2c, 0x07,]
     );
 
     // The decoded outer numeric shape is exactly the one-member map with the
@@ -190,18 +188,14 @@ fn query_result_value_resolution_is_request_directed() {
     ));
     let original = unresolved.clone();
     assert!(wire_encode(&unresolved).is_err());
-    assert!(
-        unresolved
-            .resolve_value(QueryResultValueKind::Grant)
-            .is_err()
-    );
+    assert!(unresolved
+        .resolve_value(QueryResultValueKind::Grant)
+        .is_err());
     assert_eq!(unresolved, original);
 
     let mut typed_call =
         QueryResult::with_value(QueryResultValue::Call(DVal::String("answer".into())));
-    assert!(
-        typed_call
-            .resolve_value(QueryResultValueKind::Grant)
-            .is_err()
-    );
+    assert!(typed_call
+        .resolve_value(QueryResultValueKind::Grant)
+        .is_err());
 }

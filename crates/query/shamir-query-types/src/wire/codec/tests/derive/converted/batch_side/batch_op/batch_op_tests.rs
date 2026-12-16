@@ -1,6 +1,9 @@
 //! BatchOp numeric/named wire oracles, table driven from the snapshot `ops` array.
 
-use crate::admin::types::db::schema_ops::{ConstraintsDto, FieldRuleDto};
+use crate::admin::types::schema_ops::{
+    AddSchemaRuleOp, ConstraintsDto, FieldRuleDto, RemoveSchemaRuleOp,
+};
+use crate::admin::types::CreateIndexOp;
 use crate::batch::{BatchOp, BatchRequest, ForEachOp, SubBatchOp};
 use crate::filter::{Filter, FilterValue};
 use crate::ops::write::types::{DeleteOp, SetOp, UpdateOp};
@@ -343,7 +346,7 @@ fn typed_sample(variant: &str) -> Option<BatchOp> {
             select: None,
             expected_version: None,
         }),
-        "CreateIndex" => BatchOp::CreateIndex(crate::admin::types::ddl::index_ops::CreateIndexOp {
+        "CreateIndex" => BatchOp::CreateIndex(CreateIndexOp {
             create_index: "x".into(),
             table: "x".into(),
             fields: vec![path17()],
@@ -362,7 +365,7 @@ fn typed_sample(variant: &str) -> Option<BatchOp> {
             if_not_exists: false,
         }),
         "AddSchemaRule" => {
-            BatchOp::AddSchemaRule(crate::admin::types::db::schema_ops::AddSchemaRuleOp {
+            BatchOp::AddSchemaRule(AddSchemaRuleOp {
                 add_schema_rule: "x".into(),
                 repo: "main".into(),
                 rule: FieldRuleDto {
@@ -373,13 +376,13 @@ fn typed_sample(variant: &str) -> Option<BatchOp> {
                 },
             })
         }
-        "RemoveSchemaRule" => BatchOp::RemoveSchemaRule(
-            crate::admin::types::db::schema_ops::RemoveSchemaRuleOp {
+        "RemoveSchemaRule" => {
+            BatchOp::RemoveSchemaRule(RemoveSchemaRuleOp {
                 remove_schema_rule: "x".into(),
                 repo: "main".into(),
                 path: path17(),
-            },
-        ),
+            })
+        }
         "Batch" => BatchOp::Batch(SubBatchOp {
             batch: sample_request(),
             bind: TMap::default(),
