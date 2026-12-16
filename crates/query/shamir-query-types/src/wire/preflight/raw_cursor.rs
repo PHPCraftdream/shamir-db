@@ -516,6 +516,242 @@ fn read_storage_key(cursor: &mut RawCursor<'_>) -> Result<u64, RawCursorError> {
     }
 }
 
+/// Is this marker a MessagePack map header (fixmap / map16 / map32)?
+fn is_map_marker(marker: u8) -> bool {
+    matches!(marker, 0x80..=0x8f | 0xde | 0xdf)
+}
+
+/// Numeric [`FilterValue`] wire tags (`read/filter/filter_value.rs`, numeric
+/// serde): tag 0 is the bare unsigned `0` scalar; tags 1..=16 are one-entry
+/// unsigned-keyed maps.
+const MAX_FILTER_VALUE_TAG: u64 = 16;
+
+/// Walk one numeric `FilterValue` envelope at the cursor (shared depth
+/// ledger semantics like [`skip_value_at_depth`]: `parent_depth` is the
+/// level of the owner; the envelope map itself occupies level
+/// `parent_depth + 1`).
+///
+/// The envelope must be either the bare unsigned `0` (tag 0, `Null`) or a
+/// ONE-entry map whose unsigned key is a known FilterValue tag (0 < tag <=
+/// [`MAX_FILTER_VALUE_TAG`]). Only the shapes that can nest FilterValues
+/// themselves are descended into: tag 6 (`Array`) recurses element-wise,
+/// tag 12 (`Param`) requires the exact `{0: unsigned slot}` payload map, and
+/// tag 16 (`Reactive`) requires the exact `{0: unsigned event field}` payload
+/// map with the member index in `0..=3`; every other payload is structurally
+/// skipped under the shared depth
+/// ledger. The typed strict decoder remains the authority for the payload
+/// grammar it owns (FieldTarget, RefStep, FnCall, FilterExpr, Cond, DVal).
+pub(crate) fn walk_filter_value(
+    cursor: &mut RawCursor<'_>,
+    parent_depth: usize,
+) -> Result<(), RawCursorError> {
+    let marker = cursor.peek_marker()?;
+    if marker == 0x00 {
+        cursor.take(1)?;
+        return Ok(());
+    }
+    if !is_map_marker(marker) {
+        return Err(RawCursorError::Malformed);
+    }
+    let level = enter_level(parent_depth)?;
+    let entries = match read_frame(cursor)? {
+        Frame::Map(entries) => entries,
+        _ => return Err(RawCursorError::Malformed),
+    };
+    if entries != 1 {
+        return Err(RawCursorError::Malformed);
+    }
+    let tag = read_unsigned_id(cursor)?;
+    if tag == 0 || tag > MAX_FILTER_VALUE_TAG {
+        return Err(RawCursorError::Malformed);
+    }
+    walk_filter_value_payload(cursor, level, tag)
+}
+
+/// Walk the payload of one known FilterValue tag; `level` is the level the
+/// envelope map occupies (payload containers start at `level + 1`).
+fn walk_filter_value_payload(
+    cursor: &mut RawCursor<'_>,
+    level: usize,
+    tag: u64,
+) -> Result<(), RawCursorError> {
+    if tag == 6 {
+        // Array: the only FilterValue shape whose payload is a sequence of
+        // FilterValues; recurse element-wise.
+        let array_level = enter_level(level)?;
+        let elements = match read_frame(cursor)? {
+            Frame::Array(elements) => elements,
+            _ => return Err(RawCursorError::Malformed),
+        };
+        for _ in 0..elements {
+            walk_filter_value(cursor, array_level)?;
+        }
+        return Ok(());
+    }
+    if tag == 12 {
+        // Param: payload is exactly the one-entry map {0: unsigned slot}.
+        match read_frame(cursor)? {
+            Frame::Map(1) => {}
+            _ => return Err(RawCursorError::Malformed),
+        }
+        if read_unsigned_id(cursor)? != 0 {
+            return Err(RawCursorError::Malformed);
+        }
+        read_unsigned_id(cursor)?;
+        return Ok(());
+    }
+    if tag == 16 {
+        // Reactive: payload is exactly the one-entry map {0: unsigned event
+        // field}, the built-in member selector index in 0..=3
+        // (`ReactiveEventField::from_index`).
+        match read_frame(cursor)? {
+            Frame::Map(1) => {}
+            _ => return Err(RawCursorError::Malformed),
+        }
+        if read_unsigned_id(cursor)? != 0 {
+            return Err(RawCursorError::Malformed);
+        }
+        if read_unsigned_id(cursor)? > 3 {
+            return Err(RawCursorError::Malformed);
+        }
+        return Ok(());
+    }
+    // Every other payload is structurally skipped at the envelope's level.
+    skip_value_at_depth(cursor, level)
+}
+
+/// Enter one more container level, enforcing [`MAX_RAW_WIRE_DEPTH`].
+fn enter_level(parent_depth: usize) -> Result<usize, RawCursorError> {
+    let level = parent_depth
+        .checked_add(1)
+        .ok_or(RawCursorError::DepthExceeded)?;
+    if level > MAX_RAW_WIRE_DEPTH {
+        return Err(RawCursorError::DepthExceeded);
+    }
+    Ok(level)
+}
+
+/// Walk one EXT+1 executable operand at the cursor: the header must be
+/// ext8/16/32 (fixext widths cannot carry a map-form FilterValue envelope),
+/// the ext-type byte must be exactly `+1`, and the payload must be exactly
+/// one numeric executable `FilterValue` (top-level tag 8..=12; `$ref` tag 7
+/// is legal only in an admitted nested context). The payload must be fully
+/// consumed by the operand walk (no trailing bytes). The embedded payload
+/// bytes are bounded by the declared ext length and are walked on a
+/// sub-cursor over that fixed slice; the depth ledger is inherited: the
+/// operand's containers ledger from the caller's `parent_depth` under the
+/// shared [`MAX_RAW_WIRE_DEPTH`] bound, not from a fresh local zero.
+fn walk_ext_operand(cursor: &mut RawCursor<'_>, parent_depth: usize) -> Result<(), RawCursorError> {
+    let marker = cursor.peek_marker()?;
+    cursor.take(1)?;
+    let len = match marker {
+        0xc7 => usize::from(cursor.take(1)?[0]),
+        0xc8 => usize::from(u16::from_be_bytes(
+            cursor.take(2)?.try_into().expect("2-byte take"),
+        )),
+        0xc9 => declared_len32(cursor)?,
+        _ => return Err(RawCursorError::Malformed),
+    };
+    let type_byte = cursor.take(1)?[0];
+    if type_byte != 1 {
+        return Err(RawCursorError::Malformed);
+    }
+    let payload = cursor.take(len)?;
+    let mut sub = RawCursor::new(payload);
+    walk_executable_filter_value(&mut sub, parent_depth)?;
+    if sub.pos != len {
+        // Trailing bytes inside the declared operand payload.
+        return Err(RawCursorError::Malformed);
+    }
+    Ok(())
+}
+
+/// Walk one top-level numeric executable `FilterValue`: a one-entry map
+/// envelope whose tag is one of the executable operand tags 8..=12
+/// (`$query`/`$fn`/`$expr`/`$cond`/`$param`); the literal `$ref` tag 7 is
+/// NOT admitted at the top level of an EXT+1 operand. `parent_depth` is the
+/// owning parent level; the envelope map occupies `parent_depth + 1`.
+fn walk_executable_filter_value(
+    cursor: &mut RawCursor<'_>,
+    parent_depth: usize,
+) -> Result<(), RawCursorError> {
+    if !is_map_marker(cursor.peek_marker()?) {
+        return Err(RawCursorError::Malformed);
+    }
+    let level = enter_level(parent_depth)?;
+    match read_frame(cursor)? {
+        Frame::Map(1) => {}
+        _ => return Err(RawCursorError::Malformed),
+    }
+    let tag = read_unsigned_id(cursor)?;
+    if !(8..=12).contains(&tag) {
+        return Err(RawCursorError::Malformed);
+    }
+    walk_filter_value_payload(cursor, level, tag)
+}
+
+/// Read one storage/template value frame at a VALUE position of the template
+/// walk: non-ext markers classify as usual, fixext markers are rejected, and
+/// an ext8/16/32 marker is accepted ONLY as a legal EXT+1 executable operand
+/// ([`walk_ext_operand`], which consumes the whole ext value). `parent_depth`
+/// is the level of the owner of the value being read, so nested EXT payload
+/// containers ledger from that shared base instead of restarting at 0.
+fn read_template_storage_frame(
+    cursor: &mut RawCursor<'_>,
+    parent_depth: usize,
+) -> Result<Frame, RawCursorError> {
+    match cursor.peek_marker()? {
+        0xc7..=0xc9 => {
+            walk_ext_operand(cursor, parent_depth)?;
+            Ok(Frame::Scalar)
+        }
+        0xd4..=0xd8 => Err(RawCursorError::Malformed),
+        _ => read_frame(cursor),
+    }
+}
+
+/// Walk one template storage value: the strict [`walk_storage_value`]
+/// semantics (canonical BIN `K(F)` map keys, per-map duplicate rejection,
+/// depth bound, trailing-byte rejection) with exactly ONE extension: an
+/// ext8/16/32 value at any value position (root, map value, array element)
+/// is admitted when and only when it is a legal EXT+1 executable operand
+/// per `field-id-wire.md` §9 — ext-type byte `+1`, payload exactly one
+/// numeric executable `FilterValue` (top-level tags 8..=12). No generic EXT
+/// form is allowed: fixext widths, other ext-type bytes, malformed operand
+/// envelopes, unknown tags at the operand top, trailing operand bytes and
+/// illegal nested shapes are all [`RawCursorError::Malformed`].
+pub(crate) fn walk_template_storage_value(body: &[u8]) -> Result<(), RawCursorError> {
+    let mut cursor = RawCursor::new(body);
+    let first = read_template_storage_frame(&mut cursor, 0)?;
+    let mut stack: Vec<StorageFrame> = Vec::new();
+    push_storage_frame(&mut stack, first)?;
+    loop {
+        let Some(frame) = stack.last_mut() else {
+            return if cursor.pos == body.len() {
+                Ok(())
+            } else {
+                Err(RawCursorError::Malformed)
+            };
+        };
+        if frame.remaining == 0 {
+            stack.pop();
+            continue;
+        }
+        if let (Some(seen), true) = (frame.seen.as_mut(), frame.remaining % 2 == 0) {
+            let field_id = read_storage_key(&mut cursor)?;
+            if seen.contains(&field_id) {
+                return Err(RawCursorError::Malformed);
+            }
+            seen.push(field_id);
+            frame.remaining -= 1;
+            continue;
+        }
+        frame.remaining -= 1;
+        let next = read_template_storage_frame(&mut cursor, stack.len())?;
+        push_storage_frame(&mut stack, next)?;
+    }
+}
+
 /// Structurally walk a raw MessagePack body without decoding its values.
 ///
 /// - The root container counts as depth level 1; the 257th nested container

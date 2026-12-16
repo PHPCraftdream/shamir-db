@@ -400,7 +400,7 @@ impl TxError {
         tx_id: u64,
         snapshot_version: u64,
     ) -> shamir_query_types::batch::TransactionInfo {
-        let (reason, abort_code): (String, Option<&'static str>) = match self {
+        let (reason, abort_code): (String, Option<u64>) = match self {
             Self::WalDurability {
                 commit_version,
                 materialization,
@@ -415,34 +415,43 @@ impl TxError {
                 )
                 .with_visibility(visibility);
             }
-            Self::MigrationFrozen { .. } => {
-                ("table_migrating".to_string(), Some("table_migrating"))
-            }
-            Self::SsiConflict { .. } | Self::PhantomConflict { .. } | Self::Wounded { .. } => {
-                ("tx_conflict".to_string(), Some("tx_conflict"))
-            }
-            Self::UniqueViolation { .. } => {
-                ("unique_violation".to_string(), Some("unique_violation"))
-            }
+            Self::MigrationFrozen { .. } => (
+                "table_migrating".to_string(),
+                Some(shamir_query_types::wire::WireFaultCode::Internal as u64),
+            ),
+            Self::SsiConflict { .. } | Self::PhantomConflict { .. } | Self::Wounded { .. } => (
+                "tx_conflict".to_string(),
+                Some(shamir_query_types::wire::WireFaultCode::Internal as u64),
+            ),
+            Self::UniqueViolation { .. } => (
+                "unique_violation".to_string(),
+                Some(shamir_query_types::wire::WireFaultCode::UniqueViolation as u64),
+            ),
             // FG-7: commit-time CAS failures retain the staging-time code.
-            Self::CasConflict { .. } => ("version_conflict".to_string(), Some("version_conflict")),
+            Self::CasConflict { .. } => (
+                "version_conflict".to_string(),
+                Some(shamir_query_types::wire::WireFaultCode::Internal as u64),
+            ),
             Self::WalRequiresReopen => (
                 "wal_requires_reopen".to_string(),
-                Some("wal_requires_reopen"),
+                Some(shamir_query_types::wire::WireFaultCode::Internal as u64),
             ),
             Self::WalOutcomeUnknown { commit_version } => {
                 return TransactionInfo::indeterminate(tx_id, snapshot_version, commit_version);
             }
             Self::WalRetentionExceeded => (
                 "wal_retention_exceeded".to_string(),
-                Some("wal_retention_exceeded"),
+                Some(shamir_query_types::wire::WireFaultCode::Internal as u64),
             ),
             Self::CommitAdmissionRefused => (
                 "commit_admission_refused".to_string(),
-                Some("commit_admission_refused"),
+                Some(shamir_query_types::wire::WireFaultCode::Internal as u64),
             ),
             // Batch callers return cancellation on the error path instead.
-            Self::Cancelled => ("cancelled".to_string(), Some("cancelled")),
+            Self::Cancelled => (
+                "cancelled".to_string(),
+                Some(shamir_query_types::wire::WireFaultCode::Internal as u64),
+            ),
             // Preserve a storage error's stable classification in both fields:
             // `reason` remains byte-for-byte the existing diagnostic/code, while
             // `abort_code` is populated only when DbError exposes a code.
@@ -461,7 +470,18 @@ impl TxError {
                 if matches!(e, DbError::Validation(_)) {
                     None
                 } else {
-                    e.code()
+                    Some(match e.code() {
+                        Some("unique_violation") => {
+                            shamir_query_types::wire::WireFaultCode::UniqueViolation as u64
+                        }
+                        Some("validation") => {
+                            shamir_query_types::wire::WireFaultCode::Validation as u64
+                        }
+                        Some("fk_violation") => {
+                            shamir_query_types::wire::WireFaultCode::FkViolation as u64
+                        }
+                        _ => shamir_query_types::wire::WireFaultCode::Internal as u64,
+                    })
                 },
             ),
             Self::Expired { elapsed, max } => (

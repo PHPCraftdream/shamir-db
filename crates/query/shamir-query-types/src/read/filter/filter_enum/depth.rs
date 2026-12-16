@@ -170,6 +170,7 @@ fn push_value_children<'a>(
         | FilterValue::Param { .. }
         | FilterValue::LiteralDocument { .. }
         | FilterValue::LiteralKey { .. }
+        | FilterValue::Reactive { .. }
         | FilterValue::Navigation { .. } => {}
     }
 }

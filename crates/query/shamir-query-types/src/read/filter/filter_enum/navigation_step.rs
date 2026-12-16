@@ -12,6 +12,74 @@ use serde::{Serialize, Serializer};
 
 use crate::read::core::query_ref::RowIndex;
 use crate::read::{FieldId, NavStep};
+
+/// Strict unsigned tag marker for a row-10 navigation step: rejects signed
+/// markers (including positive ones) symmetrically with the writer, which
+/// always emits unsigned tag IDs.
+struct NavTag(u64);
+
+impl<'de> Deserialize<'de> for NavTag {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TagVisitor;
+        impl<'de> Visitor<'de> for TagVisitor {
+            type Value = NavTag;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an unsigned navigation step tag")
+            }
+            fn visit_u8<E: Error>(self, value: u8) -> Result<Self::Value, E> {
+                Ok(NavTag(u64::from(value)))
+            }
+            fn visit_u16<E: Error>(self, value: u16) -> Result<Self::Value, E> {
+                Ok(NavTag(u64::from(value)))
+            }
+            fn visit_u32<E: Error>(self, value: u32) -> Result<Self::Value, E> {
+                Ok(NavTag(u64::from(value)))
+            }
+            fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(NavTag(value))
+            }
+            fn visit_u128<E: Error>(self, value: u128) -> Result<Self::Value, E> {
+                u64::try_from(value)
+                    .map(NavTag)
+                    .map_err(|_| E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i8<E: Error>(self, _: i8) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i16<E: Error>(self, _: i16) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i32<E: Error>(self, _: i32) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+        }
+        deserializer.deserialize_any(TagVisitor)
+    }
+}
 use crate::wire::codec::external_enum::{
     EXTERNAL_ENUM_INVALID_IDENTIFIER, EXTERNAL_ENUM_INVALID_SHAPE, EXTERNAL_ENUM_MULTIPLE_ENTRIES,
 };
@@ -62,8 +130,14 @@ impl<'de> Deserialize<'de> for Row10NavStepsOwned {
                 }
                 Ok(Row10NavStepsOwned(steps))
             }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
         }
-        deserializer.deserialize_seq(StepsVisitor)
+        deserializer.deserialize_any(StepsVisitor)
     }
 }
 
@@ -97,10 +171,18 @@ impl<'de> Deserialize<'de> for Row10NavStepDe {
                 formatter.write_str("a one-entry numeric navigation step")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let step = match map.next_key::<u64>()? {
+                let step = match map.next_key::<NavTag>()?.map(|tag| tag.0) {
                     Some(0) => NavStep::Field(map.next_value::<FieldId>()?),
                     Some(1) => match map.next_value::<RowIndex>()? {
-                        RowIndex::Unsigned(value) => NavStep::Index(value),
+                        RowIndex::Unsigned(value) => {
+                            if value > i64::MAX as u64 {
+                                // The row-10 writer emits `{1: i64}`, so an
+                                // unsigned index it cannot represent must be
+                                // rejected symmetrically on decode.
+                                return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER));
+                            }
+                            NavStep::Index(value)
+                        }
                         RowIndex::Negative(value) => NavStep::IndexFromEnd(value),
                     },
                     Some(_) => return Err(A::Error::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER)),
@@ -113,6 +195,33 @@ impl<'de> Deserialize<'de> for Row10NavStepDe {
             }
             fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
                 Err(A::Error::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_IDENTIFIER))
+            }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_string<E: Error>(self, _: String) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_bytes<E: Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_byte_buf<E: Error>(self, _: Vec<u8>) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
+            }
+            fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+                Err(E::custom(EXTERNAL_ENUM_INVALID_SHAPE))
             }
         }
         deserializer.deserialize_any(StepVisitor)

@@ -23,6 +23,7 @@
 //! — this crate has no direct access to `ShamirDb::compile_table_schema`
 //! (it is `pub(crate)` to `shamir-db`).
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -30,8 +31,11 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
+use shamir_query_builder::write::field_dictionary::LocalFieldDictionary;
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 use shamir_types::types::record_id::RecordId;
 use smallvec::smallvec;
 
@@ -225,13 +229,38 @@ fn bind_restrict_fk(resolver: &FkTestResolver, validator_id: RecordId) {
     futures::executor::block_on(child_table.add_validator_binding(binding)).unwrap();
 }
 
+/// Touch `fields` into `table`'s interner (idempotent) and build a
+/// dictionary scope for lowering textual doc/filter keys to FK1 field IDs
+/// (mirrors `support.rs::make_scope` / `actions/support.rs::make_scope`, but
+/// against this file's call-counting `FkTestResolver`).
+async fn make_scope(
+    resolver: &FkTestResolver,
+    table: &str,
+    fields: &[&str],
+) -> Rc<LocalFieldDictionary> {
+    let tbl = resolver.db.get_table(&resolver.repo, table).await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut pairs = Vec::with_capacity(fields.len());
+    for name in fields {
+        let id = match interner.touch_ind(*name).unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        };
+        pairs.push((*name, FieldId::new(id).expect("nonzero field id")));
+    }
+    tbl.interner().persist().await.unwrap();
+    Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
+}
+
 async fn insert_parent(resolver: &FkTestResolver, id: i64) {
+    let scope = make_scope(resolver, "parent", &["id", "name"]).await;
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("parent").row(doc().set("id", id).unwrap().set("name", "Alice").unwrap()),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
@@ -239,9 +268,10 @@ async fn insert_parent(resolver: &FkTestResolver, id: i64) {
 }
 
 async fn insert_child(resolver: &FkTestResolver, parent_id: i64) {
+    let scope = make_scope(resolver, "child", &["parent_id", "label"]).await;
     let mut b = Batch::new();
     b.id(2);
-    b.insert(
+    b.try_insert(
         "ins",
         write::insert("child").row(
             doc()
@@ -250,7 +280,9 @@ async fn insert_child(resolver: &FkTestResolver, parent_id: i64) {
                 .set("label", "x")
                 .unwrap(),
         ),
-    );
+        scope.as_ref(),
+    )
+    .unwrap();
     let req = b.build();
     execute_batch(&req, resolver, None, None, Actor::System, "test")
         .await
@@ -258,17 +290,18 @@ async fn insert_child(resolver: &FkTestResolver, parent_id: i64) {
 }
 
 async fn try_delete_parent(resolver: &FkTestResolver, id: i64) -> Result<(), String> {
+    let scope = make_scope(resolver, "parent", &["id"]).await;
     let mut b = Batch::new();
     b.id(3);
     b.try_delete(
         "del_parent",
-        write::delete("parent").where_(filter::eq("id", id)),
+        write::delete("parent").where_(filter::eq(scope.as_ref(), "id", id).unwrap()),
     )
     .unwrap();
     let req = b.build();
     match execute_batch(&req, resolver, None, None, Actor::System, "test").await {
         Ok(resp) => {
-            if resp.results.contains_key("del_parent") {
+            if resp.results.contains_key(&OpSlot(0)) {
                 Ok(())
             } else {
                 Err("del_parent missing from results".to_string())

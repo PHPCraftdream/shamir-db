@@ -122,7 +122,8 @@ async fn string_agg_200_rows_stays_within_100_kib_allocation_cap() {
             "joined",
             [lit("s".repeat(1024))],
         )])
-        .build();
+        .build()
+        .unwrap();
     LARGEST.store(0, Ordering::Relaxed);
     let baseline = LIVE.load(Ordering::SeqCst);
     PEAK.store(baseline, Ordering::SeqCst);

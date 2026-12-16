@@ -39,6 +39,7 @@
 use std::sync::Arc;
 
 use shamir_query_types::admin::CreateIndexOp;
+use shamir_query_types::read::{FieldId, IdPath};
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::IsolationLevel;
 use shamir_types::core::interner::{InternerKey, TouchInd};
@@ -66,11 +67,18 @@ async fn dropped_tx_vector_index_leaves_no_postings() {
     repo.add_table_for_test(TableConfig::new("vecs"));
     let tbl = repo.get_table("vecs").await.unwrap();
 
+    let emb_key_id = {
+        let interner = tbl.interner().get().await.unwrap();
+        match interner.touch_ind("embedding").unwrap() {
+            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
+        }
+    };
+
     // Vector index over field "embedding", dim=3.
     let op = CreateIndexOp {
         create_index: "vec_idx".into(),
         table: "vecs".into(),
-        fields: vec![vec!["embedding".into()]],
+        fields: vec![IdPath::new(vec![FieldId::new(emb_key_id).unwrap()]).unwrap()],
         unique: false,
         sorted: false,
         repo: "main".into(),
@@ -86,13 +94,6 @@ async fn dropped_tx_vector_index_leaves_no_postings() {
         if_not_exists: false,
     };
     tbl.create_index_v2(&op).await.unwrap();
-
-    let emb_key_id = {
-        let interner = tbl.interner().get().await.unwrap();
-        match interner.touch_ind("embedding").unwrap() {
-            TouchInd::Exists(k) | TouchInd::New(k) => k.id(),
-        }
-    };
 
     fn make_record(emb_key_id: u64, vec: &[f64]) -> InnerValue {
         let mut m = new_map_wc(1);
