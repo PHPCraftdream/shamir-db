@@ -55,14 +55,12 @@ describe('numeric dial bridge coverage', () => {
   it('every_batch_op_variant_has_a_payload_rule_or_the_typed_refusal', () => {
     const unresolved: string[] = [];
     for (const [wire, payload] of BATCH_OP_VARIANTS) {
-      if (payload === undefined) continue; // `application_schema`: the typed TODO
-      const kind = classifyType(payload, BRIDGE_HANDLERS);
+      const kind = payload === 'SchemaMigrationAdminOp' ? ADAPTER : payload === undefined ? undefined : classifyType(payload, BRIDGE_HANDLERS);
+      if (kind === undefined) continue; // genuinely unsupported variant payload
       if (!RESOLVABLE.has(kind)) unresolved.push(`${wire} -> ${payload}: ${kind}`);
     }
     expect(unresolved).toEqual([]);
-    // Exactly ONE variant stays a typed refusal today (id 80).
-    expect(BATCH_OP_VARIANTS.filter(([, payload]) => payload === undefined).map(([wire]) => wire))
-      .toEqual(['application_schema']);
+    expect(BATCH_OP_VARIANTS.filter(([, payload]) => payload === undefined)).toEqual([]);
   });
 
   it('the_enum_payload_convention_covers_exactly_the_enum_payloads', () => {
@@ -71,7 +69,8 @@ describe('numeric dial bridge coverage', () => {
     // set of BatchOp payloads that are generated ENUMS.
     const enumPayloads = BATCH_OP_VARIANTS
       .map(([, payload]) => payload)
-      .filter((payload): payload is string => payload !== undefined && classifyType(payload, BRIDGE_HANDLERS) === EXT_ENUM);
+      .filter((payload): payload is string => payload !== undefined
+        && (payload === 'SchemaMigrationAdminOp' || classifyType(payload, BRIDGE_HANDLERS) === EXT_ENUM));
     expect([...BATCH_OP_ENUM_PAYLOADS].sort()).toEqual(enumPayloads.sort());
   });
 

@@ -72,7 +72,7 @@ impl Executor {
         let codec = if metadata.bodyless {
             match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice)) {
                 Ok(Some(codec)) => codec,
-                Ok(None) => BodyCodec::Named,
+                Ok(None) => BodyCodec::Numeric,
                 Err(_) => {
                     return ExecOutcome {
                         status: ExecStatus::BadRequest,

@@ -7,7 +7,6 @@
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
-use shamir_connect::common::envelope::{ErrorEnvelope, ResponseEnvelope};
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
 use shamir_transport_tcp::framing::write_frame;
 
@@ -77,21 +76,25 @@ async fn rv_client_b80c0d09_response_wins_close_when_both_ready_with_timeout() {
     .await;
     assert!(matches!(result, Err(ClientError::Server { code }) if code == "expired"));
 }
-/// Write a [`ResponseEnvelope`] as a length-prefixed frame into `writer`.
+/// Write a positional response envelope `[1, rid, bin(payload)]`.
 async fn write_response(writer: &mut (impl AsyncWriteExt + Unpin), rid: u32, payload: &[u8]) {
-    let env = ResponseEnvelope::ok(Some(rid), payload.to_vec());
-    let bytes = env.to_msgpack().expect("encode response envelope");
+    assert!(rid < 128 && payload.len() < 256, "fixture uses fixint/bin8");
+    let mut bytes = vec![0x93, 0x01, rid as u8, 0xc4, payload.len() as u8];
+    bytes.extend_from_slice(payload);
     write_frame(writer, &bytes).await.expect("write_frame");
 }
 
-/// Write an [`ErrorEnvelope`] as a length-prefixed frame into `writer`.
+/// Write an error envelope `[2, rid-or-nil, string]`.
 async fn write_error(writer: &mut (impl AsyncWriteExt + Unpin), rid: Option<u32>, error: &str) {
-    let env = ErrorEnvelope::new(rid, error);
-    let bytes = env.to_msgpack().expect("encode error envelope");
+    assert!(rid.is_none_or(|rid| rid < 128), "fixture uses fixint");
+    assert!(error.len() < 32, "fixture uses fixstr");
+    let mut bytes = vec![0x93, 0x02];
+    bytes.push(rid.map_or(0xc0, |rid| rid as u8));
+    bytes.push(0xa0 | error.len() as u8);
+    bytes.extend_from_slice(error.as_bytes());
     write_frame(writer, &bytes).await.expect("write_frame");
 }
 
-/// Write a garbage frame that cannot be decoded as either envelope type.
 async fn write_garbage(writer: &mut (impl AsyncWriteExt + Unpin)) {
     let garbage = b"\xde\xad\xbe\xef not valid msgpack envelope";
     write_frame(writer, garbage).await.expect("write_frame");
@@ -99,7 +102,25 @@ async fn write_garbage(writer: &mut (impl AsyncWriteExt + Unpin)) {
 
 /// Write a [`PushEnvelope`] as a length-prefixed frame into `writer`.
 async fn write_push(writer: &mut (impl AsyncWriteExt + Unpin), envelope: &PushEnvelope) {
-    let bytes = rmp_serde::to_vec_named(envelope).expect("encode push envelope");
+    let bytes = rmp_serde::to_vec(&(
+        3u8,
+        shamir_query_types::subscription_wire::SubscriptionPush {
+            kind: match envelope.push {
+                PushKind::Event => shamir_query_types::subscription_wire::PushKind::Event,
+                PushKind::Gap => shamir_query_types::subscription_wire::PushKind::Gap,
+                PushKind::SlowConsumer => {
+                    shamir_query_types::subscription_wire::PushKind::SlowConsumer
+                }
+                PushKind::Ready => shamir_query_types::subscription_wire::PushKind::Ready,
+                PushKind::Closed => shamir_query_types::subscription_wire::PushKind::Closed,
+            },
+            sub: envelope.sub,
+            seq: envelope.seq,
+            data: envelope.data.clone(),
+            gap_at: envelope.gap_at,
+        },
+    ))
+    .expect("encode numeric push role");
     write_frame(writer, &bytes).await.expect("write_frame");
 }
 
@@ -177,8 +198,8 @@ async fn demux_frame_without_rid_is_dropped() {
     ));
 
     // Inject a frame without a rid before the real responses.
-    let no_rid_env = ResponseEnvelope::ok(None, b"push-notification".to_vec());
-    let no_rid_bytes = no_rid_env.to_msgpack().unwrap();
+    let mut no_rid_bytes = vec![0x93, 0x01, 0xc0, 0xc4, 17];
+    no_rid_bytes.extend_from_slice(b"push-notification");
     write_frame(&mut writer, &no_rid_bytes)
         .await
         .expect("write push frame");
@@ -377,7 +398,7 @@ async fn rv_client_d5b9f8a3_early_buffer_aggregate_bound() {
             push: PushKind::Event,
             sub,
             seq: 0,
-            data: None,
+            data: Some(Vec::new()),
             gap_at: None,
         };
         write_push(&mut writer, &push).await;
@@ -397,7 +418,7 @@ async fn rv_client_d5b9f8a3_early_buffer_aggregate_bound() {
             push: PushKind::Event,
             sub: denied,
             seq: 1,
-            data: None,
+            data: Some(Vec::new()),
             gap_at: None,
         });
         assert!(
@@ -553,7 +574,7 @@ async fn push_frame_bounded_channel_drops_on_full() {
             push: PushKind::Event,
             sub: 11,
             seq: seq as u64,
-            data: None,
+            data: Some(Vec::new()),
             gap_at: None,
         };
         write_push(&mut writer, &env).await;
@@ -601,7 +622,7 @@ fn rv_client_b80c0d09_stale_handle_drop_preserves_reregistered_route() {
         push: PushKind::Event,
         sub: 19,
         seq: 1,
-        data: None,
+        data: Some(Vec::new()),
         gap_at: None,
     });
     assert_eq!(new_rx.try_recv().expect("new channel retained").seq, 1);

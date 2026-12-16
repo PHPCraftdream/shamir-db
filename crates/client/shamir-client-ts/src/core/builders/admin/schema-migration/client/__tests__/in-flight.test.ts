@@ -49,7 +49,7 @@ afterEach(async () => {
 
 // ── raw reply helpers (server-shaped result records ONLY) ───────────
 
-const IDENTITY = '2222222222222222';
+const IDENTITY = '1111111111111111';
 const M1 = 'ts-mig-create-items';
 const M2 = 'ts-mig-create-index';
 const OTHER = 'ts-mig-other-owner';

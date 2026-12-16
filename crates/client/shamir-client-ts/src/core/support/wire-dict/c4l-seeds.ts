@@ -3,8 +3,11 @@
 // additions (mirrors: `adapter-mirror.ts`, consumed by `generate-nested.ts`
 // and the drift/nested-adapter tests).
 
+// C4n ownership stays in the C4l adapter lane: Rust admin_op.rs derives
+// WireCodec for this enum; converted schema_migration_admin_op_tests.rs pins
+// numeric status, plan, and apply vectors (variant ids 0/1/2).
 export const C4L_ADAPTER_ORACLE_SEEDS: ReadonlySet<string> = new Set([
-  'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp',
+  'BatchResponse', 'SchemaMigrationSubmission', 'SchemaMigrationMetadata', 'SchemaMigrationFunctionDependencies', 'SchemaMigrationOp', 'SchemaMigrationAdminOp',
 ]);
 
 export const C4L_ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
@@ -13,6 +16,9 @@ export const C4L_ADAPTER_MODULE_NAMES: Readonly<Record<string, string>> = {
   SchemaMigrationMetadata: 'schema-migration-metadata',
   SchemaMigrationFunctionDependencies: 'schema-migration-function-dependencies',
   SchemaMigrationOp: 'schema-migration-op',
+  // Rust WireCodec-derived adjacently-tagged admin enum; converted
+  // schema_migration_admin_op_tests.rs pins status/plan/apply numeric frames.
+  SchemaMigrationAdminOp: 'schema-migration-admin-op',
 };
 
 export const C4L_ROOT_ENUM_ADAPTER_NAMES: Readonly<Record<string, string>> = {

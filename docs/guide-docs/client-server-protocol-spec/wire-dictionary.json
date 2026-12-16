@@ -1571,7 +1571,7 @@
   },
   "ReplRequest": {
    "crate": "shamir-query-types",
-   "path": "src/wire/repl.rs",
+   "path": "src/wire/replicated/repl.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "named",
@@ -1689,7 +1689,7 @@
   },
   "ReplRepoInfo": {
    "crate": "shamir-query-types",
-   "path": "src/wire/repl.rs",
+   "path": "src/wire/replicated/repl.rs",
    "kind": "struct",
    "impl": "derived",
    "verdict": "indexed",
@@ -1818,7 +1818,7 @@
   },
   "ReplResponse": {
    "crate": "shamir-query-types",
-   "path": "src/wire/repl.rs",
+   "path": "src/wire/replicated/repl.rs",
    "kind": "enum",
    "impl": "derived",
    "verdict": "named",

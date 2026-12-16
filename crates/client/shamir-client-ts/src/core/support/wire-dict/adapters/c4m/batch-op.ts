@@ -8,20 +8,10 @@
  * via `CallOp`).
  *
  * Numeric wire rule — the WireCodec enum form: a ONE-ENTRY map
- * `{declaration_id: payload}` where the payload is the newtype inner value
- * encoded by its own rule (a slice struct's keyed member map, an ext enum's
- * own bytes, a newtype's inner terminal). The `deny_unknown_fields` /
- * special named-form serializers of the NAMED branch (ApplicationSchema's
- * 3-entry marker map, the single-key Cancel* maps) do not exist on the
- * numeric path: every variant is the uniform one-entry map.
- *
- * Payload resolution: every variant payload type is a generated slice type
- * or adapter EXCEPT
- * - id 80 `ApplicationSchema` (`SchemaMigrationAdminOp` is NOT in the
- *   TypeScript dictionary — no converted TS-reachable oracle pins its
- *   bytes): the adapter refuses it on BOTH directions (read `decode`,
- *   write `TypeError`) — a pinned characterization, not a guess;
- * - id 89 `CancelTx`, whose payload is the bare `u64` handle.
+ * `{declaration_id: payload}`. `application_schema` is a supported external
+ * enum payload with its own `{variant, ...}` object; `cancel_tx` is a bare u64.
+ * Nested submission members still fail closed if their declared payload type
+ * has no dictionary/adapter support.
  *
  * Named-form TS value: `{ variant: <wire>, ...payload }` — the payload
  * struct's fields merged beside the `variant` discriminator (the same
@@ -30,7 +20,7 @@
  */
 
 import { WireStrictError } from '../../primitives/errors.js';
-import { MAX_SKIP_DEPTH, type StrictReader } from '../../primitives/reader.js';
+import { type StrictReader } from '../../primitives/reader.js';
 import { type WireWriter } from '../../primitives/writer.js';
 import { normalizeInt } from '../../root/common.js';
 import { sliceCodec } from '../slice-codec.js';
@@ -54,11 +44,11 @@ const BARE_U64_PAYLOADS: ReadonlySet<string> = new Set(['u64', 'RequestExecId', 
  * `SLICE_EXT_ENUMS` by the bridge test
  * (`adapters/impl/c4d/bridge/__tests__/bridge-schema.test.ts`).
  */
-export const BATCH_OP_ENUM_PAYLOADS: ReadonlySet<string> = new Set(['ListOp']);
+export const BATCH_OP_ENUM_PAYLOADS: ReadonlySet<string> = new Set(['ListOp', 'SchemaMigrationAdminOp']);
 
 /** The closed variant table, in declaration order: `[wire, payload]` where
  * the payload is the snapshot member type text, `'u64'` for the bare
- * handle, or `undefined` for the refused `application_schema`. */
+ * handle; `undefined` remains a generic refusal state (none currently). */
 export const BATCH_OP_VARIANTS: readonly (readonly [string, string | undefined])[] = [
   ['from', 'ReadQuery'],
   ['insert_into', 'InsertOp'],
@@ -140,7 +130,7 @@ export const BATCH_OP_VARIANTS: readonly (readonly [string, string | undefined])
   ['list_publications', 'ListPublicationsOp'],
   ['list_subscriptions', 'ListSubscriptionsOp'],
   ['replication_status', 'ReplicationStatusOp'],
-  ['application_schema', undefined],
+  ['application_schema', 'SchemaMigrationAdminOp'],
   ['start_backup', 'StartBackupOp'],
   ['backup_status', 'BackupStatusOp'],
   ['cancel_backup', 'CancelBackupOp'],
@@ -201,20 +191,14 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
     }
     const [wire, payloadType] = BATCH_OP_VARIANTS[id]!;
     let payload: unknown;
-    if (payloadType === undefined) {
-      // Pinned characterization: `SchemaMigrationAdminOp` has no TS
-      // dictionary entry; the value is skipped with its full shape parsed
-      // and the decode is refused (never guessed).
-      reader.skipValue(MAX_SKIP_DEPTH, 'BatchOp application_schema payload');
-      throw decodeError(`variant "${wire}" is not supported by the TypeScript codec`);
-    } else if (BARE_U64_PAYLOADS.has(payloadType)) {
+    if (BARE_U64_PAYLOADS.has(payloadType!)) {
       const value = reader.readU64();
       if (value < 0n || value > U64_MAX) throw decodeError(`cancel handle ${value} out of range for u64`);
       payload = normalizeInt(value);
     } else {
-      payload = sliceCodec().read(reader, payloadType, budget);
+      payload = sliceCodec().read(reader, payloadType!, budget);
     }
-    if (BATCH_OP_ENUM_PAYLOADS.has(payloadType)) {
+    if (BATCH_OP_ENUM_PAYLOADS.has(payloadType!)) {
       return { variant: wire, [wire]: payload };
     }
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
@@ -239,27 +223,21 @@ export const BATCH_OP_ADAPTER: WireDictAdapter = {
     delete payload['variant'];
     writer.writeMapHeader(1);
     writer.writeUnsigned(id);
-    if (payloadType === undefined) {
-      throw new TypeError(`BatchOp variant "${wire}" is not supported by the TypeScript codec: its payload type has no dictionary entry and no converted TS-reachable oracle pins its bytes`);
-    }
-    if (BARE_U64_PAYLOADS.has(payloadType)) {
+    if (BARE_U64_PAYLOADS.has(payloadType!)) {
       const raw = payload[wire];
-      if (typeof raw !== 'number' && typeof raw !== 'bigint') {
-        throw new TypeError(`BatchOp variant "${wire}" requires the bare handle beside the discriminator ("${wire}")`);
-      }
+      if (typeof raw !== 'number' && typeof raw !== 'bigint') throw new TypeError(`BatchOp variant "${wire}" requires the bare handle beside its discriminator ("${wire}")`);
       writer.writeUnsigned(raw);
       return;
     }
-    if (BATCH_OP_ENUM_PAYLOADS.has(payloadType)) {
+    if (BATCH_OP_ENUM_PAYLOADS.has(payloadType!)) {
       const raw = record[wire];
-      if (raw === undefined) {
-        throw new TypeError(`BatchOp variant "${wire}" requires its own "${wire}" enum object`);
-      }
-      sliceCodec().write(writer, payloadType, raw, budget);
+      if (raw === undefined) throw new TypeError(`BatchOp variant "${wire}" requires its own "${wire}" enum object`);
+      sliceCodec().write(writer, payloadType!, raw, budget);
       return;
     }
     // A struct payload carries its fields beside the discriminator; the
-    // slice writer re-checks the exact declared field set.
+    // slice writer re-checks the exact declared field set (a member named like
+    // the variant, e.g. `from`, is a real payload field and must stay).
     writePayload(writer, id, payloadType, payload, budget);
   },
 };

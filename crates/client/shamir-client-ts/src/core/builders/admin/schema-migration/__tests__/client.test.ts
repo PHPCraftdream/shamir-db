@@ -35,6 +35,7 @@ import {
   schemaMigration,
   migrationDdl,
 } from '../model/index.js';
+import { encodeDbResponse } from '../../../../support/wire-dict/root/response.js';
 
 // ── raw reply helpers (server-shaped result records ONLY) ───────────
 
@@ -91,10 +92,19 @@ function queriesOf(
 /** True when NO captured request is an apply submission. */
 function noApplySent(requests: Record<string, unknown>[]): boolean {
   return requests.every((request) =>
-    Object.values(queriesOf(request)).every(
-      (entry) =>
-        (entry as { operation?: unknown }).operation !== APPLY_ALIAS,
-    ),
+    Object.values(queriesOf(request)).every((entry) => {
+      // The numeric adapter shape: a QueryEntry envelope whose `op` is the
+      // BatchOp `{variant: 'application_schema', application_schema: {variant,
+      // …payload}}`. Anything else (including a non-application_schema op) is
+      // by definition not an apply submission.
+      const op = (entry as { op?: unknown } | undefined)?.op as
+        | {
+            variant?: unknown;
+            application_schema?: { variant?: unknown };
+          }
+        | undefined;
+      return op?.application_schema?.variant !== APPLY_ALIAS;
+    }),
   );
 }
 
@@ -107,8 +117,30 @@ function countAlias(
 }
 
 /**
+ * The required payload members per operation, exactly the numeric adapter's
+ * `SchemaMigrationAdminOp` declaration (`schema-migration-admin-op.ts`).
+ */
+const OPERATION_MEMBERS: Readonly<Record<string, readonly string[]>> = {
+  [STATUS_ALIAS]: ['protocol_version', 'target'],
+  [PLAN_ALIAS]: [
+    'protocol_version',
+    'target',
+    'expected_predecessor',
+    'migrations',
+  ],
+  [APPLY_ALIAS]: [
+    'protocol_version',
+    'target',
+    'expected_predecessor',
+    'expected_fence_generation',
+    'migration',
+  ],
+};
+
+/**
  * Assert the full application-schema wire shape of the entry captured
- * under `alias`: the marker, the snake_case operation and a payload.
+ * under `alias`: the QueryEntry `op` envelope, the BatchOp variant, the
+ * nested numeric operation variant (STRICT equality) and its payload.
  */
 function expectSchemaEntry(
   request: Record<string, unknown>,
@@ -118,9 +150,13 @@ function expectSchemaEntry(
     | Record<string, unknown>
     | undefined;
   expect(entry).toBeDefined();
-  expect(entry!.application_schema).toBe(true);
-  expect(entry!.operation).toBe(alias);
-  expect(typeof entry!.payload).toBe('object');
+  const op = entry!.op as Record<string, unknown>;
+  expect(op.variant).toBe('application_schema');
+  const inner = op.application_schema as Record<string, unknown>;
+  expect(inner.variant).toBe(alias);
+  for (const member of OPERATION_MEMBERS[alias]!) {
+    expect(member in inner).toBe(true);
+  }
 }
 
 /** Answer the oldest queued request with a single-record batch reply. */
@@ -143,7 +179,12 @@ async function answer(
 
 // ── shared local fixtures ───────────────────────────────────────────
 
-const IDENTITY = '2222222222222222';
+// `SchemaMigrationTarget.database_identity` is a `record-id-base58` member:
+// the numeric writer enforces the CANONICAL base58 text of exactly 16 bytes
+// (root/common.ts `writeBase58RecordId`), so the fixture identity must be a
+// canonical encoding — the all-zero id's 16-'1' form, as in the pinned c4m
+// golden — never an arbitrary 16-character string.
+const IDENTITY = '1111111111111111';
 const M1 = 'ts-mig-create-items';
 const M2 = 'ts-mig-create-index';
 const M3 = 'ts-mig-create-audit';
@@ -311,11 +352,18 @@ describe('application-schema migration client (deterministic fixture)', () => {
       // The in-flight submission was the exact ordinal-1 body.
       const submission = (
         queriesOf(applyRequest)[APPLY_ALIAS] as {
-          payload: { migration: { metadata: { id: string; ordinal: bigint } } };
+          op: {
+            application_schema: {
+              migration: {
+                metadata: { id: string; ordinal: number | bigint };
+              };
+            };
+          };
         }
-      ).payload.migration.metadata;
+      ).op.application_schema.migration.metadata;
       expect(submission.id).toBe(M1);
-      expect(submission.ordinal).toBe(1n);
+      // The decoded u64 arrives as a safe number (or a bigint past 2^53-1).
+      expect(submission.ordinal === 1n || submission.ordinal === 1).toBe(true);
 
       // Reconciliation: resolveUnknownApply sends ONE read-only status.
       const resolvePromise = migrations.resolveUnknownApply(unknown.attempt!);
@@ -366,34 +414,41 @@ describe('application-schema migration client (deterministic fixture)', () => {
       expectSchemaEntry(applyRequest2, APPLY_ALIAS);
       const applyPayload2 = (
         queriesOf(applyRequest2)[APPLY_ALIAS] as {
-          payload: {
-            migration: { metadata: { id: string; ordinal: bigint } };
-            expected_predecessor: {
-              migration_id?: string;
-              ordinal: bigint;
-              checksum: number[];
+          op: {
+            application_schema: {
+              expected_predecessor: {
+                migration_id?: string;
+                ordinal: number | bigint;
+                checksum: number[];
+              };
+              expected_fence_generation: number | bigint;
             };
-            expected_fence_generation: bigint;
           };
         }
-      ).payload;
-      expect(applyPayload2.expected_fence_generation === 12n).toBe(true);
-      expect(applyPayload2.expected_predecessor).toMatchObject({
-        migration_id: M1,
-        ordinal: 1n,
-      });
-      expect(Array.from(applyPayload2.expected_predecessor.checksum)).toEqual(
+      ).op.application_schema;
+      // The decoded u64 arrives as a safe number (or a bigint past 2^53-1).
+      expect(
+        applyPayload2.expected_fence_generation === 12n ||
+          applyPayload2.expected_fence_generation === 12,
+      ).toBe(true);
+      const predecessor = applyPayload2.expected_predecessor;
+      expect(predecessor.migration_id).toBe(M1);
+      expect(predecessor.ordinal === 1n || predecessor.ordinal === 1).toBe(true);
+      expect(Array.from(predecessor.checksum)).toEqual(
         Array.from(checksum),
       );
-      expect(
-        (
-          queriesOf(applyRequest2)[APPLY_ALIAS] as {
-            payload: {
-              migration: { metadata: { id: string; ordinal: bigint } };
+      const m2meta = (
+        queriesOf(applyRequest2)[APPLY_ALIAS] as {
+          op: {
+            application_schema: {
+              migration: {
+                metadata: { id: string; ordinal: number | bigint };
+              };
             };
-          }
-        ).payload.migration.metadata,
-      ).toMatchObject({ id: M2, ordinal: 2n });
+          };
+        }
+      ).op.application_schema.migration.metadata;
+      expect(m2meta.id === M2 && (m2meta.ordinal === 2n || m2meta.ordinal === 2)).toBe(true);
       f.respond({
         kind: 'batch',
         response: {
@@ -616,6 +671,23 @@ describe('application-schema migration client (deterministic fixture)', () => {
  * must produce the SAME public result as the named records used above.
  */
 describe('application-schema migration client over typed numeric replies', () => {
+  async function answerNumeric(
+    f: Awaited<ReturnType<typeof fixture>>,
+    alias: string,
+    record: unknown,
+  ): Promise<void> {
+    await f.nextRequest();
+    f.respondNumeric(encodeDbResponse({
+      kind: 'batch',
+      response: {
+        id: 1,
+        results: { [alias]: { records: [record] } },
+        execution_plan: [],
+        execution_time_us: 0,
+      },
+    }));
+  }
+
   /** Typed status of a truly empty journal (adapter projected form). */
   function typedEmptyJournal(identity: string): Record<string, unknown> {
     return {
@@ -637,14 +709,14 @@ describe('application-schema migration client over typed numeric replies', () =>
 
       // status: the typed empty-journal record is coverage `empty`.
       const statusPromise = migrations.status('db');
-      await answer(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
+      await answerNumeric(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
       const view = await statusPromise;
       expect(view.coverage.kind).toBe('empty');
 
       // plan: typed status preflight, then a typed plan reply echoing M1.
       const planPromise = migrations.plan('db');
-      await answer(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
-      await answer(f, PLAN_ALIAS, {
+      await answerNumeric(f, STATUS_ALIAS, typedEmptyJournal(IDENTITY));
+      await answerNumeric(f, PLAN_ALIAS, {
         typedReply: 6,
         protocol_version: 1,
         migration: {
@@ -684,7 +756,7 @@ describe('application-schema migration client over typed numeric replies', () =>
       );
       const applyRequest = await f.nextRequest();
       expectSchemaEntry(applyRequest, APPLY_ALIAS);
-      f.respond({
+      f.respondNumeric(encodeDbResponse({
         kind: 'batch',
         response: {
           id: 1,
@@ -708,7 +780,7 @@ describe('application-schema migration client over typed numeric replies', () =>
           execution_plan: [],
           execution_time_us: 0,
         },
-      });
+      }));
       const applied = await applyPromise;
       expect(applied.migration_id).toBe(M2);
       expect(applied.ordinal).toBe(2n);
@@ -725,12 +797,12 @@ describe('application-schema migration client over typed numeric replies', () =>
       const migrations = runner(f.client, makeSet());
       // A plan record (typedReply 6) answered to the status reader.
       const statusPromise = migrations.status('db');
-      await answer(f, STATUS_ALIAS, {
+      await answerNumeric(f, STATUS_ALIAS, {
         typedReply: 6,
         protocol_version: 1,
         migration: { id: M1, ordinal: 1, display_name: '', canonical_version: 1 },
         checksum: new Uint8Array(32),
-        predecessor: { ordinal: 0, checksum: new Uint8Array(32) },
+        predecessor: { migration_id: null, ordinal: 0, checksum: new Uint8Array(32) },
         operations: [],
         warnings: [],
       });

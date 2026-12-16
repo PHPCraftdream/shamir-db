@@ -157,6 +157,22 @@ const QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: 
 const QUERY_RECORD_ADAPTER_CONTROL_NAMES = new Set(QUERY_RECORD_ADAPTER_CONTROL_ACCEPTS.map((row) => row.name));
 
 /**
+ * The session-envelope merge: the four positional session-envelope vectors
+ * (`RequestEnvelope`/`ResponseEnvelope`/`ErrorEnvelope`/`PushEnvelope` —
+ * none is a slice type) ride the positional session-envelope codec control
+ * of `__tests__/session-envelope.test.ts` (the SAME bytes mirrored from
+ * `net/shamir-connect/test-vectors/numeric_session_envelopes.json`).
+ * Explicit and count-checked exactly like the C4m inventory above.
+ */
+const SESSION_ENVELOPE_ADAPTER_CONTROL_ACCEPTS: ReadonlyArray<{ name: string; type: string }> = [
+  { name: 'session-envelope-request', type: 'RequestEnvelope' },
+  { name: 'session-envelope-response', type: 'ResponseEnvelope' },
+  { name: 'session-envelope-error', type: 'ErrorEnvelope' },
+  { name: 'session-envelope-push-ready', type: 'PushEnvelope' },
+];
+const SESSION_ENVELOPE_ADAPTER_CONTROL_NAMES = new Set(SESSION_ENVELOPE_ADAPTER_CONTROL_ACCEPTS.map((row) => row.name));
+
+/**
  * Round SW6a (e5174a31b): the subscription-path accept families are owned
  * by the Rust oracle (`subscription_vectors.rs`) and the hand-written
  * strict readers of `adapters/impl/c4k/subscription/`; round s8a pins the
@@ -202,6 +218,53 @@ const NESTED_ACCEPT_VECTORS: ReadonlyArray<NestedAcceptRow> = [
       records_idmsgpack: [],
       select: null,
       on_conflict: { target: ['name'], action: 'select' },
+    },
+  },
+  // The replication merge: the exact three `ReplicatedEvent` accepts of the
+  // shared `replication` family — each reads through the generated slice
+  // struct table (`SLICE_STRUCTS.ReplicatedEvent`, including the
+  // `ReplicatedRecordChange.value` `Option<Vec<u8>>` + `optional_bin`
+  // member and the `u64-string` field-binding pair form) to EXACTLY this
+  // named form and re-encodes byte-identically. `Actor` is the externally
+  // tagged enum: the unit variant decodes to the bare wire name, a newtype
+  // variant to `{ variant: <wire name>, 0: <payload> }`.
+  {
+    name: 'replicated-event-system-put',
+    type: 'ReplicatedEvent',
+    expected: {
+      repo: 'main',
+      commit_version: 9,
+      tx_id: 12,
+      actor: 'System',
+      timestamp_ns: 77,
+      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]) }],
+      field_bindings: [[11, 'first'], [12, 'second'], [13, 'third']],
+    },
+  },
+  {
+    name: 'replicated-event-admin-delete',
+    type: 'ReplicatedEvent',
+    expected: {
+      repo: 'main',
+      commit_version: 9,
+      tx_id: 12,
+      actor: { variant: 'Admin', 0: 42 },
+      timestamp_ns: 77,
+      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Delete', value: new Uint8Array([4, 5]) }],
+      field_bindings: [[11, 'first'], [12, 'second'], [13, 'third']],
+    },
+  },
+  {
+    name: 'replicated-event-user-put',
+    type: 'ReplicatedEvent',
+    expected: {
+      repo: 'main',
+      commit_version: 9,
+      tx_id: 12,
+      actor: { variant: 'User', 0: 73 },
+      timestamp_ns: 77,
+      changes: [{ table: 'users', key: new Uint8Array([1, 2, 3]), op: 'Put', value: new Uint8Array([4, 5]) }],
+      field_bindings: [[11, 'first'], [12, 'second'], [13, 'third']],
     },
   },
 ];
@@ -283,7 +346,8 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
       const familyAllowed = ['root', 'scalar', 'read'].includes(excluded.family)
         || SUBSCRIPTION_ACCEPT_FAMILIES.includes(excluded.family)
         || C4M_ADAPTER_CONTROL_NAMES.has(excluded.name)
-        || QUERY_RECORD_ADAPTER_CONTROL_NAMES.has(excluded.name);
+        || QUERY_RECORD_ADAPTER_CONTROL_NAMES.has(excluded.name)
+        || SESSION_ENVELOPE_ADAPTER_CONTROL_NAMES.has(excluded.name);
       expect(
         familyAllowed,
         `${excluded.name} (family ${excluded.family}, type ${excluded.type})`,
@@ -423,6 +487,25 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     }
   });
 
+  it('the replication reject fails with the exact oracle class through the slice codec', () => {
+    // The ONE reject of the shared `replication` family:
+    // `replicated-event-named-map-refused` — a fully named `ReplicatedEvent`
+    // map (string keys `repo`/`commit_version`/... where the generated slice
+    // struct grammar wants unsigned member ids). The exact Rust class is
+    // `InvalidIdentifier` (`vector_tests.rs`
+    // `observe_reject::<ReplicatedEvent>`; a wire identifier must be an
+    // unsigned MessagePack integer).
+    const vector = vectors.find((candidate) => candidate.name === 'replicated-event-named-map-refused');
+    expect(vector).toBeDefined();
+    expect(vector!.kind).toBe('reject');
+    expect(vector!.error).toBe('invalid-identifier');
+    expect(vector!.type).toBe('ReplicatedEvent');
+    expect(
+      () => readSliceValue(new StrictReader(bytesOfHex(vector!.hex)), 'ReplicatedEvent', DEPTH),
+      vector!.name,
+    ).toThrowError(expect.objectContaining({ kind: 'invalid-identifier' }));
+  });
+
   it('the standalone adapter rejects fail with their oracle classes through the slice codec (round C4c-2)', () => {
     // Every class is the exact oracle case: TableRef nil / map / 3-element /
     // non-string element are `invalid-shape` and the trailing byte is
@@ -490,6 +573,7 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         && !QUERY_RECORD_ADAPTER_CONTROL_NAMES.has(candidate.name)
         && !SUBSCRIPTION_ACCEPT_FAMILIES.includes(candidate.family)
         && (candidate.family === candidate.type || candidate.family === 'admin' || candidate.family === 'batch'
+          || candidate.family === 'replication'
           || (candidate.family === 'read' && !EXCLUDED_STANDALONE_NAMES.has(candidate.name))),
     );
     expect(standalone.map((candidate) => candidate.name).sort()).toEqual([...tableNames].sort());
@@ -558,7 +642,11 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // subscription path (SubscriptionPush/Data/ResultValue, Subscribe-
     // /UnsubscribeGrant, SubscriptionRecord, SubscriptionKeyRecord,
     // ReactiveError; Rust oracle `subscription_vectors.rs`) = 681 vectors
-    // (468 accept / 213 reject, root counts unchanged).
+    // (468 accept / 213 reject, root counts unchanged). The replication
+    // merge appends the exact three `ReplicatedEvent` accepts of the shared
+    // `replication` family (routed through THIS table — the type is a
+    // generated slice struct, not an adapter) and the one named-map reject
+    // = 688 vectors (474 accept / 214 reject, root counts unchanged).
     const accepts = vectors.filter((vector) => vector.kind === 'accept');
     const acceptVectorNames = accepts.map((vector) => vector.name);
     // The exact accept partition: every accept vector is either a standalone
@@ -566,12 +654,14 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
     // `root` (root-frame rows through the root codecs), `scalar` (generic
     // reader), `read` (Filter/FilterValue adapter controls plus the three
     // cursor root frames), `batch` (the C4m adapter-control BatchOp/QueryEntry
-    // rows) and the family==type rows of the adapter-owned `DeliverMode`,
-    // `ForEachOp` and `SubscribeOp` plus the wn8 typed reply `QueryRecord`
-    // rows (all through the vectors.test adapter control). No accept vector
-    // has any other family (asserted in the sibling test above), so the
-    // union below is exhaustive.
-    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord', 'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue', 'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord', 'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto', 'SeedSubscriptionLiveStatus', 'SeedRepositoryLiveStatus', 'SeedCatalogueLiveStatus'] as const;
+    // rows), the family==type rows of the adapter-owned `DeliverMode`,
+    // `ForEachOp` and `SubscribeOp`, the wn8 typed reply `QueryRecord` rows
+    // (all through the vectors.test adapter control) and the positional
+    // `session-envelope` rows (through session-envelope.test.ts). No accept
+    // vector has any other family (asserted in the sibling test above), so
+    // the union below is exhaustive. The `replication` family (the exact three
+    // `ReplicatedEvent` accepts) rides the standalone table directly.
+    const OUTSIDE_ACCEPT_FAMILIES = ['root', 'scalar', 'read', 'batch', 'DeliverMode', 'ForEachOp', 'SubscribeOp', 'QueryRecord', 'session-envelope', 'SubscriptionPush', 'SubscriptionData', 'SubscriptionResultValue', 'SubscribeGrant', 'UnsubscribeGrant', 'SubscriptionRecord', 'SubscriptionKeyRecord', 'ReactiveError', 'TypedReplyDto', 'SeedSubscriptionLiveStatus', 'SeedRepositoryLiveStatus', 'SeedCatalogueLiveStatus'] as const;
     const expectedAcceptNames = [
       ...NESTED_ACCEPT_VECTORS.map((row) => row.name),
       ...accepts
@@ -579,10 +669,10 @@ describe('round C3 nested slice: standalone family accept vectors (item-4 gap)',
         .map((vector) => vector.name),
     ];
     expect([...new Set(expectedAcceptNames)].sort()).toEqual([...acceptVectorNames].sort());
-    expect(accepts.length).toBe(468); // 681 vectors = 468 accept / 213 reject (the shared Rust oracle counts).
+    expect(accepts.length).toBe(474); // 688 vectors = 474 accept / 214 reject (recomputed from the shared Rust JSON/text: CI vectors 681→688, rejects 213→214).
     const rootRejects = vectors.filter((candidate) => candidate.kind === 'reject' && candidate.family === 'root');
     expect(rootRejects.length).toBe(32); // 30 + the C4k-remainder two-entry create_cursor root and the nil record payload
-    expect(vectors.length).toBe(681);
+    expect(vectors.length).toBe(688);
   });
 
   it('the standalone AggregateField rejects fail through the slice codec (round C4c-1)', () => {

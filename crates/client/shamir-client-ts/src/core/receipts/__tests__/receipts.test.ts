@@ -3,6 +3,7 @@ import { fixture } from '../../visibility/__tests__/fixture.js';
 import { insert } from '../../builders/index.js';
 import { decodeChangesSince } from '../changes-since.js';
 import { reconcileReceipts } from '../reconcile.js';
+import { encodeDbResponse } from '../../support/wire-dict/root/response.js';
 import type { AliasReceipt } from '../types.js';
 
 const BIG = 9007199254740993n; // 2^53 + 1 — first unsafe-integer u64
@@ -49,7 +50,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
       const request = await f.nextRequest();
       expect(request).toMatchObject({
         op: 'execute',
-        batch: { visibility_wait: { mode: 'bounded', timeout_ms: 0n } },
+        batch: { visibility_wait: { variant: 'bounded', timeout_ms: 0 } },
       });
       // Implicit path: the batch is NOT flipped transactional.
       expect((request.batch as Record<string, unknown>).transactional).toBeFalsy();
@@ -63,12 +64,12 @@ describe('implicit batch receipts (VIS-5b)', () => {
             w1: {
               records: [],
               receipt: { tx_id: 7, status: 'committed', commit_version: 43, materialized: true,
-                visibility: { state: 'visible' } },
+                visibility: 'visible' },
             },
             w2: {
               records: [],
               receipt: { tx_id: 8, status: 'committed', commit_version: BIG, materialized: true,
-                visibility: { state: 'pending', visible_through: BIG - 1n, blocking_version: BIG, reason: 'timeout' } },
+                visibility: { variant: 'pending', visible_through: BIG - 1n, blocking_version: BIG, reason: 'timeout' } },
             },
           },
         },
@@ -106,7 +107,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
             w1: {
               records: [],
               receipt: { tx_id: 7, status: 'committed', commit_version: 4, materialized: true,
-                visibility: { state: 'pending', visible_through: 3, blocking_version: 4, reason: 'reopen_required' } },
+                visibility: { variant: 'pending', visible_through: 3, blocking_version: 4, reason: 'reopen_required' } },
             },
           },
         },
@@ -119,7 +120,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
   });
 
   it.each([
-    { status: 'committed', visibility: { state: 'pending', visible_through: 3, blocking_version: 5, reason: 'timeout' } },
+    { status: 'committed', visibility: { variant: 'pending', visible_through: 3, blocking_version: 5, reason: 'timeout' } },
     { status: 'committed', visibility: undefined },
     { status: 'aborted', reason: 'tx_conflict', visibility: undefined },
   ])('rejects malformed receipt metadata %#', async (receipt) => {
@@ -186,6 +187,10 @@ describe('implicit batch receipts (VIS-5b)', () => {
               value: {
                 inner: {
                   records: [],
+                  // Nested receipts travel INSIDE `value` — the data
+                  // position — so they keep the Rust serde named form: the
+                  // `state` tag and decimal-string `Big` positions (the
+                  // strict named-form shapes `extract.ts` reads).
                   receipt: { tx_id: 3, status: 'committed', commit_version: 2, materialized: true,
                     visibility: { state: 'visible' } },
                 },
@@ -229,7 +234,7 @@ describe('implicit batch receipts (VIS-5b)', () => {
               records: [],
               receipt: { tx_id: 7, status: 'committed', commit_version: MAX_U64, snapshot_version: 1,
                 materialized: true,
-                visibility: { state: 'pending', visible_through: MAX_U64 - 1n, blocking_version: MAX_U64,
+                visibility: { variant: 'pending', visible_through: MAX_U64 - 1n, blocking_version: MAX_U64,
                   reason: 'timeout' } },
             },
           },
@@ -282,11 +287,13 @@ describe('implicit batch receipts (VIS-5b)', () => {
           // resolves would deadlock: the response IS what resolves it.)
           return f.nextRequest().then((request) => {
             expect(request).toMatchObject({
-              op: 'wait_for_visibility', query_version: 4, db: 'db', repo, version,
-              visibility_wait: { mode: 'bounded', timeout_ms: 0n },
+              // the numeric decoder yields a number for a safe integer and a bigint above it
+              op: 'wait_for_visibility', query_version: 4, db: 'db', repo,
+              version: version <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(version) : version,
+              visibility_wait: { variant: 'bounded', timeout_ms: 0 },
             });
             observed.push({ repo, version });
-            f.respondNumeric({ kind: 'visibility_observed', version, visibility: { state: 'visible' } });
+            f.respondNumeric({ kind: 'visibility_observed', version, visibility: 'visible' });
             return requestDone.then((state) => {
               expect(state).toEqual({ state: 'visible' });
               return state;
@@ -392,9 +399,12 @@ describe('typed changesSince (VIS-5b)', () => {
       const run = f.client.changesSince('db', 'archive', cursor, 7);
       expect(await f.nextRequest()).toMatchObject({
         op: 'execute',
-        batch: { queries: { changes_since: { changes_since: cursor, repo: 'archive', limit: 7 } } },
+        batch: { queries: { changes_since: {
+          op: { variant: 'changes_since', changes_since: cursor, repo: 'archive', limit: 7 },
+          return_result: true, after: [], abort_on_skip: false,
+        } } },
       });
-      f.respondNumeric({
+      f.respondNumeric(encodeDbResponse({
         kind: 'batch',
         response: {
           id: 1,
@@ -403,6 +413,7 @@ describe('typed changesSince (VIS-5b)', () => {
           results: {
             changes_since: {
               records: [{
+                typedReply: 4,
                 changes_since: cursor,
                 gap_at: null,
                 visible_through: MAX_U64,
@@ -414,14 +425,14 @@ describe('typed changesSince (VIS-5b)', () => {
                     { table: 'items', key: new Uint8Array([1, 2]), op: 'Put', value: new Uint8Array([9]) },
                     // array-of-byte-integers wire form (the optional value
                     // adapter of the server emits a fixarray, NOT bin).
-                    { table: 'logs', key: [3, 4], op: 'Delete', value: null },
+                    { table: 'logs', key: new Uint8Array([3, 4]), op: 'Delete', value: null },
                   ],
                 }],
               }],
             },
           },
         },
-      });
+      }));
       const result = await run;
       expect(result.changes_since).toBe(cursor);
       expect(result.gap_at).toBeNull();
@@ -437,6 +448,7 @@ describe('typed changesSince (VIS-5b)', () => {
       expect(result.events[0].changes[0].value).toEqual(new Uint8Array([9]));
       expect(result.events[0].changes[1].key).toEqual(new Uint8Array([3, 4]));
       expect(result.events[0].changes[1].value).toBeNull();
+      expect(f.requests).toHaveLength(1);
     } finally { await f.client.close(); }
   });
 

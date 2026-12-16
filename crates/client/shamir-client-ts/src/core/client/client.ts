@@ -13,7 +13,7 @@ import { commitTransaction } from '../visibility/commit.js';
 import { waitForVisibility } from '../visibility/wait.js';
 import { executeWithReceipts, requestChangesSince, type AliasReceipt, type ChangesSinceResult } from '../receipts/index.js';
 import { responseError } from '../visibility/errors.js';
-import { decodeActivityPage } from '../builders/admin/activity/decode.js';
+import { decodeActivityPage, isActivityPageWire } from '../builders/admin/activity/decode.js';
 import { ActivityProtocolError } from '../builders/admin/activity/error.js';
 import type { ActivityPage, ListActivityRequest } from '../builders/admin/activity/model.js';
 import { activityRequest } from '../builders/admin/activity/wire.js';
@@ -376,8 +376,24 @@ export class ShamirClient {
             try {
               dbResponse = decodeDbReply(envelope.res, waiter.expectedGrants);
             } catch (err) {
+              // Activity-specific decode classification: a body whose ROOT
+              // variant is `DbResponse::ActivityPage` but whose wire payload
+              // the numeric decoder refuses is a malformed activity page
+              // (`shape_mismatch`); a non-ActivityPage root or an
+              // unparseable body (e.g. msgpack nil) is
+              // `unexpected_response`.
               waiter.reject(
-                err instanceof Error ? err : new Error(String(err)),
+                waiter.expectedResponse !== undefined
+                  ? isActivityPageWire(envelope.res)
+                    ? new ActivityProtocolError(
+                        'shape_mismatch',
+                        'activity page reply carries a malformed ActivityPage wire payload',
+                      )
+                    : new ActivityProtocolError(
+                        'unexpected_response',
+                        'Expected a decodable activity page response',
+                      )
+                  : err instanceof Error ? err : new Error(String(err)),
               );
               continue;
             }

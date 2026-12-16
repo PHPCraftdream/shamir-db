@@ -192,12 +192,7 @@ async fn run_case(
         .await
         .expect("reported leader head");
     let (classified, loop_result, bookmark) = within_budget(name, &mutated, async {
-        let classified = decode_events_strict(&mutated).map(|events| {
-            events
-                .iter()
-                .map(|event| event.event.commit_version)
-                .collect::<Vec<_>>()
-        });
+        let classified = decode_events_strict(&mutated);
         let source = Arc::new(MutatingSource {
             inner: InProcessReplSource::new(leader.clone()),
             events: mutated.clone(),
@@ -236,23 +231,19 @@ async fn run_case(
             );
             expected_bookmark
         }
-        Ok(decoded_versions) => {
+        Ok(decoded_events) => {
+            let decoded_versions = decoded_events
+                .iter()
+                .map(|event| event.event.commit_version)
+                .collect::<Vec<_>>();
             if control {
                 assert_eq!(
-                    decoded_versions,
-                    seed_events
-                        .iter()
-                        .map(|event| event.event.commit_version)
-                        .collect::<Vec<_>>(),
+                    decoded_events, seed_events,
                     "case {name}: accepted control must decode to the seed value; input={hex}"
                 );
             } else {
                 assert_ne!(
-                    decoded_versions,
-                    seed_events
-                        .iter()
-                        .map(|event| event.event.commit_version)
-                        .collect::<Vec<_>>(),
+                    decoded_events, seed_events,
                     "case {name}: mutated body decoded to unchanged seed events; input={hex}"
                 );
             }
@@ -557,7 +548,8 @@ async fn event_version_above_the_reported_head_is_rejected_before_apply() {
     assert_eq!(follower_bookmark(&empty_follower).await, 0);
 }
 
-/// a deeply nested numeric event; the numeric DTO decoder refuses the depth.
+/// The production numeric Pull decoder refuses a deeply nested numeric event;
+/// the follower loop must retain that depth refusal before recursive serde.
 #[tokio::test(start_paused = true)]
 async fn deeply_nested_pull_body_is_refused() {
     let leader = build_db("alice").await;
@@ -566,8 +558,8 @@ async fn deeply_nested_pull_body_is_refused() {
     let seed_bytes = producer_pull_body(&leader).await;
     let _: Vec<WireEvent> = wire_decode(&seed_bytes).expect("numeric producer bytes");
     assert_eq!(
-        seed_bytes[0], 0x91,
-        "producer body must start with one numeric event"
+        seed_bytes[0], 0x92,
+        "producer body must start with two numeric events (one per committed row)"
     );
     // fixarray(1): every level holds exactly the next level, so the input is
     // structurally valid down to the leaf and only the depth bound can refuse it.
@@ -575,7 +567,7 @@ async fn deeply_nested_pull_body_is_refused() {
     deeply_nested.push(0xc0);
     let worker_input = deeply_nested.clone();
     let refused = run_in_big_stack_thread("deeply_nested", &deeply_nested, move || {
-        wire_decode::<Vec<WireEvent>>(&worker_input).is_err()
+        decode_events_strict(&worker_input).is_err()
     });
     assert!(
         refused,

@@ -41,7 +41,16 @@ enum DemuxResult {
     Push(PushEnvelope),
 }
 
+/// Container nesting a post-auth frame may carry: `[role, rid, bin]` is 1 deep and a
+/// push `[3, {..}]` 2 deep; anything deeper is hostile.
+const MAX_FRAME_DEPTH: usize = 8;
+
 fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
+    // Bound the nesting BEFORE the recursive value decode below, so a peer
+    // cannot drive the reader into unbounded recursion.
+    if shamir_connect::common::msgpack_extent::depth_exceeds(buf, buf.len(), MAX_FRAME_DEPTH) {
+        return None;
+    }
     let mut decoder = rmp_serde::Deserializer::new(Cursor::new(buf));
     let value = Value::deserialize(&mut decoder).ok()?;
     if decoder.get_ref().position() != buf.len() as u64 {
@@ -66,8 +75,10 @@ fn decode_frame(buf: &[u8]) -> Option<DemuxResult> {
             Some(DemuxResult::Error { rid, error })
         }
         role if role == u64::from(ROLE_PUSH) && fields.len() == 2 => {
-            let payload = rmp_serde::to_vec(&fields[1]).ok()?;
-            let push = decode_push(&payload).ok()?;
+            // Decode the push root from the ORIGINAL bytes: re-encoding the
+            // parsed value would launder non-canonical identifier encodings.
+            let payload = buf.strip_prefix(&[0x92, ROLE_PUSH][..])?;
+            let push = decode_push(payload).ok()?;
             Some(DemuxResult::Push(push_root_to_envelope(push)))
         }
         _ => None,

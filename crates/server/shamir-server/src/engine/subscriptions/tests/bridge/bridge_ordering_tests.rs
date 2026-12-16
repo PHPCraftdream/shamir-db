@@ -411,7 +411,7 @@ struct RecordsEvent {
 
 fn decode_records(bytes: &[u8], codec: BodyCodec) -> RecordsEvent {
     let mut row: RecordsEvent = match codec {
-        BodyCodec::Named => shamir_query_types::wire::codec::wire_decode(bytes).unwrap(),
+        BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
         BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
             SubscriptionData::Records(record) => RecordsEvent {
                 table: record.table,
@@ -450,7 +450,7 @@ struct KeysEvent {
 fn decode_keys(frame: &SubscriptionPush, codec: BodyCodec) -> KeysEvent {
     let bytes = frame.data.as_deref().unwrap();
     let mut row: KeysEvent = match codec {
-        BodyCodec::Named => shamir_query_types::wire::codec::wire_decode(bytes).unwrap(),
+        BodyCodec::Named => rmp_serde::from_slice(bytes).unwrap(),
         BodyCodec::Numeric => match decode_subscription_data(bytes).unwrap() {
             SubscriptionData::Keys(record) => KeysEvent {
                 table: record.table,

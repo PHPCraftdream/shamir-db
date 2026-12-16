@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 import type { ShamirClient } from '../../../index.js';
-import { Query, Batch, filter, write } from '../../../index.js';
+import { connect, resume, Query, Batch, filter, write } from '../../../index.js';
 import {
   SERVER_AVAILABLE,
   HOST,
@@ -27,6 +27,7 @@ import {
   readSelfSignedCaPem,
   br,
   setupDb,
+  seed,
 } from '../../e2e-harness.js';
 import type { MultiServerHandle } from '../../e2e-harness.js';
 import { FailureRecorder, withFailureDiagnostics } from '../token/support/failure-diagnostics.js';
@@ -87,7 +88,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
           id: 'wire-a5',
           marker: 'selected',
           wide: '18446744073709551615',
-          payload: new Uint8Array([0, 127, 255]),
+          payload: new Uint8Array([0, 127, 255]) as never,
         }))
         .execute(admin!, db));
       await br(await Batch.create('wire-matrix-other')
@@ -95,7 +96,7 @@ describe.skipIf(!SERVER_AVAILABLE)(
           id: 'wire-other',
           marker: 'not-selected',
           wide: '1',
-          payload: new Uint8Array([1]),
+          payload: new Uint8Array([1]) as never,
         }))
         .execute(admin!, db));
       const response = br(await Batch.create('wire-matrix-filtered')

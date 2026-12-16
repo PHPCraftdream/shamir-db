@@ -8,7 +8,7 @@ use shamir_connect::server::session::Session;
 use shamir_connect::server::token::{Endpoint as TokenEndpoint, Verified};
 use shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
 use shamir_query_types::wire::preflight::{
-    decode_db_request, encode_reply, BodyCodec, DecodedRequest,
+    decode_db_request, encode_reply, parse_body_codec_header, BodyCodec, DecodedRequest,
 };
 use shamir_query_types::wire::{DbRequest, DbResponse};
 use shamir_transport_http::{ExecOutcome, ExecStatus, RequestMetadata, RestExecutor};
@@ -291,8 +291,18 @@ impl RestExecutor<Verified> for RestHandler {
     ) -> ExecOutcome {
         let started = std::time::Instant::now();
         let request_codec = BodyCodec::Numeric;
-        if !metadata.body_codec_values.is_empty() {
-            return Self::error("invalid_request", ExecStatus::BadRequest, request_codec);
+        if metadata.bodyless {
+            match parse_body_codec_header(metadata.body_codec_values.iter().map(Vec::as_slice)) {
+                Ok(None | Some(BodyCodec::Numeric)) => {}
+                Ok(Some(_)) | Err(_) => {
+                    return ExecOutcome {
+                        status: ExecStatus::BadRequest,
+                        body: Bytes::new(),
+                        retry_after_secs: None,
+                        hold: None,
+                    };
+                }
+            }
         }
         let Some(now_ns) = (self.clock)() else {
             return Self::error("server_busy", ExecStatus::Unavailable, request_codec);

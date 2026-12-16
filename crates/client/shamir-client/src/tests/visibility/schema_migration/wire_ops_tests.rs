@@ -19,9 +19,10 @@ use crate::schema_migration::{MigrationError, PrefixCoverage};
 use super::harness::{
     apply_result_value, body, bound, client_on, empty_journal_value, head_value, in_flight_value,
     is_status, migration_set, old_head_value, plan_result_value, populated_status_value,
-    predecessor_value, read_request, respond_admin_payload, single_admin_op, with_error,
-    with_in_flight, DB,
+    predecessor_value, read_request, respond_admin_payload, respond_named_admin_payload,
+    single_admin_op, with_error, with_in_flight, DB,
 };
+use shamir_query_types::wire::preflight::BodyCodec;
 
 /// One scripted peer: reads exactly the expected number of requests,
 /// checks each decoded operation and answers with the fixture closure.
@@ -403,7 +404,7 @@ async fn rust_migration_old_populated_head_without_new_fields_refuses_unsupporte
     let target = super::harness::target();
     let (client_to_server, mut server_reader) = tokio::io::duplex(64 * 1024);
     let (mut server_writer, client_reader) = tokio::io::duplex(64 * 1024);
-    let client = client_on(client_reader, client_to_server);
+    let client = super::harness::client_on_codec(client_reader, client_to_server, BodyCodec::Named);
     let head = old_head_value("mig_items", 1, set.checksums()[0]);
     let peer = tokio::spawn(async move {
         let mut seen = Vec::new();
@@ -416,7 +417,7 @@ async fn rust_migration_old_populated_head_without_new_fields_refuses_unsupporte
             "the only send is the typed status operation"
         );
         seen.push(op);
-        respond_admin_payload(&mut server_writer, rid, &alias, head).await;
+        respond_named_admin_payload(&mut server_writer, rid, &alias, head).await;
         (seen, server_reader)
     });
     let error = bound(client.apply_next(DB, target, &set))

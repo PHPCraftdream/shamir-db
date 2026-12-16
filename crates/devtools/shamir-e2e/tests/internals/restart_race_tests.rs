@@ -73,15 +73,13 @@
 //! a real-server test in `shamir-e2e` cannot read the journal directly.
 //!
 //! Raw decode note: an applied raw send answers with the applied result
-//! record, asserted field by field on its `QueryValue` payload map
-//! (`migration_id`, `ordinal`, `status`, `fence_generation` — the wire
-//! shape the typed `SchemaMigrationApplyResult` deserializes from); a
-//! refusal is an ENVELOPE-level error answered as
+//! as `TypedReply(SchemaMigrationApplyResult)`, asserted field by field at
+//! the typed reply slot; a refusal is an ENVELOPE-level error answered as
 //! `ClientError::Db { code }` / `ClientError::Server { code }` and is
 //! matched on the stable §5.3 code strings. The typed client decode
 //! helpers are `pub(super)` inside `shamir-client`, and `rmp_serde` is not
 //! a dependency of this test crate (no new dependencies allowed), so the
-//! payload-map assertion IS the typed-record assertion here.
+//! typed DTO assertions are kept at the typed reply slot here.
 //!
 //! Fence-generation vocabulary (as in `rust_migration_tests.rs`): EXPECTED
 //! = what the client sends (status-derived), ACQUIRED = the generation the
@@ -118,7 +116,7 @@ use shamir_query_types::admin::types::schema_migration::{
     SchemaMigrationApplyRequest, SchemaMigrationPredecessor,
 };
 use shamir_query_types::batch::BatchResponse;
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{QueryRecord, TypedReplyDto};
 
 use shamir_server::config::{
     Config, KdfConfig, ListenerConfig, ListenerKind, LoggingConfig, ProfileKind, TlsConfig,
@@ -126,7 +124,6 @@ use shamir_server::config::{
 use shamir_server::server::{BootstrapMode, ServerHandle, ServerLauncher};
 use shamir_test_diag::FlakeGuard;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 
 use tokio::sync::Barrier;
 
@@ -601,9 +598,8 @@ async fn send_raw_apply(
         .expect("raw apply deadline")
 }
 
-/// The direct record payload of the raw apply result (the typed
-/// `SchemaMigrationApplyResult` wire shape, asserted as a map).
-fn raw_apply_payload(response: &BatchResponse) -> &QueryValue {
+/// The typed apply reply of the raw apply result.
+fn raw_apply_result(response: &BatchResponse) -> &SchemaMigrationApplyResult {
     let result = response
         .results
         .get(APPLY_ALIAS)
@@ -613,23 +609,21 @@ fn raw_apply_payload(response: &BatchResponse) -> &QueryValue {
         .first()
         .expect("the apply result carries a payload record");
     match record {
-        QueryRecord::Direct(payload) => payload,
-        other => panic!("the apply payload is a direct record, got {other:?}"),
+        QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationApplyResult(payload)) => payload,
+        other => panic!("the apply payload is the typed result, got {other:?}"),
     }
 }
 
-/// A successful race response, kept for the identical-response assertion:
-/// the typed result (preflight) or the raw payload map (raw).
+/// A successful race response, kept for the identical-response assertion.
 #[derive(Debug, PartialEq)]
 enum AppliedResponse {
     Typed(SchemaMigrationApplyResult),
-    Map(QueryValue),
 }
 
 /// One applier's outcome, normalized across the two send paths.
 #[derive(Debug)]
 enum RaceOutcome {
-    /// The stored applied response (typed, or the raw payload map).
+    /// The stored typed applied response.
     Applied(AppliedResponse),
     /// A typed refusal (allowed refusal kinds are enumerated per mode in
     /// the `classify_*` functions; only the variant is distinguished here).
@@ -667,29 +661,16 @@ fn classify_preflight(outcome: &Result<SchemaMigrationApplyResult, MigrationErro
 fn classify_raw(outcome: &Result<BatchResponse, ClientError>) -> RaceOutcome {
     match outcome {
         Ok(response) => {
-            // Applied: the typed `SchemaMigrationApplyResult` fields, on the
-            // wire shape the typed struct deserializes from. A successful
-            // envelope carries the applied result record (a refusal is an
-            // ENVELOPE-level error, never an error field inside the
-            // record).
-            let payload = raw_apply_payload(response).clone();
-            match payload.get("migration_id") {
-                Some(QueryValue::Str(id)) => assert_eq!(id, RACE_ID),
-                other => panic!("the applied result reports migration_id, got {other:?}"),
-            }
-            match payload.get("ordinal") {
-                Some(QueryValue::Int(1)) => {}
-                other => panic!("the applied result reports ordinal 1, got {other:?}"),
-            }
-            match payload.get("status") {
-                Some(QueryValue::Str(status)) => assert_eq!(status, "applied"),
-                other => panic!("the applied result status is a string, got {other:?}"),
-            }
-            match payload.get("fence_generation") {
-                Some(QueryValue::Int(1)) => {}
-                other => panic!("ACQUIRED: expected 0, acquired 1, got {other:?}"),
-            }
-            RaceOutcome::Applied(AppliedResponse::Map(payload))
+            let applied = raw_apply_result(response);
+            assert_eq!(applied.migration_id, RACE_ID);
+            assert_eq!(applied.ordinal, 1);
+            assert_eq!(applied.status, "applied");
+            assert_eq!(
+                applied.fence_generation,
+                Some(1),
+                "ACQUIRED: expected 0, acquired 1"
+            );
+            RaceOutcome::Applied(AppliedResponse::Typed(applied.clone()))
         }
         Err(ClientError::Db { code, .. }) | Err(ClientError::Server { code }) => {
             // Typed refusal codes at the envelope level: ONLY the

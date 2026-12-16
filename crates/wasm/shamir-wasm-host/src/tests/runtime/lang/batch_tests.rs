@@ -13,11 +13,8 @@ use shamir_lang::{compile, CompileOptions};
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::{and, eq};
 use shamir_query_builder::query::Query;
-use shamir_query_builder::shamir_query_types::batch::BatchRequest;
-use shamir_query_builder::shamir_query_types::batch::BatchResponse;
+use shamir_query_builder::shamir_query_types::batch::{BatchRequest, BatchResponse};
 use shamir_query_builder::shamir_query_types::read::{QueryRecord, QueryResult};
-use shamir_query_builder::shamir_query_types::wire::codec::{wire_decode, wire_encode};
-use shamir_query_builder::shamir_query_types::wire::DbResponse;
 use shamir_query_builder::write::{delete, doc, insert, update};
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
@@ -85,21 +82,19 @@ fn canned_response() -> Vec<u8> {
         ]))],
         ..Default::default()
     };
-    wire_encode(&DbResponse::Batch {
-        response: BatchResponse {
-            id: QueryValue::Null,
-            results: [
-                ("u".to_string(), result(1, "Ada")),
-                ("b".to_string(), result(2, "Zed")),
-            ]
-            .into_iter()
-            .collect(),
-            execution_plan: Vec::new(),
-            execution_time_us: 0,
-            edge_provenance: Default::default(),
-            transaction: None,
-            interner_delta: Default::default(),
-        },
+    rmp_serde::to_vec_named(&BatchResponse {
+        id: QueryValue::Null,
+        results: [
+            ("u".to_string(), result(1, "Ada")),
+            ("b".to_string(), result(2, "Zed")),
+        ]
+        .into_iter()
+        .collect(),
+        execution_plan: Vec::new(),
+        execution_time_us: 0,
+        edge_provenance: Default::default(),
+        transaction: None,
+        interner_delta: Default::default(),
     })
     .expect("response encodes")
     .to_vec()
@@ -161,16 +156,22 @@ fn assert_codec(error: &FunctionError, marker: &str) {
 }
 
 fn assert_matches_native_batch(guest_bytes: &[u8], batch: &Batch) -> Vec<String> {
-    let native_bytes = batch.to_msgpack().expect("native batch encodes");
     let native_request = batch
         .try_build()
         .expect("native batch builds typed request");
+    let expected_named_bytes =
+        rmp_serde::to_vec_named(&native_request).expect("native request encodes as named DTO");
+    assert_eq!(
+        guest_bytes, expected_named_bytes,
+        "gateway receives exact named bytes from native typed batch"
+    );
     let typed_request_aliases: Vec<String> = native_request.queries.keys().cloned().collect();
-    let guest_value = wire_decode::<BatchRequest>(guest_bytes)
-        .expect("guest request decodes as strict numeric BatchRequest");
-    let guest_queries: Vec<String> = guest_value.queries.keys().cloned().collect();
-    assert_eq!(guest_queries, typed_request_aliases);
-    assert_eq!(native_bytes, guest_bytes, "guest and native numeric bytes");
+    let gateway_request: BatchRequest =
+        rmp_serde::from_slice(guest_bytes).expect("gateway request decodes as named BatchRequest");
+    assert_eq!(
+        gateway_request, native_request,
+        "gateway receives typed batch"
+    );
     typed_request_aliases
 }
 
@@ -195,19 +196,12 @@ async fn batch_read_sends_the_exact_dto_and_projects_the_rows() {
     );
     let requests = db.requests.lock().expect("requests lock");
     assert_eq!(requests.len(), 1);
-    let bytes = &requests[0];
-    // The decoded oracle below establishes the complete DTO; retain this small
-    // header pin for the guest's field order at the transport boundary.
-    assert_eq!(
-        &bytes[..5],
-        &[0x86, 0xa2, b'i', b'd', 0xc0],
-        "plan record header and id"
-    );
-    assert_eq!(&bytes[5..7], &[0xad, b't']);
-
     let mut native = Batch::new();
     native.query("u", Query::from("users").where_eq("role", "admin"));
-    assert_eq!(assert_matches_native_batch(bytes, &native), vec!["u"]);
+    assert_eq!(
+        assert_matches_native_batch(&requests[0], &native),
+        vec!["u"]
+    );
 }
 
 #[tokio::test]

@@ -3,8 +3,8 @@ import { ApiToken } from '../../api-token.js';
 import { Batch } from '../../../core/builders/write/batch.js';
 import { Query } from '../../../core/builders/read/query.js';
 import { encodeTokenPayload } from '../../../core/protocol/token/ws.js';
-import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
 import { decodeDbRequest } from '../../../core/support/wire-dict/root/request.js';
+import { encodeDbResponse } from '../../../core/support/wire-dict/root/response.js';
 import { decodeRequestEnvelope } from '../../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import { mockSessionEnvelope } from '../../../core/support/wire-dict/__tests__/numeric-envelope.js';
 import { createTokenWsClient } from '../token-ws-client.js';
@@ -19,7 +19,7 @@ class WireSocket implements TokenSocket {
     this.frames.push(data);
     const outer = decodeRequestEnvelope(data);
     const request = decodeDbRequest(outer.req) as { op?: string };
-    if (request.op === 'execute') this.receive({ rid: outer.requestId, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results: { read: { records: [{ name: 'ok' }] } }, execution_plan: [], execution_time_us: 1 } } as never) });
+    if (request.op === 'execute') this.receive({ rid: outer.requestId, res: encodeDbResponse({ kind: 'batch', response: { id: 1, results: { read: { records: [{ entries: [{ key: 'name', value: 'ok' }] }] } }, execution_plan: [], execution_time_us: 1 } } as never) });
   }
   onMessage(handler: (data: Uint8Array) => void): void { this.message = handler; for (const frame of this.early.splice(0)) handler(frame); }
   onClose(_handler: (event: TokenSocketCloseEvent) => void): void {}
@@ -42,12 +42,23 @@ describe('token WebSocket execute wire shape', () => {
     const result = await client.executeWithTouch('db', Batch.create().add('read', Query.from('items').select(['name'])).build());
     expect(socket.frames).toHaveLength(1);
     const outer = decodeRequestEnvelope(socket.frames[0]!);
-    const request = decodeDbRequest(outer.req) as { op: string; query_version: number; batch: { queries: Record<string, Record<string, unknown>> } };
+    const request = decodeDbRequest(outer.req) as { op: string; query_version: number; db: string; batch: { queries: Record<string, { op: Record<string, unknown>; return_result: boolean; after: string[]; when: unknown; abort_on_skip: boolean }>; interner_epochs: Record<string, unknown> } };
     expect(request.op).toBe('execute');
     expect(request.query_version).toBe(4);
+    expect(request.db).toBe('db');
     expect(Object.keys(request.batch.queries)).toEqual(['read']);
-    expect(request.batch.queries.read).toEqual(Query.from('items').select(['name']).build());
-    expect(JSON.stringify(request)).not.toMatch(/interner/);
+    expect(request.batch.queries.read).toEqual({
+      op: {
+        variant: 'from',
+        from: { repo: 'main', table: 'items' },
+        select: { items: [{ variant: 'field', path: ['name'], alias: null }], distinct: false },
+        where: null, group_by: null, order_by: null, pagination: 'None',
+        count_total: false, temporal: 'latest', with_version: false, explain: false,
+      },
+      return_result: true, after: [], when: null, abort_on_skip: false,
+    });
+    // The decoded numeric request carries no interner epoch work.
+    expect(request.batch.interner_epochs).toEqual({});
     expect(result.results.read?.records).toEqual([{ name: 'ok' }]);
     expect(requestHttp).not.toHaveBeenCalled();
     await client.close();

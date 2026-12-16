@@ -162,11 +162,11 @@ fn splice_numeric_nested_value(shallow: Vec<u8>, extra: usize) -> Vec<u8> {
 }
 
 fn splice_nested_value(shallow: Vec<u8>, depth: usize) -> Vec<u8> {
-    let needle = [0x91_u8, 0xc0_u8]; // fixarray(1) + Null leaf
+    let needle = [0x81_u8, 0x06_u8, 0x91_u8, 0x00_u8]; // {Array: [Null]}
     let hits: Vec<usize> = shallow
-        .windows(2)
+        .windows(needle.len())
         .enumerate()
-        .filter(|(_, w)| *w == needle)
+        .filter(|(_, window)| *window == needle)
         .map(|(at, _)| at)
         .collect();
     assert_eq!(
@@ -175,11 +175,13 @@ fn splice_nested_value(shallow: Vec<u8>, depth: usize) -> Vec<u8> {
         "depth-1 producer request must contain exactly one array+null filter value"
     );
     let at = hits[0];
-    let mut out = Vec::with_capacity(shallow.len() - 2 + depth + 1);
+    let mut out = Vec::with_capacity(shallow.len() + (depth.saturating_sub(1)) * 3);
     out.extend_from_slice(&shallow[..at]);
-    out.extend(std::iter::repeat_n(0x91_u8, depth));
-    out.push(0xc0_u8);
-    out.extend_from_slice(&shallow[at + 2..]);
+    for _ in 1..depth {
+        out.extend_from_slice(&[0x81, 0x06, 0x91]);
+    }
+    out.push(0x00);
+    out.extend_from_slice(&shallow[at + needle.len()..]);
     out
 }
 

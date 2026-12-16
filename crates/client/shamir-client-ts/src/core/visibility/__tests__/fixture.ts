@@ -28,7 +28,7 @@ function toAdapterResponse(response: Record<string, unknown>): { kind: string } 
   return {
     ...response,
     response: { ...batch, id: toAdapterValue(batch['id']), results: adaptedResults },
-  } as { kind: string } & Record<string, unknown>;
+  } as unknown as { kind: string } & Record<string, unknown>;
 }
 
 
@@ -37,7 +37,7 @@ export async function fixture(requestTimeoutMs = 0): Promise<{
   requests: Record<string, unknown>[];
   nextRequest: () => Promise<Record<string, unknown>>;
   respond: (response: Record<string, unknown>) => void;
-  respondNumeric: (response: Record<string, unknown>) => void;
+  respondNumeric: (response: unknown) => void;
 }> {
   let message: (bytes: Uint8Array) => void = () => {};
   let close: (err?: Error) => void = () => {};
@@ -90,6 +90,14 @@ export async function fixture(requestTimeoutMs = 0): Promise<{
   }, respond: (response) => {
     message(frame(numericResponseEnvelope(rid, encodeDbResponse(toAdapterResponse(response)))));
   }, respondNumeric: (response) => {
-    message(frame(numericResponseEnvelope(rid, encodeDbResponse(toAdapterResponse(response)))));
+    // A Uint8Array is an intentionally pre-encoded (possibly malformed)
+    // numeric DbResponse body; it bypasses encodeDbResponse, which refuses
+    // malformed payload values by design.
+    const body = response === null
+      ? encode(null)
+      : response instanceof Uint8Array
+        ? response
+        : encodeDbResponse(toAdapterResponse(response as Record<string, unknown>));
+    message(frame(numericResponseEnvelope(rid, body)));
   } };
 }

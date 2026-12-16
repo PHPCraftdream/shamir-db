@@ -20,7 +20,7 @@ fn bounded_zero_and_u64_positions_roundtrip() {
             visibility_wait: VisibilityWait::Bounded { timeout_ms: 0 },
         };
         let bytes = wire_encode(&request).unwrap();
-        let decoded: DbRequest = rmp_serde::from_slice(&bytes).unwrap();
+        let decoded: DbRequest = wire_decode(&bytes).unwrap();
         assert!(
             matches!(decoded, DbRequest::WaitForVisibility {
                 version: actual,
@@ -35,7 +35,7 @@ fn bounded_zero_and_u64_positions_roundtrip() {
             visibility: VisibilityState::Visible,
         };
         let bytes = wire_encode(&response).unwrap();
-        let decoded: DbResponse = rmp_serde::from_slice(&bytes).unwrap();
+        let decoded: DbResponse = wire_decode(&bytes).unwrap();
         assert!(
             matches!(decoded, DbResponse::VisibilityObserved {
                 version: actual,

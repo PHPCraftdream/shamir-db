@@ -131,7 +131,7 @@ fn response_with_results(entries: Vec<(&str, Option<QueryValue>)>) -> BatchRespo
     }
 }
 
-/// Grant one live subscription (sub 1) through the named path and keep it active.
+/// Grant one live subscription through the numeric path and keep it active.
 async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices) {
     let batch = batch_with_ops(vec![("s", BatchOp::Subscribe(subscribe_op()))]);
     let mut response = response_with_results(vec![("s", Some(legacy_granted_value(1)))]);
@@ -142,7 +142,7 @@ async fn grant_first_subscription(db: &Arc<ShamirDb>, conn: &ConnectionServices)
             db_name: "test_db",
             batch: &batch,
             actor: shamir_db::access::Actor::System,
-            codec: BodyCodec::Named,
+            codec: BodyCodec::Numeric,
             selector: CohortSelector::DEFAULT,
         },
         &mut response,
@@ -221,7 +221,8 @@ async fn default_selector_numeric_request_emits_typed_grant_bytes() {
     let (db, registry, conn) = sub_db_with_cap(SubscriptionRegistry::new().cap()).await;
     let handler = crate::db_handler::handler::ShamirDbHandler::new(db.clone());
     let ctx =
-        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric);
+        crate::db_handler::execute::ExecuteCtx::new(&session, &conn, None, BodyCodec::Numeric)
+            .with_cohort(CohortSelector::opted_in());
     let legacy = hex_bytes(LEGACY_GRANTED_HEX);
     run_with_guard_slot(with_projected_reply_slot(|| async {
         let response = handler
@@ -235,8 +236,8 @@ async fn default_selector_numeric_request_emits_typed_grant_bytes() {
         assert!(matches!(response, DbResponse::Batch { .. }));
         assert!(
             crate::db_handler::subscribe_handler::take_projected_reply(BodyCodec::Numeric)
-                .is_none(),
-            "the numeric ack is stashed once"
+                .is_some(),
+            "the numeric ack hands off the measured projected bytes once"
         );
         let stashed = crate::byte_budget::take_stashed_serialized_response(BodyCodec::Numeric)
             .expect("the numeric reply is stashed as measured");

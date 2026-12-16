@@ -302,14 +302,23 @@ describe('ShamirClient request envelopes carry CURRENT_QUERY_LANG_VERSION', () =
       materialized: false,
       error: 'wal_durability',
       visibility: {
-        state: 'pending',
+        variant: 'pending',
         visible_through: 9007199254740992n,
         blocking_version: 9007199254740993n,
         reason: 'timeout',
       },
     };
     pushDbResponse(socket, 1, { kind: 'tx_committed', transaction });
-    expect(await pending).toEqual(transaction);
+    expect(await pending).toEqual({
+      ...transaction,
+      tx_id: 7n,
+      visibility: {
+        state: 'pending',
+        visible_through: 9007199254740992n,
+        blocking_version: 9007199254740993n,
+        reason: 'timeout',
+      },
+    });
   });
 
   it('txExecute() sends query_version = CURRENT_QUERY_LANG_VERSION (not the stale 1)', async () => {

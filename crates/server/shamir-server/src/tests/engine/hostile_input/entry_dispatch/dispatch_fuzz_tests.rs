@@ -359,18 +359,18 @@ fn cap_boundary_fixtures() -> (Vec<u8>, Vec<u8>) {
     // (a shallow probe is dominated by the default projection branch and
     // would overstate the overhead by one).
     const PROBE_LEVELS: usize = 16;
-    let probe = deep_execute_request_spliced(PROBE_LEVELS);
+    let probe = super::support::deep_execute_request_spliced_numeric(PROBE_LEVELS);
     let overhead = shamir_connect::common::msgpack_extent::max_container_depth(&probe)
         .expect("producer probe fixture must scan")
         - PROBE_LEVELS; // the spliced filter arrays are PROBE_LEVELS of the levels
     let cap = shamir_query_types::wire::preflight::raw_cursor::MAX_RAW_WIRE_DEPTH;
-    let at_cap = deep_execute_request_spliced(cap - overhead);
+    let at_cap = super::support::deep_execute_request_spliced_numeric(cap - overhead);
     assert_eq!(
         shamir_connect::common::msgpack_extent::max_container_depth(&at_cap),
         Some(cap),
         "at-cap fixture must measure EXACTLY the protocol depth"
     );
-    let above_cap = deep_execute_request_spliced(cap - overhead + 1);
+    let above_cap = super::support::deep_execute_request_spliced_numeric(cap - overhead + 1);
     assert_eq!(
         shamir_connect::common::msgpack_extent::max_container_depth(&above_cap),
         Some(cap + 1),

@@ -16,7 +16,7 @@ fn borrowed_msgpack_avoids_payload_clone_allocations() {
     let (borrowed_bytes, borrowed) =
         crate::testing_alloc::count_allocated_bytes(|| batch.to_msgpack().unwrap());
     let (owned_bytes, owned) = crate::testing_alloc::count_allocated_bytes(|| {
-        rmp_serde::to_vec_named(&batch.try_build().unwrap()).unwrap()
+        shamir_query_types::wire::codec::wire_encode(&batch.build()).unwrap()
     });
     assert_eq!(borrowed, owned);
     assert!(
@@ -37,7 +37,7 @@ fn to_msgpack_borrows_request_and_matches_owned_request_encoding() {
     batch.query("q", Query::from("items"));
     let expected = batch.try_build().unwrap();
     let borrowed = batch.to_msgpack().unwrap();
-    let owned = rmp_serde::to_vec_named(&expected).unwrap();
+    let owned = shamir_query_types::wire::codec::wire_encode(&expected).unwrap();
     assert_eq!(borrowed, owned);
 }
 

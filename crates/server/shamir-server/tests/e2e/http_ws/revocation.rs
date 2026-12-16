@@ -6,7 +6,9 @@ use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
 use shamir_connect::server::token::{parse_token, TokenId, TokenMode};
 use shamir_query_builder::{batch::Batch, ddl};
 use shamir_query_types::hmac::{canonical_batch_op, compute_tag_hex, derive_session_hmac_key};
-use shamir_query_types::subscription_wire::{decode_push, PushKind};
+use shamir_query_types::subscription_wire::{
+    decode_push, decode_subscription_data, PushKind, SubscriptionData, SubscriptionDataOp,
+};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
@@ -112,9 +114,7 @@ async fn send_request_collect_pushes(
         let tokio_tungstenite::tungstenite::Message::Binary(bytes) = message else {
             panic!("expected binary reply, got {message:?}");
         };
-        let fields: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-            rmp_serde::from_slice(&bytes).expect("binary WebSocket map");
-        if fields.contains_key("push") {
+        if is_push_frame(&bytes) {
             assert_push(&bytes, "subscription push while waiting for reply");
             pushes.push(bytes.to_vec());
             continue;
@@ -143,24 +143,22 @@ async fn send_request(
     response
 }
 
-fn assert_push(bytes: &[u8], context: &str) {
-    let push: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(bytes).expect(context);
-    assert!(
-        push.contains_key("push") && push.contains_key("sub") && push.contains_key("seq"),
-        "{context}"
-    );
+fn decode_push_frame(
+    bytes: &[u8],
+) -> Result<shamir_query_types::subscription_wire::SubscriptionPush, String> {
+    if bytes.get(..2) != Some(&[0x92, 3]) {
+        return Err("push role envelope missing role 3".to_owned());
+    }
+    decode_push(&bytes[2..]).map_err(|error| error.to_string())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PushedEvent {
-    table: String,
-    op: String,
-    value: Option<shamir_types::types::value::QueryValue>,
-    #[serde(rename = "key")]
-    _key: shamir_types::types::value::QueryValue,
-    commit_version: u64,
+fn is_push_frame(bytes: &[u8]) -> bool {
+    decode_push_frame(bytes).is_ok()
+}
+
+fn assert_push(bytes: &[u8], context: &str) {
+    let push = decode_push_frame(bytes).unwrap_or_else(|error| panic!("{context}: {error}"));
+    assert!(push.sub > 0, "{context}: push identifies its subscription");
 }
 
 async fn expect_ready_and_event(
@@ -183,16 +181,19 @@ async fn expect_ready_and_event(
 }
 
 fn observe_subscription_push(bytes: &[u8], saw_ready: &mut bool, saw_event: &mut bool) {
-    let push = decode_push(bytes).expect("decode typed subscription push");
+    let push = decode_push_frame(bytes).expect("decode typed subscription push");
     match push.kind {
         PushKind::Ready => *saw_ready = true,
         PushKind::Event => {
             assert!(push.sub > 0, "event identifies its subscription");
             let event_data = push.data.as_deref().expect("event payload");
-            let event: PushedEvent =
-                rmp_serde::from_slice(event_data).expect("decode event payload");
+            let SubscriptionData::Records(event) =
+                decode_subscription_data(event_data).expect("decode numeric event payload")
+            else {
+                panic!("event payload is not a Records payload");
+            };
             assert_eq!(event.table, "items");
-            assert_eq!(event.op, "put");
+            assert_eq!(event.op, SubscriptionDataOp::Put);
             if event
                 .value
                 .as_ref()
@@ -319,11 +320,13 @@ async fn http_ws_revocation_expiry_group() {
     buffered_pushes.append(&mut pushes);
     let subscribed =
         ResponseEnvelope::from_msgpack(&subscribed_bytes).expect("subscription response");
-    assert!(matches!(
-        shamir_query_types::wire::codec::wire_decode::<DbResponse>(&subscribed.res)
-            .expect("subscription result"),
-        DbResponse::Batch { .. }
-    ));
+    // The batch root of the numeric reply (root id 3); the subscribe grant at
+    // `results[alias].value` is a slot-qualified union that a generic decode
+    // cannot read, so only the root is asserted here.
+    assert!(
+        subscribed.res.starts_with(&[0x81, 0x03]),
+        "subscription result is a numeric batch reply"
+    );
     let mut saw_ready = false;
     let mut saw_event = false;
     for bytes in buffered_pushes.drain(..) {

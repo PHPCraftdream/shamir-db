@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use metrics_exporter_prometheus::PrometheusBuilder;
-use serde::Deserialize;
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope, ROLE_ERROR};
+use shamir_connect::common::envelope::{
+    ErrorEnvelope, RequestEnvelope, ResponseEnvelope, ROLE_ERROR,
+};
 use shamir_connect::common::time::UnixNanos;
 use shamir_connect::server::audit_chain::{
     AuditAppender, AuditChain, AuditChainWriter, AuditEntry,
@@ -30,6 +31,7 @@ use crate::http_ws::TokenWsCancelRegistry;
 use crate::security::tokens::{NewToken, TokenService, TokenServiceOptions};
 use shamir_db::ShamirDb;
 use shamir_query_builder::{batch::Batch, ddl};
+use shamir_query_types::wire::codec::{wire_decode, wire_encode};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
 use shamir_server_security::config::TokensConfig;
 
@@ -84,18 +86,14 @@ impl FrameWriter for Writer {
     async fn close_with(&mut self, _: u16, _: &str) {}
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RateReply {
-    rid: u32,
-    error: String,
-}
-
 fn wire_frame(sid: &[u8; 32], rid: u32, request: &shamir_query_types::wire::DbRequest) -> Vec<u8> {
-    let request = rmp_serde::to_vec_named(request).expect("encode request");
-    RequestEnvelope::new(*sid, Some(rid), request)
-        .to_msgpack()
-        .expect("encode envelope")
+    RequestEnvelope::new(
+        *sid,
+        Some(rid),
+        wire_encode(request).expect("encode request"),
+    )
+    .to_msgpack()
+    .expect("encode envelope")
 }
 
 fn peer() -> PeerInfo {
@@ -218,8 +216,7 @@ async fn real_token_loop_handles_requests_limits_rate_and_cleans_up() {
     let reply = ResponseEnvelope::from_msgpack(&bytes).expect("decode ping reply");
     assert_eq!(reply.request_id, Some(1));
     assert!(matches!(
-        rmp_serde::from_slice::<shamir_query_types::wire::DbResponse>(&reply.res)
-            .expect("decode pong"),
+        wire_decode::<DbResponse>(&reply.res).expect("decode pong"),
         shamir_query_types::wire::DbResponse::Pong
     ));
 
@@ -244,7 +241,7 @@ async fn real_token_loop_handles_requests_limits_rate_and_cleans_up() {
     let denied = ResponseEnvelope::from_msgpack(&bytes).expect("decode denial response");
     assert_eq!(denied.request_id, Some(2));
     assert!(
-        matches!(rmp_serde::from_slice::<DbResponse>(&denied.res).expect("decode denial body"), DbResponse::Error { code, .. } if code == "token_read_only")
+        matches!(wire_decode::<DbResponse>(&denied.res).expect("decode denial body"), DbResponse::Error { code, .. } if code == "token_read_only")
     );
 
     assert_eq!(service.counters().post_auth_rejected_total(), 0);
@@ -273,13 +270,8 @@ async fn real_token_loop_handles_requests_limits_rate_and_cleans_up() {
         .await
         .expect("rate reply bounded")
         .expect("rate reply");
-    let raw: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(&bytes).expect("decode rate reply map");
-    let keys = raw.keys().map(String::as_str).collect::<Vec<_>>();
-    assert_eq!(raw.len(), 2);
-    assert_eq!(keys, ["error", "rid"]);
-    let limited: RateReply = rmp_serde::from_slice(&bytes).expect("decode rate reply");
-    assert_eq!(limited.rid, 3);
+    let limited = ErrorEnvelope::from_msgpack(&bytes).expect("decode rate reply envelope");
+    assert_eq!(limited.request_id, Some(3));
     assert_eq!(limited.error, "rate_limited");
     assert_eq!(service.counters().post_auth_rejected_total(), 1);
 

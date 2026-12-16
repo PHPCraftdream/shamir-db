@@ -308,6 +308,7 @@ export const C4GH_SLICE_ADDITIONS: ReadonlySet<string> = new Set([
  * `converted/roots_side/response_tests.rs:236-240`).
  */
 export const STRUCT_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'ReplicatedEvent', 'ReplicatedRecordChange', // Replicated Pull DTOs: numeric event vectors in the shared Rust oracle.
   'BufferConfigDto',
   'SetBufferConfigOp',
   'BatchLimits',
@@ -543,6 +544,7 @@ export const DOUBLE_OPTION_STRUCT_SEEDS: ReadonlySet<string> = new Set([
  */
 export const TUPLE_PAIR_STRUCT_SEEDS: ReadonlySet<string> = new Set([
   'InternerDelta',
+  'ReplicatedEvent', // `field_bindings` uses the same exact Vec<(u64, String)> wire grammar, pinned by wire/replicated/event_tests.rs.
 ]);
 
 /**
@@ -631,6 +633,8 @@ export interface Base58MemberSeed {
   readonly fact: string;
   readonly type: string;
 }
+
+export const OPTIONAL_BIN_MEMBER_SEEDS: Readonly<Record<string, { readonly type: string; readonly fact: string }>> = { 'ReplicatedRecordChange.value': { type: 'Option<Vec<u8>>', fact: 'optional_bin' } }; // exact optional-bin field allowlist; this does not admit other Option<Vec<u8>> fields
 
 export const BASE58_MEMBER_FIELD_SEEDS: Readonly<Record<string, Readonly<Record<string, Base58MemberSeed>>>> = {
   SchemaMigrationTarget: {
@@ -849,6 +853,7 @@ export const C4GH_COMPACT_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 export const EXT_ENUM_ORACLE_SEEDS: ReadonlySet<string> = new Set([
+  'Actor', // Replicated Pull DTO oracle: Actor's external enum IDs are pinned by the System/Admin(42)/User(73) event frames.
   // `converted/read_side/visibility_tests.rs` lines 43-113 pin the exact
   // numeric goldens of both types (`VisibilityState::Visible` = 00,
   // `Pending` = 81 01 83 .. , `VisibilityWait::Strict` = 00,

@@ -50,41 +50,26 @@ impl Drop for RequestActivationGateReleaseGuard {
     }
 }
 
-/// Default-off cohort selector (report 451 §3.4): ONE small immutable
-/// value decided before the bridge spawn. The default selects the legacy
-/// named triple for EVERY request; the explicitly opted-in dual-server
-/// cohort selects the typed `BridgeProfile` for a Numeric request only.
-/// No header, no handshake, no `query_version` probe, no global
-/// last-codec flag, no retry of a subscribe. Wiring the deployment
-/// allowlist of validated reader builds is an owner-visible config
-/// surface — deliberately NOT done here; the selector is injectable from
-/// tests only (`opted_in`), production always constructs
-/// [`CohortSelector::DEFAULT`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CohortSelector {
-    opted_in: bool,
-}
+pub(crate) struct CohortSelector;
 
 impl CohortSelector {
-    /// Default-off selection: every request keeps the legacy named triple.
-    pub(crate) const DEFAULT: Self = Self { opted_in: false };
+    /// Default selector for the numeric service contract.
+    pub(crate) const DEFAULT: Self = Self;
 
-    /// Explicitly opted-in dual-server cohort (tests only until the
-    /// deployment allowlist has an owner-approved config surface).
+    /// Compatibility test constructor; numeric requests use typed grants
+    /// regardless of cohort selection.
     #[cfg(test)]
     pub(crate) const fn opted_in() -> Self {
-        Self { opted_in: true }
+        Self
     }
 
-    /// The immutable bridge profile for a request with the given ack
-    /// codec. A Named request ALWAYS selects the legacy triple; the
-    /// numeric triple is built for the proven mode only.
-    pub(crate) fn profile_for(&self, _request_codec: BodyCodec) -> BridgeProfile {
-        BridgeProfile::numeric(BodyCodec::Numeric)
+    pub(crate) fn profile_for(&self, request_codec: BodyCodec) -> BridgeProfile {
+        BridgeProfile::numeric(request_codec)
     }
 
-    pub(crate) fn numeric_selected(&self, _request_codec: BodyCodec) -> bool {
-        true
+    pub(crate) fn numeric_selected(&self, request_codec: BodyCodec) -> bool {
+        request_codec == BodyCodec::Numeric
     }
 }
 

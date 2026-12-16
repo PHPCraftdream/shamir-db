@@ -20,6 +20,7 @@ pub(in super::super) const FIXED_ROOTS: &[&str] = &[
     "SubscriptionPush",
     "SubscriptionData",
     "SubscriptionResultValue",
+    "ReplicatedEvent",
 ];
 
 /// CHECK 0 — snapshot sanity: the roots list must be non-empty and must be

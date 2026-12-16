@@ -362,7 +362,10 @@ export function readFieldMap(reader: StrictReader, fields: readonly ReplyField[]
       if (field.req) {
         // `Vec` members with `skip_serializing_if = Vec::is_empty` decode an
         // absent member as the empty vec; true `Option`s as `null`.
-        if (typeof field.kind === 'object' && 'vec' in field.kind) {
+        if (
+          (typeof field.kind === 'object' && 'vec' in field.kind) ||
+          (field.skipEmpty === true && typeof field.kind === 'string' && field.kind.endsWith('Vec'))
+        ) {
           out[field.wire] = [];
         } else {
           throw decodeError(`${what} missing required member "${field.wire}"`);
@@ -532,12 +535,13 @@ export function writeFieldMap(writer: WireWriter, fields: readonly ReplyField[],
   for (const field of fields) {
     const present = field.wire in record;
     const raw = record[field.wire];
-    const isVec = typeof field.kind === 'object' && 'vec' in field.kind;
+    const isVec = (typeof field.kind === 'object' && 'vec' in field.kind) ||
+      (field.skipEmpty === true && typeof field.kind === 'string' && field.kind.endsWith('Vec'));
     if (!present || raw === null || raw === undefined) {
       if (isVec) {
         // `Vec::is_empty` skip: omitted; the no-skip vecs (plan `operations`)
         // ALWAYS write, the golden's empty array `04 90`.
-        if (!field.skipEmpty) entries.push({ field, raw: [] });
+        if (field.skipEmpty !== true) entries.push({ field, raw: [] });
         continue;
       }
       if (field.nilWhenAbsent) {
@@ -548,7 +552,7 @@ export function writeFieldMap(writer: WireWriter, fields: readonly ReplyField[],
       if (!field.req) continue;
       throw new TypeError(`QueryRecord typed reply payload requires "${field.wire}"`);
     }
-    if (isVec && field.skipEmpty === true && Array.isArray(raw) && raw.length === 0) continue;
+    if (isVec && Array.isArray(raw) && raw.length === 0 && field.skipEmpty === true) continue;
     entries.push({ field, raw });
   }
   writer.writeMapHeader(entries.length);

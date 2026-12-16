@@ -14,8 +14,9 @@ use std::time::Duration;
 use tokio::io::{duplex, split, AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::RequestEnvelope;
 use shamir_connect::common::push_envelope::{PushEnvelope, PushKind};
+use shamir_query_types::wire::codec::wire_encode;
 use shamir_query_types::wire::DbRequest;
 use shamir_transport_tcp::framing::{read_frame, write_frame, MAX_FRAME_SIZE_DEFAULT};
 
@@ -38,18 +39,28 @@ fn push(sub: u64, seq: u64) -> PushEnvelope {
 }
 
 fn pong_payload() -> Vec<u8> {
-    rmp_serde::to_vec_named(&DbResponse::Pong).expect("encode pong")
+    wire_encode(&DbResponse::Pong).expect("encode pong")
 }
 
 async fn write_push(server_out: &mut (impl AsyncWrite + Unpin), env: &PushEnvelope) {
-    let bytes = rmp_serde::to_vec_named(env).expect("encode push");
+    let bytes = rmp_serde::to_vec(&(
+        3u8,
+        shamir_query_types::subscription_wire::SubscriptionPush {
+            kind: shamir_query_types::subscription_wire::PushKind::Event,
+            sub: env.sub,
+            seq: env.seq,
+            data: env.data.clone(),
+            gap_at: env.gap_at,
+        },
+    ))
+    .expect("encode numeric push role");
     write_frame(server_out, &bytes).await.expect("write push");
 }
 
 async fn write_response(server_out: &mut (impl AsyncWrite + Unpin), rid: u32, payload: &[u8]) {
-    let bytes = ResponseEnvelope::ok(Some(rid), payload.to_vec())
-        .to_msgpack()
-        .expect("encode envelope");
+    assert!(rid < 128 && payload.len() < 256, "fixture uses fixint/bin8");
+    let mut bytes = vec![0x93, 0x01, rid as u8, 0xc4, payload.len() as u8];
+    bytes.extend_from_slice(payload);
     write_frame(server_out, &bytes).await.expect("write frame");
 }
 
@@ -107,7 +118,7 @@ async fn ddl_unknown_and_unsupported_are_distinct() {
         } else {
             DbResponse::DdlOpStatus { status: None }
         };
-        let payload = rmp_serde::to_vec_named(&response).expect("response");
+        let payload = wire_encode(&response).expect("numeric response");
         write_response(
             &mut server.server_out,
             envelope.request_id.unwrap(),
@@ -146,13 +157,12 @@ async fn request_id_exhaustion_closes_without_reuse() {
             CloseCause::RequestIdExhausted
         ))
     ));
-    let _ = write_frame(
-        &mut server.server_out,
-        &ResponseEnvelope::ok(Some(u32::MAX - 1), pong_payload())
-            .to_msgpack()
-            .unwrap(),
-    )
-    .await;
+    let response_body = pong_payload();
+    let mut response = vec![0x93, 0x01, 0xce];
+    response.extend_from_slice(&(u32::MAX - 1).to_be_bytes());
+    response.extend_from_slice(&[0xc4, response_body.len() as u8]);
+    response.extend_from_slice(&response_body);
+    let _ = write_frame(&mut server.server_out, &response).await;
     assert!(matches!(
         client.ping().await,
         Err(ClientError::ConnectionClosed(
@@ -735,18 +745,21 @@ fn rv_client_e16a04e5_roundtrip_serialize_uses_borrowed_request_bytes() {
     // Cards RV-CLIENT-E16A04E5 / RV-CLIENT-35A189A9 / RV-TRANSPORT-TCP-79910BA5:
     // the roundtrip serializes the borrowed envelope against the OWNED
     // thread-local scratch slots (`mem`-take style `take()` out of the
-    // `RefCell`, borrow released before any `.await`), via the typed-source
-    // `encode_named_into` helper, with no clone of the request bytes.
+    // `RefCell`, borrow released before any `.await`), via the codec-aware
+    // `encode_request_into` helper (Named uses `encode_named_into`; Numeric
+    // uses `wire_encode`), with no clone of the request bytes.
     assert!(serializer.contains("REQ_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut()))"));
     assert!(
         serializer.contains("REQ_BODY_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut()))")
     );
     assert!(serializer.contains("RequestEnvelopeRef"));
-    assert!(serializer.contains("encode_named_into"));
+    assert!(serializer.contains("encode_request_into"));
     // The frame prefix is patched in place — no second/third frame buffer.
     assert!(serializer.contains("framed_vec[0..4].copy_from_slice(&len)"));
     assert!(!serializer.contains("buf.clone()"));
-    assert!(!serializer.contains("to_msgpack"));
+    // The borrowed envelope writer is itself named `to_msgpack`; what must not
+    // appear is the owned envelope constructor.
+    assert!(!serializer.contains("RequestEnvelope::new"));
 }
 
 // The former source-text checks were removed because they asserted mutex
@@ -765,7 +778,7 @@ async fn rv_client_b80c0d09_real_subscription_fifo_flush_count_and_shutdown() {
             .await
             .expect("ping frame");
         let request: shamir_connect::common::envelope::RequestEnvelope =
-            rmp_serde::from_slice(&frame).expect("decode ping");
+            RequestEnvelope::from_msgpack(&frame).expect("decode ping");
         write_response(
             &mut ends.server_out,
             request.request_id.expect("rid"),
@@ -788,7 +801,7 @@ async fn rv_client_b80c0d09_real_subscription_fifo_flush_count_and_shutdown() {
             .await
             .expect("second ping frame");
         let request: shamir_connect::common::envelope::RequestEnvelope =
-            rmp_serde::from_slice(&frame).expect("decode second ping");
+            RequestEnvelope::from_msgpack(&frame).expect("decode second ping");
         write_response(
             &mut ends.server_out,
             request.request_id.expect("rid"),
@@ -826,7 +839,7 @@ async fn rv_client_b80c0d09_real_early_budget_reuse_and_shutdown_count() {
             .await
             .expect("ping frame");
         let req: shamir_connect::common::envelope::RequestEnvelope =
-            rmp_serde::from_slice(&frame).expect("decode ping");
+            RequestEnvelope::from_msgpack(&frame).expect("decode ping");
         write_response(
             &mut ends.server_out,
             req.request_id.expect("rid"),
@@ -846,7 +859,7 @@ async fn rv_client_b80c0d09_real_early_budget_reuse_and_shutdown_count() {
             .await
             .expect("ping frame");
         let req: shamir_connect::common::envelope::RequestEnvelope =
-            rmp_serde::from_slice(&frame).expect("decode ping");
+            RequestEnvelope::from_msgpack(&frame).expect("decode ping");
         write_response(
             &mut ends.server_out,
             req.request_id.expect("rid"),

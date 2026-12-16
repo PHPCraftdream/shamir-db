@@ -93,15 +93,21 @@ describe('hostile: byte substitutions 00/ff/7f/80 at every offset', () => {
     const first = accepts[0];
     const input = first === undefined ? undefined : bytesOfHex(first.hex);
     const meta = metaAt('corpus-integrity', 0, input?.[0]);
+    // Recomputed from the shared Rust JSON/text fixture (the SAME
+    // `numeric_vectors.json` the Rust `vector_tests.rs` asserts): the
+    // subscription-path merge left the corpus at 681 vectors (468 accept /
+    // 213 reject); the replication merge appends 3 `ReplicatedEvent` accepts
+    // + 1 reject = 688 total / 474 accept / 214 reject (CI: vectors 681→688,
+    // rejects 213→214 — NOT the stale 471/214 claim, which summed to 685).
     expect(
       corpusSize,
-      `corpus size mismatch: expected 681 vectors, got ${corpusSize}; ` +
+      `corpus size mismatch: expected 688 vectors, got ${corpusSize}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(681);
+    ).toBe(688);
     expect(
       accepts.length,
-      `accept seed count mismatch: expected 468, got ${accepts.length}; ` +
+      `accept seed count mismatch: expected 474, got ${accepts.length}; ` +
         `${diagnostic(meta, input)}`,
-    ).toBe(468);
+    ).toBe(474);
   });
 });

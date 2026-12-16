@@ -102,12 +102,28 @@ export function projectTaggedEnum(tag: string, value: unknown): unknown {
   return out;
 }
 
+/**
+ * The Rust `Option` members of `TransactionInfo`
+ * (`transaction_info.rs`): serde `skip_serializing_if = "Option::is_none"`
+ * omits them on the named side, but the numeric adapter's decoder
+ * synthesizes `null` for every absent member — a null must be DROPPED,
+ * not passed through, or `validateTransactionVisibility` treats it as a
+ * present-but-malformed value on valid aborted/indeterminate outcomes.
+ * `tx_id`/`status`/`materialized` are required (never null).
+ */
+const TRANSACTION_INFO_OPTIONS: ReadonlySet<string> = new Set([
+  'reason', 'abort_code', 'error', 'snapshot_version', 'commit_version', 'visibility',
+]);
+
 /** Project the `TransactionInfo` adapter form (`visibility` is tagged). */
 export function projectTransactionInfo(value: unknown): unknown {
   if (!isRecord(value)) return value;
-  const visibility = value['visibility'];
-  if (visibility === undefined) return value;
-  return { ...value, visibility: projectTaggedEnum('state', visibility) };
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item === null && TRANSACTION_INFO_OPTIONS.has(key)) continue;
+    out[key] = key === 'visibility' ? projectTaggedEnum('state', item) : item;
+  }
+  return out;
 }
 
 /** Project one decoded `QueryRecord` (a row, an id-byte record or a typed reply). */
@@ -136,12 +152,20 @@ export function projectQueryResult(value: unknown): unknown {
       // serde skips an absent Option on the named side: drop, never emit.
       continue;
     }
+    // `skip_serializing_if`: `skipped == false` and an empty `corrupt_records`
+    // are absent on the named path.
+    if (field.wire === 'skipped' && raw === false) continue;
+    if (field.wire === 'corrupt_records' && Array.isArray(raw) && raw.length === 0) continue;
     if (field.wire === 'records' && Array.isArray(raw)) {
       out[field.wire] = raw.map((item) => projectRecord(item));
       continue;
     }
     if (field.wire === 'value') {
       out[field.wire] = projectData(raw);
+      continue;
+    }
+    if (field.wire === 'receipt') {
+      out[field.wire] = projectTransactionInfo(raw);
       continue;
     }
     if (field.wire === 'ddl_status') {

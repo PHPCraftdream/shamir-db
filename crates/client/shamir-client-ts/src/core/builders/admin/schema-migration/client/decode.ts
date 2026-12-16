@@ -232,7 +232,7 @@ function optionalString(
   where: string,
 ): string | undefined {
   const value = record[key];
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') {
     throw shapeError(`${where}.${key}`, 'a string or absence');
   }
@@ -271,7 +271,9 @@ function optionalU64(
   where: string,
 ): bigint | undefined {
   const value = record[key];
-  return value === undefined ? undefined : u64(value, `${where}.${key}`);
+  return value === undefined || value === null
+    ? undefined
+    : u64(value, `${where}.${key}`);
 }
 
 function u64Field(record: Record<string, unknown>, key: string, where: string): bigint {
@@ -293,6 +295,7 @@ function optionalStringArray(
   if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
     throw shapeError(`${where}.${key}`, 'an array of strings or absence');
   }
+  if (value.length === 0) return undefined;
   return value as readonly string[];
 }
 
@@ -336,7 +339,9 @@ function optionalChecksum32(
   where: string,
 ): Uint8Array | undefined {
   const value = record[key];
-  return value === undefined ? undefined : checksum32(value, `${where}.${key}`);
+  return value === undefined || value === null
+    ? undefined
+    : checksum32(value, `${where}.${key}`);
 }
 
 /**
@@ -404,6 +409,7 @@ function appliedArray(
   if (!Array.isArray(value)) {
     throw shapeError(`${where}.applied`, 'an array or absence');
   }
+  if (value.length === 0) return undefined;
   return value.map((entry, index) => appliedEntry(entry, `${where}.applied[${index}]`));
 }
 
@@ -412,7 +418,7 @@ function inFlight(
   where: string,
 ): SchemaMigrationInFlightResult | undefined {
   const value = record.in_flight;
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   const flight = object(value, `${where}.in_flight`);
   const fence = optionalU64(flight, 'fence_generation', `${where}.in_flight`);
   if (fence === undefined) {
@@ -664,9 +670,10 @@ export function decodeMigrationPlan(
     }
     warnings = warningsRaw as readonly SchemaMigrationWarning[];
   }
+  if (warnings !== undefined && warnings.length === 0) warnings = undefined;
   const recoverySummary = optionalString(value, 'recovery_summary', where);
   const fence = value.requires_server_wide_fence;
-  if (fence !== undefined && typeof fence !== 'boolean') {
+  if (fence !== undefined && fence !== null && typeof fence !== 'boolean') {
     throw shapeError(`${where}.requires_server_wide_fence`, 'a boolean or absence');
   }
   return {
@@ -678,7 +685,7 @@ export function decodeMigrationPlan(
     ...(totalWorkBound !== undefined ? { total_work_bound: totalWorkBound } : {}),
     ...(warnings !== undefined ? { warnings } : {}),
     ...(recoverySummary !== undefined ? { recovery_summary: recoverySummary } : {}),
-    ...(fence !== undefined ? { requires_server_wide_fence: fence } : {}),
+    ...(typeof fence === 'boolean' ? { requires_server_wide_fence: fence } : {}),
   };
 }
 

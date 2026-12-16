@@ -22,8 +22,9 @@ use serde::de::DeserializeOwned;
 use shamir_query_builder::application_schema_status;
 use shamir_query_builder::batch::Batch;
 use shamir_query_types::admin::types::schema_migration::{
-    SchemaMigrationAppliedEntry, SchemaMigrationChecksumValidation, SchemaMigrationErrorCode,
-    SchemaMigrationStatusRequest, SchemaMigrationStatusResult, SchemaMigrationTarget,
+    SchemaMigrationAppliedEntry, SchemaMigrationApplyResult, SchemaMigrationChecksumValidation,
+    SchemaMigrationErrorCode, SchemaMigrationPlanResult, SchemaMigrationStatusRequest,
+    SchemaMigrationStatusResult, SchemaMigrationTarget,
 };
 use shamir_query_types::batch::{BatchOp, BatchResponse};
 use shamir_query_types::read::{QueryRecord, TypedReplyDto};
@@ -248,6 +249,37 @@ pub(super) async fn execute_admin(
         .await
 }
 
+pub(super) trait AdminTypedReply: DeserializeOwned + Sized {
+    fn from_typed_reply(reply: &TypedReplyDto) -> Option<Self>;
+}
+
+impl AdminTypedReply for SchemaMigrationApplyResult {
+    fn from_typed_reply(reply: &TypedReplyDto) -> Option<Self> {
+        match reply {
+            TypedReplyDto::SchemaMigrationApplyResult(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl AdminTypedReply for SchemaMigrationPlanResult {
+    fn from_typed_reply(reply: &TypedReplyDto) -> Option<Self> {
+        match reply {
+            TypedReplyDto::SchemaMigrationPlanResult(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl AdminTypedReply for SchemaMigrationStatusResult {
+    fn from_typed_reply(reply: &TypedReplyDto) -> Option<Self> {
+        match reply {
+            TypedReplyDto::SchemaMigrationStatusResult(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// Decode the typed admin payload out of the response's single record.
 ///
 /// NUMERIC replies must carry the expected typed reply record at the slot:
@@ -262,7 +294,7 @@ pub(super) async fn execute_admin(
 /// visitor of fixed-size arrays, exactly as `rmp-serde` 1.3.1 presents bin
 /// in `deserialize_tuple`. A typed record on a named reply is refused: the
 /// two decoders never mix on one body.
-pub(super) fn admin_record<T: DeserializeOwned>(
+pub(super) fn admin_record<T: AdminTypedReply>(
     response: &BatchResponse,
     alias: &str,
     codec: BodyCodec,
@@ -273,7 +305,14 @@ pub(super) fn admin_record<T: DeserializeOwned>(
     let record = result.records.first().ok_or_else(|| {
         ClientError::Protocol(format!("{alias} result carries no payload record"))
     })?;
-    if let QueryRecord::TypedReply(_) = record {
+    if let QueryRecord::TypedReply(reply) = record {
+        if codec == BodyCodec::Numeric {
+            return T::from_typed_reply(reply).ok_or_else(|| {
+                ClientError::Protocol(format!(
+                    "{alias} numeric payload is not the expected typed reply record"
+                ))
+            });
+        }
         return Err(ClientError::Protocol(format!(
             "{alias} named payload is not a direct record"
         )));

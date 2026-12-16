@@ -80,6 +80,8 @@ QueryRecord	manual_serialize
 QueryResult.field.op_id	with
 RenameIndexOp.field.request_id	with
 ReplResponse.variant.Pull.field.events	with
+ReplicatedRecordChange.field.key	with
+ReplicatedRecordChange.field.value	with
 ResetShapeStatsReq	manual_deserialize
 ResetShapeStatsReq	manual_serialize
 SchemaMigrationAppliedEntry.field.checksum	with

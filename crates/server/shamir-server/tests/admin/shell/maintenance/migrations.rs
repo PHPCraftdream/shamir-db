@@ -17,6 +17,7 @@ use shamir_query_types::admin::types::schema_migration::{
     canonical_body_checksum, SchemaMigrationApplyRequest, SchemaMigrationBody,
     SchemaMigrationPredecessor, SchemaMigrationSubmission, SchemaMigrationTarget,
 };
+use shamir_query_types::read::{QueryRecord, TypedReplyDto};
 use shamir_types::types::record_id::RecordId;
 
 use super::harness::{
@@ -109,16 +110,13 @@ fn apply_migration(fixture: &ShellFixture, identity: &str) {
             1,
             "a result record, not an error, is required"
         );
-        assert_eq!(
-            result.records[0].get_value_str("migration_id"),
-            Some(MIGRATION_ID),
-            "id"
-        );
-        assert_eq!(
-            result.records[0].get_value_str("status"),
-            Some("applied"),
-            "status"
-        );
+        let QueryRecord::TypedReply(TypedReplyDto::SchemaMigrationApplyResult(receipt)) =
+            &result.records[0]
+        else {
+            panic!("apply returns the schema-migration receipt");
+        };
+        assert_eq!(receipt.migration_id, MIGRATION_ID, "id");
+        assert_eq!(receipt.status, "applied", "status");
         client.close().await;
     });
 }

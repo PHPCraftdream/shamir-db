@@ -12,6 +12,7 @@ import { decode as decodeWire, encode as encodeWire } from '@msgpack/msgpack';
 import type { LoginHttp } from '../core.js';
 import type { TokenPlatform, TokenSocket, TokenSocketCloseEvent } from '../../platform/token/types.js';
 import { decodeTokenPayload, encodeTokenPayload } from '../../core/protocol/token/ws.js';
+import { decodeDbRequest } from '../../core/support/wire-dict/root/request.js';
 import { encodeDbResponse } from '../../core/support/wire-dict/root/response.js';
 import { decodeRequestEnvelope } from '../../core/support/wire-dict/adapters/impl/c4d/session-envelope.js';
 import { mockSessionEnvelope } from '../../core/support/wire-dict/__tests__/numeric-envelope.js';
@@ -70,7 +71,7 @@ class Socket implements TokenSocket {
     const decoded = decodeTokenPayload(data);
     if (!Array.isArray(decoded)) return; // browser token binding frame
     const outer = decodeRequestEnvelope(data);
-    const req = decodeTokenPayload(outer.req) as { op?: string };
+    const req = decodeDbRequest(outer.req) as { op?: string };
     if (req.op === 'ping') this.deliver({ rid: outer.requestId, res: encodeDbResponse({ kind: 'pong' }) });
   }
   onMessage(handler: (data: Uint8Array) => void): void { this.handler = handler; for (const data of this.early.splice(0)) handler(data); }

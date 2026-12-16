@@ -170,11 +170,15 @@ async fn connect_once_ping_rejects_typed_non_pong_on_200() {
         client.close().await;
 
         let client = connect(addr).await;
-        client
+        let ordinary_err = client
             .ping()
             .await
-            .expect("default SDK ping accepts HTTP 200");
+            .expect_err("ordinary connect also rejects typed non-Pong");
         client.close().await;
+        assert!(matches!(
+            ordinary_err,
+            ClientError::Protocol(message) if message == "expected Pong response"
+        ));
         err
     })
     .await;
@@ -271,9 +275,8 @@ async fn execute_returns_batch_response() {
 #[tokio::test]
 async fn ping_get_carries_the_selector_only_for_numeric_clients() {
     let heads: HeadLog = Arc::new(Mutex::new(Vec::new()));
-    // The body is the numeric Pong byte: `ping()` on `connect` clients
-    // maps by HTTP status only, so it accepts either codec's Pong here —
-    // this test proves the HEAD, not the body decode.
+    // The body is a numeric Pong byte. Both clients decode it successfully;
+    // this test proves only the GET selector header.
     let addr = spawn_fake_recording("200 OK", vec![0x00], Some(Arc::clone(&heads))).await;
 
     let numeric = TokenHttpClient::connect(options(addr).with_body_codec(BodyCodec::Numeric))
@@ -282,7 +285,9 @@ async fn ping_get_carries_the_selector_only_for_numeric_clients() {
     numeric.ping().await.expect("numeric ping");
     numeric.close().await;
 
-    let named = connect(addr).await;
+    let named = TokenHttpClient::connect(options(addr).with_body_codec(BodyCodec::Named))
+        .await
+        .expect("named connect");
     named.ping().await.expect("named ping");
     named.close().await;
 

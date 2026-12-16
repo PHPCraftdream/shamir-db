@@ -3,8 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-#[cfg(test)]
-use shamir_connect::common::push_envelope::PushEnvelope;
 use shamir_connect::common::push_envelope::PushKind;
 use shamir_connect::server::conn_services::PushSink;
 use shamir_db::access::Actor;
@@ -239,16 +237,17 @@ pub(crate) async fn push_required(
         }
     }
 
-    let sc = PushEnvelope {
-        push: PushKind::SlowConsumer,
-        sub: sub_id,
-        seq: seq.load(Ordering::Relaxed),
-        data: None,
-        gap_at: None,
-    };
-    if let Ok(sc_frame) = encode_reply(&sc, BodyCodec::Named) {
+    let slow_consumer_frame = encode_outer_frame(
+        PushKind::SlowConsumer,
+        sub_id,
+        seq.load(Ordering::Relaxed),
+        None,
+        None,
+        BodyCodec::Numeric,
+    );
+    if let Ok(frame) = slow_consumer_frame {
         // Terminal notification only: rejection cannot keep the bridge alive.
-        if push.try_push(sc_frame).is_ok() {
+        if push.try_push(frame).is_ok() {
             seq.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -266,14 +265,14 @@ pub(crate) async fn try_push_event(
     seq: &AtomicU64,
     data: &[u8],
 ) -> bool {
-    let envelope = PushEnvelopeRef {
-        push: PushKind::Event,
-        sub: sub_id,
-        seq: seq.load(Ordering::Relaxed),
-        data: Some(data),
-        gap_at: None,
-    };
-    let frame = match encode_reply(&envelope, BodyCodec::Named) {
+    let frame = match encode_outer_frame(
+        PushKind::Event,
+        sub_id,
+        seq.load(Ordering::Relaxed),
+        Some(data),
+        None,
+        BodyCodec::Numeric,
+    ) {
         Ok(frame) => frame,
         Err(error) => {
             tracing::warn!(sub_id, %error, "event serialization failed - closing subscription");

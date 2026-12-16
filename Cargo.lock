@@ -4285,6 +4285,7 @@ dependencies = [
  "async-trait",
  "bench-scale-tool",
  "log",
+ "rmp-serde",
  "rustix 1.1.6",
  "scc",
  "sha2 0.11.1",

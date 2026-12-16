@@ -2,7 +2,7 @@ use super::super::http_rest::common::Harness;
 use super::common::{raw_response, upgrade};
 use super::session_loop::{open_native, send_request};
 use futures_util::{SinkExt, StreamExt};
-use shamir_connect::common::envelope::{RequestEnvelope, ResponseEnvelope};
+use shamir_connect::common::envelope::{ErrorEnvelope, RequestEnvelope, ResponseEnvelope};
 use shamir_connect::server::token::{parse_token, TokenId, TokenMode};
 use shamir_query_builder::{batch::Batch, Query};
 use shamir_query_types::wire::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
@@ -14,12 +14,6 @@ use tokio::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 use zeroize::Zeroizing;
-
-#[derive(serde::Deserialize)]
-struct ErrorWire {
-    rid: u32,
-    error: String,
-}
 
 fn token_id(token: &str) -> TokenId {
     parse_token(token.as_bytes()).expect("canonical token").id
@@ -204,12 +198,13 @@ async fn caps_and_sid_isolation(harness: &Harness) {
     assert!(foreign_cap_headers
         .to_ascii_lowercase()
         .contains("retry-after: 1"));
-    let body = rmp_serde::to_vec_named(&RequestEnvelope::new(
-        foreign_sid,
-        Some(9),
-        shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).unwrap(),
-    ))
-    .unwrap();
+    let body = RequestEnvelope {
+        session_id: foreign_sid.to_vec(),
+        request_id: Some(9),
+        req: shamir_query_types::wire::codec::wire_encode(&DbRequest::Ping).unwrap(),
+    }
+    .to_msgpack()
+    .expect("encode foreign sid request");
     first
         .send(Message::Binary(body.into()))
         .await
@@ -625,13 +620,9 @@ async fn frame_close_cases(harness: &Harness) {
     else {
         panic!("expected invalid-envelope binary reply");
     };
-    let reply: std::collections::BTreeMap<String, String> =
-        rmp_serde::from_slice(&reply).expect("invalid-envelope reply map");
-    assert_eq!(reply.len(), 1);
-    assert_eq!(
-        reply.get("error").map(String::as_str),
-        Some("invalid_envelope")
-    );
+    let reply = ErrorEnvelope::from_msgpack(&reply).expect("invalid-envelope error envelope");
+    assert_eq!(reply.request_id, None);
+    assert_eq!(reply.error, "invalid_envelope");
     close_socket(&mut malformed_socket).await;
 
     let (mut invalid_request_socket, sid, _) = open_native(harness.addr(), &token).await;
@@ -654,16 +645,11 @@ async fn frame_close_cases(harness: &Harness) {
     else {
         panic!("expected invalid-request binary reply");
     };
-    let reply: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        rmp_serde::from_slice(&reply_bytes).expect("invalid-request reply map");
-    assert_eq!(
-        reply.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["error", "rid"]
-    );
-    let reply: ErrorWire =
-        rmp_serde::from_slice(&reply_bytes).expect("invalid-request reply fields");
-    assert_eq!(reply.rid, 91);
-    assert_eq!(reply.error, "invalid_request");
+    let response = ErrorEnvelope::from_msgpack(&reply_bytes)
+        .expect("invalid request is refused with the positional role-2 error envelope");
+    assert_eq!(response.request_id, Some(91));
+    assert_eq!(response.error, "invalid_request");
+
     close_socket(&mut invalid_request_socket).await;
 }
 
