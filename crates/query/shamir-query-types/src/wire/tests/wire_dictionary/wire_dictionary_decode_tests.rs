@@ -24,7 +24,7 @@ fn field_id(value: u64) -> crate::read::FieldId {
 }
 
 use crate::admin::{CreateIndexOp, CreateTableOp};
-use crate::batch::{BatchLimits, BatchRequest, IsolationLevel, QueryEntry, ResultEncoding};
+use crate::batch::{BatchLimits, BatchRequest, IsolationLevel, QueryEntry};
 use crate::ops::subscribe::DeliverMode;
 use crate::validator::WriteOp;
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -545,7 +545,7 @@ fn batch_request_rejects_out_of_range_integer_key_numeric_to_numeric() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::Name,
+        scopes: Vec::new(),
     };
     assert_eq!(wire_decode::<BatchRequest>(&control).unwrap(), expected);
 }
@@ -573,7 +573,7 @@ fn batch_request_accepts_in_range_single_string_key() {
         return_only: None,        // key 9 absent → default
         limits: BatchLimits::default(), // key 10 absent → default
         interner_epochs: TMap::default(), // key 11 absent → default
-        result_encoding: ResultEncoding::Name, // key 12 absent → default
+        scopes: Vec::new(), // member 13 absent → empty inherited table
     };
     assert_indexed_matches_named(&buf, &expected);
 }

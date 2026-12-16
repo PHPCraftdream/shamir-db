@@ -3,7 +3,7 @@
 use shamir_collections::TMap;
 use shamir_types::mpack;
 
-use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp, ResultEncoding};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, ForEachOp};
 use crate::filter::FilterValue;
 use crate::read::{BindingSlot, FieldId, NavStep, OpSlot};
 use crate::wire::codec::{wire_decode, wire_encode};
@@ -22,7 +22,7 @@ fn empty_inner_batch() -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

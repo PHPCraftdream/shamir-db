@@ -132,7 +132,7 @@ fn batch_with(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

@@ -112,8 +112,6 @@ fn select_expr_supported_variants_have_exact_numeric_bytes() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Expected {
     InvalidIdentifier,
-    InvalidShape,
-    MultipleEntries,
     Decode,
 }
 
@@ -124,9 +122,7 @@ fn assert_error(bytes: &[u8], expected: Expected) {
         (
             StrictIdsError::InvalidIdentifier,
             Expected::InvalidIdentifier
-        ) | (StrictIdsError::InvalidShape, Expected::InvalidShape)
-            | (StrictIdsError::MultipleEntries, Expected::MultipleEntries)
-            | (StrictIdsError::Decode(_), Expected::Decode)
+        ) | (StrictIdsError::Decode(_), Expected::Decode)
     );
     assert!(
         matches,
@@ -136,12 +132,13 @@ fn assert_error(bytes: &[u8], expected: Expected) {
 
 #[test]
 fn select_expr_requires_unsigned_numeric_ids_and_well_formed_single_entry_payloads() {
-    // Empty/scalar/array outer shapes and a bare payload id are not variant maps.
+    // `SelectExpr` decodes through `deserialize_any` + a map-only visitor:
+    // nil, arrays and scalars miss `visit_map` (invalid-type) and land in the
+    // generic Decode class, like the empty map's custom error.
     assert_error(&[0x80], Expected::Decode);
-    // Nil is not a map at all, so it is a decode error like the empty map.
     assert_error(&[0xc0], Expected::Decode);
-    assert_error(&[0x90], Expected::InvalidShape);
-    assert_error(&[0x00], Expected::InvalidShape);
+    assert_error(&[0x90], Expected::Decode);
+    assert_error(&[0x00], Expected::Decode);
 
     // Signed zero and a string key are not accepted variant identifiers.
     assert_error(&[0x81, 0xd0, 0x00, 0xc0], Expected::InvalidIdentifier);
@@ -149,16 +146,19 @@ fn select_expr_requires_unsigned_numeric_ids_and_well_formed_single_entry_payloa
     // Variant id 6 is outside SelectExpr's source ids 0..5.
     assert_error(&[0x81, 0x06, 0xc0], Expected::Decode);
 
-    // Both duplicate and distinct trailing map entries violate the one-entry contract.
+    // Duplicate and distinct trailing map entries both fail the visitor's
+    // exactly-one-entry check, which is a custom error -> Decode class (the
+    // `MultipleEntries` variant is reserved for the EXTERNAL_ENUM_* message,
+    // which this hand-written visitor never emits).
     assert_error(
         &[
             0x82, 0x04, 0x81, 0x00, 0x91, 0x11, 0x04, 0x81, 0x00, 0x91, 0x12,
         ],
-        Expected::MultipleEntries,
+        Expected::Decode,
     );
     assert_error(
         &[0x82, 0x04, 0x81, 0x00, 0x91, 0x11, 0x05, 0x81, 0x00, 0xc0],
-        Expected::MultipleEntries,
+        Expected::Decode,
     );
 
     // A valid numeric Field key with an invalid value shape fails its FieldTarget payload decode.

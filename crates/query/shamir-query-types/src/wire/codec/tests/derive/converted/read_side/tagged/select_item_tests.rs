@@ -31,8 +31,12 @@ fn select_item_supported_variants_have_exact_numeric_bytes() {
                 },
                 alias: crate::read::OutputSlot(0),
             },
+            // Variant 6 payload: {0: expr, 1: alias}. The expr is the full
+            // SelectExpr literal frame {5: {0: {2: 5}}} — the LiteralPayload
+            // value wrapper `{0: ...}` around SelectExprValue is part of the
+            // wire frame and must not be omitted.
             vec![
-                0x81, 0x06, 0x82, 0x00, 0x81, 0x05, 0x81, 0x02, 0x05, 0x01, 0x00,
+                0x81, 0x06, 0x82, 0x00, 0x81, 0x05, 0x81, 0x00, 0x81, 0x02, 0x05, 0x01, 0x00,
             ],
         ),
     ];

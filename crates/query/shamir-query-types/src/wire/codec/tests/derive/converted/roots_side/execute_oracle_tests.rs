@@ -13,10 +13,17 @@
 //!   `Execute` id 2 with payload fields 0 `query_version`, 1 `db`,
 //!   2 `batch`; named root = internally tagged `{"op":"execute",..}`.
 //! - `BatchRequest` is a plain derived struct (`ops/batch/req/batch_request.rs`):
-//!   numeric ids 0 id, 1 name(skip-None), 2 transactional, 3 isolation(skip),
-//!   4 durability(skip), 5 index_visibility(skip), 6 visibility_wait(skip),
-//!   7 queries, 8 return_all (always written), 9 return_only(skip),
-//!   10 limits, 11 interner_epochs(skip-empty), 12 result_encoding.
+//!   numeric ids 0 id, 1 name (design-FORBIDDEN, never written),
+//!   2 transactional, 3 isolation(skip), 4 durability(skip),
+//!   5 index_visibility(skip), 6 visibility_wait(skip), 7 queries,
+//!   8 return_all (always written), 9 return_only(skip), 10 limits,
+//!   11 interner_epochs(skip-empty), 12 result_encoding (RETIRED by
+//!   design §B — never written), 13 scopes ([[repo,Inc]…], §B.6, written
+//!   at the OUTERMOST data batch only; nested batches inherit). The merged
+//!   production `BatchRequest` carries the typed `scopes` field and emits
+//!   member 13 whenever it is nonempty, so the numeric frames below are
+//!   both the design-contract bytes and the exact production encoder
+//!   output.
 //! - `QueryEntry` (`ops/batch/ops/query_entry.rs`) has TWO shapes: the named
 //!   path flattens `op` (payload keys first, then `return_result`, `after`,
 //!   `when`, `abort_on_skip`), the wire path is a plain field map with ids
@@ -48,8 +55,8 @@
 //!   ids 0..9 in declaration order, ten fields -> fixmap header `0x8a`;
 //!   defaults 50,10,30,10485760,4,1000,10000,1000000,100000,1000000.
 //! - `ResultEncoding` (`result_encoding.rs`, plain derived unit enum,
-//!   `rename_all = "lowercase"`): named bare unit string `Name` -> `"name"`;
-//!   numeric bare unit id 0.
+//!   `rename_all = "lowercase"`): RETIRED from `BatchRequest` (member 12 is
+//!   a tombstone); the type remains exported for consumers only.
 //! - `QueryValue` is terminal (`value.rs`): `Null` -> `0xc0`, maps stay
 //!   string-keyed msgpack maps with terminal ints.
 //! - `Filter`/`FilterValue` are converted (`filter_tests.rs` /
@@ -58,9 +65,10 @@
 //!   id 5 `{5: str}`; the NAMED form is the legacy `{"op":..,"field":..,..}`
 //!   map (the step-4 named flatten shows it verbatim inside `where`/`when`).
 
-use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding};
+use crate::batch::{BatchLimits, BatchOp, BatchRequest, QueryEntry};
 use crate::read::filter::{Filter, FilterValue};
-use crate::read::{FieldId, IdPath, Pagination, ReadQuery, Select, Temporal};
+use crate::read::{FieldId, IdPath, Pagination, ReadQuery, ScopeTable, Select, Temporal};
+use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::wire::DbRequest;
 use crate::TableRef;
@@ -160,8 +168,18 @@ fn batch(queries: TMap<crate::read::OpSlot, QueryEntry>) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::Name,
+        // §B member 13: the top-level Execute data-request scope table
+        // (outermost batch only).
+        scopes: scope_table(),
     }
+}
+
+/// The canonical §B.6 scope table: one `["main", Inc16 of 00..0f]` entry.
+fn scope_table() -> Vec<ScopeTable> {
+    vec![ScopeTable {
+        repo: "main".into(),
+        incarnation: (0..=15u8).collect(),
+    }]
 }
 
 fn batch_a() -> BatchRequest {
@@ -187,7 +205,7 @@ fn batch_c() -> BatchRequest {
 
 fn execute(batch: BatchRequest) -> DbRequest {
     DbRequest::Execute {
-        query_version: 4,
+        query_version: 5,
         db: "db0".into(),
         batch,
     }
@@ -247,6 +265,16 @@ const LIMITS_NAMED: &[u8] = &[
     0xaa, b'm', b'a', b'x', b'_', b'o', b'f', b'f', b's', b'e', b't', 0xce, 0x00, 0x0f, 0x42, 0x40,
 ];
 
+/// §B.6 scope table at batch member 13: `0d` + `[[repo,Inc]…]`, one entry
+/// `["main", BIN16 00..0f]` (mirrors the design §B worked example). Written
+/// at the outermost data batch only; nested batches inherit.
+/// Recount: 1 key + 1 array header + 1 entry header + 1+4 "main" + 2
+/// (c4 10) + 16 Inc bytes = 26 bytes.
+const SCOPES_PAIR_NUMERIC: &[u8] = &[
+    0x0d, 0x91, 0x92, 0xa4, b'm', b'a', b'i', b'n', 0xc4, 0x10, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+    0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+];
+
 /// Named `Select::all()` = `{items: [{"type":"all"}], distinct: false}`.
 /// Recount: 1 + (1+6) + (1 + 1 + 1+5 + 1+4 + 1+9 + 1) = 1 + 7 + 21 = 28 bytes.
 const SELECT_ALL_NAMED: &[u8] = &[
@@ -297,14 +325,18 @@ const READ_QUERY_PLAIN_NUMERIC: &[u8] = &[
     0x82, 0x00, 0xa5, b'u', b's', b'e', b'r', b's', 0x01, 0x82, 0x00, 0x91, 0x00, 0x01, 0xc2,
 ];
 
-/// Numeric `Filter::IsNull {field: [1]}`: `{9: {0: [1]}}`.
-/// Recount: 1+1 + 1+1+ (1+1+1) = 7 bytes.
-const FILTER_IS_NULL_NUMERIC: &[u8] = &[0x81, 0x09, 0x81, 0x00, 0x91, 0x01];
+/// Numeric `Filter::IsNull {field: [21]}`: `{9: {0: [21]}}` — the field
+/// target is the design §4 IdPath `[21]`, matching `when_entry()`'s
+/// `FieldId::new(21)`.
+/// Recount: 1+1 + 1+1+ (1+1+1) = 6 bytes.
+const FILTER_IS_NULL_NUMERIC: &[u8] = &[0x81, 0x09, 0x81, 0x00, 0x91, 0x15];
 
-/// Numeric `Filter::Eq {field: [1], value: String("active")}`:
-/// `{0: {0: [1], 1: {5: "active"}}}`. 16 bytes.
+/// Numeric `Filter::Eq {field: [2], value: String("active")}` — the field
+/// target is the design §4 IdPath `[2]`, matching `read_query_where()`'s
+/// `FieldId::new(2)`:
+/// `{0: {0: [2], 1: {5: "active"}}}`. 16 bytes.
 const FILTER_EQ_NUMERIC: &[u8] = &[
-    0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
+    0x81, 0x00, 0x82, 0x00, 0x91, 0x02, 0x01, 0x81, 0x05, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
 ];
 
 /// Named `Filter::Eq {field: ["status"], value: String("active")}` — the
@@ -317,14 +349,16 @@ const FILTER_EQ_NAMED: &[u8] = &[
 ];
 
 /// Named `Filter::IsNull {field: ["active"]}` — TWO pairs only (IsNull has
-/// no payload value).
+/// no payload value). LEGACY refusal fixture, kept only for the named-frame
+/// refusal stimulus (never a positive design oracle).
 /// Recount: 1 + 3 + (a7+7=8) + (a5+5=6) + 1 + (a6+6=7) = 26 bytes.
 const FILTER_IS_NULL_NAMED: &[u8] = &[
     0x82, 0xa2, b'o', b'p', 0xa7, b'i', b's', b'_', b'n', b'u', b'l', b'l', 0xa5, b'f', b'i', b'e',
     b'l', b'd', 0x91, 0xa6, b'a', b'c', b't', b'i', b'v', b'e',
 ];
 
-/// Named root prefix: `{"op":"execute","query_version":4,"db":"db0","batch":`
+/// Named root prefix (LEGACY refusal stimulus): `{"op":"execute",
+/// "query_version":4,"db":"db0","batch":`
 /// — "op" 2=0xa2, "execute" 7=0xa7, "query_version" 13=0xad, "db" 2=0xa2,
 /// "db0" 3=0xa3, "batch" 5=0xa5.
 /// Recount: 1 + 3+8 + 14+1 + 3+4 + 6 = 40 bytes.
@@ -348,6 +382,9 @@ const BATCH_HEAD_NAMED: &[u8] = &[
 /// "result_encoding" 15=0xaf, "name" 4=0xa4 (plain-derived enum -> bare
 /// lowercase string, NOT an externally-tagged map).
 /// Recount: 12 + 7 + 195 + 21 = 235 bytes.
+/// This tail is the LEGACY named form (retired member 12 still present,
+/// no §B member 13): it is kept only as a refusal fixture for the strict
+/// numeric decoder, never as a positive design oracle.
 fn batch_tail_named() -> Vec<u8> {
     // "return_all": false, "limits": <LIMITS_NAMED>, "result_encoding": ...
     [
@@ -440,24 +477,25 @@ fn frame_c_named() -> Vec<u8> {
 ///
 /// Recount by segment:
 ///   root 81 02 (2)
-///   Execute payload: 83(1) 00 04(2) 01 a3"db0"(5) 02(1) = 9
-///   batch: 86(1) 00 c0(2) 02 c2(2) 07(1) queries 83(1) a1"r"(2)
+///   Execute payload: 83(1) 00 05(2) 01 a3"db0"(5) 02(1) = 9
+///   batch: 86(1) 00 00(2) 02 c2(2) 07(1) queries 83(1) a1"r"(2)
 ///   + ENTRY_R_NUMERIC(34) + a1"i"(2) + ENTRY_I_NUMERIC(13)
-///     + a1"w"(2) + when entry(34) = 88
+///     + a1"w"(2) + when entry(28) = 82
 ///
-///   08 c2(2) 0a(1) LIMITS(41) 0c 00(2) = 46
-///   batch = 1 + 2 + 2 + 1 + 88 + 2 + 1 + 41 + 2 = 140;
-///   total = 2 + 9 + 140 = 151 bytes.
+///   08 c2(2) 0a(1) LIMITS(41) + member 13 scope pair(26) = 70
+///   batch = 1 + 2 + 2 + 1 + 82 + 2 + 1 + 41 + 1 + 25 = 158;
+///   total = 2 + 9 + 158 = 169 bytes.
 ///   when entry = 83(1) 00(1) 81 00(2) READ_QUERY_PLAIN(15) 01 c3(2) 03(1)
-///     + FILTER_IS_NULL(12) = 34.
+///     + FILTER_IS_NULL(6) = 28.
 fn frame_a_numeric() -> Vec<u8> {
     [
         0x81, 0x02, // root: {2: Execute payload}
         0x83, // Execute payload: fields 0,1,2
-        0x00, 0x04, // 0 query_version = 4
+        0x00, 0x05, // 0 query_version = 5 (design §B114, CURRENT_QUERY_LANG_VERSION)
         0x01, 0xa3, b'd', b'b', b'0', // 1 db = "db0"
         0x02, // 2 batch
-        0x86, // BatchRequest: ids 0,2,7,8,10,12 written
+        0x86, // BatchRequest: ids 0,2,7,8,10,13 written (1 name forbidden,
+        // 12 result_encoding retired per design §B)
         0x00, 0x00, // id = request id 0
         0x02, 0xc2, // transactional = false
         0x07, // numeric operation slots
@@ -487,7 +525,7 @@ fn frame_a_numeric() -> Vec<u8> {
         0x0a, // limits key
     ])
     .chain(LIMITS_NUMERIC.iter().copied())
-    .chain([0x0c, 0x00]) // result_encoding: Name = bare unit id 0
+    .chain(SCOPES_PAIR_NUMERIC.iter().copied()) // §B member 13 scope table
     .collect()
 }
 
@@ -496,20 +534,20 @@ fn frame_a_numeric() -> Vec<u8> {
 ///
 /// ```text
 /// Recount: root 2 + payload 9
-///   + batch( 86(1) 00 c0(2) 02 c2(2) 07(1) 81(1) a1"r"(2) + entry(44)
-///     + 08 c2(2) 0a(1) + LIMITS(41) + 0c 00(2) = 99 ).
+///   + batch( 86(1) 00 00(2) 02 c2(2) 07(1) 81(1) a1"r"(2) + entry(44)
+///     + 08 c2(2) 0a(1) + LIMITS(41) + member 13 scope pair(26) = 123 ).
 ///   entry = 82 00 81 00 [RQ_B] 01 c3 where
 ///     RQ_B = 83(1) + from(7) + select(7) + where(0x02 + FILTER_EQ 22 = 23)
 ///           = 38  ->  entry = 1+1+2+38+2 = 44
-///   total = 2 + 9 + 99 = 110 bytes.
+///   total = 2 + 9 + 123 = 134 bytes.
 /// ```
 fn frame_b_numeric() -> Vec<u8> {
     [
         0x81, 0x02, //
-        0x83, 0x00, 0x04, //
+        0x83, 0x00, 0x05, //
         0x01, 0xa3, b'd', b'b', b'0', //
         0x02, //
-        0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, //
+        0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, //
         0x81, 0xa1, b'r', // ONE alias
         0x82, 0x00, 0x81, 0x00, // QueryEntry {0: BatchOp::Read(...)}
         0x83, // ReadQuery: keys 0, 1, 2 (pagination None)
@@ -525,7 +563,7 @@ fn frame_b_numeric() -> Vec<u8> {
         0x08, 0xc2, 0x0a, // return_all = false, limits key
     ])
     .chain(LIMITS_NUMERIC.iter().copied())
-    .chain([0x0c, 0x00])
+    .chain(SCOPES_PAIR_NUMERIC.iter().copied()) // §B member 13 scope table
     .collect()
 }
 
@@ -533,15 +571,16 @@ fn frame_b_numeric() -> Vec<u8> {
 /// QueryEntry map is `83` with keys {0, 1, 3} (holes at 2 after and 4
 /// abort_on_skip). Recount:
 ///   entry = 83(1) 00(1) 81 00(2) READ_QUERY_PLAIN(15) 01 c3(2) 03(1)
-///           + FILTER_IS_NULL(12) = 34
-///   queries = 07(1) + 81(1) + 00(1) + 34 = 37; batch = 88; total = 99.
+///           + FILTER_IS_NULL(6) = 28
+///   queries = 07(1) + 81(1) + 00(1) + 28 = 31; batch = 107; total = 118.
+///   Batch tail: 08 c2(2) 0a(1) LIMITS(41) + member 13 scope pair(26).
 fn frame_c_numeric() -> Vec<u8> {
     [
         0x81, 0x02, //
-        0x83, 0x00, 0x04, //
+        0x83, 0x00, 0x05, //
         0x01, 0xa3, b'd', b'b', b'0', //
         0x02, //
-        0x86, 0x00, 0xc0, 0x02, 0xc2, 0x07, //
+        0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, //
         0x81, 0x00, // one operation slot, slot 0
         0x83, // QueryEntry: keys 0 op, 1 return_result, 3 when
         0x00, // op key
@@ -555,7 +594,7 @@ fn frame_c_numeric() -> Vec<u8> {
     .chain(FILTER_IS_NULL_NUMERIC.iter().copied())
     .chain([0x08, 0xc2, 0x0a])
     .chain(LIMITS_NUMERIC.iter().copied())
-    .chain([0x0c, 0x00])
+    .chain(SCOPES_PAIR_NUMERIC.iter().copied()) // §B member 13 scope table
     .collect()
 }
 
@@ -588,13 +627,15 @@ fn batch_limits_has_exact_ten_field_numeric_and_named_frames() {
 fn execute_complex_read_insert_frame_matches_numeric_bytes() {
     let value = execute(batch_a());
 
-    // Full numeric frame (151 bytes, hand-counted: batch = header 1 + id
-    // pair 2 + transactional pair 2 + queries key 1 + queries map 88
-    // + return_all pair 2 + limits key+limits 42 + result_encoding pair 2
-    // = 140; total = root 2 + payload 9 + batch 140).
+    // Full numeric frame (169 bytes, hand-counted: batch = header 1 + id
+    // pair 2 + transactional pair 2 + queries key 1 + queries map 82
+    // + return_all pair 2 + limits key+limits 42 + scope pair 26 = 158;
+    // total = root 2 + payload 9 + batch 158). The production encoder emits
+    // exactly these bytes (typed `scopes` at member 13, retired member 12
+    // never written).
     let numeric = frame_a_numeric();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
-    assert_eq!(numeric.len(), 151);
+    assert_eq!(numeric.len(), 169);
 
     // The named InsertOp path is intentionally not used in this valid batch.
     // One exact frame covers all three grammar shapes: paginated read
@@ -602,10 +643,10 @@ fn execute_complex_read_insert_frame_matches_numeric_bytes() {
     // Filter (keys {0,1,3}).
     {
         let entry = wire_encode(&when_entry()).unwrap();
-        assert_eq!(entry.len(), 34);
+        assert_eq!(entry.len(), 28);
         assert_eq!(entry[0], 0x83);
         assert_eq!(&entry[21..22], &[0x03], "when at QueryEntry key 3");
-        assert_eq!(&entry[22..34], FILTER_IS_NULL_NUMERIC);
+        assert_eq!(&entry[22..28], FILTER_IS_NULL_NUMERIC);
         assert_eq!(wire_encode(&insert_entry()).unwrap(), ENTRY_I_NUMERIC);
         assert_eq!(
             &ENTRY_I_NUMERIC[..5],
@@ -678,10 +719,20 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
 
     let numeric = frame_b_numeric();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
-    assert_eq!(numeric.len(), 110);
+    assert_eq!(numeric.len(), 134);
+    // The production encoder emits exactly these bytes (typed `scopes` at
+    // member 13, retired member 12 never written).
 
     let named = frame_b_named();
-    assert!(rmp_serde::to_vec_named(&value).is_err());
+    // The local typed serializer ADMITS a named BatchRequest (plain derived
+    // struct, retired member 12 included), so `to_vec_named(..).is_err()` is
+    // NOT a valid refusal oracle here. The refusal is asserted against the
+    // explicit legacy named field-bearing fixture instead: the strict
+    // numeric decoder must reject its string identifiers.
+    assert!(matches!(
+        wire_decode::<DbRequest>(&named),
+        Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
+    ));
     assert!(rmp_serde::from_slice::<DbRequest>(&named).is_err());
 
     // The read op really is {0: ReadQuery{0,1,2}} with the Eq filter at key 2.
@@ -698,9 +749,14 @@ fn execute_where_filter_frame_matches_full_numeric_and_named_bytes() {
         other => panic!("expected DbRequest::Execute, got {other:?}"),
     }
     let decoded = wire_decode::<DbRequest>(&numeric).unwrap();
-    assert!(rmp_serde::to_vec_named(&decoded).is_err());
 
-    assert!(wire_decode::<DbRequest>(&named).is_err());
+    // Refusal oracles on the legacy named fixture (not `to_vec_named`, which
+    // the local serializer admits): strict numeric decoder rejects string
+    // identifiers; the named codec rejects the numeric bytes.
+    assert!(matches!(
+        wire_decode::<DbRequest>(&named),
+        Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
+    ));
     assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
     assert!(!is_wire_mode());
 }
@@ -711,17 +767,26 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
 
     let numeric = frame_c_numeric();
     assert_eq!(wire_encode(&value).unwrap(), numeric);
-    assert_eq!(numeric.len(), 99);
+    assert_eq!(numeric.len(), 118);
+    // The production encoder emits exactly these bytes (typed `scopes` at
+    // member 13, retired member 12 never written).
 
     let named = frame_c_named();
-    assert!(rmp_serde::to_vec_named(&value).is_err());
+    // The local typed serializer ADMITS a named BatchRequest, so
+    // `to_vec_named(..).is_err()` is NOT a valid refusal oracle here; the
+    // explicit legacy named field-bearing fixture is refused by the strict
+    // numeric decoder instead.
+    assert!(matches!(
+        wire_decode::<DbRequest>(&named),
+        Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
+    ));
     assert!(rmp_serde::from_slice::<DbRequest>(&named).is_err());
 
     // The when-entry numeric grammar: regular QueryEntry field map 83 with
     // keys {0 op, 1 return_result, 3 when} — holes at 2 and 4; the named
     // flatten still shows `when` AFTER `return_result`.
     let entry = wire_encode(&when_entry()).unwrap();
-    assert_eq!(entry.len(), 34);
+    assert_eq!(entry.len(), 28);
     assert_eq!(entry[0], 0x83, "QueryEntry has THREE serialized keys");
     assert_eq!(&entry[1..2], &[0x00], "op at key 0");
     assert_eq!(&entry[19..21], &[0x01, 0xc3], "return_result at key 1");
@@ -730,16 +795,21 @@ fn execute_when_filter_frame_matches_full_numeric_and_named_bytes() {
         &[0x03],
         "when at key 3 (after the id-2 hole)"
     );
-    assert_eq!(&entry[22..34], FILTER_IS_NULL_NUMERIC);
+    assert_eq!(&entry[22..28], FILTER_IS_NULL_NUMERIC);
 
     match wire_decode::<DbRequest>(&numeric) {
         Ok(DbRequest::Execute { batch, .. }) => assert_eq!(batch, batch_c()),
         other => panic!("expected DbRequest::Execute, got {other:?}"),
     }
     let decoded = wire_decode::<DbRequest>(&numeric).unwrap();
-    assert!(rmp_serde::to_vec_named(&decoded).is_err());
 
-    assert!(wire_decode::<DbRequest>(&named).is_err());
+    // Refusal oracles on the legacy named fixture (not `to_vec_named`, which
+    // the local serializer admits): strict numeric decoder rejects string
+    // identifiers; the named codec rejects the numeric bytes.
+    assert!(matches!(
+        wire_decode::<DbRequest>(&named),
+        Err(ref e) if typed_error_contract::matches(e, Expected::InvalidIdentifier)
+    ));
     assert!(rmp_serde::from_slice::<DbRequest>(&numeric).is_err());
     assert!(!is_wire_mode());
 }

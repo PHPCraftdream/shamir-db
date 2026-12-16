@@ -118,7 +118,7 @@ fn call_batch() -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 
@@ -221,7 +221,7 @@ async fn call_in_transactional_batch_rejected() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
 
     // Execute through the batch entry point (execute_batch).
@@ -297,7 +297,7 @@ async fn transactional_abort_carries_the_failing_op_stable_code() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
 
     let resp = crate::query::batch::execute_batch_unchecked(
@@ -520,7 +520,7 @@ async fn query_runner_call_with_tx_none_passes_guard() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        result_encoding: ResultEncoding::Name,
+        scopes: Vec::new(),
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };

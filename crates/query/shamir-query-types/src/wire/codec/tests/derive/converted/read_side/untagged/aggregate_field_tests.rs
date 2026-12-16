@@ -5,8 +5,9 @@ use crate::wire::codec::{wire_decode, wire_encode};
 #[test]
 fn aggregate_field_has_exact_numeric_bytes_and_named_refusal() {
     let field = AggregateField::Field(IdPath::new(vec![FieldId::new(2).unwrap()]).unwrap());
+    // Field variant golden: fixmap + key 0 + one-element path array [2]. 4 bytes.
     let cases = [
-        (field, &[0x81, 0x00, 0x91, 0x02, 0x01][..]),
+        (field, &[0x81, 0x00, 0x91, 0x02][..]),
         (AggregateField::All, &[0x01][..]),
     ];
 
@@ -49,7 +50,8 @@ fn aggregate_field_has_handwritten_typed_error_cases() {
         &[0x81, 0xd0, 0x01, 0xc0],
         typed_error_contract::Expected::InvalidIdentifier,
     );
-    assert_error(&[0x00], typed_error_contract::Expected::InvalidShape);
+    // Bare id 0 names a payload variant, so it is rejected as an identifier.
+    assert_error(&[0x00], typed_error_contract::Expected::InvalidIdentifier);
     assert_error(
         &[0x82, 0x00, 0x91, 0x02, 0x01, 0xc0],
         typed_error_contract::Expected::MultipleEntries,

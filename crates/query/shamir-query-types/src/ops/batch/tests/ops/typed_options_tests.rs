@@ -7,7 +7,7 @@
 //! `durability: "async_index"` string no longer decodes.
 
 use crate::batch::{
-    BatchLimits, BatchRequest, IndexVisibility, IsolationLevel, RequestDurability, ResultEncoding,
+    BatchLimits, BatchRequest, IndexVisibility, IsolationLevel, RequestDurability,
 };
 use crate::wire::CURRENT_QUERY_LANG_VERSION;
 use shamir_collections::new_map;
@@ -37,7 +37,7 @@ fn base_request_qv() -> QueryValue {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
     let bytes = encode(&req);
     rmp_serde::from_slice(&bytes).expect("to raw map")
@@ -60,7 +60,7 @@ fn v4_typed_options_roundtrip() {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     };
     let bytes = encode(&req);
     let back: BatchRequest = decode(&bytes).expect("decode");

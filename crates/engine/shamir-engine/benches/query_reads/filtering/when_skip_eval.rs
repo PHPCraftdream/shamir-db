@@ -259,7 +259,7 @@ fn build_read_batch(n: usize, skip_half: bool, scope: Rc<dyn FieldResolver>) -> 
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

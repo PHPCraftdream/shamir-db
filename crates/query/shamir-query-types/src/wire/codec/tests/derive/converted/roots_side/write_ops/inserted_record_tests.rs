@@ -2,11 +2,10 @@ use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 use crate::write::InsertedRecord;
 use shamir_types::types::common::TMap;
 use shamir_types::types::record_id::RecordId;
+use shamir_types::types::value::QueryValue;
 
 #[test]
 fn inserted_record_numeric_wire_is_explicitly_refused() {
-    use shamir_types::types::value::QueryValue;
-
     let value = InsertedRecord {
         id: None,
         fields: QueryValue::Map({
@@ -25,8 +24,6 @@ fn inserted_record_numeric_wire_is_explicitly_refused() {
 
 #[test]
 fn inserted_record_id_payload_remains_named_only() {
-    use shamir_types::types::value::QueryValue;
-
     let value = InsertedRecord {
         id: Some(RecordId::try_from_bytes(&[0; 16]).unwrap()),
         fields: QueryValue::Map({

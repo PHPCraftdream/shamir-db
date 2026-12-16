@@ -76,7 +76,7 @@ fn batch_with_ops(ops: Vec<(&str, BatchOp)>) -> BatchRequest {
         return_only: None,
         limits: shamir_query_types::batch::BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: shamir_query_types::batch::ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

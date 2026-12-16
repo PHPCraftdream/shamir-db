@@ -268,7 +268,7 @@ pub(super) fn batch_req(
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: Default::default(),
-        result_encoding: ResultEncoding::Name,
+        scopes: Vec::new(),
     }
 }
 

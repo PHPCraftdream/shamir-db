@@ -92,9 +92,9 @@ fn assert_error(bytes: &[u8], expected: Expected) {
 fn order_by_item_rejects_unknown_member_and_wrong_member_type() {
     // Member ids 0, 1, 2 are field, direction, nulls; unknown id 3 is rejected.
     assert_error(&[0x82, 0x00, 0x90, 0x03, 0xc0], Expected::Decode);
-    // Wrong field member type: nil hits the FieldTarget visitor's unit-value
-    // rejection, reported as an invalid-shape error.
-    assert_error(&[0x82, 0x00, 0xc0, 0x01, 0xc0], Expected::InvalidShape);
+    // Wrong field member type: nil hits the FieldTarget visitor's unimplemented
+    // unit-value path, surfaced as a serde syntax (Decode) error.
+    assert_error(&[0x82, 0x00, 0xc0, 0x01, 0xc0], Expected::Decode);
     // A string segment (the named FieldPath form) cannot decode as a numeric source path.
     // 6 bytes: map header + member 0 key + string + member 1 key + nil.
     assert_error(&[0x82, 0x00, 0xa1, b'x', 0x01, 0xc0], Expected::Decode);

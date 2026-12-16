@@ -1,9 +1,8 @@
 //! BatchOp numeric/named wire oracles, table driven from the snapshot `ops` array.
 
-use crate::admin::types::schema_ops::{
-    AddSchemaRuleOp, ConstraintsDto, FieldRuleDto, RemoveSchemaRuleOp,
+use crate::admin::{
+    AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp,
 };
-use crate::admin::types::CreateIndexOp;
 use crate::batch::{BatchOp, BatchRequest, ForEachOp, SubBatchOp};
 use crate::filter::{Filter, FilterValue};
 use crate::ops::write::types::{DeleteOp, SetOp, UpdateOp};
@@ -193,11 +192,11 @@ const SAMPLE_JSON: &[(&str, &str)] = &[
     ("Call", r#"{"call":"x","repo":"main"}"#),
     (
         "Batch",
-        r#"{"batch":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000},"result_encoding":"name"}}"#,
+        r#"{"batch":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000}}}"#,
     ),
     (
         "ForEach",
-        r#"{"over":1,"bind_row":0,"for_each":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000},"result_encoding":"name"}}"#,
+        r#"{"over":1,"bind_row":0,"for_each":{"id":1,"transactional":false,"queries":{"a":{"from":"users","select":{"items":[{"type":"all"}],"distinct":false},"return_result":true}},"return_all":true,"limits":{"max_queries":50,"max_dependency_depth":10,"max_execution_time_secs":30,"max_result_size":10485760,"max_nesting_depth":4,"max_iterations":1000,"max_total_queries":10000,"max_total_work":1000000,"max_page_size":100000,"max_offset":1000000}}}"#,
     ),
     (
         "Subscribe",
@@ -316,7 +315,10 @@ fn sample_request() -> BatchRequest {
         return_only: None,
         limits: Default::default(),
         interner_epochs: TMap::default(),
-        result_encoding: Default::default(),
+        // Nested batch: scopes are inherited from the enclosing batch (§B.6),
+        // so the sample DTO carries an empty table (member 13 is never
+        // re-declared by a nested batch).
+        scopes: Vec::new(),
     }
 }
 
@@ -564,6 +566,9 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
                 | "ForEach"
         );
         if named_only_refusal || *variant == "Insert" {
+            // The dedicated refusal oracle below covers every retired variant
+            // with hand-authored legacy named frames, so a serializer error
+            // here can never silently drop coverage.
             if let Ok(bytes) = named {
                 assert!(
                     wire_decode::<crate::batch::BatchOp>(&bytes).is_err(),
@@ -594,6 +599,69 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
         }
     }
     assert!(!is_wire_mode());
+}
+
+/// The retired variants whose named forms the numeric decoder must refuse.
+/// Mirrors the `named_only_refusal` set in the table test plus `Insert`.
+const RETIRED_NAMED: &[&str] = &[
+    "Read",
+    "Insert",
+    "Update",
+    "Set",
+    "Delete",
+    "CreateIndex",
+    "AddSchemaRule",
+    "RemoveSchemaRule",
+    "Batch",
+    "ForEach",
+];
+
+#[test]
+fn batch_op_numeric_refuses_each_retired_named_variant_frame() {
+    // Current `BatchOp` serde is flattened: `named_form` serializes each
+    // variant's payload directly with no externally-tagged `{variant: payload}`
+    // wrapper (batch_op.rs `named_form`). For the nine serializable retired
+    // variants the accurate legacy named frame is therefore the
+    // `rmp_serde::to_vec_named` serialization — payload fields at the top
+    // level, nested named field forms (SelectItem text keys, IdPath paths,
+    // DVal scalars, slots) produced by the current serde attributes. The
+    // named InsertOp payload is REFUSED by its serializer, so its refusal
+    // stimulus below is hand-built and the oracle never depends on a
+    // `to_vec_named` Insert result (and never panics on one).
+    // Hand-built LEGACY named Insert refusal stimulus. The frame is a
+    // genuine legacy named body: `{"insert_into":"users","return_result":true}`
+    // — flatten shape with the wire key `insert_into`. Recount: 82(1)
+    // ab+11(12) a5+5(6) ad+13(14) c3(1) = 34 bytes.
+    const INSERT_NAMED: &[u8] = &[
+        0x82, 0xab, b'i', b'n', b's', b'e', b'r', b't', b'_', b'i', b'n', b't', b'o', 0xa5, b'u',
+        b's', b'e', b'r', b's', 0xad, b'r', b'e', b't', b'u', b'r', b'n', b'_', b'r', b'e', b's',
+        b'u', b'l', b't', 0xc3,
+    ];
+    assert_eq!(INSERT_NAMED.len(), 34);
+    let samples = samples();
+    assert_eq!(RETIRED_NAMED.len(), 10);
+    for name in RETIRED_NAMED {
+        let frame = if *name == "Insert" {
+            INSERT_NAMED.to_vec()
+        } else {
+            let value = samples
+                .iter()
+                .find(|(variant, _)| variant == name)
+                .unwrap_or_else(|| panic!("{name}: sample source must cover every retired variant"))
+                .1;
+            rmp_serde::to_vec_named(value)
+                .unwrap_or_else(|error| panic!("{name}: legacy named frame generation: {error}"))
+        };
+        let error = wire_decode::<crate::batch::BatchOp>(&frame).unwrap_err();
+        assert!(
+            matches!(error, StrictIdsError::InvalidIdentifier),
+            "{name}: legacy named frame must be refused as an invalid (text) field key, got {error:?}"
+        );
+        assert!(
+            !is_wire_mode(),
+            "wire mode must be restored after every refusal"
+        );
+    }
 }
 
 #[test]

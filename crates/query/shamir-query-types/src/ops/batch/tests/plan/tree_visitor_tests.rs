@@ -6,7 +6,7 @@ use shamir_types::access::{Action, ResourcePath};
 use crate::admin::DropTableOp;
 use crate::batch::{
     collect_required_access, distinct_repos, BatchError, BatchLimits, BatchOp, BatchPlanner,
-    BatchRequest, BatchTreeVisitor, ForEachOp, QueryEntry, RequestMetadata, ResultEncoding,
+    BatchRequest, BatchTreeVisitor, ForEachOp, QueryEntry, RequestMetadata,
     SubBatchOp,
 };
 use crate::filter::FilterValue;
@@ -54,7 +54,7 @@ fn batch(queries: TMap<OpSlot, QueryEntry>) -> BatchRequest {
         return_only: None,
         limits: BatchLimits::default(),
         interner_epochs: TMap::default(),
-        result_encoding: ResultEncoding::default(),
+        scopes: Vec::new(),
     }
 }
 

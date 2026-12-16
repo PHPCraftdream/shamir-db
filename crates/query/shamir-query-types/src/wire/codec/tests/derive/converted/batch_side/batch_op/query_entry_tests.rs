@@ -4,14 +4,15 @@
 use crate::batch::{BatchOp, QueryEntry};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 
-/// A legacy named ReadQuery with a populated named SelectItem::Field path
-/// (text segment "address", output alias 0).
+/// A legacy named ReadQuery `{"from":"x","select":{"items":[{"type":"field",
+/// "path":["address"],"alias":0}],"distinct":false}}`: the item map carries
+/// three keys (type, path, alias), so its header must be fixmap3.
 const READ_NAMED: &[u8] = &[
-    0xa4, b'f', b'r', b'o', b'm', 0xa5, b'i', b't', b'e', b'm', b's', 0xa6, b's', b'e', b'l', b'e',
-    b'c', b't', 0x82, 0xa5, b'i', b't', b'e', b'm', b's', 0x91, 0x82, 0xa4, b't', b'y', b'p', b'e',
-    0xa5, b'f', b'i', b'e', b'l', b'd', 0xa4, b'p', b'a', b't', b'h', 0x91, 0xa6, b'a', b'd', b'd',
-    b'r', b'e', b's', b's', 0xa5, b'a', b'l', b'i', b'a', b's', 0x00, 0xa8, b'd', b'i', b's', b't',
-    b'i', b'n', b'c', b't', 0xc2,
+    0xa4, b'f', b'r', b'o', b'm', 0xa1, b'x', 0xa6, b's', b'e', b'l', b'e', b'c', b't', 0x82, 0xa5,
+    b'i', b't', b'e', b'm', b's', 0x91, 0x83, 0xa4, b't', b'y', b'p', b'e', 0xa5, b'f', b'i', b'e',
+    b'l', b'd', 0xa4, b'p', b'a', b't', b'h', 0x91, 0xa6, b'a', b'd', b'd', b'r', b'e', b's', b's',
+    0xa5, b'a', b'l', b'i', b'a', b's', 0x00, 0xa8, b'd', b'i', b's', b't', b'i', b'n', b'c', b't',
+    0xc2,
 ];
 
 /// `SelectItem` is not converted on this branch, so the numeric oracles use an
@@ -33,13 +34,32 @@ fn numeric_op_bytes() -> Vec<u8> {
 #[test]
 fn query_entry_refuses_named_only_nested_read_encoding() {
     // The flattened Read child contains Select, whose named encoding is retired.
-    // Frame the legacy named bytes as the numeric op payload and require the
-    // numeric decoder to refuse them (design §5: field ids, no text paths).
-    let mut legacy_frame = vec![0x81u8];
-    legacy_frame.extend_from_slice(READ_NAMED);
+    // Build an authentic legacy nested sample by hand: a numeric outer
+    // QueryEntry map {0: op, 1: true} whose op is the BatchOp::Read enum
+    // {0: payload} wrapping the legacy named ReadQuery bytes. The numeric
+    // decoder must reject at the nested retired field-name path, not at the
+    // outer map (design §5: field ids, no text paths).
+    let mut legacy_nested = vec![0x82u8, 0x00, 0x81, 0x00];
+    legacy_nested.extend_from_slice(READ_NAMED);
+    legacy_nested.extend_from_slice(&[0x01, 0xc3]);
+    // The refusal must fire at the NESTED text-key path, not at the outer
+    // numeric envelope: READ_NAMED is a valid legacy named ReadQuery shape
+    // (fixmap3 SelectItem with type/path/alias, lowercase "from"/"select"),
+    // so the only refusal condition on the wire path is its string field
+    // keys — asserted as the exact InvalidIdentifier class, never a generic
+    // Decode.
+    let error = wire_decode::<QueryEntry>(&legacy_nested)
+        .expect_err("named ReadQuery with a text field path must not decode numerically");
     assert!(
-        wire_decode::<QueryEntry>(&legacy_frame).is_err(),
-        "named ReadQuery with a text field path must not decode numerically"
+        crate::wire::codec::tests::derive::typed_error_contract::matches(
+            &error,
+            crate::wire::codec::tests::derive::typed_error_contract::Expected::InvalidIdentifier
+        ),
+        "refusal must come from the nested named text keys, got {error:?}"
+    );
+    assert!(
+        !is_wire_mode(),
+        "wire mode must be restored after the nested refusal"
     );
 }
 

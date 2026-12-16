@@ -81,7 +81,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        result_encoding: ResultEncoding::Name,
+        scopes: Vec::new(),
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
@@ -111,7 +111,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
         db_name: "test",
         depth: 0,
         params: &empty_params2,
-        result_encoding: ResultEncoding::Name,
+        scopes: Vec::new(),
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
@@ -253,7 +253,7 @@ async fn insert_returning_id_vs_name_encoding_parity() {
         db_name: "test",
         depth: 0,
         params: &params,
-        result_encoding: ResultEncoding::Name,
+        scopes: Vec::new(),
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
