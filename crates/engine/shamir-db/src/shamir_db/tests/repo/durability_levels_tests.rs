@@ -1,7 +1,5 @@
 //! Tests for per-request durability levels (v1: `buffered` vs `synced`).
 
-#[cfg(feature = "fjall")]
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::{Batch, Durability};
 #[cfg(feature = "fjall")]
 use shamir_query_builder::doc;
@@ -9,6 +7,8 @@ use shamir_query_builder::doc;
 use shamir_query_builder::write;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::Query;
+#[cfg(feature = "fjall")]
+use shamir_query_types::read::OpSlot;
 
 #[cfg(feature = "fjall")]
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};

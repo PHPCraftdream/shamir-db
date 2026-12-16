@@ -1,5 +1,3 @@
-#[cfg(feature = "fjall")]
-use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::doc;
@@ -7,6 +5,8 @@ use shamir_query_builder::doc;
 use shamir_query_builder::write;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::Query;
+#[cfg(feature = "fjall")]
+use shamir_query_types::read::OpSlot;
 
 use crate::engine::repo::{BoxRepoFactory, RepoConfig};
 use crate::engine::table::TableConfig;

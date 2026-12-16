@@ -274,7 +274,7 @@ async fn two_records_are_exact_static_refusal() {
                 artifact_name: None,
                 failure: None,
             },
-        )))));
+        ))));
     let err = scripted_status(reply)
         .await
         .expect_err("two records must refuse");

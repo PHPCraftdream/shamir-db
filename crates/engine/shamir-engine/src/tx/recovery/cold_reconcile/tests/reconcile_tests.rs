@@ -151,9 +151,7 @@ async fn seeded_retention_repo(path: &std::path::Path, action: RetentionOverflow
             .unwrap();
         table.interner().persist().await.unwrap();
         let interner = table.interner().get().await.unwrap();
-        let scope = InternerScope {
-            interner,
-        };
+        let scope = InternerScope { interner };
         let user_record = doc()
             .set("payload", format!("row-{i}-{}", "x".repeat(512)))
             .unwrap()
@@ -299,9 +297,7 @@ fn reconcile_crash_child_entrypoint() {
                 .unwrap();
             table.interner().persist().await.unwrap();
             let interner = table.interner().get().await.unwrap();
-            let scope = InternerScope {
-                interner,
-            };
+            let scope = InternerScope { interner };
             let user_record = doc()
                 .set("payload", "crash-row")
                 .unwrap()

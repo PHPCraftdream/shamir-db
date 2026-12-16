@@ -68,7 +68,10 @@ async fn exec_set_schema(db: &ShamirDb) -> QueryValue {
         )
         .await
         .expect("set_table_schema should succeed");
-    resp.results[&OpSlot(0)].records[0].as_value().as_ref().clone()
+    resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone()
 }
 
 /// Read back the catalogue schema + version via `GetTableSchema`.
@@ -83,7 +86,10 @@ async fn read_schema(db: &ShamirDb) -> QueryValue {
         )
         .await
         .expect("get_table_schema should succeed");
-    resp.results[&OpSlot(0)].records[0].as_value().as_ref().clone()
+    resp.results[&OpSlot(0)].records[0]
+        .as_value()
+        .as_ref()
+        .clone()
 }
 
 /// Extract the persisted `keyset_safe` flag for the first rule in a

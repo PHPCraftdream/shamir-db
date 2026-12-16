@@ -210,8 +210,8 @@ pub(super) fn applied_value(
                     fence_generation: Some(fence_generation),
                     error: None,
                 },
-            )),
-        )],
+            ),
+        ))],
         ..QueryResult::default()
     }
 }
