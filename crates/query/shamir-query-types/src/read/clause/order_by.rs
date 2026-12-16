@@ -187,28 +187,34 @@ impl<'de> Deserialize<'de> for OrderByItem {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut field_seen = false;
+                let mut direction_seen = false;
+                let mut nulls_seen = false;
                 let mut field = None;
                 let mut direction = None;
                 let mut nulls = None;
                 while let Some(id) = map.next_key::<OrderByMemberId>()? {
                     match id.0 {
                         0 => {
-                            if field.is_some() {
+                            if field_seen {
                                 return Err(A::Error::custom("duplicate OrderByItem member 0"));
                             }
-                            field = Some(map.next_value()?);
+                            field_seen = true;
+                            field = map.next_value::<Option<FieldTarget>>()?;
                         }
                         1 => {
-                            if direction.is_some() {
+                            if direction_seen {
                                 return Err(A::Error::custom("duplicate OrderByItem member 1"));
                             }
-                            direction = Some(map.next_value()?);
+                            direction_seen = true;
+                            direction = map.next_value::<Option<OrderDirection>>()?;
                         }
                         2 => {
-                            if nulls.is_some() {
+                            if nulls_seen {
                                 return Err(A::Error::custom("duplicate OrderByItem member 2"));
                             }
-                            nulls = Some(map.next_value()?);
+                            nulls_seen = true;
+                            nulls = map.next_value::<Option<NullsOrder>>()?;
                         }
                         _ => return Err(A::Error::custom("unknown OrderByItem member identifier")),
                     }
@@ -217,7 +223,7 @@ impl<'de> Deserialize<'de> for OrderByItem {
                     field: field.ok_or_else(|| A::Error::custom("missing OrderByItem member 0"))?,
                     direction: direction
                         .ok_or_else(|| A::Error::custom("missing OrderByItem member 1"))?,
-                    nulls: nulls.unwrap_or(None),
+                    nulls,
                 })
             }
         }

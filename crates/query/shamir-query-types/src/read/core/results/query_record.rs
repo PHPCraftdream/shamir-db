@@ -464,7 +464,7 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
             };
             return match tag {
                 22..=24 => numeric_record(tag, map),
-                0..=8 => typed_reply_record(tag, map),
+                0..=8 | 13 | 18 | 25 => typed_reply_record(tag, map),
                 _ => Err(de::Error::custom(
                     crate::wire::codec::external_enum::EXTERNAL_ENUM_INVALID_IDENTIFIER,
                 )),
@@ -479,7 +479,9 @@ impl<'de> Visitor<'de> for QueryRecordVisitor {
             QueryRecordMapKey::ReplyType(id) if self.wire_mode && matches!(id, 22..=24) => {
                 numeric_record(id, map)
             }
-            QueryRecordMapKey::ReplyType(id) if self.wire_mode && id <= 8 => {
+            QueryRecordMapKey::ReplyType(id)
+                if self.wire_mode && matches!(id, 0..=8 | 13 | 18 | 25) =>
+            {
                 typed_reply_record(id, map)
             }
             QueryRecordMapKey::ReplyType(_) if self.wire_mode => Err(de::Error::custom(

@@ -250,7 +250,13 @@ mod wire {
                 for step in steps {
                     validate_row10_navigation_step(step).map_err(serde::ser::Error::custom)?;
                 }
-                serialize_payload(serializer, 14, &Row10NavSteps(steps))
+                serialize_payload(
+                    serializer,
+                    14,
+                    &SingleField {
+                        value: &Row10NavSteps(steps),
+                    },
+                )
             }
             FilterValue::LiteralDocument { value } => {
                 validate_literal_document(value).map_err(serde::ser::Error::custom)?;
