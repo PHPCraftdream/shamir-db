@@ -34,6 +34,7 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ("wire::db_message", "serde_bytes", "DbRequest"),
     ("wire::db_message", "record_id_wire", "DbRequest"),
     ("wire::db_message", "deserialize_tx_isolation", "DbRequest"),
+    ("wire::db_message", "scope_table_wire", "DbRequest"),
     ("read::clause::limit", "opt_record_id_base58", "Pagination"),
     (
         "read::clause::limit",

@@ -485,9 +485,9 @@ mod scope_table_wire {
                 mut seq: A,
             ) -> Result<Self::Value, A::Error> {
                 let mut out = Vec::new();
-                while let Some(entry) = seq.next_element::<(String, Incarnation)>()? {
+                while let Some(entry) = seq.next_element::<(RepoName, Incarnation)>()? {
                     out.push(ScopeTable {
-                        repo: entry.0,
+                        repo: entry.0 .0,
                         incarnation: entry.1 .0,
                     });
                 }
@@ -496,6 +496,41 @@ mod scope_table_wire {
         }
 
         d.deserialize_seq(ScopeSeqVisitor)
+    }
+
+    /// Newtype around a repo name that accepts ONLY msgpack `str`
+    /// (never UTF-8 `bin` via bytes/seq paths).
+    struct RepoName(String);
+
+    impl<'de> serde::Deserialize<'de> for RepoName {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct RepoNameVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for RepoNameVisitor {
+                type Value = RepoName;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a msgpack str repo name")
+                }
+
+                fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(RepoName(v.to_owned()))
+                }
+
+                fn visit_borrowed_str<E: serde::de::Error>(
+                    self,
+                    v: &'de str,
+                ) -> Result<Self::Value, E> {
+                    Ok(RepoName(v.to_owned()))
+                }
+
+                fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                    Ok(RepoName(v))
+                }
+            }
+
+            d.deserialize_any(RepoNameVisitor)
+        }
     }
 
     /// Newtype around a 16-byte incarnation that accepts ONLY msgpack
@@ -575,7 +610,6 @@ pub enum DbResponse {
         /// Echoed user name (post-normalisation).
         name: String,
         /// Stable 16-byte user_id assigned by the directory.
-        #[serde(with = "serde_bytes")]
         user_id: Vec<u8>,
     },
     /// Successful [`DbRequest::SetSuperuser`] — the target's superuser flag
@@ -676,10 +710,8 @@ pub enum DbResponse {
     /// challenge view (spec §12.5 `challenge_cp`).
     ChangePasswordChallenge {
         /// Fresh CSPRNG nonce issued by the server for this challenge.
-        #[serde(with = "serde_bytes")]
         server_nonce_cp: Vec<u8>,
         /// User's current salt (echoed for client convenience).
-        #[serde(with = "serde_bytes")]
         salt: Vec<u8>,
         /// User's current KDF memory cost (KB) — `proof_old` uses these.
         kdf_memory_kb: u32,

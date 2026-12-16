@@ -120,7 +120,7 @@ fn validate_dval_inner(
         ));
     }
     match value {
-        DVal::Null | DVal::Bool(_) | DVal::Int(_) => Ok(()),
+        DVal::Null | DVal::Bool(_) | DVal::Int(_) | DVal::Uint(_) => Ok(()),
         DVal::Float(number) if number.is_finite() => Ok(()),
         DVal::Float(_) => Err(SchemaMigrationError::UnsafeOperation(
             "non-finite DVal float is not canonical",

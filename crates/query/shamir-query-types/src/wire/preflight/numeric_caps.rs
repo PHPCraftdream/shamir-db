@@ -50,7 +50,7 @@
 
 use crate::batch::batch_limits::BatchLimits;
 
-use alloc::collections::BTreeSet;
+use std::collections::BTreeSet;
 
 use super::raw_cursor::{
     read_frame, read_unsigned_id, skip_value_at_depth, walk_filter_value, walk_raw_body, Frame,
