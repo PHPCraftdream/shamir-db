@@ -4,7 +4,7 @@
 
 use shamir_query_types::subscription_wire::{CheckedGrant, SubscribeGrant, UnsubscribeGrant};
 
-use super::super::named_bytes as production_named_bytes;
+use super::named_bytes as production_named_bytes;
 
 fn hex_bytes(s: &str) -> Vec<u8> {
     let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
