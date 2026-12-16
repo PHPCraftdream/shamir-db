@@ -17,7 +17,7 @@
 //! every assertion goes through `wire_decode` / `resolve_value` — no forged
 //! helpers.
 
-use crate::read::core::field_path::{FieldTarget, OpSlot, OutputSlot};
+use crate::read::core::field_path::{FieldTarget, IdPath, OpSlot, OutputSlot};
 use crate::read::core::results::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::read::receipts::{SchemaReceiptDto, TypedReplyDto};
 use crate::read::{QueryRecord, QueryResult};
@@ -266,4 +266,236 @@ fn unsigned_get_receipt_field_path_resolves_sub_batch_slot_1() {
         "path segment"
     );
     assert_eq!(receipt.schema[0].r#type, "s", "rule type");
+}
+
+/// GET-receipt parent whose single rule record carries `rule_extra`
+/// appended after the required members `{0: path, 1: type}`
+/// (`rule_extra_count` extra map entries).
+fn get_rule_parent_bytes(
+    field_id_bytes: &[u8],
+    rule_extra: &[u8],
+    rule_extra_count: usize,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&[0x82, 0x01, 0x90, 0x04]); // parent {1: [], 4: value}
+    bytes.extend_from_slice(&[0x81, 0x01]); // value {1: child}
+    bytes.extend_from_slice(&[0x81, 0x01]); // child {1: records}
+    bytes.push(0x91); // records: array(1)
+    bytes.extend_from_slice(&[0x81, 0x12]); // record 18 {18: body}
+    bytes.extend_from_slice(&[0x82, 0x00, 0x37, 0x01]); // body {0: 55, 1: payload}
+    bytes.extend_from_slice(&[0x84, 0x00, 0xa1, b't', 0x01, 0xa1, b'r']); // payload table/repo
+    bytes.extend_from_slice(&[0x02, 0x91]); // schema: array(1)
+    bytes.push(0x80 | (2 + rule_extra_count) as u8); // rule record map
+    bytes.extend_from_slice(&[0x00, 0x91]); // path: array(1)
+    bytes.extend_from_slice(field_id_bytes);
+    bytes.extend_from_slice(&[0x01, 0xa1, b's']); // type "s"
+    bytes.extend_from_slice(rule_extra);
+    bytes.extend_from_slice(&[0x03, 0x01]); // payload schema_version 1
+    bytes
+}
+
+/// LIST INDEXES parent: record 13 `{13: {0: target, 1: indexes}}`.
+fn list_indexes_parent_bytes(target_bytes: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&[0x82, 0x01, 0x90, 0x04]); // parent {1: [], 4: value}
+    bytes.extend_from_slice(&[0x81, 0x01]); // value {1: child}
+    bytes.extend_from_slice(&[0x81, 0x01]); // child {1: records}
+    bytes.push(0x91); // records: array(1)
+    bytes.extend_from_slice(&[0x81, 0x0d]); // record 13 {13: body}
+    bytes.extend_from_slice(&[0x82, 0x00]); // body {0: target, 1: indexes}
+    bytes.extend_from_slice(target_bytes);
+    bytes.push(0x90); // indexes: []
+    bytes
+}
+
+/// DESCRIBE TABLE parent: record 25 `{25: {0: table, 1: repo, 2: schema,
+/// 3: schema_version, 4: indexes, 5: validators}}`.
+fn describe_parent_bytes(field_id_bytes: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&[0x82, 0x01, 0x90, 0x04]); // parent {1: [], 4: value}
+    bytes.extend_from_slice(&[0x81, 0x01]); // value {1: child}
+    bytes.extend_from_slice(&[0x81, 0x01]); // child {1: records}
+    bytes.push(0x91); // records: array(1)
+    bytes.extend_from_slice(&[0x81, 0x19]); // record 25 {25: body}
+    bytes.push(0x86); // body: map(6)
+    bytes.extend_from_slice(&[0x00, 0xa1, b't', 0x01, 0xa1, b'r']); // table/repo
+    bytes.extend_from_slice(&[0x02, 0x91, 0x82, 0x00, 0x91]); // schema rule path
+    bytes.extend_from_slice(field_id_bytes);
+    bytes.extend_from_slice(&[0x01, 0xa1, b's', 0x03, 0x01]); // type, version
+    bytes.extend_from_slice(&[0x04, 0x90, 0x05, 0x90]); // indexes/validators empty
+    bytes
+}
+
+/// A signed-positive compare `other` path segment (rule member 16, compare
+/// member 0) must be refused at raw decode; the signed-only mutation oracle
+/// with the unsigned segment resolves with the compare intact.
+#[test]
+fn signed_compare_other_path_refused_unsigned_resolves() {
+    let signed_extra = [0x10, 0x82, 0x00, 0x91, 0xd0, 0x07, 0x01, 0xa1, 0x3c];
+    let error = wire_decode::<QueryResult>(&get_rule_parent_bytes(&[0x05], &signed_extra, 1))
+        .expect_err("signed compare other path must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("typed receipt identifiers must use unsigned MessagePack integer markers"),
+        "unexpected error: {error}"
+    );
+    let unsigned_extra = [0x10, 0x82, 0x00, 0x91, 0x07, 0x01, 0xa1, 0x3c];
+    let mut result =
+        wire_decode::<QueryResult>(&get_rule_parent_bytes(&[0x05], &unsigned_extra, 1))
+            .expect("unsigned compare other path must decode");
+    result
+        .resolve_value(QueryResultValueKind::SubBatch)
+        .expect("sub-batch resolution must succeed");
+    let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
+        panic!("expected SubBatch, got {:?}", result.value);
+    };
+    let QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt))) =
+        &children.get(&OpSlot(1)).expect("child slot 1").records[0]
+    else {
+        panic!("expected typed schema GET receipt");
+    };
+    let compare = receipt.schema[0]
+        .constraints
+        .compare
+        .as_ref()
+        .expect("compare must decode");
+    assert_eq!(
+        compare.other.segments()[0].get(),
+        7,
+        "compare other segment"
+    );
+    assert_eq!(compare.op, "<", "compare op");
+}
+
+/// A signed-positive FK `ref_field` path segment (rule member 17, foreign
+/// key member 1) must be refused at raw decode; unsigned resolves.
+#[test]
+fn signed_fk_ref_path_refused_unsigned_resolves() {
+    let signed_extra = [0x11, 0x82, 0x00, 0xa1, b'p', 0x01, 0x91, 0xd0, 0x06];
+    let error = wire_decode::<QueryResult>(&get_rule_parent_bytes(&[0x05], &signed_extra, 1))
+        .expect_err("signed FK ref path must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("typed receipt identifiers must use unsigned MessagePack integer markers"),
+        "unexpected error: {error}"
+    );
+    let unsigned_extra = [0x11, 0x82, 0x00, 0xa1, b'p', 0x01, 0x91, 0x06];
+    let mut result =
+        wire_decode::<QueryResult>(&get_rule_parent_bytes(&[0x05], &unsigned_extra, 1))
+            .expect("unsigned FK ref path must decode");
+    result
+        .resolve_value(QueryResultValueKind::SubBatch)
+        .expect("sub-batch resolution must succeed");
+    let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
+        panic!("expected SubBatch, got {:?}", result.value);
+    };
+    let QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt))) =
+        &children.get(&OpSlot(1)).expect("child slot 1").records[0]
+    else {
+        panic!("expected typed schema GET receipt");
+    };
+    let foreign_key = receipt.schema[0]
+        .constraints
+        .foreign_key
+        .as_ref()
+        .expect("foreign key must decode");
+    assert_eq!(foreign_key.ref_table, "p", "FK ref table");
+    assert_eq!(
+        foreign_key.ref_field.segments()[0].get(),
+        6,
+        "FK ref segment"
+    );
+}
+
+/// The tag-13 LIST INDEXES payload member 0 (target) is a strict unsigned
+/// identifier: signed-positive `d0 03` is refused at raw decode (not
+/// laundered by resolve re-encode); the unsigned `03` resolves.
+#[test]
+fn signed_list_indexes_target_refused_unsigned_resolves() {
+    let error = wire_decode::<QueryResult>(&list_indexes_parent_bytes(&[0xd0, 0x03]))
+        .expect_err("signed LIST INDEXES target must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("typed receipt identifiers must use unsigned MessagePack integer markers"),
+        "unexpected error: {error}"
+    );
+    let mut result =
+        wire_decode::<QueryResult>(&list_indexes_parent_bytes(&[0x03])).expect("must decode");
+    result
+        .resolve_value(QueryResultValueKind::SubBatch)
+        .expect("sub-batch resolution must succeed");
+    let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
+        panic!("expected SubBatch, got {:?}", result.value);
+    };
+    let QueryRecord::TypedReply(TypedReplyDto::ListIndexes(receipt)) =
+        &children.get(&OpSlot(1)).expect("child slot 1").records[0]
+    else {
+        panic!("expected typed LIST INDEXES receipt");
+    };
+    assert_eq!(receipt.target, 3, "LIST INDEXES target 3");
+    assert!(receipt.indexes.is_empty(), "no index entries");
+}
+
+/// DESCRIBE TABLE (record 25) schema at payload member 2 enters the same
+/// rule-record chain: signed-positive rule path refused at raw decode,
+/// unsigned resolves with the typed receipt intact.
+#[test]
+fn signed_describe_schema_path_refused_unsigned_resolves() {
+    let error = wire_decode::<QueryResult>(&describe_parent_bytes(&[0xd0, 0x05]))
+        .expect_err("signed DESCRIBE schema path must be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("typed receipt identifiers must use unsigned MessagePack integer markers"),
+        "unexpected error: {error}"
+    );
+    let mut result =
+        wire_decode::<QueryResult>(&describe_parent_bytes(&[0x05])).expect("must decode");
+    result
+        .resolve_value(QueryResultValueKind::SubBatch)
+        .expect("sub-batch resolution must succeed");
+    let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
+        panic!("expected SubBatch, got {:?}", result.value);
+    };
+    let QueryRecord::TypedReply(TypedReplyDto::DescribeTable(receipt)) =
+        &children.get(&OpSlot(1)).expect("child slot 1").records[0]
+    else {
+        panic!("expected typed DESCRIBE receipt");
+    };
+    assert_eq!(receipt.table, "t", "describe table");
+    assert_eq!(
+        receipt.schema[0].path.segments()[0].get(),
+        5,
+        "path segment"
+    );
+}
+
+/// Diagnostic-echo control: a valid MessagePack STRING holding a unique
+/// sentinel (`a9 "SECRET123"`) fed to `FieldId`, `IdPath`, and `FieldTarget`
+/// must be rejected by their FIXED identifier diagnostics — the returned
+/// error text must never contain the attacker-supplied sentinel.
+#[test]
+fn string_identifier_diagnostics_do_not_echo_sentinel() {
+    let sentinel = "SECRET123";
+    // fixstr(9): a9 + "SECRET123"
+    let string_bytes = [0xa9, b'S', b'E', b'C', b'R', b'E', b'T', b'1', b'2', b'3'];
+    let field_id_error = wire_decode::<crate::read::core::field_path::FieldId>(&string_bytes)
+        .expect_err("string FieldId must be refused");
+    let id_path_error =
+        wire_decode::<IdPath>(&string_bytes).expect_err("string IdPath must be refused");
+    let field_target_error =
+        wire_decode::<FieldTarget>(&string_bytes).expect_err("string FieldTarget must be refused");
+    for (label, error) in [
+        ("FieldId", field_id_error.to_string()),
+        ("IdPath", id_path_error.to_string()),
+        ("FieldTarget", field_target_error.to_string()),
+    ] {
+        assert!(
+            !error.contains(sentinel),
+            "{label} diagnostic echoed sentinel: {error}"
+        );
+    }
 }
