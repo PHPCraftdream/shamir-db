@@ -322,6 +322,7 @@ pub enum DbRequest {
         /// Scope fence (field-ID wire §14): the repositories this read
         /// may touch. Mandatory (no default) at v5; the server requires
         /// it to declare exactly this variant's single target repo.
+        #[serde(with = "scope_table_wire")]
         scopes: Vec<ScopeTable>,
     },
     /// Fetch the next page from an already-open cursor.
@@ -403,6 +404,7 @@ pub enum DbRequest {
         /// may touch. Mandatory (no default) at v5; the server requires
         /// it to declare exactly this variant's single target repo
         /// (`repo` above).
+        #[serde(with = "scope_table_wire")]
         scopes: Vec<ScopeTable>,
     },
 }
@@ -436,6 +438,105 @@ mod record_id_wire {
     ) -> Result<RecordId, D::Error> {
         let arr = serde_bytes::ByteArray::<16>::deserialize(d)?;
         Ok(RecordId(arr.into_array()))
+    }
+}
+
+/// Field-ID wire §14 codec for the `scopes` fence: an outer array whose
+/// entries are exact 2-tuples `[repo: str, incarnation: bin16]`.
+///
+/// The incarnation is emitted and accepted ONLY as msgpack `bin` of
+/// exactly 16 bytes — never as an integer array (`visit_seq` is not
+/// implemented for it). Private for the same reason as
+/// [`record_id_wire`].
+mod scope_table_wire {
+    use super::ScopeTable;
+    use serde::ser::SerializeSeq;
+
+    /// Outer seq; each entry serializes via the 2-tuple `(repo, Bytes)`,
+    /// so the incarnation is msgpack `bin` (serde_bytes emits `bin`).
+    pub(super) fn serialize<S: serde::Serializer>(
+        scopes: &[ScopeTable],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(scopes.len()))?;
+        for st in scopes {
+            seq.serialize_element(&(&st.repo, serde_bytes::Bytes::new(&st.incarnation)))?;
+        }
+        seq.end()
+    }
+
+    /// Outer array of entries; each entry is an exact 2-tuple
+    /// (tuple deserialization routes through `deserialize_tuple(2)`,
+    /// which rmp-serde enforces as exact length).
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<ScopeTable>, D::Error> {
+        struct ScopeSeqVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ScopeSeqVisitor {
+            type Value = Vec<ScopeTable>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array of [repo: str, incarnation: bin16] scope entries")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(entry) = seq.next_element::<(String, Incarnation)>()? {
+                    out.push(ScopeTable {
+                        repo: entry.0,
+                        incarnation: entry.1 .0,
+                    });
+                }
+                Ok(out)
+            }
+        }
+
+        d.deserialize_seq(ScopeSeqVisitor)
+    }
+
+    /// Newtype around a 16-byte incarnation that accepts ONLY msgpack
+    /// `bin` bytes of exactly that length.
+    struct Incarnation(Vec<u8>);
+
+    impl<'de> serde::Deserialize<'de> for Incarnation {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct IncVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for IncVisitor {
+                type Value = Incarnation;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a 16-byte msgpack bin incarnation")
+                }
+
+                fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                    if v.len() != 16 {
+                        return Err(E::invalid_length(v.len(), &"exactly 16 bytes"));
+                    }
+                    Ok(Incarnation(v.to_vec()))
+                }
+
+                fn visit_borrowed_bytes<E: serde::de::Error>(
+                    self,
+                    v: &'de [u8],
+                ) -> Result<Self::Value, E> {
+                    self.visit_bytes(v)
+                }
+
+                fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+                    self.visit_bytes(&v)
+                }
+            }
+
+            // `deserialize_bytes` makes rmp-serde route BIN payloads to
+            // `visit_bytes`; integer arrays would go to `visit_seq`,
+            // which is deliberately NOT implemented here.
+            d.deserialize_bytes(IncVisitor)
+        }
     }
 }
 

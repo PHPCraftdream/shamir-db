@@ -115,17 +115,16 @@ pub fn decode_db_request(body: &[u8]) -> Result<DecodedRequest, RequestDecodeErr
             // NumericCaps after the walk succeeds).
             walk_raw_body(body).map_err(RequestDecodeError::NumericDepth)?;
             validate_numeric_request_alias_caps(body).map_err(RequestDecodeError::NumericCaps)?;
-            wire_decode::<DbRequest>(body)
-                .map_err(|error| RequestDecodeError::NumericDecode(match error {
+            wire_decode::<DbRequest>(body).map_err(|error| {
+                RequestDecodeError::NumericDecode(match error {
                     // Replace parser text from untrusted bytes with a fixed
                     // generic diagnostic; typed variants carry no body text.
-                    StrictIdsError::Decode(_) => {
-                        StrictIdsError::Decode(RmpDecodeError::Syntax(
-                            "numeric request decode failed".to_owned(),
-                        ))
-                    }
+                    StrictIdsError::Decode(_) => StrictIdsError::Decode(RmpDecodeError::Syntax(
+                        "numeric request decode failed".to_owned(),
+                    )),
                     typed => typed,
-                }))?
+                })
+            })?
         }
     };
     Ok(DecodedRequest { request, codec })

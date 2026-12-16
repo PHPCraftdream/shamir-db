@@ -522,9 +522,9 @@ fn is_map_marker(marker: u8) -> bool {
 }
 
 /// Numeric [`FilterValue`] wire tags (`read/filter/filter_value.rs`, numeric
-/// serde): tag 0 is the bare unsigned `0` scalar; tags 1..=15 are one-entry
+/// serde): tag 0 is the bare unsigned `0` scalar; tags 1..=16 are one-entry
 /// unsigned-keyed maps.
-const MAX_FILTER_VALUE_TAG: u64 = 15;
+const MAX_FILTER_VALUE_TAG: u64 = 16;
 
 /// Walk one numeric `FilterValue` envelope at the cursor (shared depth
 /// ledger semantics like [`skip_value_at_depth`]: `parent_depth` is the
@@ -534,9 +534,11 @@ const MAX_FILTER_VALUE_TAG: u64 = 15;
 /// The envelope must be either the bare unsigned `0` (tag 0, `Null`) or a
 /// ONE-entry map whose unsigned key is a known FilterValue tag (0 < tag <=
 /// [`MAX_FILTER_VALUE_TAG`]). Only the shapes that can nest FilterValues
-/// themselves are descended into: tag 6 (`Array`) recurses element-wise and
-/// tag 12 (`Param`) requires the exact `{0: unsigned slot}` payload map;
-/// every other payload is structurally skipped under the shared depth
+/// themselves are descended into: tag 6 (`Array`) recurses element-wise,
+/// tag 12 (`Param`) requires the exact `{0: unsigned slot}` payload map, and
+/// tag 16 (`Reactive`) requires the exact `{0: unsigned event field}` payload
+/// map with the member index in `0..=3`; every other payload is structurally
+/// skipped under the shared depth
 /// ledger. The typed strict decoder remains the authority for the payload
 /// grammar it owns (FieldTarget, RefStep, FnCall, FilterExpr, Cond, DVal).
 pub(crate) fn walk_filter_value(
@@ -596,6 +598,22 @@ fn walk_filter_value_payload(
             return Err(RawCursorError::Malformed);
         }
         read_unsigned_id(cursor)?;
+        return Ok(());
+    }
+    if tag == 16 {
+        // Reactive: payload is exactly the one-entry map {0: unsigned event
+        // field}, the built-in member selector index in 0..=3
+        // (`ReactiveEventField::from_index`).
+        match read_frame(cursor)? {
+            Frame::Map(1) => {}
+            _ => return Err(RawCursorError::Malformed),
+        }
+        if read_unsigned_id(cursor)? != 0 {
+            return Err(RawCursorError::Malformed);
+        }
+        if read_unsigned_id(cursor)? > 3 {
+            return Err(RawCursorError::Malformed);
+        }
         return Ok(());
     }
     // Every other payload is structurally skipped at the envelope's level.
