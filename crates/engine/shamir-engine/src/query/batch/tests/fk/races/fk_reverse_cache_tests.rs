@@ -364,9 +364,11 @@ async fn cache_reflects_newly_added_fk_reference() {
         post.is_err(),
         "delete must be rejected once the FK reference is live: {post:?}"
     );
+    let err = post.unwrap_err();
     assert!(
-        post.unwrap_err().contains("fk_restrict"),
-        "rejection must be fk_restrict"
+        err.contains("fk_restrict") && err.contains("row is still referenced"),
+        "rejection must be the real RESTRICT rejection (fk_restrict code plus \
+         the 'row is still referenced' diagnostic), got: {err:?}"
     );
 }
 

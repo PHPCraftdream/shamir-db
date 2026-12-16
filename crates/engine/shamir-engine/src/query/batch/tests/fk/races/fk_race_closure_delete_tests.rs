@@ -154,14 +154,22 @@ async fn restrict_race_closed_end_to_end_via_execute_batch() {
     );
 
     match resp {
-        Err(e) => {
-            assert!(
-                matches!(e.code(), Some("tx_conflict") | Some("fk_restrict")),
+        Err(e) => match e.code() {
+            Some("tx_conflict") => {}
+            Some("fk_restrict") => {
+                let diag = format!("{e:?}");
+                assert!(
+                    diag.contains("row is still referenced"),
+                    "a legitimate fk_restrict outcome must carry the target-\
+                     specific 'row is still referenced' diagnostic (a bare \
+                     code could also be a discovery/scan failure): {diag:?}"
+                );
+            }
+            other => panic!(
                 "delete must reject the race via a coded SSI conflict OR a \
-                 legitimate fk_restrict (a retry's fresh scan seeing the \
-                 now-committed race), got: {e:?}"
-            );
-        }
+                 legitimate fk_restrict, got code {other:?}: {e:?}"
+            ),
+        },
         Ok(_) => panic!(
             "delete must NOT commit silently past a racing child insert — \
              this would be the exact 'dangling reference' bug S3-C closes"
@@ -514,64 +522,69 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     assert_never_interned_and_first_unused_id(&repo, "child", &["parent_id"]).await;
     let parent_table = repo.get_table("parent").await.unwrap();
     let child_token = child_table_pre.table_token();
-    let (mut probe_tx, _probe_snapshot) =
-        repo.begin_tx(IsolationLevel::Serializable).await.unwrap();
-    // Control: the predicate set must be empty BEFORE the probe call, so a
-    // hit afterwards is attributable to the call itself.
-    assert!(
-        probe_tx.predicate_set.is_empty(),
-        "control: predicate_set must be empty before the direct probe"
-    );
-    assert!(
-        probe_tx.ri_barrier_tokens_is_empty(),
-        "control: ri_barrier_tokens must be empty before the direct probe"
-    );
-    let info = parent_table.info_store_read_view();
-    let refs = new_map();
-    let ctx = info.filter_context(&refs).await.unwrap();
-    crate::query::batch::fk_restrict::check_fk_restrict(
-        &resolver,
-        &crate::query::TableRef::with_repo("default", "parent"),
-        &parent_table,
-        &filter::eq(scope.as_ref(), "id", 1_i64).unwrap(),
-        &ctx,
-        "probe",
-        &probe_tx,
-    )
-    .await
-    .expect(
-        "direct RESTRICT probe must pass — no child row exists to reference \
-         the parent",
-    );
+    // Scope BOTH the probe tx and the snapshot guard (returned by
+    // `begin_tx`) to this block: the guard owns the Serializable
+    // registration, so dropping only `probe_tx` would leak the
+    // registration into the race below and change its outcome.
+    {
+        let (mut probe_tx, _probe_snapshot) =
+            repo.begin_tx(IsolationLevel::Serializable).await.unwrap();
+        // Control: the predicate set must be empty BEFORE the probe call, so a
+        // hit afterwards is attributable to the call itself.
+        assert!(
+            probe_tx.predicate_set.is_empty(),
+            "control: predicate_set must be empty before the direct probe"
+        );
+        assert!(
+            probe_tx.ri_barrier_tokens_is_empty(),
+            "control: ri_barrier_tokens must be empty before the direct probe"
+        );
+        let info = parent_table.info_store_read_view();
+        let refs = new_map();
+        let ctx = info.filter_context(&refs).await.unwrap();
+        crate::query::batch::fk_restrict::check_fk_restrict(
+            &resolver,
+            &crate::query::TableRef::with_repo("default", "parent"),
+            &parent_table,
+            &filter::eq(scope.as_ref(), "id", 1_i64).unwrap(),
+            &ctx,
+            "probe",
+            &probe_tx,
+        )
+        .await
+        .expect(
+            "direct RESTRICT probe must pass — no child row exists to reference \
+             the parent",
+        );
 
-    // The scan must have recorded a TableScan predicate on the CHILD table
-    // despite the unresolved field id.
-    let mut table_scan_tokens = Vec::new();
-    probe_tx.predicate_set.with_iter(|dep| {
-        if let PredicateDep::TableScan { table_token } = dep {
-            table_scan_tokens.push(*table_token);
-        }
-    });
-    assert!(
-        table_scan_tokens.contains(&child_token),
-        "RESTRICT scan must record a TableScan predicate on the child table \
-         even though its FK field was never interned, got: {table_scan_tokens:?}"
-    );
-    // The RI barrier is recorded by the SAME call but into a DIFFERENT set
-    // (`ri_barrier_tokens`) — assert it separately, so the oracle catches a
-    // reversion where the barrier still fires but the scan/predicate no
-    // longer does.
-    let mut ri_tokens = Vec::new();
-    probe_tx.ri_barrier_tokens.iter_sync(|&token| {
-        ri_tokens.push(token);
-        true
-    });
-    assert!(
-        ri_tokens.contains(&child_token),
-        "the same probe call must record the RI barrier on the child table, \
-         got: {ri_tokens:?}"
-    );
-    drop(probe_tx);
+        // The scan must have recorded a TableScan predicate on the CHILD table
+        // despite the unresolved field id.
+        let mut table_scan_tokens = Vec::new();
+        probe_tx.predicate_set.with_iter(|dep| {
+            if let PredicateDep::TableScan { table_token } = dep {
+                table_scan_tokens.push(*table_token);
+            }
+        });
+        assert!(
+            table_scan_tokens.contains(&child_token),
+            "RESTRICT scan must record a TableScan predicate on the child table \
+             even though its FK field was never interned, got: {table_scan_tokens:?}"
+        );
+        // The RI barrier is recorded by the SAME call but into a DIFFERENT set
+        // (`ri_barrier_tokens`) — assert it separately, so the oracle catches a
+        // reversion where the barrier still fires but the scan/predicate no
+        // longer does.
+        let mut ri_tokens = Vec::new();
+        probe_tx.ri_barrier_tokens.iter_sync(|&token| {
+            ri_tokens.push(token);
+            true
+        });
+        assert!(
+            ri_tokens.contains(&child_token),
+            "the same probe call must record the RI barrier on the child table, \
+             got: {ri_tokens:?}"
+        );
+    }
     // End of predicate-set oracle — the precondition (never-interned FK
     // field, zero child rows) is preserved; the end-to-end race continues
     // below with the same setup.
@@ -645,13 +658,22 @@ async fn never_interned_child_field_still_records_predicate_and_catches_race() {
     // race and legitimately rejects with `fk_restrict`. Only a silent `Ok`
     // (the gap reopened) is the bug this test guards against.
     match resp {
-        Err(e) => {
-            assert!(
-                matches!(e.code(), Some("tx_conflict") | Some("fk_restrict")),
+        Err(e) => match e.code() {
+            Some("tx_conflict") => {}
+            Some("fk_restrict") => {
+                let diag = format!("{e:?}");
+                assert!(
+                    diag.contains("row is still referenced"),
+                    "a legitimate fk_restrict outcome must carry the target-\
+                     specific 'row is still referenced' diagnostic (a bare \
+                     code could also be a discovery/scan failure): {diag:?}"
+                );
+            }
+            other => panic!(
                 "must reject the race via a coded SSI conflict OR a legitimate \
-                 fk_restrict, got: {e:?}"
-            );
-        }
+                 fk_restrict, got code {other:?}: {e:?}"
+            ),
+        },
         Ok(_) => panic!(
             "the never-interned-FK-field gap must be closed: the scan (and its \
              predicate recording) must run even when the field id can't be \

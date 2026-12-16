@@ -212,8 +212,9 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         Err(e) => {
             let msg = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "error should contain 'fk_restrict', got: {msg}"
+                msg.contains("fk_restrict") && msg.contains("row is still referenced"),
+                "error must be the real RESTRICT rejection (fk_restrict code plus \
+                 the 'row is still referenced' diagnostic), got: {msg}"
             );
         }
         Ok(r) => panic!(
@@ -279,8 +280,9 @@ async fn rv_funclib_5fa455f7_fk_restrict_parent_delete_with_exact_child() {
         Err(e) => {
             let msg = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "error should contain 'fk_restrict', got: {msg}"
+                msg.contains("fk_restrict") && msg.contains("row is still referenced"),
+                "error must be the real RESTRICT rejection (fk_restrict code plus \
+                 the 'row is still referenced' diagnostic), got: {msg}"
             );
         }
         Ok(r) => panic!(

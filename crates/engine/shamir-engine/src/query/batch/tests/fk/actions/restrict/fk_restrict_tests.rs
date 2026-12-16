@@ -157,8 +157,9 @@ async fn restrict_rejects_parent_delete_when_child_exists() {
         Err(e) => {
             let msg = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "error should contain 'fk_restrict', got: {msg}"
+                msg.contains("fk_restrict") && msg.contains("row is still referenced"),
+                "error must be the real RESTRICT rejection (fk_restrict code plus \
+                 the 'row is still referenced' diagnostic), got: {msg}"
             );
         }
         Ok(r) => {
@@ -444,8 +445,9 @@ async fn restrict_blocks_delete_with_int_parent_f64_child_coercion() {
         Err(e) => {
             let msg = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "error should contain 'fk_restrict' (coercion), got: {msg}"
+                msg.contains("fk_restrict") && msg.contains("row is still referenced"),
+                "error must be the real RESTRICT rejection (coercion) with the \
+                 'row is still referenced' diagnostic, got: {msg}"
             );
         }
         Ok(_) => panic!("Expected fk_restrict error — F64 child must coerce-match Int parent"),
@@ -582,8 +584,9 @@ async fn self_referential_restrict_blocks_delete_when_subordinate_exists() {
         Err(e) => {
             let msg = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "self-ref restrict should block delete, got: {msg}"
+                msg.contains("fk_restrict") && msg.contains("row is still referenced"),
+                "self-ref restrict should block the delete with the 'row is \
+                 still referenced' diagnostic, got: {msg}"
             );
         }
         Ok(_) => panic!("Expected fk_restrict — self-ref restrict must fire"),
@@ -808,9 +811,10 @@ async fn restrict_blocks_on_middle_value_among_several_deduped_parents() {
         Err(e) => {
             let msg = format!("{e:?}");
             assert!(
-                msg.contains("fk_restrict"),
-                "expected fk_restrict error for the still-referenced middle \
-                 value, got: {msg}"
+                msg.contains("fk_restrict") && msg.contains("row is still referenced"),
+                "expected the real RESTRICT rejection for the still-referenced \
+                 middle value (fk_restrict code plus the 'row is still \
+                 referenced' diagnostic), got: {msg}"
             );
         }
         Ok(_) => panic!(
