@@ -4,7 +4,7 @@
 //! collected, and the single assertion reports them together instead of
 //! stopping at the first failing sample.
 
-use super::super::raw_cursor::{
+use crate::wire::preflight::raw_cursor::{
     read_frame, read_unsigned_id, skip_value_at_depth, walk_raw_body, walk_storage_value, Frame,
     RawCursor, RawCursorError, MAX_RAW_WIRE_DEPTH,
 };

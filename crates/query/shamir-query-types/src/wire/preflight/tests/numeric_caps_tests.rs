@@ -259,10 +259,10 @@ fn insert_record_query_entry(data_map: &[u8]) -> Vec<u8> {
         0x00, // length low byte placeholder
     ];
     // Patch the bin16 length with the data map length (big-endian, as
-    // MessagePack bin16 requires).
-    let len = data_map.len();
-    bytes[bytes.len() - 2] = ((len >> 8) & 0xff) as u8;
-    bytes[bytes.len() - 1] = (len & 0xff) as u8;
+    // MessagePack bin16 requires); bind the length before indexing.
+    let len = bytes.len() - 2;
+    bytes[len] = ((data_map.len() >> 8) & 0xff) as u8;
+    bytes[len + 1] = (data_map.len() & 0xff) as u8;
     bytes.extend_from_slice(data_map);
     bytes.extend_from_slice(&[
         id(IDS.query_entry_return_result),

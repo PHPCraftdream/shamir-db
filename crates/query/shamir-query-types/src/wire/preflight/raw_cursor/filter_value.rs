@@ -14,8 +14,10 @@ use super::grammar::{walk_cond, walk_filter_expr, walk_fn_call, walk_ref_step};
 const MAX_FILTER_VALUE_TAG: u64 = 16;
 
 /// Walk one numeric `FilterValue` envelope at the cursor with a fresh
-/// logical filter-depth budget (numeric caps walk entry).
-pub(crate) fn walk_filter_value(
+/// logical filter-depth budget (numeric caps walk entry). Narrower than
+/// [`RawCursor`]'s own visibility: only the numeric preflight walker and
+/// its tests may enter here.
+pub(in crate::wire::preflight) fn walk_filter_value(
     cursor: &mut RawCursor<'_>,
     parent_depth: usize,
 ) -> Result<(), RawCursorError> {

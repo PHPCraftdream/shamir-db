@@ -5,7 +5,7 @@
 //! the [`IDS`] table via the checked [`id`] helper, marker bytes stay
 //! literals.
 
-use super::super::numeric_caps::{
+use crate::wire::preflight::numeric_caps::{
     validate_numeric_request_caps, validate_subscription_push_raw_data, NumericPreflightError, IDS,
 };
 
