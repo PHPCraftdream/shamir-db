@@ -79,10 +79,11 @@ async fn run_changes_since(shamir: &ShamirDb, cursor: u64) -> QueryValue {
         )
         .await
         .expect("ChangesSince execute");
-    let QueryRecord::TypedReply(TypedReplyDto::ChangesSinceResponse(response)) =
-        &resp.results[&OpSlot(0)].records[0]
-    else {
+    let QueryRecord::TypedReply(dto) = &resp.results[&OpSlot(0)].records[0] else {
         panic!("ChangesSince result is a typed response record");
+    };
+    let TypedReplyDto::ChangesSinceResponse(response) = dto.as_ref() else {
+        panic!("typed reply is a ChangesSinceResponse");
     };
     let bytes = rmp_serde::to_vec_named(response).expect("ChangesSince response encoding");
     rmp_serde::from_slice(&bytes).expect("ChangesSince named response value")

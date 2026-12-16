@@ -234,7 +234,7 @@ async fn mixed_native_and_wasm_validators_both_fire_and_accumulate() {
 
     // Row must NOT be persisted.
     let read_resp = db
-        .execute("testdb", &read_all_request(&db, 2))
+        .execute("testdb", &read_all_request(&db, 2).await)
         .await
         .unwrap();
     assert!(
@@ -688,7 +688,7 @@ async fn three_planes_native_function_validator_scalar_independent() {
 
     // Verify the one valid record was persisted.
     let read_resp = db
-        .execute("testdb", &read_all_request(&db, 2))
+        .execute("testdb", &read_all_request(&db, 2).await)
         .await
         .unwrap();
     assert_eq!(

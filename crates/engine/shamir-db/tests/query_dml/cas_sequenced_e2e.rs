@@ -41,7 +41,8 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter::eq;
 use shamir_query_builder::write::{doc, insert, update};
 use shamir_query_builder::Query;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{FieldId, IdPath, OpSlot};
+use shamir_query_types::wire::WireFaultCode;
 use shamir_types::types::value::QueryValue;
 
 use crate::scope_util::{field_scope, RepoScope};
@@ -55,13 +56,15 @@ use crate::scope_util::{field_scope, RepoScope};
 /// (`old_record`) version.
 ///
 /// Implements [`RecordValidator`] directly — no `ShamirFunction` overhead.
-struct CasValidator;
+struct CasValidator(FieldId);
 
 impl CasValidator {
-    /// Build a stale-rejection `Validation`.
-    fn stale() -> Validation {
+    /// Build a stale-rejection `Validation` (numeric FK1: field faults carry
+    /// the repo slot, an `IdPath` and a `WireFaultCode`).
+    fn stale(&self) -> Validation {
         let mut v = Validation::accept();
-        v.field_error(vec![PREV_HASH_FIELD.to_owned()], "stale");
+        let path = IdPath::new(vec![self.0]).expect("single-segment IdPath");
+        v.field_error(0, &path, WireFaultCode::Validation);
         v
     }
 }
@@ -75,9 +78,7 @@ impl RecordValidator for CasValidator {
         _ctx: &ValidatorCtx<'_>,
     ) -> Validation {
         // The presented prev-hash from the new record (None = absent/null).
-        let presented = new
-            .and_then(|f| f.str(&[PREV_HASH_FIELD]))
-            .map(str::to_owned);
+        let presented = new.and_then(|f| f.str(&[self.0])).map(str::to_owned);
 
         // The materialized old record as QueryValue for canonical_hash.
         let old_qv = old.map(|f| f.to_query_value().unwrap());
@@ -97,13 +98,13 @@ impl RecordValidator for CasValidator {
                 if current == p {
                     Validation::accept()
                 } else {
-                    Self::stale()
+                    self.stale()
                 }
             }
             // A prior version exists but no prev-hash was asserted → stale.
-            (Some(_), None) => Self::stale(),
+            (Some(_), None) => self.stale(),
             // No prior version but prev-hash was asserted → stale.
-            (None, Some(_)) => Self::stale(),
+            (None, Some(_)) => self.stale(),
         }
     }
 }
@@ -122,8 +123,10 @@ async fn setup_db() -> ShamirDb {
     db
 }
 
-/// Create the native CAS validator bound to `docs` on Update.
-async fn bind_cas_validator(db: &ShamirDb) {
+/// Create the native CAS validator bound to `docs` on Update. `scope`
+/// supplies the numeric id of `_prev_hash` (FK1: validators read by
+/// `FieldId`, no spellings on the typed path).
+async fn bind_cas_validator(db: &ShamirDb, scope: &RepoScope) {
     let empty_wasm = wat::parse_str(
         r#"
         (module
@@ -139,9 +142,13 @@ async fn bind_cas_validator(db: &ShamirDb) {
         .unwrap();
 
     // Swap the live artifact for the native CAS validator (bindings preserved).
+    let prev_hash_id = scope
+        .resolver
+        .field(PREV_HASH_FIELD)
+        .expect("fixture dictionary knows _prev_hash");
     let swapped = db
         .validators()
-        .replace_artifact(&id, Arc::new(CasValidator));
+        .replace_artifact(&id, Arc::new(CasValidator(prev_hash_id)));
     assert!(swapped, "replace_artifact must find the freshly-created id");
 
     db.bind_validator(
@@ -163,7 +170,7 @@ async fn docs_scope(db: &ShamirDb) -> RepoScope {
 }
 
 /// Insert one record into `docs` (string fields only).
-fn insert_request(id: &str, record: QueryValue, scope: &RepoScope) -> BatchRequest {
+fn insert_request(id: u64, record: QueryValue, scope: &RepoScope) -> BatchRequest {
     let mut d = doc();
     let QueryValue::Map(entries) = record else {
         panic!("insert row payload must be a map")
@@ -180,7 +187,7 @@ fn insert_request(id: &str, record: QueryValue, scope: &RepoScope) -> BatchReque
 }
 
 /// Update the single `docs` row matched by `key`, applying `set`.
-fn update_request(id: &str, key: &str, set: QueryValue, scope: &RepoScope) -> BatchRequest {
+fn update_request(id: u64, key: &str, set: QueryValue, scope: &RepoScope) -> BatchRequest {
     let mut d = doc();
     let QueryValue::Map(entries) = set else {
         panic!("update set payload must be a map")
@@ -203,7 +210,7 @@ fn update_request(id: &str, key: &str, set: QueryValue, scope: &RepoScope) -> Ba
 }
 
 /// Read all `docs` rows.
-fn read_all_request(id: &str, scope: &RepoScope) -> BatchRequest {
+fn read_all_request(id: u64, scope: &RepoScope) -> BatchRequest {
     let mut b = Batch::new();
     b.id(id);
     b.scopes([scope.scope.clone()]);
@@ -215,7 +222,7 @@ fn read_all_request(id: &str, scope: &RepoScope) -> BatchRequest {
 /// hash — exactly the value a writer must present as `_prev_hash` next.
 async fn current_hash(db: &ShamirDb, scope: &RepoScope) -> String {
     let resp = db
-        .execute("testdb", &read_all_request("read_hash", scope))
+        .execute("testdb", &read_all_request(1, scope))
         .await
         .unwrap();
     let records = &resp.results[&OpSlot(0)].records;
@@ -230,14 +237,14 @@ async fn current_hash(db: &ShamirDb, scope: &RepoScope) -> String {
 #[tokio::test]
 async fn cas_accepts_fresh_then_rejects_stale_replay() {
     let db = setup_db().await;
-    bind_cas_validator(&db).await;
     let scope = docs_scope(&db).await;
+    bind_cas_validator(&db, &scope).await;
 
     // v1: insert (no prior version, no _prev_hash). Insert is not bound, so
     // it is accepted unconditionally.
     db.execute(
         "testdb",
-        &insert_request("ins_v1", mpack!({ "key": "doc1", "body": "v1" }), &scope),
+        &insert_request(1, mpack!({ "key": "doc1", "body": "v1" }), &scope),
     )
     .await
     .expect("v1 insert must succeed");
@@ -257,7 +264,7 @@ async fn cas_accepts_fresh_then_rejects_stale_replay() {
 
     // The row is now v2.
     let resp = db
-        .execute("testdb", &read_all_request("after_v2", &scope))
+        .execute("testdb", &read_all_request(2, &scope))
         .await
         .unwrap();
     assert_eq!(
@@ -289,7 +296,7 @@ async fn cas_accepts_fresh_then_rejects_stale_replay() {
 
     // The conflicting write must NOT have landed — body is still v2.
     let resp = db
-        .execute("testdb", &read_all_request("after_stale", &scope))
+        .execute("testdb", &read_all_request(3, &scope))
         .await
         .unwrap();
     assert_eq!(
@@ -306,12 +313,12 @@ async fn cas_accepts_fresh_then_rejects_stale_replay() {
 #[tokio::test]
 async fn cas_correct_chain_passes_each_step() {
     let db = setup_db().await;
-    bind_cas_validator(&db).await;
     let scope = docs_scope(&db).await;
+    bind_cas_validator(&db, &scope).await;
 
     db.execute(
         "testdb",
-        &insert_request("ins_v1", mpack!({ "key": "chain", "body": "v1" }), &scope),
+        &insert_request(1, mpack!({ "key": "chain", "body": "v1" }), &scope),
     )
     .await
     .expect("v1 insert must succeed");
@@ -345,7 +352,7 @@ async fn cas_correct_chain_passes_each_step() {
     .expect("v3 with prev=hash(v2) must pass");
 
     let resp = db
-        .execute("testdb", &read_all_request("after_v3", &scope))
+        .execute("testdb", &read_all_request(2, &scope))
         .await
         .unwrap();
     assert_eq!(
@@ -362,12 +369,12 @@ async fn cas_correct_chain_passes_each_step() {
 #[tokio::test]
 async fn cas_rejects_blind_update_without_prev_hash() {
     let db = setup_db().await;
-    bind_cas_validator(&db).await;
     let scope = docs_scope(&db).await;
+    bind_cas_validator(&db, &scope).await;
 
     db.execute(
         "testdb",
-        &insert_request("ins_v1", mpack!({ "key": "blind", "body": "v1" }), &scope),
+        &insert_request(1, mpack!({ "key": "blind", "body": "v1" }), &scope),
     )
     .await
     .expect("v1 insert must succeed");
@@ -376,7 +383,7 @@ async fn cas_rejects_blind_update_without_prev_hash() {
     let err = db
         .execute(
             "testdb",
-            &update_request("upd_blind", "blind", mpack!({ "body": "v2" }), &scope),
+            &update_request(2, "blind", mpack!({ "body": "v2" }), &scope),
         )
         .await
         .expect_err("an update without _prev_hash on an existing row must be rejected");

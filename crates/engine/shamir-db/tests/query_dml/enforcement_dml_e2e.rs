@@ -51,7 +51,7 @@ async fn secrets_scope(shamir: &ShamirDb) -> RepoScope {
 /// Insert a record via System actor (always allowed).
 async fn seed_record(shamir: &ShamirDb) {
     let mut b = Batch::new();
-    b.id("seed");
+    b.id(1);
     let scope = items_scope(shamir).await;
     b.scopes([scope.scope.clone()]);
     b.insert(
@@ -78,7 +78,7 @@ async fn default_mode_allows_all_users() {
     // G.4c: the table was created with enforced default (owner=System,
     // 0o700). A stranger is now DENIED by default (the create-default path).
     let mut b = Batch::new();
-    b.id("r");
+    b.id(1);
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.query("r", q!(scope.resolver.clone(); from items).unwrap());
@@ -111,7 +111,7 @@ async fn default_mode_allows_all_users() {
 
     // Insert
     let mut b = Batch::new();
-    b.id("i");
+    b.id(2);
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.insert(
@@ -152,7 +152,7 @@ async fn restricted_table_owner_allowed_stranger_denied_read() {
         .unwrap();
 
     let mut b = Batch::new();
-    b.id("r");
+    b.id(1);
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.query("r", q!(scope.resolver.clone(); from items).unwrap());
@@ -185,7 +185,7 @@ async fn restricted_table_stranger_denied_insert() {
         .unwrap();
 
     let mut b = Batch::new();
-    b.id("i");
+    b.id(2);
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.insert(
@@ -230,7 +230,7 @@ async fn restricted_table_stranger_denied_delete() {
         .unwrap();
 
     let mut b = Batch::new();
-    b.id("d");
+    b.id(3);
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.delete(
@@ -272,7 +272,7 @@ async fn system_bypasses_restricted_table() {
         .unwrap();
 
     let mut b = Batch::new();
-    b.id("r");
+    b.id(1);
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.query("r", q!(scope.resolver.clone(); from items).unwrap());
@@ -308,7 +308,7 @@ async fn tx_execute_as_enforces_table_acl() {
         .unwrap();
 
     let mut b = Batch::new();
-    b.id("txr");
+    b.id(1);
     let scope = items_scope(&shamir).await;
     b.scopes([scope.scope.clone()]);
     b.query("r", q!(scope.resolver.clone(); from items).unwrap());
@@ -444,8 +444,8 @@ async fn execute_as_denies_forbidden_table_inside_top_level_for_each() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.id("bypass_foreach");
-    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], "row", inner_req);
+    outer.id(1);
+    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
     let req = outer
         .to_request_via_msgpack()
         .expect("batch request encoding");
@@ -474,8 +474,8 @@ async fn execute_as_denies_forbidden_table_insert_inside_top_level_for_each() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.id("bypass_foreach_insert");
-    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], "row", inner_req);
+    outer.id(2);
+    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
     let req = outer
         .to_request_via_msgpack()
         .expect("batch request encoding");
@@ -502,7 +502,7 @@ async fn execute_as_denies_forbidden_table_inside_top_level_batch() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.id("bypass_batch");
+    outer.id(3);
     outer.sub_batch_no_bind("sub", inner_req);
     let req = outer
         .to_request_via_msgpack()
@@ -535,16 +535,11 @@ async fn execute_as_denies_forbidden_table_nested_batch_foreach_batch() {
     let middle_req = middle.build();
 
     let mut outer_inner = Batch::new();
-    outer_inner.for_each(
-        "loop",
-        vec![lit(1000_i64), lit(2000_i64)],
-        "row",
-        middle_req,
-    );
+    outer_inner.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, middle_req);
     let outer_inner_req = outer_inner.build();
 
     let mut outer = Batch::new();
-    outer.id("bypass_nested");
+    outer.id(4);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
     let req = outer
         .to_request_via_msgpack()
@@ -576,8 +571,8 @@ async fn execute_as_allows_permitted_table_inside_top_level_for_each() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.id("legit_foreach");
-    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], "row", inner_req);
+    outer.id(5);
+    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
     let req = outer
         .to_request_via_msgpack()
         .expect("batch request encoding");
@@ -601,7 +596,7 @@ async fn execute_as_allows_permitted_table_inside_top_level_batch() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.id("legit_batch");
+    outer.id(6);
     outer.sub_batch_no_bind("sub", inner_req);
     let req = outer
         .to_request_via_msgpack()
@@ -630,16 +625,11 @@ async fn execute_as_allows_permitted_table_nested_batch_foreach_batch() {
     let middle_req = middle.build();
 
     let mut outer_inner = Batch::new();
-    outer_inner.for_each(
-        "loop",
-        vec![lit(1000_i64), lit(2000_i64)],
-        "row",
-        middle_req,
-    );
+    outer_inner.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, middle_req);
     let outer_inner_req = outer_inner.build();
 
     let mut outer = Batch::new();
-    outer.id("legit_nested");
+    outer.id(7);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
     let req = outer
         .to_request_via_msgpack()
@@ -675,8 +665,8 @@ async fn tx_execute_as_denies_forbidden_table_inside_top_level_for_each() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.id("tx_bypass_foreach");
-    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], "row", inner_req);
+    outer.id(8);
+    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
     let req = outer
         .to_request_via_msgpack()
         .expect("batch request encoding");
@@ -710,7 +700,7 @@ async fn tx_execute_as_denies_forbidden_table_inside_top_level_batch() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.id("tx_bypass_batch");
+    outer.id(9);
     outer.sub_batch_no_bind("sub", inner_req);
     let req = outer
         .to_request_via_msgpack()
@@ -745,16 +735,11 @@ async fn tx_execute_as_denies_forbidden_table_nested_batch_foreach_batch() {
     let middle_req = middle.build();
 
     let mut outer_inner = Batch::new();
-    outer_inner.for_each(
-        "loop",
-        vec![lit(1000_i64), lit(2000_i64)],
-        "row",
-        middle_req,
-    );
+    outer_inner.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, middle_req);
     let outer_inner_req = outer_inner.build();
 
     let mut outer = Batch::new();
-    outer.id("tx_bypass_nested");
+    outer.id(10);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
     let req = outer
         .to_request_via_msgpack()
@@ -786,8 +771,8 @@ async fn tx_execute_as_allows_permitted_table_inside_top_level_for_each() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.id("tx_legit_foreach");
-    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], "row", inner_req);
+    outer.id(11);
+    outer.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, inner_req);
     let req = outer
         .to_request_via_msgpack()
         .expect("batch request encoding");
@@ -818,7 +803,7 @@ async fn tx_execute_as_allows_permitted_table_inside_top_level_batch() {
     let inner_req = inner.build();
 
     let mut outer = Batch::new();
-    outer.id("tx_legit_batch");
+    outer.id(12);
     outer.sub_batch_no_bind("sub", inner_req);
     let req = outer
         .to_request_via_msgpack()
@@ -854,16 +839,11 @@ async fn tx_execute_as_allows_permitted_table_nested_batch_foreach_batch() {
     let middle_req = middle.build();
 
     let mut outer_inner = Batch::new();
-    outer_inner.for_each(
-        "loop",
-        vec![lit(1000_i64), lit(2000_i64)],
-        "row",
-        middle_req,
-    );
+    outer_inner.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, middle_req);
     let outer_inner_req = outer_inner.build();
 
     let mut outer = Batch::new();
-    outer.id("tx_legit_nested");
+    outer.id(13);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
     let req = outer
         .to_request_via_msgpack()
@@ -904,16 +884,11 @@ async fn execute_as_system_bypasses_nested_batch_foreach_on_forbidden_table() {
     let middle_req = middle.build();
 
     let mut outer_inner = Batch::new();
-    outer_inner.for_each(
-        "loop",
-        vec![lit(1000_i64), lit(2000_i64)],
-        "row",
-        middle_req,
-    );
+    outer_inner.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, middle_req);
     let outer_inner_req = outer_inner.build();
 
     let mut outer = Batch::new();
-    outer.id("system_nested");
+    outer.id(14);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
     let req = outer
         .to_request_via_msgpack()
@@ -941,16 +916,11 @@ async fn tx_execute_as_system_bypasses_nested_batch_foreach_on_forbidden_table()
     let middle_req = middle.build();
 
     let mut outer_inner = Batch::new();
-    outer_inner.for_each(
-        "loop",
-        vec![lit(1000_i64), lit(2000_i64)],
-        "row",
-        middle_req,
-    );
+    outer_inner.for_each("loop", vec![lit(1000_i64), lit(2000_i64)], 0, middle_req);
     let outer_inner_req = outer_inner.build();
 
     let mut outer = Batch::new();
-    outer.id("tx_system_nested");
+    outer.id(15);
     outer.sub_batch_no_bind("outer_sub", outer_inner_req);
     let req = outer
         .to_request_via_msgpack()

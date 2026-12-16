@@ -302,7 +302,7 @@ async fn test_ddl_then_dml_pipeline() {
 
     // Step 1: Create repo with tables
     let mut b = Batch::new();
-    b.id("setup");
+    b.id(1);
     b.create_repo(
         "repo",
         ddl::create_repo("main")
@@ -320,7 +320,7 @@ async fn test_ddl_then_dml_pipeline() {
     // Step 2: Insert data + create index (mixed admin + write)
     let scope = field_scope(&shamir, "app", "main", &["name", "price"]).await;
     let mut b = Batch::new();
-    b.id("populate");
+    b.id(2);
     b.scopes([scope.scope.clone()]);
     b.insert(
         "products",
@@ -351,7 +351,7 @@ async fn test_ddl_then_dml_pipeline() {
 
     // Step 3: Query using index
     let mut b = Batch::new();
-    b.id("query");
+    b.id(3);
     b.scopes([scope.scope.clone()]);
     b.try_query(
         "cheap",
