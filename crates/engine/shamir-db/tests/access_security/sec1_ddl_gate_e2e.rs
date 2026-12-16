@@ -226,24 +226,57 @@ async fn create_index_gated_by_table_write() {
     let shamir = setup().await;
     restrict_table(&shamir).await;
 
-    assert_access_denied!(
-        shamir,
-        Actor::User(OTHER),
-        "op",
+    let build_op = |scope: &crate::scope_util::RepoScope| {
         ddl::create_index("idx_x", "items")
             .repo("main")
             .fields(vec![vec!["name".to_string()]])
-    );
+            .build(scope.resolver.as_ref())
+            .expect("build CreateIndex")
+    };
+    let scope = crate::scope_util::field_scope(&shamir, "testdb", "main", &["name"]).await;
+
+    // Denied for the non-owner.
+    {
+        let mut b = Batch::new();
+        b.id(1);
+        b.scopes([scope.scope.clone()]);
+        b.op("op", build_op(&scope));
+        let err = shamir
+            .execute_as(
+                Actor::User(OTHER),
+                "testdb",
+                &b.to_request_via_msgpack().expect("batch request encoding"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            Some("access_denied"),
+            "expected access_denied, got: {:?} ({})",
+            err.code(),
+            err
+        );
+    }
 
     // Owner succeeds.
-    assert_permitted!(
-        shamir,
-        Actor::User(OWNER),
-        "op",
-        ddl::create_index("idx_x", "items")
-            .repo("main")
-            .fields(vec![vec!["name".to_string()]])
-    );
+    {
+        let mut b = Batch::new();
+        b.id(1);
+        b.scopes([scope.scope.clone()]);
+        b.op("op", build_op(&scope));
+        let result = shamir
+            .execute_as(
+                Actor::User(OWNER),
+                "testdb",
+                &b.to_request_via_msgpack().expect("batch request encoding"),
+            )
+            .await;
+        assert!(
+            result.is_ok(),
+            "expected success for owner, got: {:?}",
+            result
+        );
+    }
 }
 
 // ============================================================================

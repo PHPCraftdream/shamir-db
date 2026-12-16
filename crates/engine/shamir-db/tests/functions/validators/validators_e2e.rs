@@ -274,7 +274,7 @@ async fn accept_validator_allows_insert() {
     .await
     .unwrap();
 
-    let request = insert_request(&db, 10, "test_accept", mpack!({"name": "Alice"})).await;
+    let request = insert_request(&db, 10, mpack!({"name": "Alice"})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_ok(),
@@ -311,7 +311,7 @@ async fn missing_validator_fails_closed() {
     // binding after a deploy error).
     db.validators().remove(&id);
 
-    let request = insert_request(&db, 11, "test_missing", mpack!({"name": "Bob"})).await;
+    let request = insert_request(&db, 11, mpack!({"name": "Bob"})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_err(),
@@ -332,7 +332,7 @@ async fn missing_validator_fails_closed() {
 async fn insert_succeeds_without_bindings() {
     let db = setup_db().await;
 
-    let request = insert_request(&db, 12, "test_no_bindings", mpack!({"sku": "ABC123"})).await;
+    let request = insert_request(&db, 12, mpack!({"sku": "ABC123"})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_ok(),
@@ -369,7 +369,7 @@ async fn reject_validator_blocks_insert_with_field_error() {
     .unwrap();
 
     // Attempt an insert — should fail with validator rejection.
-    let request = insert_request(&db, 13, "test_reject", mpack!({"name": "Eve", "age": 12})).await;
+    let request = insert_request(&db, 13, mpack!({"name": "Eve", "age": 12})).await;
     let response = db.execute("testdb", &request).await;
     assert!(response.is_err(), "insert should be rejected by validator");
 
@@ -419,7 +419,7 @@ async fn single_validator_multi_error() {
     .await
     .unwrap();
 
-    let request = insert_request(&db, 15, "test_multi", mpack!({"name": "X", "age": 5})).await;
+    let request = insert_request(&db, 15, mpack!({"name": "X", "age": 5})).await;
     let response = db.execute("testdb", &request).await;
     assert!(response.is_err(), "multi-error insert should be rejected");
 
@@ -476,7 +476,7 @@ async fn stop_validator_halts_lower_priority() {
     .await
     .unwrap();
 
-    let request = insert_request(&db, 16, "test_stop", mpack!({"name": "Halt"})).await;
+    let request = insert_request(&db, 16, mpack!({"name": "Halt"})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_err(),
@@ -564,13 +564,7 @@ async fn ops_filtering_update_only_does_not_fire_on_insert() {
     .unwrap();
 
     // Insert should succeed because the validator is not bound on Insert.
-    let request = insert_request(
-        &db,
-        17,
-        "test_ops_filter",
-        mpack!({"name": "Allowed", "age": 5}),
-    )
-    .await;
+    let request = insert_request(&db, 17, mpack!({"name": "Allowed", "age": 5})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_ok(),
@@ -617,7 +611,7 @@ async fn fail_closed_bound_id_not_in_registry() {
     // Forcibly remove from the registry to simulate a stale binding.
     db.validators().remove(&id);
 
-    let request = insert_request("test_fail_closed", mpack!({"name": "Ghost"}));
+    let request = insert_request(&db, 18, mpack!({"name": "Ghost"})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_err(),
@@ -689,7 +683,7 @@ async fn collect_all_two_validators_both_codes_present() {
     .await
     .unwrap();
 
-    let request = insert_request("test_collect_all", mpack!({"name": "X", "age": 5}));
+    let request = insert_request(&db, 19, mpack!({"name": "X", "age": 5})).await;
     let response = db.execute("testdb", &request).await;
     assert!(
         response.is_err(),

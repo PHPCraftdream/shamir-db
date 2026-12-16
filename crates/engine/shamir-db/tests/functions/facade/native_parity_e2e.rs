@@ -186,13 +186,15 @@ async fn native_validator_accepts_valid_write() {
                 .resolve_field("age")
                 .map(|id| IdPath::new(vec![id]).expect("nonempty path"))
                 .expect("age must be interned");
-            let age = new.and_then(|f| f.scalar(&[age_path[0]])).and_then(|s| {
-                if let ScalarRef::Int(i) = s {
-                    Some(i)
-                } else {
-                    None
-                }
-            });
+            let age = new
+                .and_then(|f| f.scalar(age_path.segments()))
+                .and_then(|s| {
+                    if let ScalarRef::Int(i) = s {
+                        Some(i)
+                    } else {
+                        None
+                    }
+                });
             match age {
                 Some(a) if a < 18 => {
                     let mut v = Validation::accept();
@@ -242,13 +244,15 @@ async fn native_validator_rejects_violating_write() {
                 .resolve_field("age")
                 .map(|id| IdPath::new(vec![id]).expect("nonempty path"))
                 .expect("age must be interned");
-            let age = new.and_then(|f| f.scalar(&[age_path[0]])).and_then(|s| {
-                if let ScalarRef::Int(i) = s {
-                    Some(i)
-                } else {
-                    None
-                }
-            });
+            let age = new
+                .and_then(|f| f.scalar(age_path.segments()))
+                .and_then(|s| {
+                    if let ScalarRef::Int(i) = s {
+                        Some(i)
+                    } else {
+                        None
+                    }
+                });
             match age {
                 Some(a) if a < 18 => {
                     let mut v = Validation::accept();

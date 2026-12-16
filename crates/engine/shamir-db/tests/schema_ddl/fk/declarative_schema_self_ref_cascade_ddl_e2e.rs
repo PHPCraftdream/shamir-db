@@ -103,9 +103,17 @@ async fn setup() -> ShamirDb {
     .unwrap();
 
     // Index on employees.id — the FK target field.
+    let idx_scope = field_scope(&db, "testdb", "main", &["id"]).await;
     let mut b = Batch::new();
     b.id(2);
-    b.create_index("idx", ddl::create_index("id_idx", "employees").field("id"));
+    b.scopes([idx_scope.scope.clone()]);
+    b.create_index(
+        "idx",
+        ddl::create_index("id_idx", "employees")
+            .field("id")
+            .build(idx_scope.resolver.as_ref())
+            .expect("build create_index"),
+    );
     db.execute(
         "testdb",
         &b.to_request_via_msgpack().expect("batch request encoding"),

@@ -35,14 +35,30 @@ use shamir_types::types::value::QueryValue;
 
 use crate::scope_util::{field_scope, RepoScope};
 
+/// A `Send + Sync` scope bundle for a native function struct: the plain
+/// dictionary (`Clone`) plus the wire scope, instead of the shared helper's
+/// `Rc` resolver (`ShamirFunction` requires `Send + Sync`).
+type FnScope = (LocalFieldDictionary, ScopeTable);
+
+fn fn_scope(rs: &RepoScope, fields: &[&str]) -> FnScope {
+    let mut dict = LocalFieldDictionary::new();
+    for f in fields {
+        let id = rs.resolver.field(f).expect("field interned");
+        dict.touch(f, id).expect("dictionary touch");
+    }
+    (dict, rs.scope.clone())
+}
+
 /// Resolver + wire scope for the `main.items` fields (FK1 numeric wire).
-async fn items_scope(shamir: &ShamirDb) -> RepoScope {
-    field_scope(shamir, "testdb", "main", &["n"]).await
+async fn items_scope(shamir: &ShamirDb) -> FnScope {
+    let rs = field_scope(shamir, "testdb", "main", &["n"]).await;
+    fn_scope(&rs, &["n"])
 }
 
 /// Resolver + wire scope for the `hot.items` fields.
-async fn hot_items_scope(shamir: &ShamirDb) -> RepoScope {
-    field_scope(shamir, "testdb", "hot", &["n"]).await
+async fn hot_items_scope(shamir: &ShamirDb) -> FnScope {
+    let rs = field_scope(shamir, "testdb", "hot", &["n"]).await;
+    fn_scope(&rs, &["n"])
 }
 
 // ============================================================================
@@ -153,10 +169,10 @@ struct GatewayExecuteProc {
     shape: GatewayRequestShape,
     invocations: Arc<AtomicUsize>,
     stop_after: Option<usize>,
-    /// Resolver + wire scope for `main.items` (insert shapes only).
-    main_scope: Option<RepoScope>,
-    /// Resolver + wire scope for `hot.items` (cross-repo shape only).
-    hot_scope: Option<RepoScope>,
+    /// Dictionary + wire scope for `main.items` (insert shapes only).
+    main_scope: Option<FnScope>,
+    /// Dictionary + wire scope for `hot.items` (cross-repo shape only).
+    hot_scope: Option<FnScope>,
 }
 
 #[async_trait]
@@ -183,16 +199,13 @@ impl ShamirFunction for GatewayExecuteProc {
                 request.for_each("loop", vec![lit(1_i64)], 0, inner.build());
             }
             GatewayRequestShape::WriteThenNestedBatch => {
-                request.scopes([self.main_scope.as_ref().expect("main scope").scope.clone()]);
+                let (main_dict, main_wire) = self.main_scope.as_ref().expect("main scope");
+                request.scopes([main_wire.clone()]);
                 let write = request
                     .try_insert(
                         "write",
                         insert("items").rows([doc! { "n" => 1 }]),
-                        self.main_scope
-                            .as_ref()
-                            .expect("main scope")
-                            .resolver
-                            .as_ref(),
+                        main_dict,
                     )
                     .unwrap();
                 let mut nested = Batch::new();
@@ -206,19 +219,14 @@ impl ShamirFunction for GatewayExecuteProc {
             }
             GatewayRequestShape::TransactionalCrossRepo => {
                 request.transactional();
-                request.scopes([
-                    self.main_scope.as_ref().expect("main scope").scope.clone(),
-                    self.hot_scope.as_ref().expect("hot scope").scope.clone(),
-                ]);
+                let (main_dict, main_wire) = self.main_scope.as_ref().expect("main scope");
+                let (hot_dict, hot_wire) = self.hot_scope.as_ref().expect("hot scope");
+                request.scopes([main_wire.clone(), hot_wire.clone()]);
                 request
                     .try_insert(
                         "main_write",
                         insert("items").rows([doc! { "n" => 901 }]),
-                        self.main_scope
-                            .as_ref()
-                            .expect("main scope")
-                            .resolver
-                            .as_ref(),
+                        main_dict,
                     )
                     .unwrap();
                 request
@@ -226,11 +234,7 @@ impl ShamirFunction for GatewayExecuteProc {
                         "other_repo_write",
                         shamir_query_builder::write::Insert::with_repo("hot", "items")
                             .rows([doc! { "n" => 902 }]),
-                        self.hot_scope
-                            .as_ref()
-                            .expect("hot scope")
-                            .resolver
-                            .as_ref(),
+                        hot_dict,
                     )
                     .unwrap();
             }
@@ -671,7 +675,7 @@ async fn db_gateway_execute_returns_correct_batch_response() {
     assert_eq!(
         value,
         &shamir_query_types::read::query_result::QueryResultValue::Call(
-            shamir_query_types::ops::write::DVal::Int(2)
+            shamir_query_types::write::DVal::Int(2)
         ),
         "RunBatchProc should find 2 rows where n >= 2 (rows n=2, n=3)"
     );

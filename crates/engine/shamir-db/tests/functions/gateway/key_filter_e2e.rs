@@ -11,9 +11,9 @@ use shamir_query_builder::ddl;
 use shamir_query_builder::doc;
 use shamir_query_builder::write::insert;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::ops::write::DVal;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::OpSlot;
+use shamir_query_types::write::DVal;
 use shamir_types::types::value::QueryValue;
 
 use crate::scope_util::field_scope;

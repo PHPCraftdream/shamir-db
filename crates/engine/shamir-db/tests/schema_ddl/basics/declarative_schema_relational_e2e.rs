@@ -95,13 +95,18 @@ async fn try_insert_tx(
     b.id(1);
     b.transactional();
     let ins_scope = field_scope(db, db_name, "main", &record_field_names(&record)).await;
-    b.scopes([ins_scope.scope.clone()]);
+    let scope_wire = ins_scope.scope.clone();
+    b.scopes([scope_wire]);
     b.try_insert(
         "ins",
         insert(table).row(record_doc(&record)),
         ins_scope.resolver.as_ref(),
     )
     .unwrap();
+    // Drop the `Rc` resolver before the `.await` below: the spawned
+    // concurrent-tx test needs this future `Send`, and the scope helper's
+    // resolver is single-threaded by design.
+    drop(ins_scope);
     let resp = db
         .execute(
             db_name,
@@ -208,11 +213,16 @@ async fn seed_combined(db: &ShamirDb) {
     .unwrap();
 
     // Index on departments.dept_id (needed for FK lookup).
+    let idx_scope = field_scope(db, "testdb", "main", &["dept_id", "badge"]).await;
     let mut b = Batch::new();
     b.id(2);
+    b.scopes([idx_scope.scope.clone()]);
     b.create_index(
         "idx_dept",
-        ddl::create_index("dept_id_idx", "departments").field("dept_id"),
+        ddl::create_index("dept_id_idx", "departments")
+            .field("dept_id")
+            .build(idx_scope.resolver.as_ref())
+            .expect("build create_index"),
     );
     db.execute(
         "testdb",
@@ -224,9 +234,13 @@ async fn seed_combined(db: &ShamirDb) {
     // Index on employees.badge (needed for unique constraint).
     let mut b = Batch::new();
     b.id(3);
+    b.scopes([idx_scope.scope.clone()]);
     b.create_index(
         "idx_badge",
-        ddl::create_index("badge_idx", "employees").field("badge"),
+        ddl::create_index("badge_idx", "employees")
+            .field("badge")
+            .build(idx_scope.resolver.as_ref())
+            .expect("build create_index"),
     );
     db.execute(
         "testdb",

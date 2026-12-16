@@ -25,7 +25,6 @@ use shamir_query_builder::batch::Batch;
 use crate::scope_util::{field_scope, record_doc, record_field_names};
 use shamir_query_builder::ddl;
 use shamir_query_builder::write::insert;
-use shamir_query_types::read::OpSlot;
 use shamir_types::mpack;
 
 /// Insert a record in a plain **autocommit** (non-transactional) batch — the

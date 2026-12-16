@@ -290,7 +290,7 @@ async fn single_segment_transforms_still_accepted_and_functional() {
     b.id(2);
     b.transactional();
     let rec = mpack!({ "name": "Alice" });
-    let ins_scope = field_scope(db, "testdb", "main", &record_field_names(&rec)).await;
+    let ins_scope = field_scope(&db, "testdb", "main", &record_field_names(&rec)).await;
     b.scopes([ins_scope.scope.clone()]);
     b.try_insert(
         "ins",
