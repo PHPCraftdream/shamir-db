@@ -1,8 +1,8 @@
 //! Strict aggregate expression inputs and loud legacy wrappers — numeric DTOs.
 
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use shamir_funclib::scalar_resolver::{ScalarResolver, UserScalarLayer};
 use shamir_query_types::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue};
 use shamir_query_types::read::{
     AggFunc, AggregateField, BindingSlot, FieldId, FieldTarget, GroupBy, IdPath, OpSlot,
-    OutputSlot, RefStep, Select, SelectItem,
+    OutputSlot, Select, SelectItem,
 };
 use shamir_storage::error::DbError;
 use shamir_types::codecs::interned::query_value_to_inner;
@@ -377,11 +377,9 @@ fn funclib_expression_accumulate_errors_are_not_swallowed() {
 fn conditional_scalar_inputs_evaluate_only_the_selected_branch() {
     let interner = Interner::default();
     let refs = new_map_wc(0);
-    let ctx = FilterContext::new(&interner, &refs).with_params(&{
-        let mut params = new_map_wc(1);
-        params.insert(0u64, QueryValue::Int(99));
-        params
-    });
+    let mut params = new_map_wc(1);
+    params.insert(0u64, QueryValue::Int(99));
+    let ctx = FilterContext::new(&interner, &refs).with_params(&params);
     let records = rows(&interner, &[QueryValue::Int(-3), QueryValue::Int(2)]);
     let select = selection([agg_over(
         AggFunc::Sum,

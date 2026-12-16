@@ -27,7 +27,6 @@ use shamir_types::mpack;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, make_alice_record};
 use shamir_query_types::read::FieldTarget;
 
 /// 3-level nested `$cond`, evaluated by the engine end-to-end.
@@ -46,6 +45,9 @@ use shamir_query_types::read::FieldTarget;
 /// Alice (age 30, active) must resolve through all three levels to
 /// "senior-adult-active" — the innermost `$cond` picks its `then` branch,
 /// not a hardcoded default.
+use crate::query::filter::tests::eval_tests::shared::helpers::{
+    empty_refs, fid, id_path, make_alice_record,
+};
 #[test]
 fn test_cond_nested_three_levels_engine_evaluated() {
     let interner = Interner::new();

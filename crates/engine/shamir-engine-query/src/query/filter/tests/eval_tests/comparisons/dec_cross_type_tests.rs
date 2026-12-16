@@ -15,9 +15,7 @@
 
 use crate::query::filter::eval::{compare_values, compile_filter, resolve_filter_query};
 use crate::query::filter::eval_context::FilterContext;
-use crate::query::filter::tests::eval_tests::shared::helpers::{
-    empty_slot_keys, order_asc, order_desc,
-};
+use crate::query::filter::tests::eval_tests::shared::helpers::{empty_slot_keys, order_asc};
 use crate::query::filter::{Filter, FilterExpr, FilterExprOp, FilterValue, FnCall};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::value::QueryValue;

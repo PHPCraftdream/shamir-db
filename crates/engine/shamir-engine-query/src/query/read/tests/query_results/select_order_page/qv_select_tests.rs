@@ -7,7 +7,7 @@ use shamir_types::types::value::QueryValue;
 use super::helpers::{empty_slot_keys, order_asc, order_field};
 use crate::query::read::exec::{apply_distinct_qv, apply_select_value};
 use crate::query::read::order::apply_order_by_qv;
-use crate::query::read::{OrderBy, Select};
+use crate::query::read::Select;
 use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;

@@ -156,15 +156,11 @@ fn test_filter_multi_segment_path_roundtrips_distinctly() {
     assert_ne!(numeric_roundtrip(&a), numeric_roundtrip(&c));
     let back = numeric_roundtrip(&c);
     assert_eq!(back, c);
-    assert_eq!(
-        match back {
-            Filter::IsNull { ref field }
-                if matches!(field, FieldTarget::Source(path) if path.segments().len() == 1) =>
-            1
-            _ => panic!("expected IsNull"),
-        },
-        1
-    );
+    match back {
+        Filter::IsNull { ref field } if matches!(field, FieldTarget::Source(path) if path.segments().len() == 1) =>
+            {}
+        _ => panic!("expected single-segment IsNull"),
+    }
 }
 
 // ============================================================================

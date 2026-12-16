@@ -3,9 +3,11 @@ use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Filter, FilterValue};
 use shamir_types::core::interner::Interner;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, make_date_record};
 use shamir_query_types::read::FieldTarget;
 
+use crate::query::filter::tests::eval_tests::shared::helpers::{
+    empty_refs, id_path, make_date_record,
+};
 #[test]
 fn test_field_ref_gt() {
     let interner = Interner::new();

@@ -21,11 +21,9 @@
 //! - MIN/MAX aggregation (`apply_aggregate_all` with `select::min`/`max`),
 //! - ORDER BY (`apply_order_by_qv`'s `QvSortKey` comparator).
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{
-    empty_slot_keys, order_asc, order_desc,
-};
 use bytes::Bytes;
 use shamir_funclib::scalar_resolver::ScalarResolver;
+use shamir_query_types::read::AggFunc;
 use shamir_types::core::interner::{Interner, TouchInd};
 use shamir_types::types::common::{new_map, new_map_wc, TMap};
 use shamir_types::types::record_id::RecordId;
@@ -34,8 +32,30 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 use crate::query::filter::eval::compile_filter;
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Filter, FilterValue};
-use crate::query::read::{apply_aggregate_all, apply_order_by_qv, OrderBy, Select};
+use crate::query::read::{apply_aggregate_all, apply_order_by_qv, Select, SelectItem};
 use shamir_query_types::read::FieldTarget;
+
+use crate::query::filter::tests::eval_tests::shared::helpers::{
+    empty_refs, empty_slot_keys, id_path, intern, order_asc,
+};
+
+/// Local copy of the `select_order_page` test-tree `sel_agg` helper (kept
+/// here because the read test tree is not visible across module roots).
+fn sel_agg(func: AggFunc, path_id: u64, slot: u64) -> SelectItem {
+    SelectItem::Aggregate {
+        func,
+        field: shamir_query_types::read::AggregateField::Field(
+            shamir_query_types::read::IdPath::new(vec![shamir_query_types::read::FieldId::new(
+                path_id,
+            )
+            .unwrap()])
+            .unwrap(),
+        ),
+        input: None,
+        alias: shamir_query_types::read::OutputSlot(slot),
+        distinct: false,
+    }
+}
 
 /// One Int/F64 edge-case pair plus its expected ordering relationship
 /// (`int_value.cmp_exact(float_value)`), computed by hand from the exact

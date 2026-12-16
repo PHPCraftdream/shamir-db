@@ -2,18 +2,16 @@
 
 use shamir_funclib::scalar_resolver::ScalarResolver;
 
-use crate::query::filter::eval_context::FilterContext;
-use crate::query::filter::tests::eval_tests::shared::helpers::fv_field_ref;
 use crate::query::filter::FilterValue;
+use crate::query::filter::eval_context::FilterContext;
+use crate::query::read::aggregate::validate_aggregate_select;
 use crate::query::read::exec::*;
 use crate::query::read::tests::query_results::select_order_page::helpers::{
     field_path, intern, make_records, sel_agg_fn, sel_agg_fn_with_args, sel_count_all, sel_field,
     to_bytes_records,
 };
 use crate::query::read::*;
-use shamir_query_types::read::{
-    AggFunc, AggregateField, FieldId, IdPath, OutputSlot, SelectExpr, SelectExprValue,
-};
+use shamir_query_types::read::{AggregateField, FieldId, IdPath, OutputSlot};
 use shamir_storage::error::DbError;
 use shamir_types::core::interner::{Interner, InternerKey};
 use shamir_types::types::common::new_map;
@@ -28,6 +26,22 @@ fn fid_of(interner: &Interner, name: &str) -> u64 {
 /// Numeric one-segment aggregate-field path.
 fn agg_field(interner: &Interner, name: &str) -> AggregateField {
     AggregateField::Field(IdPath::new(vec![FieldId::new(intern(interner, name)).unwrap()]).unwrap())
+}
+
+/// Local copy of the filter test-tree `fv_field_ref` helper (kept here because
+/// the filter test tree is not visible across module roots).
+fn fv_field_ref(interner: &Interner, names: &[&str]) -> FilterValue {
+    FilterValue::FieldRef {
+        path: shamir_query_types::read::FieldTarget::Source(
+            IdPath::new(
+                names
+                    .iter()
+                    .map(|n| FieldId::new(intern(interner, n)).expect("nonzero test id"))
+                    .collect(),
+            )
+            .expect("nonempty test path"),
+        ),
+    }
 }
 
 // ============================================================================
@@ -211,6 +225,7 @@ fn percentile_with_args_p90() {
             "percentile",
             fid_of(&interner, "score"),
             vec![FilterValue::Float(0.9)],
+            0,
         )],
         distinct: false,
     };
@@ -257,6 +272,7 @@ fn string_agg_with_custom_sep() {
             "string_agg",
             fid_of(&interner, "name"),
             vec![FilterValue::String("; ")],
+            0,
         )],
         distinct: false,
     };
@@ -293,11 +309,13 @@ fn string_agg_default_sep() {
 
 #[test]
 fn validate_rejects_percentile_p_out_of_range() {
+    let interner = Interner::default();
     let select = Select {
         items: vec![sel_agg_fn_with_args(
             "percentile",
             fid_of(&interner, "score"),
             vec![FilterValue::Float(1.5)],
+            0,
         )],
         distinct: false,
     };
@@ -335,11 +353,13 @@ fn validate_rejects_dynamic_arg_to_percentile() {
 #[test]
 fn validate_rejects_args_on_unsupported_aggregate() {
     // "median" does not accept params → rejected.
+    let interner = Interner::default();
     let select = Select {
         items: vec![sel_agg_fn_with_args(
             "median",
             fid_of(&interner, "age"),
             vec![FilterValue::Float(0.5)],
+            0,
         )],
         distinct: false,
     };

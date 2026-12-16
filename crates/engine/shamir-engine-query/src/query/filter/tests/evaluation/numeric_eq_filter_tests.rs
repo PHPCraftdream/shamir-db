@@ -13,6 +13,7 @@ use crate::query::filter::{compile_filter, Filter, FilterValue};
 use shamir_query_types::read::FieldTarget;
 
 /// Record: {score: NaN, other: 1}
+use crate::query::filter::tests::eval_tests::shared::helpers::id_path;
 fn make_nan_record(interner: &Interner) -> InnerValue {
     let k = |s: &str| interner.touch_ind(s).unwrap().into_key();
     let mut m = new_map();

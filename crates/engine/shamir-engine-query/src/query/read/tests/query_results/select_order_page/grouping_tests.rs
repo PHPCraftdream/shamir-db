@@ -208,7 +208,6 @@ fn group_by_multiple_fields() {
 #[test]
 fn group_by_empty_input() {
     let interner = Interner::default();
-    let city = field_path(&interner, &["city"]).segments()[0].get();
     let records: Vec<(RecordId, InnerValue)> = vec![];
     let refs = new_map();
     let ctx = FilterContext::new(&interner, &refs);

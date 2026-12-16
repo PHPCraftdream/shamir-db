@@ -35,6 +35,7 @@ use crate::query::filter::{Cond, Filter, FilterValue, FnCall};
 use crate::query::read::select_projection::SelectProjection;
 use crate::query::read::{QueryResult, Select, SelectItem};
 
+use crate::query::filter::tests::eval_tests::shared::helpers::{fv_field_ref, id_path};
 fn empty_refs() -> TMap<u64, QueryResult> {
     new_map()
 }

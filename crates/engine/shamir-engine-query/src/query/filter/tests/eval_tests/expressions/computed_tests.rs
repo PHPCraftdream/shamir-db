@@ -3,15 +3,15 @@ use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Filter, FilterValue, FnCall};
 use shamir_types::core::interner::Interner;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{
-    empty_refs, make_ab_record, make_alice_record, make_email_record,
-};
 use shamir_query_types::read::FieldTarget;
 
 // ============================================================================
 // Computed expression comparison (ComputedCompare FilterNode)
 // ============================================================================
 
+use crate::query::filter::tests::eval_tests::shared::helpers::{
+    empty_refs, fv_field_ref, id_path, make_ab_record, make_alice_record, make_email_record,
+};
 #[test]
 fn test_computed_lower_eq() {
     let interner = Interner::new();

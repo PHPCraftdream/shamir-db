@@ -5,9 +5,7 @@ use shamir_query_types::read::{FieldTarget, OutputSlot, SelectItem};
 use shamir_types::core::interner::Interner;
 use shamir_types::mpack;
 
-use super::helpers::{
-    empty_slot_keys, field_path, order_asc, order_desc, order_item_asc, order_item_desc,
-};
+use super::helpers::{empty_slot_keys, field_path, order_asc, order_desc, order_item_asc};
 use crate::query::read::exec::*;
 use crate::query::read::*;
 use shamir_types::types::value::QueryValue;
@@ -164,6 +162,7 @@ fn order_by_mixed_types() {
 
 #[test]
 fn order_by_empty_items() {
+    let interner = Interner::default();
     let mut records = vec![
         mpack!({"name": "Carol"}),
         mpack!({"name": "Alice"}),

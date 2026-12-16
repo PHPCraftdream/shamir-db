@@ -11,15 +11,15 @@ use shamir_types::mpack;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::InnerValue;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{
-    empty_refs, make_alice_record, make_list_record, make_set_record,
-};
 use shamir_query_types::read::FieldTarget;
 
 // ============================================================================
 // In / NotIn — literal values
 // ============================================================================
 
+use crate::query::filter::tests::eval_tests::shared::helpers::{
+    empty_refs, fid, fv_field_ref, id_path, make_alice_record, make_list_record, make_set_record,
+};
 #[test]
 fn test_in_literal_match() {
     let interner = Interner::new();

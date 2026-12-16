@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::{
-    AggFunc, AggregateField, FieldId, FieldTarget, IdPath, OutputSlot, SelectItem,
+    AggregateField, FieldId, FieldTarget, IdPath, OutputSlot, SelectItem,
 };
 use shamir_storage::error::DbError;
 use shamir_types::codecs::interned::query_value_to_inner;
@@ -185,6 +185,7 @@ fn string_agg_preserves_empty_null_and_type_mismatch_semantics() {
             alias: OutputSlot(0),
             distinct: false,
         }],
+        distinct: false,
     };
     let ignored = apply_aggregate_all_with_context(&records, &select, &interner, &ctx).unwrap();
     assert_eq!(ignored[0]["string_agg_group"], "");

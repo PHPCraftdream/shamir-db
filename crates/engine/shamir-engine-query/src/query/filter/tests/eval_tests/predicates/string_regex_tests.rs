@@ -250,12 +250,21 @@ fn unknown_field_patterns_are_validated_before_folding() {
     ];
     for (kind, pattern) in patterns {
         for field in ["missing", "name"] {
-            let field = vec![field.to_string()];
+            let field_target = FieldTarget::Source(id_path(&interner, &[field]));
             let pattern = pattern.to_string();
             let leaf = match kind {
-                0 => Filter::Regex { field, pattern },
-                1 => Filter::Like { field, pattern },
-                _ => Filter::ILike { field, pattern },
+                0 => Filter::Regex {
+                    field: field_target,
+                    pattern,
+                },
+                1 => Filter::Like {
+                    field: field_target,
+                    pattern,
+                },
+                _ => Filter::ILike {
+                    field: field_target,
+                    pattern,
+                },
             };
             let wrappers = [
                 leaf.clone(),

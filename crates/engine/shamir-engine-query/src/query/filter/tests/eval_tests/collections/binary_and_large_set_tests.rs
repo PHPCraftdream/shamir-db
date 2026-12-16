@@ -9,7 +9,6 @@ use shamir_types::types::common::new_map;
 use shamir_types::types::value::InnerValue;
 
 use super::numeric_coercion_tests::make_int_field_record;
-use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, make_alice_record};
 use shamir_query_types::read::FieldTarget;
 
 // F-21 group regressions — per-row allocation elimination in filter eval.
@@ -21,6 +20,9 @@ use shamir_query_types::read::FieldTarget;
 // skips `materialize_at` for non-container fields.
 // ============================================================================
 
+use crate::query::filter::tests::eval_tests::shared::helpers::{
+    empty_refs, id_path, make_alice_record,
+};
 fn make_bin_field_record(interner: &Interner, field: &str, bytes: &[u8]) -> InnerValue {
     let mut map = new_map();
     let k = interner.touch_ind(field).unwrap().into_key();

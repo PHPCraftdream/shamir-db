@@ -32,12 +32,12 @@ use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 
 use crate::query::filter::eval::resolve_filter_query;
-use shamir_types::core::interner::InternerKey;
 
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::query_ref_cache::{
     prescan_query_ref_cache, query_ref_key, QueryRefCache,
 };
+use crate::query::filter::tests::eval_tests::shared::helpers::id_path;
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, NavStep, OpSlot};
 use shamir_query_types::write::DVal;
@@ -94,6 +94,7 @@ fn null_record() -> shamir_types::types::value::InnerValue {
 /// position and asserts the nested node IS reserved after a single prescan.
 #[test]
 fn prescan_recurses_into_all_documented_shapes() {
+    let interner = Interner::new();
     // Case 0: a bare QueryRef at the root.
     {
         let fv = FilterValue::query_ref(OpSlot(0));

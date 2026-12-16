@@ -16,10 +16,10 @@ use shamir_types::mpack;
 use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::InnerValue;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, fid};
 use shamir_query_types::read::FieldTarget;
 
 // ── helper: build a record {age: <i64>} ──────────────────────────
+use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, fid, id_path};
 fn age_record(interner: &Interner, age: i64) -> InnerValue {
     let mut map = new_map();
     let k = interner.touch_ind("age").unwrap().into_key();

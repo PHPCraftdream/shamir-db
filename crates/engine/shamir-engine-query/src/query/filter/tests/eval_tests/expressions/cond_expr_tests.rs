@@ -3,14 +3,16 @@
 use crate::query::filter::eval::resolve_filter_query;
 use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::{Cond, Filter, FilterExpr, FilterExprOp, FilterValue};
-use shamir_query_types::read::{BindingSlot, NavStep, OpSlot};
+use shamir_query_types::read::{NavStep, OpSlot};
 use shamir_types::core::interner::Interner;
 use shamir_types::types::value::QueryValue;
 
-use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, make_alice_record};
 use shamir_query_types::read::FieldTarget;
 
 /// `$cond` — true branch: `status == "active"` selects `then`.
+use crate::query::filter::tests::eval_tests::shared::helpers::{
+    empty_refs, fid, fv_field_ref, id_path, make_alice_record,
+};
 #[test]
 fn test_cond_true_branch() {
     let interner = Interner::new();

@@ -11,7 +11,6 @@ use shamir_types::core::interner::Interner;
 use shamir_types::types::common::{new_map, new_set};
 use shamir_types::types::value::{InnerValue, QueryValue};
 
-use crate::query::filter::tests::eval_tests::shared::helpers::empty_refs;
 use shamir_query_types::read::FieldTarget;
 // ============================================================================
 // Int↔F64 coercion in all-literal fast-path nodes (InSet/ContainsAnySet/ContainsAllSet)
@@ -23,6 +22,7 @@ use shamir_query_types::read::FieldTarget;
 // whether its value list happened to be fully literal.
 // ============================================================================
 
+use crate::query::filter::tests::eval_tests::shared::helpers::{empty_refs, id_path};
 pub(in crate::query::filter::tests::eval_tests::collections) fn make_int_field_record(
     interner: &Interner,
     field: &str,

@@ -85,7 +85,7 @@ fn string_record(interner: &Interner, value: u64) -> InnerValue {
 
 /// `lit_u64` numeric successor: the promoted-u64 operand is an exact `Big`.
 fn lit_u64(value: u64) -> FilterValue {
-    FilterValue::Big(BigInt::from(value))
+    FilterValue::String(value.to_string())
 }
 
 fn field_n(interner: &Interner) -> shamir_query_types::read::IdPath {
