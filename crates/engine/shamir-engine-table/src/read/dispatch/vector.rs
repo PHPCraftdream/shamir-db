@@ -578,7 +578,7 @@ impl TableManager {
                 batch_size,
                 start,
                 tx,
-                ResultEncoding::Name,
+                ResultEncoding::Id,
             )
             .await
         }

@@ -225,7 +225,7 @@ impl TableManager {
     /// 2. **Counting** — count_total without ORDER BY, memory ~ page_size
     /// 3. **Collecting** — ORDER BY / GROUP BY / DISTINCT / aggregates
     pub async fn read(&self, query: &ReadQuery, ctx: &FilterContext<'_>) -> DbResult<QueryResult> {
-        self.read_impl(query, ctx, None, ResultEncoding::Name).await
+        self.read_impl(query, ctx, None, ResultEncoding::Id).await
     }
 
     /// Like `read` but honours a client-requested [`ResultEncoding`].
@@ -234,8 +234,8 @@ impl TableManager {
     /// field projection — aliases are OutputSlots, not renames — no GROUP
     /// BY / aggregates / computed), rows
     /// are returned as [`QueryRecord::IdBytes`](shamir_engine_query::query::read::QueryRecord::IdBytes) — raw id-keyed storage msgpack,
-    /// no server de-interning.  For everything else falls back to
-    /// [`ResultEncoding::Name`] (R5 de-intern path, fully intact).
+    /// no server de-interning.  For everything else falls back to the R5
+    /// server de-intern path (fully intact).
     pub async fn read_with_encoding(
         &self,
         query: &ReadQuery,
@@ -257,7 +257,7 @@ impl TableManager {
         ctx: &FilterContext<'_>,
         tx: Option<&shamir_tx::TxContext>,
     ) -> DbResult<QueryResult> {
-        self.read_impl(query, ctx, tx, ResultEncoding::Name).await
+        self.read_impl(query, ctx, tx, ResultEncoding::Id).await
     }
 
     /// Like `read_for_tx` but honours a client-requested [`ResultEncoding`].

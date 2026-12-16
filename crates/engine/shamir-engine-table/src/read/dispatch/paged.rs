@@ -11,8 +11,11 @@ use shamir_engine_query::query::read::{
     exec, CorruptRecordRef, PaginationInfo, QueryRecord, QueryResult, QueryStats, ReadQuery,
 };
 
-use serde_bytes::ByteBuf;
+use shamir_collections::TMap;
 use shamir_query_types::batch::ResultEncoding;
+use shamir_query_types::read::{FieldId, OutputSlot, SelectItem};
+use shamir_query_types::wire::codec::wire_decode;
+use shamir_query_types::write::DVal;
 use shamir_storage::error::{DbError, DbResult};
 use shamir_types::codecs::interned::record_view_to_id_msgpack;
 use shamir_types::core::interner::{Interner, InternerKey};
@@ -22,6 +25,28 @@ use crate::read::execution::dispatch::{
     collect_versions, intern_simple_projection_ids_with_context, is_select_all, is_select_simple,
     DynBatchStream,
 };
+
+/// §14: rekey an id-keyed DVal map into slot-keyed projection values.
+/// `ids` aligns with the non-`All` items of `items`. Returns `None` on any
+/// mismatch so callers can fall back to the local Direct row contract.
+fn rekey_slot_projection(
+    map: &TMap<FieldId, DVal>,
+    ids: &[InternerKey],
+    items: &[SelectItem],
+) -> Option<TMap<OutputSlot, DVal>> {
+    let mut out = TMap::default();
+    let mut idx = 0usize;
+    for item in items {
+        let SelectItem::Field { alias, .. } = item else {
+            continue;
+        };
+        let key = FieldId::new(ids.get(idx)?.id())?;
+        let value = map.get(&key)?.clone();
+        out.insert(alias.clone(), value);
+        idx += 1;
+    }
+    Some(out)
+}
 
 impl TableManager {
     /// Counting path: streams all records, counts total matched, but only
@@ -310,19 +335,33 @@ impl TableManager {
                                 }
                             }
                             let record = if id_is_all {
-                                // SELECT * — verbatim stored bytes.
-                                QueryRecord::IdBytes(ByteBuf::from(b.as_ref()))
+                                // SELECT * — stored bytes are already K(F)-keyed
+                                // DVal maps; wire_decode is byte-faithful (§14).
+                                match wire_decode::<DVal>(b.as_ref()) {
+                                    Ok(v) => QueryRecord::Full(v, Some(*id)),
+                                    Err(_) => {
+                                        QueryRecord::Direct(proj.project_value(&view, interner)?)
+                                    }
+                                }
                             } else {
                                 // Plain projection — extract selected fields
                                 // without de-interning.
                                 let ids = id_projection_ids.as_deref().unwrap_or(&[]);
-                                match record_view_to_id_msgpack(&view, ids) {
-                                    Ok(bytes) => {
-                                        QueryRecord::IdBytes(ByteBuf::from(bytes.as_ref()))
+                                let decoded = record_view_to_id_msgpack(&view, ids)
+                                    .ok()
+                                    .and_then(|bytes| wire_decode::<DVal>(bytes.as_ref()).ok());
+                                match decoded {
+                                    Some(DVal::Map(m)) => {
+                                        match rekey_slot_projection(&m, ids, &query.select.items) {
+                                            Some(slot_map) => {
+                                                QueryRecord::Projection(slot_map, Some(*id))
+                                            }
+                                            None => QueryRecord::Direct(
+                                                proj.project_value(&view, interner)?,
+                                            ),
+                                        }
                                     }
-                                    Err(_) => {
-                                        QueryRecord::Direct(proj.project_value(&view, interner)?)
-                                    }
+                                    _ => QueryRecord::Direct(proj.project_value(&view, interner)?),
                                 }
                             };
                             if let Some(meter) = ctx
@@ -358,16 +397,36 @@ impl TableManager {
                             // Owned: encode to bytes, then treat as Borrowed.
                             let bytes = iv.to_bytes().map_err(|e| DbError::Codec(e.to_string()))?;
                             let record = if id_is_all {
-                                QueryRecord::IdBytes(ByteBuf::from(bytes.as_ref()))
+                                // §14: typed full row via byte-faithful decode.
+                                match wire_decode::<DVal>(bytes.as_ref()) {
+                                    Ok(v) => QueryRecord::Full(v, Some(*id)),
+                                    Err(_) => {
+                                        QueryRecord::Direct(proj.project_value(iv, interner)?)
+                                    }
+                                }
                             } else {
                                 match shamir_types::record_view::RecordView::new(&bytes) {
                                     Ok(view) => {
                                         let ids = id_projection_ids.as_deref().unwrap_or(&[]);
-                                        match record_view_to_id_msgpack(&view, ids) {
-                                            Ok(projected) => QueryRecord::IdBytes(ByteBuf::from(
-                                                projected.as_ref(),
-                                            )),
-                                            Err(_) => QueryRecord::Direct(
+                                        let decoded = record_view_to_id_msgpack(&view, ids)
+                                            .ok()
+                                            .and_then(|projected| {
+                                                wire_decode::<DVal>(projected.as_ref()).ok()
+                                            });
+                                        match decoded {
+                                            Some(DVal::Map(m)) => match rekey_slot_projection(
+                                                &m,
+                                                ids,
+                                                &query.select.items,
+                                            ) {
+                                                Some(slot_map) => {
+                                                    QueryRecord::Projection(slot_map, Some(*id))
+                                                }
+                                                None => QueryRecord::Direct(
+                                                    proj.project_value(iv, interner)?,
+                                                ),
+                                            },
+                                            _ => QueryRecord::Direct(
                                                 proj.project_value(iv, interner)?,
                                             ),
                                         }
