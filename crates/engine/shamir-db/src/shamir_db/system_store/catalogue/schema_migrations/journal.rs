@@ -622,11 +622,11 @@ impl SystemStore {
         let mut query = ReadQuery::new(TABLE_SCHEMA_MIGRATION_EVENTS).filter(Filter::And {
             filters: vec![
                 Filter::Eq {
-                    field: vec!["record_key".into()],
+                    field: SystemStore::field_target(&table, "record_key").await?,
                     value: FilterValue::String(control_key(identity)),
                 },
                 Filter::Eq {
-                    field: vec!["database_identity".into()],
+                    field: SystemStore::field_target(&table, "database_identity").await?,
                     value: FilterValue::String(identity.to_string()),
                 },
             ],
@@ -693,15 +693,15 @@ impl SystemStore {
             where_clause: Some(Filter::And {
                 filters: vec![
                     Filter::Eq {
-                        field: vec!["record_key".into()],
+                        field: SystemStore::field_target(&table, "record_key").await?,
                         value: FilterValue::String(control_key(event.database_identity)),
                     },
                     Filter::Eq {
-                        field: vec!["database_identity".into()],
+                        field: SystemStore::field_target(&table, "database_identity").await?,
                         value: FilterValue::String(event.database_identity.to_string()),
                     },
                     Filter::Eq {
-                        field: vec!["generation".into()],
+                        field: SystemStore::field_target(&table, "generation").await?,
                         value: FilterValue::String(prior.generation.to_string()),
                     },
                 ],
