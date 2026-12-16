@@ -671,9 +671,17 @@ async fn concurrent_cas_exactly_one_wins_under_snapshot() {
 // `expected_version` set at all (empty `cas_set`), must both commit without
 // waiting on each other — proving the widened CRIT-4 `commit_lock` guard
 // (`!tx.cas_set.is_empty()`) does NOT take the lock for an ordinary,
-// non-CAS Snapshot write. Black-box proxy: both commits complete promptly
-// (bounded by a generous timeout) rather than one blocking on the other's
-// commit_lock hold.
+// non-CAS Snapshot write.
+//
+// The proof is POSITIVE, not just a bounded-timeout proxy: the test holds
+// the repo's per-repo commit gate (`RepoTxGate::commit_lock` — the exact
+// `tokio::sync::Mutex` the CRIT-4 branch acquires via `gate.commit_lock()`
+// in `commit_tx_lockfree`/`commit_tx_inner_legacy_async`) EXTERNALLY for
+// the whole duration of both writers. If the widened guard (or any other
+// commit-path site) took that lock for these txs, the writers would block
+// forever behind the externally held guard and the bounded join below
+// times out — the failure is the missing lock-free progress, not merely a
+// second pair of successful commits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial]
 async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
@@ -701,6 +709,17 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
         .scoped(scope)
         .build()
         .expect("update lowers through scope");
+
+    // Hold the EXACT commit lock the serialization path would acquire, from
+    // OUTSIDE both writers. `RepoTxGate::commit_lock()` returns the same
+    // `tokio::sync::MutexGuard` the CRIT-4 branch awaits; holding it here
+    // makes any lock-taking by the writers a guaranteed (bounded-)hang.
+    let commit_guard = repo
+        .tx_gate()
+        .await
+        .expect("repo tx gate must initialize")
+        .commit_lock()
+        .await;
 
     let task_a = tokio::spawn(async move {
         let (mut tx, _g) = repo_a.begin_tx(IsolationLevel::Snapshot).await.unwrap();

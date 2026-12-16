@@ -18,7 +18,15 @@ use shamir_query_types::read::QueryRecord;
 use shamir_query_types::read::{FieldId, OutputSlot};
 use shamir_query_types::write::DVal;
 use shamir_types::types::common::new_map;
+use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
+
+/// Fixed timestamp (micros) for the fixture's explicit RecordIds. Chosen so
+/// the relative offset from the RecordId custom epoch (2026-01-31, see
+/// `shamir_types::types::ids::record_id`) exceeds the 2^32-micros system-
+/// prefix clamp window, so `from_ts_seq` embeds it verbatim and the ids are
+/// byte-deterministic per seq.
+const FIXTURE_RECORD_ID_TS_MICROS: i64 = 1_769_827_600_000_000;
 
 /// Create a table with 5 users and a regular index on "status".
 async fn setup_table_with_index() -> crate::table::TableManager {
@@ -64,7 +72,7 @@ async fn setup_table_with_index() -> crate::table::TableManager {
     ];
 
     let interner = table.interner().get().await.unwrap();
-    for fields in &users {
+    for (i, fields) in users.iter().enumerate() {
         let mut map = new_map();
         for (k, v) in fields {
             map.insert(k.to_string(), v.clone());
@@ -74,7 +82,15 @@ async fn setup_table_with_index() -> crate::table::TableManager {
         if !new_keys.is_empty() {
             table.interner().save_new_keys(&new_keys).await.unwrap();
         }
-        table.insert(&inner_val).await.unwrap();
+        // Explicit deterministic RecordIds: scan order is byte-ordered by
+        // (timestamp, seq), so the rows' relative scan order is ALICE < BOB <
+        // CAROL < DAVE < EVE regardless of clock/PRNG behaviour of generated
+        // ids. The first two ACTIVE rows (Alice, Bob) share city NYC and the
+        // third active row (Dave) is LA — the discriminating head-of-scan
+        // duplicate group the DISTINCT+LIMIT test below relies on.
+        let id = RecordId::from_ts_seq(FIXTURE_RECORD_ID_TS_MICROS, i as u32);
+        let created = table.set(id, &inner_val).await.unwrap();
+        assert!(created, "fixture insert with explicit id must create");
     }
 
     // Create index on "status"
@@ -102,6 +118,21 @@ async fn scope(tbl: &crate::table::TableManager) -> std::rc::Rc<dyn FieldResolve
         })
         .collect();
     std::rc::Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
+}
+
+/// Read one explicit-projection slot out of a result row, refusing any
+/// non-`Projection` row shape. A bare derived-`PartialEq` row comparison
+/// alone would pass even if the executor stopped producing slot-keyed rows
+/// (two identically-shaped scalar rows still compare equal), so the
+/// push-down proofs below must pin the `OutputSlot(0/1)` layout explicitly.
+fn projection_slot(row: &QueryRecord, slot: u32) -> DVal {
+    match row {
+        QueryRecord::Projection(values, _) => values
+            .get(&OutputSlot(slot))
+            .cloned()
+            .unwrap_or_else(|| panic!("row is missing OutputSlot({slot}): {row:?}")),
+        other => panic!("expected QueryRecord::Projection row, got {other:?}"),
+    }
 }
 
 /// Extract sorted name strings from a QueryResult
@@ -738,6 +769,11 @@ async fn test_limit_pushdown_no_order_by_matches_full_projection() {
         .expect("query lowers through scope");
     let full = table.read(&q_full, &ctx).await.unwrap();
     assert_eq!(full.records.len(), 3);
+    assert_eq!(
+        full.stats.as_ref().expect("stats").index_used,
+        Some("status_idx".to_string()),
+        "reference (no-LIMIT) query must take the status index scan"
+    );
 
     // Push-down: LIMIT 2 should give the first two rows from `full`.
     let q_lim: ReadQuery = Query::from("users")
@@ -750,7 +786,26 @@ async fn test_limit_pushdown_no_order_by_matches_full_projection() {
     let limited = table.read(&q_lim, &ctx).await.unwrap();
 
     assert_eq!(limited.records.len(), 2);
-    assert_eq!(&limited.records[..], &full.records[..2]);
+    assert_eq!(
+        limited.stats.as_ref().expect("stats").index_used,
+        Some("status_idx".to_string()),
+        "LIMIT push-down must run ON the index scan (index fast path under test)"
+    );
+    // Shape + slot layout: every row (full AND limited) must be a
+    // Projection carrying slot values at OutputSlot(0) and OutputSlot(1);
+    // equality is asserted per-slot, not on whole rows alone.
+    for (lim, ref_row) in limited.records.iter().zip(full.records.iter()) {
+        assert_eq!(
+            projection_slot(lim, 0),
+            projection_slot(ref_row, 0),
+            "slot 0 (name) must match the full-projection reference row"
+        );
+        assert_eq!(
+            projection_slot(lim, 1),
+            projection_slot(ref_row, 1),
+            "slot 1 (age) must match the full-projection reference row"
+        );
+    }
 }
 
 /// (2) push-down + count_total: page is truncated, but `total_count`
