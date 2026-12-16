@@ -58,6 +58,7 @@ fn renamed_dependency_expands_filter_and_repo_query() {
     // Dotted paths lower to numeric ids through the scope.
     assert!(matches!(
         actual.r#where,
-        Some(qb::shamir_query_types::filter::Filter::Gte { field, .. }) if field == ip(&["profile", "age"])
+        Some(qb::shamir_query_types::filter::Filter::Gte { field, .. })
+            if field == qb::shamir_query_types::read::FieldTarget::Source(ip(&["profile", "age"]))
     ));
 }

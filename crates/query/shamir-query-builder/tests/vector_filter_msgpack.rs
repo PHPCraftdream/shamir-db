@@ -134,7 +134,9 @@ fn builder_output_lowers_field_to_numeric_id() {
         // The textual spelling lowered to the numeric dictionary id.
         assert_eq!(
             field,
-            &shamir_query_types::read::IdPath::new(vec![fid("emb")]).unwrap()
+            &shamir_query_types::read::FieldTarget::Source(
+                shamir_query_types::read::IdPath::new(vec![fid("emb")]).unwrap()
+            )
         );
         // The textual spelling must not leak onto the wire.
         let text = String::from_utf8_lossy(&bytes).to_string();
