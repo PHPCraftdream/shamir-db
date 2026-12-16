@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
 use shamir_query_builder::{filter, write};
 use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_storage::types::Store;
@@ -256,11 +257,40 @@ async fn set_tx_acts_as_update_tx() {
     assert!(existed);
 }
 
+/// Test scope: resolves builder spellings through the table's own interner
+/// (lookup only — never interns).
+struct TblScope<'a> {
+    interner: &'a shamir_types::core::interner::Interner,
+}
+
+impl FieldResolver for TblScope<'_> {
+    fn field(&self, name: &str) -> Result<shamir_query_types::read::FieldId, DictError> {
+        self.interner
+            .get_ind(name)
+            .and_then(|key| shamir_query_types::read::FieldId::new(key.id()))
+            .ok_or_else(|| DictError::UnknownField(name.to_owned()))
+    }
+}
+
+async fn scope_of(tbl: &TableManager) -> TblScope<'_> {
+    TblScope {
+        interner: tbl.interner().get().await.unwrap(),
+    }
+}
+
 // ---- Stage 4.D.6.c.1: execute_insert_tx ----
 
 #[tokio::test]
 async fn execute_insert_tx_stages_all_records() {
     let tbl = make_table().await;
+    let scope = scope_of(&tbl).await;
+    tbl.interner()
+        .get()
+        .await
+        .unwrap()
+        .touch_ind("name")
+        .unwrap();
+    tbl.interner().persist().await.unwrap();
     let mut tx = TxContext::new(TxId::new(40), 0, u64::MAX, IsolationLevel::Snapshot);
 
     // W2d: execute_insert_tx now goes through the lens-driven path
@@ -272,7 +302,8 @@ async fn execute_insert_tx_stages_all_records() {
             mpack!({ "name": "v2" }),
             mpack!({ "name": "v3" }),
         ])
-        .build();
+        .build(&scope)
+        .unwrap();
 
     let result = tbl
         .execute_insert_tx(
@@ -281,6 +312,7 @@ async fn execute_insert_tx_stages_all_records() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -298,9 +330,10 @@ async fn execute_insert_tx_stages_all_records() {
 #[tokio::test]
 async fn execute_insert_tx_empty_values() {
     let tbl = make_table().await;
+    let scope = scope_of(&tbl).await;
     let mut tx = TxContext::new(TxId::new(41), 0, u64::MAX, IsolationLevel::Snapshot);
 
-    let op = write::insert("t").build();
+    let op = write::insert("t").build(&scope).unwrap();
     let result = tbl
         .execute_insert_tx(
             &op,
@@ -308,6 +341,7 @@ async fn execute_insert_tx_empty_values() {
             true,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -328,10 +362,12 @@ async fn execute_update_tx_stages_via_update_tx() {
     tbl.interner().persist().await.unwrap();
     let _rid = tbl.insert(&InnerValue::Map(m)).await.unwrap();
 
+    let scope = scope_of(&tbl).await;
     let mut tx = TxContext::new(TxId::new(50), 0, u64::MAX, IsolationLevel::Snapshot);
 
     let op = write::update("t")
         .set(mpack!({ "name": "alice" }))
+        .scoped(&scope)
         .build()
         .unwrap();
 
@@ -345,6 +381,7 @@ async fn execute_update_tx_stages_via_update_tx() {
             &mut tx,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -361,11 +398,22 @@ async fn execute_update_tx_stages_via_update_tx() {
 #[tokio::test]
 async fn execute_update_tx_no_match_zero_affected() {
     let tbl = make_table().await;
+    {
+        tbl.interner()
+            .get()
+            .await
+            .unwrap()
+            .touch_ind("name")
+            .unwrap();
+        tbl.interner().persist().await.unwrap();
+    }
+    let scope = scope_of(&tbl).await;
 
     let mut tx = TxContext::new(TxId::new(51), 0, u64::MAX, IsolationLevel::Snapshot);
 
     let op = write::update("t")
         .set(mpack!({ "name": "alice" }))
+        .scoped(&scope)
         .build()
         .unwrap();
 
@@ -380,6 +428,7 @@ async fn execute_update_tx_no_match_zero_affected() {
             &mut tx,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -409,6 +458,7 @@ async fn execute_delete_tx_stages_via_delete_tx() {
             &mut tx,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -445,6 +495,7 @@ async fn execute_delete_tx_no_match_zero_affected() {
             &mut tx,
             None,
             &shamir_types::access::Actor::System,
+            0,
         )
         .await
         .unwrap();
@@ -454,16 +505,24 @@ async fn execute_delete_tx_no_match_zero_affected() {
 #[tokio::test]
 async fn execute_set_tx_insert_path() {
     let tbl = make_table().await;
+    {
+        let interner = tbl.interner().get().await.unwrap();
+        interner.touch_ind("email").unwrap();
+        interner.touch_ind("name").unwrap();
+        tbl.interner().persist().await.unwrap();
+    }
+    let scope = scope_of(&tbl).await;
     let mut tx = TxContext::new(TxId::new(60), 0, u64::MAX, IsolationLevel::Snapshot);
 
     let op = write::upsert("t")
         .key(mpack!({ "email": "a@b.c" }))
         .value(mpack!({ "email": "a@b.c", "name": "alice" }))
+        .scoped(&scope)
         .build()
         .unwrap();
 
     let result = tbl
-        .execute_set_tx(&op, &mut tx, None, &shamir_types::access::Actor::System)
+        .execute_set_tx(&op, &mut tx, None, &shamir_types::access::Actor::System, 0)
         .await
         .unwrap();
     assert_eq!(result.affected, 1);
@@ -492,16 +551,18 @@ async fn execute_set_tx_update_path() {
         tbl.insert(&InnerValue::Map(m)).await.unwrap();
     }
 
+    let scope = scope_of(&tbl).await;
     let mut tx = TxContext::new(TxId::new(61), 0, u64::MAX, IsolationLevel::Snapshot);
 
     let op = write::upsert("t")
         .key(mpack!({ "email": "a@b.c" }))
         .value(mpack!({ "name": "bob" }))
+        .scoped(&scope)
         .build()
         .unwrap();
 
     let result = tbl
-        .execute_set_tx(&op, &mut tx, None, &shamir_types::access::Actor::System)
+        .execute_set_tx(&op, &mut tx, None, &shamir_types::access::Actor::System, 0)
         .await
         .unwrap();
     assert_eq!(result.affected, 1);

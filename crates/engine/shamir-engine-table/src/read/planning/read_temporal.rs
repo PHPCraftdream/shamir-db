@@ -449,7 +449,12 @@ impl TableManager {
             result_qv = exec::apply_distinct_qv(result_qv);
         }
         if let Some(ref order_by) = query.order_by {
-            exec::apply_order_by_qv(&mut result_qv, order_by);
+            exec::apply_order_by_qv(
+                &mut result_qv,
+                order_by,
+                interner,
+                &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+            );
         }
 
         let (records_qv, pagination) =

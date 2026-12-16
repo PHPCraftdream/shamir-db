@@ -239,11 +239,11 @@ async fn rv_index_2ba3b945_functional_planner_propagates_scan_io() {
 // Tests
 // ============================================================================
 
-/// #967: RENAME hash index failure writes structured `Failed { detail }`.
+/// #967: RENAME hash index failure writes a structured typed `Failed`.
 ///
 /// This test injects a failure during a hash index RENAME operation and
-/// asserts that the op-status log contains a `DdlOpState::Failed { detail }`
-/// entry with the enriched error message.
+/// asserts that the op-status log contains a `DdlOpState::Failed { fault }`
+/// entry (typed, code-only — prose is never persisted).
 #[tokio::test]
 async fn p967_rename_hash_index_failure_writes_structured_error() {
     let faulty = Arc::new(FailableSetStore::new(
@@ -321,20 +321,16 @@ async fn p967_rename_hash_index_failure_writes_structured_error() {
     );
     let status = status.unwrap();
 
-    // Assert the structured shape matches `Failed { detail }`.
+    // Assert the structured shape matches `Failed { fault }` (§15: typed,
+    // code-only — the enriched prose stays out of the persisted record).
     match status.state {
-        DdlOpState::Failed { detail } => {
-            // Assert the detail contains the enriched error message.
+        DdlOpState::Failed { fault } => {
             assert!(
-                detail.contains("RENAME INDEX") && detail.contains("name_idx"),
-                "detail must contain the enriched error message"
-            );
-            assert!(
-                detail.contains("injected set failure"),
-                "detail must contain the injected failure cause, got: {detail}"
+                fault.path.is_none() && fault.repo.is_none(),
+                "the safe fallback fault carries no scope or path"
             );
         }
-        other => panic!("Expected DdlOpState::Failed {{ detail }}, got {:?}", other),
+        other => panic!("Expected DdlOpState::Failed {{ fault }}, got {:?}", other),
     }
 
     // Assert the op_kind is correct.
@@ -421,13 +417,13 @@ async fn p967_rename_unique_hash_index_failure_writes_structured_error() {
     let status = status.unwrap();
 
     match status.state {
-        DdlOpState::Failed { detail } => {
+        DdlOpState::Failed { fault } => {
             assert!(
-                detail.contains("RENAME INDEX") && detail.contains("unique_name_idx"),
-                "detail must contain the enriched error message"
+                fault.path.is_none() && fault.repo.is_none(),
+                "the safe fallback fault carries no scope or path"
             );
         }
-        other => panic!("Expected DdlOpState::Failed {{ detail }}, got {:?}", other),
+        other => panic!("Expected DdlOpState::Failed {{ fault }}, got {:?}", other),
     }
 
     assert!(

@@ -167,6 +167,7 @@ async fn fast_skip_fires_on_empty_bindings() {
             None,
             &Actor::System,
             None,
+            0,
             crate::validator_bound::ValidatorFkCtx::default(),
         )
         .await;
@@ -205,6 +206,7 @@ async fn fast_skip_disabled_after_add() {
             None,
             &Actor::System,
             None,
+            0,
             crate::validator_bound::ValidatorFkCtx::default(),
         )
         .await;

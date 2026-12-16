@@ -392,9 +392,20 @@ impl TableManager {
                     // records AND the companion id_acc with the SAME
                     // permutation so the per-record versions array stays
                     // aligned with records after the reorder.
-                    exec::apply_order_by_qv_with_ids(&mut qv_result, &mut id_acc, order_by);
+                    exec::apply_order_by_qv_with_ids(
+                        &mut qv_result,
+                        &mut id_acc,
+                        order_by,
+                        interner,
+                        &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+                    );
                 } else {
-                    exec::apply_order_by_qv(&mut qv_result, order_by);
+                    exec::apply_order_by_qv(
+                        &mut qv_result,
+                        order_by,
+                        interner,
+                        &crate::read::dispatch::explain::select_slot_keys(&query.select, interner)?,
+                    );
                 }
             }
             if tracking_versions {

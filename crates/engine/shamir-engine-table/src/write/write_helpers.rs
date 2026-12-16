@@ -34,18 +34,31 @@ pub(super) fn validator_failure_to_db_error(
 ) -> shamir_storage::error::DbError {
     match failure {
         ValidatorFailure::Failed(errors) => {
-            // Build a typed text summary of field-bound errors without
-            // external serialisation. Each entry is rendered as
-            // "field.path: code" (record-level errors omit the path).
-            // The resulting string always contains every field path and
-            // code, so callers that do substring-contains checks on the
-            // error message (e.g. `msg.contains("stale")`) continue to
-            // work unchanged.
+            // Numeric-only typed summary (§15 — the SDK renders prose
+            // locally): every entry renders as "repo/[id,…]: code"
+            // (record-level faults omit the path). No de-interning —
+            // codes and raw field ids only.
             let msg = errors
                 .iter()
-                .map(|e| match &e.field {
-                    Some(path) => format!("{}: {}", path.join("."), e.code),
-                    None => e.code.clone(),
+                .map(|e| {
+                    let fault = &e.0;
+                    let mut out = String::new();
+                    if let Some(repo) = fault.repo {
+                        out.push_str(&repo.to_string());
+                        out.push('/');
+                    }
+                    if let Some(path) = &fault.path {
+                        out.push_str("[");
+                        for (i, seg) in path.segments().iter().enumerate() {
+                            if i > 0 {
+                                out.push(',');
+                            }
+                            out.push_str(&seg.get().to_string());
+                        }
+                        out.push_str("]: ");
+                    }
+                    out.push_str(&(fault.code as u64).to_string());
+                    out
                 })
                 .collect::<Vec<_>>()
                 .join("; ");
@@ -160,21 +173,36 @@ pub(super) fn resolve_computed_record<'a>(
 /// Non-map records are returned unchanged (defaults are field-scoped). The
 /// caller is expected to fast-skip when `defaults` is empty (the common hot
 /// path — tables without a `default` rule).
-pub(super) fn apply_defaults(rec: &mut QueryValue, defaults: &[(Vec<String>, QueryValue)]) {
+pub(super) fn apply_defaults(
+    rec: &mut QueryValue,
+    interner: &Interner,
+    defaults: &[(shamir_query_types::read::IdPath, QueryValue)],
+) {
     let m = match rec {
         QueryValue::Map(m) => m,
         _ => return,
     };
     for (path, default) in defaults {
-        // MVP: single-segment path only. A multi-segment default is a
-        // future enhancement; skip it here rather than partially applying.
-        let field = match path.first() {
-            Some(f) if path.len() == 1 => f,
-            _ => continue,
+        // MVP: single-segment path only (a multi-segment default is a
+        // future enhancement). The field id is spelled through the repo
+        // dictionary — an unregistered default field is skipped, never
+        // interned here.
+        if path.segments().len() != 1 {
+            continue;
+        }
+        let field = match path
+            .segments()
+            .first()
+            .and_then(|id| interner.get_str(&InternerKey::new(id.get())))
+        {
+            Some(f) => f.to_string(),
+            None => {
+                continue;
+            }
         };
         // ABSENCE check: only stamp when the key is missing. Present-as-Null
         // is an explicit value — do NOT overwrite.
-        if !m.contains_key(field) {
+        if !m.contains_key(&field) {
             m.insert(field.clone(), default.clone());
         }
     }
@@ -214,7 +242,8 @@ pub(super) fn apply_defaults(rec: &mut QueryValue, defaults: &[(Vec<String>, Que
 /// common hot path — no transforms declared).
 pub(crate) fn apply_transforms(
     rec: &mut QueryValue,
-    transforms: &[(Vec<String>, TransformSpec)],
+    interner: &Interner,
+    transforms: &[(shamir_query_types::read::IdPath, TransformSpec)],
     scalars: &ScalarRegistry,
     now_ns: u64,
     is_insert: bool,
@@ -224,10 +253,21 @@ pub(crate) fn apply_transforms(
         _ => return,
     };
     for (path, spec) in transforms {
-        // MVP: single-segment path only.  Multi-segment is a future enhancement.
-        let field = match path.first() {
-            Some(f) if path.len() == 1 => f,
-            _ => continue,
+        // MVP: single-segment path only (multi-segment is a future
+        // enhancement). Field id spelled through the repo dictionary —
+        // unregistered transform fields are skipped, never interned here.
+        if path.segments().len() != 1 {
+            continue;
+        }
+        let field = match path
+            .segments()
+            .first()
+            .and_then(|id| interner.get_str(&InternerKey::new(id.get())))
+        {
+            Some(f) => f.to_string(),
+            None => {
+                continue;
+            }
         };
         match spec {
             TransformSpec::AutoNow => {
@@ -522,4 +562,74 @@ impl TableManager {
         }
         Ok(None)
     }
+}
+
+/// Convert a write-operand `DVal` document into the name-keyed `QueryValue`
+/// shape the local merge/overlay machinery consumes, spelling each `FieldId`
+/// through the repo interner (`get_str` — a no-mint read). This is a LOCAL
+/// adapter at the write boundary: the wire operand is ID-keyed, the merge
+/// overlay and result rows are de-interned maps. Unregistered ids are a
+/// validation error — never interned here, never invented.
+///
+/// `Executable` operands (EXT +1) and reflective keys (EXT +2) are refused:
+/// executable write nodes need the scoped evaluation lane, which this local
+/// adapter does not implement.
+pub(super) fn dval_to_query_value_named(
+    value: &shamir_engine_query::query::write::DVal,
+    interner: &Interner,
+) -> Result<QueryValue, String> {
+    use shamir_engine_query::query::write::DVal as DV;
+    let spell = |id: shamir_query_types::read::FieldId| -> Result<String, String> {
+        interner
+            .get_str(&InternerKey::new(id.get()))
+            .map(|arc| arc.to_string())
+            .ok_or_else(|| format!("unregistered field id {}", id.get()))
+    };
+    Ok(match value {
+        DV::Null => QueryValue::Null,
+        DV::Bool(v) => QueryValue::Bool(*v),
+        DV::Int(v) => QueryValue::Int(*v),
+        DV::Float(v) => QueryValue::F64(*v),
+        DV::Binary(v) => QueryValue::Bin(v.clone()),
+        DV::String(v) => QueryValue::Str(v.clone()),
+        DV::Array(values) => QueryValue::List(
+            values
+                .iter()
+                .map(|v| dval_to_query_value_named(v, interner))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        DV::Map(values) => {
+            let mut m = shamir_types::types::common::new_map();
+            for (id, v) in values {
+                m.insert(spell(*id)?, dval_to_query_value_named(v, interner)?);
+            }
+            QueryValue::Map(m)
+        }
+        DV::Executable(_) => {
+            return Err(
+                "executable write operands are not supported on this local path".to_string(),
+            )
+        }
+        DV::ReflectiveKey { .. } => {
+            return Err("reflective key operands are not supported on this local path".to_string())
+        }
+    })
+}
+
+/// Convert a scalar literal `DVal` operand into its stored `InnerValue`
+/// scalar (used for SET/UPDATE key fields). Non-scalar or executable
+/// operands are refused — keys are scalar-only.
+pub(super) fn dval_scalar_to_inner(
+    value: &shamir_engine_query::query::write::DVal,
+) -> Result<InnerValue, String> {
+    use shamir_engine_query::query::write::DVal as DV;
+    Ok(match value {
+        DV::Null => InnerValue::Null,
+        DV::Bool(v) => InnerValue::Bool(*v),
+        DV::Int(v) => InnerValue::Int(*v),
+        DV::Float(v) => InnerValue::F64(*v),
+        DV::String(v) => InnerValue::Str(v.clone()),
+        DV::Binary(v) => InnerValue::Bin(v.clone()),
+        _ => return Err("key fields must be literal scalars".to_string()),
+    })
 }

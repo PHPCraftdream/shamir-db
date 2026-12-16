@@ -144,15 +144,15 @@ impl<'a> TableInfoStoreReadView<'a> {
         Ok(interner.get_ind(name).map(|key| key.id()))
     }
 
-    /// Resolve a `(String)` field path into interned `u64` ids — engine-side
-    /// twin of `query::filter::intern_field_path` (`get_ind` lookups), used
-    /// by the cursor keyset IndexSeek eligibility probe. `None` when any
-    /// segment was never interned.
-    pub async fn intern_field_path(&self, field: &[String]) -> DbResult<Option<Vec<u64>>> {
-        let interner = self.manager.interner.get().await?;
-        Ok(shamir_engine_query::query::filter::intern_field_path(
-            field, interner,
-        ))
+    /// Raw ids of an ID-native `IdPath` (no dictionary lookups at all —
+    /// segments ARE the published ids), used by the cursor keyset IndexSeek
+    /// eligibility probe. Always `Some` for a well-formed `IdPath`; `None`
+    /// for a malformed (empty) path.
+    pub async fn field_ids_of_path(
+        &self,
+        path: &shamir_query_types::read::IdPath,
+    ) -> DbResult<Option<Vec<u64>>> {
+        Ok(Some(path.segments().iter().map(|id| id.get()).collect()))
     }
 
     /// Reverse lookup: string for an interned id (`Interner::get_str`), used

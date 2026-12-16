@@ -71,8 +71,8 @@ use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::TableManager;
 use shamir_engine_query::query::filter::eval_context::FilterContext;
-use shamir_engine_query::query::filter::resolve::intern_field_path;
 use shamir_engine_query::query::read::QueryRecord;
+use shamir_query_types::read::FieldTarget;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Harness — identical shape to f53b_asof_seek_tests.rs / the Step 1 spike.
@@ -173,7 +173,7 @@ fn row_id(record: &QueryRecord) -> Option<RecordId> {
 fn probe_index_seek_eligible(
     table: &TableManager,
     query: &ReadQuery,
-    interner: &Interner,
+    _interner: &Interner,
 ) -> Option<u64> {
     if query.r#where.is_some() {
         return None;
@@ -183,10 +183,13 @@ fn probe_index_seek_eligible(
         return None;
     }
     let item = &order_by.items[0];
-    if item.field.len() != 1 {
+    let FieldTarget::Source(path) = &item.field else {
+        return None;
+    };
+    if path.segments().len() != 1 {
         return None;
     }
-    let field_path = intern_field_path(&item.field, interner)?;
+    let field_path: Vec<u64> = path.segments().iter().map(|id| id.get()).collect();
     let def = table.sorted_indexes().find_by_field(&field_path)?;
     Some(def.name_interned)
 }

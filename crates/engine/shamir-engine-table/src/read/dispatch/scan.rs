@@ -121,7 +121,10 @@ impl TableManager {
             .flatten()
             .zip(&order.items)
             .map(|(value, item)| {
-                if item.field.len() == 1 && item.field[0] == "_id" {
+                if matches!(
+                    item.field,
+                    shamir_query_types::read::FieldTarget::RecordIdentity
+                ) {
                     let id = match value {
                         QueryValue::Str(value) => value.parse::<RecordId>().ok(),
                         QueryValue::Bin(value) => RecordId::try_from_bytes(value),
@@ -137,14 +140,17 @@ impl TableManager {
                 })
             })
             .collect::<DbResult<_>>()?;
-        let paths: Vec<_> = order
+        // Record-source paths only: output-slot targets have no record path
+        // and resolve as absent (row skipped), preserving prior behaviour for
+        // unresolvable ORDER BY fields.
+        let paths: Vec<Option<Vec<u64>>> = order
             .items
             .iter()
-            .map(|item| {
-                item.field
-                    .iter()
-                    .map(|name| ctx.resolve_interner_id(name))
-                    .collect::<Option<Vec<_>>>()
+            .map(|item| match &item.field {
+                shamir_query_types::read::FieldTarget::Source(p) => {
+                    Some(p.segments().iter().map(|id| id.get()).collect())
+                }
+                _ => None,
             })
             .collect();
         let compare = |left: &[Vec<u8>], right: &[Vec<u8>]| {
@@ -206,7 +212,10 @@ impl TableManager {
                 }
                 let mut values = Vec::with_capacity(paths.len());
                 for (path, item) in paths.iter().zip(&order.items) {
-                    if item.field.len() == 1 && item.field[0] == "_id" {
+                    if matches!(
+                        item.field,
+                        shamir_query_types::read::FieldTarget::RecordIdentity
+                    ) {
                         // RecordId's total order is its raw 16-byte order, not
                         // the lexicographic order of its Base58 display string.
                         values.push(id.as_bytes().to_vec());
