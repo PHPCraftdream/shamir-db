@@ -5,9 +5,9 @@ use crate::repo::repo_types::BoxRepo;
 #[cfg(feature = "fjall")]
 use crate::repo::BoxRepoFactory;
 use crate::table::TableConfig;
+use shamir_storage::storage_in_memory::InMemoryRepo;
 #[cfg(feature = "fjall")]
 use shamir_wal::{WalDurability, WalEntryV2, WalOpV2};
-use shamir_storage::storage_in_memory::InMemoryRepo;
 
 fn create_test_instance() -> RepoInstance {
     let repo = Arc::new(InMemoryRepo::new());

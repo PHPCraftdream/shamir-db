@@ -5,8 +5,19 @@
 //! concurrent inserts into captured ranges actually abort.
 
 use super::super::helpers::make_repo;
+use crate::index2::backend::{IndexBackend, IndexQuery};
+use crate::index2::descriptor::IndexDescriptor;
+use crate::index2::expr::IndexExpr;
+use crate::index2::functional_backend::FunctionalBackend;
+use crate::index2::kind::IndexKind;
+use crate::query::filter::eval::predicate_to_index_range;
+use crate::query::filter::Filter;
+use futures::StreamExt;
 use shamir_query_types::read::{FieldId, FieldTarget, IdPath};
+use shamir_storage::storage_in_memory::InMemoryStore;
 use shamir_tx::IsolationLevel;
+use shamir_tx::{TxContext, TxId};
+use shamir_types::core::interner::Interner;
 
 /// One-segment numeric `FieldTarget::Source` from a fixture interner id.
 fn one_segment_field_target(id: u64) -> FieldTarget {
@@ -17,9 +28,6 @@ fn one_segment_field_target(id: u64) -> FieldTarget {
 /// with bounds matching the physical range_bounds output.
 #[tokio::test]
 async fn ssi_phantom_lookup_range_tx_records_exact_bounds_from_range_bounds() {
-    use shamir_storage::storage_in_memory::InMemoryStore;
-    use shamir_tx::{TxContext, TxId};
-
     let store: std::sync::Arc<dyn shamir_storage::types::Store> =
         std::sync::Arc::new(InMemoryStore::new());
     let mgr = crate::index::sorted_index_manager::SortedIndexManager::new(store)
@@ -65,9 +73,6 @@ async fn ssi_phantom_lookup_range_tx_records_exact_bounds_from_range_bounds() {
 /// SortedIndexManager::lookup_min_tx records a full-prefix IndexRange.
 #[tokio::test]
 async fn ssi_phantom_lookup_min_tx_records_full_prefix_interval() {
-    use shamir_storage::storage_in_memory::InMemoryStore;
-    use shamir_tx::{TxContext, TxId};
-
     let store: std::sync::Arc<dyn shamir_storage::types::Store> =
         std::sync::Arc::new(InMemoryStore::new());
     let mgr = crate::index::sorted_index_manager::SortedIndexManager::new(store)
@@ -102,8 +107,6 @@ async fn ssi_phantom_lookup_min_tx_records_full_prefix_interval() {
 /// Non-tx lookup_range does NOT allocate or record any predicate dep.
 #[tokio::test]
 async fn ssi_phantom_non_tx_lookup_range_does_not_allocate_predicate_set() {
-    use shamir_storage::storage_in_memory::InMemoryStore;
-
     let store: std::sync::Arc<dyn shamir_storage::types::Store> =
         std::sync::Arc::new(InMemoryStore::new());
     let mgr = crate::index::sorted_index_manager::SortedIndexManager::new(store)
@@ -121,9 +124,6 @@ async fn ssi_phantom_non_tx_lookup_range_does_not_allocate_predicate_set() {
 /// Snapshot isolation lookup_range_tx records NOTHING in predicate_set.
 #[tokio::test]
 async fn ssi_phantom_snapshot_isolation_records_nothing_zero_overhead() {
-    use shamir_storage::storage_in_memory::InMemoryStore;
-    use shamir_tx::{TxContext, TxId};
-
     let store: std::sync::Arc<dyn shamir_storage::types::Store> =
         std::sync::Arc::new(InMemoryStore::new());
     let mgr = crate::index::sorted_index_manager::SortedIndexManager::new(store)
@@ -149,14 +149,6 @@ async fn ssi_phantom_snapshot_isolation_records_nothing_zero_overhead() {
 /// under Serializable isolation.
 #[tokio::test]
 async fn ssi_phantom_index2_btree_range_records_index_range_via_default_lookup_tx() {
-    use crate::index2::backend::{IndexBackend, IndexQuery};
-    use crate::index2::descriptor::IndexDescriptor;
-    use crate::index2::expr::IndexExpr;
-    use crate::index2::functional_backend::FunctionalBackend;
-    use crate::index2::kind::IndexKind;
-    use shamir_storage::storage_in_memory::InMemoryStore;
-    use shamir_tx::{TxContext, TxId};
-
     let store: std::sync::Arc<dyn shamir_storage::types::Store> =
         std::sync::Arc::new(InMemoryStore::new());
     let desc = IndexDescriptor::new(
@@ -204,11 +196,6 @@ async fn ssi_phantom_index2_btree_range_records_index_range_via_default_lookup_t
 /// degenerate (lo==hi with 0xFF pad) interval.
 #[tokio::test]
 async fn ssi_phantom_eq_on_sorted_indexed_field_records_degenerate_interval() {
-    use crate::query::filter::eval::predicate_to_index_range;
-    use crate::query::filter::Filter;
-    use shamir_storage::storage_in_memory::InMemoryStore;
-    use shamir_types::core::interner::Interner;
-
     let i = Interner::new();
     let age_ind = i.touch_ind("age").unwrap().into_key();
 
@@ -250,11 +237,6 @@ async fn ssi_phantom_eq_on_sorted_indexed_field_records_degenerate_interval() {
 /// predicate_to_index_range: Or filter returns empty (caller records TableScan).
 #[tokio::test]
 async fn ssi_phantom_or_filter_records_table_scan_not_index_range() {
-    use crate::query::filter::eval::predicate_to_index_range;
-    use crate::query::filter::Filter;
-    use shamir_storage::storage_in_memory::InMemoryStore;
-    use shamir_types::core::interner::Interner;
-
     let i = Interner::new();
     let age_ind = i.touch_ind("age").unwrap().into_key();
 
@@ -288,11 +270,6 @@ async fn ssi_phantom_or_filter_records_table_scan_not_index_range() {
 /// empty (caller records TableScan).
 #[tokio::test]
 async fn ssi_phantom_and_with_one_unmapped_conjunct_falls_back_to_table_scan() {
-    use crate::query::filter::eval::predicate_to_index_range;
-    use crate::query::filter::Filter;
-    use shamir_storage::storage_in_memory::InMemoryStore;
-    use shamir_types::core::interner::Interner;
-
     let i = Interner::new();
     let age_ind = i.touch_ind("age").unwrap().into_key();
     let name_ind = i.touch_ind("name").unwrap().into_key();
@@ -336,8 +313,6 @@ async fn ssi_phantom_and_with_one_unmapped_conjunct_falls_back_to_table_scan() {
 /// predicate dep. Full integration test with RepoInstance.
 #[tokio::test]
 async fn ssi_phantom_no_where_records_table_scan_for_list_stream() {
-    use futures::StreamExt;
-
     let repo = make_repo();
     repo.add_table_for_test(crate::table::TableConfig::new("users"));
     let _tbl = repo.get_table("users").await.unwrap();
@@ -375,8 +350,6 @@ async fn ssi_phantom_no_where_records_table_scan_for_list_stream() {
 /// a coarse TableScan.
 #[tokio::test]
 async fn ssi_phantom_filter_stream_tx_records_coarse_when_filter_has_no_sorted_index() {
-    use futures::StreamExt;
-
     let repo = make_repo();
     repo.add_table_for_test(crate::table::TableConfig::new("users"));
     let tbl = repo.get_table("users").await.unwrap();

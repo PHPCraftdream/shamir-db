@@ -17,13 +17,13 @@
 
 use std::ops::Bound;
 
-use shamir_tx::IsolationLevel;
 use shamir_tx::predicate_set::PredicateDep;
+use shamir_tx::IsolationLevel;
 use shamir_types::types::common::new_map;
 use shamir_types::types::value::InnerValue;
 
-use crate::table::TableConfig;
 use crate::table::table_manager::table_token_for;
+use crate::table::TableConfig;
 use crate::tx::CommitError;
 
 use super::helpers::{make_repo, test_bound_key};
