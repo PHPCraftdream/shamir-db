@@ -11,7 +11,7 @@ use shamir_query_builder::filter;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::admin::FkAction;
-use shamir_query_types::read::OpSlot;
+use shamir_query_types::read::{IdPath, OpSlot};
 use shamir_types::access::Actor;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
@@ -31,8 +31,8 @@ use crate::validator::{ValidatorBinding, ValidatorRegistry, WriteOp};
 
 // ── Test resolver that injects a shared ValidatorRegistry ────────────────────
 
-use super::super::super::support::FkTestResolver;
 use super::super::support::make_scope_for;
+use super::super::support::{intern_field_ids, FkTestResolver};
 
 /// Build a test environment with parent + child tables.
 ///
@@ -49,11 +49,13 @@ async fn setup_fk_test(on_delete: FkAction) -> FkTestResolver {
     // Build a validator registry with a SchemaValidator for the child table.
     let registry = Arc::new(ValidatorRegistry::new());
 
+    let ids = intern_field_ids(&db, "child", &["parent_id", "id"]);
+
     let child_schema = SchemaValidator::new(vec![FieldRule {
-        path: vec!["parent_id".to_string()],
+        path: IdPath::new(vec![ids[0]]).expect("nonempty field path"),
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_delete("parent", "id", on_delete)),
+            foreign_key: Some(ForeignKeyRef::with_on_delete("parent", ids[1], on_delete)),
             required: true,
             ..Default::default()
         },
@@ -469,12 +471,18 @@ async fn setup_self_ref_fk_test(on_delete: FkAction) -> FkTestResolver {
 
     let registry = Arc::new(ValidatorRegistry::new());
 
+    let ids = intern_field_ids(&db, "employees", &["manager_id", "id"]);
+
     // employees.manager_id → employees.id with the given on_delete action.
     let schema = SchemaValidator::new(vec![FieldRule {
-        path: vec!["manager_id".to_string()],
+        path: IdPath::new(vec![ids[0]]).expect("nonempty field path"),
         ty: TypeTag::Int,
         constraints: Constraints {
-            foreign_key: Some(ForeignKeyRef::with_on_delete("employees", "id", on_delete)),
+            foreign_key: Some(ForeignKeyRef::with_on_delete(
+                "employees",
+                ids[1],
+                on_delete,
+            )),
             required: false,
             nullable: true,
             ..Default::default()
