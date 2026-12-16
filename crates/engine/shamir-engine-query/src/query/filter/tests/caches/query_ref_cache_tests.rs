@@ -37,7 +37,7 @@ use crate::query::filter::eval_context::FilterContext;
 use crate::query::filter::query_ref_cache::{
     prescan_query_ref_cache, query_ref_key, QueryRefCache,
 };
-use crate::query::filter::tests::eval_tests::shared::helpers::id_path;
+use crate::query::filter::tests::eval_tests::shared::helpers::{fid, id_path};
 use shamir_query_types::read::query_result::QueryResultValue;
 use shamir_query_types::read::{FieldId, NavStep, OpSlot};
 use shamir_query_types::write::DVal;
@@ -321,7 +321,7 @@ fn cached_uncached_identical_for_records_path() {
     // Field step: the spelling the record's document key uses must be the
     // registered spelling of the referenced field id.
     let score_id =
-        crate::query::filter::tests::eval_tests::shared::helpers::fid(&interner, "score");
+        fid(&interner, "score");
     let fv = FilterValue::query_ref_with_path(
         OpSlot(0),
         vec![

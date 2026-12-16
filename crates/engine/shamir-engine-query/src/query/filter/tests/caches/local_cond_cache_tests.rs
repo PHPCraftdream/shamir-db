@@ -44,7 +44,7 @@ fn make_score_record(interner: &Interner, score: i64) -> InnerValue {
 fn make_score_cond(interner: &Interner) -> Cond {
     Cond::new(
         Filter::Gt {
-            field: FieldTarget::Source(id_path(&interner, &["score"])),
+            field: FieldTarget::Source(id_path(interner, &["score"])),
             value: FilterValue::Int(50),
         },
         FilterValue::String("high".to_string()),
@@ -57,7 +57,7 @@ fn make_score_cond(interner: &Interner) -> Cond {
 fn make_regex_cond(interner: &Interner) -> Cond {
     Cond::new(
         Filter::Regex {
-            field: FieldTarget::Source(id_path(&interner, &["name"])),
+            field: FieldTarget::Source(id_path(interner, &["name"])),
             pattern: "^a.*e$".to_string(),
         },
         FilterValue::String("matched".to_string()),
@@ -248,7 +248,7 @@ fn compile_cond_cached_returns_the_same_arc_on_repeated_calls() {
 fn make_age_cond(interner: &Interner) -> Box<Cond> {
     Box::new(Cond::new(
         Filter::Lt {
-            field: FieldTarget::Source(id_path(&interner, &["age"])),
+            field: FieldTarget::Source(id_path(interner, &["age"])),
             value: FilterValue::Int(18),
         },
         FilterValue::String("minor".to_string()),

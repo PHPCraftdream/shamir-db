@@ -31,14 +31,6 @@ pub(in crate::query::read::tests) fn order_item_asc(
     shamir_query_types::read::OrderByItem::asc(order_field(interner, &[name]))
 }
 
-/// Numeric ORDER BY item (descending) over one field.
-pub(in crate::query::read::tests) fn order_item_desc(
-    interner: &Interner,
-    name: &str,
-) -> shamir_query_types::read::OrderByItem {
-    shamir_query_types::read::OrderByItem::desc(order_field(interner, &[name]))
-}
-
 /// Numeric source-path ORDER BY target spelled through the test interner.
 pub(in crate::query::read::tests) fn order_field(
     interner: &Interner,
@@ -68,13 +60,6 @@ pub(in crate::query::read::tests) fn order_desc(interner: &Interner, name: &str)
 /// Empty derived output-label map (no visible output slots).
 pub(in crate::query::read::tests) fn empty_slot_keys() -> TMap<u64, String> {
     new_map()
-}
-
-/// A derived output label for one output slot.
-pub(in crate::query::read::tests) fn slot_keys_with(slot: u64, label: &str) -> TMap<u64, String> {
-    let mut keys = new_map();
-    keys.insert(slot, label.to_string());
-    keys
 }
 
 /// S4 helper: encode `InnerValue` records to `Bytes` for the lens-fed
@@ -165,18 +150,6 @@ pub(crate) fn sel_count_all(slot: u64) -> SelectItem {
     }
 }
 
-/// Aggregate over a literal/expression input (row-source label from the
-/// `field` member; `All` derives the bare function name).
-pub(crate) fn sel_agg_of(func: AggFunc, input: FilterValue, slot: u64) -> SelectItem {
-    SelectItem::Aggregate {
-        func,
-        field: AggregateField::All,
-        input: Some(input),
-        alias: OutputSlot(slot),
-        distinct: false,
-    }
-}
-
 /// Library aggregate over a field (derived label e.g. `median_age`).
 pub(crate) fn sel_agg_fn(name: &str, path_id: u64, slot: u64) -> SelectItem {
     SelectItem::AggregateFn {
@@ -206,14 +179,3 @@ pub(crate) fn sel_agg_fn_with_args(
     }
 }
 
-/// Library aggregate over a literal/expression input (label = bare name).
-pub(crate) fn sel_agg_fn_of(name: &str, input: FilterValue, slot: u64) -> SelectItem {
-    SelectItem::AggregateFn {
-        name: name.to_string(),
-        field: AggregateField::All,
-        input: Some(input),
-        args: Vec::new(),
-        alias: OutputSlot(slot),
-        distinct: false,
-    }
-}

@@ -441,7 +441,7 @@ fn cached_field_path_accepts_borrowed_segments_after_source_drop() {
         prescan_field_path_cache(&source, &interner, &mut cache);
     }
     let path =
-        crate::query::filter::tests::eval_tests::shared::helpers::id_path(&interner, &["name"]);
+        id_path(&interner, &["name"]);
     assert!(cache.get(&path).is_some());
     let refs = empty_refs();
     let ctx = FilterContext::new(&interner, &refs).with_field_path_cache(&cache);

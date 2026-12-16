@@ -37,11 +37,6 @@ pub(crate) fn order_asc(interner: &Interner, name: &str) -> shamir_query_types::
     shamir_query_types::read::OrderBy::asc(order_field(interner, &[name]))
 }
 
-/// ORDER BY one field descending.
-pub(crate) fn order_desc(interner: &Interner, name: &str) -> shamir_query_types::read::OrderBy {
-    shamir_query_types::read::OrderBy::desc(order_field(interner, &[name]))
-}
-
 /// Empty derived output-label map (no visible output slots).
 pub(crate) fn empty_slot_keys() -> shamir_types::types::common::TMap<u64, String> {
     shamir_types::types::common::new_map()

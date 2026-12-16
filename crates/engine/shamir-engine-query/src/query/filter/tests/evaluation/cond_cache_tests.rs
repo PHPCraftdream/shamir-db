@@ -49,7 +49,7 @@ fn make_score_record(interner: &Interner, score: i64) -> InnerValue {
 fn make_score_cond(interner: &Interner) -> Cond {
     Cond::new(
         Filter::Gt {
-            field: FieldTarget::Source(id_path(&interner, &["score"])),
+            field: FieldTarget::Source(id_path(interner, &["score"])),
             value: FilterValue::Int(50),
         },
         FilterValue::String("high".to_string()),
