@@ -45,7 +45,7 @@ async fn stage_i_cross_table_shared_interner_id() {
     let interner_a = alpha.interner().get().await.unwrap();
     interner_a.touch_ind("shared_field").unwrap();
     let scope_a = TblScope {
-        interner: &interner_a,
+        interner: interner_a,
     };
     let op_a = write::insert("alpha")
         .row(doc().set("shared_field", "a_val").unwrap())
@@ -69,7 +69,7 @@ async fn stage_i_cross_table_shared_interner_id() {
     let interner_b = beta.interner().get().await.unwrap();
     interner_b.touch_ind("shared_field").unwrap();
     let scope_b = TblScope {
-        interner: &interner_b,
+        interner: interner_b,
     };
     let op_b = write::insert("beta")
         .row(doc().set("shared_field", "b_val").unwrap())

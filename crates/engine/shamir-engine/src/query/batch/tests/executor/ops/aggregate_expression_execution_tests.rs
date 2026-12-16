@@ -258,7 +258,7 @@ async fn grouped_expression_sums_accumulate_multiple_rows_without_group_leakage(
     ] {
         let matching = records
             .iter()
-            .map(|record| name_row(record))
+            .map(name_row)
             .filter(|record| record.get_value_owned("g") == Some(group.clone()))
             .collect::<Vec<_>>();
         assert_eq!(matching.len(), 1);

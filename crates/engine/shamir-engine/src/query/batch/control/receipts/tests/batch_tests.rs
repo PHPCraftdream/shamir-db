@@ -81,7 +81,7 @@ async fn scope(repo: &crate::repo::RepoInstance, names: &[&str]) -> Rc<dyn Field
 }
 
 /// Response lookup by numeric op slot (FK1 row 7: `results:{O:QueryResult}`).
-fn result<'a>(response: &'a BatchResponse, slot: u64) -> &'a QueryResult {
+fn result(response: &BatchResponse, slot: u64) -> &QueryResult {
     response
         .results
         .get(&OpSlot(slot))

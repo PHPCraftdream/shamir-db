@@ -718,9 +718,9 @@ async fn read_tx_resolves_interactive_overlay_projection_and_order_path() {
     let overlay_rows: Vec<_> = result
         .records
         .iter()
-        .filter_map(|record| match record {
+        .map(|record| match record {
             QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
-                Some(DVal::Int(value)) => Some(*value),
+                Some(DVal::Int(value)) => *value,
                 other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
             },
             other => panic!("slot-keyed Projection expected, got {other:?}"),
@@ -752,9 +752,9 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
     let plain_values = plain_result
         .records
         .iter()
-        .filter_map(|r| match r {
+        .map(|r| match r {
             QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
-                Some(DVal::Int(value)) => Some(*value),
+                Some(DVal::Int(value)) => *value,
                 other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
             },
             other => panic!("slot-keyed Projection expected, got {other:?}"),
@@ -790,9 +790,9 @@ async fn read_tx_interactive_overlay_filter_and_order_paths_cover_plain_and_dire
         let values = result
             .records
             .iter()
-            .filter_map(|r| match r {
+            .map(|r| match r {
                 QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
-                    Some(DVal::Int(value)) => Some(*value),
+                    Some(DVal::Int(value)) => *value,
                     other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
                 },
                 other => panic!("slot-keyed Projection expected, got {other:?}"),
@@ -830,9 +830,9 @@ async fn read_tx_snapshot_keyset_filter_resolves_overlay_field() {
         result
             .records
             .iter()
-            .filter_map(|record| match record {
+            .map(|record| match record {
                 QueryRecord::Projection(values, _) => match values.get(&OutputSlot(0)) {
-                    Some(DVal::Int(value)) => Some(*value),
+                    Some(DVal::Int(value)) => *value,
                     other => panic!("expected strict Int at OutputSlot(0), got {other:?}"),
                 },
                 other => panic!("slot-keyed Projection expected, got {other:?}"),

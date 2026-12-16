@@ -295,7 +295,7 @@ pub(in crate::query::batch) async fn execute_transactional_impl(
 
             let mut info =
                 shamir_query_types::batch::TransactionInfo::aborted(tx_id, abort_reason(&plan_err));
-            if plan_err.code().as_deref() == Some("fk_restrict") {
+            if plan_err.code() == Some("fk_restrict") {
                 info = info.with_abort_code(WireFaultCode::FkViolation as u64);
             }
             Ok((new_map(), Some(info)))

@@ -57,10 +57,10 @@ pub(in crate::query::batch) fn required(entry: &QueryEntry) -> Option<(u64, u64)
 pub(in crate::query::batch) fn failure(result: &QueryResult) -> Option<(u64, u64)> {
     match result.value.as_ref()? {
         // Structured containers recurse into child operation results.
-        QueryResultValue::SubBatch(children) => children.values().find_map(|child| failure(child)),
+        QueryResultValue::SubBatch(children) => children.values().find_map(failure),
         QueryResultValue::Loop(iterations) => iterations
             .iter()
-            .find_map(|iteration| iteration.values().find_map(|child| failure(child))),
+            .find_map(|iteration| iteration.values().find_map(failure)),
         // Wire-decoded results arrive as raw MessagePack until the request
         // resolves them; only a skipped result carries the pending marker,
         // and recognition applies to the result envelope itself — never to

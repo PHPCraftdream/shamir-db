@@ -27,9 +27,9 @@ use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::OpSlot;
 use shamir_query_types::wire::{WireFault, WireFaultCode};
 use shamir_types::access::Actor;
-use shamir_types::types::common::{new_map, TMap};
 #[cfg(test)]
 use shamir_types::types::common::new_map_wc;
+use shamir_types::types::common::{new_map, TMap};
 use shamir_types::types::value::QueryValue;
 
 use super::execute_transactional_impl;
@@ -380,7 +380,7 @@ pub(in crate::query::batch) fn execute_batch_impl<'a>(
         let elapsed = start.elapsed();
 
         Ok(BatchResponse {
-            id: request.id.clone(),
+            id: request.id,
             results,
             execution_plan: std::mem::take(&mut plan.stages),
             edge_provenance: std::mem::take(&mut plan.edge_provenance),

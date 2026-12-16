@@ -146,10 +146,6 @@ const DUMMY_RECORD: InnerValue = InnerValue::Null;
 /// Error detail for a write-value marker that failed to resolve.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub(in crate::query::batch) enum WriteValueError {
-    /// `$param '<name>'` is not bound in this sub-batch (unchanged from the
-    /// pre-existing `$param`-only behavior).
-    #[error("$param slot {0} is not bound in this sub-batch")]
-    UnboundParam(u64),
     /// A `$query`/`$fn`/`$cond`/`$expr` marker failed to resolve (malformed
     /// payload, unknown alias/function, etc). Carries a human-readable
     /// description of the offending marker for the error message.

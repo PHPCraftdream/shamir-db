@@ -38,7 +38,7 @@ async fn setup_table_with_index() -> crate::table::TableManager {
     let db = DbInstance::with_repos(vec![repo_config]).await.unwrap();
     let table = db.get_table("default", "users").await.unwrap();
 
-    let users = vec![
+    let users = [
         vec![
             ("name", QueryValue::Str("Alice".into())),
             ("age", QueryValue::Int(30)),

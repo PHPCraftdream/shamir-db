@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use futures::StreamExt;
+use std::collections::hash_map::Entry;
 
 use shamir_query_types::admin::FkAction;
 use shamir_query_types::batch::BatchError;
@@ -158,7 +159,7 @@ pub(crate) async fn plan_fk_on_update(
     let mut new_values: shamir_collections::TFxMap<u64, QueryValue> =
         shamir_collections::TFxMap::default();
     for rref in &relevant_refs {
-        if !new_values.contains_key(&rref.parent_ref_field_id) {
+        if let Entry::Vacant(slot) = new_values.entry(rref.parent_ref_field_id) {
             let new = {
                 #[expect(
                     clippy::expect_used,
@@ -190,7 +191,7 @@ pub(crate) async fn plan_fk_on_update(
                     ),
                 ));
             }
-            new_values.insert(rref.parent_ref_field_id, new);
+            slot.insert(new);
         }
     }
 
