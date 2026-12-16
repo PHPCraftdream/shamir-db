@@ -413,31 +413,66 @@ pub enum DbRequest {
 ///
 /// Deliberately does NOT use `RecordId`'s own `Deserialize`: that impl
 /// binds `&[u8]` (borrowed), which fails when the msgpack decoder
-/// buffers content. Instead it uses `serde_bytes::ByteArray<16>`, whose
-/// visitor accepts both borrowed bytes and owned `byte_buf` (and whose
-/// `visit_seq` path is bounded by the fixed size — no unbounded
-/// allocation). Serialization emits the 16 bytes as msgpack `bin`;
-/// deserialization requires EXACTLY 16 bytes and is a typed decode
-/// error otherwise.
+/// buffers content, and it does not use `serde_bytes::ByteArray<16>`
+/// either: its visitor also accepts integer arrays via `visit_seq`, and
+/// rmp-serde's `deserialize_bytes` (`allow_bytes = false`) can route
+/// BIN payloads there. GetRecord's `key` is strictly BIN16 on the wire.
+///
+/// Serialization emits the 16 bytes as msgpack `bin` via
+/// `serde_bytes::ByteArray`. Deserialization uses `deserialize_any`
+/// (pinned rmp-serde: `allow_bytes = true`, so msgpack BIN routes to
+/// `visit_bytes` and STR to `visit_str`) with a visitor implementing
+/// ONLY the byte visits, each requiring EXACTLY 16 bytes; string and
+/// sequence inputs are rejected by the visitor's default impls.
 ///
 /// Private on purpose: the `serde(with = "record_id_wire")` attribute
 /// resolves the path inside this module, so no external caller can ever
 /// need it (admin-shell PR3 review: minimal visibility).
 mod record_id_wire {
     use super::RecordId;
-    use serde_bytes::{Deserialize, Serialize};
+    use serde_bytes::Serialize;
 
     /// Serialize the id as msgpack `bin` (16 bytes).
     pub(super) fn serialize<S: serde::Serializer>(id: &RecordId, s: S) -> Result<S::Ok, S::Error> {
         serde_bytes::ByteArray::new(id.0).serialize(s)
     }
 
-    /// Deserialize from msgpack `bin`, requiring EXACTLY 16 bytes.
+    /// Deserialize from msgpack `bin`, requiring EXACTLY 16 bytes and
+    /// rejecting STR / integer-array encodings outright.
     pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
         d: D,
     ) -> Result<RecordId, D::Error> {
-        let arr = serde_bytes::ByteArray::<16>::deserialize(d)?;
-        Ok(RecordId(arr.into_array()))
+        struct RecordIdVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RecordIdVisitor {
+            type Value = RecordId;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a 16-byte msgpack bin record id")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                if v.len() != 16 {
+                    return Err(E::invalid_length(v.len(), &"exactly 16 bytes"));
+                }
+                let mut arr = [0u8; 16];
+                arr.copy_from_slice(v);
+                Ok(RecordId(arr))
+            }
+
+            fn visit_borrowed_bytes<E: serde::de::Error>(
+                self,
+                v: &'de [u8],
+            ) -> Result<Self::Value, E> {
+                self.visit_bytes(v)
+            }
+
+            fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+                self.visit_bytes(&v)
+            }
+        }
+
+        d.deserialize_any(RecordIdVisitor)
     }
 }
 
@@ -460,6 +495,11 @@ mod scope_table_wire {
     ) -> Result<S::Ok, S::Error> {
         let mut seq = s.serialize_seq(Some(scopes.len()))?;
         for st in scopes {
+            if st.incarnation.len() != 16 {
+                return Err(serde::ser::Error::custom(
+                    "scope incarnation must be exactly 16 bytes",
+                ));
+            }
             seq.serialize_element(&(&st.repo, serde_bytes::Bytes::new(&st.incarnation)))?;
         }
         seq.end()
@@ -567,10 +607,13 @@ mod scope_table_wire {
                 }
             }
 
-            // `deserialize_bytes` makes rmp-serde route BIN payloads to
-            // `visit_bytes`; integer arrays would go to `visit_seq`,
-            // which is deliberately NOT implemented here.
-            d.deserialize_bytes(IncVisitor)
+            // Pinned rmp-serde behavior: only `deserialize_any` sets
+            // `allow_bytes = true`, routing msgpack BIN payloads to
+            // `visit_bytes` (and STR to `visit_str`, which this visitor
+            // deliberately does not implement). `deserialize_bytes` runs
+            // with `allow_bytes = false` and CAN map BIN to `visit_seq`,
+            // so it must not be used here.
+            d.deserialize_any(IncVisitor)
         }
     }
 }

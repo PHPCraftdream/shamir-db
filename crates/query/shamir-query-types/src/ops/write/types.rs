@@ -320,7 +320,8 @@ impl<'de> Deserialize<'de> for InsertRecord {
 const INSERT_OPERAND_EXTENSION_TAG: i8 = 1;
 
 /// Bounded depth for recursive walks over the decoded template AST and its
-/// operand payloads. The raw physical bound (`walk_raw_body`) runs first and
+/// operand payloads. The strict template raw walker
+/// (`walk_template_storage_value`) runs first and
 /// already rejects nesting past the raw wire depth; this counter additionally
 /// bounds every recursive tree walk in this module.
 const INSERT_TEMPLATE_MAX_WALK_DEPTH: usize = 64;
@@ -352,11 +353,12 @@ pub(crate) fn insert_record_template_operands(
     if crate::wire::preflight::raw_cursor::walk_storage_value(record).is_ok() {
         return Ok(Vec::new());
     }
-    // Mandatory physical bound (depth, declared lengths, trailing bytes,
-    // malformed markers) BEFORE any decoding or AST allocation.
-    crate::wire::preflight::raw_cursor::walk_raw_body(record)
+    // Mandatory strict-template physical bound (depth, declared lengths,
+    // trailing bytes, malformed markers, canonical BIN field ids) BEFORE any
+    // decoding or AST allocation.
+    crate::wire::preflight::raw_cursor::walk_template_storage_value(record)
         .map_err(|_| "malformed messagepack insert record")?;
-    // `walk_raw_body` guarantees exactly one complete value and no trailing
+    // `walk_template_storage_value` guarantees exactly one complete value and no trailing
     // bytes, so a single `read_value` consumes the whole frame.
     let mut cursor = std::io::Cursor::new(record);
     let value =
