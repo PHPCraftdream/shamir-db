@@ -1,15 +1,16 @@
-use std::future::{poll_fn, Future};
+use std::future::{Future, poll_fn};
 use std::task::Poll;
 use std::time::Duration;
 
 use shamir_query_types::batch::{
     TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
+use shamir_query_types::wire::WireFaultCode;
 use shamir_storage::error::DbError;
 use shamir_tx::IsolationLevel;
 use shamir_types::types::value::InnerValue;
 
-use crate::tx::commit::{acknowledge_known_outcome, TxError};
+use crate::tx::commit::{TxError, acknowledge_known_outcome};
 use crate::tx::tests::drain::orphans::post_wal_orphan_ordering_tests::fixture;
 use crate::tx::{MaterializationState, TxOutcome};
 
@@ -346,7 +347,10 @@ async fn published_warning_preserves_pending_and_abort_classification() {
     .unwrap_err();
     let info = error.into_transaction_info(7, 0);
     assert!(info.is_committed());
-    assert_eq!(info.error.as_deref(), Some("wal_durability"));
+    assert_eq!(
+        info.error.as_ref().map(|fault| fault.code),
+        Some(WireFaultCode::Internal)
+    );
     assert_eq!(
         info.visibility,
         Some(VisibilityState::Pending {
