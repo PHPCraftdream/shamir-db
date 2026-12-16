@@ -2,6 +2,7 @@
 //! ids 0 to 4 with the gaps of omitted optionals, and typed rejections.
 
 use crate::batch::{BatchOp, QueryEntry};
+use crate::wire::codec::tests::derive::typed_error_contract::{self, Expected};
 use crate::wire::codec::{is_wire_mode, wire_decode, wire_encode};
 
 /// A legacy named ReadQuery `{"from":"x","select":{"items":[{"type":"field",
@@ -51,10 +52,7 @@ fn query_entry_refuses_named_only_nested_read_encoding() {
     let error = wire_decode::<QueryEntry>(&legacy_nested)
         .expect_err("named ReadQuery with a text field path must not decode numerically");
     assert!(
-        crate::wire::codec::tests::derive::typed_error_contract::matches(
-            &error,
-            crate::wire::codec::tests::derive::typed_error_contract::Expected::InvalidIdentifier
-        ),
+        typed_error_contract::matches(&error, Expected::InvalidIdentifier),
         "refusal must come from the nested named text keys, got {error:?}"
     );
     assert!(
