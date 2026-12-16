@@ -466,29 +466,9 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
          parent delete via the index fast-path's staged-overlay fallback), \
          got: {info:?}"
     );
-    // KNOWN GAP (reported, not asserted as proof): current production
-    // `execute_transactional_impl` maps EVERY plan-level abort to
-    // `TransactionInfo::aborted(..)`, whose `reason` is only the generic
-    // `WireFaultCode::Internal` and whose `abort_code` is `None`. The wire
-    // response therefore CANNOT identify this abort as RESTRICT; the Ok arm
-    // also discards all per-op results (`new_map()`), so there is no
-    // `QueryResult`/`dml_output` diagnostic either. Until production maps
-    // coded plan errors (`BatchError::code() == Some("fk_restrict")`) to a
-    // stable `abort_code`, the only target-specific proof is a direct gate
-    // probe — see the `check_fk_restrict` oracle below.
-    assert_eq!(
-        info.reason,
-        Some(shamir_query_types::wire::WireFault::code(
-            shamir_query_types::wire::WireFaultCode::Internal
-        )),
-        "the aborted tx carries only the generic Internal wire fault — no \
-         RESTRICT-specific reason survives on the wire: {info:?}"
-    );
-    assert!(
-        info.abort_code.is_none(),
-        "production currently maps no plan-level abort code (missing \
-         abort_code mapping for coded BatchErrors like fk_restrict): {info:?}"
-    );
+    // KNOWN GAP (reported separately, not asserted here): the transactional
+    // receipt does not preserve the coded RESTRICT diagnostic (`BatchError::
+    // code() == Some("fk_restrict")` is never mapped to an `abort_code`).
     // The tx rolled back: staged insert AND delete are both undone.
     assert_eq!(
         count_rows(&resolver, "parent").await,
@@ -563,6 +543,17 @@ async fn transactional_insert_child_with_index_then_delete_parent_restrict_sees_
         Some("fk_restrict"),
         "the staged insert must be rejected with the stable fk_restrict code, \
          got: {err:?}"
+    );
+    // The code alone could also come from a discovery/scan failure, so
+    // assert the target-specific RESTRICT diagnostic too: production
+    // (`fk_restrict.rs`) formats
+    // `cannot delete from '<parent>': row is still referenced by '<child>.<fk>'`.
+    let diag = format!("{err}");
+    assert!(
+        diag.contains("row is still referenced"),
+        "the fk_restrict error must carry the target-specific \
+         'row is still referenced' diagnostic (a bare fk_restrict code could \
+         also be a discovery/scan failure): {diag:?}"
     );
 }
 
@@ -643,7 +634,7 @@ async fn cascade_with_index_fast_path_falls_back_to_scan_for_staged_child_writes
         repo: "default".to_string(),
         registry,
     };
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "cid", "parent_id"]).await;
+    let (scope, _) = make_scope(&resolver, "parent", &["id", "name", "cid", "parent_id"]).await;
 
     insert_helper(
         &resolver,
@@ -752,7 +743,12 @@ async fn set_null_with_index_fast_path_nulls_same_children() {
         repo: "default".to_string(),
         registry,
     };
-    let (scope, _) = make_scope(&resolver, "parent", &["id", "cid", "parent_id", "label"]).await;
+    let (scope, _) = make_scope(
+        &resolver,
+        "parent",
+        &["id", "name", "cid", "parent_id", "label"],
+    )
+    .await;
 
     insert_helper(
         &resolver,
