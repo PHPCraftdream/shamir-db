@@ -9,7 +9,6 @@ use crate::read::filter::MAX_FILTER_DEPTH;
 
 use super::cursor::{
     enter_level, is_map_marker, read_frame, read_unsigned_id, Frame, RawCursor, RawCursorError,
-    MAX_RAW_WIRE_DEPTH,
 };
 use super::filter_value::walk_filter_value_fd;
 
@@ -297,25 +296,25 @@ fn walk_filter(
     }
     let variant = read_unsigned_id(cursor)?;
     // Comparison / FieldEq: {0: Target, 1: FilterValue}.
-    let mut cmp = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
+    let cmp = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
         0 => walk_field_target(cursor, inner),
         1 => walk_filter_value_fd(cursor, inner, fdepth),
         _ => Err(RawCursorError::Malformed),
     };
     // Like/ILike/Regex: {0: Target, 1: pattern string}.
-    let mut pattern = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
+    let pattern = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
         0 => walk_field_target(cursor, inner),
         1 => skip_str(cursor),
         _ => Err(RawCursorError::Malformed),
     };
     // In/NotIn/ContainsAny/ContainsAll: {0: Target, 1: [FilterValue]}.
-    let mut set = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
+    let set = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
         0 => walk_field_target(cursor, inner),
         1 => walk_filter_value_array(cursor, inner, fdepth),
         _ => Err(RawCursorError::Malformed),
     };
     // IsNull/IsNotNull/Exists/NotExists: {0: Target}.
-    let mut presence = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
+    let presence = |cursor: &mut RawCursor<'_>, inner: usize, key: u64| match key {
         0 => walk_field_target(cursor, inner),
         _ => Err(RawCursorError::Malformed),
     };
@@ -377,7 +376,7 @@ fn walk_filter(
         25 => walk_struct_fields(cursor, inner, 5, 0, |cursor, inner, key| match key {
             0 => walk_field_target(cursor, inner),
             1 => {
-                let arr = enter_level(inner)?;
+                enter_level(inner)?;
                 let count = match read_frame(cursor)? {
                     Frame::Array(count) => count,
                     _ => return Err(RawCursorError::Malformed),

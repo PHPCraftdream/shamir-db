@@ -7,8 +7,6 @@
 use core::fmt;
 use std::error::Error;
 
-use crate::read::filter::MAX_FILTER_DEPTH;
-
 /// Physical MessagePack container depth bound for raw wire walking: the root
 /// container counts as level 1; the level-`MAX_RAW_WIRE_DEPTH+1` container is
 /// rejected with [`RawCursorError::DepthExceeded`]. Deliberately **NOT** the
@@ -82,7 +80,7 @@ impl<'a> RawCursor<'a> {
     }
 
     /// Peek the next marker byte without consuming it.
-    pub(super) fn peek_marker(&self) -> Result<u8, RawCursorError> {
+    pub(in crate::wire::preflight) fn peek_marker(&self) -> Result<u8, RawCursorError> {
         self.data
             .get(self.pos)
             .copied()
@@ -92,7 +90,7 @@ impl<'a> RawCursor<'a> {
     /// Checked take of `n` bytes at the cursor, advancing it: the only
     /// slicing site in the module, bounds-checked before any slice so an
     /// over-long declared length yields [`RawCursorError::Truncated`].
-    pub(super) fn take(&mut self, n: usize) -> Result<&'a [u8], RawCursorError> {
+    pub(in crate::wire::preflight) fn take(&mut self, n: usize) -> Result<&'a [u8], RawCursorError> {
         let end = self.pos.checked_add(n).ok_or(RawCursorError::Truncated)?;
         let bytes = self
             .data

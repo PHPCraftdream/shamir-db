@@ -10,7 +10,7 @@ mod grammar;
 mod storage;
 
 pub(in crate::wire::preflight) use cursor::{
-    read_frame, read_unsigned_id, skip_value, skip_value_at_depth, Frame, RawCursor,
+    read_frame, read_unsigned_id, skip_value_at_depth, Frame, RawCursor,
 };
 pub use cursor::{walk_raw_body, RawCursorError, MAX_RAW_WIRE_DEPTH};
 pub(crate) use filter_value::walk_filter_value;
