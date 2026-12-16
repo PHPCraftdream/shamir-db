@@ -7,8 +7,8 @@
 //! table, rows 1.
 
 use crate::ops::subscription_wire::{
-    SubscribeGrant, SubscriptionResultValue, UNSUBSCRIBE_GRANT_TAG, UnsubscribeGrant, decode_grant,
-    encode_grant,
+    decode_grant, encode_grant, SubscribeGrant, SubscriptionResultValue, UnsubscribeGrant,
+    UNSUBSCRIBE_GRANT_TAG,
 };
 use crate::read::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::wire::codec::wire_decode;
@@ -156,14 +156,14 @@ fn canonical_encoding_reproduces_the_corpus() {
     let max_count = SubscribeGrant::granted(u64::MAX, 7);
     let max_count_bytes = rmp_serde::to_vec(&max_count).expect("encode max count success");
     // Hand-derived three-member grant: {0: true, 1: u64::MAX, 2: 7}.
-    assert_eq!(max_count_bytes, hex("8300c301cfffffffffffffff0207"));
+    assert_eq!(max_count_bytes, hex("8300c301cfffffffffffffffff0207"));
     let max_refusal = SubscribeGrant::refused(
         u64::MAX,
         crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),
     );
     let max_refusal_bytes = rmp_serde::to_vec(&max_refusal).expect("encode max count refusal");
     // Hand-derived three-member refusal: {0: true, 1: u64::MAX, 3: {0: 10}}.
-    assert_eq!(max_refusal_bytes, hex("8300c301cfffffffffffffff0381000a"));
+    assert_eq!(max_refusal_bytes, hex("8300c301cfffffffffffffffff0381000a"));
     let decoded_max_refusal: SubscribeGrant =
         rmp_serde::from_slice(&max_refusal_bytes).expect("decode max count refusal");
     assert_eq!(decoded_max_refusal.sources_count, u64::MAX);

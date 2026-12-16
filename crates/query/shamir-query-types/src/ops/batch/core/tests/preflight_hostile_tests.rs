@@ -5,10 +5,12 @@
 //! truncation distinguished from actual over-cap collections; a documented `Ok`
 //! whose decoded value is verified is asserted for acceptances.
 
+use crate::read::OpSlot;
 use crate::wire::preflight::numeric_caps::{
     validate_numeric_request_caps, AliasCollection, NumericPreflightError,
 };
 use crate::wire::preflight::RequestDecodeError;
+use crate::wire::DbRequest;
 use rmp_serde::decode::Error as RmpError;
 
 use shamir_types::types::value::QueryValue;
@@ -756,17 +758,33 @@ fn q302_huge_duplicate_map_and_alias_array_terminate_fast() {
         "expected the cap refusal, got {err:?}: {}",
         diag("q302_dup_map_100k", None, None, &dup),
     );
-    // Agreement oracle for the duplicate-map refusal: the typed decoder must
-    // refuse with the cap error too (it counts wire entries at
-    // decode_caps.rs:52-56 before any duplicate collapse).
-    let typed = refused(
-        "q302_dup_map_100k/typed",
-        &dup,
-        watched("q302_dup_map_100k/typed", &dup, decode_typed),
+    // Agreement oracle for the duplicate-map case: the top-level
+    // `BatchRequest.queries` is `TMap<OpSlot, QueryEntry>` WITHOUT a
+    // `capped_map` visitor (only `return_only` and `interner_epochs` are
+    // capped in batch_request.rs), and TMap's own deserialize COLLAPSES
+    // duplicate keys. The typed decode therefore accepts the hostile wire
+    // and yields ONE collapsed query — this is exactly why the raw
+    // preflight cap is the network boundary (see also the nested-batch
+    // note in decode_caps.rs). The refusal assertion belongs ONLY to the
+    // numeric `decode_db_request` entrance above.
+    let typed = watched("q302_dup_map_100k/typed", &dup, decode_typed);
+    let DbRequest::Execute { batch, .. } = typed.unwrap_or_else(|err| {
+        panic!(
+            "typed decode collapses the huge duplicate-key queries map and accepts: {err:?}: {}",
+            diag("q302_dup_map_100k/typed", None, None, &dup),
+        )
+    }) else {
+        panic!("q302_dup_map_100k/typed must decode to DbRequest::Execute");
+    };
+    assert_eq!(
+        batch.queries.len(),
+        1,
+        "all 100k duplicate wire keys collapse to a single slot: {}",
+        diag("q302_dup_map_100k/typed", None, None, &dup),
     );
     assert!(
-        is_cap_refusal(&typed),
-        "typed refusal must be the cap error, got {typed:?}: {}",
+        batch.queries.contains_key(&OpSlot(1)),
+        "the surviving collapsed key must be the duplicated OpSlot(1): {}",
         diag("q302_dup_map_100k/typed", None, None, &dup),
     );
 

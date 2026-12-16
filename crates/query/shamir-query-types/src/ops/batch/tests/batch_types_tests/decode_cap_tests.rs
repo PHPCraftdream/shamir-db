@@ -10,23 +10,23 @@
 //! typed-decode assertions only cover documented at-cap/null/collapse
 //! behavior.
 
-use serde::Serialize;
 use serde::ser::SerializeMap;
+use serde::Serialize;
 
 use shamir_collections::TMap;
 
-use crate::TableRef;
 use crate::batch::{
     BatchLimits, BatchOp, BatchRequest, IndexVisibility, IsolationLevel, QueryEntry,
     RequestDurability, ResultEncoding, SubBatchOp, VisibilityWait,
 };
 use crate::read::OpSlot;
-use crate::wire::CURRENT_QUERY_LANG_VERSION;
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::preflight::decode_db_request;
 use crate::wire::preflight::numeric_caps::{AliasCollection, NumericPreflightError};
 use crate::wire::preflight::request_decode::RequestDecodeError;
+use crate::wire::CURRENT_QUERY_LANG_VERSION;
 use crate::write::InsertOp;
+use crate::TableRef;
 
 /// Entry payload for the cap fixtures. The preflight walk only descends into
 /// `batch`/`for_each` ops, so a typed cancel op keeps the fixture free of
@@ -79,17 +79,17 @@ fn execute_wire(batch: BatchRequest) -> Vec<u8> {
 /// Decode through the numeric request preflight and require the EXACT
 /// cap refusal for `collection`.
 fn assert_preflight_cap(bytes: &[u8], collection: AliasCollection, case: &str) {
-    let error = decode_db_request(bytes).unwrap_or_else(|error| match error {
-        RequestDecodeError::NumericCaps(cap) => cap,
-        other => panic!("{case}: unexpected preflight refusal: {other:?}"),
-    });
+    // `decode_db_request` returns `Result<_, RequestDecodeError>`; require the
+    // `Err` and pin the exact alias-cap variant for `collection`.
+    let error =
+        decode_db_request(bytes).expect_err(&format!("{case}: expected numeric preflight refusal"));
     assert!(
         matches!(
             error,
             RequestDecodeError::NumericCaps(NumericPreflightError::AliasCapExceeded(actual))
                 if actual == collection
         ),
-        "{case}: unexpected preflight refusal: {error:?}"
+        "{case}: expected NumericCaps(AliasCapExceeded({collection:?})), got: {error:?}"
     );
 }
 

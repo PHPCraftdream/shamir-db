@@ -1,11 +1,10 @@
 //! Complete wire-discriminator coverage for batch dispatch.
 
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use shamir_collections::TMap;
 
-use super::{ALL, OpKind, op_kind};
-use crate::TableRef;
+use super::{op_kind, OpKind, ALL};
 use crate::admin::shape_stats::{ListShapeStatsReq, ResetShapeStatsReq};
 use crate::admin::{
     AddSchemaRuleOp, ConstraintsDto, CreateIndexOp, FieldRuleDto, RemoveSchemaRuleOp,
@@ -16,6 +15,7 @@ use crate::filter::{FieldId, Filter, FilterValue};
 use crate::read::{BindingSlot, FieldTarget, IdPath, ReadQuery};
 use crate::wire::codec::{wire_decode, wire_encode};
 use crate::write::{DVal, DeleteOp, SetOp, UpdateOp};
+use crate::TableRef;
 
 // Wire-format round-trip test: a query builder would bypass the wire shapes under test.
 fn fixture(kind: OpKind, key: &str) -> Value {
@@ -550,6 +550,24 @@ fn every_discriminator_decodes_and_round_trips_its_variant() {
         };
         assert_eq!(variant_kind(&op), kind, "wire discriminator {key}");
     }
+}
+
+/// The ForEach positive fixture above carries a nested [`BatchRequest`]
+/// whose `name` is local-only (`skip_serializing` + `reject_wire_name` in
+/// `batch_request.rs`): the numeric round-trip must succeed WITHOUT the
+/// forbidden wire `name` key and decode back with `name == None`.
+#[test]
+fn for_each_numeric_batch_request_round_trips_without_local_only_name() {
+    let op = numeric_typed_fixture(OpKind::ForEach).unwrap();
+    let bytes = wire_encode(&op).expect("numeric encoding of ForEach must succeed");
+    let decoded: BatchOp = wire_decode(&bytes).expect("numeric decoding of ForEach must succeed");
+    let BatchOp::ForEach(loop_op) = decoded else {
+        panic!("expected BatchOp::ForEach, got {decoded:?}");
+    };
+    assert_eq!(
+        loop_op.batch.name, None,
+        "local-only debug name must never travel the numeric wire"
+    );
 }
 
 /// Malformed-wire cases: the raw map IS the subject under test, so these
