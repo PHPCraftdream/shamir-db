@@ -197,7 +197,7 @@ fn test_where_eq() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Eq {
-            field: path(&["status"]),
+            field: src(&["status"]),
             value: feqv("active"),
         }),
     );
@@ -211,7 +211,7 @@ fn test_where_ne() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Ne {
-            field: path(&["status"]),
+            field: src(&["status"]),
             value: feqv("banned"),
         }),
     );
@@ -225,7 +225,7 @@ fn test_where_gt() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Gt {
-            field: path(&["age"]),
+            field: src(&["age"]),
             value: feqv(18_i64),
         }),
     );
@@ -237,7 +237,7 @@ fn test_where_gte() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Gte {
-            field: path(&["age"]),
+            field: src(&["age"]),
             value: feqv(18_i64),
         }),
     );
@@ -249,7 +249,7 @@ fn test_where_lt() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Lt {
-            field: path(&["age"]),
+            field: src(&["age"]),
             value: feqv(65_i64),
         }),
     );
@@ -261,7 +261,7 @@ fn test_where_lte() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Lte {
-            field: path(&["score"]),
+            field: src(&["score"]),
             value: feqv(100_i64),
         }),
     );
@@ -281,11 +281,11 @@ fn test_and_chaining() {
         ReadQuery::new("users").filter(Filter::And {
             filters: vec![
                 Filter::Eq {
-                    field: path(&["status"]),
+                    field: src(&["status"]),
                     value: feqv("active"),
                 },
                 Filter::Gt {
-                    field: path(&["age"]),
+                    field: src(&["age"]),
                     value: feqv(18_i64),
                 },
             ],
@@ -304,7 +304,7 @@ fn test_where_in() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::In {
-            field: path(&["role"]),
+            field: src(&["role"]),
             values: vec![feqv("admin"), feqv("mod")],
         }),
     );
@@ -319,7 +319,7 @@ fn test_where_not_in() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::NotIn {
-            field: path(&["role"]),
+            field: src(&["role"]),
             values: vec![feqv("banned"), feqv("suspended")],
         }),
     );
@@ -333,7 +333,7 @@ fn test_like() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Like {
-            field: path(&["name"]),
+            field: src(&["name"]),
             pattern: "Al%".to_owned(),
         }),
     );
@@ -345,7 +345,7 @@ fn test_ilike() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::ILike {
-            field: path(&["email"]),
+            field: src(&["email"]),
             pattern: "%@GMAIL%".to_owned(),
         }),
     );
@@ -357,7 +357,7 @@ fn test_regex() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Regex {
-            field: path(&["name"]),
+            field: src(&["name"]),
             pattern: "^A.*z$".to_owned(),
         }),
     );
@@ -371,7 +371,7 @@ fn test_where_null() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::IsNull {
-            field: path(&["deleted_at"]),
+            field: src(&["deleted_at"]),
         }),
     );
 }
@@ -382,7 +382,7 @@ fn test_where_not_null() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::IsNotNull {
-            field: path(&["email"]),
+            field: src(&["email"]),
         }),
     );
 }
@@ -393,7 +393,7 @@ fn test_where_exists() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Exists {
-            field: path(&["avatar"]),
+            field: src(&["avatar"]),
         }),
     );
 }
@@ -404,7 +404,7 @@ fn test_where_not_exists() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::NotExists {
-            field: path(&["temp_flag"]),
+            field: src(&["temp_flag"]),
         }),
     );
 }
@@ -417,7 +417,7 @@ fn test_where_contains() {
     assert_wire(
         rq,
         ReadQuery::new("posts").filter(Filter::Contains {
-            field: path(&["tags"]),
+            field: src(&["tags"]),
             value: feqv("rust"),
         }),
     );
@@ -432,7 +432,7 @@ fn test_where_contains_any() {
     assert_wire(
         rq,
         ReadQuery::new("posts").filter(Filter::ContainsAny {
-            field: path(&["tags"]),
+            field: src(&["tags"]),
             values: vec![feqv("rust"), feqv("go")],
         }),
     );
@@ -447,7 +447,7 @@ fn test_where_contains_all() {
     assert_wire(
         rq,
         ReadQuery::new("posts").filter(Filter::ContainsAll {
-            field: path(&["tags"]),
+            field: src(&["tags"]),
             values: vec![feqv("rust"), feqv("async")],
         }),
     );
@@ -461,7 +461,7 @@ fn test_where_between() {
     assert_wire(
         rq,
         ReadQuery::new("users").filter(Filter::Between {
-            field: path(&["age"]),
+            field: src(&["age"]),
             from: feqv(18_i64),
             to: feqv(65_i64),
         }),
@@ -479,7 +479,7 @@ fn test_fts() {
     assert_wire(
         rq,
         ReadQuery::new("articles").filter(Filter::Fts {
-            field: path(&["body"]),
+            field: src(&["body"]),
             query: "rust async".to_owned(),
             mode: "match".to_owned(),
             limit: None,
@@ -498,11 +498,11 @@ fn test_where_drop_in() {
         ReadQuery::new("t").filter(Filter::And {
             filters: vec![
                 Filter::Eq {
-                    field: path(&["x"]),
+                    field: src(&["x"]),
                     value: feqv(1_i64),
                 },
                 Filter::Eq {
-                    field: path(&["y"]),
+                    field: src(&["y"]),
                     value: feqv(2_i64),
                 },
             ],
@@ -524,11 +524,11 @@ fn test_or_where_eq() {
         ReadQuery::new("users").filter(Filter::Or {
             filters: vec![
                 Filter::Eq {
-                    field: path(&["role"]),
+                    field: src(&["role"]),
                     value: feqv("admin"),
                 },
                 Filter::Eq {
-                    field: path(&["role"]),
+                    field: src(&["role"]),
                     value: feqv("superadmin"),
                 },
             ],
@@ -550,11 +550,11 @@ fn test_or_where_drop_in() {
         ReadQuery::new("users").filter(Filter::Or {
             filters: vec![
                 Filter::Eq {
-                    field: path(&["a"]),
+                    field: src(&["a"]),
                     value: feqv(1_i64),
                 },
                 Filter::Eq {
-                    field: path(&["b"]),
+                    field: src(&["b"]),
                     value: feqv(2_i64),
                 },
             ],
@@ -577,17 +577,17 @@ fn test_where_group() {
         ReadQuery::new("users").filter(Filter::And {
             filters: vec![
                 Filter::Eq {
-                    field: path(&["status"]),
+                    field: src(&["status"]),
                     value: feqv("active"),
                 },
                 Filter::And {
                     filters: vec![
                         Filter::Gt {
-                            field: path(&["age"]),
+                            field: src(&["age"]),
                             value: feqv(18_i64),
                         },
                         Filter::Lt {
-                            field: path(&["age"]),
+                            field: src(&["age"]),
                             value: feqv(65_i64),
                         },
                     ],
@@ -613,17 +613,17 @@ fn test_where_group_or() {
         ReadQuery::new("users").filter(Filter::Or {
             filters: vec![
                 Filter::Eq {
-                    field: path(&["status"]),
+                    field: src(&["status"]),
                     value: feqv("active"),
                 },
                 Filter::Or {
                     filters: vec![
                         Filter::Eq {
-                            field: path(&["role"]),
+                            field: src(&["role"]),
                             value: feqv("admin"),
                         },
                         Filter::Eq {
-                            field: path(&["vip"]),
+                            field: src(&["vip"]),
                             value: feqv(true),
                         },
                     ],
@@ -647,17 +647,17 @@ fn test_where_group_or_codeigniter_pattern() {
         ReadQuery::new("users").filter(Filter::And {
             filters: vec![
                 Filter::Eq {
-                    field: path(&["status"]),
+                    field: src(&["status"]),
                     value: feqv("active"),
                 },
                 Filter::Or {
                     filters: vec![
                         Filter::Eq {
-                            field: path(&["role"]),
+                            field: src(&["role"]),
                             value: feqv("admin"),
                         },
                         Filter::Eq {
-                            field: path(&["vip"]),
+                            field: src(&["vip"]),
                             value: feqv(true),
                         },
                     ],
@@ -738,7 +738,7 @@ fn test_group_by_having() {
             .group_by(GroupBy {
                 fields: vec![path(&["city"])],
                 having: Some(Filter::Gt {
-                    field: path(&["n"]),
+                    field: src(&["n"]),
                     value: feqv(10_i64),
                 }),
                 output_slots: vec![OutputSlot(0)],
@@ -755,7 +755,7 @@ fn test_having_without_group_by() {
         ReadQuery::new("t").group_by(GroupBy {
             fields: Vec::new(),
             having: Some(Filter::Gt {
-                field: path(&["cnt"]),
+                field: src(&["cnt"]),
                 value: feqv(5_i64),
             }),
             output_slots: Vec::new(),

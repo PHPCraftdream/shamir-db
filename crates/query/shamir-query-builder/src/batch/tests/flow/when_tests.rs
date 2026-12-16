@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use shamir_query_types::batch::QueryEntry;
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::{FieldId, IdPath, OpSlot, RefStep};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot, RefStep};
 
 use crate::batch::{Batch, BuildError, Handle};
 use crate::ddl;
@@ -59,7 +59,7 @@ fn ent<'a>(req: &'a shamir_query_types::batch::BatchRequest, h: &Handle) -> &'a 
 /// An executable `$query` ref filter leaf against an explicit op slot.
 fn ref_eq(slot: u64) -> Filter {
     Filter::Eq {
-        field: IdPath::new(vec![fid("x")]).expect("nonempty path"),
+        field: FieldTarget::Source(IdPath::new(vec![fid("x")]).expect("nonempty path")),
         value: FilterValue::QueryRef {
             reference: RefStep {
                 op: OpSlot(slot),
@@ -182,7 +182,7 @@ fn try_build_accepts_when_referencing_known_alias() {
     let mut b = Batch::new();
     let flag = b.try_query("flag", q("flags")).unwrap();
     let cond = Filter::Eq {
-        field: IdPath::new(vec![fid("x")]).expect("nonempty path"),
+        field: FieldTarget::Source(IdPath::new(vec![fid("x")]).expect("nonempty path")),
         value: flag
             .first()
             .field(scope().as_ref(), [key("active")])

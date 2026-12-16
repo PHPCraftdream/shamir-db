@@ -134,29 +134,29 @@ fn test_kitchen_sink() {
     expected.r#where = Some(Filter::And {
         filters: vec![
             Filter::Eq {
-                field: path(&["status"]),
+                field: src(&["status"]),
                 value: fv("active"),
             },
             Filter::Gt {
-                field: path(&["age"]),
+                field: src(&["age"]),
                 value: fv(18_i64),
             },
             Filter::In {
-                field: path(&["role"]),
+                field: src(&["role"]),
                 values: vec![fv("admin"), fv("mod")],
             },
             Filter::Like {
-                field: path(&["name"]),
+                field: src(&["name"]),
                 pattern: "Al%".to_owned(),
             },
             Filter::Or {
                 filters: vec![
                     Filter::Eq {
-                        field: path(&["vip"]),
+                        field: src(&["vip"]),
                         value: fv(true),
                     },
                     Filter::Eq {
-                        field: path(&["premium"]),
+                        field: src(&["premium"]),
                         value: fv(true),
                     },
                 ],
@@ -166,7 +166,7 @@ fn test_kitchen_sink() {
     expected.group_by = Some(shamir_query_types::read::GroupBy {
         fields: vec![path(&["city"])],
         having: Some(Filter::Gt {
-            field: path(&["cnt"]),
+            field: src(&["cnt"]),
             value: fv(3_i64),
         }),
         // The star select item is the only projection; the group key takes

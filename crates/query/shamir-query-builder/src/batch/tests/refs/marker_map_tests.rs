@@ -101,7 +101,9 @@ fn rv_query_builder_224ef7b1_non_ref_cond_value_not_collected() {
     // query refs — it must not produce a false UnknownAlias.
     let cond = Cond {
         condition: Box::new(Filter::Eq {
-            field: shamir_query_types::read::IdPath::new(vec![fid("flag")]).expect("nonempty path"),
+            field: shamir_query_types::read::FieldTarget::Source(
+                shamir_query_types::read::IdPath::new(vec![fid("flag")]).expect("nonempty path"),
+            ),
             value: FilterValue::Bool(true),
         }),
         then: FilterValue::Int(5),

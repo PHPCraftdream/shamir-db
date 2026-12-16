@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use shamir_query_types::batch::{BatchLimits, BatchOp};
-use shamir_query_types::read::{FieldId, IdPath, OpSlot};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, OpSlot};
 use shamir_query_types::write::DVal;
 
 use crate::batch::{Batch, BuildError, Durability, Handle, Isolation};
@@ -282,7 +282,7 @@ fn two_query_dependency_via_handle() {
     let r#where = orders.r#where.as_ref().expect("where clause");
     match r#where {
         shamir_query_types::filter::Filter::In { field, values, .. } => {
-            assert_eq!(field, &path(&["user_id"]));
+            assert_eq!(field, &FieldTarget::Source(path(&["user_id"])));
             assert_eq!(values.len(), 1);
             match &values[0] {
                 shamir_query_types::filter::FilterValue::QueryRef { reference } => {

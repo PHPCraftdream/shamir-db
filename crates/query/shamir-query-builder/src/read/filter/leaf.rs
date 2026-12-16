@@ -8,19 +8,20 @@
 //! reused by [`super::combinators`] via `pub(super)`.
 
 use shamir_query_types::filter::{Filter, FilterValue, ValueCompareOp};
-use shamir_query_types::read::IdPath;
+use shamir_query_types::read::FieldTarget;
 
 use crate::dict::{self, DictError, FieldResolver};
 use crate::val::IntoFieldPath;
 
 // ── private helpers ───────────────────────────────────────────────────
 
-/// Lower a textual field path to an `IdPath` through `scope`.
+/// Lower a textual field path to an `IdPath` through `scope`, wrapped as a
+/// `FieldTarget::Source` (the current `Filter` leaf field type).
 pub(super) fn fp(
     scope: &dyn FieldResolver,
     field: impl IntoFieldPath,
-) -> Result<IdPath, DictError> {
-    dict::id_path(scope, field)
+) -> Result<FieldTarget, DictError> {
+    dict::id_path(scope, field).map(FieldTarget::Source)
 }
 
 pub(super) fn fv(value: impl Into<FilterValue>) -> FilterValue {

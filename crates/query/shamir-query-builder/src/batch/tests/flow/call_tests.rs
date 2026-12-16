@@ -3,7 +3,7 @@ use std::rc::Rc;
 use shamir_query_types::batch::{BatchOp, BatchPlanner};
 use shamir_query_types::call::CallOp;
 use shamir_query_types::filter::FilterValue;
-use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::read::{FieldId, FieldTarget, OpSlot};
 
 use crate::batch::{Batch, IntoBatchOp};
 use crate::dict::{DictError, FieldResolver};
@@ -201,7 +201,7 @@ fn call_handle_produces_query_ref() {
     };
     assert_eq!(
         field,
-        &crate::dict::id_path(scope().as_ref(), "id").expect("path")
+        &FieldTarget::Source(crate::dict::id_path(scope().as_ref(), "id").expect("path"))
     );
     let shamir_query_types::filter::FilterValue::QueryRef { reference } = value else {
         panic!("expected QueryRef value, got {value:?}");
@@ -242,7 +242,7 @@ fn call_handle_column_ref() {
     };
     assert_eq!(
         field,
-        &crate::dict::id_path(scope().as_ref(), "uid").expect("path")
+        &FieldTarget::Source(crate::dict::id_path(scope().as_ref(), "uid").expect("path"))
     );
     assert_eq!(values.len(), 1);
     let shamir_query_types::filter::FilterValue::QueryRef { reference } = &values[0] else {

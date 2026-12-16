@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use shamir_query_types::filter::{Filter, FilterValue, ValueCompareOp};
-use shamir_query_types::read::{FieldId, IdPath, NavStep, OpSlot, RefStep};
+use shamir_query_types::read::{FieldId, FieldTarget, IdPath, NavStep, OpSlot, RefStep};
 
 use crate::dict::{DictError, FieldResolver, LocalFieldDictionary};
 use crate::filter::*;
@@ -30,8 +30,10 @@ fn fid(name: &str) -> FieldId {
     FieldId::new(hash).expect("FNV-1a hash must be nonzero")
 }
 
-fn path(segments: &[&str]) -> IdPath {
-    IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path")
+fn path(segments: &[&str]) -> FieldTarget {
+    FieldTarget::Source(
+        IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path"),
+    )
 }
 
 impl FieldResolver for TestDict {
