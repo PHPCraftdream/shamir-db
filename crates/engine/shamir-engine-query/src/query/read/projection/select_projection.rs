@@ -164,7 +164,7 @@ impl SelectProjection {
                             ),
                             _ => None,
                         };
-                        let key = field_source_label(interner, interner_overlay.as_ref(), path)?;
+                        let key = field_source_label(interner, interner_overlay.as_deref(), path)?;
                         fields.push((interned, *alias_slot, key.clone()));
                         // `alias` is a required `OutputSlot` (item ordinal on
                         // the wire); the derived label is presentation-only.
@@ -327,6 +327,19 @@ impl SelectProjection {
         record: &(impl RecordRef + ?Sized),
         interner: &Interner,
     ) -> Result<QueryValue, CodecError> {
+        self.project_value_with_producer(record, interner, None)
+    }
+
+    /// [`project_value`] with the PRODUCER repo's dictionary for `$query`
+    /// document resolution: document refs inside SELECT functions resolve
+    /// their `FieldId` keys through the producer interner (§C) instead of the
+    /// consumer one. `None` means producer == consumer.
+    pub fn project_value_with_producer(
+        &self,
+        record: &(impl RecordRef + ?Sized),
+        interner: &Interner,
+        producer_interner: Option<&Interner>,
+    ) -> Result<QueryValue, CodecError> {
         if self.is_all {
             if let Some(overlay) = &self.interner_overlay {
                 let mut inner = shamir_types::types::common::new_map_wc(0);
@@ -351,7 +364,7 @@ impl SelectProjection {
         if self.fields.is_empty() && self.funcs.is_empty() {
             return Ok(QueryValue::Map(shamir_types::types::common::new_map_wc(0)));
         }
-        let slots = self.project_slots(record, interner)?;
+        let slots = self.project_slots_with_producer(record, interner, producer_interner)?;
         // The string map is derived from the slot-keyed projection: if two
         // output slots share a derived label (e.g. two unaliased `expr`
         // items), the label-keyed `QueryValue::Map` cannot represent both —
@@ -391,6 +404,17 @@ impl SelectProjection {
         record: &(impl RecordRef + ?Sized),
         interner: &Interner,
     ) -> Result<TMap<u64, QueryValue>, CodecError> {
+        self.project_slots_with_producer(record, interner, None)
+    }
+
+    /// [`project_slots`] with a producer dictionary (see
+    /// [`project_value_with_producer`]).
+    pub(in crate::query::read) fn project_slots_with_producer(
+        &self,
+        record: &(impl RecordRef + ?Sized),
+        interner: &Interner,
+        producer_interner: Option<&Interner>,
+    ) -> Result<TMap<u64, QueryValue>, CodecError> {
         let mut slots: TMap<u64, QueryValue> =
             shamir_types::types::common::new_map_wc(self.fields.len() + self.funcs.len());
         for (interned_path, slot, _) in &self.fields {
@@ -419,6 +443,7 @@ impl SelectProjection {
                 .with_params(&self.params)
                 .with_output_keys(&self.output_keys)
                 .with_scalars(self.scalars.clone())
+                .with_producer_interner(producer_interner)
                 .with_overlay_snapshot(self.interner_overlay.clone())
                 .with_overlay_ids_snapshot(self.interner_overlay_ids.clone())
                 .with_cond_cache(&self.funcs_cond_cache)

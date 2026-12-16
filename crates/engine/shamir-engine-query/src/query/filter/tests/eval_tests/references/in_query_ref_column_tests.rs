@@ -49,7 +49,7 @@ fn test_in_ref_column_match() {
     let record = age_record(&interner, 42);
 
     let refs = ref_map(
-        0u64,
+        OpSlot(0),
         vec![
             QueryRecord::Direct(mpack!({"val": 10})),
             QueryRecord::Direct(mpack!({"val": 42})),
@@ -76,7 +76,7 @@ fn test_in_ref_column_no_match() {
     let record = age_record(&interner, 77);
 
     let refs = ref_map(
-        0u64,
+        OpSlot(0),
         vec![
             QueryRecord::Direct(mpack!({"val": 10})),
             QueryRecord::Direct(mpack!({"val": 42})),
@@ -103,7 +103,7 @@ fn test_in_ref_column_duplicates() {
     let record = age_record(&interner, 42);
 
     let refs = ref_map(
-        0u64,
+        OpSlot(0),
         vec![
             QueryRecord::Direct(mpack!({"val": 42})),
             QueryRecord::Direct(mpack!({"val": 42})),
@@ -134,7 +134,10 @@ fn test_in_ref_column_int_field_f64_column_coercion() {
     let record = age_record(&interner, 42);
 
     // Ref column has F64(42.0)
-    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42.0f64}))]);
+    let refs = ref_map(
+        OpSlot(0),
+        vec![QueryRecord::Direct(mpack!({"val": 42.0f64}))],
+    );
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
@@ -159,7 +162,7 @@ fn test_in_ref_column_f64_field_int_column_coercion() {
     map.insert(k_age, InnerValue::F64(42.0));
     let record = InnerValue::Map(map);
 
-    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42}))]);
+    let refs = ref_map(OpSlot(0), vec![QueryRecord::Direct(mpack!({"val": 42}))]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
@@ -180,7 +183,7 @@ fn test_in_ref_column_int_match_same_type() {
     let interner = Interner::new();
     let record = age_record(&interner, 42);
 
-    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42}))]);
+    let refs = ref_map(OpSlot(0), vec![QueryRecord::Direct(mpack!({"val": 42}))]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
@@ -200,7 +203,7 @@ fn test_in_ref_column_empty() {
     let interner = Interner::new();
     let record = age_record(&interner, 42);
 
-    let refs = ref_map(0u64, vec![]);
+    let refs = ref_map(OpSlot(0), vec![]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {
@@ -221,7 +224,7 @@ fn test_not_in_ref_column() {
     let record = age_record(&interner, 77);
 
     let refs = ref_map(
-        0u64,
+        OpSlot(0),
         vec![
             QueryRecord::Direct(mpack!({"val": 10})),
             QueryRecord::Direct(mpack!({"val": 42})),
@@ -246,7 +249,7 @@ fn test_not_in_ref_column_match_is_false() {
     let interner = Interner::new();
     let record = age_record(&interner, 42);
 
-    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42}))]);
+    let refs = ref_map(OpSlot(0), vec![QueryRecord::Direct(mpack!({"val": 42}))]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
@@ -267,7 +270,7 @@ fn test_not_in_ref_column_empty() {
     let interner = Interner::new();
     let record = age_record(&interner, 42);
 
-    let refs = ref_map(0u64, vec![]);
+    let refs = ref_map(OpSlot(0), vec![]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::NotIn {
@@ -288,7 +291,7 @@ fn test_in_ref_column_string() {
     let record = cat_record(&interner, "beta");
 
     let refs = ref_map(
-        0u64,
+        OpSlot(0),
         vec![
             QueryRecord::Direct(mpack!({"tag": "alpha"})),
             QueryRecord::Direct(mpack!({"tag": "beta"})),
@@ -343,7 +346,7 @@ fn test_in_mixed_literal_and_ref_column() {
     // Record 3: age=99 → matches neither.
     let rec3 = age_record(&interner, 99);
 
-    let refs = ref_map(0u64, vec![QueryRecord::Direct(mpack!({"val": 42}))]);
+    let refs = ref_map(OpSlot(0), vec![QueryRecord::Direct(mpack!({"val": 42}))]);
     let ctx = FilterContext::new(&interner, &refs);
 
     let filter = Filter::In {

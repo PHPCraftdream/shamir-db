@@ -268,8 +268,8 @@ impl<'a> FilterContext<'a> {
 
     /// Builder: inject the PRODUCER repo's dictionary for `$query` document
     /// resolution (see the `producer_interner` field doc).
-    pub fn with_producer_interner(mut self, interner: &'a Interner) -> Self {
-        self.producer_interner = Some(interner);
+    pub fn with_producer_interner(mut self, interner: Option<&'a Interner>) -> Self {
+        self.producer_interner = interner;
         self
     }
 

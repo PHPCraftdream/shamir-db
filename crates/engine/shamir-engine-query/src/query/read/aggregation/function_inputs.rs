@@ -197,6 +197,7 @@ pub(super) fn resolve_aggregate_input(
             let fresh = FilterContext::new(ctx.interner, ctx.resolved_refs)
                 .with_params(&params)
                 .with_scalars(ctx.scalars.clone())
+                .with_producer_interner(ctx.producer_interner)
                 .with_overlay_snapshot(ctx.interner_overlay.clone())
                 .with_overlay_ids_snapshot(ctx.interner_overlay_ids.clone());
             resolve_filter_query(&FilterValue::Expr { expr: bound }, record, &fresh)
