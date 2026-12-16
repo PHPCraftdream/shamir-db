@@ -297,7 +297,7 @@ fn expression_errors_are_typed_grouped_and_ungrouped() {
                 OpSlot(9),
                 vec![
                     shamir_query_types::read::NavStep::Index(0),
-                    shamir_query_types::read::NavStep::Field(m_id),
+                    shamir_query_types::read::NavStep::Field(FieldId::new(m_id).unwrap()),
                 ],
             ),
             "agg_input_unresolved",
