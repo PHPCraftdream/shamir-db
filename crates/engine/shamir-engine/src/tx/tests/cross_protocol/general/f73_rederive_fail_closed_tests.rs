@@ -28,14 +28,16 @@
 //! `f50_index_lifecycle_spike_tests.rs` / `f50_step2_index_lifecycle_tests.rs`
 //! (stage before the new index registers, complete the DDL, then commit).
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use shamir_query_builder::write::field_dictionary::{DictError, FieldResolver};
 use shamir_query_builder::{filter, write};
 use shamir_query_types::admin::types::CreateIndexOp;
 use shamir_storage::storage_in_memory::InMemoryRepo;
 use shamir_tx::IsolationLevel;
-use shamir_types::core::interner::{InternerKey, TouchInd};
+use shamir_types::core::interner::{Interner, InternerKey, TouchInd};
 use shamir_types::types::common::new_map_wc;
 use shamir_types::types::value::InnerValue;
 
@@ -51,6 +53,25 @@ use crate::tx::pre_commit::{RederivePreTxReadFailHook, TEST_REDERIVE_PRE_TX_READ
 fn make_repo() -> RepoInstance {
     let repo = Arc::new(InMemoryRepo::new());
     RepoInstance::new("test".into(), BoxRepo::InMemory(repo), Vec::new())
+}
+
+struct TblScope<'a> {
+    interner: &'a Interner,
+}
+
+impl FieldResolver for TblScope<'_> {
+    fn field(&self, name: &str) -> Result<shamir_query_types::read::FieldId, DictError> {
+        self.interner
+            .get_ind(name)
+            .and_then(|key| shamir_query_types::read::FieldId::new(key.id()))
+            .ok_or_else(|| DictError::UnknownField(name.to_owned()))
+    }
+}
+
+async fn scope_of(tbl: &TableManager) -> TblScope<'_> {
+    TblScope {
+        interner: tbl.interner().get().await.unwrap(),
+    }
 }
 
 async fn key_id(tbl: &TableManager, name: &str) -> u64 {
@@ -162,14 +183,11 @@ async fn stage_update(
     let interner = tbl.interner().get().await.unwrap();
     let refs = shamir_types::types::common::new_map();
     let ctx = FilterContext::new(interner, &refs);
-    let mut m = shamir_types::types::common::new_map_wc(1);
-    m.insert(
-        "name".to_string(),
-        shamir_types::types::value::QueryValue::Str(new_name.to_string()),
-    );
+    let scope = scope_of(tbl).await;
     let op = write::update("t")
-        .where_(filter::eq("name", old_name))
-        .set(shamir_types::types::value::QueryValue::Map(m))
+        .where_(filter::eq(&scope, "name", old_name).unwrap())
+        .set(write::doc().set("name", new_name).unwrap())
+        .scoped(Rc::new(scope))
         .build()
         .unwrap();
     let result = tbl
