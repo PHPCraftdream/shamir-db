@@ -66,7 +66,7 @@ use shamir_types::record_view::{scalar_ref_numeric_eq, RecordRef, RecordView, Sc
 use shamir_types::types::numeric_key::numeric_eq_values;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
-use super::local_fk_refs::{local_fk_refs_for, LocalFkRef};
+use super::local_fk_refs::{id_path_label, local_fk_refs_for, LocalFkRef};
 use super::reverse_fk_scan::build_reverse_fk_entries;
 use crate::query::batch::BatchResolver;
 use crate::query::filter::{compile_filter, FilterContext, FilterNode};
@@ -193,14 +193,13 @@ pub(crate) async fn check_fk_restrict(
             })?;
 
         if exists {
-            // Display label: the cache's best-effort child-field name (may be
-            // the empty marker for a never-interned child field — the numeric
-            // ids above, not this label, drive the actual check).
-            let label = restrict_refs
-                .iter()
-                .map(|r| r.child_field.as_str())
-                .find(|s| !s.is_empty())
-                .unwrap_or("<unpublished field>");
+            // Display label: resolved through the child table's interner
+            // (numeric fallback for a never-interned child field — the
+            // numeric ids above, not this label, drive the actual check).
+            let label = match restrict_refs.iter().find(|r| r.child_table == *child_name) {
+                Some(r) => id_path_label(child_table, &r.child_field).await,
+                None => "<unpublished field>".to_string(),
+            };
             return Err(BatchError::query_coded(
                 alias,
                 "fk_restrict",

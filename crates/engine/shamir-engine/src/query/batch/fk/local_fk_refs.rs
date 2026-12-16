@@ -18,6 +18,8 @@
 //! stringified or re-parsed through names.
 
 use shamir_query_types::admin::FkAction;
+use shamir_query_types::read::IdPath;
+use shamir_types::core::interner::InternerKey;
 
 use crate::table::TableManager;
 
@@ -60,9 +62,9 @@ pub(super) fn local_fk_refs_for(child_table: &TableManager, parent_table: &str) 
 
 /// CASCADE/SET-NULL-shaped projection of [`LocalFkRef`] used by the
 /// delete-path cascade planner: the FULL numeric child path (never
-/// truncated to its leading segment), the parent ref id, the action, and a
-/// best-effort display label (from the reverse cache; may be empty for a
-/// never-interned child field — never used as data).
+/// truncated to its leading segment), the parent ref id, the action, and the
+/// numeric display label ([`IdPath`], resolved to text through the interner
+/// only where genuinely printed — never used as data).
 pub(super) struct LocalActionRef {
     /// Full child field path segments as raw schema `FieldId` values — the
     /// probe key for the full `scalar_at(path)` match. Index fast-paths may
@@ -74,18 +76,45 @@ pub(super) struct LocalActionRef {
     pub(super) parent_ref_field: u64,
     /// Declared `on_delete` action (Cascade or SetNull).
     pub(super) on_delete: FkAction,
-    /// Best-effort display label for the child field.
-    pub(super) label: String,
+    /// Numeric display label for the child field.
+    pub(super) label: IdPath,
+}
+
+/// Resolve an `IdPath` to a diagnostic display string through `table`'s
+/// (repo-shared) interner. A segment with no interned name falls back to its
+/// numeric `#id` form, so the label is never empty and never used as data —
+/// the numeric ids drive the actual checks.
+pub(super) async fn id_path_label(table: &TableManager, path: &IdPath) -> String {
+    let Ok(interner) = table.interner().get().await else {
+        return format_segments_numeric(path);
+    };
+    let mut parts = Vec::with_capacity(path.segments().len());
+    for seg in path.segments() {
+        match interner.get_str(&InternerKey::new(seg.get())) {
+            Some(name) => parts.push(name.to_string()),
+            None => parts.push(format!("#{}", seg.get())),
+        }
+    }
+    parts.join(".")
+}
+
+/// Numeric fallback label when the interner itself is unavailable.
+fn format_segments_numeric(path: &IdPath) -> String {
+    let mut parts = Vec::with_capacity(path.segments().len());
+    for seg in path.segments() {
+        parts.push(format!("#{}", seg.get()));
+    }
+    parts.join(".")
 }
 
 /// Derive the CASCADE/SET-NULL refs `child_table` declares against
 /// `parent_table`, mirroring `discover_action_refs`'s filter (including the
 /// self-referential-CASCADE skip kept as defense-in-depth; see that
-/// function's doc). `label` is the cache's best-effort child-field name.
+/// function's doc). `label` is the cache's numeric child-field path.
 pub(super) fn local_action_refs(
     child_table: &TableManager,
     parent_table: &str,
-    label: &str,
+    label: &IdPath,
 ) -> Vec<LocalActionRef> {
     let is_self_ref = child_table.name() == parent_table;
     local_fk_refs_for(child_table, parent_table)
@@ -100,7 +129,7 @@ pub(super) fn local_action_refs(
             child_path: l.child_path,
             parent_ref_field: l.parent_ref_field,
             on_delete: l.on_delete,
-            label: label.to_string(),
+            label: label.clone(),
         })
         .collect()
 }

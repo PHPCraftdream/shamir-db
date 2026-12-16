@@ -36,6 +36,10 @@ fn dval_bytes(value: &DVal) -> u64 {
 fn query_result_value_bytes(value: &QueryResultValue) -> u64 {
     match value {
         QueryResultValue::Unresolved(_) => 64,
+        // Opaque raw payload: accounted by its byte length, not navigated.
+        QueryResultValue::UnresolvedRaw(bytes) => {
+            ValueBytes::SHELL.saturating_add(bytes.len() as u64)
+        }
         QueryResultValue::Call(dval) => dval_bytes(dval),
         QueryResultValue::SubBatch(children) => {
             children.values().fold(ValueBytes::SHELL, |size, child| {

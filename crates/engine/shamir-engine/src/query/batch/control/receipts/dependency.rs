@@ -73,6 +73,9 @@ pub(in crate::query::batch) fn failure(result: &QueryResult) -> Option<(u64, u64
         // user-shaped non-skipped Call payloads are never receipts.
         QueryResultValue::Call(value) if result.skipped => marker_failure(value),
         QueryResultValue::Call(_) | QueryResultValue::Grant(_) => None,
+        // Opaque raw payload: carries no navigable nested result, so no
+        // failure marker can be read from it.
+        QueryResultValue::UnresolvedRaw(_) => None,
     }
 }
 
@@ -190,6 +193,8 @@ fn has_nested_receipt(value: &QueryResultValue) -> bool {
             _ => false,
         },
         QueryResultValue::Call(_) | QueryResultValue::Grant(_) => false,
+        // Opaque raw payload: no navigable nested result, no receipt.
+        QueryResultValue::UnresolvedRaw(_) => false,
     }
 }
 
@@ -248,6 +253,8 @@ fn nested(value: &QueryResultValue) -> Option<(u64, u64)> {
         }),
         QueryResultValue::Unresolved(value) => nested_unresolved(value),
         QueryResultValue::Call(_) | QueryResultValue::Grant(_) => None,
+        // Opaque raw payload: no navigable nested result, no pending marker.
+        QueryResultValue::UnresolvedRaw(_) => None,
     }
 }
 
