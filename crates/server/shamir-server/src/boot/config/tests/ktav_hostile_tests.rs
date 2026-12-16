@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use super::support::edit_value;
 use crate::config::{Config, ConfigError};
 
 const EXAMPLE: &str = include_str!("../../../../../../../deploy/server.example.ktav");
@@ -315,7 +316,14 @@ fn inflated_scalars_end_in_typed_refusals() {
     ];
     for (idx, (from, to, valid_parse)) in cases.iter().enumerate() {
         assert!(EXAMPLE.contains(from), "producer lacks {}", from);
-        let bytes = EXAMPLE.replace(from, to);
+        let field = from.split(':').next().expect("field name");
+        let value = to.split(':').nth(1).expect("field value").trim();
+        let path = match field {
+            "memory_kb" => "kdf_defaults.memory_kb",
+            "argon2_concurrent_max" => "argon2_concurrent_max",
+            other => panic!("unexpected inflated field {other}"),
+        };
+        let bytes = edit_value(EXAMPLE, path, &ktav::Value::Integer(value.into()));
         let moved = bytes.clone().into_bytes();
         let snapshot = moved.clone();
         let name = format!("inflated-{idx}");

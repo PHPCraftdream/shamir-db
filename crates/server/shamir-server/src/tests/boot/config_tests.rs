@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::super::support::{edit_value, rename_key};
+
 use crate::config::{
     Config, ConnectionSecurity, CursorLimitsConfig, QueryLimitsConfig, SecurityConfig,
 };
@@ -75,11 +77,17 @@ upstream_pins: {
     let config: crate::config::ReplicationConfig =
         ktav::from_str(good).expect("valid upstream pin");
     assert!(format!("{:?}", config.upstream_pins).contains("127.0.0.1:7331"));
+    let bad_address = rename_key(
+        good,
+        "upstream_pins.tcp://127\\.0\\.0\\.1:7331",
+        "not-an-address",
+    );
     for bad in [
-        good.replace("tcp://127.0.0.1:7331", "not-an-address"),
-        good.replace(
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            "invalid",
+        bad_address,
+        edit_value(
+            good,
+            "upstream_pins.tcp://127\\.0\\.0\\.1:7331.0",
+            &ktav::Value::String("invalid".into()),
         ),
     ] {
         assert!(ktav::from_str::<crate::config::ReplicationConfig>(&bad).is_err());
