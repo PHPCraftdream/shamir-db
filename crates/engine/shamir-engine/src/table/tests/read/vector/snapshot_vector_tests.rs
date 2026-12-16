@@ -370,7 +370,7 @@ async fn snapshot_vector_equal_projection_cannot_certify_identity() {
             ]));
         let result = read(&table, &q, Some(&tx)).await;
         assert_eq!(result.records.len(), 1);
-        let QueryRecord::Projection(values, _) = &result.records[0] else {
+        let QueryRecord::Projection(values, id) = &result.records[0] else {
             panic!(
                 "slot-keyed Projection expected, got {:?}",
                 result.records[0]
@@ -381,6 +381,12 @@ async fn snapshot_vector_equal_projection_cannot_certify_identity() {
             Some(&DVal::Bool(true)),
             "keep projected at OutputSlot(0)"
         );
+        // The backend delete mutates the ANN graph but not this reader's
+        // snapshot, so the exact snapshot scan still sees row 1 as nearest.
+        // A stale graph answers row 2 for the wrong reason — any other row id
+        // proves the snapshot oracle failed.
+        let id = id.expect("projection must retain source row id");
+        assert_eq!(*id, ids[1], "snapshot nearest retained row is ids[1]");
         assert!(result.pagination.is_some());
         assert!(result.corrupt_records.is_empty());
         // Identity was erased by projection; do not label the wrong source
@@ -496,19 +502,29 @@ async fn snapshot_id_order_and_keyset_matrix() {
         for descending in [false, true] {
             for cursor in [false, true] {
                 for after_id in [false, true] {
-                    let (repo, table, mut ids) = fixture("cosine").await;
+                    let (repo, table, original_ids) = fixture("cosine").await;
                     let (mut tx, _guard) = repo.begin_tx(isolation).await.unwrap();
-                    table.delete_tx(ids.remove(0), Some(&mut tx)).await.unwrap();
-                    ids.push(
-                        table
-                            .insert_tx(&row(&table, 10, &[0.96, 0.28], true).await, Some(&mut tx))
-                            .await
-                            .unwrap(),
-                    );
-                    ids.sort_unstable();
+                    // Fixture ids carry scores 0,1,2,3 in insertion order.
+                    table
+                        .delete_tx(original_ids[0], Some(&mut tx))
+                        .await
+                        .unwrap();
+                    let staged = table
+                        .insert_tx(&row(&table, 10, &[0.96, 0.28], true).await, Some(&mut tx))
+                        .await
+                        .unwrap();
+                    let mut pairs: Vec<(RecordId, i64)> = original_ids
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .map(|(score, id)| (*id, score as i64))
+                        .collect();
+                    pairs.push((staged, 10));
+                    pairs.sort_unstable_by_key(|(id, _)| *id);
                     if descending {
-                        ids.reverse();
+                        pairs.reverse();
                     }
+                    let ids: Vec<RecordId> = pairs.iter().map(|(id, _)| *id).collect();
                     let scope = scope(&table, &["score"]).await;
                     let q = Query::from("t")
                         .with_scope(Rc::clone(&scope) as Rc<dyn FieldResolver>)
@@ -530,18 +546,25 @@ async fn snapshot_id_order_and_keyset_matrix() {
                     .build()
                     .expect("fixture query lowers through scope");
                     let result = read(&table, &q, Some(&tx)).await;
-                    let actual: Vec<_> = result
+                    let actual: Vec<(RecordId, i64)> = result
                         .records
                         .iter()
                         .map(|r| match r {
-                            QueryRecord::Projection(_, Some(id)) => *id,
+                            QueryRecord::Projection(values, Some(id)) => {
+                                match values.get(&OutputSlot(0)) {
+                                    Some(DVal::Int(score)) => (*id, *score),
+                                    other => panic!(
+                                        "expected strict Int at OutputSlot(0), got {other:?}"
+                                    ),
+                                }
+                            }
                             _ => panic!("id-bearing projection expected"),
                         })
                         .collect();
-                    let expected = if cursor {
-                        ids[2..].to_vec()
+                    let expected: Vec<(RecordId, i64)> = if cursor {
+                        pairs[2..].to_vec()
                     } else {
-                        ids[..2].to_vec()
+                        pairs[..2].to_vec()
                     };
                     assert_eq!(actual, expected);
                 }
