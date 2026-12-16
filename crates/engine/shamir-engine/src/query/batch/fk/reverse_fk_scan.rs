@@ -18,7 +18,7 @@ use crate::table::fk_reverse_cache::{ReverseFkEntry, TaggedReverseFkEntry};
 /// through the local interners — the ids themselves are never re-derived from
 /// these strings on the wire. Fail closed on an unresolvable id: publishing a
 /// half-decoded FK graph would silently drop dependents.
-
+///
 /// Shared O(tables) rebuild scan: for every table in `repo_name`, resolve it
 /// and collect every FK it declares (ANY `on_delete` action, including
 /// `NoAction` — the cache is a repo-wide snapshot both `fk_restrict.rs`'s

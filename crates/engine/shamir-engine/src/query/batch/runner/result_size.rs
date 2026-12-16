@@ -209,7 +209,7 @@ impl ResultSize {
     /// do not traverse them again. Empty maps and empty records lists still pay.
     pub(in crate::query::batch) fn assembled(results: &TMap<OpSlot, QueryResult>) -> u64 {
         let mut size = Self::SHELL;
-        for (slot, result) in results {
+        for (_slot, result) in results {
             size = size
                 .saturating_add(Self::ENTRY + 8)
                 .saturating_add(Self::SHELL)

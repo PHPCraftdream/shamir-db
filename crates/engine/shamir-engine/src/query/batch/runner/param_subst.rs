@@ -43,7 +43,6 @@
 //! `over`).
 
 use shamir_query_types::write::DVal;
-use shamir_types::types::common::TMap;
 use shamir_types::types::value::{InnerValue, QueryValue};
 
 use crate::query::filter::{resolve_filter_query, FilterContext, FilterValue};

@@ -217,10 +217,10 @@ impl<'a> QueryRunner<'a> {
                     .saturating_add(ResultSize::assembled(&inner_results)),
             )?;
         }
-        let sub_batch: BTreeMap<OpSlot, QueryResult> = inner_results
-            .iter()
-            .map(|(slot, result)| (*slot, result.clone()))
-            .collect();
+        // Move, don't clone: `inner_results` is owned and fully consumed
+        // here (the `ResultSize::assembled` borrow above has ended), so the
+        // `BTreeMap<OpSlot, QueryResult>` slot carrier is built by value.
+        let sub_batch: BTreeMap<OpSlot, QueryResult> = inner_results.into_iter().collect();
         Ok(QueryResult {
             value: Some(QueryResultValue::SubBatch(sub_batch)),
             ..QueryResult::default()
@@ -532,10 +532,11 @@ impl<'a> QueryRunner<'a> {
                         ResultSize::ENTRY.saturating_add(ResultSize::assembled(&inner_results)),
                     )?;
                 }
+                // Move, don't clone (same rationale as the sub-batch carrier
+                // above): `inner_results` is owned and consumed per iteration.
                 iterations.push(
                     inner_results
-                        .iter()
-                        .map(|(slot, result)| (*slot, result.clone()))
+                        .into_iter()
                         .collect::<BTreeMap<OpSlot, QueryResult>>(),
                 );
             }
