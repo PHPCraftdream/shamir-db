@@ -3,6 +3,7 @@
 //! replacement, same-name recreation, terminal flush failures, and
 //! DROP/RENAME of bound destinations (facade-level guards).
 
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl::{
     alter_subscription, drop_db, drop_replication_profile, drop_repo, drop_subscription,
@@ -391,7 +392,7 @@ async fn binding_quarantined_destination_drop_rename_and_subscription_drop_refus
         .execute("testdb", &b.to_request_via_msgpack().unwrap())
         .await
         .unwrap();
-    let subs = resp.results["ls"].records[0]
+    let subs = resp.results[&OpSlot(1)].records[0]
         .as_value()
         .into_owned()
         .get("subscriptions")
@@ -477,7 +478,7 @@ async fn binding_cascade_drop_repo_over_bound_destination_refused_and_intact() {
         "the refused cascade must not remove the repo"
     );
     let resp = read_users(&shamir, "testdb", "main").await.unwrap();
-    let served = resp.results["r"].records[0].as_value().into_owned();
+    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Alice"));
 }
 
@@ -518,7 +519,7 @@ async fn binding_cascade_drop_db_over_bound_destination_refused_and_intact() {
     assert!(instance.get_repo("main").is_some());
     assert!(instance.get_repo("side").is_some());
     let resp = read_users(&shamir, "testdb", "main").await.unwrap();
-    let served = resp.results["r"].records[0].as_value().into_owned();
+    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Alice"));
     assert!(read_users(&shamir, "testdb", "side").await.is_ok());
 }
@@ -799,7 +800,7 @@ async fn binding_cascade_interlock_serializes_create_and_never_partial_drops() {
     assert!(shamir.get_db("testdb").unwrap().get_repo("side").is_some());
     assert!(shamir.get_db("otherdb").unwrap().get_repo("main").is_some());
     let resp = read_users(&shamir, "testdb", "main").await.unwrap();
-    let served = resp.results["r"].records[0].as_value().into_owned();
+    let served = resp.results[&OpSlot(0)].records[0].as_value().into_owned();
     assert_eq!(served.get("name").and_then(|v| v.as_str()), Some("Alice"));
 
     // The creation must wait on the lock the cascade HOLDS.

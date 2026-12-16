@@ -4,6 +4,7 @@
 //! through `DbTableResolver::resolve_unfenced`, so the fence must not break
 //! ordinary writes on the parent.
 
+use shamir_query_types::read::OpSlot;
 use crate::access::{Actor, ResourceMeta};
 use crate::shamir_db::shamir_db::catalog::validate_catalogue_db_names;
 use crate::shamir_db::shamir_db::{database_name_refusal_rule, is_reserved_db_name};
@@ -132,7 +133,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
             )
             .await
             .expect("parent update must succeed while the child is fenced");
-        assert_eq!(resp.results["upd_dept"].records.len(), 1);
+        assert_eq!(resp.results[&OpSlot(2)].records.len(), 1);
 
         // Parent DELETE likewise: the read-only FK discovery walk must not
         // trip over the fence.
@@ -153,7 +154,7 @@ async fn parent_update_and_delete_succeed_while_child_rename_in_doubt() {
             )
             .await
             .expect("parent delete must succeed while the child is fenced");
-        assert_eq!(resp.results["del_dept"].records.len(), 1);
+        assert_eq!(resp.results[&OpSlot(3)].records.len(), 1);
     })
     .await
     .expect("fk walk test exceeded 30 seconds");

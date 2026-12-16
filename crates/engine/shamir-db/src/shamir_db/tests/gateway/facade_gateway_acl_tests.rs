@@ -65,7 +65,7 @@ async fn execute_as_user_denied_on_restricted_database() {
         .unwrap();
 
     let mut b = Batch::new();
-    b.id("gw_read");
+    b.id(0);
     b.query("r", Query::from("items"));
     let read_req = b.to_request_via_msgpack().expect("batch request encoding");
 
@@ -129,7 +129,7 @@ async fn execute_as_user_denied_on_restricted_table() {
         .unwrap();
 
     let mut b = Batch::new();
-    b.id("gw_read");
+    b.id(0);
     b.query("r", Query::from("items"));
     let read_req = b.to_request_via_msgpack().expect("batch request encoding");
 

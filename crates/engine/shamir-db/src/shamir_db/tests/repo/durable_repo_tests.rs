@@ -5,6 +5,7 @@
 //! explicit `engine: "in_memory"` remains ephemeral even in a durable home.
 
 #[cfg(feature = "fjall")]
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 #[cfg(feature = "fjall")]
 use shamir_query_builder::ddl;
@@ -93,7 +94,7 @@ async fn wire_created_repo_is_durable_across_reopen() {
         let create = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("appdb", &create).await.unwrap();
         assert_eq!(
-            resp.results["cr"].records[0].get_value_str("created_repo"),
+            resp.results[&OpSlot(0)].records[0].get_value_str("created_repo"),
             Some("data")
         );
 
@@ -108,7 +109,7 @@ async fn wire_created_repo_is_durable_across_reopen() {
         );
         let insert = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("appdb", &insert).await.unwrap();
-        assert_eq!(resp.results["ins"].records.len(), 1);
+        assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     }
 
     // === Session 2: reopen on the SAME meta path, read back ===
@@ -124,7 +125,7 @@ async fn wire_created_repo_is_durable_across_reopen() {
     b.query("r", Query::with_repo("data", "items"));
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
-    let records = &resp.results["r"].records;
+    let records = &resp.results[&OpSlot(1)].records;
     assert_eq!(
         records.len(),
         1,
@@ -172,7 +173,7 @@ async fn explicit_in_memory_repo_is_ephemeral() {
         );
         let insert = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("appdb", &insert).await.unwrap();
-        assert_eq!(resp.results["ins"].records.len(), 1);
+        assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     }
 
     // === Session 2: repo is re-attached (catalogue persisted), but data is gone ===
@@ -189,7 +190,7 @@ async fn explicit_in_memory_repo_is_ephemeral() {
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
     assert_eq!(
-        resp.results["r"].records.len(),
+        resp.results[&OpSlot(1)].records.len(),
         0,
         "in_memory repo data must NOT survive restart"
     );

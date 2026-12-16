@@ -29,6 +29,7 @@
 //! `schema_activation_barrier`) lives; these tests prove the DDL path above it
 //! actually drives that primitive.
 
+use shamir_query_types::read::OpSlot;
 use std::time::Duration;
 
 use shamir_query_builder::batch::Batch;
@@ -67,7 +68,7 @@ async fn exec_set_schema(db: &ShamirDb) -> QueryValue {
         )
         .await
         .expect("set_table_schema should succeed");
-    resp.results["ss"].records[0].as_value().as_ref().clone()
+    resp.results[&OpSlot(0)].records[0].as_value().as_ref().clone()
 }
 
 /// Read back the catalogue schema + version via `GetTableSchema`.
@@ -82,7 +83,7 @@ async fn read_schema(db: &ShamirDb) -> QueryValue {
         )
         .await
         .expect("get_table_schema should succeed");
-    resp.results["gs"].records[0].as_value().as_ref().clone()
+    resp.results[&OpSlot(0)].records[0].as_value().as_ref().clone()
 }
 
 /// Extract the persisted `keyset_safe` flag for the first rule in a

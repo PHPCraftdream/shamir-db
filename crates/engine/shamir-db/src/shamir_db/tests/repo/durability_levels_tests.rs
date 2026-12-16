@@ -1,6 +1,7 @@
 //! Tests for per-request durability levels (v1: `buffered` vs `synced`).
 
 #[cfg(feature = "fjall")]
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::{Batch, Durability};
 #[cfg(feature = "fjall")]
 use shamir_query_builder::doc;
@@ -66,7 +67,7 @@ async fn synced_batch_survives_immediate_drop() {
         );
         let insert = b.to_request_via_msgpack().expect("batch request encoding");
         let resp = shamir.execute("appdb", &insert).await.unwrap();
-        assert_eq!(resp.results["ins"].records.len(), 1);
+        assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
 
         // DROP immediately — no flush_all, no tick. synced already flushed.
     }
@@ -79,7 +80,7 @@ async fn synced_batch_survives_immediate_drop() {
     b.query("r", Query::with_repo("data", "items"));
     let read = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &read).await.unwrap();
-    let records = &resp.results["r"].records;
+    let records = &resp.results[&OpSlot(1)].records;
     assert_eq!(records.len(), 1, "synced batch must survive immediate drop");
     let r0 = records[0].as_value();
     assert_eq!(r0.get("name").and_then(|v| v.as_str()), Some("widget"));
@@ -127,13 +128,13 @@ async fn buffered_batch_executes_successfully() {
     );
     let insert = b.to_request_via_msgpack().expect("batch request encoding");
     let resp = shamir.execute("appdb", &insert).await.unwrap();
-    assert_eq!(resp.results["ins"].records.len(), 1);
+    assert_eq!(resp.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        resp.results["ins"].records[0].get_value_str("name"),
+        resp.results[&OpSlot(0)].records[0].get_value_str("name"),
         Some("widget")
     );
     assert_eq!(
-        resp.results["ins"].records[0].get_value_i64("qty"),
+        resp.results[&OpSlot(0)].records[0].get_value_i64("qty"),
         Some(42)
     );
 

@@ -842,9 +842,9 @@ impl ShamirAdminExecutor {
         };
         Ok(QueryResult {
             receipt: None,
-            records: vec![QueryRecord::TypedReply(
+            records: vec![QueryRecord::TypedReply(Box::new(
                 TypedReplyDto::SeedRepositoryStatusLive(envelope),
-            )],
+            ))],
             stats: Some(QueryStats {
                 index_used: None,
                 records_scanned: 0,

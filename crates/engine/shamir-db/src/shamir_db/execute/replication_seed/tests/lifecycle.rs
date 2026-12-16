@@ -832,10 +832,13 @@ async fn numeric_status(home: &ShamirDb) -> SeedSubscriptionLiveStatus {
     )
     .await
     .expect("numeric status executes");
-    let QueryRecord::TypedReply(TypedReplyDto::SeedRepositoryStatusLive(envelope)) = record else {
+    let QueryRecord::TypedReply(reply) = record else {
         panic!("the numeric status arm must emit the typed reply-record ID 8");
     };
-    envelope
+    let TypedReplyDto::SeedRepositoryStatusLive(envelope) = reply.as_ref() else {
+        panic!("the typed reply record must carry the seed-status envelope");
+    };
+    envelope.clone()
 }
 
 /// The NUMERIC arm emits the typed slot record: the empty envelope

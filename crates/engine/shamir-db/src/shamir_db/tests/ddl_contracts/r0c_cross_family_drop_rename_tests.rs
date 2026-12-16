@@ -11,6 +11,7 @@
 //! (DROP) / `TableManager::rename_index` (RENAME) refuse-on-collision guard
 //! fires.
 
+use shamir_query_types::read::OpSlot;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::ddl;
 use shamir_types::core::interner::TouchInd;
@@ -203,7 +204,7 @@ async fn invalid_foreign_key_action_blocks_schema_rewrite_without_persisting() {
         .unwrap()
         .unwrap();
     let mut batch = Batch::new();
-    batch.id("remove");
+    batch.id(0);
     batch.remove_schema_rule(
         "remove",
         ddl::remove_schema_rule("items", ["first"]).repo("main"),
@@ -274,7 +275,7 @@ async fn rv_db_9257b8e1_removing_missing_rule_keeps_schema_version() {
     );
 
     let mut batch = Batch::new();
-    batch.id("remove");
+    batch.id(0);
     batch.remove_schema_rule(
         "remove",
         ddl::remove_schema_rule("items", ["does_not_exist"]).repo("main"),
@@ -283,7 +284,7 @@ async fn rv_db_9257b8e1_removing_missing_rule_keeps_schema_version() {
         .to_request_via_msgpack()
         .expect("batch request encoding");
     let response = shamir.execute("testdb", &request).await.unwrap();
-    let result = &response.results["remove"];
+    let result = &response.results[&OpSlot(5)];
     let record = &result.records[0];
     let crate::query::read::QueryRecord::Direct(record) = record else {
         panic!("DDL result should be a direct record");
