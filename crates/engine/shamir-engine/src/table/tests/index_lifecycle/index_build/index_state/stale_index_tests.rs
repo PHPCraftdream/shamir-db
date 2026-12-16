@@ -18,7 +18,9 @@ use crate::table::tests::write::record_mutation::execution::shared::write_exec_t
 use crate::table::TableConfig;
 use shamir_engine_repo::repo_types::BoxRepoFactory;
 use shamir_engine_table::test_support::schema_test_helpers::query_value_to_inner_tracked;
+use shamir_query_builder::write::field_dictionary::{FieldResolver, LocalFieldDictionary};
 use shamir_query_builder::{filter, write};
+use shamir_query_types::read::FieldId;
 use shamir_types::types::common::new_map;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
@@ -93,6 +95,23 @@ async fn setup_table_with_stale_index_entry() -> (
     (table, repo, real_id)
 }
 
+/// Builder scope over the fixture dictionary (`name`, `status`), resolved
+/// from the table's actual interner ids (FK1).
+async fn scope(tbl: &crate::table::TableManager) -> std::rc::Rc<dyn FieldResolver> {
+    let interner = tbl.interner().get().await.unwrap();
+    let pairs: Vec<(&str, FieldId)> = ["name", "status"]
+        .iter()
+        .map(|name| {
+            (
+                *name,
+                FieldId::new(interner.get_ind(name).expect("fixture field interned").id())
+                    .expect("nonzero id"),
+            )
+        })
+        .collect();
+    std::rc::Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
+}
+
 /// Regression: `execute_delete` WHERE status="active" must succeed even
 /// though the index contains a stale posting pointing at a non-existent
 /// record.
@@ -108,13 +127,14 @@ async fn test_stale_index_entry_skipped_in_lookup_records_via_index() {
     let (table, repo, _real_id) = setup_table_with_stale_index_entry().await;
 
     let refs = new_map();
+    let scope = scope(&table).await;
 
     // Delete WHERE status = "active" — triggers index-backed path
     // because "status_idx" covers the Eq condition.
     let op = write::delete("users")
-        .where_(filter::eq("status", "active"))
+        .where_(filter::eq(scope.as_ref(), "status", "active").unwrap())
         .build()
-        .unwrap();
+        .expect("delete lowers through scope");
 
     // This is the critical assertion: the operation must NOT error.
     // On the pre-fix code it would propagate NotFound for the stale id.

@@ -30,6 +30,8 @@ use smallvec::smallvec;
 
 use shamir_query_builder::filter;
 use shamir_query_builder::write::{self, doc, UpdateReturnMode};
+use shamir_query_types::read::FieldId;
+use shamir_types::core::interner::TouchInd;
 use shamir_types::record_view::ScalarRef;
 use shamir_types::types::record_id::RecordId;
 use shamir_types::types::value::QueryValue;
@@ -48,8 +50,17 @@ use shamir_types::types::common::new_map;
 // ============================================================================
 
 /// Rejects any record whose `status` field is `"banned"`. Used for both
-/// the Update-path and Upsert-merge-path tests.
-struct RejectBannedStatus;
+/// the Update-path and Upsert-merge-path tests. The `status` field is
+/// addressed by its compiled wire [`FieldId`] (§C).
+struct RejectBannedStatus(FieldId);
+
+/// Resolve (or intern) `name` on `tbl`'s interner into a wire [`FieldId`].
+async fn field_id(tbl: &crate::table::TableManager, name: &str) -> FieldId {
+    let interner = tbl.interner().get().await.unwrap();
+    match interner.touch_ind(name).unwrap() {
+        TouchInd::Exists(k) | TouchInd::New(k) => FieldId::new(k.id()).unwrap(),
+    }
+}
 
 #[async_trait]
 impl RecordValidator for RejectBannedStatus {
@@ -60,7 +71,7 @@ impl RecordValidator for RejectBannedStatus {
         _ctx: &ValidatorCtx<'_>,
     ) -> Validation {
         let banned = new
-            .and_then(|f| f.scalar(&["status"]))
+            .and_then(|f| f.scalar(&[self.0]))
             .map(|s| matches!(s, ScalarRef::Str(s) if s == "banned"));
         if banned.unwrap_or(false) {
             Validation::reject("status_banned")
@@ -82,7 +93,8 @@ async fn bind_banned_validator(table: &mut crate::table::TableManager, op: Write
     reg.register(
         val_id,
         "reject_banned_status",
-        Arc::new(RejectBannedStatus) as Arc<dyn RecordValidator>,
+        Arc::new(RejectBannedStatus(field_id(table, "status").await))
+            as Arc<dyn RecordValidator>,
     )
     .unwrap();
     table.set_validator_registry(reg);
