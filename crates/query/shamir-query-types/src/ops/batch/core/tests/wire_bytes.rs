@@ -15,11 +15,6 @@ pub(crate) fn u32_at(bytes: &[u8], pos: usize) -> Option<u32> {
     ]))
 }
 
-/// Parse the root (byte-0) map/array header.
-pub(crate) fn root_header(bytes: &[u8]) -> Option<Header> {
-    read_header(bytes, 0)
-}
-
 /// `u32` → `usize` for length fields. `usize::from(u32)` does not exist in
 /// std, so every conversion goes through the checked form; on this crate's
 /// 64-bit test targets a u32 length always fits, and on a hypothetical
@@ -185,14 +180,6 @@ pub(crate) fn find_in_map(bytes: &[u8], path: &[&str], pos: usize) -> Option<usi
     None
 }
 
-/// Locate the collection header selected by `path` of map keys, starting at
-/// the top-level request map. Parses the real MessagePack structure; raw
-/// bytes are never scanned.
-pub(crate) fn find_collection(bytes: &[u8], path: &[&str]) -> Option<Header> {
-    let pos = find_in_map(bytes, path, 0)?;
-    read_header(bytes, pos)
-}
-
 /// Byte offset of the value selected by `path` of map keys.
 pub(crate) fn find_value_pos(bytes: &[u8], path: &[&str]) -> Option<usize> {
     find_in_map(bytes, path, 0)
@@ -206,7 +193,7 @@ pub(crate) fn uint_at(bytes: &[u8], pos: usize) -> Option<u64> {
         0xcc => Some(u64::from(*bytes.get(pos + 1)?)),
         0xcd => Some(u64::from(u16_at(bytes, pos + 1)?)),
         0xce => Some(u64::from(u32_at(bytes, pos + 1)?)),
-        0xcf => Some(u64::from(u64::from_be_bytes([
+        0xcf => Some(u64::from_be_bytes([
             *bytes.get(pos + 1)?,
             *bytes.get(pos + 2)?,
             *bytes.get(pos + 3)?,
@@ -215,7 +202,7 @@ pub(crate) fn uint_at(bytes: &[u8], pos: usize) -> Option<u64> {
             *bytes.get(pos + 6)?,
             *bytes.get(pos + 7)?,
             *bytes.get(pos + 8)?,
-        ]))),
+        ])),
         _ => None,
     }
 }
@@ -274,11 +261,6 @@ pub(crate) fn strbin_header_at(bytes: &[u8], pos: usize) -> Option<(u64, usize)>
         0xdb | 0xc6 => Some((u64::from(u32_at(bytes, pos + 1)?), 5)),
         _ => None,
     }
-}
-
-/// The old header is parsed and rewritten without scanning raw bytes.
-pub(crate) fn inflate_string_len(bytes: &[u8], path: &[&str], kind: StrBinKind) -> Option<Vec<u8>> {
-    inflate_string_len_at(bytes, find_value_pos(bytes, path)?, kind)
 }
 
 pub(crate) fn inflate_numeric_string_len(

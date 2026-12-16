@@ -912,7 +912,7 @@ fn q302_trailing_bytes_are_left_to_the_entrance_raw_walk() {
     let raw_preflight = watched(
         "q302_trailing_bytes_raw_preflight",
         &with_trailing,
-        |bytes| validate_numeric_request_caps(bytes),
+        validate_numeric_request_caps,
     );
     assert!(
         matches!(raw_preflight, Err(NumericPreflightError::Malformed)),

@@ -59,7 +59,7 @@ fn true_flag_is_member_four_at_entry_level() {
     assert_eq!(wire_decode::<QueryEntry>(&expected).unwrap(), entry);
     // The flag must not leak into the operation payload: the standalone op
     // map carries only the read payload and still decodes as a Read.
-    let op = wire_decode::<BatchOp>(&OP_READ_ITEMS).unwrap();
+    let op = wire_decode::<BatchOp>(OP_READ_ITEMS).unwrap();
     assert!(matches!(op, BatchOp::Read(_)));
 }
 
