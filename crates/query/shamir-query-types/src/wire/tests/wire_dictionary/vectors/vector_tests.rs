@@ -43,8 +43,8 @@ use crate::security::validator::WriteOp;
 use crate::subscribe::{DeliverMode, SubscribeOp};
 use crate::wire::{
     ApiTokenChannels, ApiTokenMode, ApiTokenView, ChangePasswordSecrets, CreatedApiToken, CursorId,
-    DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole,
-    StatusStampOutcome, StatusWal, WireFault,
+    DbRequest, DbResponse, ReplRequest, StatusReplication, StatusRole, StatusStampOutcome,
+    StatusWal, WireFault,
 };
 use crate::write::{
     DeleteOp, DeleteSelect, InsertOp, InsertSelect, InsertedRecord, UpdateReturnMode, UpdateSelect,
