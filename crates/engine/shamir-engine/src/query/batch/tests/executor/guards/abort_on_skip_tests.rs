@@ -1,13 +1,16 @@
 //! Engine behavior for the per-entry `abort_on_skip` transaction opt-in.
 
+use std::rc::Rc;
+
 use shamir_query_builder::batch::{Batch, Isolation};
+use shamir_query_builder::dict::{DictError, FieldResolver};
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write;
 use shamir_query_builder::write::doc;
 use shamir_query_types::batch::BatchResponse;
 use shamir_query_types::filter::{Filter, FilterValue};
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_types::access::Actor;
 use shamir_types::types::value::QueryValue;
 
@@ -20,16 +23,38 @@ use super::super::common::{setup_resolver, TestResolver, TxTestResolver};
 
 const SCOPE_MESSAGE: &str = "abort_on_skip requires a single-call transactional batch";
 
-fn false_when() -> Filter {
-    Filter::IsNotNull {
-        field: vec!["never_present".to_string()],
+#[derive(Debug, Clone, Copy, Default)]
+struct TestDict;
+
+fn fid(name: &str) -> FieldId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FieldId::new(hash).expect("FNV-1a hash must be nonzero")
+}
+
+impl FieldResolver for TestDict {
+    fn field(&self, name: &str) -> Result<FieldId, DictError> {
+        Ok(fid(name))
     }
 }
 
+fn scope() -> Rc<dyn FieldResolver> {
+    Rc::new(TestDict)
+}
+
+fn q(table: &str) -> Query {
+    Query::from(table).with_scope(scope())
+}
+
+fn false_when() -> Filter {
+    filter::is_not_null(&TestDict, "never_present").expect("field must resolve")
+}
+
 fn true_when() -> Filter {
-    Filter::IsNull {
-        field: vec!["never_present".to_string()],
-    }
+    filter::is_null(&TestDict, "never_present").expect("field must resolve")
 }
 
 fn assert_skip_abort(response: BatchResponse) {
@@ -57,11 +82,11 @@ fn assert_validation(err: BatchError) {
 
 async fn read_names(resolver: &TestResolver) -> Vec<String> {
     let mut batch = Batch::new();
-    batch.query("rows", Query::from("users"));
+    batch.try_query("rows", q("users")).unwrap();
     let response = execute_batch(&batch.build(), resolver, None, None, Actor::System, "test")
         .await
         .expect("observer read should execute");
-    let mut names = response.results["rows"]
+    let mut names = response.results[&OpSlot(0)]
         .records
         .iter()
         .filter_map(|record| record.get_value_str("name").map(str::to_owned))
@@ -108,12 +133,16 @@ async fn cascaded_read_dependency_skip_aborts_transaction() {
         "seed",
         write::insert("users").row(doc().set("name", "cascade_seed").unwrap()),
     );
-    let source = batch.query("source", Query::from("users"));
+    let source = batch.try_query("source", q("users")).unwrap();
     batch.after(&source, &seed);
-    let dependent = batch.query(
-        "dependent",
-        Query::from("users").where_eq("name", source.first().field("name")),
-    );
+    let dependent = batch
+        .try_query(
+            "dependent",
+            Query::from("users")
+                .with_scope(scope())
+                .where_eq("name", source.first().field("name")),
+        )
+        .unwrap();
     batch.when(&source, false_when());
     batch.abort_on_skip(&dependent);
 
@@ -132,7 +161,7 @@ async fn nested_batch_and_foreach_abort_preserve_the_exact_token() {
     let resolver = setup_resolver().await;
 
     let mut inner = Batch::new();
-    let inner_read = inner.query("inner_skip", Query::from("users"));
+    let inner_read = inner.try_query("inner_skip", q("users")).unwrap();
     inner.when(&inner_read, false_when());
     inner.abort_on_skip(&inner_read);
     let mut outer = Batch::new();
@@ -151,7 +180,7 @@ async fn nested_batch_and_foreach_abort_preserve_the_exact_token() {
     assert!(read_names(&resolver).await.is_empty());
 
     let mut body = Batch::new();
-    let body_read = body.query("loop_skip", Query::from("users"));
+    let body_read = body.try_query("loop_skip", q("users")).unwrap();
     body.when(&body_read, false_when());
     body.abort_on_skip(&body_read);
     let mut outer = Batch::new();
@@ -253,7 +282,7 @@ async fn interactive_transaction_refuses_abort_on_skip_before_staging_writes() {
     assert_validation(result.expect_err("interactive TxExecute must reject the flag"));
 
     let mut read = Batch::new();
-    read.query("rows", Query::from("users"));
+    read.try_query("rows", q("users")).unwrap();
     let response = execute_in_open_tx(
         &read.build(),
         &resolver,
@@ -265,7 +294,7 @@ async fn interactive_transaction_refuses_abort_on_skip_before_staging_writes() {
     )
     .await
     .expect("the open transaction remains usable after validation refusal");
-    assert!(response.results["rows"].records.is_empty());
+    assert!(response.results[&OpSlot(0)].records.is_empty());
     drop(tx);
     drop(guard);
 }
@@ -283,12 +312,12 @@ async fn run_true_when_case(flag_abort: bool) -> BatchResponse {
     if flag_abort {
         batch.abort_on_skip(&inserted);
     }
-    let read = batch.query("visible", Query::from("users"));
+    let read = batch.try_query("visible", q("users")).unwrap();
     batch.after(&read, &inserted);
     let mut response = execute_batch(&batch.build(), &resolver, None, None, Actor::System, "test")
         .await
         .expect("true when condition must execute and commit");
-    assert!(!response.results["inserted"].skipped);
+    assert!(!response.results[&OpSlot(0)].skipped);
     assert_eq!(
         response
             .transaction
@@ -337,14 +366,14 @@ async fn true_condition_commits_with_unflagged_result_parity() {
     let flagged = run_true_when_case(true).await;
     let unflagged = run_true_when_case(false).await;
     assert_eq!(flagged, unflagged);
-    assert_eq!(flagged.results["inserted"].records.len(), 1);
+    assert_eq!(flagged.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        flagged.results["inserted"].records[0].get_value_str("name"),
+        flagged.results[&OpSlot(0)].records[0].get_value_str("name"),
         Some("committed_row")
     );
-    assert_eq!(flagged.results["visible"].records.len(), 1);
+    assert_eq!(flagged.results[&OpSlot(1)].records.len(), 1);
     assert_eq!(
-        flagged.results["visible"].records[0].get_value_str("name"),
+        flagged.results[&OpSlot(1)].records[0].get_value_str("name"),
         Some("committed_row")
     );
 }
@@ -375,7 +404,7 @@ async fn unflagged_skip_still_commits_other_transactional_writes() {
             .map(|info| info.status.as_str()),
         Some("committed")
     );
-    assert!(response.results["skipped"].skipped);
+    assert!(response.results[&OpSlot(1)].skipped);
     assert_eq!(read_names(&resolver).await, vec!["still_committed"]);
 }
 
@@ -416,7 +445,7 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
             .build()
             .unwrap(),
     );
-    let skipped = aborting.query("skip", Query::from("users"));
+    let skipped = aborting.try_query("skip", q("users")).unwrap();
     aborting.after(&skipped, &update);
     aborting.when(&skipped, false_when());
     aborting.abort_on_skip(&skipped);
@@ -463,13 +492,19 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
     );
 
     let mut read = Batch::new();
-    read.query("row", Query::from("users").where_eq("key", 1_i64));
+    read.try_query(
+        "row",
+        Query::from("users")
+            .with_scope(scope())
+            .where_eq("key", 1_i64),
+    )
+    .unwrap();
     let response = execute_batch(&read.build(), &resolver, None, None, Actor::System, "test")
         .await
         .expect("observer should read the committed follow-up update");
-    assert_eq!(response.results["row"].records.len(), 1);
+    assert_eq!(response.results[&OpSlot(0)].records.len(), 1);
     assert_eq!(
-        response.results["row"].records[0].get_value_i64("value"),
+        response.results[&OpSlot(0)].records[0].get_value_i64("value"),
         Some(2)
     );
 }
