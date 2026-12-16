@@ -455,12 +455,11 @@ fn batch_op_samples_cover_every_snapshot_variant_with_ids_and_bytes() {
                 | "ForEach"
         );
         if named_only_refusal || *variant == "Insert" {
-            match named {
-                Ok(bytes) => assert!(
+            if let Ok(bytes) = named {
+                assert!(
                     wire_decode::<crate::batch::BatchOp>(&bytes).is_err(),
                     "{variant}: named payload unexpectedly decoded"
-                ),
-                Err(_) => {}
+                );
             }
         } else {
             let named = named.expect("non-numeric-only BatchOp named form");
