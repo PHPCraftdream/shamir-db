@@ -8,7 +8,7 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::filter;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::write::LocalFieldDictionary;
-use shamir_query_types::filter::{Filter, FilterValue};
+use shamir_query_types::filter::FilterValue;
 use shamir_query_types::read::FieldId;
 use shamir_query_types::TableRef;
 
@@ -27,7 +27,6 @@ use shamir_types::core::interner::TouchInd;
 /// Every awaited call in this module is bounded, so a regression that parks
 /// a call can never hang the suite.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
-
 
 struct TestResolver {
     db: DbInstance,
@@ -157,7 +156,6 @@ async fn interner_scope(db: &DbInstance, fields: &[&str]) -> Rc<LocalFieldDictio
     Rc::new(dict)
 }
 
-
 fn skipped_nested_source_request(
     scope: &Rc<LocalFieldDictionary>,
     table: &str,
@@ -170,8 +168,7 @@ fn skipped_nested_source_request(
         .expect("inner read lowered");
     child.when(
         &source,
-        filter::is_not_null(scope.as_ref(), "never_present")
-            .expect("field resolved"),
+        filter::is_not_null(scope.as_ref(), "never_present").expect("field resolved"),
     );
 
     let mut outer = Batch::new();

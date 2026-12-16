@@ -16,35 +16,41 @@ use shamir_query_builder::batch::Batch;
 use shamir_query_builder::query::Query;
 use shamir_query_builder::val::{qref, NavStepInput};
 use shamir_query_builder::write::{self, doc, FieldResolver, LocalFieldDictionary};
-use shamir_query_types::batch::ResultEncoding;
 use shamir_query_types::read::{FieldId, OpSlot};
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
 
 use super::super::common::setup_resolver;
 
-/// Interner-backed dictionary for the `users` table: reads the real
-/// `FieldId`s the engine's interner assigned to the seeded record fields
-/// (`touch_ind` is idempotent, so touching only registers spellings the
-/// seed inserts already interned) and publishes them as a
-/// `LocalFieldDictionary` scope.
+/// Interner-backed dictionary for the `users` table: every spelling is
+/// interned via `touch_ind` in the REAL table interner (persisted), so the
+/// scoped builder lowers to exactly the `FieldId`s the stored rows carry and
+/// the interner is guaranteed to match the seeded records (positive path).
 async fn users_scope(resolver: &super::super::common::TestResolver) -> Rc<dyn FieldResolver> {
-    let table = resolver.db.get_table("default", "users").await.unwrap();
+    let repo = resolver.db.get_repo(&resolver.repo).unwrap();
+    let table = repo.get_table("users").await.unwrap();
     let interner = table.interner().get().await.unwrap();
     let mut dict = LocalFieldDictionary::new();
     for name in ["name", "status"] {
-        interner.touch_ind(name).expect("interner touch succeeds");
-        let id = interner.get_ind(name).expect("field was interned by seed").id();
+        let id = match interner.touch_ind(name).expect("interner touch succeeds") {
+            TouchInd::Exists(key) | TouchInd::New(key) => key.id(),
+        };
         dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
             .expect("valid field id");
     }
+    table.interner().persist().await.unwrap();
     Rc::new(dict)
 }
 
 /// `QueryRef` to op `slot`, first record, field `field` — the numeric
 /// equivalent of the legacy `handle.first().field("name")` alias/path form.
-fn first_row_field(op: u64, scope: &dyn FieldResolver, field: &str) -> shamir_query_types::filter::FilterValue {
+fn first_row_field(
+    op: u64,
+    scope: &dyn FieldResolver,
+    field: &str,
+) -> shamir_query_types::filter::FilterValue {
     qref(
         op,
         scope,
@@ -60,11 +66,12 @@ fn first_row_field(op: u64, scope: &dyn FieldResolver, field: &str) -> shamir_qu
 #[tokio::test]
 async fn test_dependent_query_ref() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
 
-    // Seed users
+    // Seed users (lowered through the interner-backed scope).
     let mut b = Batch::new();
     b.id(1);
-    b.op_silent(
+    b.try_insert(
         "seed",
         write::insert("users")
             .row(
@@ -88,7 +95,9 @@ async fn test_dependent_query_ref() {
                     .set("status", "active")
                     .unwrap(),
             ),
-    );
+        scope.as_ref(),
+    )
+    .expect("seed insert lowers in test scope");
     let seed_req = b.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -97,7 +106,6 @@ async fn test_dependent_query_ref() {
     // Query 1 (slot 0): get active users.
     // Query 2 (slot 1): get users where name == op-slot-0's first row's
     // `name` (numeric QueryRef: Index(0) → Key(id(name))).
-    let scope = users_scope(&resolver).await;
     let mut b = Batch::new();
     b.id(1);
     b.try_query(
@@ -165,11 +173,12 @@ async fn test_dependent_query_ref() {
 #[tokio::test]
 async fn query_ref_does_not_resolve_under_id_encoding() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
 
-    // Seed users.
+    // Seed users (lowered through the interner-backed scope).
     let mut b = Batch::new();
     b.id(1);
-    b.op_silent(
+    b.try_insert(
         "seed",
         write::insert("users")
             .row(
@@ -193,18 +202,19 @@ async fn query_ref_does_not_resolve_under_id_encoding() {
                     .set("status", "active")
                     .unwrap(),
             ),
-    );
+        scope.as_ref(),
+    )
+    .expect("seed insert lowers in test scope");
     let seed_req = b.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
         .unwrap();
 
-    // Same $query-ref batch as `test_dependent_query_ref`, but negotiated with
-    // ResultEncoding::Id (the smart-write path the clients use on v2 servers).
-    let scope = users_scope(&resolver).await;
     let mut b = Batch::new();
     b.id(1);
-    b.result_encoding(ResultEncoding::Id);
+    // `Batch::build` always negotiates `ResultEncoding::Id` (FK1 §B: the
+    // numeric grammar is id-keyed), so this batch IS the Id-encoded
+    // smart-write path the clients use on v2 servers.
     b.try_query(
         "active",
         Query::from("users")
@@ -260,11 +270,12 @@ async fn query_ref_does_not_resolve_under_id_encoding() {
 #[tokio::test]
 async fn after_only_dep_does_not_resolve_query_ref() {
     let resolver = setup_resolver().await;
+    let scope = users_scope(&resolver).await;
 
-    // Seed users.
+    // Seed users (lowered through the interner-backed scope).
     let mut b = Batch::new();
     b.id(1);
-    b.op_silent(
+    b.try_insert(
         "seed",
         write::insert("users")
             .row(
@@ -281,7 +292,9 @@ async fn after_only_dep_does_not_resolve_query_ref() {
                     .set("status", "inactive")
                     .unwrap(),
             ),
-    );
+        scope.as_ref(),
+    )
+    .expect("seed insert lowers in test scope");
     let seed_req = b.build();
     execute_batch(&seed_req, &resolver, None, None, Actor::System, "test")
         .await
@@ -296,7 +309,6 @@ async fn after_only_dep_does_not_resolve_query_ref() {
     //   `$query` ref, which makes `leak_probe` depend on slot 0 via DataFlow —
     //   this is the control to prove refs CAN resolve when the edge is
     //   DataFlow).
-    let scope = users_scope(&resolver).await;
     let mut b = Batch::new();
     b.id(2);
     let active = b
@@ -307,16 +319,19 @@ async fn after_only_dep_does_not_resolve_query_ref() {
                 .where_eq("status", "active"),
         )
         .expect("active query lowers in test scope");
-    let marker = b.op_silent(
-        "marker",
-        write::insert("users").row(
-            doc()
-                .set("name", "Marker")
-                .unwrap()
-                .set("status", "marker")
-                .unwrap(),
-        ),
-    );
+    let marker = b
+        .try_insert(
+            "marker",
+            write::insert("users").row(
+                doc()
+                    .set("name", "Marker")
+                    .unwrap()
+                    .set("status", "marker")
+                    .unwrap(),
+            ),
+            scope.as_ref(),
+        )
+        .expect("marker insert lowers in test scope");
     b.after(&marker, &active);
 
     // Control: leak_probe legitimately references op slot 0 via QueryRef —

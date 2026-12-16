@@ -15,7 +15,7 @@ use super::*;
 /// `IsNotNull` leaf — the cheapest way to exceed `MAX_FILTER_DEPTH` (64)
 /// without needing real field data.
 fn deeply_nested_not_filter(depth: usize, leaf: FieldTarget) -> Filter {
-    let mut f = Filter::IsNotNull { field: vec![leaf] };
+    let mut f = Filter::IsNotNull { field: leaf };
     for _ in 0..depth {
         f = Filter::Not {
             filter: Box::new(f),

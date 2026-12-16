@@ -56,7 +56,11 @@ async fn interner_scope(table: TableManager) -> Rc<dyn FieldResolver> {
 }
 
 async fn users_scope(resolver: &TestResolver) -> Rc<dyn FieldResolver> {
-    let table = resolver.db.get_table(&resolver.repo, "users").await.unwrap();
+    let table = resolver
+        .db
+        .get_table(&resolver.repo, "users")
+        .await
+        .unwrap();
     interner_scope(table).await
 }
 
@@ -122,7 +126,11 @@ fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
 
 /// ID-aware string read: resolve `field` to its real [`FieldId`] via the
 /// interner-backed scope, then read that id-keyed slot from the decoded row.
-fn id_row_str<'a>(view: &'a RecordView<'_>, scope: &dyn FieldResolver, field: &str) -> Option<&'a str> {
+fn id_row_str<'a>(
+    view: &'a RecordView<'_>,
+    scope: &dyn FieldResolver,
+    field: &str,
+) -> Option<&'a str> {
     let key = scope
         .field(field)
         .expect("field must resolve in the interner-backed scope")
@@ -210,15 +218,13 @@ async fn cascaded_read_dependency_skip_aborts_transaction() {
     let dependent = batch
         .try_query(
             "dependent",
-            Query::from("users")
-                .with_scope(Rc::clone(&scope))
-                .where_eq(
-                    "name",
-                    source
-                        .first()
-                        .field(scope.as_ref(), [NavStepInput::Key("name".to_string())])
-                        .expect("field must resolve"),
-                ),
+            Query::from("users").with_scope(Rc::clone(&scope)).where_eq(
+                "name",
+                source
+                    .first()
+                    .field(scope.as_ref(), [NavStepInput::Key("name".to_string())])
+                    .expect("field must resolve"),
+            ),
         )
         .unwrap();
     batch.when(&source, false_when(scope.as_ref()));
@@ -425,16 +431,13 @@ async fn run_true_when_case(flag_abort: bool) -> (BatchResponse, Rc<dyn FieldRes
         .expect("true when condition must execute and commit");
     assert!(!response.results[&OpSlot(0)].skipped);
     assert_eq!(
-        response
-            .transaction
-            .as_ref()
-            .map(|info| info.status),
+        response.transaction.as_ref().map(|info| info.status),
         Some(TransactionStatus::Committed)
     );
 
     // Compare the complete deterministic response, excluding per-run timings,
     // generated record/request/transaction IDs, MVCC versions, and receipts.
-    response.id = QueryValue::Null;
+    response.id = 0;
     response.execution_time_us = 0;
     if let Some(info) = &mut response.transaction {
         info.tx_id = 0;
@@ -513,10 +516,7 @@ async fn unflagged_skip_still_commits_other_transactional_writes() {
         .await
         .expect("an ordinary conditional skip is not a transaction failure");
     assert_eq!(
-        response
-            .transaction
-            .as_ref()
-            .map(|info| info.status),
+        response.transaction.as_ref().map(|info| info.status),
         Some(TransactionStatus::Committed)
     );
     assert!(response.results[&OpSlot(1)].skipped);
@@ -604,10 +604,7 @@ async fn pessimistic_abort_releases_locks_for_a_followup_transaction() {
     .await
     .expect("a new pessimistic transaction must reacquire the aborted transaction's row lock");
     assert_eq!(
-        response
-            .transaction
-            .as_ref()
-            .map(|info| info.status),
+        response.transaction.as_ref().map(|info| info.status),
         Some(TransactionStatus::Committed)
     );
 

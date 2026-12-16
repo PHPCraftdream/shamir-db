@@ -11,12 +11,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use shamir_query_builder::batch::Batch;
-use shamir_query_builder::write;
-use shamir_query_builder::write::doc;
+use shamir_query_builder::dict::FieldResolver;
+use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::{BatchError, BatchRequest, BatchResponse};
-use shamir_query_types::read::QueryRecord;
+use shamir_query_types::read::{FieldId, OpSlot, QueryRecord};
 use shamir_query_types::write::InsertedRecord;
 use shamir_types::access::Actor;
+use shamir_types::core::interner::TouchInd;
 
 use crate::query::batch::tests::executor::common::TxTestResolver;
 use crate::query::batch::{
@@ -92,31 +93,66 @@ pub(crate) async fn make_repo(table: &str, unique_fields: &[&str]) -> RepoInstan
     repo
 }
 
-/// INSERT `on_conflict select` over `key_field` with value `key`.
-pub(crate) fn insert_on_conflict(table: &str, key_field: &str, key: &str) -> BatchRequest {
+/// Interner-backed dictionary scope for `table`: every spelling is interned
+/// via `touch_ind` in the REAL table interner (and persisted), so the scoped
+/// builder lowers to exactly the ids the stored rows carry and the returned
+/// `Inserted` rows de-intern back to name-keyed fields.
+pub(crate) async fn table_scope(
+    repo: &RepoInstance,
+    table: &str,
+    spellings: &[&str],
+) -> Rc<dyn FieldResolver> {
+    let tbl = repo.get_table(table).await.unwrap();
+    let interner = tbl.interner().get().await.unwrap();
+    let mut dict = LocalFieldDictionary::new();
+    for name in spellings {
+        let id = match interner.touch_ind(name).unwrap() {
+            TouchInd::Exists(key) | TouchInd::New(key) => key.id(),
+        };
+        dict.touch(name, FieldId::new(id).expect("interner ids are nonzero"))
+            .expect("valid field id");
+    }
+    tbl.interner().persist().await.unwrap();
+    Rc::new(dict)
+}
+
+/// INSERT `on_conflict select` over `key_field` with value `key`, lowered
+/// through the table's interner-backed scope.
+pub(crate) async fn insert_on_conflict(
+    repo: &RepoInstance,
+    table: &str,
+    key_field: &str,
+    key: &str,
+) -> BatchRequest {
+    let scope = table_scope(repo, table, &[key_field]).await;
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "w",
         write::insert(table)
             .row(doc().set(key_field, key).unwrap())
-            .on_conflict_select([key_field]),
-    );
+            .on_conflict_select(scope.as_ref(), [key_field])
+            .expect("conflict target lowers in fixture scope"),
+        scope.as_ref(),
+    )
+    .expect("insert lowers in fixture scope");
     b.build()
 }
 
 /// INSERT `on_conflict select` whose record also carries `other_field` —
 /// used for the different-index race (conflict on the OTHER index only).
-pub(crate) fn insert_on_conflict_with_extra(
+pub(crate) async fn insert_on_conflict_with_extra(
+    repo: &RepoInstance,
     table: &str,
     key_field: &str,
     key: &str,
     other_field: &str,
     other_value: &str,
 ) -> BatchRequest {
+    let scope = table_scope(repo, table, &[key_field, other_field]).await;
     let mut b = Batch::new();
     b.id(1);
-    b.insert(
+    b.try_insert(
         "w",
         write::insert(table)
             .row(
@@ -126,20 +162,32 @@ pub(crate) fn insert_on_conflict_with_extra(
                     .set(other_field, other_value)
                     .unwrap(),
             )
-            .on_conflict_select([key_field]),
-    );
+            .on_conflict_select(scope.as_ref(), [key_field])
+            .expect("conflict target lowers in fixture scope"),
+        scope.as_ref(),
+    )
+    .expect("insert lowers in fixture scope");
     b.build()
 }
 
 /// Upsert (`SetOp`) keyed on `key_field = key`. The value document repeats
 /// the key field so the committed record actually populates the unique
 /// index (the upsert INSERT branch stores the value document verbatim).
-pub(crate) fn upsert(table: &str, key_field: &str, key: &str, score: i64) -> BatchRequest {
+/// Lowered through the table's interner-backed scope.
+pub(crate) async fn upsert(
+    repo: &RepoInstance,
+    table: &str,
+    key_field: &str,
+    key: &str,
+    score: i64,
+) -> BatchRequest {
+    let scope = table_scope(repo, table, &[key_field, "score"]).await;
     let mut b = Batch::new();
     b.id(1);
     b.upsert(
         "w",
         write::upsert(table)
+            .scoped(Rc::clone(&scope))
             .key(doc().set(key_field, key).unwrap())
             .value(
                 doc()
@@ -149,14 +197,15 @@ pub(crate) fn upsert(table: &str, key_field: &str, key: &str, score: i64) -> Bat
                     .unwrap(),
             )
             .build()
-            .unwrap(),
+            .expect("upsert lowers in fixture scope"),
     );
     b.build()
 }
 
 /// Upsert (`SetOp`) whose value document also carries `other_field`, used
 /// for the SET-arm foreign-index non-retry tests.
-pub(crate) fn upsert_with_extra(
+pub(crate) async fn upsert_with_extra(
+    repo: &RepoInstance,
     table: &str,
     key_field: &str,
     key: &str,
@@ -164,11 +213,13 @@ pub(crate) fn upsert_with_extra(
     other_field: &str,
     other_value: &str,
 ) -> BatchRequest {
+    let scope = table_scope(repo, table, &[key_field, "score", other_field]).await;
     let mut b = Batch::new();
     b.id(1);
     b.upsert(
         "w",
         write::upsert(table)
+            .scoped(Rc::clone(&scope))
             .key(doc().set(key_field, key).unwrap())
             .value(
                 doc()
@@ -180,7 +231,7 @@ pub(crate) fn upsert_with_extra(
                     .unwrap(),
             )
             .build()
-            .unwrap(),
+            .expect("upsert lowers in fixture scope"),
     );
     b.build()
 }
@@ -249,8 +300,8 @@ pub(crate) fn assert_present_ids_equal(outs: &[Result<BatchResponse, BatchError>
         };
         let res = resp
             .results
-            .get("w")
-            .unwrap_or_else(|| panic!("{what}: writer #{i} must return alias 'w'"));
+            .get(&OpSlot(0))
+            .unwrap_or_else(|| panic!("{what}: writer #{i} must return slot 0 ('w')"));
         assert_eq!(res.records.len(), 1, "{what}: writer #{i} returns one row");
         for rec in &res.records {
             match rec {
@@ -292,8 +343,8 @@ pub(crate) fn assert_upsert_update_results(
             .unwrap_or_else(|err| panic!("{what}: writer #{i} failed: {err:?}"));
         let records = &resp
             .results
-            .get("w")
-            .unwrap_or_else(|| panic!("{what}: writer #{i} must return alias 'w'"))
+            .get(&OpSlot(0))
+            .unwrap_or_else(|| panic!("{what}: writer #{i} must return slot 0 ('w')"))
             .records;
         assert_eq!(records.len(), 1, "{what}: writer #{i} returns one row");
         let QueryRecord::Inserted(InsertedRecord {
@@ -342,8 +393,8 @@ pub(crate) fn assert_inserted_ids_strict(outs: &[Result<BatchResponse, BatchErro
         };
         let res = resp
             .results
-            .get("w")
-            .unwrap_or_else(|| panic!("{what}: writer #{i} must return alias 'w'"));
+            .get(&OpSlot(0))
+            .unwrap_or_else(|| panic!("{what}: writer #{i} must return slot 0 ('w')"));
         assert_eq!(res.records.len(), 1, "{what}: writer #{i} returns one row");
         match &res.records[0] {
             QueryRecord::Inserted(InsertedRecord { id: Some(id), .. }) => ids.push(id.0),
@@ -386,8 +437,8 @@ pub(crate) fn assert_upsert_new_key_results(
             .unwrap_or_else(|err| panic!("{what}: writer #{i} failed: {err:?}"));
         let records = &resp
             .results
-            .get("w")
-            .unwrap_or_else(|| panic!("{what}: writer #{i} must return alias 'w'"))
+            .get(&OpSlot(0))
+            .unwrap_or_else(|| panic!("{what}: writer #{i} must return slot 0 ('w')"))
             .records;
         assert_eq!(records.len(), 1, "{what}: writer #{i} returns one row");
         let QueryRecord::Inserted(InsertedRecord {

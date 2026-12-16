@@ -72,7 +72,11 @@ fn id_row_view(record: &QueryRecord) -> RecordView<'_> {
 
 /// ID-aware string read: resolve `field` to its real [`FieldId`] via the
 /// interner-backed scope, then read that id-keyed slot from the decoded row.
-fn id_row_str<'a>(view: &'a RecordView<'_>, scope: &dyn FieldResolver, field: &str) -> Option<&'a str> {
+fn id_row_str<'a>(
+    view: &'a RecordView<'_>,
+    scope: &dyn FieldResolver,
+    field: &str,
+) -> Option<&'a str> {
     let key = scope
         .field(field)
         .expect("field must resolve in the interner-backed scope")
@@ -97,8 +101,7 @@ async fn r2_actor_flows_through_filter_context() {
     b.id(1);
     b.try_insert(
         "ins",
-        write::insert("users")
-            .row(doc().set("name", "Alice").unwrap().set("age", 30).unwrap()),
+        write::insert("users").row(doc().set("name", "Alice").unwrap().set("age", 30).unwrap()),
         &scope,
     )
     .unwrap();
@@ -230,9 +233,7 @@ async fn rls_read_returns_only_matching_rows() {
     );
     let names: Vec<String> = records
         .iter()
-        .filter_map(|r| {
-            id_row_str(&id_row_view(r), scope.as_ref(), "name").map(str::to_owned)
-        })
+        .filter_map(|r| id_row_str(&id_row_view(r), scope.as_ref(), "name").map(str::to_owned))
         .collect();
     assert!(names.iter().any(|name| name == "Alice"), "Alice is active");
     assert!(names.iter().any(|name| name == "Carol"), "Carol is active");
@@ -292,9 +293,8 @@ async fn rls_delete_only_removes_matching_rows() {
     b.id(2);
     b.try_delete(
         "del",
-        write::delete("users").where_(
-            filter::eq(scope.as_ref(), "status", "active").expect("field must resolve"),
-        ),
+        write::delete("users")
+            .where_(filter::eq(scope.as_ref(), "status", "active").expect("field must resolve")),
     )
     .unwrap();
     let delete_req = b.build();
@@ -457,7 +457,8 @@ async fn rls_update_only_affects_matching_rows() {
     // Verify Bob was NOT updated.
     let mut b = Batch::new();
     b.id(3);
-    b.try_query("check", q("users", &scope).where_eq("name", "Bob")).unwrap();
+    b.try_query("check", q("users", &scope).where_eq("name", "Bob"))
+        .unwrap();
     let verify_req = b.build();
     let verify_resp = execute_batch(&verify_req, &resolver, None, None, Actor::System, "test")
         .await

@@ -164,11 +164,11 @@ async fn ssi_write_skew_detected_through_execute_batch() {
     wb.try_update(
         "w",
         write::update("users")
-            .where_(shamir_query_builder::filter::eq(
-                users.as_ref(),
-                "name",
-                "alice",
-            ))
+            .scoped(Rc::clone(&users))
+            .where_(
+                shamir_query_builder::filter::eq(users.as_ref(), "name", "alice")
+                    .expect("field must resolve"),
+            )
             .set(doc().set("val", "rewritten").unwrap()),
     )
     .unwrap();
@@ -192,14 +192,12 @@ async fn ssi_write_skew_detected_through_execute_batch() {
         .expect("r query lowers in interner-backed test scope");
     rb.try_query(
         "g",
-        Query::from("gate")
-            .with_scope(Rc::clone(&gate))
-            .where_eq(
-                "probe",
-                r.first()
-                    .field(users.as_ref(), [NavStepInput::Key("name".to_string())])
-                    .expect("reference resolves in interner-backed test scope"),
-            ),
+        Query::from("gate").with_scope(Rc::clone(&gate)).where_eq(
+            "probe",
+            r.first()
+                .field(users.as_ref(), [NavStepInput::Key("name".to_string())])
+                .expect("reference resolves in interner-backed test scope"),
+        ),
     )
     .expect("g query lowers in interner-backed test scope");
     let reader_req = rb.build();

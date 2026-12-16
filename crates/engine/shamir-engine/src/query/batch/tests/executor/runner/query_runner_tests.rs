@@ -41,9 +41,7 @@ async fn users_interner_scope(
     Rc::new(dict)
 }
 
-fn repo_of(
-    resolver: &super::super::common::TestResolver,
-) -> crate::repo::RepoInstance {
+fn repo_of(resolver: &super::super::common::TestResolver) -> crate::repo::RepoInstance {
     resolver.db.get_repo(&resolver.repo).unwrap()
 }
 
@@ -73,7 +71,8 @@ async fn test_query_runner_none_tx_insert_and_read() {
     .unwrap();
     let insert_req = b.build();
     let insert_entry = insert_req.queries.get(&OpSlot(0)).unwrap().clone();
-    let empty_params = shamir_types::types::common::new_map();
+    let empty_params = new_map();
+    let empty_refs = new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
         admin: None,
@@ -88,11 +87,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
         pending_shape: None,
     };
     let result = runner
-        .run(
-            "ins",
-            &insert_entry,
-            &shamir_types::types::common::new_map(),
-        )
+        .run_with_wait("ins", &insert_entry, &empty_refs, None)
         .await
         .unwrap();
     assert_eq!(result.records.len(), 1);
@@ -103,7 +98,8 @@ async fn test_query_runner_none_tx_insert_and_read() {
     b.try_query("q", q("users", scope.clone())).unwrap();
     let read_req = b.build();
     let read_entry = read_req.queries.get(&OpSlot(0)).unwrap().clone();
-    let empty_params2 = shamir_types::types::common::new_map();
+    let empty_params2 = new_map();
+    let empty_refs2 = new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
         admin: None,
@@ -118,7 +114,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
         pending_shape: None,
     };
     let result = runner
-        .run("q", &read_entry, &shamir_types::types::common::new_map())
+        .run_with_wait("q", &read_entry, &empty_refs2, None)
         .await
         .unwrap();
     assert_eq!(result.records.len(), 1);
@@ -159,7 +155,8 @@ async fn insert_returning_id_encoding_yields_id_bytes() {
     .unwrap();
     let insert_req = b.build();
     let insert_entry = insert_req.queries.get(&OpSlot(0)).unwrap().clone();
-    let empty_params = shamir_types::types::common::new_map();
+    let empty_params = new_map();
+    let empty_refs = new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
         admin: None,
@@ -174,11 +171,7 @@ async fn insert_returning_id_encoding_yields_id_bytes() {
         pending_shape: None,
     };
     let result_id = runner
-        .run(
-            "ins_id",
-            &insert_entry,
-            &shamir_types::types::common::new_map(),
-        )
+        .run_with_wait("ins_id", &insert_entry, &empty_refs, None)
         .await
         .unwrap();
 
@@ -245,7 +238,8 @@ async fn insert_returning_id_vs_name_encoding_parity() {
     .unwrap();
     let req = b.build();
     let entry = req.queries.get(&OpSlot(0)).unwrap().clone();
-    let params = shamir_types::types::common::new_map();
+    let params = new_map();
+    let empty_refs = new_map();
     let mut runner_name = QueryRunner {
         resolver: &resolver_name,
         admin: None,
@@ -260,7 +254,7 @@ async fn insert_returning_id_vs_name_encoding_parity() {
         pending_shape: None,
     };
     let result_name = runner_name
-        .run("ins", &entry, &shamir_types::types::common::new_map())
+        .run_with_wait("ins", &entry, &empty_refs, None)
         .await
         .unwrap();
 
@@ -293,7 +287,8 @@ async fn insert_returning_id_vs_name_encoding_parity() {
     .unwrap();
     let req2 = b2.build();
     let entry2 = req2.queries.get(&OpSlot(0)).unwrap().clone();
-    let params2 = shamir_types::types::common::new_map();
+    let params2 = new_map();
+    let empty_refs2 = new_map();
     let mut runner_id = QueryRunner {
         resolver: &resolver_id,
         admin: None,
@@ -308,7 +303,7 @@ async fn insert_returning_id_vs_name_encoding_parity() {
         pending_shape: None,
     };
     let result_id = runner_id
-        .run("ins", &entry2, &shamir_types::types::common::new_map())
+        .run_with_wait("ins", &entry2, &empty_refs2, None)
         .await
         .unwrap();
 

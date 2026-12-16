@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use futures::StreamExt;
 use shamir_query_builder::batch::Batch;
 use shamir_query_builder::write::{self, doc, LocalFieldDictionary};
 use shamir_query_types::batch::TransactionStatus;
@@ -11,6 +12,7 @@ use shamir_types::access::Actor;
 use shamir_types::core::interner::TouchInd;
 
 use crate::query::batch::execute_batch_unchecked as execute_batch;
+use crate::tx::tx_outcome::MaterializationState;
 
 use super::super::common::TxTestResolver;
 
@@ -38,8 +40,6 @@ async fn users_interner_scope(repo: &crate::repo::RepoInstance) -> Rc<LocalField
 
 #[tokio::test]
 async fn execute_batch_transactional_si_happy_path() {
-    use futures::StreamExt;
-
     let factory = crate::repo::repo_types::BoxRepoFactory::in_memory();
     let repo = crate::repo::RepoInstance::from_factory(
         "test".into(),
@@ -219,8 +219,6 @@ fn uncoded_storage_abort_has_no_abort_code() {
 
 #[test]
 fn deferred_outcome_maps_to_materialized_false() {
-    use crate::tx::tx_outcome::MaterializationState;
-
     let complete = crate::tx::TxOutcome {
         tx_id: 11,
         snapshot_version: 100,

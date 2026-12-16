@@ -16,17 +16,18 @@
 
 use std::rc::Rc;
 
+use futures::StreamExt;
+use serde_bytes::ByteBuf;
+use shamir_query_builder::write::LocalFieldDictionary;
 use shamir_query_types::batch::{
     BatchLimits, BatchOp, BatchRequest, QueryEntry, ResultEncoding, TransactionStatus,
 };
-use shamir_query_types::wire::{WireFault, WireFaultCode};
-use serde_bytes::ByteBuf;
-use shamir_query_types::read::{FieldId, OpSlot};
-use shamir_types::types::common::TMap;
 use shamir_query_types::call::CallOp;
+use shamir_query_types::read::{FieldId, OpSlot};
+use shamir_query_types::wire::{WireFault, WireFaultCode};
+use shamir_query_types::write::{DVal, InsertOp};
 use shamir_types::access::Actor;
-use shamir_types::types::common::new_map;
-use shamir_query_types::write::DVal;
+use shamir_types::types::common::{new_map, TMap};
 
 use crate::query::batch::{
     execute_in_open_tx_unchecked as execute_in_open_tx, open_interactive_tx, ExecScope, QueryRunner,
@@ -35,18 +36,13 @@ use crate::query::TableRef;
 use crate::repo::repo_types::BoxRepoFactory;
 use crate::repo::RepoInstance;
 use crate::table::TableConfig;
-use shamir_query_types::write::InsertOp;
 
 /// Encode one literal id-keyed record through the repo's REAL interner: the
 /// write boundary refuses unregistered field ids, so `field`'s spelling is
 /// touched/persisted first, then the row lowers to a `DVal` map keyed by the
 /// interner id and goes through the numeric wire codec — exactly the bytes a
 /// scoped `write::insert(...).row(doc()...)` builder would produce.
-async fn seed_row_idmsgpack(
-    repo: &RepoInstance,
-    field: &str,
-    value: &str,
-) -> ByteBuf {
+async fn seed_row_idmsgpack(repo: &RepoInstance, field: &str, value: &str) -> ByteBuf {
     let table = repo.get_table("users").await.unwrap();
     let interner = table.interner().get().await.unwrap();
     let key = interner.touch_ind(field).unwrap().into_key();
@@ -451,7 +447,6 @@ async fn foreach_committed_prefix_survives_a_later_iteration_abort() {
 
     // Fresh read of `users`: exactly ONE record — the committed prefix
     // (iteration element=1) survived the later abort.
-    use futures::StreamExt;
     let tbl = repo.get_table("users").await.unwrap();
     let stream = tbl.list_stream(64);
     futures::pin_mut!(stream);
@@ -515,6 +510,7 @@ async fn query_runner_call_with_tx_none_passes_guard() {
 
     let entry = call_entry();
     let empty_params = new_map();
+    let empty_refs = new_map();
     let mut runner = QueryRunner {
         resolver: &resolver,
         admin: None,
@@ -528,13 +524,7 @@ async fn query_runner_call_with_tx_none_passes_guard() {
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
-    let result = runner
-        .run(
-            "c",
-            &entry,
-            &shamir_types::types::common::new_map(),
-        )
-        .await;
+    let result = runner.run_with_wait("c", &entry, &empty_refs, None).await;
 
     let err = result.expect_err("Call with no invoker should error (pre-existing behavior)");
     assert_ne!(
