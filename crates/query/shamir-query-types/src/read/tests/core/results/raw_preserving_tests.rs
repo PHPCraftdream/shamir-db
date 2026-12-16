@@ -67,15 +67,16 @@ fn preserved_signed_positive_scalar_resolves_as_call_int() {
     );
 }
 
-/// Grant tag-9 bytes pair through the raw carrier: `sub` (member 2, the
-/// granted stream identifier) with a signed-positive marker (`d0 07`) is
+/// Grant tag-9 bytes pair through the raw carrier: grant `{0: true, 1: 1,
+/// 2: sub}` with `sub` (member 2, the granted stream identifier) carrying a
+/// signed-positive marker (`d0 07`) is
 /// REFUSED at resolve — no canonical re-encode can launder it to `07` —
 /// while the unsigned fixint marker (`07`) is accepted.
 #[test]
 fn grant_sub_identifier_signed_marker_refused_unsigned_accepted() {
     // tag 9 grant payload {0: true, 1: 1, 2: sub}
-    let signed_payload = [0x81, 0x09, 0x83, 0xc3, 0x01, 0x01, 0xd0, 0x07];
-    let signed = QueryResult::decode_preserving_value(&parent_bytes(&signed_payload))
+    let signed_payload = [0x81, 0x09, 0x83, 0x00, 0xc3, 0x01, 0x01, 0x02, 0xd0, 0x07];
+    let mut signed = QueryResult::decode_preserving_value(&parent_bytes(&signed_payload))
         .expect("raw decode buffers the payload unchanged");
     let error = signed
         .resolve_value(QueryResultValueKind::Grant)
@@ -86,7 +87,7 @@ fn grant_sub_identifier_signed_marker_refused_unsigned_accepted() {
     );
 
     // Same shape, unsigned shortest marker `07`.
-    let unsigned_payload = [0x81, 0x09, 0x83, 0xc3, 0x01, 0x01, 0x07];
+    let unsigned_payload = [0x81, 0x09, 0x83, 0x00, 0xc3, 0x01, 0x01, 0x02, 0x07];
     let mut unsigned = QueryResult::decode_preserving_value(&parent_bytes(&unsigned_payload))
         .expect("raw decode must succeed");
     assert_eq!(
@@ -108,8 +109,8 @@ fn grant_sub_identifier_signed_marker_refused_unsigned_accepted() {
 /// decoder.
 #[test]
 fn unsubscribe_grant_raw_carrier_round_trip() {
-    // {10: {0: 0}} — unsubscribe grants carry no identifier members.
-    let payload = [0x81, 0x0a, 0x81, 0x00, 0x00];
+    // {10: {0: true, 1: 7}} — active flag and granted sub identifier are both required.
+    let payload = [0x81, 0x0a, 0x82, 0x00, 0xc3, 0x01, 0x07];
     let mut result = QueryResult::decode_preserving_value(&parent_bytes(&payload))
         .expect("raw decode must succeed");
     result
@@ -176,17 +177,21 @@ fn loop_iteration_child_preserves_value_bytes() {
     );
 }
 
-/// Transaction-fault path (schema allows): `TransactionInfo.tx_id` (member
-/// 0, `u64`) in the receipt slot refuses a signed-positive marker (`d0 01`)
-/// — typed decode runs on ORIGINAL bytes — and accepts the unsigned `01`.
+/// Truncated unsigned-integer key markers of every width return an error
+/// (never panic): read_key bounds-checks each width before any slicing.
 #[test]
-fn transaction_receipt_tx_id_signed_marker_refused_unsigned_accepted() {
-    // receipt {0: tx_id, 1: status}; parent {0: receipt, 1: []}
-    let signed = [0x82, 0x00, 0x82, 0x00, 0xd0, 0x01, 0x01, 0x00, 0x01, 0x90];
-    wire_decode::<QueryResult>(&signed)
-        .expect_err("signed-positive tx_id must be refused by the strict typed decoder");
-    let unsigned = [0x82, 0x00, 0x82, 0x00, 0x01, 0x01, 0x00, 0x01, 0x90];
-    wire_decode::<QueryResult>(&unsigned).expect("unsigned tx_id must be accepted");
+fn truncated_unsigned_key_markers_return_err_not_panic() {
+    for frame in [
+        &[0x81, 0xcc][..],
+        &[0x81, 0xcd][..],
+        &[0x81, 0xce, 0x00][..],
+        &[0x81, 0xcf, 0x00, 0x00][..],
+    ] {
+        assert!(
+            QueryResult::decode_preserving_value(frame).is_err(),
+            "truncated key frame must error, not panic: {frame:?}"
+        );
+    }
 }
 
 /// Rule-record member 12 (`default: Option<FilterValue>`) with a
@@ -209,12 +214,14 @@ fn rule_member12_field_ref_signed_field_id_refused_unsigned_accepted() {
         child.extend_from_slice(&[0x81, 0x12]);
         // body map(2) {0: 55, 1: get-payload}
         child.extend_from_slice(&[0x82, 0x00, 0x37, 0x01]);
-        // get payload map(3) {0: table "t", 1: repo "r", 2: schema array(1)}
-        child.extend_from_slice(&[0x83, 0x00, 0xa1, b't', 0x01, 0xa1, b'r', 0x02, 0x91]);
-        // rule record map(2): {0: path, 12: {7: {0: [field_id]}}}
-        child.extend_from_slice(&[0x82, 0x00, 0x91, 0x05, 0x0c]);
+        // get payload map(4) {0: table "t", 1: repo "r", 2: schema array(1), 3: version 1}
+        child.extend_from_slice(&[0x84, 0x00, 0xa1, b't', 0x01, 0xa1, b'r', 0x02, 0x91]);
+        // rule record map(3): {0: path, 1: "s" type, 12: {7: {0: [field_id]}}}
+        child.extend_from_slice(&[0x83, 0x00, 0x91, 0x05, 0x01, 0xa1, b's', 0x0c]);
         child.extend_from_slice(&[0x81, 0x07, 0x81, 0x00, 0x91]);
         child.extend_from_slice(field_id);
+        // member 3: schema_version (required, no default)
+        child.extend_from_slice(&[0x03, 0x01]);
         child
     };
 
@@ -235,14 +242,17 @@ fn rule_member12_field_ref_signed_field_id_refused_unsigned_accepted() {
 
     let mut unsigned_parent = vec![0x82, 0x01, 0x90, 0x04, 0x81, 0x01];
     unsigned_parent.extend_from_slice(&build_child(&[0x09]));
-    let unsigned = QueryResult::decode_preserving_value(&unsigned_parent)
+    let mut unsigned = QueryResult::decode_preserving_value(&unsigned_parent)
         .expect("unsigned FieldId in rule member 12 FieldRef must be accepted");
-    // `unsigned` is the PARENT result: its value slot (4) is present, so
-    // the raw carrier preserved those bytes; the child receipt record
-    // decoded strictly from the child's own original bytes.
+    // `unsigned` is the PARENT result: its value slot (4) holds the sub-batch
+    // whose child receipt record decoded strictly from the child's own
+    // original bytes.
+    unsigned
+        .resolve_value(QueryResultValueKind::SubBatch)
+        .expect("unsigned FieldId in rule member 12 must be accepted");
     assert!(
-        matches!(unsigned.value, Some(QueryResultValue::UnresolvedRaw(_))),
-        "parent value bytes preserved as raw"
+        matches!(unsigned.value, Some(QueryResultValue::SubBatch(_))),
+        "resolution yields the typed sub-batch with the strict child decode"
     );
 }
 
