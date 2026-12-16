@@ -1,5 +1,5 @@
 use crate::read::{FieldId, FieldTarget, IdPath, SelectExpr, SelectExprValue};
-use crate::wire::codec::{StrictIdsError, wire_decode, wire_encode};
+use crate::wire::codec::{wire_decode, wire_encode, StrictIdsError};
 
 fn field(path: &[u64]) -> SelectExpr {
     SelectExpr::Field {

@@ -72,9 +72,10 @@ fn add_schema_rule_rejects_unknown_and_positional_payloads() {
     );
     // The wire path of `FieldRuleDto` writes the 21 flat `FieldRuleWire`
     // members by declaration index (path=0, type=1, keyset_safe=2, required=3,
-    // nullable=4, ..., min_len=10, ..., auto_now_add=20), so member 4 is a
-    // LEGITIMATE nullable (accepted here as nil) and the truly unknown member
-    // is 21: one past the declared field count.
+    // nullable=4, ..., min_len=10, ..., auto_now_add=20). This fixture
+    // exercises only in-range members actually present (path=0, type=1,
+    // required=3, min_len=10) plus the truly unknown member 21, one past
+    // the declared field count; nothing in 0..=21 is silently accepted.
     assert!(format!("{error:?}")
         .contains("invalid value: integer `21`, expected field index 0 <= i < 21"));
     let error =

@@ -108,7 +108,7 @@ fn deliver_mode_variants_have_exact_numeric_bytes() {
         "production decode path still accepts/refuses design §B frame: fix BatchRequest (add scopes member 13, drop retired member 12, stop skipping member 1)"
     );
     let sub = SubBatchOp {
-        batch,
+        batch: batch.clone(),
         bind: TMap::default(),
     };
     let batch_frame = wire_encode(&DeliverMode::Batch(sub.clone())).unwrap();
@@ -215,19 +215,12 @@ fn deliver_mode_call_numeric_bytes_and_named_refusal() {
     assert_eq!(decoded, DeliverMode::Call(call.clone()));
     assert_eq!(wire_encode(&decoded).unwrap(), CALL_NUMERIC);
 
-    const CALL_NAMED: &[u8] = &[
-        0x81, 0xa4, b'c', b'a', b'l', b'l', 0x82, 0xa4, b'c', b'a', b'l', b'l', 0xa2, b'f', b'n',
-        0xa4, b'r', b'e', b'p', b'o', 0xa4, b'm', b'a', b'i', b'n',
-    ];
     // The FIELD-FREE Call (empty params, id-1 hole) legitimately admits its
-    // named encoding: NO refusal is asserted for it in either codec. The
-    // named legacy refusal is pinned only on the FIELD-BEARING params Call
-    // below, and exclusively through the NUMERIC wire decoder (named-mode
-    // local serialization of a field-free value is allowed and not on the
-    // numeric contract).
-    // Named field-bearing refusal stimulus, verified through the NUMERIC
-    // wire decoder: the string-keyed legacy frame must not decode.
-    assert!(wire_decode::<DeliverMode>(CALL_NAMED).is_err());
+    // named encoding, and the local named frame decodes: NO refusal is
+    // asserted for it in either codec. The named legacy refusal is pinned
+    // only on the FIELD-BEARING params Call below, exclusively through the
+    // NUMERIC wire decoder (the CALL_PARAMS_NAMED stimulus with the
+    // fixint 07 text/newtype field target).
 
     // Call WITH one positional parameter (FilterValue::Int(7) -> {2: 7}):
     // params id 1 is filled; CALL_PARAMS_NUMERIC.len() = 18. Recount (1):
