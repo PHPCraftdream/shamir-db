@@ -80,7 +80,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        result_encoding: ResultEncoding::Name,
+        result_encoding: ResultEncoding::Id,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
@@ -107,7 +107,7 @@ async fn test_query_runner_none_tx_insert_and_read() {
         db_name: "test",
         depth: 0,
         params: &empty_params2,
-        result_encoding: ResultEncoding::Name,
+        result_encoding: ResultEncoding::Id,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
@@ -207,132 +207,6 @@ async fn insert_returning_local_rows_are_inserted_records() {
         record.fields.get("city").and_then(|v| v.as_str()),
         Some("NYC"),
         "Inserted record must contain city=NYC"
-    );
-}
-
-/// Parity assertion: INSERT…RETURNING with `ResultEncoding::Name` and with
-/// `ResultEncoding::Id` must yield the same logical record.
-///
-/// 1. Insert the same record twice via two separate resolvers.
-/// 2. Both paths run the LOCAL runner (wire mode off — the `WireModeGuard`
-///    is private to `shamir_query_types::wire::codec`, entered only inside
-///    `wire_encode`/`wire_decode`), so `accounting.rs` maps each write row
-///    through `QueryRecord::from(InsertedRecord)` in both cases; the
-///    negotiated `ResultEncoding` only decides wire serialization, not the
-///    local record variant. Numeric `Full`/`Result` rows arise only under
-///    wire mode, which no public API exposes to these tests.
-#[tokio::test]
-async fn insert_returning_id_vs_name_encoding_parity() {
-    // --- Name path resolver ---
-    let resolver_name = setup_resolver().await;
-    let repo_name = repo_of(&resolver_name);
-    let scope_name = users_interner_scope(&repo_name, &["name", "score"]).await;
-    let mut b = Batch::new();
-    b.id(10);
-    b.try_insert(
-        "ins",
-        write::insert("users").row(
-            doc()
-                .set("name", "Bob")
-                .unwrap()
-                .set("score", 99_i64)
-                .unwrap(),
-        ),
-        scope_name.as_ref(),
-    )
-    .unwrap();
-    let req = b.build();
-    let entry = req.queries.get(&OpSlot(0)).unwrap().clone();
-    let params = new_map();
-    let empty_refs = new_map();
-    let mut runner_name = QueryRunner {
-        resolver: &resolver_name,
-        admin: None,
-        invoker: None,
-        tx: None,
-        actor: Actor::System,
-        db_name: "test",
-        depth: 0,
-        params: &params,
-        result_encoding: ResultEncoding::Name,
-        scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
-        pending_shape: None,
-    };
-    let result_name = runner_name
-        .run_with_wait("ins", &entry, &empty_refs, None)
-        .await
-        .unwrap();
-
-    assert_eq!(result_name.records.len(), 1);
-    // Local runner (wire mode off): the row is the write-record shape.
-    let name_qv = match &result_name.records[0] {
-        QueryRecord::Inserted(rec) => rec.fields.clone(),
-        other => panic!("local write with ResultEncoding::Name must yield Inserted, got {other:?}"),
-    };
-    assert_eq!(
-        name_qv.get("name").and_then(|v| v.as_str()),
-        Some("Bob"),
-        "Name path must expose name=Bob"
-    );
-
-    // --- Id path resolver (fresh resolver so interner is independent) ---
-    let resolver_id = setup_resolver().await;
-    let repo_id = repo_of(&resolver_id);
-    let scope_id = users_interner_scope(&repo_id, &["name", "score"]).await;
-    let mut b2 = Batch::new();
-    b2.id(11);
-    b2.try_insert(
-        "ins",
-        write::insert("users").row(
-            doc()
-                .set("name", "Bob")
-                .unwrap()
-                .set("score", 99_i64)
-                .unwrap(),
-        ),
-        scope_id.as_ref(),
-    )
-    .unwrap();
-    let req2 = b2.build();
-    let entry2 = req2.queries.get(&OpSlot(0)).unwrap().clone();
-    let params2 = new_map();
-    let empty_refs2 = new_map();
-    let mut runner_id = QueryRunner {
-        resolver: &resolver_id,
-        admin: None,
-        invoker: None,
-        tx: None,
-        actor: Actor::System,
-        db_name: "test",
-        depth: 0,
-        params: &params2,
-        result_encoding: ResultEncoding::Id,
-        scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
-        pending_shape: None,
-    };
-    let result_id = runner_id
-        .run_with_wait("ins", &entry2, &empty_refs2, None)
-        .await
-        .unwrap();
-
-    assert_eq!(result_id.records.len(), 1);
-    // Local runner (wire mode off): the Id-negotiated path is ALSO the
-    // `Inserted` write-record shape — parity is over the same variant.
-    let id_qv = match &result_id.records[0] {
-        QueryRecord::Inserted(rec) => rec.fields.clone(),
-        other => panic!("local write with ResultEncoding::Id must yield Inserted, got {other:?}"),
-    };
-
-    // Parity: both paths must yield the same logical field values.
-    assert_eq!(
-        id_qv.get("name").and_then(|v| v.as_str()),
-        name_qv.get("name").and_then(|v| v.as_str()),
-        "name field must match between Id and Name paths"
-    );
-    assert_eq!(
-        id_qv.get("score").and_then(|v| v.as_i64()),
-        name_qv.get("score").and_then(|v| v.as_i64()),
-        "score field must match between Id and Name paths"
     );
 }
 

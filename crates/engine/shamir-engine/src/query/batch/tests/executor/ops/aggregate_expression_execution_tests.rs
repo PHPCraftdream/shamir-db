@@ -60,6 +60,17 @@ fn colf(scope: &dyn FieldResolver, name: &str) -> FilterValue {
 
 /// Op-slot reference to row 0's field, resolved through the scope
 /// (the textual `"[0].m"` form's numeric-slot equivalent).
+///
+/// Row-shape note (proven, not assumed): under `Batch::build`'s
+/// `ResultEncoding::Id`, a plain `select::field` producer row comes back as
+/// `QueryRecord::IdBytes` (`read/dispatch/paged.rs` — both the Borrowed and
+/// the re-encoded Owned branch; the Owned branch re-encodes to the same
+/// id-keyed msgpack, so borrowed vs owned storage makes no difference); no
+/// production batch-read path constructs `QueryRecord::Projection`.
+/// `ref_nav` refuses IdBytes for every step, so in-process ID-wire
+/// navigation over these rows yields typed absence today; the field-keyed
+/// tail documents the intended ID-wire design, pending a production path
+/// that makes id-keyed producer rows navigable.
 fn qref_row0_field(slot: u64, scope: &dyn FieldResolver, field: &str) -> FilterValue {
     val::qref(
         slot,

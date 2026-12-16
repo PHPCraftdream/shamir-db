@@ -539,7 +539,7 @@ async fn query_runner_call_with_tx_none_passes_guard() {
         db_name: "test",
         depth: 0,
         params: &empty_params,
-        result_encoding: ResultEncoding::Name,
+        result_encoding: ResultEncoding::Id,
         scope: &ExecScope::from_duration(&BatchLimits::default(), std::time::Duration::MAX),
         pending_shape: None,
     };
