@@ -9,7 +9,6 @@ use crate::shamir_db::ShamirDb;
 mod admission;
 use admission::err_code;
 
-
 /// F-17 (#810) — Stamp the server-computed `keyset_safe` proof onto each
 /// rule in `new_rules` right before persisting.
 ///

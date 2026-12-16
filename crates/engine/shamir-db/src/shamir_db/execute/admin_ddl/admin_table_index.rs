@@ -9,7 +9,6 @@ use shamir_types::mpack;
 use super::admin_dispatch::ShamirAdminExecutor;
 use super::helpers::{admin_result, apply_table_retention};
 
-
 impl ShamirAdminExecutor {
     pub(super) async fn handle_create_table(
         &self,
@@ -565,5 +564,4 @@ impl ShamirAdminExecutor {
             "sorted": @(QueryValue::Bool(op.sorted)),
         })))
     }
-
 }

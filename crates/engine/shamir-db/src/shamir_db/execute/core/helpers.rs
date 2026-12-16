@@ -430,15 +430,14 @@ pub(super) fn navigate_dval(dval: &DVal, steps: &[NavStep]) -> Option<DVal> {
             (NavStep::Identity, _) => current,
             (NavStep::Field(id), DVal::Map(entries)) => entries.get(id)?.clone(),
             (NavStep::Index(_) | NavStep::IndexFromEnd(_), DVal::Array(items)) => {
-                let idx = usize::try_from(match step {
-                    NavStep::Index(i) => *i,
+                let idx = match step {
+                    NavStep::Index(i) => usize::try_from(*i).ok()?,
                     NavStep::IndexFromEnd(n) => {
                         let off = usize::try_from(n.unsigned_abs()).ok()?;
                         items.len().checked_sub(off)?
                     }
                     _ => unreachable!("arm guarded"),
-                })
-                .ok()?;
+                };
                 items.get(idx)?.clone()
             }
             (NavStep::All, DVal::Array(items)) => DVal::Array(items.clone()),

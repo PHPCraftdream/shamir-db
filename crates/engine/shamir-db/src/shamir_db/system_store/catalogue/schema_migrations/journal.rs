@@ -836,7 +836,7 @@ fn next_sequence(sequence: u64) -> DbResult<QueryValue> {
         .ok_or_else(|| DbError::Internal("schema migration event sequence overflow".into()))
 }
 
-fn control_key(identity: DatabaseIdentity) -> String {
+pub(super) fn control_key(identity: DatabaseIdentity) -> String {
     format!("control/{identity}")
 }
 
@@ -868,4 +868,3 @@ fn control_fields(
     fields.insert("state".into(), QueryValue::Str(state.to_owned()));
     fields
 }
-
