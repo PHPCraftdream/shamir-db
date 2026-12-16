@@ -763,15 +763,19 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
         (wr_b.affected, committed)
     });
 
+    // Both writers must reach a FULL commit while the externally held commit
+    // guard is still owned by this task — a hang/timeout here IS the failure
+    // signal (the writers took the commit lock we hold).
     let joined = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         futures::future::join(task_a, task_b),
     )
     .await
     .expect(
-        "both non-CAS Snapshot commits to different keys must complete promptly \
-         (no commit_lock serialization) — a hang here would indicate the FG-7 \
-         CRIT-4 guard widening incorrectly took the lock for an empty cas_set",
+        "both non-CAS Snapshot commits to different keys must complete while \
+         the commit_lock is held externally — a hang here proves the writer \
+         path took the commit gate (CRIT-4 guard widened incorrectly / \
+         serialization returned)",
     );
     let (res_a, res_b) = joined;
     // Each writer's OWN WriteResult is the per-writer oracle: the update
@@ -791,4 +795,7 @@ async fn non_cas_snapshot_writes_to_different_keys_do_not_serialize() {
     );
     commit_a.expect("writer a must commit");
     commit_b.expect("writer b must commit");
+    // Release the externally held commit gate only after the proof is done;
+    // the guard was held across the writers' entire lifetime by design.
+    drop(commit_guard);
 }

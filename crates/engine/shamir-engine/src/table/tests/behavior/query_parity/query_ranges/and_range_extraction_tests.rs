@@ -117,12 +117,20 @@ async fn scope(tbl: &crate::table::TableManager) -> std::rc::Rc<dyn FieldResolve
     std::rc::Rc::new(LocalFieldDictionary::from_pairs(pairs).unwrap())
 }
 
-/// Extract the `x` field (i64) from each record, sort, and return.
+/// Extract the `x` field (i64) from every record, sort, and return.
+///
+/// Refuses to silently drop rows: every nonempty query record must yield
+/// exactly one `x` value — a `filter_map` here would let a shape change
+/// (rows losing their `x` field) shrink BOTH sides to empty and compare
+/// equal vacuously.
 fn sorted_x_values(result: &crate::query::read::QueryResult) -> Vec<i64> {
     let mut xs: Vec<i64> = result
         .records
         .iter()
-        .filter_map(|r| r.get_value_i64("x"))
+        .map(|r| {
+            r.get_value_i64("x")
+                .unwrap_or_else(|| panic!("every record must carry an 'x' field, got {r:?}"))
+        })
         .collect();
     xs.sort();
     xs
@@ -225,14 +233,40 @@ async fn and_range_extraction_byte_identical_full_scan() {
 
         assert_eq!(xs_idx, xs_ref, "trial {trial}: x-value sets diverge");
 
-        // The indexed table should use the sorted index (not full scan).
-        if let Some(ref stats) = res_idx.stats {
-            if let Some(ref used) = stats.index_used {
-                assert!(
-                    used.contains("sorted_idx_"),
-                    "trial {trial}: expected sorted_idx usage, got {used:?}"
-                );
-            }
+        // The extraction must have one value per nonempty query record —
+        // two EMPTY extractions must never compare equal vacuously: every
+        // trial's range [lo, hi] intersects the fixture's populated `x`
+        // domain (0..=200), so both sides must be nonempty.
+        assert_eq!(
+            xs_idx.len(),
+            res_idx.records.len(),
+            "trial {trial}: extracted x values must be 1:1 with records"
+        );
+        assert!(
+            !xs_idx.is_empty(),
+            "trial {trial}: range [{lo}, {hi}] must match at least one row in the \
+             populated fixture (empty-vs-empty would prove nothing)"
+        );
+        // The actual range result must honor the extracted bounds.
+        assert!(
+            xs_idx.first().is_some_and(|&x| x >= lo) && xs_idx.last().is_some_and(|&x| x <= hi),
+            "trial {trial}: returned x values must lie inside the queried range \
+             [{lo}, {hi}] (min={:?}, max={:?})",
+            xs_idx.first(),
+            xs_idx.last()
+        );
+
+        // The indexed table must report stats; when an index marker is
+        // present it must be the sorted index (not full scan).
+        let stats = res_idx
+            .stats
+            .as_ref()
+            .unwrap_or_else(|| panic!("trial {trial}: indexed read must report stats"));
+        if let Some(used) = stats.index_used.as_deref() {
+            assert!(
+                used.contains("sorted_idx_"),
+                "trial {trial}: expected sorted_idx usage, got {used:?}"
+            );
         }
     }
 }
