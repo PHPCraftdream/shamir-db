@@ -166,12 +166,18 @@ impl FacadeDbGateway {
         repo: &str,
         doc: &QueryValue,
     ) -> Result<shamir_query_types::write::ByteBuf, DbGatewayError> {
-        let repo_instance = self.repo_instance(repo).await?;
+        let repo_instance = self
+            .repo_instance(repo)
+            .await
+            .map_err(DbGatewayError::Execution)?;
         let mgr = repo_instance
             .repo_interner()
             .await
-            .map_err(|e| e.to_string())?;
-        let interner = mgr.get().await.map_err(|e| e.to_string())?;
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
+        let interner = mgr
+            .get()
+            .await
+            .map_err(|e| DbGatewayError::Execution(e.to_string()))?;
         let intern_key =
             |name: &str| shamir_types::codecs::interned::common::intern_string_key(interner, name);
         shamir_types::codecs::interned::query_value_to_storage_bytes(doc, &intern_key)
@@ -364,11 +370,16 @@ impl DbGateway for FacadeDbGateway {
         table: &str,
         key: QueryValue,
     ) -> Result<Option<QueryValue>, DbGatewayError> {
-        let scope = self
-            .field_resolver(repo, &Self::filter_fields(&key))
-            .await
-            .map_err(DbGatewayError::Execution)?;
-        let filter = Self::key_to_filter(&scope, &key).map_err(DbGatewayError::Execution)?;
+        // `field_resolver` returns an `Rc<dyn FieldResolver>` (non-`Send`);
+        // scope it so it is dropped before the first `.await` and the
+        // `#[async_trait]` future stays `Send`.
+        let filter = {
+            let scope = self
+                .field_resolver(repo, &Self::filter_fields(&key))
+                .await
+                .map_err(DbGatewayError::Execution)?;
+            Self::key_to_filter(&scope, &key).map_err(DbGatewayError::Execution)?
+        };
         let query = Self::read_query(repo, table, filter).map_err(DbGatewayError::Execution)?;
         let request = self
             .request(repo, "r", BatchOp::Read(query))

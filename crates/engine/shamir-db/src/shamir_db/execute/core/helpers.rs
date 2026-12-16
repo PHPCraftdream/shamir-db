@@ -402,7 +402,11 @@ pub(super) fn filter_value_to_query_value(
         | FilterValue::FnCall { .. }
         | FilterValue::Expr { .. }
         | FilterValue::Cond { .. }
-        | FilterValue::Param { .. }) => {
+        | FilterValue::Param { .. }
+        | FilterValue::LiteralKey { .. }
+        | FilterValue::Navigation { .. }
+        | FilterValue::LiteralDocument { .. }
+        | FilterValue::Reactive { .. }) => {
             log::warn!(
                 "Call param resolver: {:?} marker is not supported here \
                  (no record context for $ref/$fn/$expr/$cond) — collapsing to \
@@ -429,7 +433,8 @@ pub(super) fn navigate_dval(dval: &DVal, steps: &[NavStep]) -> Option<DVal> {
                 let idx = usize::try_from(match step {
                     NavStep::Index(i) => *i,
                     NavStep::IndexFromEnd(n) => {
-                        items.len().checked_sub_signed(n.unsigned_abs() as i64)? as u64
+                        let off = usize::try_from(n.unsigned_abs()).ok()?;
+                        items.len().checked_sub(off)?
                     }
                     _ => unreachable!("arm guarded"),
                 })

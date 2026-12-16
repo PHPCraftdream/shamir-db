@@ -473,10 +473,19 @@ impl SystemStore {
             fields.shift_remove("rename_from_store_id");
         }
         let destination_doc = QueryValue::Map(fields);
+        let (key_dval, value_dval) = match (
+            dval_from_qv(&table, &table_catalogue_key(db_name, repo_name, to)).await,
+            dval_from_qv(&table, &destination_doc).await,
+        ) {
+            (Ok(key), Ok(value)) => (key, value),
+            (Err(error), _) | (_, Err(error)) => {
+                return RenamePersistOutcome::NotCommitted(error)
+            }
+        };
         let destination_op = crate::query::write::SetOp {
             set: crate::query::TableRef::new(TABLE_TABLES),
-            key: dval_from_qv(&table, &table_catalogue_key(db_name, repo_name, to)).await?,
-            value: dval_from_qv(&table, &destination_doc).await?,
+            key: key_dval,
+            value: value_dval,
         };
         let source_op = crate::query::write::DeleteOp {
             delete_from: crate::query::TableRef::new(TABLE_TABLES),

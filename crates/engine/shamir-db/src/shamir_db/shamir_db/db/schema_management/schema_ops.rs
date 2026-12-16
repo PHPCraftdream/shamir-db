@@ -1,31 +1,14 @@
-//! Declarative schema storage + interning — Phase A2.
-//!
-//! Ties together the table catalogue (`system_store`), the repo interner,
-//! and the validator registry to persist, compile, and bind declarative
-//! schemas.
-//!
-//! Key entry points:
-//! - [`parse_schema`] — de-intern a persisted `List[Map]` schema into
-//!   `Vec<FieldRule>` (used by boot-pass and DDL).
-//! - [`ShamirDb::compile_table_schema`] — register + auto-bind a
-//!   declarative schema validator for one table.
-//! - The boot-pass in `core.rs::init` calls [`ShamirDb::boot_compile_schemas`]
-//!   after `load_validators` to materialise all persisted declarative schemas.
+//! `ShamirDb` schema integration: validator compile/bind, activation and
+//! boot-pass. Split from the former `schema_management.rs`.
 
 use std::sync::Arc;
 
+use crate::shamir_db::shamir_db::ShamirDb;
 use crate::{DbError, DbResult};
-use shamir_engine::query::filter::{query_value_to_filter_value as qv_to_fv_literal, FilterValue};
 use shamir_engine::repo::RepoWritePermit;
-use shamir_engine::validator::schema::constraints::{Constraints, Num};
-use shamir_engine::validator::schema::type_tag::TypeTag;
-use shamir_engine::validator::schema::{
-    CompareOp, CrossFieldCompare, FieldRule, FkAction, SchemaValidator,
-};
+use shamir_engine::validator::schema::{FieldRule, SchemaValidator};
 use shamir_engine::validator::{RecordValidator, ValidatorBinding, WriteOp};
-use shamir_types::core::interner::Interner;
 use shamir_types::types::record_id::RecordId;
-use shamir_types::types::value::QueryValue;
 
 use super::super::ShamirDb;
 
