@@ -4,14 +4,10 @@
 use shamir_query_types::filter::{Cond, Filter, FilterValue};
 use shamir_query_types::read::{FieldId, IdPath};
 
-use crate::dict::{DictError, FieldResolver};
 use crate::val::*;
 
 /// Deterministic test dictionary: every spelling maps to a stable nonzero
 /// `FieldId` (FNV-1a), mirroring a repo-published dump without network I/O.
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
-
 fn fid(name: &str) -> FieldId {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in name.bytes() {
@@ -23,12 +19,6 @@ fn fid(name: &str) -> FieldId {
 
 fn path(segments: &[&str]) -> IdPath {
     IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path")
-}
-
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
 }
 
 /// `$cond` payloads embed a `Filter` whose `IdPath` refuses the named

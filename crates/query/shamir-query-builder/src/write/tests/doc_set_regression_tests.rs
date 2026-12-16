@@ -10,8 +10,6 @@
 //!   round-trip produced (for converter-supported values, both produce the
 //!   same `QueryValue`).
 
-use std::rc::Rc;
-
 use shamir_query_types::filter::{Cond, Filter, FilterValue, FnCall, MAX_FILTER_DEPTH};
 use shamir_query_types::read::{FieldId, IdPath};
 use shamir_query_types::write::DVal;
@@ -38,10 +36,6 @@ impl FieldResolver for TestDict {
     fn field(&self, name: &str) -> Result<FieldId, DictError> {
         Ok(fid(name))
     }
-}
-
-fn scope() -> Rc<dyn FieldResolver> {
-    Rc::new(TestDict)
 }
 
 fn sc() -> &'static dyn FieldResolver {

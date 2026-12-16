@@ -18,13 +18,8 @@ use shamir_query_types::TableRef;
 
 use crate::batch::build_error::BuildError;
 use crate::batch::Batch;
-use crate::dict::{DictError, FieldResolver};
 use shamir_query_types::filter::{Cond, Filter, FilterValue, FnCall};
 use shamir_query_types::read::FieldId;
-
-/// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
-#[derive(Debug, Clone, Copy, Default)]
-struct TestDict;
 
 fn fid(name: &str) -> FieldId {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -33,16 +28,6 @@ fn fid(name: &str) -> FieldId {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     FieldId::new(hash).expect("FNV-1a hash must be nonzero")
-}
-
-impl FieldResolver for TestDict {
-    fn field(&self, name: &str) -> Result<FieldId, DictError> {
-        Ok(fid(name))
-    }
-}
-
-fn scope() -> &'static dyn FieldResolver {
-    &TestDict
 }
 
 fn set_op_with_value(value: DVal) -> SetOp {
@@ -62,9 +47,10 @@ fn rv_query_builder_224ef7b1_literal_query_key_map_is_not_a_marker() {
     // but a plain multi-key literal `DVal::Map` must not be walked for refs.
     // Here: an executable `$fn` marker is embedded; its args carry no refs,
     // so try_build must succeed without an UnknownAlias.
-    let mut args: Vec<FilterValue> = Vec::new();
-    args.push(FilterValue::String("@missing".to_string()));
-    args.push(FilterValue::Int(1));
+    let args: Vec<FilterValue> = vec![
+        FilterValue::String("@missing".to_string()),
+        FilterValue::Int(1),
+    ];
     let m: TMap<FieldId, DVal> = {
         let mut out = new_map();
         out.insert(

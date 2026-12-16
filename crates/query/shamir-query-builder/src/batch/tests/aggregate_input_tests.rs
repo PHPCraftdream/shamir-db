@@ -1,6 +1,6 @@
 use shamir_query_types::batch::planner::BatchPlanner;
 use shamir_query_types::batch::{BatchError, BatchLimits, EdgeKind};
-use shamir_query_types::read::{FieldId, IdPath, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot};
 
 use crate::batch::{Batch, BuildError};
 use crate::dict::{DictError, FieldResolver};
@@ -23,10 +23,6 @@ fn fid(name: &str) -> FieldId {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     FieldId::new(hash).expect("FNV-1a hash must be nonzero")
-}
-
-fn path(segments: &[&str]) -> IdPath {
-    IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path")
 }
 
 impl FieldResolver for TestDict {

@@ -2,7 +2,7 @@
 //! verified against exact wire shape and round-tripped through msgpack.
 
 use shamir_query_types::filter::{FilterExpr, FilterExprOp, FilterValue};
-use shamir_query_types::read::{FieldId, IdPath};
+use shamir_query_types::read::FieldId;
 
 use crate::dict::{DictError, FieldResolver};
 use crate::val::*;
@@ -19,10 +19,6 @@ fn fid(name: &str) -> FieldId {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     FieldId::new(hash).expect("FNV-1a hash must be nonzero")
-}
-
-fn path(segments: &[&str]) -> IdPath {
-    IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path")
 }
 
 impl FieldResolver for TestDict {

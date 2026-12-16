@@ -13,7 +13,7 @@ use crate::write::BuilderError;
 
 use crate::ddl::tests::helpers::roundtrip;
 
-use shamir_query_types::read::{FieldId, IdPath, OpSlot};
+use shamir_query_types::read::{FieldId, OpSlot};
 use std::rc::Rc;
 
 /// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
@@ -36,10 +36,6 @@ impl crate::dict::FieldResolver for TestDict {
 
 fn scope() -> Rc<dyn crate::dict::FieldResolver> {
     Rc::new(TestDict)
-}
-
-fn id_path(segments: &[&str]) -> IdPath {
-    IdPath::new(segments.iter().map(|s| fid(s)).collect()).expect("nonempty path")
 }
 
 // ============================================================================

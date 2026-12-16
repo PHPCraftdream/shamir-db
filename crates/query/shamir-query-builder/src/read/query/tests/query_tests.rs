@@ -91,13 +91,6 @@ pub(super) fn assert_wire(rq: ReadQuery, expected: ReadQuery) {
     assert_eq!(again, bytes, "round-trip mismatch");
 }
 
-fn all_select() -> Select {
-    Select {
-        items: vec![SelectItem::All],
-        distinct: false,
-    }
-}
-
 fn select_items(items: Vec<SelectItem>) -> Select {
     Select {
         items,

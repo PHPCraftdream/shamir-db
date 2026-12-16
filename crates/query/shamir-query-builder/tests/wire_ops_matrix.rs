@@ -245,25 +245,6 @@ fn rust_atomic_abort_request() -> BatchRequest {
     batch.build()
 }
 
-fn decoded(wire: &Value, request: bool) -> (Value, Value) {
-    let bytes = rmp_serde::to_vec_named(wire).expect("encode fixture");
-    if request {
-        let json: BatchRequest = serde_json::from_value(wire.clone()).expect("JSON request");
-        let msgpack: BatchRequest = rmp_serde::from_slice(&bytes).expect("msgpack request");
-        (
-            serde_json::to_value(json).unwrap(),
-            serde_json::to_value(msgpack).unwrap(),
-        )
-    } else {
-        let json: BatchOp = serde_json::from_value(wire.clone()).expect("JSON op");
-        let msgpack: BatchOp = rmp_serde::from_slice(&bytes).expect("msgpack op");
-        (
-            serde_json::to_value(json).unwrap(),
-            serde_json::to_value(msgpack).unwrap(),
-        )
-    }
-}
-
 // The #2196 get-or-create op must lower textual conflict targets through
 // the dictionary scope and encode the row as one id-keyed storage record.
 #[test]

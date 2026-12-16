@@ -5,7 +5,6 @@ use shamir_query_types::read::{FieldId, SelectItem};
 
 use crate::dict::{DictError, FieldResolver};
 use crate::{select, val};
-use std::rc::Rc;
 
 /// Deterministic test dictionary (FNV-1a spelling → stable nonzero id).
 #[derive(Debug, Clone, Copy, Default)]
@@ -24,10 +23,6 @@ impl FieldResolver for TestDict {
     fn field(&self, name: &str) -> Result<FieldId, DictError> {
         Ok(fid(name))
     }
-}
-
-fn scope() -> Rc<dyn FieldResolver> {
-    Rc::new(TestDict)
 }
 
 fn s() -> &'static dyn FieldResolver {
