@@ -7,9 +7,9 @@
 use shamir_types::types::value::Value;
 
 use crate::ops::subscription_wire::{
-    KEYS_TAG, REACTIVE_ERROR_TAG, REACTIVE_SUCCESS_TAG, RECORDS_TAG, ReactiveError,
-    SubscriptionData, SubscriptionDataOp, SubscriptionRecord, SubscriptionWireError,
-    decode_subscription_data, encode_subscription_data,
+    decode_subscription_data, encode_subscription_data, ReactiveError, SubscriptionData,
+    SubscriptionDataOp, SubscriptionRecord, SubscriptionWireError, KEYS_TAG, REACTIVE_ERROR_TAG,
+    REACTIVE_SUCCESS_TAG, RECORDS_TAG,
 };
 
 /// §2 row "Live Records": users put k=42 v7.
