@@ -834,8 +834,8 @@ fn batch_response_interner_delta_omitted_when_empty() {
     };
     let qv = to_qv(&resp);
     assert!(
-        qv.get("interner_delta").is_none(),
-        "empty interner_delta must be omitted: {qv:?}"
+        numeric_member(&qv, 6).is_none(),
+        "tombstoned member 6 interner_delta must be omitted when empty: {qv:?}"
     );
     let back: BatchResponse = from_qv(qv);
     assert_eq!(resp, back);

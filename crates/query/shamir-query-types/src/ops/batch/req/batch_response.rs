@@ -235,7 +235,16 @@ impl<'de> Visitor<'de> for ResponseVisitor {
                             .collect(),
                     )
                 }
-                3 => edge_provenance = Some(map.next_value::<SlotMap<SlotMap<EdgeKind>>>()?.0),
+                3 => {
+                    edge_provenance = Some(
+                        map.next_value::<SlotMap<SlotMap<EdgeKind>>>()?
+                            .0
+                             .0
+                            .into_iter()
+                            .map(|(k, SlotMap(inner))| (k, inner))
+                            .collect(),
+                    )
+                }
                 4 => execution_time_us = Some(map.next_value::<StrictU64>()?.0),
                 5 => transaction = Some(map.next_value()?),
                 // Tombstoned member: refused, never treated as unknown
