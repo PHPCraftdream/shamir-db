@@ -204,7 +204,7 @@ async fn unique_btree_v2_blocks_without_effect() {
     let (domain, mgr) = make_manager("adm-unique-btree-v2").await;
     let interner = mgr.interner().get().await.unwrap();
     interner.touch_ind("email").unwrap();
-    let email_path = filter_field_target::id_path(&interner, "email");
+    let email_path = filter_field_target::id_path(interner, "email");
     let op = shamir_query_types::admin::CreateIndexOp {
         create_index: "uniq_email".into(),
         table: "t".into(),
@@ -234,7 +234,7 @@ async fn create_index_v2_blocks_without_effect() {
     let (domain, mgr) = make_manager("adm-create-index2").await;
     let interner = mgr.interner().get().await.unwrap();
     interner.touch_ind("name").unwrap();
-    let name_path = filter_field_target::id_path(&interner, "name");
+    let name_path = filter_field_target::id_path(interner, "name");
     let op = shamir_query_types::admin::CreateIndexOp {
         create_index: "lower_name".into(),
         table: "t".into(),
@@ -264,7 +264,7 @@ async fn drop_index2_blocks_without_effect() {
     let (domain, mgr) = make_manager("adm-drop-index2").await;
     let interner = mgr.interner().get().await.unwrap();
     interner.touch_ind("name").unwrap();
-    let name_path = filter_field_target::id_path(&interner, "name");
+    let name_path = filter_field_target::id_path(interner, "name");
     let op = shamir_query_types::admin::CreateIndexOp {
         create_index: "lower_name".into(),
         table: "t".into(),

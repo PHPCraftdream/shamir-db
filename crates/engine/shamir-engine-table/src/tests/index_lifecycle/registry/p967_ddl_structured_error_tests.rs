@@ -237,12 +237,12 @@ async fn rv_index_2ba3b945_functional_planner_propagates_scan_io() {
         shamir_query_builder::filter::computed(&scope, "lower", "email", "eq", "alice").unwrap();
     let interner = mgr.interner().get().await.unwrap();
     assert!(mgr
-        .try_plan_index2(&filter, &interner)
+        .try_plan_index2(&filter, interner)
         .await
         .unwrap()
         .is_some());
     faulty.scan_armed.store(true, Ordering::SeqCst);
-    let result = mgr.try_plan_index2(&filter, &interner).await;
+    let result = mgr.try_plan_index2(&filter, interner).await;
     assert!(matches!(
         result,
         Err(DbError::Io(ref io))

@@ -631,7 +631,7 @@ async fn f58_post_check_catches_mid_scan_delete() {
     let tbl_r = tbl.clone();
     let read_handle = tokio::spawn(async move {
         let interner = tbl_r.interner().get().await.unwrap();
-        let q = seek_query_asc(&interner, i64::MIN, 3, pinned, None);
+        let q = seek_query_asc(interner, i64::MIN, 3, pinned, None);
         let refs = new_map();
         let ctx = FilterContext::new(interner, &refs);
         tbl_r.read(&q, &ctx).await.unwrap()

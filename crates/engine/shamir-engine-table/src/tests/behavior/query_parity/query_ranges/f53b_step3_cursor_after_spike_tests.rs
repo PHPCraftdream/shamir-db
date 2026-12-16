@@ -426,7 +426,7 @@ async fn negative_gate_failure_mid_lifetime_must_not_page_one_forever() {
     let page_size = 10u64;
 
     // ── Page 1: the fast arm fires. ──────────────────────────────────────
-    let p1 = naive_after_fetch(&tbl, &interner, &ctx, pinned, i64::MIN, None, page_size).await;
+    let p1 = naive_after_fetch(&tbl, interner, &ctx, pinned, i64::MIN, None, page_size).await;
     let label1 = p1
         .stats
         .as_ref()
@@ -472,7 +472,7 @@ async fn negative_gate_failure_mid_lifetime_must_not_page_one_forever() {
     //    fetch_next that unconditionally sends Pagination::After would make.
     let p2_naive = naive_after_fetch(
         &tbl,
-        &interner,
+        interner,
         &ctx,
         pinned,
         last_score_1,

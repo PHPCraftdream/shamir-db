@@ -279,12 +279,12 @@ async fn planner_ready_gate_hides_building_backend() {
     let interner = mgr.interner().get().await.unwrap();
     let filter = Filter::Computed {
         expr_op: "lower".into(),
-        field: filter_field_target::field_target(&interner, "name"),
+        field: filter_field_target::field_target(interner, "name"),
         expr_args: None,
         cmp: "eq".into(),
         value: FilterValue::String("alice".into()),
     };
-    let plan = mgr.try_plan_index2(&filter, &interner).await.unwrap();
+    let plan = mgr.try_plan_index2(&filter, interner).await.unwrap();
     assert!(
         plan.is_none(),
         "a Building backend must be invisible to the planner (got {:?})",
@@ -293,7 +293,7 @@ async fn planner_ready_gate_hides_building_backend() {
 
     // Flip to Ready and verify the planner NOW finds it.
     mgr.index2_registry().set_state(1, IndexState::Ready).await;
-    let plan_ready = mgr.try_plan_index2(&filter, &interner).await.unwrap();
+    let plan_ready = mgr.try_plan_index2(&filter, interner).await.unwrap();
     assert!(
         plan_ready.is_some(),
         "after flipping to Ready, the planner must find the backend"
