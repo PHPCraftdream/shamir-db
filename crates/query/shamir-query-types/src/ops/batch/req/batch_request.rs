@@ -9,7 +9,7 @@ use std::fmt;
 
 use crate::batch::batch_limits::BatchLimits;
 use crate::batch::options::{
-    capped_vec_opt, deserialize_optional_field, IndexVisibility, IsolationLevel, RequestDurability,
+    deserialize_optional_field, IndexVisibility, IsolationLevel, RequestDurability,
 };
 use crate::batch::query_entry::QueryEntry;
 
@@ -166,7 +166,11 @@ impl<'de> Deserialize<'de> for BatchRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BatchRequestWire {
-    /// Client-provided request ID (member 0).
+    /// Member 0. Strictly unsigned: signed integer markers (e.g. `d0 00`
+    /// for zero), floats, strings and bools are refused for the request id —
+    /// Serde's default `u64` callbacks would accept a non-negative signed
+    /// marker by coercion.
+    #[serde(deserialize_with = "deserialize_wire_id")]
     pub id: u64,
 
     /// Member 1 is the retired debug `name` tombstone: refused on decode.
@@ -217,7 +221,7 @@ struct BatchRequestWire {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "capped_vec_opt"
+        deserialize_with = "deserialize_strict_return_only"
     )]
     pub return_only: Option<Vec<OpSlot>>,
 
@@ -407,85 +411,189 @@ where
     deserializer.deserialize_seq(ScopesVisitor).map(Some)
 }
 
+/// Strictly decodes the member 0 request id from an unsigned MessagePack
+/// integer marker (§7: `U` — no signed marker, float, string or bool). Uses
+/// `deserialize_any` so marker provenance is preserved: a signed marker
+/// (`d0`..`d3`) reaches `visit_i*` and is refused instead of coercing a
+/// non-negative value into `u64`.
+fn deserialize_wire_id<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct WireIdVisitor;
+
+    impl serde::de::Visitor<'_> for WireIdVisitor {
+        type Value = u64;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an unsigned request id integer")
+        }
+
+        fn visit_u8<E: serde::de::Error>(self, v: u8) -> Result<Self::Value, E> {
+            Ok(u64::from(v))
+        }
+
+        fn visit_u16<E: serde::de::Error>(self, v: u16) -> Result<Self::Value, E> {
+            Ok(u64::from(v))
+        }
+
+        fn visit_u32<E: serde::de::Error>(self, v: u32) -> Result<Self::Value, E> {
+            Ok(u64::from(v))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_u128<E: serde::de::Error>(self, v: u128) -> Result<Self::Value, E> {
+            u64::try_from(v)
+                .map_err(|_| serde::de::Error::custom("request id out of the unsigned wire range"))
+        }
+    }
+
+    deserializer.deserialize_any(WireIdVisitor)
+}
+
+/// Strict member 9 `return_only`: an optional array of unsigned operation
+/// slot markers, capped at `BatchLimits::CEILING.max_queries` entries.
+/// Each element decodes through the marker-faithful [`StrictOpSlot`] route
+/// so signed markers are refused.
+fn deserialize_strict_return_only<'de, D>(deserializer: D) -> Result<Option<Vec<OpSlot>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct ReturnOnlyVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ReturnOnlyVisitor {
+        type Value = Option<Vec<OpSlot>>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an optional array of unsigned operation slots")
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            struct SlotsVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for SlotsVisitor {
+                type Value = Vec<OpSlot>;
+
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("an array of unsigned operation slots")
+                }
+
+                fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                where
+                    A: serde::de::SeqAccess<'de>,
+                {
+                    let cap = BatchLimits::CEILING.max_queries;
+                    let mut slots = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(cap));
+                    while slots.len() < cap {
+                        let Some(StrictOpSlot(slot)) = seq.next_element::<StrictOpSlot>()? else {
+                            return Ok(slots);
+                        };
+                        slots.push(slot);
+                    }
+                    if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                        return Err(serde::de::Error::invalid_length(
+                            cap + 1,
+                            &"no more than BatchLimits::CEILING.max_queries slots",
+                        ));
+                    }
+                    Ok(slots)
+                }
+            }
+
+            d.deserialize_seq(SlotsVisitor).map(Some)
+        }
+    }
+
+    deserializer.deserialize_option(ReturnOnlyVisitor)
+}
+
+/// Locally strict slot wrapper: unlike a derived key type, its visitor
+/// accepts only unsigned MessagePack integer callbacks, rejecting
+/// signed markers (e.g. `d0 00` for 0), floats, strings, bytes, bools,
+/// nil, sequences and maps via Serde's default visitor errors.
+struct StrictOpSlot(OpSlot);
+
+impl<'de> Deserialize<'de> for StrictOpSlot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SlotVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SlotVisitor {
+            type Value = StrictOpSlot;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an unsigned operation slot integer")
+            }
+
+            fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictOpSlot(OpSlot(u64::from(v))))
+            }
+
+            fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictOpSlot(OpSlot(u64::from(v))))
+            }
+
+            fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictOpSlot(OpSlot(u64::from(v))))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictOpSlot(OpSlot(v)))
+            }
+
+            fn visit_u128<E>(self, v: u128) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                u64::try_from(v)
+                    .map(|v| StrictOpSlot(OpSlot(v)))
+                    .map_err(|_| {
+                        serde::de::Error::invalid_value(
+                            serde::de::Unexpected::Other("an operation slot outside the u64 range"),
+                            &"an unsigned operation slot within u64 range",
+                        )
+                    })
+            }
+        }
+
+        deserializer.deserialize_any(SlotVisitor)
+    }
+}
+
 /// Strict member 7 `queries` slot map: unsigned MessagePack integer keys
-/// only, duplicate slots
-/// refused before any [`BatchRequest`] is returned, and the entry count
-/// capped at `BatchLimits::CEILING.max_queries` before the 1001st value is
-/// decoded. This protects direct typed `wire_decode`, not just the outer
-/// raw preflight.
+/// only, duplicate slots refused before any [`BatchRequest`] is returned,
+/// and the entry count capped at `BatchLimits::CEILING.max_queries` before
+/// the 1001st value is decoded. This protects direct typed `wire_decode`,
+/// not just the outer raw preflight.
 fn deserialize_query_slots<'de, D>(deserializer: D) -> Result<TMap<OpSlot, QueryEntry>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    /// Locally strict key wrapper: unlike a derived key type, its visitor
-    /// accepts only unsigned MessagePack integer callbacks, rejecting
-    /// signed markers (e.g. `d0 00` for 0), floats, strings, bytes, bools,
-    /// nil, sequences and maps via Serde's default visitor errors.
-    struct StrictOpSlot(OpSlot);
-
-    impl<'de> Deserialize<'de> for StrictOpSlot {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            struct SlotVisitor;
-
-            impl<'de> serde::de::Visitor<'de> for SlotVisitor {
-                type Value = StrictOpSlot;
-
-                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str("an unsigned operation slot integer")
-                }
-
-                fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E>
-                where
-                    E: serde::de::Error,
-                {
-                    Ok(StrictOpSlot(OpSlot(u64::from(v))))
-                }
-
-                fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E>
-                where
-                    E: serde::de::Error,
-                {
-                    Ok(StrictOpSlot(OpSlot(u64::from(v))))
-                }
-
-                fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E>
-                where
-                    E: serde::de::Error,
-                {
-                    Ok(StrictOpSlot(OpSlot(u64::from(v))))
-                }
-
-                fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
-                where
-                    E: serde::de::Error,
-                {
-                    Ok(StrictOpSlot(OpSlot(v)))
-                }
-
-                fn visit_u128<E>(self, v: u128) -> Result<Self::Value, E>
-                where
-                    E: serde::de::Error,
-                {
-                    u64::try_from(v)
-                        .map(|v| StrictOpSlot(OpSlot(v)))
-                        .map_err(|_| {
-                            serde::de::Error::invalid_value(
-                                serde::de::Unexpected::Other(
-                                    "an operation slot outside the u64 range",
-                                ),
-                                &"an unsigned operation slot within u64 range",
-                            )
-                        })
-                }
-            }
-
-            deserializer.deserialize_any(SlotVisitor)
-        }
-    }
-
     struct QuerySlotsVisitor;
 
     impl<'de> serde::de::Visitor<'de> for QuerySlotsVisitor {
@@ -531,6 +639,65 @@ where
     deserializer.deserialize_map(QuerySlotsVisitor)
 }
 
+/// A strict MessagePack STR repo name for `ScopeEntry`.
+///
+/// rmp-serde 1.3.1 routes `deserialize_string` through `deserialize_any`:
+/// a BIN payload reaches the visitor's byte callbacks, and serde's stock
+/// `StringVisitor::visit_bytes` silently accepts any valid-UTF-8 byte
+/// buffer, so plain `String` admits a valid-UTF-8 BIN as a repo name.
+/// This seed uses a visitor that implements ONLY the string callbacks and
+/// no byte callbacks: serde's default `visit_bytes`/`visit_byte_buf`
+/// reject BIN outright, and rmp-serde's invalid-UTF-8 STR fallback into
+/// those byte callbacks is likewise rejected (surfaced as
+/// `Error::Utf8Error`). Only a genuine STR marker with valid UTF-8
+/// content decodes.
+struct StrictRepoSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for StrictRepoSeed {
+    type Value = String;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct RepoVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RepoVisitor {
+            type Value = String;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a MessagePack STR repo name")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(v.to_owned())
+            }
+
+            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(v.to_owned())
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(v)
+            }
+            // Deliberately no visit_bytes/visit_byte_buf: serde's defaults
+            // reject them with invalid_type, which is what makes BIN and
+            // invalid-UTF-8 STR unrecoverable here.
+        }
+
+        deserializer.deserialize_string(RepoVisitor)
+    }
+}
+
 /// One wire scope tuple, decoded strictly into a [`ScopeTable`].
 struct ScopeEntry(ScopeTable);
 
@@ -552,7 +719,7 @@ impl<'de> Deserialize<'de> for ScopeEntry {
             where
                 A: serde::de::SeqAccess<'de>,
             {
-                let repo: String = seq.next_element()?.ok_or_else(|| {
+                let repo = seq.next_element_seed(StrictRepoSeed)?.ok_or_else(|| {
                     serde::de::Error::custom("scope tuple must have exactly two members")
                 })?;
                 let incarnation: Inc16 = seq.next_element()?.ok_or_else(|| {
@@ -574,7 +741,14 @@ impl<'de> Deserialize<'de> for ScopeEntry {
     }
 }
 
-/// A strict MessagePack BIN of exactly 16 bytes (`Inc`).
+/// A MessagePack BIN of exactly 16 bytes (`Inc`) — best-effort strict.
+///
+/// NOTE: rmp-serde 1.3.1's `read_str_data` falls back to the visitor's
+/// byte callbacks when a STR payload is not valid UTF-8, so a
+/// 16-byte *invalid-UTF-8* STR is indistinguishable from a real BIN at
+/// this typed DTO layer. Enforcing BIN-marker-only therefore requires a
+/// raw-marker preflight (rmp::decode::read_marker on the raw frame,
+/// outside the serde write set); see Inc16 decode tests.
 struct Inc16(Vec<u8>);
 
 impl<'de> Deserialize<'de> for Inc16 {

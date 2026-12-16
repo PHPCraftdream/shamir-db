@@ -14,9 +14,13 @@ use crate::read::query_result::{QueryResultValue, QueryResultValueKind};
 use crate::wire::codec::wire_decode;
 use crate::wire::db_message::DbResponse;
 
-/// §1 named grant `g` — the legacy value-slot bytes (2 pairs).
-const NAMED_GRANT_HEX: &str =
-    "82b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401";
+/// §1 named grant `g` — the legacy named-shape bytes, extended with a valid
+/// required `sub` and a nil `error` so the refusal is caused by the named
+/// keys themselves (the name rejection), not by missing required members.
+const NAMED_GRANT_HEX: &str = concat!(
+    "84b2737562736372697074696f6e5f6772616e74c3ad736f75726365735f636f756e7401",
+    "a373756207a56572726f72c0",
+);
 /// §2 incomplete marker-only shape.
 const GRANT_INCOMPLETE_HEX: &str = "81098200c30101";
 /// §2 row "active (n=1, sub=7)": `{9: {0: true, 1: 1, 2: 7}}`.
@@ -30,12 +34,13 @@ const GRANT_CAP_FAULT_HEX: &str = "81098300c301010381000a";
 const UNSUBSCRIBE_GRANT_HEX: &str = "810a8200c30107";
 /// §2 max-id unsubscribe: sub_id = u64::MAX as an unsigned `cf`.
 const UNSUBSCRIBE_MAX_HEX: &str = "810a8200c301cfffffffffffffffff";
-/// §2 row "minimal complete Batch": DB root kind 3 (Batch) wrapping
-/// `results["s"]` whose legacy numeric value slot carries the §1 named
-/// `g` bytes; BatchResponse holes 3/5/6 skipped, time 5.
-const MINIMAL_BATCH_HEX_PREFIX: &str = "810381008400070181a17382019004";
-/// §1 named grant `g` again, spliced into the minimal Batch slot.
-const MINIMAL_BATCH_HEX_SUFFIX: &str = "02900405";
+/// §2 row "minimal complete Batch": numeric DB root kind 3 (Batch) wrapping
+/// a numeric `BatchResponse` whose member 1 `results` maps slot 0 to a
+/// numeric `QueryResult` whose member 4 value slot carries the grant union
+/// bytes; execution_plan [] and time 0. Split around the value bytes so the
+/// same envelope serves the positive control and the negative named fixture.
+const NUMERIC_BATCH_HEX_PREFIX: &str = "8103810084000701810082019004";
+const NUMERIC_BATCH_HEX_SUFFIX: &str = "02900400";
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -151,13 +156,50 @@ fn canonical_encoding_reproduces_the_corpus() {
 }
 
 /// §2 row "minimal complete Batch": a legacy named grant-shaped value in
-/// the numeric result-record slot must be refused by the wire decoder.
+/// the numeric result-record slot is preserved by the generic reply decode
+/// (the value stays `Unresolved`) and must be refused when the slot is
+/// resolved as a grant.
 #[test]
 fn minimal_batch_root_with_legacy_named_grant_slot_is_refused() {
-    let mut bytes = hex(MINIMAL_BATCH_HEX_PREFIX);
+    let mut bytes = hex(NUMERIC_BATCH_HEX_PREFIX);
     bytes.extend_from_slice(&hex(NAMED_GRANT_HEX));
-    bytes.extend_from_slice(&hex(MINIMAL_BATCH_HEX_SUFFIX));
-    assert!(wire_decode::<DbResponse>(&bytes).is_err());
+    bytes.extend_from_slice(&hex(NUMERIC_BATCH_HEX_SUFFIX));
+    let mut reply: DbResponse =
+        wire_decode(&bytes).expect("numeric batch root decodes generically");
+    let DbResponse::Batch { response } = &mut reply else {
+        panic!("expected Batch reply");
+    };
+    let result = response
+        .results
+        .get_mut(&crate::read::OpSlot(0))
+        .expect("slot 0 result");
+    assert!(result.resolve_value(QueryResultValueKind::Grant).is_err());
+}
+
+/// Matching positive control: the same numeric envelope with the active
+/// grant union bytes in the value slot resolves slot 0 as a typed grant.
+#[test]
+fn minimal_batch_root_with_numeric_grant_slot_resolves() {
+    let mut bytes = hex(NUMERIC_BATCH_HEX_PREFIX);
+    bytes.extend_from_slice(&hex(GRANT_ACTIVE_HEX));
+    bytes.extend_from_slice(&hex(NUMERIC_BATCH_HEX_SUFFIX));
+    let mut reply: DbResponse = wire_decode(&bytes).expect("numeric batch root");
+    let DbResponse::Batch { response } = &mut reply else {
+        panic!("expected Batch reply");
+    };
+    let result = response
+        .results
+        .get_mut(&crate::read::OpSlot(0))
+        .expect("slot 0 result");
+    result
+        .resolve_value(QueryResultValueKind::Grant)
+        .expect("grant slot resolves");
+    assert!(matches!(
+        result.value,
+        Some(QueryResultValue::Grant(SubscriptionResultValue::Subscribe(
+            _
+        )))
+    ));
 }
 
 /// §1 legacy named grant-shaped value bytes are refused by the
