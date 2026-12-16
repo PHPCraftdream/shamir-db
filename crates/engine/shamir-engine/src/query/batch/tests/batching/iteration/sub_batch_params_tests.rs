@@ -121,12 +121,12 @@ async fn param_in_insert_values() {
         records
     );
     assert_eq!(
-        records[0].get_value_i64("user_id"),
+        super::support::id_row_i64(&records[0], orders_user_id),
         Some(42),
         "inserted order must have user_id == 42 (from $param 0)"
     );
     assert_eq!(
-        records[0].get_value_str("note"),
+        super::support::id_row_str(&records[0], orders_note).as_deref(),
         Some("order1"),
         "note field must be preserved verbatim"
     );
@@ -201,11 +201,10 @@ async fn param_in_insert_nested() {
         .unwrap();
     let rows = &result(&read_resp, 0).records;
     assert_eq!(rows.len(), 1, "must find the inserted row by label");
-    let row0_qv = rows[0].as_value();
-    let created_by_value = row0_qv
-        .get("meta")
-        .and_then(|m| m.get("created_by"))
-        .and_then(|v| v.as_i64());
+    let created_by_value = super::support::id_row_field(&rows[0], meta)
+        .as_ref()
+        .and_then(|meta_doc| super::support::map_field(meta_doc, created_by))
+        .and_then(rmpv::Value::as_i64);
     assert_eq!(
         created_by_value,
         Some(99),
@@ -335,7 +334,7 @@ async fn sub_batch_bind_user_scalar_resolves_correctly() {
         match_result.records
     );
     assert_eq!(
-        match_result.records[0].get_value_i64("score"),
+        super::support::id_row_i64(&match_result.records[0], score),
         Some(42),
         "the returned record should have score=42"
     );

@@ -150,7 +150,11 @@ async fn sub_batch_runs_and_outer_reads_result() {
         "outer read should see the row inserted by the sub-batch; got {:?}",
         read.records
     );
-    assert_eq!(read.records[0].get_value_str("name"), Some("p3_alice"));
+    assert_eq!(
+        super::support::id_row_str(&read.records[0], name).as_deref(),
+        Some("p3_alice"),
+        "outer read must see the inner batch's numeric name cell",
+    );
 
     // The sub-batch result should be present and have a `value` (the inner
     // results map serialised).
@@ -237,7 +241,7 @@ async fn sub_batch_bind_injects_param() {
         match_result.records
     );
     assert_eq!(
-        match_result.records[0].get_value_i64("score"),
+        super::support::id_row_i64(&match_result.records[0], score),
         Some(42),
         "the returned record should have score=42"
     );
