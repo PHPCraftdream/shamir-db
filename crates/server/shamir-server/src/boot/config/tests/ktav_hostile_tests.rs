@@ -24,7 +24,6 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::config::{Config, ConfigError};
-use crate::tests::boot::config::ktav_edit::edit_value;
 
 const EXAMPLE: &str = include_str!("../../../../../../../deploy/server.example.ktav");
 const SMALL: &str = include_str!("../../../../../../../deploy/server.small.example.ktav");
@@ -316,14 +315,8 @@ fn inflated_scalars_end_in_typed_refusals() {
     ];
     for (idx, (from, to, valid_parse)) in cases.iter().enumerate() {
         assert!(EXAMPLE.contains(from), "producer lacks {}", from);
-        let field = from.split(':').next().expect("field name");
-        let value = to.split(':').nth(1).expect("field value").trim();
-        let path = match field {
-            "memory_kb" => "kdf_defaults.memory_kb",
-            "argon2_concurrent_max" => "argon2_concurrent_max",
-            other => panic!("unexpected inflated field {other}"),
-        };
-        let bytes = edit_value(EXAMPLE, path, &ktav::Value::Integer(value.into()));
+        // Textual: the overflowing number text is the subject, `ktav::edit` refuses it.
+        let bytes = EXAMPLE.replace(from, to);
         let moved = bytes.clone().into_bytes();
         let snapshot = moved.clone();
         let name = format!("inflated-{idx}");
