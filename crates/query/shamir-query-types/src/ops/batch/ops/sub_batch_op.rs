@@ -1,7 +1,8 @@
 //! [`SubBatchOp`] — a nested sub-batch with explicit parameter bindings.
 
-use serde::de::{Deserialize, Deserializer, Error as DeError, MapAccess, Visitor};
+use serde::de::{Deserializer, Error as DeError, MapAccess, Visitor};
 use serde::ser::{Error as SerError, Serializer};
+use serde::Deserialize;
 
 use std::fmt;
 
@@ -47,8 +48,7 @@ impl serde::Serialize for SubBatchOp {
 const DUPLICATE_BIND_SLOT: &str = "duplicate binding slot in sub-batch bind map";
 
 /// Nested `scopes` refusal. Static: no untrusted bytes are echoed.
-const NESTED_SCOPES: &str =
-    "nested sub-batch must not re-declare scopes (§B.6: nested batches inherit the outer scope table)";
+const NESTED_SCOPES: &str = "nested sub-batch must not re-declare scopes (§B.6: nested batches inherit the outer scope table)";
 
 /// The `bind` member as a strict map: every entry must carry a fresh slot.
 struct StrictBind(TMap<BindingSlot, FilterValue>);
@@ -90,17 +90,15 @@ impl<'de> Deserialize<'de> for SubBatchOp {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct SubBatchOpWire {
+            // §B.6: member 13 belongs to the outer request only; the nested
+            // decoder refuses any scopes presence before conversion.
+            #[serde(deserialize_with = "BatchRequest::deserialize_nested")]
             batch: BatchRequest,
             #[serde(default)]
             bind: StrictBind,
         }
 
         let wire = SubBatchOpWire::deserialize(deserializer)?;
-        // §B.6: member 13 belongs to the outer request only; a nested
-        // sub-batch inherits the outer scope table and must not re-declare it.
-        if !wire.batch.scopes.is_empty() {
-            return Err(DeError::custom(NESTED_SCOPES));
-        }
         Ok(SubBatchOp {
             batch: wire.batch,
             bind: wire.bind.0,

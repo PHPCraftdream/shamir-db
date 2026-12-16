@@ -205,6 +205,7 @@ struct BatchRequestWire {
     pub visibility_wait: Option<super::super::VisibilityWait>,
 
     /// Member 7.
+    #[serde(default, deserialize_with = "deserialize_query_slots")]
     pub queries: TMap<OpSlot, QueryEntry>,
 
     /// Member 8.
@@ -231,10 +232,17 @@ struct BatchRequestWire {
     #[serde(default, deserialize_with = "reject_retired_wire_member")]
     retired_result_encoding_tombstone: Option<()>,
 
-    /// Member 13.
+    /// Member 13 is present vs absent on the wire: a nested batch must not
+    /// re-declare scopes even as an empty array (§B.6). Top-level requests
+    /// map absence to an empty public table.
     #[serde(default, deserialize_with = "deserialize_scopes")]
-    pub scopes: Vec<ScopeTable>,
+    pub scopes: Option<Vec<ScopeTable>>,
 }
+
+/// Nested `scopes` refusal (§B.6: a nested batch inherits the outer scope
+/// table and must not re-declare member 13). Static: no untrusted bytes.
+const NESTED_SCOPES: &str =
+    "nested batch must not re-declare scopes (§B.6: nested batches inherit the outer scope table)";
 
 impl BatchRequest {
     fn from_wire(wire: BatchRequestWire) -> Self {
@@ -250,6 +258,7 @@ impl BatchRequest {
             return_all,
             return_only,
             limits,
+            interner_epochs,
             scopes,
             ..
         } = wire;
@@ -265,8 +274,30 @@ impl BatchRequest {
             return_all,
             return_only,
             limits,
-            scopes,
+            interner_epochs,
+            scopes: scopes.unwrap_or_default(),
         }
+    }
+
+    /// Crate-private nested-batch decoder used by [`SubBatchOp`] and
+    /// [`ForEachOp`](crate::batch::ops::ForEachOp): identical numeric gating
+    /// to the top-level wire decoder, plus a §B.6 refusal of any member 13
+    /// presence — even an empty scopes array — because a nested batch always
+    /// inherits the outer scope table.
+    pub(crate) fn deserialize_nested<'de, D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        if !crate::wire::codec::is_wire_mode() {
+            return Err(serde::de::Error::custom(
+                "BatchRequest wire decoding requires numeric wire mode; the named request DTO is not accepted",
+            ));
+        }
+        let wire = BatchRequestWire::deserialize(deserializer)?;
+        if wire.scopes.is_some() {
+            return Err(serde::de::Error::custom(NESTED_SCOPES));
+        }
+        Ok(Self::from_wire(wire))
     }
 }
 
@@ -323,8 +354,10 @@ where
 
 /// Decodes member 13 `scopes` as a strict array of `[repo name, Inc16]`
 /// scope pairs (§B.6), refusing duplicate repo names and bounding the
-/// table at `BatchLimits::CEILING.max_queries` entries.
-fn deserialize_scopes<'de, D>(deserializer: D) -> Result<Vec<ScopeTable>, D::Error>
+/// table at `BatchLimits::CEILING.max_queries` entries. Presence (even an
+/// empty array) is preserved so nested batches can be refused in
+/// [`BatchRequest::deserialize_nested`].
+fn deserialize_scopes<'de, D>(deserializer: D) -> Result<Option<Vec<ScopeTable>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -370,7 +403,131 @@ where
         }
     }
 
-    deserializer.deserialize_seq(ScopesVisitor)
+    deserializer.deserialize_seq(ScopesVisitor).map(Some)
+}
+
+/// Strict member 7 `queries` slot map: unsigned MessagePack integer keys
+/// only, duplicate slots
+/// refused before any [`BatchRequest`] is returned, and the entry count
+/// capped at `BatchLimits::CEILING.max_queries` before the 1001st value is
+/// decoded. This protects direct typed `wire_decode`, not just the outer
+/// raw preflight.
+fn deserialize_query_slots<'de, D>(deserializer: D) -> Result<TMap<OpSlot, QueryEntry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    /// Locally strict key wrapper: unlike a derived key type, its visitor
+    /// accepts only unsigned MessagePack integer callbacks, rejecting
+    /// signed markers (e.g. `d0 00` for 0), floats, strings, bytes, bools,
+    /// nil, sequences and maps via Serde's default visitor errors.
+    struct StrictOpSlot(OpSlot);
+
+    impl<'de> Deserialize<'de> for StrictOpSlot {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct SlotVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for SlotVisitor {
+                type Value = StrictOpSlot;
+
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("an unsigned operation slot integer")
+                }
+
+                fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E>
+                where
+                    E: serde::de::Error,
+                {
+                    Ok(StrictOpSlot(OpSlot(u64::from(v))))
+                }
+
+                fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E>
+                where
+                    E: serde::de::Error,
+                {
+                    Ok(StrictOpSlot(OpSlot(u64::from(v))))
+                }
+
+                fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E>
+                where
+                    E: serde::de::Error,
+                {
+                    Ok(StrictOpSlot(OpSlot(u64::from(v))))
+                }
+
+                fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+                where
+                    E: serde::de::Error,
+                {
+                    Ok(StrictOpSlot(OpSlot(v)))
+                }
+
+                fn visit_u128<E>(self, v: u128) -> Result<Self::Value, E>
+                where
+                    E: serde::de::Error,
+                {
+                    u64::try_from(v)
+                        .map(|v| StrictOpSlot(OpSlot(v)))
+                        .map_err(|_| {
+                            serde::de::Error::invalid_value(
+                                serde::de::Unexpected::Other(
+                                    "an operation slot outside the u64 range",
+                                ),
+                                &"an unsigned operation slot within u64 range",
+                            )
+                        })
+                }
+            }
+
+            deserializer.deserialize_any(SlotVisitor)
+        }
+    }
+
+    struct QuerySlotsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for QuerySlotsVisitor {
+        type Value = TMap<OpSlot, QueryEntry>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a map of unsigned operation slots to query entries")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let cap = BatchLimits::CEILING.max_queries;
+            // Preallocate from the map's actual length hint, clamped to the
+            // ceiling; entry 1001 is refused before it is ever decoded.
+            let mut queries = TMap::default();
+            queries.reserve(map.size_hint().unwrap_or(0).min(cap));
+            while queries.len() < cap {
+                let Some((StrictOpSlot(slot), entry)) =
+                    map.next_entry::<StrictOpSlot, QueryEntry>()?
+                else {
+                    return Ok(queries);
+                };
+                if queries.insert(slot, entry).is_some() {
+                    return Err(serde::de::Error::custom(
+                        "duplicate operation slot in BatchRequest.queries",
+                    ));
+                }
+            }
+            // Ceiling reached: refuse the key of entry 1001 before its value
+            // is decoded, so no untrusted bytes are materialized for it.
+            if map.next_key::<StrictOpSlot>()?.is_some() {
+                return Err(serde::de::Error::invalid_length(
+                    cap + 1,
+                    &"no more than BatchLimits::CEILING.max_queries query slots",
+                ));
+            }
+            Ok(queries)
+        }
+    }
+
+    deserializer.deserialize_map(QuerySlotsVisitor)
 }
 
 /// One wire scope tuple, decoded strictly into a [`ScopeTable`].
@@ -433,7 +590,7 @@ impl<'de> Deserialize<'de> for Inc16 {
                 f.write_str("a 16-byte MessagePack BIN incarnation token")
             }
 
-            fn visit_bytes<E>(self, v: &'de [u8]) -> Result<Self::Value, E>
+            fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
             where
                 E: serde::de::Error,
             {
