@@ -228,10 +228,11 @@
     "hex": "810882000001938101008100118100cd012c"
   },
   {
-    "name": "batch-request-execute-frame-c",
+    "name": "reject-batch-request-tombstoned-result-encoding",
     "family": "batch",
     "type": "BatchRequest",
-    "kind": "accept",
+    "kind": "reject",
+    "error": "decode",
     "hex": "8600c002c20781a177830081008200a57573657273018200910001c201c3038109810091a661637469766508c20a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400c00"
   },
   {
@@ -1156,10 +1157,11 @@
     "nilForm": true
   },
   {
-    "name": "dbrequest-execute-frame-a",
+    "name": "reject-dbrequest-legacy-named-execute-frame",
     "family": "root",
     "type": "DbRequest",
-    "kind": "accept",
+    "kind": "reject",
+    "error": "decode",
     "hex": "810283000401a3646230028600c002c20783a17282008100830092a3686f74a57573657273018200910001c2058100820005010a01c3a169820081018100a5757365727301c3a177830081008200a57573657273018200910001c201c3038109810091a661637469766508c20a8a0032010a021e03ce00a00000040405cd03e806cd271007ce000f424008ce000186a009ce000f42400c00",
     "variant": "execute"
   },

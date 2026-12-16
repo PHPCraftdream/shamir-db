@@ -4,7 +4,7 @@ use crate::admin::{CreateIndexOp, CreateTableOp};
 use crate::batch::{BatchLimits, BatchOp, BatchRequest, BatchResponse, QueryEntry, ResultEncoding};
 use crate::filter::{FieldId, Filter, FilterValue, IdPath};
 use crate::read::ReadQuery;
-use crate::wire::codec::indexed_keys::IndexedKeys;
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::db_message::{DbRequest, DbResponse};
 use serde::{Serialize, Serializer};
 use shamir_collections::TMap;
@@ -18,9 +18,7 @@ fn field_id(value: u64) -> crate::read::FieldId {
 }
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
-    let mut serializer = rmp_serde::Serializer::new(Vec::new());
-    value.serialize(IndexedKeys(&mut serializer)).unwrap();
-    serializer.into_inner()
+    wire_encode(value).expect("numeric wire encode")
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -222,12 +220,44 @@ fn execute_and_batch_production_dtos_match_ci_fixture_bytes() {
         },
     };
     let oracle = fixture()["production_dto_probes"].clone();
+    let execute_legacy = oracle["db_request_execute_nested_filter_create_table_index"]
+        ["encoded_hex"]
+        .as_str()
+        .expect("legacy CI fixture bytes");
+    let legacy_bytes: Vec<u8> = execute_legacy
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
     assert_eq!(
-        Some(hex(&encode(&execute)).as_str()),
-        oracle["db_request_execute_nested_filter_create_table_index"]["encoded_hex"].as_str()
+        rmp_serde::to_vec_named(&execute).unwrap(),
+        legacy_bytes,
+        "the fixture must still describe this legacy named Execute DTO"
     );
+    assert!(
+        wire_decode::<DbRequest>(&legacy_bytes).is_err(),
+        "the old named Select/BatchOp fixture is refused by the numeric decoder"
+    );
+    // Independent hand-derived minimal numeric oracle: Ping is unit variant
+    // 0, represented by its bare root id. This keeps a production-root byte
+    // check independent of the serializer while the legacy Execute fixture
+    // remains an explicit refusal probe.
+    assert_eq!(wire_encode(&DbRequest::Ping).unwrap(), [0x00]);
+    let batch = DbResponse::Batch {
+        response: BatchResponse {
+            id: 0,
+            results: TMap::default(),
+            execution_plan: Vec::new(),
+            edge_provenance: TMap::default(),
+            execution_time_us: 0,
+            transaction: None,
+            interner_delta: TMap::default(),
+        },
+    };
+    let batch_bytes = wire_encode(&batch).expect("numeric Batch response");
     assert_eq!(
-        Some(hex(&encode(&batch)).as_str()),
-        oracle["db_response_batch_minimal"]["encoded_hex"].as_str()
+        batch_bytes,
+        [0x81, 0x03, 0x81, 0x00, 0x84, 0x00, 0x00, 0x01, 0x80, 0x02, 0x90, 0x04, 0x00],
+        "minimal Batch response numeric frame, derived from field-id-wire.md §A row 14"
     );
 }

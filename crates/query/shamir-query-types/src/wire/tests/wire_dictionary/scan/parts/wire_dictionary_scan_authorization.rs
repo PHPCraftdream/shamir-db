@@ -250,6 +250,26 @@ const REGISTERED_HELPER_TARGETS: &[(&str, &str, &str)] = &[
     ("ops::write::types", "serialize_write_dval", "SetOp"),
     ("ops::write::types", "deserialize_write_dval", "SetOp"),
     (
+        "admin::types::db::schema_ops",
+        "crate::ops::write::operand::serialize_literal_dvals",
+        "FieldRuleWire",
+    ),
+    (
+        "admin::types::db::schema_ops",
+        "crate::ops::write::operand::deserialize_literal_dvals",
+        "FieldRuleWire",
+    ),
+    (
+        "admin::types::db::schema_ops",
+        "crate::ops::write::operand::serialize_literal_dvals",
+        "ConstraintsDto",
+    ),
+    (
+        "admin::types::db::schema_ops",
+        "crate::ops::write::operand::deserialize_literal_dvals",
+        "ConstraintsDto",
+    ),
+    (
         "admin::types::schema_migration::protocol::apply",
         "crate::wire::scalars::checksum32",
         "SchemaMigrationApplyResult",

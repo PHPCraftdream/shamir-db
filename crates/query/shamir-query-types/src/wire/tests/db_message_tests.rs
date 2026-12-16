@@ -5,8 +5,9 @@ use crate::batch::{
     IsolationLevel, TransactionInfo, VisibilityPendingReason, VisibilityState, VisibilityWait,
 };
 use crate::read::ReadQuery;
+use crate::wire::codec::{wire_decode, wire_encode};
 use crate::wire::cursor_id::CursorId;
-use crate::wire::db_message::{DbRequest, DbResponse, CURRENT_QUERY_LANG_VERSION};
+use crate::wire::db_message::{CURRENT_QUERY_LANG_VERSION, DbRequest, DbResponse};
 use crate::wire::token_admin::{ApiTokenChannels, ApiTokenMode, ApiTokenView, CreatedApiToken};
 
 fn hex(s: &str) -> Vec<u8> {
@@ -429,26 +430,40 @@ fn tx_committed_with_error_response_roundtrip() {
     let resp = DbResponse::TxCommitted {
         transaction: info.clone(),
     };
-    let v = to_qv(&resp);
+    // Numeric row-14 wire shape, hand-derived from
+    // docs/dev-artifacts/design/field-id-wire.md §A rows 14-15:
+    // root {17: {0: info}} (TxCommitted = reply variant 17), and the
+    // indexed TransactionInfo members 0 tx_id, 1 status, 4 error
+    // (WireFault {0: 10}), 5 snapshot_version, 6 commit_version,
+    // 7 materialized, 8 visibility (Visible = unit 0); the skipped
+    // Option members 2 reason / 3 abort_code are absent.
+    let bytes = wire_encode(&resp).expect("numeric encode");
     assert_eq!(
-        v.get("kind").and_then(QueryValue::as_str),
-        Some("tx_committed"),
+        bytes,
+        hex(concat!(
+            "8111",
+            "81",
+            "87",
+            "0005",
+            "0100",
+            "04",
+            "81000a",
+            "0564",
+            "066b",
+            "07c2",
+            "0800"
+        )), // 8: visibility Visible
+        "TxCommitted-with-error numeric frame must match the derived bytes",
     );
-    let tx = v.get("transaction").expect("transaction key");
-    assert_eq!(tx.get("status").and_then(QueryValue::as_i64), Some(0),);
-    assert_eq!(
-        tx.get("error")
-            .and_then(|v| v.get("0"))
-            .and_then(QueryValue::as_i64),
-        Some(10),
-    );
-    assert_eq!(
-        tx.get("commit_version").and_then(QueryValue::as_i64),
-        Some(107),
-    );
-    assert!(tx.get("reason").is_none());
-    let back: DbResponse = from_qv(v);
-    assert!(matches!(back, DbResponse::TxCommitted { transaction } if transaction == info));
+    let back: DbResponse = wire_decode(&bytes).expect("numeric decode");
+    assert!(matches!(&back, DbResponse::TxCommitted { transaction } if transaction == &info));
+    let tx = match back {
+        DbResponse::TxCommitted { transaction } => transaction,
+        _ => unreachable!(),
+    };
+    assert_eq!(tx.tx_id, 5);
+    assert!(tx.error.is_some());
+    assert!(tx.reason.is_none());
 }
 
 #[test]
@@ -529,15 +544,31 @@ fn create_cursor_request_roundtrip_and_tag() {
         query: ReadQuery::new("users"),
         page_size: 50,
     };
-    let v = to_qv(&req);
+    // Numeric wire shape, hand-derived from
+    // docs/dev-artifacts/design/field-id-wire.md §A: root {17: payload}
+    // (CreateCursor = request variant 17), indexed members 0 query_version,
+    // 1 db, 2 query, 3 page_size. The ReadQuery::new("users") subframe is
+    // the smallest numeric read frame: {0: "users", 1: {0: [All], 1: false}}
+    // (the readquery-smallest shared-vector shape; Select refuses the named
+    // form on the wire).
+    let bytes = wire_encode(&req).expect("numeric encode");
     assert_eq!(
-        v.get("op").and_then(QueryValue::as_str),
-        Some("create_cursor")
+        bytes,
+        hex(concat!(
+            "8111",
+            "84",
+            "0004",
+            "01a3617070",
+            "02",
+            "8200a5757365727301",
+            "8200910001c2",
+            "0332"
+        )), // 3: page_size 50
+        "CreateCursor numeric frame must match the derived bytes",
     );
-    assert_eq!(v.get("db").and_then(QueryValue::as_str), Some("app"));
-    assert_eq!(v.get("page_size").and_then(QueryValue::as_i64), Some(50));
+    assert_eq!(bytes[1], 0x11, "create_cursor root tag must be 17");
 
-    let back: DbRequest = from_qv(v);
+    let back: DbRequest = wire_decode(&bytes).expect("numeric decode");
     match back {
         DbRequest::CreateCursor {
             db,
@@ -702,26 +733,40 @@ fn cursor_closed_response_roundtrip_and_tag() {
 // Wire-format tests deliberately construct DTOs, rather than bypassing serde.
 #[test]
 fn visibility_request_response_roundtrip_and_tags() {
-    for wait in [
-        VisibilityWait::Strict,
-        VisibilityWait::Bounded { timeout_ms: 0 },
-        VisibilityWait::Bounded { timeout_ms: 30000 },
+    // Numeric wire shapes, hand-derived from
+    // docs/dev-artifacts/design/field-id-wire.md §A rows 4-15: the enum
+    // payloads ride numeric variant ids (Strict = unit 0, Bounded = {1:{0:ms}};
+    // Visible = unit 0, Pending = {1:{0:through,1:blocking,2:reason}});
+    // the named forms are refused by the numeric decoder.
+    for (wait, wait_hex) in [
+        (VisibilityWait::Strict, "00".to_string()),
+        (
+            VisibilityWait::Bounded { timeout_ms: 0 },
+            "8101810000".to_string(),
+        ),
+        (
+            VisibilityWait::Bounded { timeout_ms: 30_000 },
+            "81018100cd7530".to_string(),
+        ),
     ] {
         let request = DbRequest::WaitForVisibility {
             query_version: CURRENT_QUERY_LANG_VERSION,
             db: "app".into(),
             repo: "main".into(),
-            // QueryValue holds i64; the u64 extreme is covered by the direct codec below.
+            // The u64 extreme is covered by the direct codec below.
             version: i64::MAX as u64,
             visibility_wait: wait,
         };
-        let value = to_qv(&request);
+        let bytes = wire_encode(&request).expect("numeric encode");
         assert_eq!(
-            value.get("op").and_then(QueryValue::as_str),
-            Some("wait_for_visibility"),
+            bytes,
+            hex(&format!(
+                "810185000401a361707002a46d61696e03cf7fffffffffffffff04{wait_hex}"
+            )), // 4: visibility_wait
+            "WaitForVisibility numeric frame must match the derived bytes",
         );
         assert!(matches!(
-            from_qv::<DbRequest>(value),
+            wire_decode::<DbRequest>(&bytes).unwrap(),
             DbRequest::WaitForVisibility {
                 version: 9_223_372_036_854_775_807,
                 visibility_wait,
@@ -737,38 +782,56 @@ fn visibility_request_response_roundtrip_and_tags() {
         version: u64::MAX,
         visibility_wait: VisibilityWait::Strict,
     };
-    let bytes = rmp_serde::to_vec_named(&extreme).unwrap();
+    let bytes = wire_encode(&extreme).expect("numeric encode");
+    assert_eq!(
+        bytes,
+        hex(concat!(
+            "8101850004",
+            "01a3617070",
+            "02a46d61696e",
+            "03cfffffffffffffff",
+            "0400"
+        )),
+        "u64::MAX version must stay an unsigned 64-bit marker",
+    );
     assert!(matches!(
-        rmp_serde::from_slice::<DbRequest>(&bytes).unwrap(),
+        wire_decode::<DbRequest>(&bytes).unwrap(),
         DbRequest::WaitForVisibility {
             version: u64::MAX,
             ..
         }
     ));
-    for visibility in [
-        VisibilityState::Visible,
-        VisibilityState::Pending {
-            visible_through: 40,
-            blocking_version: 41,
-            reason: VisibilityPendingReason::Timeout,
-        },
-        VisibilityState::Pending {
-            visible_through: 40,
-            blocking_version: 41,
-            reason: VisibilityPendingReason::ReopenRequired,
-        },
+    for (visibility, vis_hex) in [
+        (VisibilityState::Visible, "00".to_string()),
+        (
+            VisibilityState::Pending {
+                visible_through: 40,
+                blocking_version: 41,
+                reason: VisibilityPendingReason::Timeout,
+            },
+            "810183002801290200".to_string(),
+        ),
+        (
+            VisibilityState::Pending {
+                visible_through: 40,
+                blocking_version: 41,
+                reason: VisibilityPendingReason::ReopenRequired,
+            },
+            "810183002801290201".to_string(),
+        ),
     ] {
         let response = DbResponse::VisibilityObserved {
             version: 43,
             visibility,
         };
-        let value = to_qv(&response);
+        let bytes = wire_encode(&response).expect("numeric encode");
         assert_eq!(
-            value.get("kind").and_then(QueryValue::as_str),
-            Some("visibility_observed"),
+            bytes,
+            hex(&format!("810182002b01{vis_hex}")), // 1: visibility
+            "VisibilityObserved numeric frame must match the derived bytes",
         );
         assert!(matches!(
-            from_qv::<DbResponse>(value),
+            wire_decode::<DbResponse>(&bytes).unwrap(),
             DbResponse::VisibilityObserved {
                 version: 43,
                 visibility: observed,
@@ -783,8 +846,22 @@ fn visibility_request_response_roundtrip_and_tags() {
         visible_through: 40,
         blocking_version: 41,
     };
+    let bytes = wire_encode(&error).expect("numeric encode");
+    assert_eq!(
+        bytes,
+        hex(concat!(
+            "8102",
+            "84",
+            "00",
+            "81000a",
+            "012b",
+            "0228",
+            "0329"
+        )), // 3: blocking_version 41
+        "AsOfVisibilityTimeout numeric frame must match the derived bytes",
+    );
     assert!(matches!(
-        from_qv::<DbResponse>(to_qv(&error)),
+        wire_decode::<DbResponse>(&bytes).unwrap(),
         DbResponse::AsOfVisibilityTimeout {
             requested: 43,
             visible_through: 40,

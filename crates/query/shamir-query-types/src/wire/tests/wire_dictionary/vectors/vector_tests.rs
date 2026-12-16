@@ -68,6 +68,11 @@ const VECTORS_JSON: &str = include_str!("numeric_vectors.json");
 /// exercised by at least one vector.
 const TABLE: &[(&str, RoundtripFn)] = &[
     ("Filter", roundtrip::<Filter>),
+    // Row 4 `FilterValue` grammar values (field-id-wire.md §A row 4): tags
+    // 1-15, incl. FieldRef `{7:{0:P}}`, QueryRef `{8:{...}}`, Param
+    // `{12:{0:B}}`; accepts decode through the hand-written FilterValue
+    // decoder and re-encode to the canonical bytes.
+    ("FilterValue", roundtrip::<FilterValue>),
     ("WireFault", roundtrip::<WireFault>),
     ("ResourceRef", roundtrip::<ResourceRef>),
     ("BatchOp", roundtrip::<BatchOp>),
