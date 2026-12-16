@@ -84,12 +84,15 @@ fn unsigned_child_schema_receipt_resolves_sub_batch_slot_1() {
     let child = children.get(&OpSlot(1)).expect("child slot 1 must resolve");
     let records = &child.records;
     assert_eq!(records.len(), 1, "child must carry one record");
-    let QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
+    let QueryRecord::TypedReply(boxed) = &records[0] else {
+        panic!("expected typed schema receipt, got {:?}", records[0]);
+    };
+    let TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Mutation {
         operation_tag,
         receipt,
-    })) = &records[0]
+    }) = boxed.as_ref()
     else {
-        panic!("expected typed schema receipt, got {:?}", records[0]);
+        panic!("expected schema mutation receipt, got {boxed:?}");
     };
     assert_eq!(*operation_tag, 53, "mutation op tag 53 (SET)");
     assert_eq!(receipt.schema_version, 1, "payload schema version");
@@ -247,13 +250,14 @@ fn unsigned_get_receipt_field_path_resolves_sub_batch_slot_1() {
         panic!("expected SubBatch, got {:?}", result.value);
     };
     let child = children.get(&OpSlot(1)).expect("child slot 1");
-    let QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt))) =
-        &child.records[0]
-    else {
+    let QueryRecord::TypedReply(boxed) = &child.records[0] else {
         panic!(
             "expected typed schema GET receipt, got {:?}",
             child.records[0]
         );
+    };
+    let TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt)) = boxed.as_ref() else {
+        panic!("expected schema GET receipt, got {boxed:?}");
     };
     assert_eq!(receipt.table, "t");
     assert_eq!(receipt.repo, "r");
@@ -350,10 +354,13 @@ fn signed_compare_other_path_refused_unsigned_resolves() {
     let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
         panic!("expected SubBatch, got {:?}", result.value);
     };
-    let QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt))) =
+    let QueryRecord::TypedReply(boxed) =
         &children.get(&OpSlot(1)).expect("child slot 1").records[0]
     else {
         panic!("expected typed schema GET receipt");
+    };
+    let TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt)) = boxed.as_ref() else {
+        panic!("expected schema GET receipt");
     };
     let compare = receipt.schema[0]
         .constraints
@@ -391,10 +398,13 @@ fn signed_fk_ref_path_refused_unsigned_resolves() {
     let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
         panic!("expected SubBatch, got {:?}", result.value);
     };
-    let QueryRecord::TypedReply(TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt))) =
+    let QueryRecord::TypedReply(boxed) =
         &children.get(&OpSlot(1)).expect("child slot 1").records[0]
     else {
         panic!("expected typed schema GET receipt");
+    };
+    let TypedReplyDto::SchemaReceipt(SchemaReceiptDto::Get(receipt)) = boxed.as_ref() else {
+        panic!("expected schema GET receipt");
     };
     let foreign_key = receipt.schema[0]
         .constraints
@@ -430,10 +440,13 @@ fn signed_list_indexes_target_refused_unsigned_resolves() {
     let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
         panic!("expected SubBatch, got {:?}", result.value);
     };
-    let QueryRecord::TypedReply(TypedReplyDto::ListIndexes(receipt)) =
+    let QueryRecord::TypedReply(boxed) =
         &children.get(&OpSlot(1)).expect("child slot 1").records[0]
     else {
         panic!("expected typed LIST INDEXES receipt");
+    };
+    let TypedReplyDto::ListIndexes(receipt) = boxed.as_ref() else {
+        panic!("expected LIST INDEXES receipt");
     };
     assert_eq!(receipt.target, 3, "LIST INDEXES target 3");
     assert!(receipt.indexes.is_empty(), "no index entries");
@@ -460,10 +473,13 @@ fn signed_describe_schema_path_refused_unsigned_resolves() {
     let QueryResultValue::SubBatch(children) = result.value.as_ref().expect("value present") else {
         panic!("expected SubBatch, got {:?}", result.value);
     };
-    let QueryRecord::TypedReply(TypedReplyDto::DescribeTable(receipt)) =
+    let QueryRecord::TypedReply(boxed) =
         &children.get(&OpSlot(1)).expect("child slot 1").records[0]
     else {
         panic!("expected typed DESCRIBE receipt");
+    };
+    let TypedReplyDto::DescribeTable(receipt) = boxed.as_ref() else {
+        panic!("expected DESCRIBE receipt");
     };
     assert_eq!(receipt.table, "t", "describe table");
     assert_eq!(
