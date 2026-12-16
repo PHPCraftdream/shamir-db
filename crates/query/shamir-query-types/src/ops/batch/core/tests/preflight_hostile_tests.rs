@@ -248,9 +248,12 @@ fn q302_seed_control_preflight_decoded_value_canonical_bytes_and_stability() {
 }
 
 /// Self-check for the structural locator: on a real producer seed carrying
-/// all three capped collections, `find_collection` must locate each one by
+/// the capped collections, `find_collection` must locate each one by
 /// PARSING the MessagePack structure (never scanning raw bytes), with the
-/// correct container kind and declared count.
+/// correct container kind and declared count. The retired tombstone
+/// members 11 (`interner_epochs`) / 12 (`result_encoding`) are never
+/// emitted by the numeric encoder (design FK1 §B), so the third located
+/// map is the always-written `limits` map instead.
 #[test]
 fn q302_structural_locator_self_check_on_producer_seed() {
     let seed = full_seed();
@@ -279,16 +282,21 @@ fn q302_structural_locator_self_check_on_producer_seed() {
         return_only.declared, 2,
         "producer return_only declares 2 items"
     );
-    let epochs = find_numeric_collection(&seed, &[2, 2, 11]).unwrap_or_else(|| {
+    let limits = find_numeric_collection(&seed, &[2, 2, 10]).unwrap_or_else(|| {
         panic!(
-            "batch.interner_epochs must be located by structural parse: {}",
-            diag("q302_locator/interner_epochs", None, None, &seed)
+            "batch.limits must be located by structural parse: {}",
+            diag("q302_locator/limits", None, None, &seed)
         )
     });
-    assert!(epochs.is_map, "batch.interner_epochs must parse as a map");
+    assert!(limits.is_map, "batch.limits must parse as a map");
     assert_eq!(
-        epochs.declared, 2,
-        "producer interner_epochs declares 2 entries"
+        limits.declared, 10,
+        "producer limits declares the ten default limit members"
+    );
+    assert!(
+        find_numeric_collection(&seed, &[2, 2, 11]).is_none()
+            && find_numeric_collection(&seed, &[2, 2, 12]).is_none(),
+        "retired members 11/12 must never appear on the numeric wire"
     );
 }
 
@@ -419,23 +427,23 @@ fn q302_single_byte_replacements_terminate_and_agree_with_typed_decode() {
 /// the encoded `batch` map, so no following sibling can be consumed as the
 /// extra "entry". The collection header is located by PARSING (never raw
 /// scanning) and ONLY the declared count is rewritten to 1001, 65535,
-/// 65536 and u32::MAX — 3 collections x 4 counts = 12 declared-count
+/// 65536 and u32::MAX — 2 live collections x 4 counts = 8 declared-count
 /// `NumericDepth(RawCursorError::Truncated)` specifically because the
-/// request entrance's raw walk runs before schema-aware cap checks.
+/// request entrance's raw walk runs before schema-aware cap checks. The
+/// retired `interner_epochs` member 11 (design FK1 §B) is not an inflation
+/// subject: it is never emitted by the numeric encoder, so it is covered
+/// by the dedicated tombstone refusal controls instead.
 #[test]
 fn q302_inflated_selected_collections_refused_structurally_invalid_marker_read() {
     let queries = last_queries_wire(CAP);
     let return_only = last_return_only_wire(CAP);
-    let epochs = last_epochs_wire(CAP);
     // Validity control: each unmodified exact-CAP minimal seed is a valid
     // full-DTO request — the preflight accepts AND the typed decode accepts
     // (the omitted BatchRequest fields all carry real serde defaults).
-    for name in ["queries_map", "return_only_array", "interner_epochs_map"] {
-        let bytes = match name {
-            "queries_map" => &queries,
-            "return_only_array" => &return_only,
-            _ => &epochs,
-        };
+    for (name, bytes) in [
+        ("queries_map", &queries),
+        ("return_only_array", &return_only),
+    ] {
         let control = format!("q302_inflate/{name}/at_cap_seed");
         assert!(
             watched(&control, bytes, |input| {
@@ -451,11 +459,31 @@ fn q302_inflated_selected_collections_refused_structurally_invalid_marker_read()
             diag(&control, None, None, bytes),
         );
     }
+    // Tombstone refusal control: the retired member-11 wire shape (same
+    // minimal last-field producer family) must be refused, not accepted.
+    // Production refuses the tombstone at the RAW preflight layer
+    // (numeric_caps.rs `FieldAction::Retired` ->
+    // `NumericPreflightError::Malformed`), before typed decode and with no
+    // diagnostic echo, so the exact class is
+    // `NumericCaps(NumericPreflightError::Malformed)` (design FK1 §B).
+    let epochs = last_epochs_wire(1);
+    let tombstone = "q302_inflate/interner_epochs_tombstone_refused";
+    let tombstone_err = watched(tombstone, &epochs, |input| {
+        crate::wire::preflight::decode_db_request(input)
+    })
+    .expect_err("the retired interner_epochs tombstone member must be refused");
+    assert!(
+        matches!(
+            tombstone_err,
+            RequestDecodeError::NumericCaps(NumericPreflightError::Malformed)
+        ),
+        "the member-11 tombstone must be refused by the raw preflight as \
+         Malformed, got: {tombstone_err:?}"
+    );
     let mut cases = 0;
     for (name, body, path) in [
         ("queries_map", &queries, &[2, 2, 7][..]),
         ("return_only_array", &return_only, &[2, 2, 9][..]),
-        ("interner_epochs_map", &epochs, &[2, 2, 11][..]),
     ] {
         let header = find_numeric_collection(body, path)
             .unwrap_or_else(|| panic!("{name} header must be located by structural parse"));
@@ -497,8 +525,8 @@ fn q302_inflated_selected_collections_refused_structurally_invalid_marker_read()
         }
     }
     assert_eq!(
-        cases, 12,
-        "3 collections x 4 inflated declared counts (1001, 65535, 65536, u32::MAX)"
+        cases, 8,
+        "2 live collections x 4 inflated declared counts (1001, 65535, 65536, u32::MAX)"
     );
 }
 
@@ -506,16 +534,21 @@ fn q302_inflated_selected_collections_refused_structurally_invalid_marker_read()
 /// MINIMAL last-field seed ([`last_queries_wire`] /
 /// [`last_return_only_wire`] / [`last_epochs_wire`]) with exactly
 /// CAP = 1000 entries (declared == actual) per selected collection — the
-/// SAME valid last-field shapes the inflation suite rewrites — must be
-/// ACCEPTED by the preflight, typed-decode to a value, and be stable under
-/// decode/encode/decode — one named case per collection.
+/// At-cap acceptance control, split from the inflation suite: the valid
+/// MINIMAL last-field seed ([`last_queries_wire`] / [`last_return_only_wire`])
+/// with exactly CAP = 1000 entries (declared == actual) per selected
+/// collection — the SAME valid last-field shapes the inflation suite
+/// rewrites — must be ACCEPTED by the preflight, typed-decode to a value,
+/// and be stable under decode/encode/decode — one named case per
+/// collection. The retired `interner_epochs` member 11 (design FK1 §B) is
+/// a REFUSAL case instead: the raw shape passes the structural walk but
+/// the strict typed decode must refuse the tombstone member.
 #[test]
 fn q302_at_cap_selected_collections_accepted_with_stable_typed_decode() {
     let mut cases = 0;
     for (name, bytes) in [
         ("queries_map", last_queries_wire(CAP)),
         ("return_only_array", last_return_only_wire(CAP)),
-        ("interner_epochs_map", last_epochs_wire(CAP)),
     ] {
         let case = format!("q302_at_cap/{name}");
         assert!(
@@ -538,7 +571,23 @@ fn q302_at_cap_selected_collections_accepted_with_stable_typed_decode() {
         );
         cases += 1;
     }
-    assert_eq!(cases, 3, "one at-cap accepted control per collection");
+    assert_eq!(cases, 2, "one at-cap accepted control per live collection");
+
+    // Refusal control: the retired member-11 tombstone map must never be
+    // accepted, at any size. The raw preflight refuses it before typed
+    // decode (numeric_caps.rs `FieldAction::Retired` -> `Malformed`, no
+    // diagnostic echo; design FK1 §B).
+    let epochs = last_epochs_wire(CAP);
+    let case = "q302_at_cap/interner_epochs_tombstone_refused";
+    let error = watched(case, &epochs, |input| {
+        crate::wire::preflight::decode_db_request(input)
+    })
+    .expect_err("the retired interner_epochs tombstone member must be refused");
+    assert!(
+        matches!(error, RequestDecodeError::NumericCaps(NumericPreflightError::Malformed)),
+        "the member-11 tombstone must be refused by the raw preflight as \
+         Malformed, got: {error:?}"
+    );
 }
 
 /// Allocation-byte oracle: a valid minimal last-field request with exactly
@@ -606,9 +655,10 @@ fn q302_allocation_requested_bytes_bounded_on_u32_max_declaration() {
 /// (`compact_seed` / `compact_seed_with_bin`, real DTO encodings whose
 /// empty late fields make the selected values short-tailed), never
 /// raw-scanned:
-/// - str8/str16/str32 target `batch.result_encoding`, the LAST wire value
-///   (a real encoder-emitted fixstr with ZERO bytes after it): declared = 1
-///   exceeds the remaining 0 bytes and fits every str width including u8.
+/// - str8/str16/str32 target the live Execute `db` string (member 1);
+///   every rewritten declared length = remaining+1 runs exactly one byte
+///   past end-of-input, so the raw walk reports `Truncated` regardless of
+///   the target's position.
 /// - bin16/bin32 target `batch.id` carrying a real encoder-emitted bin
 ///   payload (`QueryValue::Bin` → `serialize_bytes` → bin16/bin32);
 ///   declared = remaining+1 fits u16/u32 because the compact producer keeps
@@ -676,10 +726,13 @@ fn q302_string_and_bin_declared_length_inflation_refused_structurally() {
         matches!(bin8_sniffed, Err(RequestDecodeError::NumericDecode(_))),
         "the request entrance must reach strict numeric decode and refuse the unknown member: {bin8_sniffed:?}"
     );
+    // The retired members 11/12 are never emitted, so the inflated STR is
+    // the live Execute `db` string (member 1): admitted, always present,
+    // and a real string value on the wire.
     for (name, body, path, kind) in [
-        ("str8", &str_body, &[2u64, 2, 12][..], StrBinKind::Str8),
-        ("str16", &str_body, &[2u64, 2, 12][..], StrBinKind::Str16),
-        ("str32", &str_body, &[2u64, 2, 12][..], StrBinKind::Str32),
+        ("str8", &str_body, &[2u64, 1][..], StrBinKind::Str8),
+        ("str16", &str_body, &[2u64, 1][..], StrBinKind::Str16),
+        ("str32", &str_body, &[2u64, 1][..], StrBinKind::Str32),
         ("bin8", &bin8_body, &[2u64, 3][..], StrBinKind::Bin8),
         ("bin16", &bin16_body, &[2u64, 2, 0][..], StrBinKind::Bin16),
         ("bin32", &bin32_body, &[2u64, 2, 0][..], StrBinKind::Bin32),
