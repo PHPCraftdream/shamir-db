@@ -155,7 +155,8 @@ fn canonical_encoding_reproduces_the_corpus() {
     assert_eq!(refused, hex(GRANT_CAP_FAULT_HEX));
     let max_count = SubscribeGrant::granted(u64::MAX, 7);
     let max_count_bytes = rmp_serde::to_vec(&max_count).expect("encode max count success");
-    assert_eq!(max_count_bytes, hex("8300c30101cfffffffffffffffff0207"));
+    // Hand-derived three-member grant: {0: true, 1: u64::MAX, 2: 7}.
+    assert_eq!(max_count_bytes, hex("8300c301cfffffffffffffff0207"));
     let max_refusal = SubscribeGrant::refused(
         u64::MAX,
         crate::wire::WireFault::code(crate::wire::WireFaultCode::Internal),

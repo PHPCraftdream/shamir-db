@@ -16,10 +16,12 @@ use crate::wire::codec::wire_decode;
 fn large_typed_unsigned_values_survive_batch_dispatch() {
     // Hand-derived numeric ops: Update = variant 2 with members 0 (table),
     // 2 (set) and 4 (expected_version); Delete = variant 4 with members 0
-    // (table), 1 (where) and 3 (expected_version).
+    // (table), 1 (where) and 3 (expected_version). The `where` value is
+    // Filter::Eq (external variant map {0: payload}): field 0 is the
+    // IdPath [1] and field 1 is FilterValue::String = {5: "x"}.
     let set_empty = [0x80u8];
     let filter = [
-        0x81, 0x00, 0x81, 0x02, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'x',
+        0x81, 0x00, 0x82, 0x00, 0x91, 0x01, 0x01, 0x81, 0x05, 0xa1, b'x',
     ];
     for version in [i64::MAX as u64 + 1, u64::MAX] {
         let mut version_bytes = vec![0xcf];
@@ -51,13 +53,14 @@ fn large_typed_unsigned_values_survive_batch_dispatch() {
 
 #[test]
 fn nested_batch_preserves_large_work_limit() {
-    // Hand-derived numeric BatchOp::Batch (variant 66), whose SubBatchOp
-    // payload has member 0 (BatchRequest) and member 1 (bind); the request
-    // carries members 0 (id), 2 (transactional), 7 (queries), 8 (return_all),
-    // 10 (limits) and 12 (result_encoding). Limits member 7 is max_total_work.
+    // Hand-derived numeric BatchOp::Batch (variant 66): the single payload
+    // map IS the SubBatchOp, whose member 0 is the BatchRequest and member 1
+    // is the (empty) bind map; the request carries members 0 (id),
+    // 2 (transactional), 7 (queries), 8 (return_all), 10 (limits) and
+    // 12 (result_encoding). Limits member 7 is max_total_work.
     let mut bytes = vec![
-        0x81, 0x42, 0x81, 0x00, 0x82, 0x00, 0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc3,
-        0x0a, 0x81, 0x07, 0xcf,
+        0x81, 0x42, 0x82, 0x00, 0x86, 0x00, 0x00, 0x02, 0xc2, 0x07, 0x80, 0x08, 0xc3, 0x0a, 0x81,
+        0x07, 0xcf,
     ];
     bytes.extend_from_slice(&u64::MAX.to_be_bytes());
     bytes.extend_from_slice(&[0x0c, 0x00, 0x01, 0xc0]);
@@ -260,10 +263,15 @@ fn user_data_and_entry_metadata_remain_open() {
         ][..],
     ]
     .concat();
-    let entry2: Vec<u8> = [0x81, 0x00, 0x81, 0x00, 0x81, 0x00, 0xa1, b't'].to_vec();
+    let entry2: Vec<u8> = [
+        // QueryEntry {0: BatchOp::Read({0: "t"}), 1: return_result=true}
+        0x82, 0x00, 0x81, 0x00, 0x81, 0x00, 0xa1, b't', 0x01, 0xc3,
+    ]
+    .to_vec();
     let entry3: Vec<u8> = [
-        0x82, 0x00, 0x81, 0x00, 0x81, 0x42, 0x81, 0x00, 0x82, 0x00, 0x82, 0x00, 0x02, 0x07, 0x80,
-        0x01, 0x81, 0x02, 0x03,
+        // QueryEntry {0: BatchOp::Batch({0: BatchRequest{0:0, 7:empty},
+        // 1: empty bind map}), 1: return_result=true}
+        0x82, 0x00, 0x81, 0x42, 0x82, 0x00, 0x82, 0x00, 0x00, 0x07, 0x80, 0x01, 0xc0, 0x01, 0xc3,
     ]
     .to_vec();
     let mut bytes: Vec<u8> = vec![0x83, 0x00, 0x01, 0x07, 0x83, 0x01];
